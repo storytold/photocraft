@@ -1,6 +1,7 @@
 use craft::behavior::geometry::TransformMode;
+use craft::behavior::kurbo::Point;
 use craft::behavior::{IconId, RulerUnits, Ticks};
-use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
+use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformPhase, TransformRequest};
 use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpGridChoice, WarpStyleEntry};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark};
@@ -13,7 +14,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDi
 use craft::ui::pickers::Select;
 use craft::ui::popover::Popover;
 use craft::ui::runtime::env::{Env, Label, UnitKind};
-use craft::ui::runtime::overlay;
+use craft::ui::runtime::{focus, overlay};
 use craft::ui::text::RangeAlert;
 use photocraft_engine::prefs::Unit;
 
@@ -45,7 +46,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let t = t.clone();
     let ctx = ui.ctx().clone();
     let popup_picked = t.session.warp().is_some() && bar_popup_closed(ui);
+    let popup_open = !overlay::open_popups(&ctx).is_empty();
     let (x_text, y_text) = ruler_texts(app);
+    let position_zero = position_zero(app, &t);
     let units = size_unit_entries();
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
     let mut settings = app.ui.tool_options.transform.clone();
@@ -59,7 +62,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // the bar writes it back after its show (#12501).
     let mut guides = app.ui.tool_options.warp_guides;
     let mut guide_alert: Option<RangeAlert> = None;
-    let smart_object = transforms_smart_object(app, &t);
+    let smart_object_bar = shows_smart_object_bar(app, &t);
     // Several layers or a group keep the warp switch greyed in its place, as the reference does (#18499); a lone mask
     // or channel and Content-Aware Scale keep it hidden.
     let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
@@ -68,6 +71,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let out = {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
+            .position_decimals(position_decimals)
+            .position_zero(position_zero)
             .size_units(&units)
             .unavailable_interpolations(unavailable)
             .warp_switch_greyed(warp_greyed);
@@ -79,8 +84,7 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             groups.size = true;
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
         }
-        let mode = t.session.current_mode();
-        if smart_object && matches!(mode, TransformMode::Free | TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective) {
+        if smart_object_bar {
             // A smart object has no skew fields and no Interpolation menu in Free Transform, Skew, Distort and Perspective;
             // a greyed Anti-alias box follows the angle instead (#17883, #25394). The handles still skew it.
             let mut groups = TransformGroups::ALL;
@@ -104,8 +108,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 guide_gear(&mut guides, &mut guide_alert, ui);
             }));
         }
-        bar.show(ui)
+        focus::focus_in_run(&ctx, || bar.show(ui))
     };
+    let (out, bar_focus) = out;
     // The framework returns the checkbox through a session edit as well as its settings.
     settings.show_reference_point = app.ui.tool_options.transform.show_reference_point;
     if settings != app.ui.tool_options.transform {
@@ -157,6 +162,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     } else if out.discard {
         cancel(app);
+    } else if bar_focus.is_some() && !popup_open && crate::window_keys::take_escape(&ctx) {
+        // A focused button or closed list has no use for Escape, so it is the session's, as on the canvas (#29240). A
+        // text field keeps its own, and an open list or popup closes first.
+        super::escape(app);
     }
 }
 
@@ -189,8 +198,31 @@ pub(crate) fn note_press(ctx: &egui::Context, input: &egui::RawInput) {
         _ => None,
     });
     if let Some(press) = last {
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press));
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("pc-warp-bar-press"), press);
+            // Any new press ends the pick before it.
+            data.remove_temp::<u64>(egui::Id::unique("pc-popup-click"));
+        });
     }
+    // The press or release of a click in a popup, for `popup_just_clicked`.
+    if input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { .. })) {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| {
+            let press = data.get_temp::<LastPress>(egui::Id::unique("pc-warp-bar-press"));
+            if matches!(press, Some(LastPress::Pointer { in_popup: true, .. })) {
+                data.insert_temp(egui::Id::unique("pc-popup-click"), pass);
+            }
+        });
+    }
+}
+
+/// The passes a list may take to report the row a click picked.
+const PICK_PASSES: u64 = 4;
+
+/// Whether the pointer has just clicked in an open popup, so a change that arrives now is a pick from it.
+pub(crate) fn popup_just_clicked(ctx: &egui::Context) -> bool {
+    let clicked = ctx.data(|data| data.get_temp::<u64>(egui::Id::unique("pc-popup-click")));
+    clicked.is_some_and(|pass| ctx.cumulative_pass_nr().saturating_sub(pass) <= PICK_PASSES)
 }
 
 /// Whether a list or popup opened from this bar (Grid, Warp, the guide-line gear) has closed since the bar last ran, by
@@ -360,6 +392,27 @@ fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform)
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))
 }
 
+/// Whether the bar is a lone smart object's, without the Interpolation menu: Free Transform, Skew, Distort and Perspective.
+/// Scale and Rotate show the menu there too.
+fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+    transforms_smart_object(app, t)
+        && matches!(t.session.current_mode(), TransformMode::Free | TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective)
+}
+
+/// Whether a lone smart object's bar has no Interpolation menu: its bar in Free Transform, Skew, Distort and Perspective,
+/// and the Warp phase in any mode, whose bar holds the Warp fields only.
+pub(super) fn hides_interpolation_menu(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+    shows_smart_object_bar(app, t) || (transforms_smart_object(app, t) && t.session.phase() == TransformPhase::Warp)
+}
+
+/// Where X and Y count from: the active artboard's corner for a path's box (#28379), else the canvas corner. A layer
+/// inside an artboard and a painting symmetry were not measured and keep the canvas corner.
+fn position_zero(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> Point {
+    let path = t.path.as_ref().is_some_and(|params| params.get("symmetry").is_none());
+    let board = app.session.active().filter(|_| path).and_then(|st| st.doc.layer(st.active_layer?)?.artboard());
+    board.map_or(Point::ZERO, |board| Point::new(f64::from(board.rect.x0), f64::from(board.rect.y0)))
+}
+
 fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
     let ur = &app.session.prefs().units_and_rulers;
     let dpi = app.session.active().map_or(72.0, |s| f64::from(s.doc.resolution_dpi));
@@ -370,6 +423,12 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
         RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), Ticks::decimal(unit == Unit::Pixels)), crate::prefs::unit_kind(unit))
     };
     (text(dw), text(dh))
+}
+
+/// The most decimals X and Y show: two in pixels, so a reference point on half a pixel reads as it is (#25396, #28332);
+/// the other ruler units keep their own.
+fn position_decimals(kind: UnitKind) -> usize {
+    if kind == UnitKind::Pixels { 2 } else { *kind.decimals().end() }
 }
 
 /// The Warp menu's styles in Photoshop's order: Custom and the presets, then Cylinder (#4112).

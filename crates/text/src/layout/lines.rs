@@ -488,7 +488,9 @@ fn justify_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owner
 /// Distributes `slack` over the word spaces of the line from `c0` (and its glyphs from `g0`, its
 /// decorations from `d0`) between its first and last ink, as Photoshop justifies (its letter
 /// spacing range is 0, so only word spaces grow); returns what was added to the line's length:
-/// nothing when the line has no such space. `text` is the layer text the clusters' ranges index.
+/// nothing when the line has no such space. Spaces after the line's last tab grow alone, so the
+/// text behind each tab stays on its stop; without one there, the spaces before the tab grow.
+/// `text` is the layer text the clusters' ranges index.
 fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, text: &str) -> f32 {
     if slack <= 0.0 || !slack.is_finite() {
         return 0.0;
@@ -496,7 +498,15 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
     let blank = |c: &ClusterInfo| text.get(c.range.clone()).is_none_or(|t| t.chars().all(|ch| ch.is_whitespace() || ch.is_control()));
     let clusters = &out.clusters[c0..];
     let (Some(first), Some(last)) = (clusters.iter().position(|c| !blank(c)), clusters.iter().rposition(|c| !blank(c))) else { return 0.0 };
-    let space: Vec<bool> = clusters.iter().enumerate().map(|(i, c)| i > first && i < last && text.get(c.range.clone()) == Some(" ")).collect();
+    let is = |c: &ClusterInfo, ch: &str| text.get(c.range.clone()) == Some(ch);
+    let mut space: Vec<bool> = clusters.iter().enumerate().map(|(i, c)| i > first && i < last && is(c, " ")).collect();
+    // Growing a space before a tab moves the text behind it off its stop.
+    if let Some(tab) = clusters[..last].iter().rposition(|c| is(c, "\t")) {
+        let field = clusters[tab..].iter().position(|c| !blank(c)).map_or(last, |i| tab + i);
+        if space[field..].contains(&true) {
+            space[..field].fill(false);
+        }
+    }
     let n = space.iter().filter(|s| **s).count();
     if n == 0 {
         return 0.0;
@@ -539,6 +549,18 @@ fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: 
     }
 }
 
+/// How far right of the column's centre line the last upright letter placed on the current line has
+/// its middle (px). The line's glyphs so far are the last of `out`, with their data in `vinfo`.
+fn last_letter_middle(out: &TextLayout, vinfo: &[VGlyph], styles: &[CharStyle]) -> f32 {
+    let last = out.glyphs.iter().rev().zip(vinfo.iter().rev()).filter(|(_, v)| v.upright).find_map(|(g, v)| {
+        let f = out.faces.get(g.face as usize)?;
+        // A mark on the letter has no width of its own.
+        let own = VMetrics::new(&f.font, &f.coords, f.size_px).advance_width(g.id).filter(|own| *own > 0.0)?;
+        Some(own * styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale) - v.advance)
+    });
+    last.map_or(0.0, |over| over * 0.5)
+}
+
 /// Underline and strikethrough rects of one run.
 fn push_decorations(out: &mut TextLayout, vertical: bool, gr: &GlyphRun<'_>, baseline: f32, shift: f32, span: &RunSpan) {
     let rm = gr.run().metrics();
@@ -577,15 +599,20 @@ impl Para<'_> {
         let env = self.env;
         let mut kern_px: Vec<f32> = vec![0.0; slots.len()];
         for j in 0..slots.len().saturating_sub(1) {
-            let (a, b) = (&slots[j], &slots[j + 1]);
+            let a = &slots[j];
+            // A hyphenation point's soft hyphen isn't a character: the pair is the letters around it.
+            let Some(b) = slots[j + 1..].iter().find(|s| !self.is_hidden_soft_hyphen(&s.text_range)) else {
+                continue;
+            };
             // No kerning after the direction mark or the list marker: they aren't the text's.
-            if a.start < self.lead() {
+            if a.start < self.lead() || self.is_soft_hyphen(&a.text_range) {
                 continue;
             }
             let st = &env.styles[env.style_at(self.map_offset(a.start))];
             let next = &env.styles[env.style_at(self.map_offset(b.start))];
             let mut units = if st.kern.is_finite() { st.kern } else { 0.0 };
-            if optical_pair(st, next, a, b) {
+            // The drawn hyphen isn't the glyph shaped for the soft hyphen: no optical pair with it.
+            if optical_pair(st, next, a, b) && !self.is_soft_hyphen(&b.text_range) {
                 units += optical_kern(optical, st, a, b).unwrap_or(0.0);
             }
             kern_px[j] = units / 1000.0 * a.size;
@@ -858,8 +885,8 @@ impl Para<'_> {
             // The first column's right edge touches the box's right edge.
             // (In vertical type the ascent is half the column width.)
             (None, None) if env.is_box && env.vertical => -(box_x + box_w) + ascent,
-            // Photoshop's "first baseline: ascent": the top of the tallest ascender
-            // (height of 'd') touches the box top, not the font's hhea ascent.
+            // The top of the tallest ascender (height of 'd') touches the box top, not the
+            // font's hhea ascent. See `first_line_height` for a font without a 'd'.
             (None, None) if env.is_box => box_y + first_ascent(line).unwrap_or(ascent),
             (None, None) => 0.0,
             (None, Some(b)) => b + leading + flow.pending_space,
@@ -944,9 +971,9 @@ impl Para<'_> {
         let slack = self.justify_avail(f) - (width + added(state.extra));
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
             let at = (c0, g0, d0);
-            // Fractional widths off: the word spaces take the slack, so the letters keep their
-            // whole-pixel advances; a line without one moves its letters by whole pixels.
-            let spread = if env.whole_pixel.is_some() { justify_spaces(out, at, &state.owners, env.vertical, slack, env.text) } else { 0.0 };
+            // The word spaces take the slack, so the letters of a word keep their distances; a
+            // line without one (a single word, a script without spaces) moves its letters.
+            let spread = justify_spaces(out, at, &state.owners, env.vertical, slack, env.text);
             state.extra += if spread > 0.0 { spread } else { justify_line(out, at, &state.owners, env.vertical, slack, env.whole_pixel) };
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
@@ -1079,7 +1106,15 @@ impl Para<'_> {
             if r.end == self.lead() && r.end > self.prefix.len() {
                 content_x = Some(if c.is_rtl() { cx } else { cx + a });
             }
-            if r.end > self.lead() || self.lead() == 0 {
+            if self.is_soft_hyphen(&r) {
+                // The hyphen drawn where it ends the line belongs to the letter before it.
+                let at = self.map_offset(r.start);
+                if self.hyphens.end_width(at).is_some()
+                    && let Some(owner) = out.clusters.last_mut().filter(|o| o.line == lc.line_index && o.range.end == at)
+                {
+                    owner.advance += a;
+                }
+            } else if r.end > self.lead() || self.lead() == 0 {
                 out.clusters.push(ClusterInfo {
                     range: self.map_offset(r.start)..self.map_offset(r.end),
                     x: cx,
@@ -1109,29 +1144,76 @@ impl Para<'_> {
         let mut cursor = state.cursors.iter_mut().find(|c| c.run == run.index());
         for g in gr.glyphs() {
             let source_range = cursor.as_deref().and_then(|c| c.glyph_range.get(c.emitted)).cloned().unwrap_or_default();
-            state.owners.glyphs.push(cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied());
+            // Read before `before_glyph` moves the cursor; recorded only if the glyph is drawn.
+            let mut slot = cursor.as_deref().and_then(|c| c.glyph_slot.get(c.emitted)).copied();
             if let Some(c) = cursor.as_deref_mut() {
                 c.before_glyph(lc.kern_px, &mut state.extra);
             }
+            let mut id = g.id;
+            let mut range = self.map_offset(source_range.start)..self.map_offset(source_range.end);
+            let is_hyphen = self.is_soft_hyphen(&source_range);
+            if is_hyphen {
+                // A soft hyphen draws a hyphen where it ends the line, and nothing elsewhere. The
+                // hyphen belongs to the character before it: it moves with that cluster when the
+                // line is stretched, as the soft hyphen's own slot has no cluster.
+                let hyphen =
+                    self.hyphens.end_width(range.start).and_then(|_| super::hyphen::hyphen_glyph(run.font(), run.normalized_coords(), run.font_size()));
+                // The line's clusters are the last ones of `out.clusters`, one owner slot each.
+                let line_start = out.clusters.len().saturating_sub(state.owners.clusters.len());
+                let owner = out
+                    .clusters
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .take_while(|(_, c)| c.line == lc.line_index)
+                    .find(|(_, c)| c.range.end == range.start)
+                    .map(|(i, c)| (c.range.clone(), i.checked_sub(line_start).and_then(|i| state.owners.clusters.get(i)).copied()));
+                match (hyphen, owner) {
+                    (Some((gid, _)), Some((owner, owner_slot))) => {
+                        (id, range) = (gid, owner);
+                        slot = owner_slot;
+                    }
+                    _ => {
+                        state.extra += g.advance * (hs - 1.0);
+                        pen += g.advance;
+                        continue;
+                    }
+                }
+            }
+            // Under upright letters the hyphen is turned, its stroke centred under the last letter.
+            // Letters turned along the column share their baseline with it. A hyphen set upright
+            // after such a letter (its own class is the soft hyphen's, not the letter's, as with a
+            // turned halfwidth letter in an upright run) turns with the letter too.
+            let owner_turned = is_hyphen && state.vinfo.last().is_some_and(|v| !v.upright);
+            let turned = if is_hyphen && class == VClass::Upright as u8 && !owner_turned {
+                vm.as_ref().map(|v| (v, last_letter_middle(out, &state.vinfo, self.env.styles)))
+            } else {
+                None
+            };
+            let turned = turned.map(|(v, letter)| {
+                let stretch = self.env.styles.get(gr.style().brush.0 as usize).map_or(1.0, |s| s.vertical_scale);
+                v.ink_middle(id).unwrap_or(0.0) * if stretch > 0.0 { stretch } else { 1.0 } - letter
+            });
             out.glyphs.push(PlacedGlyph {
                 face,
-                id: g.id,
+                id,
                 x: lc.dx + pen + g.x + state.extra,
                 y: lc.baseline + g.y,
                 style: gr.style().brush.0,
                 orient: GlyphOrient::Horizontal,
                 line_center: None,
             });
-            out.glyph_ranges.push(self.map_offset(source_range.start)..self.map_offset(source_range.end));
+            out.glyph_ranges.push(range);
+            state.owners.glyphs.push(slot);
             if let Some(v) = &vm {
-                let upright = class == 1 || (class == 2 && !plain.contains(&g.id));
+                let upright = turned.is_none() && !owner_turned && (class == 1 || (class == 2 && !plain.contains(&g.id)));
                 state.vinfo.push(VGlyph {
                     upright,
                     advance: g.advance * hs,
                     origin: if upright { v.origin(g.id) } else { 0.0 },
                     // Rotated text is centred on the column: its baseline sits
                     // (ascent − descent) / 2 from the centre line.
-                    centre: (rm.ascent - rm.descent) * 0.5,
+                    centre: turned.unwrap_or((rm.ascent - rm.descent) * 0.5),
                 });
             }
             state.extra += g.advance * (hs - 1.0);
