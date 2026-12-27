@@ -20,7 +20,7 @@ use craft::ui::value_drag::Slider;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{DocId, PhotocraftApp};
+use crate::PhotocraftApp;
 
 /// Timeline panel view state: the playback clock. Whether the panel is open is the workspace's.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -28,10 +28,11 @@ pub struct TimelineUi {
     /// Drives playback; the playhead follows its position while it runs.
     #[serde(skip)]
     clock: PlaybackClock,
-    /// The document Play was pressed on. The clock is the app's, so playback ends when another document is the
-    /// active one: it would move that document's playhead.
+    /// The document Play was pressed on, by its [`photocraft_engine::Session::document_serial`]. The clock is the app's,
+    /// so playback ends when another document is the active one, also a copy of the closed one opened again: it would
+    /// move that document's playhead.
     #[serde(skip)]
-    doc: Option<DocId>,
+    doc: Option<u64>,
 }
 
 /// `PlaybackClock` has no equality; two states are equal when both play or both are stopped.
@@ -70,7 +71,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let tl = app.session.active().and_then(|d| d.doc.timeline.clone());
     let mut act: Option<(&'static str, Value)> = None;
-    let Some(tl) = tl else {
+    let Some(mut tl) = tl else {
         app.ui.timeline.clock.stop(now);
         let refused = app.session.disabled_reason("timeline.create");
         Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
@@ -88,7 +89,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     };
 
-    let doc = app.session.active().map(|d| d.doc.id);
+    let doc = app.session.active().and_then(|d| app.session.document_serial(d.doc.id));
     if app.ui.timeline.playing() && app.ui.timeline.doc != doc {
         stop(app);
     }
@@ -122,6 +123,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = app.run("timeline.setFrame", json!({ "frame": frame as u64 }));
     }
     let current = frame_from_clock.unwrap_or(current);
+    // The rows below show the frame the playhead is on now, not the one before the clock moved it.
+    tl.current = current.max(0) as usize;
 
     let playing = app.ui.timeline.playing();
     let mut stop = false;
@@ -369,6 +372,23 @@ mod tests {
         let before = frame(&h);
         let seen = watch(&mut h, 12);
         assert!(seen.iter().all(|at| *at == before), "the other document's playhead stays where it is: {seen:?}");
+        assert!(!h.state().ui.timeline.playing(), "and nothing plays");
+    }
+
+    /// The same document closed and opened again between two passes keeps its id, but it is not the one Play was
+    /// pressed on.
+    #[test]
+    fn playback_ends_when_the_document_is_closed_and_opened_again() {
+        let mut h = playing_panel(0.05);
+        watch(&mut h, 6);
+        let app = h.state_mut();
+        let doc = (*app.session.active().unwrap().doc).clone();
+        let index = app.session.documents().iter().position(|d| d.doc.id == doc.id).unwrap();
+        app.session.close(index);
+        app.session.add_document(doc, None);
+        let before = frame(&h);
+        let seen = watch(&mut h, 12);
+        assert!(seen.iter().all(|at| *at == before), "the opened document's playhead stays where it is: {seen:?}");
         assert!(!h.state().ui.timeline.playing(), "and nothing plays");
     }
 
