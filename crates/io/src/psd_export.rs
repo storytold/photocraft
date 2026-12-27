@@ -601,7 +601,15 @@ impl Ex<'_> {
             _ => adjust_map::Channels::Other,
         };
         let cged = raw.iter().find(|(k, _)| k == b"CgEd").map(|(_, d)| d.clone());
+        let mut kept_lookup_profile = false;
         let keep = raw.iter().any(|(k, d)| {
+            if k == b"clrL" && matches!(a, photocraft_doc::Adjustment::ColorLookup { .. }) {
+                return adjust_map::read_lookup(d).is_ok_and(|(saved, has_profile)| {
+                    let same = saved == *a;
+                    kept_lookup_profile = same && has_profile;
+                    same
+                });
+            }
             // A previously saved PhotoCraft v2 Photo Filter block may be 18 bytes.
             // It parses here, but Photoshop requires four-byte alignment, so repair
             // that legacy record on re-save rather than preserving the broken bytes.
@@ -611,6 +619,18 @@ impl Ex<'_> {
             let legacy_grdm = k == b"grdm" && adjust_map::is_unpadded_photocraft_gradient_map(d);
             !legacy_phfl && !legacy_grdm && adjust_map::ADJUSTMENT_KEYS.contains(&k) && adjust_map::parse(k, d, cged.as_deref(), channels) == *a
         });
+        // Photoshop can ignore a table without its compiled profile (#8839). A new or
+        // edited table writes only the LUT file. An unchanged block can lack a profile too.
+        if !kept_lookup_profile
+            && let photocraft_doc::Adjustment::ColorLookup { lut: Some(table), size, .. } = a
+            && *size <= 256
+            && photocraft_doc::adjust::lut3d_len(*size).is_some_and(|n| table.len() >= n)
+        {
+            self.warnings.push(format!(
+                "layer \"{}\": Color Lookup is saved without a compiled profile. Photoshop may ignore the effect. Export a flattened copy to preserve the appearance.",
+                l.name
+            ));
+        }
         // A Gradient Map whose stops are unchanged keeps the file's own block (stops in
         // the document's CMYK/Lab/Gray space, smoothness, method) with Reverse and Dither
         // updated in place.

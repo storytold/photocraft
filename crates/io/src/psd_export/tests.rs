@@ -491,6 +491,48 @@ fn photo_filter_version_3_is_kept_until_edited() {
     assert_eq!(density, 0.5);
 }
 
+/// #8839: the merged pixel and the embedded LUT can round-trip while another reader
+/// recomposes the editable layer without its effect. Only a kept profile avoids the warning.
+#[test]
+fn color_lookup_warns_when_the_export_lacks_a_profile() {
+    use craft_psd::descriptor::{Value, VersionedDescriptor};
+    use photocraft_doc::Adjustment;
+    let cube = craft_cms::lutfile::LutFile::from_fn("inverse", 2, |c| c.map(|v| 1.0 - v)).unwrap();
+    let lookup = Adjustment::ColorLookup { name: "inverse.cube".into(), size: 2, lut: Some(cube.data.into()), tetrahedral: false, dither: false, source: None };
+    let mut doc = Document::with_background("LUT", photocraft_geom::Size::new(1, 1), ColorMode::Rgb, SampleType::U16, photocraft_doc::Color::WHITE);
+    doc.layers.push(Layer::new("Inverse", LayerContent::Adjustment(lookup)));
+    let save = |doc: &Document, warn| {
+        let (file, warnings) = export_sized(doc, SIZED_LIMIT);
+        let count = warnings.iter().filter(|w| w.contains("Inverse") && w.contains("Color Lookup") && w.contains("profile")).count();
+        assert_eq!(count, usize::from(warn), "{warnings:?}");
+        file.layers().iter().find_map(|l| l.block(b"clrL")).unwrap().data.clone()
+    };
+    let mut block = save(&doc, true);
+    let reopen = |doc: &mut Document, bytes: &[u8]| {
+        let l = doc.layers.last_mut().unwrap();
+        l.content = LayerContent::Adjustment(adjust_map::parse(b"clrL", bytes, None, adjust_map::Channels::Rgb));
+        l.psd_blocks = vec![(*b"clrL", bytes.to_vec().into())];
+    };
+    reopen(&mut doc, &block);
+    assert_eq!(save(&doc, true), block);
+
+    // A synthetic marker stands in for the opaque compiled profile. Saving an edit
+    // must not mistake that old profile for the one the edited table would need.
+    let (mut descriptor, _) = VersionedDescriptor::parse_prefix(&block[2..]).unwrap();
+    let (_, profile) = descriptor.descriptor.items.iter_mut().find(|(key, _)| key.is("profile")).unwrap();
+    *profile = Value::RawData(vec![1, 2, 3, 4]);
+    block.truncate(2);
+    block.extend(descriptor.to_bytes());
+    block.resize(block.len().next_multiple_of(4), 0);
+    reopen(&mut doc, &block);
+    assert_eq!(save(&doc, false), block);
+    let LayerContent::Adjustment(Adjustment::ColorLookup { lut: Some(lut), .. }) = &mut doc.layers.last_mut().unwrap().content else {
+        panic!("the LUT should be editable")
+    };
+    std::sync::Arc::make_mut(lut)[0] = 0.5;
+    assert_ne!(save(&doc, true), block);
+}
+
 #[test]
 fn light_adjustment_is_kept_verbatim_and_warned() {
     // #6542: Photoshop 2026's Light layer is a `brit` block whose `CgEd` descriptor carries
