@@ -5455,6 +5455,27 @@ fn close_save_false_discards_and_saves_as_dont_save() {
     assert!(matches!(d.get("Svng"), Some(D::Enumerated { type_id, value }) if type_id.is("YsN ") && value.is("N   ")), "{:?}", d.get("Svng"));
 }
 
+#[test]
+fn add_noise_string_distributions_map_and_save_as_codes() {
+    for (event, distribution, code) in [("addNoise", "gaussian", "Gsn "), ("AdNs", "uniform", "Unfr")] {
+        let d = desc("null").with("Dstr", enm("Dstr", distribution)).with("Nose", pct(12.5)).with("Mnch", D::Boolean(true)).with("FlRs", D::Integer(7));
+        let loaded = mapped_recording(event, d);
+        let ActionStep { command, params } = &loaded.actions[0].steps[0];
+        assert_eq!(command, "filter.noise.addNoise");
+        assert_eq!(params["distribution"], distribution);
+        assert_eq!(params["amount"].as_f64(), Some(12.5));
+        assert_eq!(params["monochromatic"], true);
+        assert_eq!(params["seed"].as_f64(), Some(7.0));
+        let (_, saved) = events::event_and_descriptor(command, params).unwrap();
+        assert!(matches!(saved.get("Dstr"), Some(D::Enumerated { value, .. }) if value.is(code)));
+        let (bytes, skipped) = export("Noise", &[&loaded.actions[0]], &[], false).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(import(&bytes).unwrap().actions[0].steps, loaded.actions[0].steps);
+    }
+    let unknown = mapped_recording("addNoise", desc("null").with("Dstr", enm("Dstr", "unknown")));
+    assert_eq!(unknown.actions[0].steps[0].command, PHOTOSHOP_STEP);
+}
+
 /// Lab Photo Filter colours use the CMS conversion and remain mapped after saving as RGB.
 #[test]
 fn mapped_lab_photo_filter_imports_and_round_trips() {
