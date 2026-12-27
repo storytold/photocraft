@@ -665,6 +665,9 @@ fn warp_layer_inner(
     {
         vm.path = crate::vector_cmds::map_path(&vm.path, None, Some(w))?;
     }
+    if matches!(l.content, LayerContent::Smart(_)) {
+        crate::smart_cmds::clear_record_warp(l);
+    }
     Ok(())
 }
 
@@ -1303,8 +1306,11 @@ enum Pixels {
 /// Gives smart object `id` the warp `out`: one history step `label`.
 fn store_warp(s: &mut Session, label: &str, id: LayerId, out: &Warp, pixels: Pixels) -> Result<()> {
     s.edit(label, |doc, _| {
-        if let Some(Layer { content: LayerContent::Smart(sm), .. }) = doc.layer_mut(id) {
+        if let Some(layer) = doc.layer_mut(id)
+            && let LayerContent::Smart(sm) = &mut layer.content
+        {
             sm.warp = Some(out.clone());
+            crate::smart_cmds::clear_record_warp(layer);
         }
         if pixels != Pixels::Keep {
             let refreshed = crate::smart_cmds::refresh(doc, id)?;
@@ -1468,8 +1474,11 @@ fn grid(s: &mut Session, p: &Value) -> Result<Value> {
     });
     let out = resize_warp(&w, columns, rows);
     s.edit("Warp Grid", |doc, _| {
-        if let Some(Layer { content: LayerContent::Smart(sm), .. }) = doc.layer_mut(id) {
+        if let Some(layer) = doc.layer_mut(id)
+            && let LayerContent::Smart(sm) = &mut layer.content
+        {
             sm.warp = Some(out.clone());
+            crate::smart_cmds::clear_record_warp(layer);
         }
         crate::smart_cmds::refresh(doc, id).map(|_| ())
     })?;

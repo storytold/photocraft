@@ -268,6 +268,27 @@ pub fn rebase_sold_size(raw: &[u8], size: (f64, f64)) -> Option<Vec<u8>> {
     Some(pad4(out))
 }
 
+/// Clears any stored warp (`warp` → `warpNone`, dropping `quiltWarp`) on an existing `SoLd`/`SoLE`
+/// block while preserving all other placed-layer metadata (such as `PgNm`, `totalPages`, `Crop`,
+/// linked-file ids, and `Sz  `). Returns `None` when `raw` is not a valid `soLD` block or already
+/// stores no warp (`quiltWarp` absent and `warp` absent or readable as `None`).
+pub fn clear_sold_warp(raw: &[u8]) -> Option<Vec<u8>> {
+    let placed = super::parse_sold(raw)?;
+    let has_quilt = get_desc(&placed.descriptor, "quiltWarp").is_some();
+    let warp_already_none = get_desc(&placed.descriptor, "warp").is_none_or(|w| matches!(crate::blocks::warp_of(w), Some(None)));
+    if !has_quilt && warp_already_none {
+        return None;
+    }
+    let mut d = placed.descriptor;
+    let size = stored_size(&d).unwrap_or((1.0, 1.0));
+    let mut ignored = Vec::new();
+    set(&mut d, "warp", warp_desc(None, size, &mut ignored));
+    d.items.retain(|(k, _)| !k.is("quiltWarp"));
+    let mut out = raw[..8].to_vec();
+    out.extend(VersionedDescriptor::new(d).to_bytes());
+    Some(pad4(out))
+}
+
 /// `PlLd` block data (`plcL` version 3): the legacy placed-layer record Photoshop writes next to
 /// `SoLd`. It has no split warp: it stores none, its corners framed by the source rect.
 pub fn plld_bytes(s: &PlacedSpec<'_>, warnings: &mut Vec<String>) -> Vec<u8> {

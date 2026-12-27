@@ -558,6 +558,33 @@ pub(super) fn rebase_placed_blocks(blocks: &mut [([u8; 4], Arc<Vec<u8>>)], old_r
     }
 }
 
+/// Clears any stored PSD warp (`warp` → `warpNone`, dropping `quiltWarp`) on `layer`'s smart
+/// object record (`psd_raw`) and retained `SoLd`/`SoLE` blocks while keeping all other
+/// placed-layer metadata (`PgNm`, `totalPages`, `Crop`, linked-file ids, `Sz  `). Called when
+/// Reset Transforms or a Warp edit replaces or removes the layer's warp so a previously unreadable
+/// PSD warp is neither reported again nor written back on PSD export (#34373).
+pub(crate) fn clear_record_warp(layer: &mut Layer) {
+    let mut old_raw = None;
+    let mut new_raw = None;
+    if let LayerContent::Smart(sm) = &mut layer.content {
+        old_raw = sm.psd_raw.clone();
+        if let Some(cleared) = sm.psd_raw.as_ref().and_then(|raw| photocraft_io::smart_map::clear_sold_warp(raw)) {
+            let arc = Arc::new(cleared);
+            sm.psd_raw = Some(arc.clone());
+            new_raw = Some(arc);
+        }
+    }
+    for (_, data) in layer.psd_blocks.iter_mut().filter(|(key, _)| matches!(key, b"SoLd" | b"SoLE")) {
+        if let (Some(old), Some(new)) = (old_raw.as_ref(), new_raw.as_ref())
+            && Arc::ptr_eq(data, old)
+        {
+            *data = new.clone();
+        } else if let Some(cleared) = photocraft_io::smart_map::clear_sold_warp(data) {
+            *data = Arc::new(cleared);
+        }
+    }
+}
+
 /// [`rebase_placed_blocks`] after a redraw that may have rebased `old_raw`, the record before it.
 pub(super) fn follow_rebased_record(blocks: &mut [([u8; 4], Arc<Vec<u8>>)], old_raw: Option<&Arc<Vec<u8>>>, sm: &SmartObject) {
     let (Some(old), Some(new)) = (old_raw, sm.psd_raw.as_ref()) else { return };

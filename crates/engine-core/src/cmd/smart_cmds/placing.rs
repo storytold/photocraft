@@ -199,7 +199,9 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // the item enabled and changes nothing, adding no History state (#18286), so the document's
     // changed flag stays as it was too. Checked after the refusals the step has always made (a filter
     // it can't apply, a layer locked in place), which stay as they were.
-    if sm.warp.is_none() && sm.perspective.is_none() && sm.transform.m[..4] == [1.0, 0.0, 0.0, 1.0] {
+    let has_unreadable_warp =
+        sm.warp.is_none() && sm.psd_raw.as_ref().is_some_and(|raw| photocraft_io::blocks::placed_warp_unreadable(b"SoLd", raw.as_slice()));
+    if sm.warp.is_none() && !has_unreadable_warp && sm.perspective.is_none() && sm.transform.m[..4] == [1.0, 0.0, 0.0, 1.0] {
         if crate::transform_cmds::locked_for_transform(&st.doc, id) {
             let name = st.doc.layer(id).map_or("", |l| l.name.as_str());
             return Err(other(format!("layer \"{name}\" is locked")));
@@ -260,8 +262,8 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // `new ∘ old⁻¹ ∘ old` only lands on the reset map to within float noise, and could leave a
         // Distort placement behind as a nearly affine one: store the exact map. Resetting also
         // establishes source-pixel coordinates (`preview_frame_box` or `source_box`), so rebase
-        // `Sz  ` on every retained PSD placed block (`psd_raw` and `SoLd`/`SoLE` in `psd_blocks`)
-        // without discarding source-selection metadata (`PgNm`, `Crop`, etc.).
+        // `Sz  ` and clear any stored warp on every retained PSD placed block (`psd_raw` and
+        // `SoLd`/`SoLE` in `psd_blocks`) without discarding source-selection metadata (`PgNm`, `Crop`, etc.).
         let size = (x1 - x0, y1 - y0);
         if let Some(layer) = doc.layer_mut(id) {
             let mut new_raw = None;
@@ -271,6 +273,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 new_raw = sm.psd_raw.clone();
             }
             super::contents::rebase_placed_blocks(&mut layer.psd_blocks, old_raw.as_ref(), new_raw.as_ref(), size);
+            super::contents::clear_record_warp(layer);
         }
         Ok(json!({"layer": id.0, "transform": to.m}))
     })

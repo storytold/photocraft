@@ -1125,3 +1125,105 @@ fn embed_all_linked_reports_copies_with_an_unreadable_psd_warp() {
     assert_one_warp_line_per_copy(&out, &folds);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// #34373: Reset Transforms clears a copy's unreadable PSD warp and re-renders it flat, so
+/// Replace Contents and Save Contents must stop reporting that copy while still reporting any
+/// sibling whose unreadable warp was not reset; Undo restores the unreadable warp and note.
+#[test]
+fn reset_transforms_clears_unreadable_psd_warp_note_for_that_copy_only() {
+    let dir = std::env::temp_dir().join(format!("pcraft-34373-reset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut s, _, folds, design) = unreadable_warp_copies();
+    assert_eq!(folds.len(), 2, "both copies keep their name");
+    let (reset_id, kept_id) = (folds[0], folds[1]);
+
+    // Resetting copy 1 clears its unreadable warp in one history step even when its affine part
+    // is identity; a second reset is then a no-op.
+    let before_steps = s.active().unwrap().history.entries().len();
+    s.execute("layer.smartObjects.resetTransform", json!({"layer": reset_id})).unwrap();
+    let after_first = s.active().unwrap().history.entries().len();
+    assert_eq!(after_first, before_steps + 1, "resetting an unreadable warp adds one history step");
+    s.execute("layer.smartObjects.resetTransform", json!({"layer": reset_id})).unwrap();
+    assert_eq!(s.active().unwrap().history.entries().len(), after_first, "a second reset is a no-op");
+
+    // `psd_raw` stays attached (keeping non-warp placed metadata) with the unreadable warp gone.
+    let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(photocraft_doc::LayerId(reset_id)).unwrap().content else { panic!("smart") };
+    let raw = sm.psd_raw.as_ref().expect("psd_raw stays retained after Reset Transforms");
+    assert!(!photocraft_io::blocks::placed_warp_unreadable(b"SoLd", raw.as_slice()));
+
+    // Save Contents warns only on the sibling copy whose warp was not reset.
+    s.execute("layer.smartObjects.editContents", json!({"layer": design})).unwrap();
+    let saved = s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_eq!(saved["updated"], true, "{saved}");
+    assert_one_warp_line_per_copy(&saved, &[kept_id]);
+    s.execute("file.close", json!({})).unwrap();
+
+    // Undo Save Contents (which detached `kept_id`), leaving Reset Transforms in place on `reset_id`,
+    // then verify Replace Contents warns only on `kept_id`.
+    s.execute("edit.undo", json!({})).unwrap();
+    let png_path = dir.join("design.png");
+    let png = Document::with_background(
+        "d",
+        photocraft_geom::Size::new(72, 52),
+        photocraft_color::ColorMode::Rgb,
+        photocraft_color::SampleType::U8,
+        photocraft_color::Color::rgba(0.0, 0.0, 1.0, 1.0),
+    );
+    std::fs::write(&png_path, photocraft_io::export(&png, "png", &Default::default()).unwrap().bytes).unwrap();
+    let replaced = s.execute("layer.smartObjects.replaceContents", json!({"layer": design, "path": png_path.to_str().unwrap()})).unwrap();
+    assert_one_warp_line_per_copy(&replaced, &[kept_id]);
+
+    // Undoing Replace Contents and Reset Transforms restores copy 1's unreadable warp and note.
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let replaced_after_undo = s.execute("layer.smartObjects.replaceContents", json!({"layer": design, "path": png_path.to_str().unwrap()})).unwrap();
+    assert_one_warp_line_per_copy(&replaced_after_undo, &folds);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// #34373: Embed All Linked and PSD re-export also omit the unreadable-warp note for a copy
+/// cleared by Reset Transforms or replaced via Warp, while still warning on the untouched copy.
+#[test]
+fn embed_all_linked_and_psd_roundtrip_omit_reset_or_rewarped_copy() {
+    let dir = std::env::temp_dir().join(format!("pcraft-34373-embed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut s, _, folds, design) = unreadable_warp_copies();
+    let (reset_id, kept_id) = (folds[0], folds[1]);
+
+    s.execute("layer.smartObjects.resetTransform", json!({"layer": reset_id})).unwrap();
+
+    // PSD export of the reset copy writes `warpNone` rather than the cleared unreadable warp.
+    let reexported = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    let reopened = photocraft_io::import("after-reset.psd", &reexported).unwrap();
+    let on_reopen: Vec<&String> = reopened.warnings.iter().filter(|w| w.contains("warp could not be read")).collect();
+    assert_eq!(on_reopen.len(), 1, "only the un-reset copy still has an unreadable warp on reopen: {:?}", reopened.warnings);
+
+    // Embed All Linked warns only on the copy that was not reset.
+    let doc = &s.active().unwrap().doc;
+    let LayerContent::Smart(sm) = &doc.layer(photocraft_doc::LayerId(design)).unwrap().content else { panic!("smart") };
+    let (name, bytes) = source_bytes(&doc.metadata, &sm.source).unwrap();
+    let path = dir.join(name).to_str().unwrap().to_string();
+    std::fs::write(&path, &*bytes).unwrap();
+    let smart_ids: Vec<_> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).collect();
+    s.edit("link to the file", |doc, _| {
+        for &id in &smart_ids {
+            let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart") };
+            sm.source = SmartSource::Linked { path: path.clone() };
+        }
+        Ok(())
+    })
+    .unwrap();
+    let out = s.execute("layer.smartObjects.embedAllLinked", json!({})).unwrap();
+    assert_one_warp_line_per_copy(&out, &[kept_id]);
+
+    // Replacing a copy's warp with a readable warp and then clearing it via `edit.transform.warp`
+    // also leaves no stale unreadable PSD warp behind.
+    let (mut s2, _, folds2, design2) = unreadable_warp_copies();
+    s2.execute("edit.transform.warp", json!({"layer": folds2[0], "style": "arc", "bend": 20})).unwrap();
+    s2.execute("edit.transform.warp", json!({"layer": folds2[0], "style": "none"})).unwrap();
+    s2.execute("layer.smartObjects.editContents", json!({"layer": design2})).unwrap();
+    let saved2 = s2.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert_one_warp_line_per_copy(&saved2, &[folds2[1]]);
+
+    std::fs::remove_dir_all(&dir).ok();
+}
