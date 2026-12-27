@@ -335,9 +335,19 @@ pub struct Merged {
     pub stops: f64,
 }
 
-/// Merges aligned exposures (`w × h` each) into a radiance map. The base exposure anchors
-/// the midtones. Short brackets with a dark base get extra shadow and highlight contrast.
+/// Merges aligned exposures (`w × h` each) into a radiance map with a uniform gain.
+/// Keep this path for camera metadata and estimated exposures.
 pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> Merged {
+    merge_impl(w, h, imgs, opts, false)
+}
+
+/// Merge a manually specified EV bracket. On short brackets with a dark base, anchor
+/// the midtones and recover contrast in the shadows and highlights (#14021).
+pub fn merge_manual(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> Merged {
+    merge_impl(w, h, imgs, opts, true)
+}
+
+fn merge_impl(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions, manual: bool) -> Merged {
     let p = imgs.len();
     let log_dt: Vec<f64> = opts.exposures.iter().map(|e| e.max(1e-12).ln()).collect();
     let well = |im: &[[f32; 4]]| im.iter().step_by(3).filter(|q| (0.1..0.9).contains(&luma(**q))).count();
@@ -472,7 +482,7 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
     // Keep supplied response curves and wider, unmeasured brackets on the linear path.
     let middle = (log_dt[order[(p - 1) / 2]] + log_dt[mid]) * 0.5;
     let gap = middle - log_dt[base];
-    let contrast = if opts.response.is_none() && opts.exposures[order[p - 1]] <= 16.0 * opts.exposures[order[0]] {
+    let contrast = if manual && opts.response.is_none() && opts.exposures[order[p - 1]] <= 16.0 * opts.exposures[order[0]] {
         (gap / (2.0 * std::f64::consts::LN_2)).clamp(0.0, 1.0)
     } else {
         0.0

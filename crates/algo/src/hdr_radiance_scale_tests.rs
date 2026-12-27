@@ -26,7 +26,7 @@ fn bracket(remove_ghosts: bool) -> Vec<[f32; 4]> {
     let frames = [0.25, 1.0, 4.0].map(shot);
     let refs = frames.each_ref().map(Vec::as_slice);
     let opts = MergeOptions { exposures: vec![0.25, 1.0, 4.0], remove_ghosts, ghost_base: None, response: None };
-    merge(W, H, &refs, &opts).px
+    merge_manual(W, H, &refs, &opts).px
 }
 
 #[test]
