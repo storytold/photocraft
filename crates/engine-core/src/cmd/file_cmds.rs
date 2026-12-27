@@ -49,6 +49,12 @@ pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
 pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
+
+/// Whether a document created now starts with Content Credentials on: Preferences › History & Content Credentials ›
+/// Document Settings is "Enable for new and saved documents" (#16838).
+pub fn new_document_credentials(s: &Session) -> bool {
+    s.prefs().history_log.content_credentials.document == crate::prefs::CredentialsDocuments::All
+}
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use info_gps::{GPS_FIELDS, gps_data};
@@ -69,8 +75,8 @@ pub use paths::openable_name;
 pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
-    extension, holds, holds_at, is_openable_image, is_template, layered_extension, list_images, losses_at, mockup_export_loses_editability,
-    portable_device_name, same_destination, same_file, same_kept_destination, saves_in_place, template_name, untitled_name,
+    extension, holds, holds_at, holds_layers, is_openable_image, is_template, layered_extension, list_images, loses_content_credentials, losses_at,
+    mockup_export_loses_editability, portable_device_name, same_destination, same_file, same_kept_destination, saves_in_place, template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
@@ -180,7 +186,23 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.before.saved = self.doc.canvas_state;
         renamed
+    }
+
+    /// Completes a copy of the document in canvas state `written`, written to `path`. One over the document's own file
+    /// changes the canvas Revert goes back to, and nothing else: the document stays as unsaved as it was. The state is
+    /// the one of the document that was written, which an edit since may have left.
+    pub fn copied_to(&mut self, path: &str, written: photocraft_doc::CanvasState) {
+        if self.path.as_deref().is_some_and(|own| same_file(path, own)) {
+            self.own_file_rewritten(written);
+        }
+    }
+
+    /// [`Self::copied_to`] for a caller that knows the copy went over the document's own file, as one does whose paths
+    /// are not the file system's.
+    pub fn own_file_rewritten(&mut self, written: photocraft_doc::CanvasState) {
+        self.before.saved = written;
     }
 
     /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] changes outside history.
@@ -321,6 +343,77 @@ fn remember_fit_image(s: &mut Session, p: &Value) {
     }
 }
 
+pub(crate) const SET_CONTENT_CREDENTIALS: &str = "file.setContentCredentials";
+
+/// The document index and setting a `file.setContentCredentials` call names, or why it is refused.
+fn content_credentials_request(s: &Session, p: &Value) -> Result<(usize, bool)> {
+    let bad = |msg: String| EngineError::BadParams { cmd: SET_CONTENT_CREDENTIALS.into(), msg };
+    let on = p.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad("`enabled` must be true or false".into()))?;
+    let index = match p.get("document") {
+        None | Some(Value::Null) => s.active_index().ok_or(EngineError::NoDocument)?,
+        Some(v) => v.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad("`document` must be an index".into()))?,
+    };
+    let st = s.documents().get(index).ok_or_else(|| bad(format!("no document {index}")))?;
+    // A running job applies its result only to the document it started on. The dispatcher leaves this check to the
+    // command (`independent_of_document`), since it may name another document than the active one.
+    if s.job_locks(st.doc.id) {
+        return Err(EngineError::Disabled(
+            SET_CONTENT_CREDENTIALS.into(),
+            "a command is still running on this document; wait for it to finish or cancel it (Esc)".into(),
+        ));
+    }
+    Ok((index, on))
+}
+
+/// `file.setContentCredentials` (#27779): turns Content Credentials on or off for one open document. No history step, so
+/// every state and snapshot of the document gets the setting too and Undo or Redo can't bring the other one back. The
+/// setting is saved with a `.pcraft`, so a change leaves the document modified.
+fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
+    let (index, on) = content_credentials_request(s, p)?;
+    let st = s.documents().get(index).ok_or(EngineError::NoDocument)?;
+    let (id, before) = (st.doc.id, st.doc.clone());
+    let reply = json!({"document": index, "contentCredentials": on});
+    // States that share a document go on sharing it.
+    let mut switched: std::collections::HashMap<*const Document, Arc<Document>> = std::collections::HashMap::new();
+    let held = st.history.documents().chain(st.type_steps.documents()).chain(st.snapshots().iter().map(|snap| &snap.doc));
+    for doc in held.chain(crate::action_history::documents(s, id)).chain([&before]) {
+        if doc.content_credentials != on {
+            switched.entry(Arc::as_ptr(doc)).or_insert_with(|| {
+                let mut new = Document::clone(doc);
+                new.content_credentials = on;
+                Arc::new(new)
+            });
+        }
+    }
+    // A state can still have the other setting while the document has this one: Revert reloads what the file says.
+    if switched.is_empty() {
+        return Ok(reply);
+    }
+    let replacement = |doc: &Arc<Document>| switched.get(&Arc::as_ptr(doc)).cloned();
+    let st = s.document_mut(id).ok_or(EngineError::NoDocument)?;
+    if let Some(new) = replacement(&before) {
+        *st.doc_mut() = new;
+    }
+    st.history.replace_documents(replacement);
+    st.type_steps.replace_documents(replacement);
+    for snap in st.snapshots_mut() {
+        if let Some(new) = replacement(&snap.doc) {
+            snap.doc = new;
+        }
+    }
+    if before.content_credentials != on {
+        // A floating selection goes on floating: only the setting changed under it.
+        let floats = crate::float_cmds::floating(st).is_some();
+        st.bump_view_revision(false);
+        let revision = st.revision;
+        if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
+            piece.revision = revision;
+        }
+    }
+    crate::action_history::replace_documents(s, id, replacement);
+    Ok(reply)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     macro_rules! spec {
         ($id:expr, $label:expr, $menu:expr, $sc:expr, $params:expr, $enabled:expr, $run:expr) => {
@@ -355,6 +448,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 .ok_or_else(|| EngineError::BadParams { cmd: "file.revealInFinder".into(), msg: format!("document {i} has no saved file") })?;
             crate::layer_menu_cmds::reveal(&path, p.get("dryRun").and_then(Value::as_bool).unwrap_or(false))
         }),
+        // The document tab's menu (#27779): the flag of the document it names, open but maybe not active.
+        spec!(
+            SET_CONTENT_CREDENTIALS,
+            "Content Credentials",
+            &[],
+            None,
+            r##"{"document":index? (default active),"enabled":bool} (Content Credentials on or off for that document; no history step)"##,
+            has_doc,
+            set_content_credentials
+        ),
         spec!("file.revert", "Revert", &["File"], Some("F12"), "{} (reloads the saved file as one undoable step)", can_revert, |s, _| revert(s)),
         spec!(
             "file.saveACopy",
@@ -402,7 +505,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Embedded…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
+            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
             can_place,
             |s, p| place(s, p, false)
         ),
@@ -411,7 +514,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Linked…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
+            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
             can_place,
             |s, p| place(s, p, true)
         ),
@@ -530,7 +633,7 @@ pub fn specs() -> Vec<CommandSpec> {
             new_guide_layout
         ),
         spec!("view.newGuidesFromShape", "New Guides From Shape", &["View"], None, r##"{"layer":id?}"##, has_shape, guides_from_shape),
-        spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", has_doc, |s, _| clear_canvas_guides(s)),
+        spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, _| clear_canvas_guides(s)),
     ]
 }
 

@@ -7,7 +7,7 @@
 
 use craft::behavior::geometry::quad::BoxAllow;
 use craft::behavior::kurbo::{Point, Rect};
-use craft::draw::ui::transform::{ApplyBy, TransformOverlay, TransformSession};
+use craft::draw::ui::transform::{ApplyBy, TransformOverlay, TransformPreset, TransformSession};
 use craft::imaging::ui::selection::{PointMap, SelectionOverlay};
 
 use crate::PhotocraftApp;
@@ -52,7 +52,8 @@ pub(crate) fn begin(app: &mut PhotocraftApp, offset: [i32; 2]) -> bool {
     let session = TransformSession::<()>::new(Rect::new(x0, y0, x1, y1))
         .allow(BoxAllow::new(true, false, false).with_warp(false))
         .settings(&crate::transform_tool::settings(app), crate::transform_tool::default_interpolation(app));
-    app.ui.cam_transform = Some(CamTransform { document, revision, offset, session });
+    let id = app.ui.alloc_id();
+    app.ui.cam_transform = Some(CamTransform { document, revision, id, offset, session });
     app.ui.status = crate::i18n::fmt(tl!("Scale or rotate the moved area, then press {key}"), &[("key", &crate::shortcuts::pretty("Enter"))]);
     app.ui.status_error = false;
     true
@@ -100,13 +101,26 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
     }
 }
 
+/// The box, while what it was made for is unchanged: the tool, the document and its edits.
+pub(crate) fn current(app: &PhotocraftApp) -> Option<&CamTransform> {
+    app.ui.cam_transform.as_ref().filter(|t| {
+        app.ui.tool == Tool::ContentAwareMove
+            && app.session.active().is_some_and(|st| st.doc.id.0 == t.document && st.revision == t.revision && st.doc.selection.is_some())
+    })
+}
+
 /// Drop the box when what it was made for changed: another tool, document or edit.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) {
-    let Some(t) = &app.ui.cam_transform else { return };
-    let valid = app.ui.tool == Tool::ContentAwareMove
-        && app.session.active().is_some_and(|st| st.doc.id.0 == t.document && st.revision == t.revision && st.doc.selection.is_some());
-    if !valid {
+    if active(app) && current(app).is_none() {
         cancel(app);
+    }
+}
+
+/// Turns or flips the box for the contextual task bar's buttons, as they do Free Transform's box.
+pub(crate) fn apply_preset(app: &mut PhotocraftApp, preset: TransformPreset) {
+    if let Some(t) = app.ui.cam_transform.as_mut() {
+        let preset = crate::transform_tool::on_screen(preset, t.session.state());
+        t.session.apply_grouped_preset(preset);
     }
 }
 

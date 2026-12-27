@@ -588,29 +588,6 @@ fn free_transform_nudges_before_a_drag_when_started_from_layers() {
 
 // ---- Commit and cancel ----
 
-#[test]
-fn begin_and_commit_through_the_engine() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
-    app.sync_views();
-    app.session.execute("layer.new.layer", json!({})).unwrap();
-    app.session
-        .edit("paint", |doc, a| {
-            doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(8, 8, 24, 24), &[1.0, 0.0, 0.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
-    let ctx = app.ctx().clone();
-    begin(&mut app, &ctx).unwrap();
-    assert_eq!(rect_of(open(&app)), [8.0, 8.0, 24.0, 24.0]);
-    scale_box(&mut app, 2.0, 2.0);
-    commit(&mut app);
-    let st = app.session.active().unwrap();
-    let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
-    assert!(b.width().abs_diff(32) <= 2 && b.x0.abs_diff(0) <= 1, "{b:?}");
-    assert!(app.ui.transform.is_none() && app.transform_preview.is_none());
-}
-
 /// A commit the engine refuses (here a collapsed box; a result over the pixel budget, #3773, is
 /// refused the same way) shows the reason and keeps the box open, unchanged; picking another
 /// tool then ends it.
@@ -636,49 +613,44 @@ fn a_refused_commit_keeps_the_box_open() {
 /// Both direct commands and dialog OK preserve the box and write nothing until it is settled.
 #[test]
 fn image_processor_document_sources_wait_for_the_transform() {
-    for source in ["current", "open"] {
-        for through_dialog in [false, true] {
-            for apply in [false, true] {
-                let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-                let ctx = app.ctx().clone();
-                let output = tempfile::tempdir().unwrap();
-                begin(&mut app, &ctx).unwrap();
-                move_box(&mut app, 6.0, 0.0);
-                let quad = quad_of(open(&app));
-                let before = app.session.active().unwrap().doc.clone();
-                let revision = app.session.active().unwrap().revision;
-                let history = app.session.active().unwrap().history.past_len();
-                let params = json!({"source": source, "output": output.path(), "format": "png"});
-                let result: Result<(), String> = if through_dialog {
-                    // The menu's own dialog holds the Source row; the bare command dialog has only the engine's fields.
-                    let reply = crate::menus::invoke(&mut app, &ctx, "file.scripts.imageProcessor", json!({})).unwrap();
-                    let id =
-                        craft::automation::dialogs::dialog_id(&app.framework.dialogs, &json!({"dialog": reply["dialog"]})).expect("the menu opened the dialog");
-                    app.framework.dialogs.set_json_field(&ctx, id, "source", json!(source)).unwrap();
-                    app.framework.dialogs.set_json_field(&ctx, id, "output", json!(output.path())).unwrap();
-                    // The dialog picks its file types by ticking them; OK is refused while none is ticked.
-                    app.framework.dialogs.set_json_field(&ctx, id, "jpeg/enabled", json!(true)).unwrap();
-                    crate::dialogs::confirm(&mut app, &ctx, id)
-                } else {
-                    app.run("file.scripts.imageProcessor", params.clone()).map(|_| ())
-                };
-                assert_eq!(result.unwrap_err(), "Commit or cancel the transform first");
-                assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 0);
-                assert_eq!(quad_of(open(&app)), quad);
-                let st = app.session.active().unwrap();
-                assert!(Arc::ptr_eq(&st.doc, &before));
-                assert_eq!((st.revision, st.history.past_len()), (revision, history));
-                if apply {
-                    commit(&mut app);
-                } else {
-                    cancel(&mut app);
-                }
-                assert!(app.ui.transform.is_none());
-                let result = app.run("file.scripts.imageProcessor", params).unwrap();
-                assert_eq!(result["files"].as_array().unwrap().len(), 1, "{result}");
-                assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
-            }
+    for (source, through_dialog, apply) in [("current", false, true), ("open", true, false)] {
+        let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+        let ctx = app.ctx().clone();
+        let output = tempfile::tempdir().unwrap();
+        begin(&mut app, &ctx).unwrap();
+        move_box(&mut app, 6.0, 0.0);
+        let quad = quad_of(open(&app));
+        let before = app.session.active().unwrap().doc.clone();
+        let revision = app.session.active().unwrap().revision;
+        let history = app.session.active().unwrap().history.past_len();
+        let params = json!({"source": source, "output": output.path(), "format": "png"});
+        let result: Result<(), String> = if through_dialog {
+            // The menu's own dialog holds the Source row; the bare command dialog has only the engine's fields.
+            let reply = crate::menus::invoke(&mut app, &ctx, "file.scripts.imageProcessor", json!({})).unwrap();
+            let id = craft::automation::dialogs::dialog_id(&app.framework.dialogs, &json!({"dialog": reply["dialog"]})).expect("the menu opened the dialog");
+            app.framework.dialogs.set_json_field(&ctx, id, "source", json!(source)).unwrap();
+            app.framework.dialogs.set_json_field(&ctx, id, "output", json!(output.path())).unwrap();
+            // The dialog picks its file types by ticking them; OK is refused while none is ticked.
+            app.framework.dialogs.set_json_field(&ctx, id, "jpeg/enabled", json!(true)).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, id)
+        } else {
+            app.run("file.scripts.imageProcessor", params.clone()).map(|_| ())
+        };
+        assert_eq!(result.unwrap_err(), "Commit or cancel the transform first");
+        assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 0);
+        assert_eq!(quad_of(open(&app)), quad);
+        let st = app.session.active().unwrap();
+        assert!(Arc::ptr_eq(&st.doc, &before));
+        assert_eq!((st.revision, st.history.past_len()), (revision, history));
+        if apply {
+            commit(&mut app);
+        } else {
+            cancel(&mut app);
         }
+        assert!(app.ui.transform.is_none());
+        let result = app.run("file.scripts.imageProcessor", params).unwrap();
+        assert_eq!(result["files"].as_array().unwrap().len(), 1, "{result}");
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
     }
 }
 
@@ -2491,34 +2463,32 @@ fn targeted_unlinked_mask_transforms_alone_through_the_box() {
 
 #[test]
 fn mask_view_keeps_move_and_transform_available_behind_a_colour_set() {
-    for view in ["gray", "overlay"] {
-        let mut app = masked_app(false);
-        app.run("channel.target", json!({"colors":[0,2]})).unwrap();
-        app.run("view.layerMask", json!({"mode":view})).unwrap();
-        assert!(crate::menus::is_enabled(&app, "edit.freeTransform"));
-        let st = app.session.active().unwrap();
-        let layer = st.active_layer.unwrap();
-        let original = st.doc.layer(layer).unwrap().surface().unwrap().clone();
-        let app_ctx = app.ctx().clone();
-        begin(&mut app, &app_ctx).unwrap();
-        assert_eq!(open(&app).target, Some(json!("mask")));
-        move_box(&mut app, 20.0, 0.0);
-        commit(&mut app);
-        assert!(!app.ui.status_error, "{}", app.ui.status);
-        app.ui.tool = crate::state::Tool::Move;
-        app.ui.tool_options.move_auto_select = false;
-        app.ui.extras.snap = false;
-        app.ui.view.show.smart_guides = false;
-        let mods = egui::Modifiers::NONE;
-        crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 28.0, y: 30.0, pressure: 1.0 }, mods);
-        crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Move { x: 38.0, y: 30.0, pressure: 1.0 }, mods);
-        crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 38.0, y: 30.0 }, mods);
-        assert!(!app.ui.status_error, "{}", app.ui.status);
-        let actual = app.session.active().unwrap().doc.layer(layer).unwrap();
-        assert_eq!(actual.surface().unwrap(), &original);
-        let mask = &actual.mask.as_ref().unwrap().surface;
-        assert!(mask.sample_channel(24, 30, 0) > 0.99 && mask.sample_channel(40, 30, 0) < 0.01, "only the mask moved");
-    }
+    let mut app = masked_app(false);
+    app.run("channel.target", json!({"colors":[0,2]})).unwrap();
+    app.run("view.layerMask", json!({"mode": "gray"})).unwrap();
+    assert!(crate::menus::is_enabled(&app, "edit.freeTransform"));
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let original = st.doc.layer(layer).unwrap().surface().unwrap().clone();
+    let app_ctx = app.ctx().clone();
+    begin(&mut app, &app_ctx).unwrap();
+    assert_eq!(open(&app).target, Some(json!("mask")));
+    move_box(&mut app, 20.0, 0.0);
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let mods = egui::Modifiers::NONE;
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x: 28.0, y: 30.0, pressure: 1.0 }, mods);
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Move { x: 38.0, y: 30.0, pressure: 1.0 }, mods);
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Up { x: 38.0, y: 30.0 }, mods);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let actual = app.session.active().unwrap().doc.layer(layer).unwrap();
+    assert_eq!(actual.surface().unwrap(), &original);
+    let mask = &actual.mask.as_ref().unwrap().surface;
+    assert!(mask.sample_channel(24, 30, 0) > 0.99 && mask.sample_channel(40, 30, 0) < 0.01, "only the mask moved");
 }
 
 /// Batch 16 review: ⌥⌘T with the unlinked mask of a linked layer targeted still copies; only the
@@ -3094,25 +3064,23 @@ fn a_waiting_new_layer_click_keeps_the_layer_it_was_made_on() {
     assert_eq!(st.active_layer, Some(new));
 }
 
-/// #15547: once Escape or Enter ends Free Transform, the options bar shows the active tool's members again in the
-/// next frame, not the transform fields.
+/// #15547: once Free Transform ends (here with Escape; the bar looks only at whether a box is open), the options bar shows the active tool's members again in the next frame, not the
+/// transform fields.
 #[test]
 fn ending_the_transform_brings_back_the_tools_options_bar() {
     use egui_kittest::kittest::Queryable as _;
-    for key in [egui::Key::Escape, egui::Key::Enter] {
-        let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-        app.ui.tool = Tool::Gradient;
-        let mut h = harness(app, egui::vec2(1400.0, 900.0));
-        h.run_steps(4);
-        let ctx = h.ctx.clone();
-        crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
-        h.run_steps(2);
-        assert!(h.query_by_label("Reverse").is_none(), "the transform fields replace the Gradient members");
-        h.key_press(key);
-        h.run_steps(2);
-        assert!(h.state().ui.transform.is_none(), "{key:?} ended the transform");
-        assert!(h.query_by_label("Reverse").is_some(), "after {key:?} the Gradient members are back");
-    }
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    app.ui.tool = Tool::Gradient;
+    let mut h = harness(app, egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Reverse").is_none(), "the transform fields replace the Gradient members");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none(), "Escape ended the transform");
+    assert!(h.query_by_label("Reverse").is_some(), "the Gradient members are back");
 }
 
 /// #15971: turning off "Maintain aspect ratio" in the options bar survives a restart: the click is

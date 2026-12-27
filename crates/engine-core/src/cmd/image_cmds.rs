@@ -1,20 +1,23 @@
 //! Image menu: Image Size, Canvas Size, Crop, Trim, Mode (colour model and
 //! bit depth) conversions, Duplicate.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 
 use photocraft_algo::resample::{
     Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_output_bounds, resize_surface_in_canvas, scaled_rect, translate_surface,
 };
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, FxPaint, Layer, LayerContent, LayerId, Size};
+use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, FxPaint, Layer, LayerContent, LayerId, Size, SmartSource};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
+use crate::before_image_cmds::CanvasStep;
 use crate::commands::CommandSpec;
+use crate::doc_path::NotFollowed;
 use crate::document_preset_cmds::MAX_RESOLUTION;
+use crate::link_watch::{MIXED_VERSIONS, Stamp};
 use crate::{EngineError, Result, Session};
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -113,7 +116,7 @@ fn keeps_resized_noise_pixels(layer: &Layer) -> bool {
 /// Drops every fill cache of a layer tree. A fill layer covers the whole canvas, but its cache
 /// (the pixels a PSD stored) only the old one: after the canvas grows the fill must re-render
 /// from its model, or the added area stays transparent (#7362).
-fn drop_fill_caches(layers: &mut [Layer]) {
+pub(crate) fn drop_fill_caches(layers: &mut [Layer]) {
     for l in layers {
         l.fill_cache = None;
         if let LayerContent::Group(g) = &mut l.content {
@@ -484,6 +487,19 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
         s.set_sampler_map(photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     }
+    let filter = match resample {
+        Method::None => None,
+        Method::Filter(f) => Some(f),
+        Method::Automatic if nw > ow || nh > oh => Some(Resample::PreserveDetails),
+        Method::Automatic => Some(Resample::BicubicSharper),
+    };
+    s.set_canvas_step(CanvasStep::Resize {
+        cmd: "image.imageSize",
+        resolution: dpi.map(|r| r as f32),
+        resample: filter.map(|f| (Size::new(nw, nh), f)),
+        scale_styles,
+        noise: noise.as_ref().map(|(amount, _)| *amount),
+    });
     let noise = noise.map(|(amount, peak)| (amount, peak.worker_bytes));
     let edit = move |doc: &mut Document, _: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         // Image Size clears the active Ruler Tool line for both resampled and resolution-only
@@ -493,12 +509,7 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
             // Type keeps its pixel size; resampling below then scales it with the pixels.
             crate::canvas_geom::set_resolution(doc, r as f32);
         }
-        let filter = match resample {
-            Method::None => return Ok(doc.size),
-            Method::Filter(f) => f,
-            Method::Automatic if nw > ow || nh > oh => Resample::PreserveDetails,
-            Method::Automatic => Resample::BicubicSharper,
-        };
+        let Some(filter) = filter else { return Ok(doc.size) };
         // Resampling to a new pixel size drops the selection rather than scaling it, as Photoshop
         // does (#13856); undo brings it back with the old size. Taken before the resample so it
         // isn't scaled for nothing. A resolution-only change (returned above) keeps it.
@@ -552,7 +563,15 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
 }
 
 /// Image Size's positive-noise route; shared Crop and other resizing callers keep None.
-fn resample_doc_with_noise(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filter: Resample, scale_styles: bool, noise: Option<(u8, usize)>) -> Result<()> {
+pub(crate) fn resample_doc_with_noise(
+    doc: &mut Document,
+    cmd: &str,
+    nw: u32,
+    nh: u32,
+    filter: Resample,
+    scale_styles: bool,
+    noise: Option<(u8, usize)>,
+) -> Result<()> {
     let (ow, oh) = (doc.size.width, doc.size.height);
     let (sx, sy) = (nw as f64 / ow.max(1) as f64, nh as f64 / oh.max(1) as f64);
     if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 {
@@ -609,6 +628,17 @@ fn resample_doc_with_noise(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filt
             && let Some(stroke) = &mut sh.stroke
         {
             stroke.width *= k;
+        }
+        // Mask feather is drawn in document pixels, so its soft edge scales with them too, within
+        // the 0..1000 px the Properties panel allows.
+        let feathers = [l.mask.as_mut().map(|m| &mut m.feather), l.vector_mask.as_mut().map(|m| &mut m.feather)];
+        let content = match &mut l.content {
+            LayerContent::Shape(sh) => Some(&mut sh.feather),
+            LayerContent::Smart(so) => so.filter_mask.as_mut().map(|m| &mut m.feather),
+            _ => None,
+        };
+        for feather in feathers.into_iter().chain([content]).flatten() {
+            *feather = (*feather * k).clamp(0.0, 1000.0);
         }
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
@@ -672,6 +702,12 @@ fn noise_surface_tiles(surface: &Surface, sx: f64, sy: f64, canvas: Rect) -> Res
 struct NoisePeak {
     worker_bytes: usize,
     forecast_extra: u64,
+}
+
+/// What Image Size's noise reduction needs to resample `doc` to `size`: the bytes its worker may use, and what it adds
+/// to the memory estimate of the resize.
+pub(crate) fn noise_need(doc: &Document, size: Size) -> Result<(usize, u64)> {
+    image_size_noise_peak(doc, size.width, size.height).map(|peak| (peak.worker_bytes, peak.forecast_extra))
 }
 
 /// Forecast the largest extra cost of the one surface being smoothed over the
@@ -899,6 +935,20 @@ fn delete_cropped_pixels(layers: &mut [Layer], r: Rect) {
     });
 }
 
+/// Keeps only the pixels in `keep`, before a turned crop's turn. Type and smart objects stay whole, as in the crop itself:
+/// the rotation re-renders them, but a smart object whose source is unavailable keeps its cache.
+pub(crate) fn keep_area(doc: &mut Document, keep: Rect) {
+    delete_cropped_pixels(&mut doc.layers, keep);
+    for_each_layer(&mut doc.layers, &mut |l| {
+        if let Some(m) = &mut l.mask {
+            m.surface = crop_surface(&m.surface, keep);
+        }
+    });
+    for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
+        ch.surface = crop_surface(&ch.surface, keep);
+    }
+}
+
 /// The document's only artboard, when it covers exactly the canvas. The Crop tool frames that
 /// board, so its straight crop fits the board to the new canvas, as the reference application's
 /// Crop tool resizes the artboard to the frame. Several boards, or one that covers only part of
@@ -1118,6 +1168,11 @@ fn extension_color(s: &Session, p: &Value) -> [f32; 4] {
     }
 }
 
+/// Whether Canvas Size to `nw` x `nh` cuts the Background of `doc` to the new canvas (#14538).
+fn cuts_background(doc: &Document, nw: u32, nh: u32) -> bool {
+    (nw < doc.size.width || nh < doc.size.height) && doc.mode != ColorMode::Indexed && doc.artboards().is_empty() && doc.background().is_some()
+}
+
 /// Image → Canvas Size.
 fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -1159,6 +1214,8 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     let dy = ((nh as f64 - oh) * ay).trunc() as i32;
     let ext = extension_color(s, p);
     s.set_sampler_map(photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy)));
+    let cuts_background = s.active().is_some_and(|d| cuts_background(&d.doc, nw, nh));
+    s.set_canvas_step(CanvasStep::Canvas { offset: (dx, dy), size: Size::new(nw, nh), cut_background: cuts_background });
     s.edit("Canvas Size", |doc, _| {
         crate::canvas_geom::keeping_count_points(doc, |doc| translate_doc(doc, "image.canvasSize", dx, dy))?;
         // The reference application drops the selection when the canvas size changes (#14539);
@@ -1177,11 +1234,7 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
         // (#14538), so a later grow fills the whole new area with the extension colour instead of
         // bringing the cut pixels back. Normal layers keep their pixels past the canvas. Artboard
         // and Indexed Color documents were not measured and keep today's behaviour.
-        if (nw < ow as u32 || nh < oh as u32)
-            && doc.mode != ColorMode::Indexed
-            && doc.artboards().is_empty()
-            && let Some(bg) = doc.background_mut()
-        {
+        if cuts_background && let Some(bg) = doc.background_mut() {
             for surf in background_surfaces(bg) {
                 *surf = crop_surface(surf, canvas);
             }
@@ -1309,6 +1362,8 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
     let mut filled = false;
+    let cut_board = tool_frame && s.active().is_some_and(|d| canvas_artboard(&d.doc).is_some());
+    target.note(s, r, delete, cut_board);
     s.edit("Crop", |doc, active| {
         let original = doc.size;
         let board = if tool_frame { canvas_artboard(doc) } else { None };
@@ -1322,7 +1377,10 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         if content_aware {
             filled = crate::crop_fill::fill_uncovered(doc, *active, &crate::crop_fill::Coverage::crop(r, original.width, original.height), layer_0)?;
         }
-        doc.selection = None;
+        // crop_doc already translated the selection to the new origin.
+        if tool_frame || target.size.is_some() {
+            doc.selection = None;
+        }
         target.apply(doc)
     })?;
     if filled && let Some(st) = s.active_mut() {
@@ -1340,11 +1398,23 @@ struct CropTarget {
 }
 
 impl CropTarget {
+    /// As for Image Size: an Indexed Color document holds only its colour table's colours (#6019).
+    fn filter_for(&self, mode: ColorMode) -> Resample {
+        if mode == ColorMode::Indexed { Resample::Nearest } else { self.filter }
+    }
+
+    /// The next edit crops the active document to `rect` and applies the target.
+    /// `cut_board`: the crop fits the canvas's only artboard to the frame.
+    fn note(&self, s: &mut Session, rect: Rect, delete: bool, cut_board: bool) {
+        let Some(mode) = s.active().map(|d| d.doc.mode) else { return };
+        let resample = self.size.map(|(w, h)| (Size::new(w, h), self.filter_for(mode)));
+        s.set_canvas_step(CanvasStep::Crop { rect, delete, cut_board, resample, resolution: self.resolution });
+    }
+
     /// Applies the target to a document that has just been cropped (inside the crop's history step).
     fn apply(&self, doc: &mut Document) -> Result<()> {
         if let Some((w, h)) = self.size {
-            // As for Image Size: an Indexed Color document holds only its colour table's colours (#6019).
-            let filter = if doc.mode == ColorMode::Indexed { Resample::Nearest } else { self.filter };
+            let filter = self.filter_for(doc.mode);
             crate::canvas_geom::keeping_count_points(doc, |doc| resample_doc(doc, "image.crop", w, h, filter))?;
         }
         if let Some(r) = self.resolution {
@@ -1505,18 +1575,9 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         // 10 MP photo took over half a second).
         if delete {
             let keep = turned_crop_source(size, new, angle, target);
+            s.set_canvas_step(CanvasStep::Keep(keep));
             s.edit("Crop", |doc, _| {
-                // Type and smart objects stay whole, as in the crop itself: the rotation re-renders
-                // them, but a smart object whose source is unavailable keeps its cache.
-                delete_cropped_pixels(&mut doc.layers, keep);
-                for_each_layer(&mut doc.layers, &mut |l| {
-                    if let Some(m) = &mut l.mask {
-                        m.surface = crop_surface(&m.surface, keep);
-                    }
-                });
-                for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
-                    ch.surface = crop_surface(&ch.surface, keep);
-                }
+                keep_area(doc, keep);
                 // The crop drops the selection anyway.
                 doc.selection = None;
                 Ok(())
@@ -1534,6 +1595,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         turned?;
         // Color Sampler points follow the crop's origin shift too (the rotation moved them above).
         s.set_sampler_map(crop_target.sampler_map(target));
+        crop_target.note(s, target, delete, board.is_some());
         s.edit("Crop", |doc, active| {
             crop_doc(doc, CMD, target, delete, extension)?;
             fit_canvas_artboard(doc, board);
@@ -1701,6 +1763,7 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     );
     s.set_sampler_map(photocraft_geom::Affine::translate(-f64::from(r.x0), -f64::from(r.y0)));
     let extension = s.tools.background;
+    s.set_canvas_step(CanvasStep::Crop { rect: r, delete: true, cut_board: false, resample: None, resolution: None });
     s.edit("Trim", |doc, _| crop_doc(doc, "image.trim", r, true, extension))?;
     Ok(bounds(r))
 }
@@ -2249,9 +2312,61 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
     crate::adjust_params::fit_light_layers(doc);
 }
 
+/// The id of the source a smart object's own placed-layer data (`SoLd`, or a CS2 `PlLd` record) names.
+fn placed_id(raw: &[u8]) -> Option<String> {
+    match photocraft_io::smart_map::parse_sold(raw) {
+        Some(placed) => Some(placed.idnt),
+        None => photocraft_io::blocks::parse_plld(raw).map(|(id, _)| id),
+    }
+}
+
+/// Points the linked smart objects of `doc`, a copy without a file of its own, straight at their files: a link stored
+/// relative to `original`, the path of the document `doc` was copied from, has no folder to start from in the copy
+/// (#32581). A path that is not followed stays as it is, as do the ids of files a PSD holds in its linked-layer
+/// blocks and the id a layer's own placed-layer data names, which a PSD with no record of the file (a missing source,
+/// or a cut-short block) still links by.
+fn follow_links_from(doc: &mut Document, original: Option<&str>) {
+    let Some(original) = original.map(std::path::Path::new) else { return };
+    let items = photocraft_io::linked::item_uuids(&doc.metadata);
+    let stamps = &mut doc.metadata.linked_stamps;
+    // What the layers last read of each file, by the path they link it by in the copy, so a file changed since still
+    // shows as out of date. Only links a layer uses count: a path no layer links any more can still have a record.
+    let mut read = BTreeMap::<String, Option<Stamp>>::new();
+    for_each_layer(&mut doc.layers, &mut |l| {
+        let LayerContent::Smart(sm) = &mut l.content else { return };
+        let SmartSource::Linked { path } = &mut sm.source else { return };
+        if items.contains(path) || sm.psd_raw.as_deref().is_some_and(|raw| placed_id(raw).as_deref() == Some(path.as_str())) {
+            return;
+        }
+        let stamp = stamps.get(path).copied();
+        // Relative: it resolves, but only from a document's folder.
+        if crate::doc_path::resolve_in(path, None) == Err(NotFollowed::NoDocumentFolder) {
+            let Ok(file) = crate::doc_path::resolve_in(path, Some(original)) else { return };
+            let Some(file) = file.to_str() else { return };
+            *path = file.to_string();
+        }
+        let kept = read.entry(path.clone()).or_default();
+        *kept = match (*kept, stamp) {
+            // Links that read different versions: whatever version were kept, the file could later come to match it
+            // (before the copy is added, or after a save and reopen) and hide that another layer reads other pixels.
+            (Some(a), Some(b)) if a != b => Some(MIXED_VERSIONS),
+            (a, b) => a.or(b),
+        };
+    });
+    for (path, stamp) in read {
+        match stamp {
+            Some(stamp) => stamps.insert(path, stamp),
+            None => stamps.remove(&path),
+        };
+    }
+}
+
 /// Image → Duplicate.
 fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    // An automation session names a document by its path inside the session's folders: a relative one does not
+    // start at the working directory, so links are not resolved from it.
+    let original = d.path.clone().filter(|path| s.authorize.is_none() || std::path::Path::new(path).is_absolute());
     let mut doc = (*d.doc).clone();
     // As Photoshop: the copy starts without a selection (the source keeps its own); alpha
     // channels, guides and paths are copied.
@@ -2282,6 +2397,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         doc.variables = photocraft_doc::Variables::default();
     }
     reidentify_copied_layers(&mut doc);
+    follow_links_from(&mut doc, original.as_deref());
     let name = doc.name.clone();
     let index = s.add_document(doc, None);
     if let Some(st) = s.active_mut() {
@@ -2397,6 +2513,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "image_cmds/duplicate_linked_files_tests.rs"]
+mod duplicate_linked_files_tests;
+
+#[cfg(test)]
 #[path = "image_cmds/duplicate_selection_tests.rs"]
 mod duplicate_selection_tests;
 
@@ -2480,3 +2600,7 @@ mod image_size_layer_edge_tests;
 
 #[cfg(test)]
 mod trim_bitmap_tests;
+
+#[cfg(test)]
+#[path = "image_crop_keeps_selection_tests.rs"]
+mod image_crop_keeps_selection_tests;

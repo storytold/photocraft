@@ -1318,7 +1318,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: 
     crate::type_tool::drain(&mut tools.type_tool, type_gesture);
     crate::gradient_ui::tool::drain(&mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
-    crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, response);
+    crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, host, response);
     crate::frame_tool::drain(app, &mut tools.frame, response);
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
@@ -1426,7 +1426,12 @@ pub(crate) fn cancel_canvas_gesture(app: &mut PhotocraftApp, ctx: &egui::Context
 /// Whether a painting stroke is being drawn with its gesture still running, on any canvas. The stroke's record alone can
 /// outlive the gesture: after a tool change in mid-stroke the release goes to the new tool (#27470).
 pub(crate) fn stroke_held(app: &PhotocraftApp) -> bool {
-    app.canvas_tools.paint.stroke.is_some() && app.canvas_tools.gesture_on.is_some_and(|(_, host)| ToolHost::in_gesture(app.ctx(), host.canvas_id()))
+    app.canvas_tools.paint.stroke.is_some() && gesture_held(app)
+}
+
+/// Whether a tool's gesture is running, on any canvas.
+pub(crate) fn gesture_held(app: &PhotocraftApp) -> bool {
+    app.canvas_tools.gesture_on.is_some_and(|(_, host)| ToolHost::in_gesture(app.ctx(), host.canvas_id()))
 }
 
 /// Whether the active document's own canvas has a gesture running, for the readers with no `Context` at hand.

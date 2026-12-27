@@ -429,6 +429,33 @@ fn framework_dialogs_are_set_confirmed_and_cancelled_by_id() {
     }
 }
 
+/// OK on a vector mask's Trash prompt over a layer with Lock All is refused like the command it runs: the reply is
+/// an error, the prompt stays open, the mask stays, and Cancel (or OK once unlocked) still answers it (#30653).
+#[test]
+fn confirming_a_vector_mask_trash_prompt_on_a_locked_layer_is_refused_and_keeps_the_prompt() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    let layer = app.session.active().and_then(|state| state.active_layer).expect("an active layer");
+    let has_mask = |app: &PhotocraftApp| app.session.active().and_then(|s| s.doc.layer(layer)).is_some_and(|l| l.vector_mask.is_some());
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Vector, false);
+    crate::mask_trash_prompt::intercept(&mut app, &command, &mark).expect("the drop opens the prompt").unwrap();
+    let prompt = top_dialog(&mut app, &ctx)["id"].clone();
+    let refused = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": prompt}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("is locked")), "{refused}");
+    assert!(has_mask(&app), "the mask stays");
+    assert_eq!(top_dialog(&mut app, &ctx)["id"], prompt, "the prompt stays open");
+
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": prompt}))["ok"], true);
+    assert!(!has_mask(&app), "unlocked, the same prompt deletes the mask");
+    assert!(top_dialog(&mut app, &ctx).is_null(), "and closes");
+}
+
 /// `"top"` names the topmost hosted dialog in `ui.dialog.*` (dl.K9), and a field keyed as the
 /// production dialog keys it (cx.P7) reaches the hosted dialog's value.
 #[test]
