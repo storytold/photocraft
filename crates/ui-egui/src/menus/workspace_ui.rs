@@ -243,7 +243,8 @@ pub fn load(app: &mut PhotocraftApp) {
             }
         }
     }
-    restore_own_toolbar(app);
+    let shared = app.session.prefs().toolbar != ToolbarCustomization::default();
+    restore_own_toolbar(app, shared);
 }
 
 /// Whether a built-in workspace has `name` as its name, title or id, in any case; the names the framework refuses to save.
@@ -287,31 +288,62 @@ fn rename_taken_saved(set: &mut WorkspaceSet<String>) -> bool {
     renamed
 }
 
-/// Brings the toolbar of the current workspace back after Reset Preferences On Quit, which keeps the saved workspace
-/// settings but resets the toolbar. It acts only on a default live toolbar when the toolbar [`sync_own_toolbar`] kept
-/// for the workspace is a different one, so a default toolbar the user chose there stays. A workspace with nothing
-/// kept (saved by a build that did not keep it) gets its own toolbar.
-fn restore_own_toolbar(app: &mut PhotocraftApp) {
+/// The toolbar kept for workspace `id`; `None` when nothing is kept or it does not read.
+fn kept_toolbar(prefs: &Preferences, id: &str) -> Option<ToolbarCustomization> {
+    let kept = prefs.workspace_extras.get(id)?.get(TOOLBAR_KEY)?;
+    serde_json::from_value(kept.clone()).ok()
+}
+
+/// Shows the toolbar of the current workspace when it has one of its own and the live one is not it. Every save keeps
+/// the two in step ([`sync_own_toolbar`]), so another live toolbar came from elsewhere: the default one from Reset
+/// Preferences On Quit, any other from another window or an earlier build in a workspace that uses the shared toolbar.
+/// `shared` says that the live one is such a shared toolbar; it then waits under [`SHARED_TOOLBAR`]. A workspace with
+/// nothing kept (saved by a build that did not keep it) gets its own toolbar in place of the default one.
+fn restore_own_toolbar(app: &mut PhotocraftApp, shared: bool) {
     let id = app.workspaces.set.current.clone();
     let Some(own) = own_toolbar(&id) else { return };
-    if app.session.prefs().toolbar != ToolbarCustomization::default() {
+    let prefs = app.session.prefs();
+    match kept_toolbar(prefs, &id) {
+        Some(kept) if kept != prefs.toolbar => app.session.prefs.edit(|p| {
+            let live = std::mem::replace(&mut p.toolbar, kept);
+            if shared || !p.workspace_extras.contains_key(SHARED_TOOLBAR) {
+                p.workspace_extras.insert(SHARED_TOOLBAR.to_owned(), serde_json::to_value(live).unwrap_or_default());
+            }
+        }),
+        None if prefs.toolbar == ToolbarCustomization::default() => app.session.prefs.edit(|p| p.toolbar = own),
+        _ => {}
+    }
+}
+
+/// Puts the toolbars right after a save merged another window's preferences, which can be in another workspace: this
+/// window stays in its own, so the merged live toolbar may belong to a workspace that is not current here. `before` is
+/// the live toolbar before the merge.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn settle_merged_toolbar(app: &mut PhotocraftApp, before: ToolbarCustomization) {
+    let current = &app.workspaces.set.current;
+    let prefs = app.session.prefs();
+    let changed = prefs.toolbar != before;
+    if own_toolbar(current).is_some() {
+        restore_own_toolbar(app, changed);
         return;
     }
-    let stored = app
-        .session
-        .prefs()
-        .workspace_extras
-        .get(&id)
-        .and_then(|extras| extras.get(TOOLBAR_KEY))
-        .and_then(|value| serde_json::from_value::<ToolbarCustomization>(value.clone()).ok());
-    if stored.as_ref() == Some(&ToolbarCustomization::default()) {
+    let foreign = changed && BUILTIN.iter().any(|(id, _)| own_toolbar(id).is_some() && kept_toolbar(prefs, id).as_ref() == Some(&prefs.toolbar));
+    // A workspace that captured its toolbar leaves the shared one waiting; any other shows it.
+    let shows_shared = !app.workspaces.set.find(current).is_some_and(|w| w.keeps.toolbar);
+    let waiting = shows_shared && prefs.workspace_extras.contains_key(SHARED_TOOLBAR);
+    if !foreign && !waiting {
         return;
     }
-    app.session.prefs.edit(|p| p.toolbar = stored.unwrap_or(own));
+    app.session.prefs.edit(|p| {
+        let shared = if waiting { p.workspace_extras.remove(SHARED_TOOLBAR) } else { None };
+        if foreign {
+            p.toolbar = shared.and_then(|value| serde_json::from_value(value).ok()).unwrap_or(before);
+        }
+    });
 }
 
 /// Keeps the toolbar of the current workspace in step with the live one while the workspace has a toolbar of its own,
-/// so that [`restore_own_toolbar`] can tell a reset of the preferences from a toolbar the user chose. Runs every frame
+/// so that [`restore_own_toolbar`] can tell a toolbar from elsewhere from one the user chose. Runs every frame
 /// before the preferences are saved, and in each immediate save, the one at exit included, which comes before Reset
 /// Preferences On Quit takes the toolbar away.
 pub(crate) fn sync_own_toolbar(app: &mut PhotocraftApp) {

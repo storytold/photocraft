@@ -148,6 +148,54 @@ fn an_immediate_save_keeps_the_default_toolbar_chosen_in_core_tools() {
     assert_eq!(layout(&stored_app(&files)), all_tools);
 }
 
+/// A change of another setting, so that the save has something to write and merges the file.
+fn save_a_change(app: &mut PhotocraftApp) {
+    app.session.prefs.edit(|p| p.interface.show_tooltips = !p.interface.show_tooltips);
+    crate::prefs_ui::save_preferences(app).unwrap();
+}
+
+#[test]
+fn two_windows_keep_the_toolbars_of_their_own_workspaces() {
+    let files = Arc::new(MemoryFiles::new());
+    let mut core = stored_app(&files);
+    choose(&mut core, "coreTools");
+    let edited = customize(&mut core, "Crop");
+    crate::prefs_ui::save_preferences(&mut core).unwrap();
+    let mut shared = stored_app(&files);
+    choose(&mut shared, "essentials");
+    let mine = customize(&mut shared, "Frame");
+    crate::prefs_ui::save_preferences(&mut shared).unwrap();
+
+    // The window in Core Tools merges the toolbar of Essentials.
+    save_a_change(&mut core);
+    assert_eq!(layout(&core), edited, "Core Tools keeps its toolbar");
+    assert_eq!(layout(&stored_app(&files)), edited, "also in the file");
+    // The window in Essentials merges the toolbar of Core Tools.
+    save_a_change(&mut shared);
+    assert_eq!(layout(&shared), mine, "Essentials keeps the shared toolbar");
+
+    for app in [&mut core, &mut shared] {
+        choose(app, "coreTools");
+        assert_eq!(layout(app), edited);
+        choose(app, "essentials");
+        assert_eq!(layout(app), mine);
+    }
+}
+
+#[test]
+fn a_shared_toolbar_saved_over_core_tools_waits_for_essentials_at_the_next_launch() {
+    let mut app = app();
+    choose(&mut app, "coreTools");
+    let core = layout(&app);
+    workspace_ui::sync_own_toolbar(&mut app);
+    // An earlier build falls back to Essentials and leaves the workspace id as it is.
+    let mine = customize(&mut app, "Frame");
+    let mut app = restarted(&app);
+    assert_eq!(layout(&app), core);
+    choose(&mut app, "essentials");
+    assert_eq!(layout(&app), mine);
+}
+
 #[test]
 fn the_exit_with_a_reset_on_quit_keeps_the_toolbar_of_core_tools() {
     let files = Arc::new(MemoryFiles::new());

@@ -70,6 +70,18 @@ fn hand_over(app: &mut PhotocraftApp, now: Option<Instant>) {
     app.prefs_rt.saved_rev = rev;
 }
 
+/// Shows the values a save merged from another window's file. A toolbar that belongs to the other window's workspace is
+/// put right as a change of this window, which the next save writes.
+#[cfg(not(target_arch = "wasm32"))]
+fn adopt_merged(app: &mut PhotocraftApp, merged: photocraft_engine::prefs::SavedPrefs) {
+    let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
+    let previous_toolbar = app.session.prefs().toolbar.clone();
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
+    app.prefs_rt.saved_rev = app.session.prefs.rev();
+    crate::workspace_ui::settle_merged_toolbar(app, previous_toolbar);
+}
+
 /// Saves the preferences through the store: hands over a change, ticks the store (its debounce and
 /// retry backoff), and reports a failed write once and its recovery. Returns when to tick again.
 #[cfg(not(target_arch = "wasm32"))]
@@ -85,10 +97,7 @@ fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
         craft::settings::SaveStatus::Idle | craft::settings::SaveStatus::Pending => {}
     }
     if let Some(merged) = merged {
-        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
-        app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
-        app.prefs_rt.saved_rev = app.session.prefs.rev();
+        adopt_merged(app, merged);
     }
     result.next_deadline
 }
@@ -152,10 +161,12 @@ pub(crate) fn write_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     store.flush().map_err(|e| e.to_string())?;
     let merged = store.take_merged_change().then(|| store.get().clone());
     if let Some(merged) = merged {
-        let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
-        app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
-        app.prefs_rt.saved_rev = app.session.prefs.rev();
+        adopt_merged(app, merged);
+        // What the merge left to put right is written now too: this can be the last save before the exit.
+        hand_over(app, None);
+        if let Some((store, _)) = app.services.settings.as_mut() {
+            store.flush().map_err(|e| e.to_string())?;
+        }
     }
     saved(app);
     Ok(())
