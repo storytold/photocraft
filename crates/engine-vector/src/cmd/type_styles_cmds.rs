@@ -372,7 +372,10 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     {
         let range: Option<SpacingRange> = pa.get(key).and_then(|v| serde_json::from_value(v.clone()).ok());
         if range.is_some_and(|r| !r.is_valid(limits)) {
-            return Err(bad(cmd, format!("{key} must be between {} and {}, with minimum <= desired <= maximum", limits.0, limits.1)));
+            return Err(bad(
+                cmd,
+                format!("{key} must be between {} and {} (shares, not percent: 1 = 100 %), with minimum <= desired <= maximum", limits.0, limits.1),
+            ));
         }
     }
     // A model-form list (`{"marker":{"Bullet":{"marker":…}}}`) bypasses `check_list`: its marker

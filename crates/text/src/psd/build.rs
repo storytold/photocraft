@@ -892,7 +892,7 @@ fn set_txt2_hyphenation(model: &mut E, layer: &TextLayer) -> Result<(), Txt2Erro
 
 /// Sets `keys` in the properties of the `Txt2` paragraph run `run` (`/0 /0 /5`), making the
 /// dictionaries it lacks.
-fn set_paragraph_keys(run: &mut E, keys: &[(&'static str, E)]) {
+pub(super) fn set_paragraph_keys(run: &mut E, keys: &[(&'static str, E)]) {
     let child = |parent: &E, key: &str| parent.get(key).filter(|v| matches!(v, E::Dict(_))).cloned();
     let mut outer = child(run, "0").unwrap_or_else(E::dict);
     let mut sheet = child(&outer, "0").unwrap_or_else(|| E::Dict(vec![("0".into(), E::String(String::new()))]));
@@ -991,7 +991,8 @@ pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec
 }
 
 /// The block `previous` for a save that could not rewrite it ([`build_txt2_at`] refused): as it
-/// was, but with the hyphenation settings (#29151) and spacing (#29156) of `objects`. The layers' own type data is
+/// was, but with the hyphenation settings (#29151) and spacing (#29156) of `objects`, in the numbered objects and in the
+/// older Photoshop's (`/DocumentObjects /TextObjects`). The layers' own type data is
 /// written anew, and a block still holding the settings from before an edit would be read over
 /// it. An object whose text is no longer its layer's is left as it is: the import ignores it too.
 /// A layer whose settings cannot be written ([`Txt2Error::ParagraphRunTooLarge`]) is counted by
@@ -1024,7 +1025,15 @@ fn refresh_txt2_paragraphs(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (O
     let lost = || objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count();
     let Some(mut block) = parse_txt2(previous) else { return (None, lost()) };
     let before = block.clone();
-    let Some(E::Array(slots)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else { return (None, lost()) };
+    refresh_older_spacing(&mut block, objects);
+    let Some(E::Array(slots)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else {
+        // Only the older objects (if any) were brought up to date.
+        return match block {
+            _ if block == before => (None, lost()),
+            E::Dict(items) => (Some(ed::write_bare(&items)), lost()),
+            _ => (None, lost()),
+        };
+    };
     let mut refused = 0;
     for (index, layer) in objects {
         let object = usize::try_from(*index).ok().and_then(|i| slots.get_mut(i));
@@ -1057,6 +1066,22 @@ fn refresh_txt2_paragraphs(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (O
         _ if block == before => (None, refused),
         E::Dict(items) => (Some(ed::write_bare(&items)), refused),
         _ => (None, refused),
+    }
+}
+
+/// Brings the spacing (#29156) of the older Photoshop's objects (`/DocumentObjects /TextObjects`) of `block` up to date
+/// with `objects`, for a block that is kept. An entry whose text is no longer its layer's is left as it is, as the
+/// numbered objects are: a reader ignores it too.
+fn refresh_older_spacing(block: &mut E, objects: &[(i32, &TextLayer)]) {
+    let Some(E::Array(entries)) = block.get_mut("DocumentObjects").and_then(|o| o.get_mut("TextObjects")) else { return };
+    for (index, layer) in objects {
+        let Some(entry) = usize::try_from(*index).ok().and_then(|i| entries.get_mut(i)) else { continue };
+        let text = format!("{}\r", layer.text.replace('\n', "\r"));
+        if entry.path(&["Model", "Text"]).and_then(E::as_str) == Some(text.as_str())
+            && let Some(model) = entry.get_mut("Model")
+        {
+            super::spacing::set_older(model, layer);
+        }
     }
 }
 
@@ -1250,7 +1275,8 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
             clear_txt2_hyphenation(&mut model);
             refused += 1;
         }
-        // After the hyphenation, which gives a model without paragraph runs the ones it needs.
+        // After the hyphenation, which gives a model without paragraph runs the ones it needs for capitalized words; the
+        // spacing gives them itself when a paragraph's ranges are not the defaults.
         let spaced = super::spacing::set_txt2(&mut model, layer);
         match model.get_mut("6") {
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
