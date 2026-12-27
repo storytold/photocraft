@@ -213,7 +213,8 @@ fn control_judges_ok_as_the_type_set_style_it_runs() {
     assert_eq!(stored(&app, layer), untouched);
 }
 
-/// A refusal of the engine's own authorizer comes after the dialog closed: the reply carries it, not success.
+/// The engine's own authorizer is asked before the dialog closes: the reply carries its refusal and the dialog keeps its
+/// values.
 #[test]
 fn control_answers_with_the_engines_refusal_of_type_set_style() {
     use crate::control::{ControlRequest, Reply, handle};
@@ -233,6 +234,8 @@ fn control_answers_with_the_engines_refusal_of_type_set_style() {
     assert_eq!(reply["ok"], json!(false), "{reply}");
     assert!(reply["error"].as_str().is_some_and(|e| e.contains("formatting denied")), "{reply}");
     assert_eq!(stored(&app, layer), untouched);
+    assert!(app.framework.dialogs.get_dyn(dialog).is_some(), "the dialog stays open");
+    assert_eq!(word(&app, dialog)[1], 120.0, "the draft is kept");
 }
 
 #[test]

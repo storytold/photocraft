@@ -424,10 +424,17 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
         return Err(Label::from(changed()));
     }
     // `type.setStyle` refuses the whole batch when one of its layers is locked.
-    match locked_layer(app, &captured) {
-        Some(name) => Err(Label::from(format!("{} \"{name}\"", tl!("Could not complete your request because the layer is locked:")))),
-        None => Ok(()),
+    if let Some(name) = locked_layer(app, &captured) {
+        return Err(Label::from(format!("{} \"{name}\"", tl!("Could not complete your request because the layer is locked:"))));
     }
+    // The engine's own authorizer (set while a control request or an action runs) judges the command at its start, which
+    // is after the dialog has closed: ask it now, so a refusal keeps the dialog and its values.
+    if let Some(gate) = app.session.authorize
+        && let Some((command, params)) = set_style(&captured, &result.fields)
+    {
+        gate(&command, &params).map_err(|error| Label::from(error.to_string()))?;
+    }
+    Ok(())
 }
 
 /// The name of a type layer the dialog's target addresses that is under Lock All (its own or its group's), which
@@ -446,9 +453,14 @@ fn locked_layer(app: &PhotocraftApp, captured: &Value) -> Option<String> {
 /// address, OK sets the Type tool's own options and runs no command.
 pub(crate) fn command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
     let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).filter(|dialog| dialog.key() == Some(KEY))?;
-    let captured = params::captured(app, KEY);
+    set_style(&params::captured(app, KEY), dialog.fields())
+}
+
+/// The `type.setStyle` the dialog's OK runs, from its captured target and the values `fields` give; none without a type
+/// layer to address.
+fn set_style(captured: &Value, fields: &DialogFields) -> Option<(String, Value)> {
     let Some(Value::Object(mut target)) = captured.get("target").cloned() else { return None };
-    target.extend(props(dialog.fields(), captured.get("stored").unwrap_or(&Value::Null)));
+    target.extend(props(fields, captured.get("stored").unwrap_or(&Value::Null)));
     Some(("type.setStyle".to_owned(), Value::Object(target)))
 }
 

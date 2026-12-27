@@ -691,8 +691,8 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // Load Default Type Styles asks about one kind after the other, then loads: the reply names the next question or gives
     // the load's refusal.
     let asks_styles = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app) == Some(id);
-    // Justification's OK runs `type.setStyle` after the dialog closed: an error of the engine (its own authorizer, a value
-    // it rejects) is the reply's error, as for the styles question.
+    // Justification's OK runs `type.setStyle` after the dialog closed: an error of the engine that the dialog's checks
+    // could not foresee (a value it rejects) is the reply's error, as for the styles question.
     let reports = asks_styles || key_of(app, id).is_some_and(|key| crate::type_tool::justification_dialog::owns(&key));
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
     // Yes on the replace question was judged above (`command_of`), so its answer is not judged again as synthetic input.
