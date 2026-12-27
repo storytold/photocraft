@@ -9,6 +9,24 @@ use serde_json::json;
 /// exactly the exported bytes; a serializer error halfway leaves the old file and no
 /// temporary file behind.
 #[test]
+fn raster_offer_pairs_the_exact_png_and_source_scale() {
+    use craft::objects::{Limits, bundle, single_image};
+
+    let rgba = [12, 34, 56, 255, 78, 90, 123, 128];
+    let (png, wire) = super::prepare_raster_offer(2, 1, &rgba, 144.0).unwrap();
+    let decoded = bundle::decode(&wire, &Limits::DEFAULT).unwrap();
+    let image = single_image::exact_png(&decoded).unwrap();
+    assert_eq!(image.pixels, [2, 1]);
+    assert_eq!(image.bytes, png);
+    assert_eq!(image.transform, craft::geom::Affine::scale(0.5));
+    let (x, y) = photocraft_codecs::file_resolution(&png).unwrap();
+    assert!((x - 144.0).abs() < 0.02 && (y - 144.0).abs() < 0.02);
+    assert_eq!(photocraft_codecs::decode_as(photocraft_codecs::Format::Png, &png).unwrap().to_rgba8(), rgba);
+    assert!(super::prepare_raster_offer(2, 1, &rgba[..4], 144.0).is_none());
+    assert!(super::prepare_raster_offer(2, 1, &rgba, f32::NAN).is_none());
+}
+
+#[test]
 fn a_psd_save_streams_the_exported_bytes_and_keeps_the_old_file_on_error() {
     let dir = temp("stream");
     let mut doc = Document::new("streamed", photocraft_geom::Size::new(64, 48), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8);

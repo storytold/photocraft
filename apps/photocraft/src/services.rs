@@ -286,6 +286,29 @@ fn guarded_clipboard_set(mut write: impl FnMut(u32, u32, &[u8]) -> Result<(), St
     Box::new(move |w: u32, h: u32, px: &[u8]| crate::crash_guard::guard("Copy", || write(w, h, px)))
 }
 
+/// Prepare a portable raster rendition of this copy, at its source pixel scale.
+fn prepare_raster_offer(width: u32, height: u32, pixels: &[u8], dpi: f32) -> Option<(Vec<u8>, Vec<u8>)> {
+    use craft::objects::{Limits, bundle, model::Generator, single_image};
+    // Large copies still go through the existing native bitmap path. Bound the additional
+    // compression, duplication and bundle work before invoking either encoder.
+    const PORTABLE_BYTES: usize = 64 << 20;
+    if pixels.len() > PORTABLE_BYTES || !(1.0..=30_000.0).contains(&dpi) {
+        return None;
+    }
+    let png = photocraft_codecs::encode_png_rgba8(width, height, pixels, &Default::default()).ok()?;
+    let ppm = (f64::from(dpi) / 0.0254).round() as u32;
+    let png = photocraft_codecs::raw_metadata::with_png_pixels_per_meter(&png, (ppm, ppm), PORTABLE_BYTES).ok()?;
+    let payload = single_image::payload(
+        Generator { app: "PhotoCraft".into(), version: env!("CARGO_PKG_VERSION").into() },
+        "Clipboard Image".into(),
+        png.clone(),
+        [width, height],
+        craft::geom::Affine::scale(72.0 / f64::from(dpi)),
+    );
+    let wire = bundle::encode(&payload, &Limits::DEFAULT).ok()?;
+    (wire.len() as u64 <= ClipboardLimits::DEFAULT.app_bytes).then_some((png, wire))
+}
+
 /// The pixels to paste when the clipboard holds copied files rather than an image (Copy in
 /// Files, Finder or Explorer puts paths on the clipboard, #338): the first file that decodes,
 /// upright, as RGBA8. Files that aren't images are skipped after reading only their header.
@@ -873,6 +896,23 @@ struct OsClipboard {
 }
 
 impl OsClipboard {
+    fn write_raster_bitmap(&mut self, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
+        self.writer()
+            .map_err(|e| e.to_string())?
+            .set_image(arboard::ImageData { width: width as usize, height: height as usize, bytes: std::borrow::Cow::Borrowed(pixels) })
+            .map_err(|e| e.to_string())?;
+        self.forget_after_write();
+        Ok(())
+    }
+
+    fn forget_after_write(&mut self) {
+        // A read of what the clipboard held before has no bearing on this copy.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.forget_unanswered();
+        #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+        self.forget_unanswered_svg();
+    }
+
     fn read_native_svg(&mut self, request: Request) -> Answer {
         #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
         {
@@ -1341,6 +1381,50 @@ pub fn native(
         window,
         ..Default::default()
     }));
+    #[cfg(target_os = "linux")]
+    let (mut writer, mut starting_writer) = {
+        let window = clip.borrow().window.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new().name("photocraft-clipboard-writer".into()).spawn(move || {
+            let _ = send.send(Clipboard::new(SystemClipboard::new().with_wayland_display(window)));
+        });
+        (None, started.ok().map(|_| receive))
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut writer = Some(Clipboard::new(SystemClipboard::new()));
+    let raster_offer = {
+        let clip = clip.clone();
+        photocraft_ui_egui::ClipboardRasterOffer {
+            prepare: prepare_raster_offer,
+            publish: Box::new(move |width, height, pixels, png, objects| {
+                use craft::platform::clipboard::{CRAFT_OBJECTS, ClipboardImage, Flavor, PNG};
+                let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
+                #[cfg(target_os = "linux")]
+                if let Some(starting) = &starting_writer {
+                    match starting.try_recv() {
+                        Ok(ready) => {
+                            writer = Some(ready);
+                            starting_writer = None;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => starting_writer = None,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                }
+                if let Some(clipboard) = &mut writer {
+                    let image = ClipboardImage { width, height, rgba: pixels.to_vec() };
+                    // The caller's PNG precedes its pixels, so platforms with a single PNG
+                    // type retain its density. The pixels also supply native TIFF and DIB.
+                    let offer = [CRAFT_OBJECTS.flavor(objects), Flavor::new(PNG, png), Flavor::rgba8(&image)];
+                    let _written = clipboard.write(&offer).map_err(|e| e.to_string())?;
+                    os.forget_after_write();
+                    Ok(())
+                } else {
+                    // The native writer has made no ownership request while it starts.
+                    os.write_raster_bitmap(width, height, pixels)
+                }
+            }),
+        }
+    };
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
     let automation = self::automation(automation);
     // Off in the preferences, the launch leaves the haptic mouse alone.
@@ -1383,16 +1467,10 @@ pub fn native(
             let clip = clip.clone();
             guarded_clipboard_set(move |w: u32, h: u32, px: &[u8]| {
                 let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
-                let cb = os.writer().map_err(|e| e.to_string())?;
-                cb.set_image(arboard::ImageData { width: w as usize, height: h as usize, bytes: std::borrow::Cow::Borrowed(px) }).map_err(|e| e.to_string())?;
-                // A read of what the clipboard held before has no bearing on this copy.
-                #[cfg(all(unix, not(target_os = "macos")))]
-                os.forget_unanswered();
-                #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-                os.forget_unanswered_svg();
-                Ok(())
+                os.write_raster_bitmap(w, h, px)
             })
         }),
+        clipboard_raster_offer: Some(raster_offer),
         open_external_svg: Some(Box::new(crate::external_svg::open)),
         clipboard_get_image: Some({
             let clip = clip.clone();

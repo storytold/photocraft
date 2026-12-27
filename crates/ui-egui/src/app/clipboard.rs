@@ -5,6 +5,13 @@ fn rgba8(surface: &photocraft_raster::Surface, b: photocraft_geom::Rect) -> Vec<
     photocraft_algo::selection::rgba8_image(surface, b).into_flattened()
 }
 
+pub(crate) struct RasterExport {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    offer: Option<(Vec<u8>, Vec<u8>)>,
+}
+
 fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
     let mut sig = (w as u64) << 32 | h as u64;
     for b in px.iter().step_by(997) {
@@ -130,19 +137,27 @@ impl PhotocraftApp {
         if b.is_empty() {
             return;
         }
+        let surface = clip.surface.clone();
+        let resolution = clip.resolution;
+        let prepare = self.services.clipboard_raster_offer.as_ref().map(|offer| offer.prepare);
+        let export = move || {
+            let (width, height) = (b.width(), b.height());
+            let pixels = rgba8(&surface, b);
+            let offer = prepare.zip(resolution).and_then(|(prepare, dpi)| prepare(width, height, &pixels, dpi));
+            RasterExport { width, height, pixels, offer }
+        };
         if self.background_jobs {
-            let surface = clip.surface.clone();
             let (tx, rx) = std::sync::mpsc::channel();
+            let worker = export.clone();
             let spawned = std::thread::Builder::new().name("photocraft-clipboard-export".into()).spawn(move || {
-                let _ = tx.send((b.width(), b.height(), rgba8(&surface, b)));
+                let _ = tx.send(worker());
             });
             if spawned.is_ok() {
                 self.os_clip_export = Some(rx);
                 return;
             }
         }
-        let bytes = rgba8(&clip.surface, b);
-        self.set_os_clipboard_image(b.width(), b.height(), &bytes);
+        self.set_os_clipboard_image(export());
     }
 
     /// Hand a finished background conversion (see [`Self::export_os_clipboard`]) to the OS
@@ -150,12 +165,12 @@ impl PhotocraftApp {
     pub(crate) fn poll_os_clipboard_export(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.os_clip_export else { return };
         match rx.try_recv() {
-            Ok((w, h, bytes)) => {
+            Ok(export) => {
                 self.os_clip_export = None;
                 if std::mem::take(&mut self.os_clip_export_again) {
                     self.export_os_clipboard();
                 } else {
-                    self.set_os_clipboard_image(w, h, &bytes);
+                    self.set_os_clipboard_image(export);
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
@@ -168,11 +183,15 @@ impl PhotocraftApp {
         }
     }
 
-    fn set_os_clipboard_image(&mut self, w: u32, h: u32, bytes: &[u8]) {
-        let Some(set) = self.services.clipboard_set_image.as_mut() else { return };
-        if set(w, h, bytes).is_ok() {
+    fn set_os_clipboard_image(&mut self, export: RasterExport) {
+        let RasterExport { width, height, pixels, offer } = export;
+        let written = match (offer, self.services.clipboard_raster_offer.as_mut()) {
+            (Some((png, objects)), Some(service)) => (service.publish)(width, height, &pixels, png, objects).is_ok(),
+            _ => self.services.clipboard_set_image.as_mut().is_some_and(|set| set(width, height, &pixels).is_ok()),
+        };
+        if written {
             self.os_clip_svg = None;
-            self.os_clip_sig = Some(clip_signature(w, h, bytes));
+            self.os_clip_sig = Some(clip_signature(width, height, &pixels));
             self.clip_unmirrored = false;
             // The kinds the menu probed before no longer describe the OS clipboard (#18253).
             crate::menus::forget_clipboard_kinds(self.ctx());
