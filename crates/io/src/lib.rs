@@ -345,7 +345,12 @@ impl OpenedFile {
     /// The file `path` leads to now and what it holds; `None` when that is not a regular file, can't be read or changes
     /// while it is read.
     pub fn at(path: &std::path::Path) -> Option<Self> {
-        let (identity, content) = Self::digest(path, u64::MAX).ok()??;
+        Self::at_most(path, u64::MAX)
+    }
+
+    /// [`Self::at`] for a file of at most `max` bytes; `None` for a longer one, of which no more is read.
+    pub fn at_most(path: &std::path::Path, max: u64) -> Option<Self> {
+        let (identity, content) = Self::digest(path, max).ok()??;
         Some(Self { identity, content })
     }
 
