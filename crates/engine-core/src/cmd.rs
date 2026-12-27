@@ -39,6 +39,7 @@ mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
+pub mod before_image_cmds;
 #[cfg(test)]
 mod black_white_refusals_tests;
 #[cfg(test)]
@@ -233,6 +234,7 @@ mod type_indexed_mode_tests;
 pub mod type_match_font_cmds;
 #[cfg(test)]
 mod type_match_font_dialog_tests;
+pub mod type_restyle;
 #[cfg(test)]
 mod type_size_step_tests;
 pub mod type_spell_cmds;
@@ -259,6 +261,8 @@ pub use enabled::check_pixels_unlocked;
 pub(crate) use enabled::fill_several_layers_refusal;
 pub use enabled::has_pixel_or_channel;
 pub use enabled::is_mask_target;
+pub use enabled::needs_selection;
+pub(crate) use enabled::needs_selection_refusal;
 pub use enabled::paint_surface;
 use enabled::{can_redo, can_undo, has_doc, has_layer, has_selection};
 pub use layer_params::explicit_layer;
