@@ -558,7 +558,7 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209), Displace (#29517), Pinch (#31643),
 /// Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846), Lens Flare
-/// (#30718) and Wave (#32453). A dialog run remembers its values itself on OK.
+/// (#30718), Wave (#32453) and Wind (#32465). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
     "filter.distort.displace",
@@ -571,8 +571,12 @@ const STICKY_RUNS: &[&str] = &[
     "filter.render.fibers",
     "filter.distort.zigZag",
     "filter.distort.shear",
+    "filter.stylize.wind",
     super::stroke_ui::COMMAND,
 ];
+
+/// Commands of [`STICKY_RUNS`] whose dialog keeps its own seed after a run: only their settings follow (#32465).
+const SEED_NOT_REMEMBERED: &[&str] = &["filter.stylize.wind"];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
@@ -614,7 +618,8 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
         return;
     }
     let mut changed = false;
-    for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered()) {
+    let keeps_seed = SEED_NOT_REMEMBERED.contains(&command);
+    for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered() && !(keeps_seed && p.key == "seed")) {
         let Some(v) = passed.get(&param.key) else { continue };
         let value = match &param.kind {
             ParamKind::Bool { .. } => v.as_bool().map(FieldValue::Bool),
