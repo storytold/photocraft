@@ -409,6 +409,14 @@ impl Session {
         if spec.id == "image.revealAll" && params.is_object() {
             return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
+        // A loaded action's Blending Options step targets the active layer, as the format says; `activeLayer` keeps that
+        // with several layers selected, where the menu entry and other calls without `layer` are refused (#30609).
+        if spec.id == "layer.smartFilter.blendingOptions"
+            && params.get("activeLayer").and_then(Value::as_bool) == Some(true)
+            && params.get("layer").is_none_or(Value::is_null)
+        {
+            return smart_cmds::has_smart_filters(self);
+        }
         // Artboard from Group run directly (a script or a recorded action, which pass an object)
         // on a layer that is not a plain group does nothing without an error; the menu, which
         // asks without params, stays greyed (#14560).
@@ -439,6 +447,12 @@ impl Session {
         // multi-selection; only the menu entry and a call without `layer` are (#14993).
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::layer_menu_cmds::has_effects(self);
+        }
+        // Layer › Smart Filter naming its layer (the Layers panel, a dialog, a script) likewise (#30609).
+        if params.get("layer").is_some_and(|l| !l.is_null())
+            && let Some(check) = crate::smart_cmds::named_smart_filter_check(self, spec.id, params)
+        {
+            return check;
         }
         // Merge Down naming its layer (a script or an action) is not refused for the state of the pair; only the menu
         // entry and a call without `layer` are (#27146).
