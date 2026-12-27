@@ -72,23 +72,53 @@ fn document_to_psd_sized_with_patterns(
     // without a layer section, in the merged image. The timeline is still written.
     if doc.walk().iter().any(|(_, _, l)| l.video.is_some()) {
         warnings.push("video layers are saved as their current frame; save as .pcraft to keep every frame".into());
-    } else if !layered && contents_hold_video(doc, depth) {
+    } else if !layered && VideoScan::new(ctl).inside(doc, depth) {
         // The layered writer converts the contents of a smart object, which warns; these modes write only its pixels.
         warnings.push("video layers inside smart objects are saved as their current frame; save as .pcraft to keep every frame".into());
     }
     Ok((file, warnings))
 }
 
-/// Whether native contents embedded in a smart object of `doc`, itself `depth` smart objects deep, have a video layer.
-fn contents_hold_video(doc: &Document, depth: u32) -> bool {
-    depth < super::MAX_NESTING
-        && doc.walk().iter().any(|(_, _, l)| {
-            let LayerContent::Smart(sm) = &l.content else { return false };
-            let photocraft_doc::SmartSource::Embedded { bytes, .. } = &sm.source else { return false };
-            photocraft_format::is_pcraft(bytes)
-                && photocraft_format::load_from_bytes(bytes)
-                    .is_ok_and(|inside| inside.walk().iter().any(|(_, _, l)| l.video.is_some()) || contents_hold_video(&inside, depth + 1))
-        })
+/// Looks for video layers in the native contents embedded in smart objects. Copies of a smart object, at any depth,
+/// share their contents, so each is read once.
+pub(super) struct VideoScan<'a> {
+    ctl: &'a Interrupt<'a>,
+    hasher: std::hash::RandomState,
+    /// Whether contents hold a video layer, by hash, length and depth.
+    pub(super) seen: std::collections::HashMap<(u64, usize, u32), bool>,
+}
+
+impl<'a> VideoScan<'a> {
+    pub(super) fn new(ctl: &'a Interrupt<'a>) -> Self {
+        Self { ctl, hasher: Default::default(), seen: Default::default() }
+    }
+
+    /// Whether a smart object of `doc`, itself `depth` smart objects deep, holds a video layer. Once cancelled it
+    /// reads no more: the caller discards the export.
+    pub(super) fn inside(&mut self, doc: &Document, depth: u32) -> bool {
+        depth < super::MAX_NESTING
+            && doc.walk().iter().any(|(_, _, l)| match &l.content {
+                LayerContent::Smart(sm) => match &sm.source {
+                    photocraft_doc::SmartSource::Embedded { bytes, .. } => photocraft_format::is_pcraft(bytes) && self.contents(bytes, depth + 1),
+                    _ => false,
+                },
+                _ => false,
+            })
+    }
+
+    fn contents(&mut self, bytes: &[u8], depth: u32) -> bool {
+        use std::hash::BuildHasher;
+        if self.ctl.cancelled() {
+            return false;
+        }
+        let key = (self.hasher.hash_one(bytes), bytes.len(), depth);
+        if let Some(known) = self.seen.get(&key) {
+            return *known;
+        }
+        let holds = photocraft_format::load_from_bytes(bytes).is_ok_and(|doc| doc.walk().iter().any(|(_, _, l)| l.video.is_some()) || self.inside(&doc, depth));
+        self.seen.insert(key, holds);
+        holds
+    }
 }
 
 /// The PSD model of `doc`, its warnings, and whether it has a layer section (the Indexed, Bitmap
