@@ -290,7 +290,7 @@ fn stored_features(attrs: &Value) -> Vec<FontFeature> {
 }
 
 /// The OpenType boxes that are ticked for a style with the attributes `attrs`. A feature the style does not set is
-/// off, Standard Ligatures too, although text has them by default.
+/// off, Standard Ligatures and Contextual Alternates too, although text has them by default.
 fn ticked_features(attrs: &Value) -> Vec<&'static str> {
     let on = |key: &str| attrs.get(key).and_then(Value::as_bool).unwrap_or(false);
     let own = CharStyle {
@@ -299,7 +299,8 @@ fn ticked_features(attrs: &Value) -> Vec<&'static str> {
         features: stored_features(attrs),
         ..CharStyle::default()
     };
-    OPENTYPE_BOXES.into_iter().filter(|tag| feature_on(&own, tag)).collect()
+    let set = |tag: &str| matches!(tag, "liga" | "dlig") || own.features.iter().any(|feature| feature.tag == tag);
+    OPENTYPE_BOXES.into_iter().filter(|tag| set(tag) && feature_on(&own, tag)).collect()
 }
 
 /// The attributes that switch the OpenType feature `tag` in a style with the attributes `attrs`. The command replaces

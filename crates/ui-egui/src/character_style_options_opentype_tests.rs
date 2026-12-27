@@ -36,7 +36,7 @@ fn ticked(h: &Window) -> Vec<&'static str> {
 #[test]
 fn ten_boxes_are_off_in_an_empty_style_and_ticking_all_reaches_every_layer() {
     let (mut h, layers) = opentype(json!({}));
-    assert_eq!(ticked(&h), [""; 0], "Standard Ligatures too");
+    assert_eq!(ticked(&h), [""; 0], "Standard Ligatures and Contextual Alternates too");
     for (name, _) in BOXES {
         let node = h.query_all_by_role(Role::CheckBox).find(|n| n.accesskit_node().label().as_deref() == Some(name)).expect(name);
         assert!(!node.accesskit_node().is_disabled(), "{name}");
@@ -48,7 +48,9 @@ fn ten_boxes_are_off_in_an_empty_style_and_ticking_all_reaches_every_layer() {
     }
     assert_eq!(ticked(&h), BOXES.map(|(_, tag)| tag));
     click(&mut h, Role::Button, "OK");
-    assert_eq!(stored(&h)["ligatures"], json!(true), "stored, not only the default of text");
+    let attrs = stored(&h);
+    assert_eq!(attrs["ligatures"], json!(true), "stored, not only the default of text");
+    assert!(attrs["features"].as_array().unwrap().contains(&json!({"tag": "calt", "value": 1})), "stored, not only the default of text: {attrs}");
     for layer in layers {
         let style = text_style(&h, layer);
         assert!(BOXES.iter().all(|(_, tag)| photocraft_engine::type_extra_cmds::feature_on(&style, tag)), "{style:?}");
@@ -58,12 +60,13 @@ fn ten_boxes_are_off_in_an_empty_style_and_ticking_all_reaches_every_layer() {
 #[test]
 fn a_box_ticked_and_unticked_stores_off_and_the_others_store_nothing() {
     let (mut h, layers) = opentype(json!({"size": 20}));
-    for name in ["Standard Ligatures", "Fractions"] {
+    for name in ["Standard Ligatures", "Contextual Alternates", "Fractions"] {
         click(&mut h, Role::CheckBox, name);
         click(&mut h, Role::CheckBox, name);
     }
     click(&mut h, Role::Button, "OK");
-    assert_eq!(stored(&h), json!({"size_pt": 20.0, "ligatures": false, "features": [{"tag": "frac", "value": 0}]}));
+    let features = json!([{"tag": "calt", "value": 0}, {"tag": "frac", "value": 0}]);
+    assert_eq!(stored(&h), json!({"size_pt": 20.0, "ligatures": false, "features": features}));
     assert!(layers.iter().all(|layer| !text_style(&h, *layer).ligatures), "off reaches the text, which has ligatures by default");
 }
 
