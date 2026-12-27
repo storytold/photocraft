@@ -326,8 +326,9 @@ pub(crate) fn mark_shape_drawn(app: &mut PhotocraftApp, layer: u64) {
 /// Keeps `drawn_shape` until another layer of its document is active, a shape of another document is drawn, its
 /// document closes (a document reopened under the same id is another instance and does not take the mark), or a Delete
 /// Anchor click on empty canvas hides the anchors (`edits::hide_anchors`). The other path tools draw the anchors of the
-/// targeted shape at once while the paths show (Path Selection and the Pen tools also draw it beside a selected saved
-/// path or the Work Path), so they are still drawn when Delete Anchor Point is picked after them.
+/// targeted shape at once while the paths show (Path Selection, the Pen tools, Direct Selection and Convert Point also
+/// draw it beside a selected saved path or the Work Path), so they are still drawn when Delete Anchor Point is picked
+/// after them.
 /// With the paths hidden (Extras off, or Target Path off) nothing is marked.
 fn track_drawn_shape(app: &mut PhotocraftApp) {
     let active = app.session.active().map(|st| (st.doc.id, st.active_layer));
@@ -349,7 +350,10 @@ fn track_drawn_shape(app: &mut PhotocraftApp) {
         && let Some(LayerId(layer)) = layer
         && drawn.is_none_or(|(of, shape)| of.0 != doc || shape != layer)
     {
-        if crate::vector_ui::overlay::shows_anchors(app.ui.tool) {
+        // Direct Selection and Convert Point edit the active shape layer's path with the selected saved path or Work
+        // Path (`active_paths`), unless it is locked.
+        let beside_selected = matches!(app.ui.tool, Tool::DirectSelection | Tool::ConvertPoint) && writable(app, &PathRef::Layer(layer));
+        if crate::vector_ui::overlay::shows_anchors(app.ui.tool) || beside_selected {
             mark_shown_shape_drawn(app, layer);
         } else {
             mark_shape_drawn(app, layer);
@@ -359,7 +363,8 @@ fn track_drawn_shape(app: &mut PhotocraftApp) {
 
 /// The active shape layer's anchors show from now on, if `layer` is that one, whichever path is selected in the Paths
 /// panel: Path Selection and the Pen tools draw the anchors of the active shape layer beside the selected path
-/// (`overlay::shown_paths`), while the editing tools only draw them when the layer is their target.
+/// (`overlay::shown_paths`), and so do Direct Selection and Convert Point while it can be edited (`active_paths`). Add
+/// Anchor Point only draws them when the layer is its target.
 fn mark_shown_shape_drawn(app: &mut PhotocraftApp, layer: u64) {
     let Some(st) = app.session.active() else { return };
     let is_shape = st.doc.layer(LayerId(layer)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));

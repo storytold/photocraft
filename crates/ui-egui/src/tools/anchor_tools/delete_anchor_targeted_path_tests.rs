@@ -187,6 +187,36 @@ fn anchors_the_pen_drew_beside_a_selected_saved_path_stay_drawn() {
     assert_eq!(steps(&app), n + 1);
 }
 
+/// Direct Selection and Convert Point edit the active shape's path beside a selected saved path or the Work Path and
+/// draw its anchors there. Add Anchor Point edits only the selected path, so the shape's anchors stay hidden.
+#[test]
+fn anchors_direct_selection_and_convert_point_drew_beside_another_selected_path_stay_drawn() {
+    for tool in [Tool::DirectSelection, Tool::ConvertPoint, Tool::AddAnchorPoint] {
+        for selected in ["Path 1", "work"] {
+            let (mut app, shape) = setup(tool);
+            if selected == "work" {
+                let path = json!({"subpaths": [{"closed": true, "knots": [[50, 450], [150, 450], [150, 550], [50, 550]]}]});
+                app.run("path.set", json!({"path": path})).unwrap();
+                app.ui.selected_path = Some("work".into());
+            } else {
+                select_saved_path(&mut app);
+            }
+            select_layer(&mut app, shape);
+            app.sync_views();
+            assert_eq!(app.ui.selected_path.as_deref(), Some(selected), "{tool:?}");
+            app.ui.tool = Tool::DeleteAnchorPoint;
+            app.ui.selected_path = Some("layer".into());
+            app.sync_views();
+            let drawn = tool != Tool::AddAnchorPoint;
+            assert_eq!(app.canvas_tools.vector.drawn_shape.is_some(), drawn, "{tool:?} beside {selected}");
+            let n = steps(&app);
+            click(&mut app, [650.0, 250.0]);
+            let knots = shape_path(&mut app, shape)["subpaths"][0]["knots"].as_array().unwrap().len();
+            assert_eq!((knots, steps(&app)), if drawn { (3, n + 1) } else { (4, n) }, "{tool:?} beside {selected}");
+        }
+    }
+}
+
 /// The mark goes with its document: one reopened under the closed document's id shows its anchors again first.
 #[test]
 fn a_document_reopened_under_the_closed_ones_id_does_not_keep_the_drawn_anchors() {
