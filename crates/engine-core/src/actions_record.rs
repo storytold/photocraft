@@ -24,6 +24,7 @@ use photocraft_doc::{DocId, Document, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::color_cmds::ColorExt;
 
 /// One action on [`ActionRecording::playback_stack`]: its name, and its row (index in the playable
 /// list and set) where known, so an action calling another of the same name (another set's, or
@@ -151,6 +152,14 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         object.remove("target");
     }
     crate::mode_cmds::forget_bitmap_dialog_seed(id, &mut params);
+    // A drop with an artboard active records the board's id, which (like a point on it) means nothing in another document, so
+    // the step places as one without a board does.
+    if matches!(id, "file.placeEmbedded" | "file.placeLinked")
+        && let Some(object) = params.as_object_mut()
+        && object.remove("artboard").is_some_and(|board| !board.is_null())
+    {
+        object.remove("center");
+    }
     let Some(doc) = before.doc.as_deref() else { return params };
     if id == crate::perspective_crop_cmds::CMD
         && s.recording.target.is_some()
@@ -416,7 +425,19 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 }
 
 /// Visibility gestures name a layer for replay, since document-local ids change on another image.
+/// 32-bit Preview Options keeps a document's value for each one left out, so its step takes all
+/// three as the document has them now, after the command (#27409).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
+    if s.recording.target.is_some()
+        && id == "view.thirtyTwoBitPreviewOptions"
+        && let Some(h) = s.active().and_then(|st| s.color().hdr.get(&st.doc.id))
+    {
+        return json!({
+            "method": if h.highlight_compression { "highlightCompression" } else { "exposureGamma" },
+            "exposure": h.exposure,
+            "gamma": h.gamma,
+        });
+    }
     if s.recording.target.is_none() || id != "layer.setProps" || p.get("visible").is_none() {
         return p;
     }

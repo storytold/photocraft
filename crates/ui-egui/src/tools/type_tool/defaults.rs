@@ -195,6 +195,36 @@ pub(super) fn type_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
     (point && st.doc.layers.index().parent(id).is_none()).then(|| mask_style_from_active_layer(app)).flatten()
 }
 
+/// Once per frame: the Type tool's stored anti-aliasing method becomes the active text layer's when that layer
+/// becomes active, with any tool, or its method changes (#28616). Leaving the layer keeps the method, and a pick, a
+/// tool preset or a reset stays until the next such change. Measured with one selected horizontal point text layer;
+/// others leave the stored method alone, and so does the working text of an Indexed or Bitmap document.
+pub(crate) fn follow_anti_alias(app: &mut PhotocraftApp) {
+    let active = active_anti_alias(app);
+    if active == app.ui.type_aa_followed {
+        return;
+    }
+    app.ui.type_aa_followed = active;
+    if let Some((_, _, method)) = active
+        && app.ui.tool_options.type_aa != method
+    {
+        app.ui.tool_options.type_aa = method.into();
+    }
+}
+
+/// The layer [`follow_anti_alias`] follows, with its document source and method.
+pub(super) fn active_anti_alias(app: &PhotocraftApp) -> Option<(u64, u64, &'static str)> {
+    let st = app.session.active_tracked()?;
+    let id = st.active_layer.filter(|id| st.selected_layers() == [*id])?;
+    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask && ed.layer == id.0) {
+        return None;
+    }
+    let t = text_layer(&st.doc, id)?;
+    let measured = matches!(t.shape, photocraft_doc::text::TextShape::Point) && t.orientation == photocraft_doc::text::Orientation::Horizontal;
+    (measured && !photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t))
+        .then(|| (st.source(), id.0, photocraft_engine::type_extra_cmds::aa_name(t.antialias)))
+}
+
 /// Style numbers become f32 in the engine. JSON itself permits finite f64 values too large
 /// for that conversion; a hand-edited setting must not inject infinity into a new layer.
 /// Style collections (features, axes, colour) contain only scalar values, so no recursion.

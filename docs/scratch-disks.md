@@ -6,10 +6,18 @@ snapshots keep their copy-on-write tiles, including disk-backed tiles, until His
 retires them. Web builds retain their explicit memory limit (capped like Memory Usage) and do not use a
 filesystem.
 
-New preferences use **70% of physical RAM** as the process ceiling. This is configurable from
-1–95%; older preferences without `performance.memoryUsagePercent` retain their absolute
-`performance.memoryUsageMb` limit. Other applications, non-tile process memory and bounded
-working buffers reduce the live tile allowance. The separate `performance.gpuMemoryMb`
+New preferences use **70% of the memory the process can reach** as the process ceiling: the installed
+RAM, or the limit of its memory cgroup (a container, a systemd slice) where that is lower. Everything
+the setting limits, and the Preferences page, take their share of this one total
+(`photocraft_raster::memory::reachable_memory`). The percent is configurable from
+1–100%; from 95% up, the process, History, transforms and the automatic GPU budget all stop at
+95%, so the system keeps some memory. A limit in MB from older preferences
+(`performance.memoryUsageMb`) becomes the nearest whole percent, at least 1%, when it is loaded or
+set, so a limit below 1% of the memory grows to 1%; 8192, its default, counts as no limit. Resetting
+that key restores 70%. It stays the limit in MB where the installed
+RAM is unknown. The settings file keeps a loaded limit in MB until Memory Usage is changed or reset,
+so an older PhotoCraft, also one still running on the same file, does not lose it. Other
+applications, non-tile process memory and bounded working buffers reduce the live tile allowance. The separate `performance.gpuMemoryMb`
 setting limits graphics resources. Memory virtual address-space usage is diagnostic data,
 not a measurement of committed memory or a substitute for scratch storage.
 
