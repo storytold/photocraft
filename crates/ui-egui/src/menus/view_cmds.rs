@@ -63,6 +63,27 @@ pub struct Show {
     pub artboard_guides: bool,
 }
 
+impl Show {
+    /// Every item on, or every item off.
+    pub(crate) const fn every(on: bool) -> Self {
+        Self {
+            layer_edges: on,
+            selection_edges: on,
+            target_path: on,
+            pixel_grid: on,
+            smart_guides: on,
+            brush_preview: on,
+            slices: on,
+            notes: on,
+            mesh: on,
+            edit_pins: on,
+            count: on,
+            canvas_guides: on,
+            artboard_guides: on,
+        }
+    }
+}
+
 impl Default for Show {
     fn default() -> Self {
         Self {
@@ -124,6 +145,9 @@ pub struct ViewOptions {
     /// View › Extras (⌘H): master switch for guides, grid, edges and other overlays.
     pub extras: bool,
     pub show: Show,
+    /// Show Extras Options: the Show items View › Extras hides (#31966). One left out stays visible with Extras off. The
+    /// same for every document. Mesh, Edit Pins and Brush Preview keep their choice too, though Extras hides none of them.
+    pub in_extras: Show,
     /// The active document's View › Snap To targets; the remembered ones when no document is open.
     pub snap_to: SnapTo,
     /// The document [`Self::snap_to`] belongs to (#19610): the last active one, kept after it closes
@@ -173,6 +197,7 @@ impl Default for ViewOptions {
             screen_mode: ScreenMode::Standard,
             extras: true,
             show: Show::default(),
+            in_extras: Show::every(true),
             snap_to: SnapTo::default(),
             snap_to_doc: None,
             snap_to_docs: HashMap::new(),
@@ -201,9 +226,15 @@ impl ViewOptions {
             _ => self.snap_to,
         }
     }
-    /// Is an overlay with this Show flag visible (Extras on and the flag on)?
+    /// Is an overlay that always follows Extras visible (Extras on and the flag on)? An item Show Extras Options lists
+    /// asks [`Self::shows_item`].
     pub fn shows(&self, flag: bool) -> bool {
         self.extras && flag
+    }
+    /// Is a Show item that Show Extras Options lists visible: `on`, with Extras on or the item left out of it (#31966)?
+    /// `item` picks its flag.
+    pub fn shows_item(&self, on: bool, item: impl Fn(&Show) -> bool) -> bool {
+        on && (self.extras || !item(&self.in_extras))
     }
     /// Whether document `doc` outlines its original tile among the Pattern Preview copies: Pattern Preview on, View ›
     /// Show › Pattern Preview Tile Bounds checked for it, and Extras on.

@@ -941,10 +941,10 @@ impl PhotocraftApp {
     }
 
     /// Whether `document`'s selection outline may show: View › Show › Selection Edges is on, and View › Extras is too
-    /// unless the selection was made after Extras went off.
+    /// unless Show Extras Options leaves the item out (#31966) or the selection was made after Extras went off.
     pub(crate) fn selection_edges_visible(&self, document: Option<DocId>) -> bool {
         let show = self.document_show(document);
-        show.selection_edges && (self.ui.view.extras || show.selection_over_extras)
+        self.ui.view.shows_item(show.selection_edges, |s| s.selection_edges) || (show.selection_edges && show.selection_over_extras)
     }
 
     pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {
