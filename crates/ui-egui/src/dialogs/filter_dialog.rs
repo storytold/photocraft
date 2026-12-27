@@ -1684,7 +1684,7 @@ fn open_as(
     }
     let mut fields = fields(app, command, &params);
     if let Some(recorded) = recorded {
-        // The action records its own history state, also while the text is being edited.
+        // A recorded step, played or recorded again, does not join the history state of an open text edit.
         fields.remove("coalesce");
         let own = own_warp_targets(recorded);
         if !own.is_empty() {

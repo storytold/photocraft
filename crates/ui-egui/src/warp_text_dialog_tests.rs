@@ -311,8 +311,8 @@ fn a_played_range_step_is_judged_by_the_active_layer() {
     assert!(warp_of(doc, free).is_some() && warp_of(doc, locked).is_none());
 }
 
-/// #32434: a step on the text being edited previews and applies on its locked layer whichever way it names it,
-/// as a history state of its own.
+/// #32434: a step on the text being edited previews and applies on its locked layer whichever way it names it, or
+/// when it names none, and does not join the edit's history state.
 #[test]
 fn a_played_step_on_the_edited_text_previews_and_applies() {
     use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
