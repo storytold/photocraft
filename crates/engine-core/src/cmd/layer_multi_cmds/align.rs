@@ -199,7 +199,7 @@ fn board_or_canvas(doc: &Document, id: LayerId) -> Rect {
 }
 
 /// One move per layer (first wins), skipping layers nested in another moved layer.
-fn dedup_moves(doc: &Document, moves: Vec<(LayerId, i32, i32)>) -> Vec<(LayerId, i32, i32)> {
+pub(super) fn dedup_moves(doc: &Document, moves: Vec<(LayerId, i32, i32)>) -> Vec<(LayerId, i32, i32)> {
     let mut out: Vec<(LayerId, i32, i32)> = Vec::new();
     for m in moves {
         if !out.iter().any(|o| o.0 == m.0) {

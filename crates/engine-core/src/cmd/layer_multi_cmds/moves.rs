@@ -111,9 +111,18 @@ pub(crate) fn move_layers(doc: &mut Document, before: &Document, moves: &[(Layer
 /// [`move_layers`] of one layer, for an edit that moves it as part of its step: a loose layer moved past the canvas grows
 /// it, as `layer.translate` does. Returns the canvas's shift for [`crate::artboard_cmds::follow_shift`].
 pub(crate) fn move_layer_fitting(doc: &mut Document, before: &Document, id: LayerId, dx: i32, dy: i32) -> Result<(i32, i32)> {
-    move_layers_wrapped(doc, before, &[(id, dx, dy)], None)?;
-    let shift = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &[id]);
-    refresh_moved_mockups(doc, &[id], doc.bounds() != before.bounds() || shift != (0, 0))?;
+    move_layers_fitting(doc, before, &[(id, dx, dy)])
+}
+
+/// [`move_layer_fitting`] of several layers, each by its own offset. A moved artboard grows the canvas too.
+pub(super) fn move_layers_fitting(doc: &mut Document, before: &Document, moves: &[(LayerId, i32, i32)]) -> Result<(i32, i32)> {
+    move_layers_wrapped(doc, before, moves, None)?;
+    let ids: Vec<_> = moves.iter().map(|m| m.0).collect();
+    let boards = ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.artboard().is_some()));
+    let board = if boards { crate::artboard_cmds::fit_canvas(doc) } else { (0, 0) };
+    let loose = crate::artboard_cmds::fit_canvas_for_moved_layers(doc, &ids);
+    let shift = (board.0.saturating_add(loose.0), board.1.saturating_add(loose.1));
+    refresh_moved_mockups(doc, &ids, doc.bounds() != before.bounds() || shift != (0, 0))?;
     Ok(shift)
 }
 
@@ -1027,7 +1036,7 @@ fn path_overlaps_tile(path: &photocraft_doc::Path, tile: photocraft_geom::Rect) 
 }
 
 /// `area` minus `hole`, as at most four rectangles.
-fn rect_minus(area: photocraft_geom::Rect, hole: photocraft_geom::Rect) -> Vec<photocraft_geom::Rect> {
+pub(crate) fn rect_minus(area: photocraft_geom::Rect, hole: photocraft_geom::Rect) -> Vec<photocraft_geom::Rect> {
     let hit = area.intersect(&hole);
     if hit.is_empty() {
         return vec![area];

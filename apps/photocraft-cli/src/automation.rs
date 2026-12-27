@@ -52,6 +52,8 @@ const MOST_USED: &[&[&str]] = &[
         "layer.setProps",
         "layer.select",
         "layer.translate",
+        "layer.place",
+        "layer.stack",
         "layer.duplicate",
         "layer.layerStyle.dropShadow",
         "layer.newFillLayer.solidColor",
