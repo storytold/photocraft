@@ -578,10 +578,20 @@ fn a_float_frame_does_not_make_automation_read_a_working_space_file() {
     s.authorize = Some(|_, _| Ok(()));
     let steps = s.active().unwrap().history.past_len();
     let refused = load(&mut s).unwrap_err().to_string();
-    assert!(refused.contains("profile file"), "{refused}");
+    assert!(refused.contains("profile file") && refused.contains("edit.assignProfile"), "{refused}");
     assert_eq!(s.active().unwrap().history.past_len(), steps);
     s.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
     load(&mut s).expect("a document with a profile needs no working space");
+
+    // The footage file is the one without a profile: a profile for the document would not help, so none is asked for.
+    let untagged = format!("{dir}/untagged.pcraft");
+    let mut picture = crate::session();
+    picture.execute("file.new", json!({"width": 16, "height": 12, "depth": 32})).unwrap();
+    let mut frame = (*picture.active().unwrap().doc).clone();
+    frame.icc_profile = None;
+    std::fs::write(&untagged, photocraft_format::save_to_bytes(&frame, &Default::default()).unwrap()).unwrap();
+    let refused = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": untagged})).unwrap_err().to_string();
+    assert!(refused.contains("profile file") && !refused.contains("edit.assignProfile"), "{refused}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

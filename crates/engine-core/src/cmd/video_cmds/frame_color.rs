@@ -34,13 +34,19 @@ pub(super) fn flatten(s: &Session, doc: &Document, name: &str, mut frame: Docume
     }
     // A frame or a document without a profile is taken in Color Settings' working space. Automation can't read one that
     // is a profile file, as in Image › Mode.
-    if s.authorize.is_some()
-        && let Some(untagged) = [&frame, doc].into_iter().find(|d| s.color().untagged_reads_file(d))
-    {
-        return Err(EngineError::Other(format!(
-            "`{name}`: converting it to the document's colours needs the working {:?} space in Color Settings, which is a profile file that automation can't read; assign the document a built-in profile first (`edit.assignProfile`)",
-            untagged.mode
-        )));
+    if s.authorize.is_some() {
+        let (mode, remedy) = if s.color().untagged_reads_file(&frame) {
+            (Some(frame.mode), "the footage file has no profile: save it with one, or choose a built-in working space in Color Settings")
+        } else if s.color().untagged_reads_file(doc) {
+            (Some(doc.mode), "the document has no profile: assign it a built-in one first (`edit.assignProfile`)")
+        } else {
+            (None, "")
+        };
+        if let Some(mode) = mode {
+            return Err(EngineError::Other(format!(
+                "`{name}`: converting it to the document's colours needs the working {mode:?} space in Color Settings, which is a profile file that automation can't read; {remedy}"
+            )));
+        }
     }
     let picture = crate::file_cmds::flattened(&frame, frame.pixel_format());
     frame.layers = vec![Layer::new("", LayerContent::Raster(picture))].into();
