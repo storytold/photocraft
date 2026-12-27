@@ -325,7 +325,8 @@ pub(crate) fn mark_shape_drawn(app: &mut PhotocraftApp, layer: u64) {
 
 /// Keeps `drawn_shape` until another layer of its document is active, a shape of another document is drawn, or a Delete
 /// Anchor click on empty canvas hides the anchors (`edits::hide_anchors`). The other path tools draw the anchors of the
-/// targeted shape at once, so they are still drawn when Delete Anchor Point is picked after them.
+/// targeted shape at once while the paths show, so they are still drawn when Delete Anchor Point is picked after them.
+/// With the paths hidden (Extras off, or Target Path off) nothing is marked.
 fn track_drawn_shape(app: &mut PhotocraftApp) {
     let Some((doc, layer)) = app.session.active().map(|st| (st.doc.id, st.active_layer)) else { return };
     let drawn = app.canvas_tools.vector.drawn_shape;
@@ -336,8 +337,10 @@ fn track_drawn_shape(app: &mut PhotocraftApp) {
         app.ui.tool,
         Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::ConvertPoint | Tool::PathSelection | Tool::DirectSelection
     );
-    // Already drawn: no need to look the layer up again on every sync.
+    // Already drawn: no need to look the layer up again on every sync. Paths hidden with Extras draw no anchors, so
+    // nothing is drawn then.
     if draws
+        && crate::vector_ui::overlay::paths_shown(app, Some(doc))
         && let Some(LayerId(layer)) = layer
         && drawn != Some((doc, layer))
     {

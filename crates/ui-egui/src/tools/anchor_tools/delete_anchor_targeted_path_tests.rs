@@ -126,6 +126,29 @@ fn anchors_drawn_by_another_path_tool_stay_until_another_layer_is_selected() {
     assert_eq!(knots(&mut app), 3);
 }
 
+/// Anchors a path tool never displayed (its paths were hidden with Extras) are not remembered as drawn.
+#[test]
+fn anchors_that_were_never_displayed_with_extras_hidden_are_not_remembered_as_drawn() {
+    let (mut app, shape) = setup(Tool::DirectSelection);
+    let knots = |app: &mut PhotocraftApp| shape_path(app, shape)["subpaths"][0]["knots"].as_array().unwrap().len();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "view.extras", json!({})).unwrap();
+    assert!(!app.ui.view.extras);
+    select_layer(&mut app, shape);
+    app.sync_views();
+    app.ui.tool = Tool::DeleteAnchorPoint;
+    app.sync_views();
+    crate::menus::invoke(&mut app, &ctx, "view.extras", json!({})).unwrap();
+    assert!(app.ui.view.extras);
+    app.sync_views();
+    let n = steps(&app);
+    assert_eq!(app.canvas_tools.vector.drawn_shape, None, "before the click");
+    click(&mut app, [650.0, 250.0]);
+    assert_eq!(knots(&mut app), 4, "the first click deletes nothing");
+    assert_eq!(app.ui.direct_selection.anchors.len(), 1, "the click selects the corner");
+    assert_eq!(steps(&app), n, "no History step");
+}
+
 #[test]
 fn direct_selection_still_edits_a_shape_layer_that_is_not_active() {
     let (mut app, shape) = setup(Tool::DirectSelection);
