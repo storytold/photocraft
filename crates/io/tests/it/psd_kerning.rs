@@ -616,6 +616,87 @@ fn duplicated_text_layer_moved_below_source_keeps_source_txt2_slot() {
     assert_eq!(idx("orig copy"), Some(2), "duplicate gets a fresh Txt2 slot past existing objects");
 }
 
+/// #23731: fresh left-, center-, and right-aligned point text layers added to an existing PSD that
+/// already carries a document-level `Txt2` block each receive their own `Txt2` paragraph
+/// justification (`0`, `2`, `1`), zeroed indents, no template `/21` pen positions, and a fresh
+/// point-text frame, while keeping their `TySh` baseline X anchor and alignment on round-trip.
+#[test]
+fn fresh_point_text_layers_in_psd_with_txt2_preserve_alignment_and_anchors() {
+    use photocraft_doc::text::{ParagraphRun, ParagraphStyle, TextAlign};
+
+    let mut doc = Document::new("align", photocraft_geom::Size::new(1000, 400), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    // Existing imported left-aligned layer occupying Txt2 slot 0.
+    let mut existing = layer("Template", &[(8, Kerning::Metrics, 0.0)]);
+    existing.runs[0].style.size_pt = 12.0;
+    existing.runs[0].style.postscript_name = Some("MyriadPro-Regular".into());
+    existing.sync_summary();
+    photocraft_text::TextEngine::new().render_layer(&mut existing, doc.resolution_dpi, doc.pixel_format());
+    let raw = photocraft_text::psd::set_text_index(&photocraft_text::psd::build_tysh(&existing, doc.resolution_dpi, None).unwrap(), 0).unwrap();
+    existing.psd_raw = Some(std::sync::Arc::new(raw));
+    let mut existing_layer = Layer::new("Template", LayerContent::Text(existing));
+    existing_layer.psd_id = Some(1);
+    doc.layers.push(existing_layer);
+
+    // Three fresh point text layers at the same baseline X anchor (500 px) with Left, Center, Right.
+    let cases =
+        [("Teste left", TextAlign::Left, 0i64, 100.0), ("Teste center", TextAlign::Center, 2i64, 180.0), ("Teste right", TextAlign::Right, 1i64, 260.0)];
+    for (text, align, _, y) in cases {
+        let mut t = layer(text, &[(text.len(), Kerning::Metrics, 0.0)]);
+        t.runs[0].style.size_pt = 45.0;
+        t.paragraphs = vec![ParagraphRun { len: text.len(), style: ParagraphStyle { align, ..Default::default() } }];
+        t.transform = photocraft_geom::Affine { m: [1.0, 0.0, 0.0, 1.0, 500.0, y] };
+        t.sync_summary();
+        photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
+        doc.layers.push(Layer::new(text, LayerContent::Text(t)));
+    }
+
+    // Existing Photoshop Txt2 block with a left-aligned template carrying cached `/21` pen positions.
+    let prev_txt2 = photoshop_txt2(&[("Template", "")]);
+    let prev_latin1: String = prev_txt2.iter().map(|&b| b as char).collect();
+    let needle = "] >> >> ] /2 << /0 7 >>";
+    assert!(prev_latin1.contains(needle), "template Txt2 structure changed");
+    let prev_txt2: Vec<u8> = prev_latin1.replacen(needle, "] >> /21 << /1 [ 0.0 0.0 ] >> >> ] /2 << /0 7 >>", 1).chars().map(|c| c as u32 as u8).collect();
+    doc.metadata.psd_global_blocks = vec![(*b"8BIM", *b"Txt2", std::sync::Arc::new(prev_txt2))];
+
+    let bytes = photocraft_io::export(&doc, "align.psd", &Default::default()).unwrap().bytes;
+    let back = photocraft_io::import("align.psd", &bytes).unwrap().document;
+    let txt2_bytes = back.metadata.psd_global_blocks.iter().find(|(_, k, _)| k == b"Txt2").map(|(_, _, d)| d.as_slice()).expect("exported Txt2");
+    let txt2 = photocraft_text::psd::parse_txt2(txt2_bytes).expect("parse exported Txt2");
+    let objs = txt2.path(&["1", "1"]).and_then(E::as_array).expect("Txt2 objects");
+    let frames = txt2.path(&["0", "8", "0"]).and_then(E::as_array).expect("Txt2 frames");
+    assert!(objs[0].get("21").is_some(), "unchanged template slot 0 keeps its /21 pen positions");
+
+    for (name, expected_align, expected_just, expected_y) in cases {
+        let l = back.layers.iter().find(|l| l.name == name).expect(name);
+        let LayerContent::Text(t) = &l.content else { panic!("expected text layer for {name}") };
+        assert_eq!(t.paragraph_runs()[0].style.align, expected_align, "{name}: imported align");
+        assert!((t.transform.m[4] - 500.0).abs() < 0.01, "{name}: baseline X anchor drifted: {:?}", t.transform.m);
+        assert!((t.transform.m[5] - expected_y).abs() < 0.01, "{name}: baseline Y anchor drifted: {:?}", t.transform.m);
+        let raw = t.psd_raw.as_deref().expect("exported TySh");
+        let idx = photocraft_text::psd::text_index(raw).expect("TextIndex") as usize;
+        assert!(idx >= 1, "{name}: must not reuse template slot 0");
+        let obj = &objs[idx];
+        assert!(obj.get("21").is_none(), "{name}: must not inherit template /21 pen positions");
+        let para_runs = obj.path(&["0", "5", "0"]).and_then(E::as_array).expect("Txt2 paragraph runs");
+        assert_eq!(para_runs.len(), 1, "{name}: single paragraph run");
+        let props = para_runs[0].path(&["0", "0", "5"]).expect("Txt2 paragraph props");
+        assert_eq!(props.get("0").and_then(E::as_i64), Some(expected_just), "{name}: Txt2 Justification");
+        assert_eq!(props.get("1").and_then(E::as_f64), Some(0.0), "{name}: zero FirstLineIndent");
+        assert_eq!(props.get("2").and_then(E::as_f64), Some(0.0), "{name}: zero StartIndent");
+        assert_eq!(props.get("3").and_then(E::as_f64), Some(0.0), "{name}: zero EndIndent");
+        assert_eq!(props.get("36"), Some(&E::Name("nil".into())), "{name}: explicit /36 /nil");
+        assert_eq!(props.get("37").and_then(E::as_i64), Some(0), "{name}: explicit /37 0");
+        let frame_idx =
+            obj.path(&["1", "0"]).and_then(E::as_array).and_then(|a| a.first()).and_then(|f| f.get("0")).and_then(E::as_i64).expect("frame index") as usize;
+        assert!(frame_idx >= 1 && frame_idx < frames.len(), "{name}: dedicated frame {frame_idx}");
+        assert_eq!(
+            frames[frame_idx].path(&["0", "2", "6"]).and_then(E::as_array),
+            Some(&[E::Real(-1.0), E::Real(-1.0)][..]),
+            "{name}: dedicated point-text frame"
+        );
+    }
+}
+
 /// A PSD save warns that type with `lowerHalf` loses its lower-half lines only when a closed path's type has a line
 /// after the first with something on it (#19136): a trailing paragraph or forced line break leaves nothing to lose.
 #[test]
