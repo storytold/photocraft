@@ -2256,12 +2256,12 @@ fn radial_blur_amount_row(command: &str, p: Param) -> Param {
 }
 
 /// An Amount remembered or recorded (smart filter, action step) with a fraction, from before the slider moved in whole
-/// numbers, runs as Radial Blur's field shows it: halves show as the even number (#30142).
+/// numbers, runs as Radial Blur's field shows it: halves show as the number above (#30142).
 fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if command == rows::RADIAL_BLUR
         && let Some(amount) = fields.number("amount")
     {
-        params.insert("amount".into(), json!(amount.round_ties_even()));
+        params.insert("amount".into(), json!(amount.round()));
     }
 }
 
@@ -2270,7 +2270,7 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
     if command == "filter.pixelate.crystallize"
         && let Some(size) = fields.number("cellSize")
     {
-        params.insert("cellSize".into(), json!(size.round_ties_even()));
+        params.insert("cellSize".into(), json!(size.round()));
     }
 }
 
@@ -2530,7 +2530,7 @@ fn apply_whole_expand_radius(command: &str, fields: &DialogFields, params: &mut 
     if command == "select.modify.expand"
         && let Some(radius) = fields.number("radius")
     {
-        params.insert("radius".into(), json!(radius.round_ties_even()));
+        params.insert("radius".into(), json!(radius.round()));
     }
 }
 
