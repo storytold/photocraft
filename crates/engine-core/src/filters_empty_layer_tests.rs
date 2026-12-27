@@ -13,6 +13,7 @@ use crate::Session;
 const FILTERS: [&str; 19] = [
     "filter.blur.radialBlur",
     "filter.blur.smartBlur",
+    "filter.blur.surfaceBlur",
     "filter.distort.pinch",
     "filter.distort.shear",
     "filter.distort.ripple",
@@ -60,7 +61,8 @@ fn refused(s: &mut Session, id: &str, command: &str, params: Value) {
     let (doc, steps, floats) = (st.doc.clone(), st.history.past_len(), crate::float_cmds::floating(st).is_some());
     let (journal, last) = (s.journal.clone(), crate::filters::last_filter(s));
     let error = s.execute(command, params).expect_err(id).to_string();
-    assert!(error.ends_with(crate::filters::SELECTED_AREA_EMPTY), "{id}: {error}");
+    let message = if id == "filter.blur.surfaceBlur" { crate::filters::SURFACE_BLUR_EMPTY } else { crate::filters::SELECTED_AREA_EMPTY };
+    assert!(error.ends_with(message), "{id}: {error}");
     let st = s.active().unwrap();
     assert!(Arc::ptr_eq(&st.doc, &doc) && st.history.past_len() == steps, "{id}: no history state");
     assert_eq!(crate::float_cmds::floating(st).is_some(), floats, "{id}: the piece still floats");
@@ -96,4 +98,26 @@ fn filters_that_need_pixels_still_run_as_smart_filters() {
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         runs(&mut s, id, json!({}));
     }
+}
+
+/// A locked empty layer gets Surface Blur's lock alert, not the empty-area one, also with a piece floating on another layer.
+#[test]
+fn surface_blur_on_a_locked_empty_layer_reports_the_lock() {
+    let (mut s, painted, empty) = session();
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(empty).unwrap().locks.pixels = true;
+        Ok(())
+    })
+    .unwrap();
+    let id = "filter.blur.surfaceBlur";
+    let error = s.execute(id, json!({})).expect_err("locked").to_string();
+    assert!(error.contains("locked") && !error.contains("empty"), "{error}");
+    s.execute("layer.select", json!({"layer": painted.0})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let error = s.execute(id, json!({"layer": empty.0})).expect_err("locked").to_string();
+    assert!(error.contains("locked") && !error.contains("empty"), "{error}");
+    let st = s.active().unwrap();
+    assert!(st.history.past_len() == steps && crate::float_cmds::floating(st).is_some(), "the piece still floats");
 }
