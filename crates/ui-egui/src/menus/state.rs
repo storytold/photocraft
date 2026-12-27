@@ -246,12 +246,12 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
 
 /// Whether the active document has nothing File › Save would write: a new document nobody changed (#26071), or one
 /// unchanged since it was opened or saved (#29977). Its row is greyed then and its key quiet, as in the reference;
-/// scripted and recorded steps still save. An open transform box with a change counts, since Save applies it first. A document
+/// scripted and recorded steps still save. An open transform box with a change counts, since Save applies it first, and so does a Pen drawing the document lacks, which Save writes first. A document
 /// whose file another app changed or removed (`moved_on`, asked only when it decides) can be saved, and so can one a
 /// command made with content of its own (Split Channels, Edit Contents): it has no file yet.
 pub(crate) fn nothing_to_save(app: &PhotocraftApp, moved_on: impl FnOnce() -> bool) -> bool {
     let Some(st) = app.session.active().filter(|st| !st.is_dirty()) else { return false };
-    if crate::transform_tool::unsaved_transform(app) == Some(st.doc.id) {
+    if crate::transform_tool::unsaved_transform(app) == Some(st.doc.id) || crate::vector_ui::draft_unsaved(app) {
         return false;
     }
     if st.path.is_some() {
@@ -269,9 +269,13 @@ pub(crate) fn own_file_moved_on(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active().filter(|st| !st.is_dirty()) else { return false };
     let Some(path) = st.path.as_deref() else { return false };
     let ctx = app.ctx();
+    // The time as an offset from the epoch with its sign: a time before 1970 keeps its own key, not a shared one.
     let stamp = app.disk_stamps.get(&st.doc.id).map(|(_, stamp)| {
-        let modified = stamp.modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
-        (stamp.len, modified.map(|at| (at.as_secs(), at.subsec_nanos())))
+        let modified = stamp.modified.map(|at| match at.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => (false, after),
+            Err(before) => (true, before.duration()),
+        });
+        (stamp.len, modified)
     });
     let key = (st.doc.id.0, path, stamp, ctx.input(|input| input.focused));
     *craft::ui::runtime::derived::derived(ctx, egui::Id::unique("photocraft-own-file-moved-on"), &key, || app.own_file_moved_on())

@@ -132,6 +132,37 @@ fn save_is_greyed_and_its_key_quiet_until_something_changes() {
     assert!(enabled(h.state()));
 }
 
+/// A drawing the Pen has open is written by Save, though it does not mark the document as changed: Save stays available
+/// and its key writes the file.
+#[test]
+fn save_stays_available_while_a_pen_drawing_the_document_lacks_is_open() {
+    use crate::canvas::testing;
+    for mode in [craft::draw::ui::VectorMode::Path, craft::draw::ui::VectorMode::Shape] {
+        let (mut app, _files, disk) = app();
+        app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
+        app.sync_views();
+        disk.borrow_mut().insert(FILE.into(), 1);
+        app.opened_from(FILE);
+        app.ui.tool = crate::state::Tool::CurvaturePen;
+        app.ui.tool_options.vector_mode = mode;
+        assert!(!enabled(&app), "{mode:?}: nothing drawn yet");
+
+        // One anchor is no path yet.
+        testing::click(&mut app, [10.0, 30.0], Modifiers::NONE);
+        assert!(!enabled(&app), "{mode:?}: one anchor");
+        for at in [[25.0, 15.0], [40.0, 30.0]] {
+            testing::click(&mut app, at, Modifiers::NONE);
+        }
+        assert!(!app.session.active().unwrap().is_dirty(), "{mode:?}: the drawing is not in the document");
+        assert!(enabled(&app), "{mode:?}: Save writes the drawing");
+
+        testing::key(&mut app, Key::S, Modifiers::COMMAND);
+        assert_eq!(disk.borrow()[FILE], 2, "{mode:?}: the key wrote the file");
+        assert!(!app.session.active().unwrap().is_dirty(), "{mode:?}");
+        assert!(!enabled(&app), "{mode:?}: the document is what the file holds");
+    }
+}
+
 #[test]
 fn save_stays_available_for_an_unchanged_document_its_file_no_longer_holds() {
     let (app, _files, disk) = app();
