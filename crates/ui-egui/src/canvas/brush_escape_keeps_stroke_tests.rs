@@ -119,6 +119,54 @@ fn escape_keeps_the_blur_stroke_like_a_release_there() {
     assert!(pixels(&app) == sharp, "one Undo takes the kept part back");
 }
 
+/// #33505: Escape ends a Dodge stroke as a release there does, the rest of the drag lightens nothing and one Undo takes
+/// the kept part back. With Airbrush on, or as Burn turned to Dodge with Alt, the stroke is still dropped (not measured).
+#[test]
+fn escape_keeps_the_dodge_stroke_like_a_release_there() {
+    let dodging = |tool: Tool, mods: Modifiers, airbrush: bool| {
+        let mut app = app();
+        app.run("edit.fill", json!({"contents": "color", "color": "#808080"})).unwrap();
+        app.ui.tool = tool;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
+        app.session.tools.brush.build_up = airbrush;
+        press(&mut app, [40.0, 70.0], mods);
+        move_to(&mut app, [80.0, 70.0], mods);
+        app
+    };
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        (0..150).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| surface.rgba(x, y)).collect::<Vec<_>>()
+    };
+    let at = |x: usize| 70 * 200 + x;
+    let mut released = dodging(Tool::Dodge, NONE, false);
+    release(&mut released, [80.0, 70.0], NONE);
+
+    let mut app = dodging(Tool::Dodge, NONE, false);
+    let (before, grey) = (steps(&app), pixels(&app));
+    key(&mut app, egui::Key::Escape, NONE);
+    assert_eq!(steps(&app), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&app), "Dodge Tool");
+    move_to(&mut app, [160.0, 70.0], NONE);
+    release(&mut app, [160.0, 70.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the release adds no state");
+    let kept = pixels(&app);
+    assert!(kept[at(60)][0] > grey[at(60)][0], "the lightened part stays");
+    assert_eq!(kept[at(130)], grey[at(130)], "the rest of the drag lightens nothing");
+    assert!(kept == pixels(&released), "the same pixels as a release at that point");
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(pixels(&app) == grey, "one Undo takes the kept part back");
+
+    for (tool, mods, airbrush) in [(Tool::Dodge, NONE, true), (Tool::Burn, Modifiers::ALT, false)] {
+        let mut app = dodging(tool, mods, airbrush);
+        assert_eq!(crate::canvas::paint_tool::stroking(&app).map(|s| s.tool), Some(Tool::Dodge));
+        key(&mut app, egui::Key::Escape, mods);
+        assert_eq!(steps(&app), before, "{tool:?}, Airbrush {airbrush}: the stroke is dropped");
+        assert!(pixels(&app) == grey, "{tool:?}, Airbrush {airbrush}: nothing stays lightened");
+    }
+}
+
 /// The painted alpha along row `y` of the active layer, for comparing two ways of ending the same stroke.
 fn row(app: &PhotocraftApp, y: i32) -> Vec<f32> {
     (0..200).map(|x| alpha(app, x, y)).collect()
