@@ -138,9 +138,15 @@ fn a_save_that_does_not_happen_and_a_removed_path_leave_nothing_behind() {
     let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
     three_anchors(&mut app);
     let ctx = app.ctx().clone();
+    // Each anchor is in the Work Path as it is placed (#12752), so the cancelled save is compared with the state before it.
+    let state = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        (work(app), st.history.past_len(), st.is_dirty(), app.ui.pen.as_ref().map(|p| (p.draft.knots.len(), p.saved)))
+    };
+    let before = state(&app);
     // No file picker here: the save ends before it has a path.
     let _ = crate::menus::invoke(&mut app, &ctx, "file.saveAs", json!({}));
-    assert_eq!(counts(&work(&app)), Vec::<usize>::new());
+    assert_eq!(state(&app), before);
     app.save_automation(Some("x.psd".into())).unwrap();
     assert_eq!(counts(&work(&app)), [3]);
     for _ in 0..3 {
