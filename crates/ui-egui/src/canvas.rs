@@ -28,6 +28,7 @@ pub(crate) mod background_redraw;
 pub(crate) mod cam_preview;
 pub mod canvas_tool_menu;
 pub mod channel_view;
+pub mod compare_split;
 pub(crate) mod crop_past_canvas;
 pub(crate) mod cursor_policy;
 mod display;
@@ -270,6 +271,9 @@ mod tab_profile_mismatch_mark_tests;
 
 #[cfg(test)]
 mod tabs_tests;
+
+#[cfg(test)]
+mod document_tab_credentials_entry_tests;
 
 #[cfg(test)]
 mod document_tab_empty_bar_menu_tests;

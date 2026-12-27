@@ -22,7 +22,7 @@ pub(super) fn smart_mut(doc: &mut Document, id: LayerId) -> Result<&mut SmartObj
 /// Whether `l`'s filter mask can be painted (`"target":"filterMask"`): a smart object with smart
 /// filters. Its filter mask need not exist yet: painting starts it white (Reveal All), the mask
 /// Photoshop adds with the first smart filter.
-pub(crate) fn filter_mask_paintable(l: &Layer) -> std::result::Result<(), String> {
+pub fn filter_mask_paintable(l: &Layer) -> std::result::Result<(), String> {
     match &l.content {
         LayerContent::Smart(sm) if !sm.smart_filters.is_empty() => Ok(()),
         LayerContent::Smart(_) => Err(format!("smart object \"{}\" has no smart filters, so no filter mask", l.name)),
@@ -107,7 +107,7 @@ pub(crate) fn add_smart_filter_in(
         map.insert(super::PIN_SPACE.into(), json!("canvas"));
     }
     // A Blur Gallery filter's pins are fractions of the canvas whatever the selection is, as recorded (the re-render and the dialog, which ignores the selection on a smart layer, read them so too).
-    // Offset and the filters that size their pattern by the canvas do so on a pixel layer as well.
+    // Offset, the filters that size their pattern by the canvas and Trace Contour use the canvas on a pixel layer as well.
     let by_canvas = super::is_blur_gallery(&sf.command) || crate::filters::params_for(&sf.command, &sf.params).is_some_and(|filter| filter.sizes_by_canvas());
     let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !by_canvas).unwrap_or(canvas);
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
