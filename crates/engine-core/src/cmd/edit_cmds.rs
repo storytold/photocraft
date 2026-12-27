@@ -35,14 +35,16 @@ fn takes_whole(d: &crate::DocState, id: LayerId) -> bool {
 }
 
 /// Whether `clip` is one pixel layer taken whole ([`takes_whole`]). Its pixels are the clip's own,
-/// so it is placed as copied pixels are (#29629). Paste Into / Outside refuse it (#29692).
+/// so it is placed as copied pixels are (#29629). Paste Into / Outside refuse it where they would
+/// paste it as a layer (#29692).
 fn whole_pixel_layer(clip: &Clip) -> bool {
     matches!(clip.layers.as_deref().map(|copies| copies.layers.as_slice()), Some([only]) if matches!(only.content, LayerContent::Raster(_)))
 }
 
-/// Whether `clip` holds whole layers that are placed as layers, not as their pixels
-/// ([`whole_pixel_layer`]). Paste Into and Paste Outside refuse a clip that is a
-/// single type layer, unless they go into a mask or channel (#29692).
+/// Whether `clip` holds whole layers that are placed as layers are, not as copied pixels: every
+/// whole-layer clip but one pixel layer ([`whole_pixel_layer`]). It does not look at the document
+/// pasted into and refuses nothing; [`crate::extra_cmds::paste_into_ready`] has the refusal of
+/// Paste Into and Paste Outside.
 pub(crate) fn placed_as_layers(clip: &Clip) -> bool {
     clip.layers.is_some() && !whole_pixel_layer(clip)
 }

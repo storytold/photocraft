@@ -49,9 +49,9 @@ fn has_clip_and_selection(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Paste Into and Paste Outside need a clipboard, a selection and an active layer that is shown
-/// (#29687), and refuse a pixel or type layer copied whole, without a selection (#29692). A paste
-/// into the mask or channel `p` or the Channels panel targets adds no layer: it needs none and
-/// takes the pixels of any clipboard.
+/// (#29687), and refuse a pixel or type layer copied whole, without a selection, where the
+/// document would paste it as a layer (#29692). A paste into the mask or channel `p` or the
+/// Channels panel targets adds no layer: it needs none and takes the pixels of any clipboard.
 pub(crate) fn paste_into_ready(s: &Session, p: &Value) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let clip = crate::edit_cmds::clip_ready(s)?;
@@ -64,7 +64,11 @@ pub(crate) fn paste_into_ready(s: &Session, p: &Value) -> std::result::Result<()
     if !layer.visible {
         return Err("the active layer is hidden".into());
     }
-    if copied_as_layer(clip) { Err("the clipboard holds a whole layer; copy with a selection instead".into()) } else { Ok(()) }
+    // Indexed, Bitmap and Multichannel documents paste any clipboard as pixels, as plain Paste does.
+    if crate::layer_copy_cmds::layered(d.doc.mode) && copied_as_layer(clip) {
+        return Err("the clipboard holds a whole layer; copy with a selection instead".into());
+    }
+    Ok(())
 }
 
 /// Whether `clip` is one pixel or type layer that Copy took whole. Other kinds of layers and
@@ -537,7 +541,8 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
         crate::commands::check_all_unlocked(&d.doc, g)?;
     }
     // Other whole copied layers are pasted by `paste_layers`; their step stays "Paste" (#29650).
-    // One whole pixel or type layer is refused before this (`paste_into_ready`, #29692).
+    // Where one whole pixel or type layer would be pasted so, it is refused before this
+    // (`paste_into_ready`, #29692).
     let whole_layers =
         s.clipboard.as_ref().is_some_and(crate::edit_cmds::placed_as_layers) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     // The new layer's pixels stay on the canvas, as a paste's do (#29682). Not around an explicit

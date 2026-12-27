@@ -59,6 +59,25 @@ fn a_layer_copied_whole_is_refused_until_pixels_are_copied() {
     }
 }
 
+/// A document that keeps no layers takes a whole-layer clipboard's pixels, so nothing is refused there.
+#[test]
+fn a_layer_copied_whole_pastes_as_pixels_into_an_indexed_document() {
+    for text in [false, true] {
+        for (command, label) in COMMANDS.into_iter().zip(["Paste Into", "Paste Outside"]) {
+            let mut s = session(text);
+            s.execute("edit.copy", json!({})).unwrap();
+            s.execute("file.new", json!({"width": 60, "height": 40, "background": "white"})).unwrap();
+            s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
+            select(&mut s);
+            let (layers, steps) = counts(&s);
+            assert!(s.is_enabled(command), "text {text}: {command}");
+            s.execute(command, json!({})).unwrap();
+            assert_eq!(counts(&s), (layers + 1, steps + 1), "text {text}: {command}");
+            assert_eq!(s.active().unwrap().history.entries().last().map(|e| e.as_str()), Some(label), "text {text}: {command}");
+        }
+    }
+}
+
 #[test]
 fn merged_pixels_unmeasured_layers_and_a_mask_target_still_paste() {
     for command in COMMANDS {
