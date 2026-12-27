@@ -1,7 +1,7 @@
 //! Tsume (#32330) in laid-out text: the blank beside each character, in the line and before it is broken.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, TextRun, TextShape};
+use photocraft_doc::text::{CharStyle, Orientation, ParagraphRun, ParagraphStyle, SpacingRange, TextRun, TextShape};
 use skrifa::MetadataProvider;
 
 use crate::TextEngine;
@@ -54,16 +54,49 @@ fn tsume_takes_its_share_of_the_blank_beside_each_character() {
     assert!(lines(1.0) > lines(0.0), "a tightened line holds more characters");
 }
 
-/// Tsume keeps the font's own kerning and ligatures: a trace of it leaves every glyph where it was.
+/// Tsume keeps the font's own kerning and ligatures, and the paragraph's word and letter spacing: a trace of it leaves
+/// every glyph where it was.
 #[test]
 fn a_trace_of_tsume_leaves_the_shaping_alone() {
     let mut e = TextEngine::new();
-    let [none, trace] = [0.0, 0.001].map(|tsume| e.layout(&layer("AVATAR To office", tsume), 72.0));
-    let ids = |l: &TextLayout| l.glyphs.iter().map(|g| g.id).collect::<Vec<_>>();
-    assert_eq!(ids(&none), ids(&trace));
-    for (a, b) in none.glyphs.iter().zip(&trace.glyphs) {
-        assert!((a.x - b.x).abs() < 0.5, "{} moved to {}", a.x, b.x);
+    let text = "AVATAR To office";
+    let share = |desired| SpacingRange { minimum: desired, desired, maximum: desired };
+    let spaced = ParagraphStyle { word_spacing: share(3.0), letter_spacing: share(0.5), ..Default::default() };
+    for style in [ParagraphStyle::default(), spaced] {
+        let [none, trace] = [0.0, 0.001].map(|tsume| {
+            let paragraphs = vec![ParagraphRun { len: text.len(), style: style.clone() }];
+            e.layout(&TextLayer { paragraphs, ..layer(text, tsume) }, 72.0)
+        });
+        let ids = |l: &TextLayout| l.glyphs.iter().map(|g| g.id).collect::<Vec<_>>();
+        assert_eq!(ids(&none), ids(&trace));
+        for (a, b) in none.glyphs.iter().zip(&trace.glyphs) {
+            assert!((a.x - b.x).abs() < 0.5, "{} moved to {}", a.x, b.x);
+        }
     }
+}
+
+/// Roman text turned along a column tightens as in a row. Faux bold leaves less blank there too, and still less beside
+/// a character standing upright.
+#[test]
+fn faux_bold_leaves_less_blank_in_a_column() {
+    let mut e = TextEngine::new();
+    // How much less of a bold H tsume takes away than of a plain one.
+    let mut kept = |orientation, rotate_roman| {
+        let [plain, bold] = [false, true].map(|faux_bold| {
+            let [none, full] = [0.0, 1.0].map(|tsume| {
+                let mut l = TextLayer { orientation, ..layer("H", tsume) };
+                l.runs[0].style = CharStyle { faux_bold, rotate_roman, ..l.runs[0].style.clone() };
+                e.layout(&l, 72.0).clusters[0].advance
+            });
+            none - full
+        });
+        plain - bold
+    };
+    let row = kept(Orientation::Horizontal, false);
+    let (turned, upright) = (kept(Orientation::Vertical, true), kept(Orientation::Vertical, false));
+    assert!(row > 0.1, "{row}");
+    assert!((turned - row).abs() < 0.05, "{turned} is {row}");
+    assert!((upright - 2.0 * row).abs() < 0.05, "{upright} is twice {row}");
 }
 
 /// A ligature stays one, and the letters after it stand at their carets.
@@ -135,7 +168,7 @@ fn a_long_word_of_uneven_letters_stays_inside_the_box() {
 fn tsume_tightens_a_column_along_its_length_only() {
     let mut e = TextEngine::new();
     let [none, full] = [0.0, 1.0].map(|tsume| {
-        let l = TextLayer { orientation: photocraft_doc::text::Orientation::Vertical, ..layer("HH", tsume) };
+        let l = TextLayer { orientation: Orientation::Vertical, ..layer("HH", tsume) };
         e.layout(&l, 72.0)
     });
     let step = |l: &TextLayout| l.glyphs[1].y - l.glyphs[0].y;

@@ -342,10 +342,10 @@ fn punctuation_squeeze_removes_half_em_between_marks() {
         .collect();
     assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None, &[]), 20.0);
     assert_eq!(cl.iter().map(|c| c.x).collect::<Vec<_>>(), vec![0.0, 20.0, 60.0]);
-    // Tsume's share of that half is gone already: at 50 % a cell cut to 30 px loses 10 px more.
+    // Tsume does not change it: a cell it cut to 30 px loses the same 20 px.
     let mut cl =
         vec![ClusterInfo { range: 0..3, x: 0.0, advance: 30.0, line: 0, rtl: false }, ClusterInfo { range: 3..6, x: 30.0, advance: 30.0, line: 0, rtl: false }];
-    assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None, &[(10.0, 0.5); 2]), 10.0);
+    assert_eq!(squeeze_punctuation(text, &mut cl, &mut [], None, &[10.0; 2]), 20.0);
     // Nothing to squeeze, and no panic on empty input or ranges outside the text.
     let mut none = vec![ClusterInfo { range: 0..3, x: 0.0, advance: 40.0, line: 0, rtl: false }];
     assert_eq!(squeeze_punctuation("東京", &mut none, &mut [], None, &[]), 0.0);

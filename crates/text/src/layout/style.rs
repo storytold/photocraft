@@ -83,7 +83,10 @@ pub(super) fn feature_list(st: &CharStyle, small_caps: SmallCapsMode) -> Vec<Str
     if small_caps == SmallCapsMode::OpenType {
         feats.push("\"smcp\" 1".into());
     }
-    for f in &st.features {
+    // `calt` 1 is the shaper's default. Sent, it would split the shaping run from a neighbour without the entry, and a
+    // contextual form across the two would be lost (#32338). A higher value can pick another alternate, so it is sent.
+    let calt_default = st.features.iter().filter(|f| f.tag == "calt").all(|f| f.value == 1);
+    for f in st.features.iter().filter(|f| !(calt_default && f.tag == "calt")) {
         if f.tag.len() == 4 && f.tag.is_ascii() {
             feats.push(format!("\"{}\" {}", f.tag, f.value));
         }
@@ -193,15 +196,13 @@ fn is_opening(c: char) -> bool {
 /// blank is removed; between two opening brackets, the second one's leading half-em. Clusters and
 /// glyphs from the squeezed point on move back. With `whole_pixel` (fractional widths off, #5608:
 /// one document pixel in text-space pixels) each cut is a whole number of document pixels, so the
-/// squeezed characters keep whole-pixel spacing. `tsume` has what tsume took off each cluster's advance and its share
-/// (empty: nothing anywhere): that share of the half-em blank is gone already. Returns the total length removed.
-pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph], whole_pixel: Option<f32>, tsume: &[(f32, f32)]) -> f32 {
+/// squeezed characters keep whole-pixel spacing. `tsume` has what tsume took off each cluster's advance (empty:
+/// nothing anywhere); as in the reference application, the marks close up by as much as without it. Returns the total
+/// length removed.
+pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph], whole_pixel: Option<f32>, tsume: &[f32]) -> f32 {
     let first = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next());
     let last = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next_back());
-    let half = |i: usize, c: &ClusterInfo| {
-        let (cut, share) = tsume.get(i).copied().unwrap_or_default();
-        (c.advance + cut) * 0.5 * (1.0 - share)
-    };
+    let half = |i: usize, c: &ClusterInfo| (c.advance + tsume.get(i).copied().unwrap_or(0.0)) * 0.5;
     // Shift to apply from each cluster on.
     let mut shifts = vec![0.0f32; clusters.len()];
     let mut total = 0.0f32;

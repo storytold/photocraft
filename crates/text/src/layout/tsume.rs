@@ -3,8 +3,10 @@
 //! Measured on the reference application: each side bearing of a glyph shrinks by the setting's share, so at 100 % a
 //! character takes only the width of its ink (its height, standing upright in a column). A side the ink reaches past
 //! keeps its overhang, a character without ink (a space) keeps its width, and tracking, kerning, proportional CJK
-//! widths and horizontal scale apply to what is left. Heavier ink leaves less blank: measured on horizontal faux bold,
-//! half of what it widens the character by; the same is taken for a weight the renderer makes up, and in a column.
+//! widths and horizontal scale apply to what is left. Roman text turned along a column tightens as in a row. Heavier ink
+//! leaves less blank: faux bold takes half of what it widens the character by from the two sides together, and twice
+//! that from a character standing upright in a column, which it does not widen. A weight the renderer makes up is drawn
+//! as faux bold is and counts the same.
 //!
 //! The first shaping of a paragraph is measured. A different letter spacing would start a new shaping run and lose the
 //! font's kerning, ligatures and joining there, so each word is shaped again with one spacing that makes it as wide as
@@ -136,6 +138,10 @@ impl Para<'_> {
         let (mut tightened, mut spacing) = (Vec::new(), Vec::new());
         let mut marker = 0.0;
         each_run(layout, |run| {
+            // A hanging list marker stands outside the paragraph's width (`Para::hang_list`).
+            if self.list_indent().is_some() {
+                return self.measure_run(run, starts, &mut tightened, &mut spacing);
+            }
             marker += run.visual_clusters().filter(|c| c.text_range().start < self.lead()).map(|c| c.advance()).sum::<f32>();
             self.measure_run(run, starts, &mut tightened, &mut spacing);
         });
@@ -199,7 +205,9 @@ impl Para<'_> {
             if text.chars().all(char::is_whitespace) {
                 // The words beside a space have another spacing and no longer kern with it, so its own keeps that.
                 if first.is_space_or_nbsp() && self.tabs.binary_search(&first.text_range().start).is_err() {
-                    spaces.push((first.text_range(), first.advance() - first.glyphs().map(|g| face.width(g.id)).sum::<f32>()));
+                    // The paragraph's word spacing is still added to it.
+                    let word = self.added_spacing(env.style_at(self.map_offset(first.text_range().start))).1;
+                    spaces.push((first.text_range(), first.advance() - word - first.glyphs().map(|g| face.width(g.id)).sum::<f32>()));
                 }
                 continue;
             }
@@ -207,7 +215,9 @@ impl Para<'_> {
             let em = st.size_pt * env.k;
             let (before, after) = if share(st.tsume) > 0.0 { face.of(first, text, em) } else { (0.0, 0.0) };
             let made_up = synthetic_bold(run.synthesis().embolden(), st.weight, run.font_attrs().weight.value());
-            let bold = if made_up && !st.faux_bold { FAUX_BOLD_EM * run.font_size() } else { faux_bold_spacing_em(st) * em } / 4.0;
+            let widened = if made_up && !st.faux_bold { FAUX_BOLD_EM * run.font_size() } else { faux_bold_spacing_em(st) * em };
+            let upright = first.glyphs().next().is_some_and(|g| face.stands_upright(first, g.id, text));
+            let bold = widened / if upright { 2.0 } else { 4.0 };
             let [before, after] = [before, after].map(|blank| (blank - bold).max(0.0) * share(st.tsume));
             let cut = (before + after) / parts.len() as f32;
             for (i, c) in parts.iter().enumerate() {
@@ -238,8 +248,9 @@ impl Para<'_> {
     /// tsume too. The upright roman characters have their own spacing (`Para::roman`).
     fn word_spacing(&self, tightened: &[Tightened], room: f32, out: &mut Vec<(Range<usize>, f32)>) {
         let env = self.env;
-        let style = |t: &Tightened| env.styles.get(env.style_at(self.map_offset(t.range.start)));
-        let base = |t: &Tightened| style(t).map(|st| letter_spacing(st, (st.size_pt * env.k).max(0.001), env.vertical));
+        let run = |t: &Tightened| env.style_at(self.map_offset(t.range.start));
+        let style = |t: &Tightened| env.styles.get(run(t));
+        let base = |t: &Tightened| style(t).map(|st| letter_spacing(st, (st.size_pt * env.k).max(0.001), env.vertical) + self.added_spacing(run(t)).0);
         let tsume = |t: &Tightened| style(t).map(|st| st.tsume);
         let own = |t: &Tightened| self.roman_at(t.range.start).is_some();
         for word in tightened.chunk_by(|a, b| a.range.end == b.range.start && !b.starts_word) {

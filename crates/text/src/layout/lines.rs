@@ -698,7 +698,20 @@ impl Para<'_> {
             }
             kern_px[j] = units / 1000.0 * a.size;
         }
+        self.hold_list_indent(slots, &mut kern_px);
         kern_px
+    }
+
+    /// Makes the list marker and its gap exactly as wide as the item's other lines are indented,
+    /// whatever horizontal scale and rounding did to them, so all its text starts at the same place.
+    fn hold_list_indent(&self, slots: &[KernSlot], kern_px: &mut [f32]) {
+        let Some(indent) = self.list_indent() else { return };
+        let in_lead = |s: &KernSlot| s.text_range.end <= self.lead();
+        let Some(gap) = slots.iter().rposition(in_lead) else { return };
+        let width: f32 = slots.iter().zip(kern_px.iter()).filter(|(s, _)| in_lead(s)).map(|(s, kern)| s.advance + kern).sum();
+        if let Some(kern) = kern_px.get_mut(gap).filter(|_| width.is_finite()) {
+            *kern += indent - width;
+        }
     }
 
     /// Whether whole-pixel spacing rounds the spacing of `s`, on a line whose last ink ends at text
@@ -1009,6 +1022,7 @@ impl Para<'_> {
                 unjustified = Some((kern_px.clone(), px));
             }
             self.whole_pixel_spacing(&slots, &mut kern_px, px, if fills_width { Rounding::FillsWidth } else { Rounding::Spacing });
+            self.hold_list_indent(&slots, &mut kern_px);
         }
         let (trailing_tabs, trailing_growth) = self.apply_tab_stops(&slots, &mut kern_px, exact_kern.as_deref(), f.index);
         if let Some((exact, px)) = unjustified {
@@ -1017,6 +1031,8 @@ impl Para<'_> {
             if LineSpan::new(&slots, &kern_px, &hangs).width > self.justify_avail(f) + 1e-3 {
                 kern_px.clone_from(&exact);
                 self.whole_pixel_spacing(&slots, &mut kern_px, px, Rounding::Positions);
+                // Rounding the pen after the marker would take its width off the item's indent.
+                self.hold_list_indent(&slots, &mut kern_px);
                 self.apply_tab_stops(&slots, &mut kern_px, Some(&exact), f.index);
             }
         }
@@ -1056,9 +1072,7 @@ impl Para<'_> {
         let emitted = state.extra;
         let added = |extra: f32| if (extra - emitted).is_finite() { extra - emitted } else { 0.0 };
         if env.vertical {
-            let tsume: Vec<(f32, f32)> = (state.owners.clusters.iter().zip(&out.clusters[c0..]))
-                .map(|(&slot, c)| (slots.get(slot).map_or(0.0, |s| s.tsume.cut), super::tsume::share(env.styles[env.style_at(c.range.start)].tsume)))
-                .collect();
+            let tsume: Vec<f32> = state.owners.clusters.iter().map(|&slot| slots.get(slot).map_or(0.0, |s| s.tsume.cut)).collect();
             state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.whole_pixel, &tsume);
         }
         for (glyph, trim) in out.glyphs[g0..].iter_mut().zip(&state.trims) {

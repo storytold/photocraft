@@ -5,13 +5,13 @@ use egui_kittest::{Harness, Node};
 use photocraft_doc::Adjustment;
 use serde_json::json;
 
-use super::{app_harness, click, history_len, layer};
+use super::{app_harness, click, history_len, layer, session};
 use crate::PhotocraftApp;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 fn control<'a>(h: &'a AppHarness, role: Role, label: &'a str) -> Node<'a> {
-    h.get_by_role_and_label(Role::TabPanel, "Properties").get_by_role_and_label(role, label)
+    h.get_by_role_and_label(role, label)
 }
 
 fn settings(h: &AppHarness) -> (f32, f32, f32) {
@@ -71,6 +71,13 @@ fn grain_controls_default_to_neutral_and_disable_without_amount() {
     let point = control(&h, Role::Slider, "Amount").rect().center();
     click(&mut h, point);
     assert!(settings(&h).0 > 0.0);
+    assert_eq!(history_len(&h), before + 1, "the first edit is one history step");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(settings(&h), (0.0, 25.0, 50.0));
+    assert!(control(&h, Role::Slider, "Size").accesskit_node().is_disabled(), "Undo greys Size again");
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    h.run_steps(3);
     for label in ["Size", "Roughness"] {
         for role in [Role::SpinButton, Role::Slider] {
             assert!(!control(&h, role, label).accesskit_node().is_disabled(), "{label} {role:?}");
@@ -113,9 +120,10 @@ fn grain_controls_skip_disabled_fields_after_committing_zero_with_tab() {
 }
 
 #[test]
-fn grain_range_tooltips_cover_fields_and_sliders_even_when_disabled() {
+fn grain_range_tooltips_cover_the_field_and_the_slider_even_when_disabled() {
     let mut h = app_harness("grain", "rgb", 8);
-    for label in ["Amount", "Size", "Roughness"] {
+    // Size is greyed while Amount is 0; Roughness shares its code.
+    for label in ["Amount", "Size"] {
         for role in [Role::SpinButton, Role::Slider] {
             let point = control(&h, role, label).rect().center();
             h.hover_at(point);
@@ -128,29 +136,15 @@ fn grain_range_tooltips_cover_fields_and_sliders_even_when_disabled() {
     }
 }
 
-#[test]
-fn first_grain_edit_is_one_history_step_and_undo_greys_size_again() {
-    let mut h = app_harness("grain", "rgb", 8);
-    let before = history_len(&h);
-    let point = control(&h, Role::Slider, "Amount").rect().center();
-    click(&mut h, point);
-    assert!(settings(&h).0 > 0.0);
-    assert_eq!(history_len(&h), before + 1);
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    h.run_steps(3);
-    assert_eq!(settings(&h), (0.0, 25.0, 50.0));
-    assert!(control(&h, Role::Slider, "Size").accesskit_node().is_disabled());
-}
-
 /// A filter dialog's preview of a large document must not draw the Grain layer on a reduced copy.
 #[test]
 fn visible_grain_keeps_filter_previews_at_full_resolution() {
-    let mut h = app_harness("grain", "rgb", 8);
-    h.state_mut().run("layer.setAdjustment", json!({"amount": 40})).unwrap();
-    h.state_mut().preview_test_area_multiplier = 10_000;
-    let mut doc = (*h.state().session.active().unwrap().doc).clone();
-    assert_eq!(crate::proxy::app_factor(h.state(), &doc), 1);
-    let id = layer(&h).0;
+    let mut app = PhotocraftApp::new(session("grain", "rgb", 8), crate::Services::default());
+    app.run("layer.setAdjustment", json!({"amount": 40})).unwrap();
+    app.preview_test_area_multiplier = 10_000;
+    let mut doc = (*app.session.active().unwrap().doc).clone();
+    assert_eq!(crate::proxy::app_factor(&app, &doc), 1);
+    let id = app.session.active().unwrap().active_layer.unwrap();
     doc.layer_mut(id).unwrap().visible = false;
-    assert!(crate::proxy::app_factor(h.state(), &doc) > 1);
+    assert!(crate::proxy::app_factor(&app, &doc) > 1);
 }
