@@ -168,13 +168,15 @@ fn changed(name: &str) -> String {
     format!("{name}: the file has changed since it was opened")
 }
 
-/// Opens the file at `path`, never a link there, and nothing that is not a file: opening a pipe would wait.
+/// Opens the file at `path`, never a link there, and nothing that is not a file: a pipe put there after the check is
+/// refused by the opened handle, without waiting for it.
 #[cfg(not(target_arch = "wasm32"))]
 fn open_plain(name: &str, path: &str) -> Result<std::fs::File, String> {
     if !std::fs::symlink_metadata(path).map_err(|e| format!("{path}: {e}"))?.is_file() {
         return Err(changed(name));
     }
-    std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))
+    let (file, _) = photocraft_format::read::open_regular_file(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
+    Ok(file)
 }
 
 /// Opens `raw`'s file at `path` when it is still the one that joined the dialog. The handle is asked, not the path, so

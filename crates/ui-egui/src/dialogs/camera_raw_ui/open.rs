@@ -815,7 +815,7 @@ const MAX_RAW_REREAD_BYTES: u64 = 2 << 30;
 /// waiting for it, and reading stops one byte past the cap.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_raw_file(path: &str) -> std::io::Result<Vec<u8>> {
-    read_raw_handle(&std::fs::File::open(path)?)
+    read_raw_handle(&photocraft_format::read::open_regular_file(std::path::Path::new(path))?.0)
 }
 
 /// [`read_raw_file`] of an opened file.
@@ -852,6 +852,20 @@ mod read_tests {
         let e = read_raw_file(path.to_str().unwrap()).unwrap_err();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    /// A pipe has no writer: opening it as a file would wait for one, and the window with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_the_place_of_a_photo_is_refused_without_waiting() {
+        let path = std::env::temp_dir().join(format!("pc-raw-reread-pipe-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+        let (done, answer) = std::sync::mpsc::channel();
+        let pipe = path.to_string_lossy().into_owned();
+        std::thread::spawn(move || done.send(read_raw_file(&pipe).is_err()));
+        assert_eq!(answer.recv_timeout(std::time::Duration::from_secs(60)), Ok(true));
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
