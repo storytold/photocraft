@@ -166,7 +166,28 @@ fn a_late_refusal_of_the_session_takes_the_rasterize_step_back() {
     assert!(app.ui.status.contains("denied pin warp"), "{}", app.ui.status);
 }
 
-/// In non-linear history the rasterize step moved a state that had been undone to the past side: the rollback puts it
+/// In linear history the rasterize step discards the states that had been undone: taking it back brings them back, so
+/// the refused request leaves the edit redoable.
+#[test]
+fn a_late_refusal_keeps_the_redo_states_of_linear_history() {
+    let mut app = app_with(Kind::Type);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(active_content(&app), "Type");
+    let before = history_of(&app);
+    assert!(!before.2.is_empty(), "a state waits to be redone");
+    assert!(!app.session.active().unwrap().history.non_linear);
+    answer_with_the_session_refused(&mut app);
+    assert_eq!(active_content(&app), "Type", "{}", app.ui.status);
+    let after = history_of(&app);
+    assert_eq!((&after.0, &after.1, &after.2), (&before.0, &before.1, &before.2), "{}", app.ui.status);
+    assert!(std::sync::Arc::ptr_eq(&after.3, &before.3));
+    assert!(app.distort.puppet.is_none());
+    app.run("edit.redo", json!({})).unwrap();
+    assert!(history_of(&app).2.is_empty(), "the undone edit can still be redone");
+}
+
+/// In non-linear history the rasterize step moved a state that had been undone to the past side: the restore puts it
 /// back on the redo side, where an undo would have left the one before it.
 #[test]
 fn a_late_refusal_keeps_the_redo_states_of_non_linear_history() {

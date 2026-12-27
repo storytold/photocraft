@@ -622,17 +622,23 @@ fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params:
             }
         }
     }
+    // The document as it is now, history whole: linear history discards its redo states when the rasterize step is
+    // recorded, which a rollback of that step cannot bring back.
+    let checkpoint = photocraft_engine::analysis_cmds::Checkpoint::of(&app.session).map_err(|e| e.to_string())?;
     let rasterized = app.run(Kind::Type.command(), json!({ "layer": layer }))?;
     let session = match crate::menus::invoke(app, ctx, PUPPET, params) {
         Ok(session) => session,
         Err(err) => {
             // A refusal the re-check above cannot see (an automation policy, say) must not leave the text rasterized
-            // with no session. The rasterize step is rolled back, not undone: the list reads as before it, with the
-            // redo states and the states the History States limit dropped for it back, and Toggle Last State as it was.
+            // with no session. The checkpoint puts the document and its history back whole: the list reads as before
+            // the step, with its redo states (linear history too) and the states the History States limit dropped for
+            // it, and Toggle Last State as it was.
             if app.distort.puppet.is_none() {
                 let before = app.ui.status.clone();
                 let before_error = app.ui.status_error;
-                app.session.rollback();
+                if let Err(why) = checkpoint.restore(&mut app.session) {
+                    return Err(format!("{err}; the rasterize step could not be taken back: {why}"));
+                }
                 app.ui.status = before;
                 app.ui.status_error = before_error;
             }
