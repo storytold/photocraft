@@ -1040,11 +1040,12 @@ fn undo_recorded_steps(app: &mut PhotocraftApp, ed: &TextEdit, rows: &[u64]) {
     }
 }
 
-/// Delete a layer this session made and keeps nothing of. It can sit in a group with Lock All, which refuses any other
-/// `layer.delete` of it (#30489); the layer's own Lock All still keeps it.
+/// Delete a layer this session made and keeps nothing of. Any other `layer.delete` of it is refused while it has Lock All
+/// or sits in a group with Lock All (#30489), for instance a lock the Layers panel put on the empty layer during the edit;
+/// the tool's own drop ignores both.
 fn drop_new_layer(app: &mut PhotocraftApp, layer: u64) {
     app.session.type_tool_dropping_layer = Some(LayerId(layer));
-    // A refusal is already in the status bar ([`PhotocraftApp::run`]) and the layer stays in the Layers panel.
+    // A failure is already in the status bar ([`PhotocraftApp::run`]) and the layer stays in the Layers panel.
     let _ = app.run("layer.delete", json!({"layer": layer}));
     app.session.type_tool_dropping_layer = None;
 }

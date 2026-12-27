@@ -108,7 +108,8 @@ fn partial_locks_the_background_and_unmeasured_cases_are_deleted_as_before() {
 }
 
 /// The Type tool deletes its new layer when nothing was typed; started beside a layer in a locked group, that layer
-/// sits in the group too. A script that makes and names such a layer is refused like any other.
+/// sits in the group too, and the Layers panel can lock it during the edit. A script that makes and names such a layer
+/// is refused like any other.
 #[test]
 fn a_type_layer_still_being_made_in_a_locked_group_can_be_dropped() {
     let (mut s, _, b) = session();
@@ -120,10 +121,8 @@ fn a_type_layer_still_being_made_in_a_locked_group_can_be_dropped() {
     refused(&mut s, json!({}));
     refused(&mut s, json!({"layer": text.0}));
     s.type_tool_dropping_layer = Some(text);
-    // Its own Lock All still counts.
+    // Its own Lock All doesn't stop the tool either, which keeps nothing of the layer.
     lock(&mut s, text, "all");
-    refused(&mut s, json!({"layer": text.0}));
-    s.execute("layer.setProps", json!({"layer": text.0, "locks": {"all": false}})).unwrap();
     // Named, it needs no active layer.
     s.active_mut().unwrap().set_active_layer(None);
     deletes(&mut s, json!({"layer": text.0}), text);

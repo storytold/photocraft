@@ -637,6 +637,12 @@ fn panel_lock_all_preserves_an_empty_new_type_layer() {
 
     assert!(app.ui.text_edit.is_some(), "the empty Type session stays open");
     assert!(layer(&app, edit.layer).locks.all, "Lock All applies to the still-existing target");
+
+    // #30489: ending the edit drops the layer the tool made and keeps nothing of, whatever lock the panel put on it.
+    crate::type_tool::commit(&mut app);
+    assert!(app.ui.text_edit.is_none(), "the edit ends");
+    assert!(app.session.active().unwrap().doc.layer(LayerId(edit.layer)).is_none(), "the empty layer is gone");
+    assert!(!app.ui.status_error, "and says nothing");
 }
 
 /// Layer › Vector Mask's `id` entry as the menu shows it: its label and whether it is enabled.
