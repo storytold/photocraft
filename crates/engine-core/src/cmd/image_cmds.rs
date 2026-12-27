@@ -41,11 +41,13 @@ fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// 32 Bits/Channel: greyed for Indexed Color like 16 Bits/Channel, and also for CMYK and Lab, which exist only in 8 and 16 bit (#25415).
+/// 32 Bits/Channel: greyed for Indexed Color like 16 Bits/Channel, and also for 8 and 16 bit CMYK and Lab, which exist only in 8 and 16 bit (#25415).
+/// A CMYK or Lab document already at 32 bit (not measured) keeps the same-depth no-op.
 fn bits32_enabled(s: &Session) -> std::result::Result<(), String> {
     bit_depth_enabled(s)?;
-    if let Some(mode) = s.active().map(|d| d.doc.mode)
-        && matches!(mode, ColorMode::Cmyk | ColorMode::Lab)
+    if let Some(d) = s.active()
+        && matches!(d.doc.mode, ColorMode::Cmyk | ColorMode::Lab)
+        && d.doc.depth != SampleType::F32
     {
         return Err("not available in CMYK and Lab modes".into());
     }

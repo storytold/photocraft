@@ -44,3 +44,22 @@ fn rgb_and_gray_keep_32_bits() {
         assert_eq!(s.active().unwrap().doc.depth, SampleType::F32, "{mode}");
     }
 }
+
+#[test]
+fn cmyk_and_lab_already_at_32_bit_keep_the_same_depth_no_op() {
+    for mode in [ColorMode::Cmyk, ColorMode::Lab] {
+        let mut s = session("rgb", 8);
+        {
+            let st = s.active_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(st.doc_mut());
+            doc.mode = mode;
+            doc.depth = SampleType::F32;
+        }
+        let past = s.active().unwrap().history.past_len();
+        assert!(s.is_enabled("image.mode.bits32"), "{mode:?}: enabled");
+        s.execute("image.mode.bits32", json!({})).unwrap();
+        let st = s.active().unwrap();
+        assert_eq!(st.history.past_len(), past, "{mode:?}: no history step");
+        assert_eq!(st.doc.depth, SampleType::F32, "{mode:?}: depth unchanged");
+    }
+}
