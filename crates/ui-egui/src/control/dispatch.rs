@@ -253,10 +253,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
     }
     // A Type › OpenType row the menu greys because the run's face does not offer its feature for the run's script
-    // and language refuses a control-channel click too, as the menus and shortcuts do (#18314). Only a click bound
-    // to the selection, which the menu's state describes: a request that names its `layer`, `layers` or `range` is a
-    // formatting request for that target and, like `engine.execute`, goes to the engine (a JSON null names nothing, as
-    // the engine reads it). An unregistered id takes the unknown-command path.
+    // and language, or because a pixel layer is selected beside the type layer (#32344), refuses a control-channel
+    // click too, as the menus and shortcuts do (#18314). Only a click bound to the selection, which the menu's state
+    // describes: a request that names its `layer`, `layers` or `range` is a formatting request for that target and,
+    // like `engine.execute`, goes to the engine (a JSON null names nothing, as the engine reads it). An unregistered id
+    // takes the unknown-command path.
     let targeted = ["layer", "layers", "range"].iter().any(|key| params.get(key).is_some_and(|value| !value.is_null()));
     if req.method == "ui.menu.invoke"
         && id.starts_with("type.openType.")
@@ -292,6 +293,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
             if !crate::menus::invoke::keeps_box_drag(id) {
                 crate::type_box_preview::end_drag(app);
+            }
+            // Save a Copy and Save Contents write the path being drawn too, as from the menu (#33131).
+            if let Some(done) = crate::menus::draft_before_save(app, id) {
+                return done.map_err(EngineError::Other);
             }
             let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
@@ -488,6 +493,9 @@ fn ui_set(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
         }
         if app.home_screen_up() {
             return err("toolPresetPicker needs the options bar, which the Home screen hides: leave Home first");
+        }
+        if crate::panels::options_bar::frame_greyed(app) {
+            return err("toolPresetPicker is greyed during a crop, a text edit or Free Transform: commit or cancel it first");
         }
     }
     // Everything is validated and materialized before the first field is applied, so a

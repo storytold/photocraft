@@ -165,7 +165,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let size = s.edit("Rotate Canvas", |doc, _| {
             // Clear the selection before the exact turn so it is dropped in the same history step.
             doc.selection = None;
-            canvas_geom::keeping_count_points(doc, |doc| canvas_geom::turn_canvas(doc, turn));
+            canvas_geom::keeping_count_points(doc, |doc| canvas_geom::turn_canvas_geometry(doc, turn));
             if !keep_guides {
                 doc.guides = Default::default();
             }
@@ -552,8 +552,15 @@ fn indexed_matte(s: &Session, p: &Value) -> Result<Option<[f32; 3]>> {
             "black" => [0.0; 3],
             "gray" => [128.0 / 255.0; 3],
             "netscapeGray" => [192.0 / 255.0; 3],
-            "foreground" => indexed_matte_from_working_rgb(s, doc, s.tools.foreground)?,
-            "background" => indexed_matte_from_working_rgb(s, doc, s.tools.background)?,
+            "foreground" | "background" => {
+                // The matte is written into the pixels: a slow working space file is waited for. An automation session
+                // is refused below before such a file is touched.
+                if s.authorize.is_none() {
+                    s.color().await_working(None, ColorMode::Rgb);
+                    s.color().await_untagged(doc);
+                }
+                indexed_matte_from_working_rgb(s, doc, if value == "foreground" { s.tools.foreground } else { s.tools.background })?
+            }
             value if value.len() == 7 && value.starts_with('#') => p
                 .get("matte")
                 .and_then(parse_color)
@@ -603,10 +610,37 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let amount = num(p, "amount", 75.0).clamp(0.0, 100.0) / 100.0;
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
+    let tool_matte = matches!(p.get("matte").and_then(Value::as_str), Some("foreground" | "background"));
+    let settings = &s.color().settings;
+    let default_gray = settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
+    let options = TransformOptions { intent: settings.intent(), bpc: settings.bpc, ..Default::default() };
     let view_before = crate::channel_cmds::view_before_step(s);
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
+        let mut matte = matte;
         let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
+        // The composite repeats the stored gray sample. Convert it to the RGB space
+        // used by Indexed Color before building the palette or blending a matte.
+        if doc.mode == ColorMode::Grayscale && default_gray {
+            let source = crate::color_cmds::document_profile(doc);
+            if source.same_colors(craft_cms::Builtin::DotGain20Compat.profile()) {
+                let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
+                let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD, e.to_string()))?;
+                let mut rgb = [0.0; 16];
+                // Tool swatches were resolved in the document's gray profile.
+                if tool_matte && let Some(color) = matte.as_mut() {
+                    transform.eval(&color[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
+                    color.copy_from_slice(&rgb[..3]);
+                }
+                for pixel in &mut px {
+                    transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
+                    pixel[..3].copy_from_slice(&rgb[..3]);
+                }
+                if doc.icc_profile.is_some() {
+                    doc.icc_profile = Some(destination.to_bytes());
+                }
+            }
+        }
         if let Some(matte) = matte {
             for pixel in &mut px {
                 let alpha = pixel[3].clamp(0.0, 1.0);
@@ -1196,3 +1230,7 @@ mod mode_indexed_matte_none_tests;
 #[cfg(test)]
 #[path = "duotone_ink_count_tests.rs"]
 mod duotone_ink_count_tests;
+
+#[cfg(test)]
+#[path = "gray_to_indexed_brightness_tests.rs"]
+mod gray_to_indexed_brightness_tests;

@@ -298,13 +298,26 @@ pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
         (script_events_script_row(), tl!("Choose the script file that runs when the event happens. Browse… opens a file picker for script files."))
     };
     let rows = vec![
-        Param::new("enabled", tl!("Enabled"), ParamKind::bool(enabled)),
+        // Adding a script, or a command call, can turn events on: open on the saved state, not on the last OK's box.
+        Param::new("enabled", tl!("Enabled"), ParamKind::bool(enabled)).not_remembered(),
         Param::new("event", tl!("Event"), ParamKind::choice(events, Some(EVENTS[0].0.into()))).not_remembered(),
         script,
         Param::read_only_text("description", tl!("Description"), help),
         Param::new("name", tl!("Name"), ParamKind::text("")),
     ];
     open_form(app, SCRIPT_EVENTS, tl!("Script Events Manager"), rows)
+}
+
+/// Script Events Manager's OK (`command`) in the command's own shape (#26761): the Event, Script and Name rows become its
+/// `add` object, as the command documents it, and only with a script; an empty Script only sets Enabled.
+pub(crate) fn nest_script_event(command: &str, map: &mut serde_json::Map<String, Value>) {
+    if command != SCRIPT_EVENTS {
+        return;
+    }
+    let (event, script, name) = (map.remove("event"), map.remove("script"), map.remove("name"));
+    if script.as_ref().and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+        map.insert("add".into(), json!({"event": event, "script": script, "name": name}));
+    }
 }
 
 /// The action the Script Events Manager's Browse… entry asks the host for (#26530).

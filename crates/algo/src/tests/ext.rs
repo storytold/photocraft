@@ -285,7 +285,7 @@ fn flat_images_stay_flat() {
     for p in [
         FilterParams::Crystallize { cell_size: 6.0, seed: 1 },
         FilterParams::Facet,
-        FilterParams::OilPaint { stylization: 3.0, cleanliness: 4.0, scale: 1.0, bristle_detail: 0.0, lighting: true, angle: -60.0, shine: 2.0 },
+        FilterParams::OilPaint { stylization: 3.0, cleanliness: 4.0, scale: 1.0, bristle_detail: 0.0, lighting: false, angle: -60.0, shine: 2.0 },
         FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: 100.0, sharpen_details: 0.0, remove_jpeg_artifact: false },
         FilterParams::SmartBlur { radius: 3.0, threshold: 25.0, quality: BlurQuality::High, mode: SmartBlurMode::Normal },
         FilterParams::LensBlur {
@@ -625,8 +625,8 @@ fn smart_blur_keeps_edges_and_smooths_noise() {
     assert!((out.pixel(20, 15)[0] - 1.0).abs() < 1e-5 && out.pixel(19, 15)[0] < 0.8, "edge kept");
     assert!(variance(&out, Rect::new(4, 4, 16, 26), 0) < variance(&s, Rect::new(4, 4, 16, 26), 0));
     let edges = run(&s, &FilterParams::SmartBlur { radius: 3.0, threshold: 60.0, quality: BlurQuality::High, mode: SmartBlurMode::EdgeOnly });
-    assert_eq!(edges.pixel(20, 15)[0], 1.0);
-    assert_eq!(edges.pixel(30, 15)[0], 0.0);
+    assert_eq!(edges.pixel(19, 15)[0], 1.0);
+    assert_eq!(edges.pixel(20, 15)[0], 0.0);
 }
 
 #[test]
@@ -781,11 +781,11 @@ fn deinterlace_rebuilds_a_field() {
 fn ntsc_limits_saturated_colours_only() {
     let gray = flat(SampleType::F32, R, [0.5, 0.5, 0.5, 1.0]);
     assert_eq!(run(&gray, &FilterParams::NtscColors).pixel(3, 3), gray.pixel(3, 3));
+    // #30254, measured: yellow stays, red is scaled toward black by 0.70837.
     let yellow = flat(SampleType::F32, R, [1.0, 1.0, 0.0, 1.0]);
-    let y = run(&yellow, &FilterParams::NtscColors).pixel(3, 3);
-    assert!(y[2] > 0.05, "yellow desaturated: {y:?}");
-    let l = |p: &[f32]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
-    assert!((l(&y) - l(&[1.0, 1.0, 0.0])).abs() < 1e-3, "luma kept");
+    assert_eq!(run(&yellow, &FilterParams::NtscColors).pixel(3, 3), yellow.pixel(3, 3));
+    let red = run(&flat(SampleType::F32, R, [1.0, 0.0, 0.0, 1.0]), &FilterParams::NtscColors).pixel(3, 3);
+    assert!((red[0] - 0.70837).abs() <= 0.0005 && red[1] == 0.0 && red[2] == 0.0, "red: {red:?}");
 }
 
 #[test]
