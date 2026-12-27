@@ -722,6 +722,10 @@ pub struct PhotocraftApp {
     /// (`histogram_panel::update` refreshes it once per frame; the hash walks every tile of the
     /// selection mask, while any change to the selection arrives as a new document revision).
     pub(crate) hist_sel_key: Option<(DocId, u64, u64)>,
+    /// The (document, its admission serial, selected layer) the Histogram panel last saw, to tell a layer
+    /// change in the same opening of a document from a document switch or a reopened file
+    /// (`histogram_panel::keep_source_fallback`).
+    pub(crate) hist_layer: Option<(DocId, Option<u64>, Option<photocraft_doc::LayerId>)>,
     /// Free Transform preview (document without the moving pixels + their texture).
     pub(crate) transform_preview: Option<transform_tool::OpenPreview>,
     /// The canvas area the last Free Transform box's preview changes (`transform_tool::damage`).
@@ -1060,6 +1064,8 @@ mod layer_harmonize_enable_tests;
 mod layer_new_submenu_separator_tests;
 #[cfg(test)]
 mod layer_style_submenu_separator_tests;
+#[cfg(test)]
+mod load_selection_fresh_values_tests;
 #[cfg(test)]
 mod load_selection_operation_labels_tests;
 #[cfg(test)]

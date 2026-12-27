@@ -1474,16 +1474,15 @@ pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
 }
 
-/// Feather's texts, not the ones made from its parameter keys (#27217).
+/// Feather's and Smooth's texts, not the ones made from their parameter keys (#27217, #32008).
 fn name_feather_row(command: &str, p: &mut Param) {
-    if command != "select.modify.feather" {
-        return;
-    }
-    match p.key.as_str() {
-        "radius" => p.label = Label::from(tl!("Feather Radius")),
-        "applyAtCanvasBounds" => p.label = Label::from(tl!("Apply effect at canvas bounds")),
-        _ => {}
-    }
+    let label = match (command, p.key.as_str()) {
+        ("select.modify.feather", "radius") => tl!("Feather Radius"),
+        ("select.modify.smooth", "radius") => tl!("Sample Radius"),
+        ("select.modify.feather" | "select.modify.smooth", "applyAtCanvasBounds") => tl!("Apply effect at canvas bounds"),
+        _ => return,
+    };
+    p.label = Label::from(label);
 }
 
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
@@ -1497,6 +1496,9 @@ fn dialog_title(command: &str, label: &str) -> Label {
     }
     if command == "select.modify.feather" {
         return Label::from(tl!("Feather Selection"));
+    }
+    if command == "select.modify.smooth" {
+        return Label::from(tl!("Smooth Selection"));
     }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
@@ -3565,6 +3567,9 @@ mod global_light_preview_tests;
 mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
+#[cfg(test)]
+#[path = "smooth_selection_labels_tests.rs"]
+mod smooth_selection_labels_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
