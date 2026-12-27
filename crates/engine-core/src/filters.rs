@@ -495,6 +495,7 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
         id,
         "filter.blur.radialBlur"
             | "filter.blur.smartBlur"
+            | "filter.blur.surfaceBlur"
             | "filter.distort.pinch"
             | "filter.distort.ripple"
             | "filter.distort.spherize"
