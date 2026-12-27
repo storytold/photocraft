@@ -2165,6 +2165,8 @@ mod shear_curve_interpolation_tests;
 mod shear_height_scale_tests;
 #[cfg(test)]
 mod spherize_edge_tests;
+#[cfg(test)]
+mod tiles_grid_tests;
 
 #[cfg(test)]
 mod clouds_cmyk_tests;
