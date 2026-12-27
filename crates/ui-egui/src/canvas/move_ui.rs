@@ -499,7 +499,7 @@ impl MovePreview {
 
 /// `layer.translate` params, plus `"wrap": true` while View › Pattern Preview is on.
 pub(crate) fn pattern_wrap(app: &PhotocraftApp, mut args: serde_json::Value) -> serde_json::Value {
-    if app.ui.view.pattern_preview
+    if crate::view_cmds::pattern_preview_on(app)
         && let Some(obj) = args.as_object_mut()
     {
         obj.insert("wrap".into(), json!(true));
@@ -545,7 +545,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = app.ui.view.pattern_preview_of(Some(doc_id));
     // A toggle of Pattern Preview (or of the targeted mask) mid-drag drops the old keys; `damage` is then `None` and the
     // canvas recomposites, so preview pixels and the release share the live mode.
     if app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision && (p.pattern != pattern || p.aim != aim)) {
@@ -668,7 +668,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     if p.offsets.last() != Some(&offset) {
         let t0 = crate::gpu_canvas::now_ms();
-        let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
+        let wrap = app.ui.view.pattern_preview_of(Some(doc_id)).then_some(doc.bounds());
         use photocraft_engine::layer_multi_cmds::moved_wrapping;
         let (whole, alone) = (&p.whole, &p.alone);
         let shift = || {
@@ -1043,7 +1043,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     // The raw drag, including a whole number of canvases. `layer.translate` drops that only
     // when every target is raster samples folding back onto themselves.
     let at = (dx as i32, dy as i32);
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = crate::view_cmds::pattern_preview_on(app);
     let preview = app.move_preview.take();
     // A snapshot drag's canvas shows the layers hidden, drawn where they were: after the move it
     // differs only where they land, so that is all the drop redraws (not one rectangle around

@@ -623,7 +623,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, can
     let Some(gpu) = app.gpu.clone() else { return false };
     // View › Pixel Art Preview needs the document's own pixels zoomed out, which reduced pages average: the CPU canvas
     // draws a document too large for its texture set then, its reduced textures sampled (#9831).
-    if app.ui.view.pattern_preview || app.ui.view.pixel_art_preview || gpu.fault().is_some() {
+    if app.ui.view.pattern_preview_of(app.session.documents().get(idx).map(|st| st.doc.id)) || app.ui.view.pixel_art_preview || gpu.fault().is_some() {
         return false;
     }
     let Some((revision, last_damage, id, size)) =
