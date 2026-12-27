@@ -9,20 +9,23 @@ use crate::app::framework::BuildApp;
 #[test]
 fn an_unencoded_glyph_is_listed_drawn_and_refused_aloud() {
     let (family, style) = (photocraft_text::fonts::DEFAULT_FAMILY, "Regular");
-    let cells = PhotoGlyphs.cells(family, style, CATEGORIES[0]);
+    // By code point, where the glyphs without a character are the last cells (#30300).
+    let source = PhotoGlyphs(GlyphSort::Unicode);
+    let cells = source.cells(family, style, CATEGORIES[0]);
     let ids: Vec<u32> = cells.iter().filter_map(|c| if let GlyphCell::Glyph(id) = c { Some(*id) } else { None }).collect();
     assert!(!ids.is_empty() && !ids.contains(&0));
     // The spaces with a glyph of their own can be inserted, and only the entire font has them.
     assert!(cells.contains(&GlyphCell::Char('\u{2003}')));
-    assert!(!PhotoGlyphs.cells(family, style, "Punctuation").contains(&GlyphCell::Char('\u{2003}')));
-    assert!(PhotoGlyphs.cells(family, style, "Latin").iter().all(|c| matches!(c, GlyphCell::Char(_))));
-    let inked = |id: u32| PhotoGlyphs.glyph(family, style, GlyphCell::Glyph(id), 32).is_some_and(|image| image.pixels.iter().any(|p| p.a() > 0));
+    assert!(!source.cells(family, style, "Punctuation").contains(&GlyphCell::Char('\u{2003}')));
+    assert!(source.cells(family, style, "Latin").iter().all(|c| matches!(c, GlyphCell::Char(_))));
+    let inked = |id: u32| source.glyph(family, style, GlyphCell::Glyph(id), 32).is_some_and(|image| image.pixels.iter().any(|p| p.a() > 0));
     assert!(ids.iter().take(20).any(|id| inked(*id)));
 
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
     let layer = app.run("type.create", json!({"x": 10, "y": 60, "text": "ab"})).unwrap()["layer"].as_u64().unwrap();
     app.sync_views();
+    app.ui.type_panels.glyph_sort = GlyphSort::Unicode;
     let ctx = crate::canvas::testing::ctx(&app);
     type_tool::edit_active(&mut app, &ctx).unwrap();
     let mut h = Harness::builder()
