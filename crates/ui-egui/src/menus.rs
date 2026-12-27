@@ -16,6 +16,8 @@ pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
 mod fade_label_tests;
+#[cfg(test)]
+mod image_assets_location_tests;
 pub(crate) mod invoke;
 mod items;
 pub mod native_menu;
@@ -238,6 +240,9 @@ mod smart_objects_separator_tests;
 
 #[cfg(test)]
 mod view_show_extras_dash_tests;
+
+#[cfg(test)]
+mod view_show_guides_dash_tests;
 
 #[cfg(test)]
 mod arrange_menu_order_tests;
@@ -521,6 +526,9 @@ mod view_snap_per_document_tests;
 
 #[cfg(test)]
 mod view_show_per_document_tests;
+
+#[cfg(test)]
+mod new_video_layer_error_tests;
 
 #[cfg(test)]
 mod file_menu_close_save_block_tests;
