@@ -97,6 +97,14 @@ impl FontDb {
         out
     }
 
+    /// The id of the glyph the face of [`Self::charmap_for_style`] maps `c` to. `None` when it maps none.
+    pub fn glyph_id_for_style(&mut self, style: &CharStyle, c: char) -> Option<u32> {
+        let mut style = style.clone();
+        self.select_named_face(&mut style);
+        let face = self.nearest_face(&style.font_family, style.weight, style.italic)?;
+        font_ref(&face)?.charmap().map(c).map(|g| g.to_u32()).filter(|g| *g != 0)
+    }
+
     /// The face of `family` nearest to `weight`/`italic`. `None` for an unknown family or an unreadable file.
     fn nearest_face(&mut self, family: &str, weight: u16, italic: bool) -> Option<FontData> {
         let info = self.family_info(family)?;
@@ -151,6 +159,11 @@ pub fn unlisted_glyphs(engine: &mut crate::TextEngine, style: &CharStyle) -> Vec
         }
     }
     (1..count).filter(|glyph| !listed.contains(glyph)).map(|glyph| (glyph, spaces.get(&glyph).copied())).collect()
+}
+
+/// The Unicode name of `c`. `None` where the standard gives none, as for controls and private use.
+pub fn char_name(c: char) -> Option<String> {
+    unicode_names2::name(c).map(|name| name.to_string())
 }
 
 /// The GSUB features whose substitutes are a glyph's alternates, in the order a glyph's alternates are listed:
@@ -399,6 +412,17 @@ mod tests {
         assert_eq!(latin.len(), 95);
         assert!(in_category('€', "Currency") && in_category('—', "Punctuation") && in_category('→', "Arrows"));
         assert!(!in_category('A', "Punctuation") && in_category('A', "Entire Font"));
+    }
+
+    #[test]
+    fn a_character_has_the_glyph_id_it_is_laid_out_with() {
+        let mut eng = crate::TextEngine::new();
+        let style = CharStyle { font_family: crate::fonts::DEFAULT_FAMILY.into(), ..Default::default() };
+        let layer = TextLayer { text: "%".into(), runs: vec![TextRun { len: 1, style: style.clone() }], ..Default::default() };
+        let laid_out = eng.layout(&layer, 72.0).glyphs.first().map(|g| g.id);
+        assert!(laid_out.is_some());
+        assert_eq!(eng.fonts.glyph_id_for_style(&style, '%'), laid_out);
+        assert_eq!(eng.fonts.glyph_id_for_style(&style, '\u{10FFFD}'), None);
     }
 
     #[test]

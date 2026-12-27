@@ -24,6 +24,8 @@ parley = { version = "0.11", default-features = false, features = ["std"] }
 skrifa = "0.47"
 # Line break and grapheme classes: where a Dynamic Text line may break.
 icu_properties = { version = "2.1.2", default-features = false, features = ["compiled_data"] }
+# Unicode character names for the Glyphs panel's tooltips.
+unicode_names2 = { version = "4.0.0", default-features = false }
 # Decodes the embedded PNG strikes of colour emoji fonts.
 photocraft-codecs = { workspace = true }
 # Hyphenation points per language (Paragraph › Hyphenate).
