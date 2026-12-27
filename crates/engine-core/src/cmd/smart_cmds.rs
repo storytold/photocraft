@@ -444,12 +444,78 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
     if active_smart(s)?.smart_filters.is_empty() { Err("the smart object has no smart filters".into()) } else { Ok(()) }
 }
-/// Delete Filter Mask with `ifPresent` needs only a smart object.
-pub(crate) fn smart_layer_active(s: &Session) -> std::result::Result<(), String> {
-    active_smart(s).map(|_| ())
-}
 fn has_filter_mask(s: &Session) -> std::result::Result<(), String> {
     active_smart(s)?.filter_mask.as_ref().map(|_| ()).ok_or_else(|| "the smart object has no filter mask".into())
+}
+/// Clear Smart Filters (its spec needs the id as a literal).
+const CLEAR_ID: &str = "layer.smartFilter.clearSmartFilters";
+/// Lock All on the smart object itself, which keeps its smart filters and filter mask (#30610).
+/// Partial locks, and a locked group around it, were not measured and keep the old behaviour.
+fn filters_unlocked(s: &Session, id: LayerId) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.layer(id).is_some_and(|l| l.locks.all) {
+        return Err("the smart object is locked (Lock All)".into());
+    }
+    Ok(())
+}
+fn active_filters_unlocked(s: &Session) -> std::result::Result<(), String> {
+    s.active().and_then(|d| d.active_layer).map_or(Ok(()), |id| filters_unlocked(s, id))
+}
+fn can_disable_smart_filters(s: &Session) -> std::result::Result<(), String> {
+    has_smart_filters(s)?;
+    active_filters_unlocked(s)
+}
+fn can_delete_filter_mask(s: &Session) -> std::result::Result<(), String> {
+    has_filter_mask(s)?;
+    active_filters_unlocked(s)
+}
+/// The smart object a Smart Filter call runs on, as `layer_param` resolves it: the layer the call names when the
+/// document has it, else the active layer.
+fn filters_target<'a>(s: &'a Session, p: &Value) -> std::result::Result<(LayerId, &'a SmartObject), String> {
+    let d = s.active().ok_or("no document open")?;
+    let named = crate::commands::explicit_layer(s, p).ok().flatten().filter(|id| d.doc.layer(*id).is_some());
+    let which = if named.is_some() { "the named layer" } else { "the active layer" };
+    let id = match named {
+        Some(id) => id,
+        None => d.active_layer.ok_or("no active layer")?,
+    };
+    match &d.doc.layer(id).ok_or("no active layer")?.content {
+        LayerContent::Smart(sm) => Ok((id, sm)),
+        other => Err(format!("{which} is {} {} layer, not a smart object", other.article(), other.kind_name())),
+    }
+}
+/// Disable / Enable Smart Filters, Delete Filter Mask and Clear Smart Filters naming their layer are judged on that
+/// layer, not on the active one, as the run does (it makes the named layer the target). Clear stays enabled under Lock All.
+/// `None` for other commands and calls that name no layer.
+pub(crate) fn explicit_filter_lock_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    if !matches!(id, "layer.smartFilter.disableSmartFilters" | "layer.smartFilter.deleteFilterMask" | CLEAR_ID) {
+        return None;
+    }
+    let d = s.active()?;
+    crate::commands::explicit_layer(s, p).ok().flatten().filter(|layer| d.doc.layer(*layer).is_some())?;
+    Some(filters_target(s, p).and_then(|(layer, sm)| {
+        if id == "layer.smartFilter.deleteFilterMask" {
+            if sm.filter_mask.is_none() {
+                return Err("the smart object has no filter mask".into());
+            }
+            return filters_unlocked(s, layer);
+        }
+        if sm.smart_filters.is_empty() {
+            return Err("the smart object has no smart filters".into());
+        }
+        if id == CLEAR_ID { Ok(()) } else { filters_unlocked(s, layer) }
+    }))
+}
+/// Is `id` with `p` a Clear Smart Filters that leaves a smart object with filters alone because of Lock All? It adds no
+/// History step, so `Session::dispatch` keeps a floating selection floating for it, and the journal keeps no step.
+pub(crate) fn clear_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
+    id == CLEAR_ID && filters_target(s, p).is_ok_and(|(layer, sm)| !sm.smart_filters.is_empty() && filters_unlocked(s, layer).is_err())
+}
+/// Delete Filter Mask with `ifPresent`: enabled on any smart object, but one with a filter mask and Lock All is
+/// refused, as the run refuses it.
+pub(crate) fn delete_mask_if_present_enabled(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let (layer, sm) = filters_target(s, p)?;
+    if sm.filter_mask.is_some() { filters_unlocked(s, layer) } else { Ok(()) }
 }
 fn convertible(s: &Session) -> std::result::Result<(), String> {
     let mode = s.active().ok_or("no document open")?.doc.mode;
@@ -748,8 +814,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartFilter.disableSmartFilters",
             "Disable Smart Filters",
             SF,
-            r##"{"layer":id?,"enabled":bool? (default: toggle)}"##,
-            has_smart_filters,
+            r##"{"layer":id?,"enabled":bool? (default: toggle)} (refused on a smart object with Lock All)"##,
+            can_disable_smart_filters,
             |s, p| {
                 edit_filters(s, p, "Disable Smart Filters", |sm| {
                     sm.filters_enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(!sm.filters_enabled);
@@ -761,14 +827,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartFilter.deleteFilterMask",
             "Delete Filter Mask",
             SF,
-            r##"{"layer":id?,"ifPresent":bool=false (true: a smart object without a filter mask is left as it is, as a Photoshop action's step needs where Photoshop added the mask by default)}"##,
-            has_filter_mask,
+            r##"{"layer":id?,"ifPresent":bool=false (true: a smart object without a filter mask is left as it is, as a Photoshop action's step needs where Photoshop added the mask by default)} (a mask on a smart object with Lock All is refused)"##,
+            can_delete_filter_mask,
             |s, p| {
                 if p.get("ifPresent").and_then(Value::as_bool) == Some(true) {
                     let id = layer_param(s, p)?;
                     if smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?.filter_mask.is_none() {
                         return Ok(Value::Null);
                     }
+                    // `ifPresent` needs only a smart object to be enabled, so the lock is asked here.
+                    filters_unlocked(s, id).map_err(other)?;
                 }
                 edit_filters(s, p, "Delete Filter Mask", |sm| {
                     sm.drop_filter_mask();
@@ -799,13 +867,24 @@ pub fn specs() -> Vec<CommandSpec> {
             has_smart_filters,
             blending_options
         ),
-        spec!("layer.smartFilter.clearSmartFilters", "Clear Smart Filters", SF, r##"{"layer":id?}"##, has_smart_filters, |s, p| {
-            edit_filters(s, p, "Clear Smart Filters", |sm| {
-                sm.smart_filters.clear();
-                sm.drop_filter_mask();
-                Ok(())
-            })
-        }),
+        spec!(
+            "layer.smartFilter.clearSmartFilters",
+            "Clear Smart Filters",
+            SF,
+            r##"{"layer":id?} (on a smart object with Lock All nothing changes and the result says `changed: false`)"##,
+            has_smart_filters,
+            |s, p| {
+                let id = layer_param(s, p)?;
+                if let Err(why) = filters_unlocked(s, id) {
+                    return Ok(json!({"layer": id.0, "changed": false, "reason": why}));
+                }
+                edit_filters(s, p, "Clear Smart Filters", |sm| {
+                    sm.smart_filters.clear();
+                    sm.drop_filter_mask();
+                    Ok(())
+                })
+            }
+        ),
         spec!(
             "layer.smartFilter.setVisible",
             "Show/Hide Smart Filter",
@@ -858,6 +937,8 @@ mod history_names_tests;
 mod indexed_bitmap_tests;
 #[cfg(test)]
 mod levels_auto_flag_render_tests;
+#[cfg(test)]
+mod lock_all_tests;
 #[cfg(test)]
 mod menu_enabled_selection_tests;
 #[cfg(test)]

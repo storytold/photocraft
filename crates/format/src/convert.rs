@@ -354,6 +354,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         variables: d.variables.clone(),
         timeline: d.timeline.clone(),
         file_encoding: d.file_encoding,
+        content_credentials: d.content_credentials,
         layer_comps: d.layer_comps.iter().map(|c| comp_m(c, sink)).collect(),
         last_applied_comp: d.last_applied_comp,
         last_document_state: d.last_document_state.as_ref().map(|c| comp_m(c, sink)),
@@ -877,6 +878,7 @@ impl Loader<'_> {
             variables,
             timeline: m.timeline.clone(),
             file_encoding: m.file_encoding,
+            content_credentials: m.content_credentials,
             layer_comps,
             last_applied_comp: m.last_applied_comp,
             last_document_state,
@@ -885,6 +887,7 @@ impl Loader<'_> {
             text_styles: m.text_styles.clone(),
             slices,
             from_artboard: Vec::new(),
+            canvas_state: Default::default(),
         };
         // A type layer saved before paragraphs kept their hyphenation limits holds the limits'
         // defaults in them; the limits are in its kept type data and the document's shared text

@@ -449,6 +449,9 @@ mod color_tests;
 #[cfg(test)]
 mod hyphen_tests;
 #[cfg(test)]
+mod list_hanging_indent_tests;
+
+#[cfg(test)]
 mod hyphenation_limit_values_tests;
 #[cfg(test)]
 mod list_marker_tests;
@@ -460,3 +463,5 @@ mod type_box_tests;
 mod vertical_hyphenation_tests;
 #[cfg(test)]
 mod vertical_tests;
+#[cfg(test)]
+mod warp_text_box_tests;

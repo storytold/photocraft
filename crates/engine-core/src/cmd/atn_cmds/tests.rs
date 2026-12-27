@@ -1050,6 +1050,21 @@ fn bits32_discard_choice_is_not_exported_as_a_plain_depth() {
     assert!(export_item("image.mode.bits32", &json!({}), "S").is_some());
 }
 
+/// The Bitmap event has no field for a Diffusion Dither step's own grain seed, so saving names the step instead of
+/// losing the seed. The other methods ignore the key.
+#[test]
+fn a_bitmap_step_with_a_grain_seed_is_not_saved_without_it() {
+    let save = |method: &str, skip: bool| {
+        let step = ActionStep::new("image.mode.bitmap", json!({"method": method, "seed": 37}));
+        let mut s = crate::session();
+        s.actions_mut().list.push(Action::new("Dither", vec![step])).unwrap();
+        s.execute("actions.save", json!({"action": "Dither", "skipUnsupported": skip}))
+    };
+    assert!(save("diffusion", false).unwrap_err().to_string().contains("image.mode.bitmap"));
+    assert_eq!(save("diffusion", true).unwrap()["skipped"][0]["id"], json!("image.mode.bitmap"));
+    assert_eq!(save("threshold", false).unwrap()["skipped"], json!([]));
+}
+
 #[test]
 /// Each mapped command retains its parameters through its corresponding ATN descriptor.
 fn every_mapped_command_exports_and_imports_back() {
@@ -7738,4 +7753,13 @@ fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {
     let (_, overridden) = group_round_trip(id, &p).unwrap();
     assert_eq!(overridden["hue"], 200.0);
     assert_eq!(overridden["saturation"], 0.0);
+}
+
+/// An ATN step can't say "the whole layer", so such a step is left out instead of replaying as a refused one (#29608).
+#[test]
+fn a_whole_layer_cut_or_clear_is_not_written() {
+    for command in ["edit.cut", "edit.clear"] {
+        assert!(export_item(command, &json!({}), "S").is_some(), "{command}");
+        assert!(export_item(command, &json!({"wholeLayer": true}), "S").is_none(), "{command}");
+    }
 }

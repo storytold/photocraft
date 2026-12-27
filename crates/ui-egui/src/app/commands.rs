@@ -81,6 +81,9 @@ impl PhotocraftApp {
         if let Some(result) = crate::dialogs::convert_layers_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
+        if let Some(result) = crate::dialogs::type_styles_clash_prompt::intercept(self, id, &params) {
+            return result.map_err(EngineError::Other);
+        }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
@@ -543,7 +546,13 @@ impl PhotocraftApp {
         if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r.map_err(EngineError::Other);
         }
+        if let Some(r) = crate::distort_ui::intercept(self, id) {
+            return r.map_err(EngineError::Other);
+        }
         if let Some(r) = crate::crop_ui::intercept(self, id) {
+            return r.map_err(EngineError::Other);
+        }
+        if let Some(r) = crate::cam_transform::intercept(self, id) {
             return r.map_err(EngineError::Other);
         }
         // An open type edit takes back its own last change first (#16374).
@@ -693,10 +702,29 @@ impl PhotocraftApp {
                 }
             }
         }
+        self.alert_empty_area(id, &r);
         if suppress_events {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
         }
         r
+    }
+
+    /// Opens the alert of a Copy or Cut refused for an empty selected area (#29664), if the command was picked in the
+    /// app: one sent by `engine.execute` or run as a step of an action gets the error alone.
+    fn alert_empty_area(&mut self, id: &str, result: &EngineResult<Value>) {
+        if self.run_depth != 1 || self.programmatic_playback {
+            return;
+        }
+        match result {
+            // A Copy that runs as a job finds the area empty only later: its end alerts then.
+            Ok(reply) if id == "edit.copy" => self.jobs.alerting_copies.extend(jobs_ui::pending_job(reply)),
+            Ok(_) => {}
+            Err(error) => {
+                if let Some(message) = empty_area_refusal(&error.to_string()) {
+                    crate::dialogs::alerts::alert(self, message);
+                }
+            }
+        }
     }
 
     /// Keep one view per document, in tab order: a view and its windows stay with their document
@@ -1174,13 +1202,15 @@ fn loaded_type_styles_status(reply: &Value) -> String {
     match reply["reason"].as_str() {
         Some("noTypeLayer") => return tl!("No type styles were loaded: the document has no type layer").into(),
         Some("allNamesExist") => return tl!("No type styles were loaded: the document already has styles with these names").into(),
+        Some("cancelled") => return tl!("No type styles were loaded").into(),
         Some(_) => return tl!("No type styles were loaded: there are no saved default type styles").into(),
         None => {}
     }
     let lang = crate::i18n::current();
-    let added = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
-    let kept: usize = reply["skipped"].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum());
-    let mut status = crate::i18n::trn(lang, added, "{n} type style loaded", "{n} type styles loaded");
+    let added: u64 = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
+    let names = |key: &str| -> usize { reply[key].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum()) };
+    let kept = names("skipped");
+    let mut status = crate::i18n::trn(lang, added + names("replaced") as u64, "{n} type style loaded", "{n} type styles loaded");
     if kept > 0 {
         status.push_str(". ");
         status.push_str(&crate::i18n::trn(lang, kept as u64, "{n} was kept as the document has it", "{n} were kept as the document has them"));
@@ -1193,6 +1223,12 @@ fn loaded_type_styles_status(reply: &Value) -> String {
 /// refusal: a file found missing when Revert runs gives its reason alone (#30124).
 pub(crate) fn refusal_status(error: &str) -> String {
     translated_refusal(error).unwrap_or_else(|| error.replacen("command `file.revert` is not available right now: ", "", 1))
+}
+
+/// Copy's or Cut's refusal of an empty selected area (#29664) in the interface language; `None` for any other error.
+pub(crate) fn empty_area_refusal(error: &str) -> Option<String> {
+    use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
+    matches!(error, EMPTY_AREA_COPY | EMPTY_AREA_CUT).then(|| refusal_status(error))
 }
 
 /// `before` (the text ahead of a refusal) without the engine's "command `id` is not available right now: " wrapper
@@ -1208,17 +1244,18 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
 /// refused by a locked group around the layer (#20890) or on a hidden layer (#27088), Convert to Smart Object refused while a smart object's contents are
-/// open for editing, and Exposure's document-mode refusal (#14746),
+/// open for editing, Copy's and Cut's empty selected area (#29664), and Exposure's document-mode refusal (#14746),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
 /// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own
-/// error keeps the English text for automation. Global Light's, the locked layer's, and Exposure's reasons
-/// are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the engine's
+/// error keeps the English text for automation. Global Light's, the locked layer's, Exposure's, and Copy's and
+/// Cut's reasons are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the engine's
 /// constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE, COLOR_BALANCE_EMPTY, exposure_mode_refusal_parts};
     use photocraft_engine::commands::GROUP_LOCKED;
+    use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
@@ -1250,6 +1287,8 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         COLOR_BALANCE_EMPTY,
         HIDDEN,
         SELECTED_AREA_EMPTY,
+        EMPTY_AREA_COPY,
+        EMPTY_AREA_CUT,
     ]
     .into_iter()
     .find_map(|reason| {
@@ -1265,6 +1304,8 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             COLOR_BALANCE_EMPTY => tl!("Could not complete the Color Balance command because the active layer is empty."),
             HIDDEN => tl!("Could not complete your request because the target layer is hidden."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
+            EMPTY_AREA_COPY => tl!("Copy found no pixels: the selected area is empty."),
+            EMPTY_AREA_CUT => tl!("Cut found no pixels: the selected area is empty."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
             }

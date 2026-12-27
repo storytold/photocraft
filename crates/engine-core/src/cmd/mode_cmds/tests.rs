@@ -580,6 +580,24 @@ fn clearing_color_table_transparency_restores_indexed_pixels() {
     assert_eq!(restored, [0.0, 0.0, 1.0, 1.0]);
 }
 
+/// A bad `seed` is refused before dispatch drops a floating selection: no History step, the piece still floats.
+#[test]
+fn a_bad_bitmap_seed_leaves_a_floating_selection_floating() {
+    let mut s = session(32, 32, 8, "rgb");
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let before = s.active().unwrap().history.past_len();
+    for seed in [json!(-1), json!(1.5), json!(4294967296u64), json!("7")] {
+        let error = s.execute("image.mode.bitmap", json!({"method": "diffusion", "seed": seed})).expect_err("a bad seed is refused").to_string();
+        assert!(error.contains("seed must be an unsigned 32-bit integer"), "{seed}: {error}");
+        assert_eq!(s.active().unwrap().history.past_len(), before, "{seed}: no history state");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{seed}: the piece still floats");
+    }
+    // The other methods ignore the key.
+    s.execute("image.mode.bitmap", json!({"method": "threshold", "seed": -1})).unwrap();
+}
+
 #[test]
 fn bitmap_methods_need_grayscale() {
     let mut s = session(32, 32, 8, "rgb");
@@ -909,6 +927,26 @@ fn bitmap_pixels(d: &Document) -> Vec<f32> {
 }
 
 #[test]
+fn bitmap_diffusion_draws_new_grain_but_redo_restores_the_original_dots() {
+    let mut s = session(128, 300, 8, "grayscale");
+    let gray = 128.0 / 255.0;
+    paint(&mut s, |_, _| [gray, gray, gray, 1.0]);
+    let convert = |s: &mut Session| {
+        s.execute("image.mode.bitmap", json!({"method": "diffusion"})).unwrap();
+        let pixels = bitmap_pixels(doc(s));
+        let mean = pixels.iter().sum::<f32>() / pixels.len() as f32;
+        assert!((mean - gray).abs() <= 3.0 / 255.0);
+        pixels
+    };
+    let first = convert(&mut s);
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(bitmap_pixels(doc(&s)) == first);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(convert(&mut s) != first);
+}
+
+#[test]
 fn bitmap_in_bands_matches_one_full_canvas_conversion() {
     // #8477: 300 rows cross a 256-row compositor band. Diffusion carries its error across the
     // band edge, and pattern, halftone and custom
@@ -921,10 +959,11 @@ fn bitmap_in_bands_matches_one_full_canvas_conversion() {
     });
     // Three pattern rows do not divide the 256-row band: restarting at its edge changes the result.
     add_pattern(&mut s, "Cells", 3, 3, &[10, 200, 90, 250, 150, 40, 70, 220, 120]);
+    let grain_seed = 37;
     let cases = [
         ("threshold", None, Some(BitmapMethod::Threshold)),
         ("pattern", None, Some(BitmapMethod::Pattern)),
-        ("diffusion", None, Some(BitmapMethod::GrainDiffusion)),
+        ("diffusion", None, Some(BitmapMethod::SeededGrainDiffusion(grain_seed))),
         ("halftone", Some(53.0), None),
         ("customPattern", None, None),
     ];
@@ -939,7 +978,7 @@ fn bitmap_in_bands_matches_one_full_canvas_conversion() {
         if method == "customPattern" {
             p["pattern"] = json!("Cells");
         }
-        bitmap_in_bands(&mut s, &p, 256).unwrap();
+        bitmap_in_bands(&mut s, &p, 256, grain_seed).unwrap();
         let want = match method {
             "halftone" => {
                 let cell = (before.resolution_dpi / 53.0).max(2.0);

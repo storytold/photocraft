@@ -1243,6 +1243,10 @@ fn core_filter_previews_keep_minimum_settings_after_downsampling() {
             ("other.maximum", json!({"radius":0.2})),
             ("distort.wave", json!({"wavelengthMin":1,"wavelengthMax":2,"amplitudeMin":1,"amplitudeMax":1})),
         ] {
+            // Not available in 32-bit documents (#29593, #30822).
+            if matches!(suffix, "noise.dustAndScratches" | "noise.median") && depth == SampleType::F32 {
+                continue;
+            }
             let command = format!("filter.{suffix}");
             for k in [2, 4] {
                 let proxy = crate::proxy::proxy_document(&doc, k);
@@ -1426,7 +1430,7 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
         ("filter.gallery.graphicPen", json!({})),
         ("filter.gallery.stainedGlass", json!({"cellSize": 10})),
         ("image.mode.indexedColor", json!({"colors": 16})),
-        ("image.mode.bitmap", json!({"method": "diffusion"})),
+        ("image.mode.bitmap", json!({"method": "diffusion", "seed": 37})),
     ] {
         let doc = if cmd == "image.mode.bitmap" { &gray } else { &doc };
         let bg = doc.layers[0].id;
@@ -1668,6 +1672,26 @@ fn a_stored_crystallize_size_out_of_range_previews_as_the_size_it_runs() {
     assert_eq!((scaled(1000.0, 4), scaled(12.4, 3), scaled(10.0, 1)), (75.0, 4.0, 10.0));
 }
 
+/// #27718: a scripted size out of 3 to 300 is stored as the size that ran, so the smart filter's dialog opens at it.
+#[test]
+fn a_scripted_crystallize_size_out_of_range_reopens_at_the_size_it_ran() {
+    for (given, ran) in [(1000, 300.0), (-5, 3.0)] {
+        let mut app = new_app();
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"contents": "black"})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.session.execute("filter.pixelate.crystallize", json!({"cellSize": given})).unwrap();
+        let st = app.session.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        let photocraft_doc::LayerContent::Smart(sm) = st.doc.layer(layer).unwrap().content.clone() else { panic!("a smart object") };
+        let ctx = app.ctx().clone();
+        crate::smart_ui::open_editor(&mut app, &ctx, layer.0, &sm, 0);
+        let id = top_dialog(&app);
+        assert_eq!(field_json(&app, id, "cellSize").as_f64(), Some(ran), "{given}");
+    }
+}
+
 /// #27718: where a full-size preview freezes the page (the web build), a Crystallize size with no divisor above 1
 /// keeps the reduced factor; one with a divisor still previews exactly.
 #[test]
@@ -1829,6 +1853,10 @@ fn proxy_previews_never_clamp_pixel_sized_params() {
     let halftone = |r: f64, k: u32| preview_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": r}), k);
     assert_eq!((halftone(13.0, 3), halftone(17.0, 4), halftone(12.0, 4), halftone(16.0, 4), halftone(13.4, 3)), (1, 1, 3, 4, 1));
     assert_eq!((halftone(8.5, 4), halftone(200.0, 4), halftone(f64::NAN, 4)), (1, 1, 4));
+    // Where a full-size preview is too slow (the web build), those radii keep a reduced one; 12 px still previews exactly.
+    let inline = |r: f64| planned_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": r}), 4, false);
+    assert!(inline(13.0) > 1 && inline(17.0) > 1 && inline(8.5) > 1);
+    assert_eq!(inline(12.0), halftone(12.0, 4));
     assert_eq!(preview_factor("filter.blur.gaussianBlur", &json!({"radius": 8.0}), 4), 4, "unclamped filters keep the proxy");
     // Hostile params never panic and leave the factor alone; a full-size document stays at 1.
     assert_eq!(preview_factor("filter.pixelate.pointillize", &json!({"cellSize": "x"}), 4), 4);
@@ -2720,6 +2748,8 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 
 #[path = "lens_correction_defaults_tests.rs"]
 mod lens_correction_defaults_tests;
+#[path = "lens_labels_tests.rs"]
+mod lens_labels_tests;
 
 #[test]
 fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {

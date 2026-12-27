@@ -8,7 +8,7 @@ use craft::text::ui::style_panel::{RedefineUnchanged, TextStyleAction, TextStyle
 use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use photocraft_doc::text::CharStyle;
+use photocraft_doc::text::{CharStyle, ParagraphStyle};
 use photocraft_engine::type_styles_cmds::LOAD_CHARACTER_STYLES;
 use serde_json::{Value, json};
 
@@ -115,13 +115,21 @@ fn alike<T: PartialEq>(runs: impl IntoIterator<Item = (usize, T)>, start: usize,
     })
 }
 
-/// Whether a running text edit has characters selected that all have the same formatting (whatever character style
-/// they are in; the new style replaces it). What New does with mixed
-/// formatting was not measured (#27573). A paragraph style gives its characters defaults, and the new style holds the
-/// difference to those of one paragraph: on a paragraph in another style it could change how the text looks. An edit
-/// that stays in a background document is not one: the command applies in the active document, where its layer id
-/// is missing or names another layer.
-fn edits_one_look(app: &PhotocraftApp) -> bool {
+/// Whether New puts its style on the text selected in a running text edit: characters that all have the same
+/// formatting, whatever character style they are in. What New does with mixed formatting was not measured (#27573,
+/// #31488).
+///
+/// - A character style holds the difference to the defaults of one paragraph style: on a paragraph in another style it
+///   could change how the text looks, so the paragraphs have to be in the same one.
+/// - A paragraph style is measured with all of the text selected only. All paragraphs take it, so all of them have to be
+///   alike, an empty last one too.
+///
+/// A selection that holds no character once cut to the text (history steps can shorten the text under an edit) names no
+/// text, so nothing takes the style.
+///
+/// An edit that stays in a background document is not one: the command applies in the active document, where its layer
+/// id is missing or names another layer.
+fn new_style_applies(app: &PhotocraftApp, paragraph: bool) -> bool {
     let Some(active) = app.session.active().map(|st| st.doc.id.0) else { return false };
     if app.ui.text_edit.as_ref().is_some_and(|ed| ed.document.is_some_and(|document| document != active)) {
         return false;
@@ -130,12 +138,24 @@ fn edits_one_look(app: &PhotocraftApp) -> bool {
     let Some(text) = crate::type_tool::target_text(app) else { return false };
     let byte = |at: usize| text.text.char_indices().nth(at).map_or(text.text.len(), |(byte, _)| byte);
     let (start, end) = (byte(start), byte(end));
-    // The character style the characters are in is no part of their look: the new style replaces it.
-    alike(text.char_runs().into_iter().map(|run| (run.len, CharStyle { style_sheet: None, ..run.style })), start, end)
-        && alike(text.paragraph_runs().into_iter().map(|run| (run.len, run.style.style_sheet)), start, end)
+    // History steps can shorten the text under a running edit: a selection past its end names no text.
+    if start >= end {
+        return false;
+    }
+    // The style itself is no part of the look: a new character style replaces it, a new paragraph style leaves it on.
+    let one_look = alike(text.char_runs().into_iter().map(|run| (run.len, CharStyle { style_sheet: None, ..run.style })), start, end);
+    let paragraphs = text.paragraph_runs().into_iter();
+    one_look
+        && if paragraph {
+            let mut looks = paragraphs.map(|run| ParagraphStyle { style_sheet: None, ..run.style });
+            let first = looks.next();
+            (start, end) == (0, text.text.len()) && looks.all(|look| Some(&look) == first.as_ref())
+        } else {
+            alike(paragraphs.map(|run| (run.len, run.style.style_sheet)), start, end)
+        }
 }
 
-/// The styles panel of one kind, with the Style Options editor of the open style under it.
+/// The styles panel of one kind. A character style's options open in a dialog, a paragraph style's under the list.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let prefix = if paragraph { "type.paragraphStyle" } else { "type.characterStyle" };
     let kind_index = usize::from(paragraph);
@@ -143,13 +163,16 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let list = if app.session.active().is_some() { app.session.execute(&format!("{prefix}.list"), tgt.clone()).ok() } else { None };
     let styles: Vec<Value> = list.as_ref().and_then(|l| l["styles"].as_array().cloned()).unwrap_or_default();
     let cur = list.as_ref().map(|l| l["current"].clone()).unwrap_or(Value::Null);
+    let text_selected = !tgt.get("range").and_then(Value::as_array).is_some_and(|r| r[0] == r[1]);
+    let character_override = cur["characterOverride"].as_bool().unwrap_or(false);
     let (cur_id, overridden) = if paragraph {
-        (cur["paragraph"].as_u64(), cur["paragraphOverride"].as_bool().unwrap_or(false))
+        // Local character attributes override a paragraph style too (#31484). Not at a bare caret, where Clear Override
+        // has no characters to clear.
+        (cur["paragraph"].as_u64(), cur["paragraphOverride"].as_bool().unwrap_or(false) || (text_selected && character_override))
     } else {
-        (cur["character"].as_u64(), cur["characterOverride"].as_bool().unwrap_or(false))
+        (cur["character"].as_u64(), character_override)
     };
     let has_target = !cur.is_null();
-    let text_selected = !tgt.get("range").and_then(Value::as_array).is_some_and(|r| r[0] == r[1]);
     let rows: Vec<TextStyleRow> = styles.iter().map(|s| TextStyleRow::new(s["id"].as_u64().unwrap_or(0), s["name"].as_str().unwrap_or(""))).collect();
     // With a type layer active, Shift+click applies a character style as a click does and Alt+click does nothing (#27583).
     // A type layer selected along with another kind of active layer, and a text edit, keep the modifiers' other meaning.
@@ -167,15 +190,32 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     };
 
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
-    let output = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
+    // Two documents share style ids, so a selection and the list's keyboard row, which Delete falls back to, count only
+    // in the document they were made in (#27582).
+    let document = app.session.active_tracked().map(|st| st.source()).filter(|_| !paragraph);
+    if !paragraph && app.ui.type_panels.style_selection_document != document {
+        app.ui.type_panels.style_selection_document = document;
+        selection = Default::default();
+    }
+    // Deleted styles no longer count as selected (#27582).
+    if !paragraph && list.is_some() && !selection.items.is_empty() {
+        selection.items.retain(|id| rows.iter().any(|row| row.id == *id));
+        if selection.lead.is_none_or(|lead| !selection.items.contains(&lead)) {
+            selection.lead = selection.items.last().copied();
+            selection.anchor = selection.lead;
+        }
+    }
+    let list_panel = TextStylesPanel::new(label, kind, &rows, Bind::bound(&mut selection))
         .layer_clicks(layer_clicks)
         .alt_click_tip(paragraph)
         .current(cur_id, overridden)
         .redefine_unchanged(redefine_unchanged)
         .target(has_target)
         .text_selected(text_selected)
-        .empty(tl!("No document"))
-        .show(ui);
+        .four_button_footer(!paragraph)
+        .pick_several(!paragraph)
+        .empty(tl!("No document"));
+    let output = if paragraph { list_panel.show(ui) } else { ui.push_id(document, |ui| list_panel.show(ui)).inner };
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();
     app.ui.type_panels.style_selection[kind_index] = selection;
 
@@ -188,8 +228,8 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             let mut p = tgt.clone();
             p["id"] = json!(id);
             p["clearOverrides"] = json!(clear_overrides);
-            // A named style clicked in a text edit is part of Edit Type Layer, also as its first step (#27592).
-            if super::run(app, &format!("{prefix}.apply"), p).is_some() && !paragraph && id != 0 {
+            // A named style clicked in a text edit is part of Edit Type Layer, also as its first step (#27592, #31558).
+            if super::run(app, &format!("{prefix}.apply"), p).is_some() && id != 0 {
                 crate::type_tool::name_edit_history(app);
             }
         }
@@ -202,20 +242,26 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             super::run(app, &format!("{prefix}.redefine"), p);
         }
         Some(TextStyleAction::New { from_selection, .. }) => {
-            // The reference application starts a character style empty while no text is edited (#27572).
-            let from_selection = from_selection && (paragraph || app.ui.text_edit.is_some());
+            // The reference application starts a style empty while no text is edited (#27572, #31487).
+            let from_selection = from_selection && app.ui.text_edit.is_some();
             let mut p = tgt.clone();
             p["fromSelection"] = json!(from_selection);
-            // The characters the style is made from take it, as in the reference application (#27573). A style
+            // The text the style is made from takes it, as in the reference application (#27573, #31488). A style
             // not made from the selection (no target in the active document) is not put on any text.
-            let applied = !paragraph && from_selection && edits_one_look(app);
+            let applied = from_selection && new_style_applies(app, paragraph);
             if applied {
                 p["apply"] = json!(true);
+                // All of the text is selected. A range would leave out an empty last paragraph.
+                if paragraph && let Some(p) = p.as_object_mut() {
+                    p.remove("range");
+                }
             }
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
                 && let Some(nid) = r["id"].as_u64()
             {
-                app.ui.type_panels.options = Some((paragraph, nid as u32));
+                if paragraph {
+                    app.ui.type_panels.options = Some((paragraph, nid as u32));
+                }
                 // Applied, it is part of the edit's one state, also as its first step.
                 // It is also the picked row, so Delete, Duplicate and Style Options act on it, not on the row
                 // clicked before.
@@ -235,6 +281,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
             app.ui.type_panels.options = None;
         }
+        Some(TextStyleAction::Options(id)) if !paragraph => {
+            if let Err(error) = u32::try_from(id).map_err(|e| e.to_string()).and_then(|id| super::options_dialog::open(app, id)) {
+                super::options_dialog::show_error(app, error);
+            }
+        }
         Some(TextStyleAction::Options(id)) => app.ui.type_panels.options = Some((paragraph, id as u32)),
         Some(TextStyleAction::DuplicateHighlighted) => {
             // "No character style" (id 0) is never duplicated; the base paragraph style is.
@@ -253,10 +304,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     }
 
     if let Some((para, id)) = app.ui.type_panels.options
-        && para == paragraph
+        && paragraph
+        && para
     {
         if let Some(s) = styles.iter().find(|s| s["id"].as_u64() == Some(u64::from(id))) {
-            super::style_options::show(app, ui, paragraph, s);
+            super::style_options::show(app, ui, s);
         } else {
             app.ui.type_panels.options = None;
         }
@@ -266,3 +318,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
 #[cfg(test)]
 #[path = "character_styles_edit_history_tests.rs"]
 mod character_styles_edit_history_tests;
+
+#[cfg(test)]
+#[path = "paragraph_styles_edit_history_tests.rs"]
+mod paragraph_styles_edit_history_tests;

@@ -2124,7 +2124,17 @@ impl<'a> Planner<'a> {
             Paint::Pattern(pat, pl) => {
                 p.params[2][2] = 2.0;
                 p.params[3] = [pl.origin.0 as f32, pl.origin.1 as f32, pl.cs.0 as f32, pl.cs.1 as f32];
-                p.extra = [pl.inv_scale as f32, pat.width as f32, pat.height as f32, 0.0];
+                // p4.y / p4.z: the tile's size; negative on the axis a quarter-turned Pattern Fill
+                // reads one texel lower (compose `pattern::quarter_turn_lowered_axis`). p4.w
+                // belongs to the pass.
+                use photocraft_compose::pattern::{TileAxis, quarter_turn_lowered_axis};
+                let (w, h) = (pat.width as f32, pat.height as f32);
+                let (w, h) = match quarter_turn_lowered_axis(pl.reversed, pat.width as usize, pat.height as usize) {
+                    None => (w, h),
+                    Some(TileAxis::U) => (-w, h),
+                    Some(TileAxis::V) => (w, -h),
+                };
+                p.extra = [pl.inv_scale as f32, w, h, 0.0];
                 p.pattern = Some(pat);
             }
         }

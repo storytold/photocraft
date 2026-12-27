@@ -1454,8 +1454,8 @@ fn pattern_tap(u0: f32, v0: f32) -> vec4<f32> {
     let y0 = floor(v);
     let fx = u - x0;
     let fy = v - y0;
-    let tw = i32(op.p4.y);
-    let th = i32(op.p4.z);
+    let tw = abs(i32(op.p4.y));
+    let th = abs(i32(op.p4.z));
     let ix = i32(x0);
     let iy = i32(y0);
     var acc = vec4(0.0);
@@ -1472,9 +1472,18 @@ fn pattern_tap(u0: f32, v0: f32) -> vec4<f32> {
     return acc;
 }
 
+// compose::pattern::lowered_axis: tile coordinate `t` on an axis of `n` texels that a
+// quarter-turned Pattern Fill reads one texel lower. Every texel but the first reads its lower
+// neighbour, so a period shows the first texel twice and never the last one.
+fn pattern_lowered_axis(t: f32, n: i32) -> f32 {
+    if (wrap(i32(floor(t)), n) > 0) { return t - 1.0; }
+    return t;
+}
+
 // compose::pattern::Tile::sample_area through Placement::map. p3 = (origin, cos, sin),
 // p4 = (1 / scale, tile w, tile h); `pat_tex` holds premultiplied RGBA. Below 100 % a pixel
 // averages n x n taps over its footprint (n = ceil(1 / scale), at most 8), like the CPU.
+// A negative tile w or h marks the axis a quarter-turned Pattern Fill reads one texel lower.
 fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
     var n = 1;
     if (op.p4.x > 1.0) { n = i32(min(ceil(op.p4.x), 8.0)); }
@@ -1487,7 +1496,11 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
             let oy = (f32(j) + 0.5) / f32(n) - 0.5;
             let dx = f32(d.x) + 0.5 + ox - op.p3.x;
             let dy = f32(d.y) + 0.5 + oy - op.p3.y;
-            acc += pattern_tap((dx * c - dy * s) * op.p4.x, (dx * s + dy * c) * op.p4.x);
+            var u = (dx * c - dy * s) * op.p4.x;
+            var v = (dx * s + dy * c) * op.p4.x;
+            if (op.p4.y < 0.0) { u = pattern_lowered_axis(u, i32(-op.p4.y)); }
+            if (op.p4.z < 0.0) { v = pattern_lowered_axis(v, i32(-op.p4.z)); }
+            acc += pattern_tap(u, v);
         }
     }
     acc = acc / f32(n * n);

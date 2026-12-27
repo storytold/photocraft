@@ -70,9 +70,15 @@ pub(crate) struct PaintStroke {
     /// The pointer's last constrained position in the drag, also when the move was too small to add
     /// a point: Escape ends the stroke there, as a release would (#17608).
     pub(crate) pointer_at: Option<[f64; 2]>,
+    /// The view's rotation at the press for a Brush or Eraser stroke (`brush_cursor::tip_view_angle`), else 0. The
+    /// engine decides which tips turn by it.
+    pub(crate) view_angle: f64,
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
+    /// The pressure an Eraser tap ended with, set at its release: the next erasing ⇧-click line starts from it, while the
+    /// tap's dab has the peak pressure (#28526).
+    pub(super) tap_end_pressure: Option<f64>,
     /// The brush's Build-up (Airbrush) as at the press: a tool key during the drag swaps the session
     /// brush, but not what the stroke is, so Escape reads this and not the live brush.
     pub(crate) build_up: bool,
@@ -110,7 +116,9 @@ impl PaintStroke {
             line: false,
             background_mouse_line: false,
             pointer_at: None,
+            view_angle: 0.0,
             pen: false,
+            tap_end_pressure: None,
             build_up: false,
             raw_start: start,
             raw_last: start,
@@ -630,11 +638,14 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let aimed_params = crate::retouch_ui::history_params_at_press(app, aimed, mods.alt);
     let (x, y) = aliased_point(app, aimed, aimed_params.as_ref(), at[0], at[1]);
     let (x, y) = snap_aliased_tip(app, aimed, aimed_params.as_ref(), x, y);
+    // An erasing line after an Eraser tap starts from the pressure the tap ended with (#28526); Erase to History keeps
+    // the tap's peak.
+    let tap_end = app.stylus.stroke_end_tap_pressure.filter(|_| tool == Tool::Eraser && aimed != Tool::HistoryBrush);
     let from = previous.map(|p| {
         // The size may have changed since: an odd size's pixel centre is that pixel's corner for an even one.
         let (sx, sy) = aliased_point(app, aimed, aimed_params.as_ref(), p[0], p[1]);
         let (sx, sy) = snap_aliased_tip(app, aimed, aimed_params.as_ref(), sx, sy);
-        [sx, sy, p[2]]
+        [sx, sy, tap_end.unwrap_or(p[2])]
     });
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
     // previous stroke, so the live stroke never paints a tentative connecting segment.
@@ -663,6 +674,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
         stroke.raw_start = raw;
     }
     stroke.line = from.is_some();
+    stroke.view_angle = cx.space().map_or(0.0, |space| crate::brush_cursor::tip_view_angle(app, tool, space.view.rotation));
     stroke.pen = pointer.kind == PointerKind::Pen;
     stroke.build_up = app.session.tools.brush.build_up;
     stroke.automated = app.automation_input && !super::tools::person_press(app.ctx());
@@ -719,7 +731,7 @@ impl CanvasTool for PaintTool<'_> {
         let Self { scope, state, .. } = self;
         let now_ms = cx.time * 1000.0;
         scope.with_app(|app| {
-            crate::brush_cursor::sync_tip(app);
+            crate::brush_cursor::sync_tip(app, state.stroke.as_ref().map(|stroke| stroke.view_angle));
             with_resize(app, |r, app| r.each_pass(app, cx));
             // The readout request lasts one pass: a pass without pointer input repeats it.
             app.brush_resize.hud(app, cx);
@@ -1067,7 +1079,11 @@ impl CanvasTool for PaintTool<'_> {
                 }
             }
             // This tool owns the paint state while the canvas host runs.
-            crate::brush_cursor::cursor(app, cx, stroke)
+            // The pass's events may have started or ended the stroke since `each_pass` held the tip for its angle, so the tip
+            // is held again for the angle the pose below takes (a no-op while they agree).
+            let held = self.state.stroke.as_ref().map(|stroke| stroke.view_angle);
+            crate::brush_cursor::sync_tip(app, held);
+            crate::brush_cursor::cursor(app, cx, stroke, held)
         })
     }
 
@@ -1157,3 +1173,7 @@ mod pencil_auto_erase_chain_end_tests;
 #[cfg(test)]
 #[path = "brush_resize_drag_cursor_tests.rs"]
 mod brush_resize_drag_cursor_tests;
+
+#[cfg(test)]
+#[path = "rotated_view_tip_angle_tests.rs"]
+mod rotated_view_tip_angle_tests;
