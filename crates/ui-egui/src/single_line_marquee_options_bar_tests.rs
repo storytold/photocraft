@@ -20,7 +20,6 @@ fn control<'a>(h: &'a Harness<'_, Box<PhotocraftApp>>, role: Role, label: &str) 
 fn single_line_marquees_show_blank_disabled_sizes_and_keep_saved_options() -> Result<(), String> {
     let mut h = harness(Tool::RectMarquee);
     let options = &mut h.state_mut().ui.tool_options;
-    options.anti_alias = true;
     options.marquee_style = "fixedSize".into();
     options.marquee_unit = "pixels".into();
     options.marquee_width = 31.0;
@@ -51,7 +50,7 @@ fn single_line_marquees_show_blank_disabled_sizes_and_keep_saved_options() -> Re
         }
 
         let options = &h.state().ui.tool_options;
-        assert!(options.anti_alias);
+        assert!(options.selection_anti_alias(Tool::RectMarquee));
         assert_eq!(options.marquee_style, "fixedSize");
         assert_eq!(options.marquee_unit, "pixels");
         assert_eq!((options.marquee_width, options.marquee_height), (31.0, 17.0));

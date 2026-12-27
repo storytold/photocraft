@@ -107,7 +107,7 @@ pub fn unmix(base: &Surface, mixed: &Surface, mask: &LayerMask) -> Surface {
         !area.is_empty() && !(bare && (fmt.alpha || same_default))
     });
     #[cfg(not(target_arch = "wasm32"))]
-    if whole.tile_count() >= 8 && rayon::current_num_threads() > 1 {
+    if whole.tile_count() >= 8 && crate::multithreaded() && rayon::current_num_threads() > 1 {
         use rayon::prelude::*;
         // Eight reusable slots bound both scratch and in-flight results, even for a
         // huge sparse union. Surface publication stays ordered and single-threaded.

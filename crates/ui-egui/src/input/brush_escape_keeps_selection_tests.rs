@@ -46,6 +46,12 @@ fn brush_escape_keeps_the_selection_and_adds_no_history_state() {
     assert_eq!(history(&h), steps, "no Deselect state");
     escape(&mut h);
     assert_eq!(selection_bounds(&h), Some(SELECTED), "a second Escape changes nothing either");
+    // #33338: the Content-Aware Move tool too.
+    h.state_mut().ui.tool = Tool::ContentAwareMove;
+    h.run_steps(2);
+    escape(&mut h);
+    assert_eq!(selection_bounds(&h), Some(SELECTED), "Content-Aware Move keeps the selection");
+    assert_eq!(history(&h), steps, "Content-Aware Move adds no Deselect state");
     assert!(!h.state().ui.status_error, "no error: {}", h.state().ui.status);
 }
 
@@ -64,7 +70,7 @@ fn brush_escape_still_resets_a_rotated_view_and_leaves_full_screen() {
 
 #[test]
 fn other_tools_still_deselect_on_escape() {
-    for tool in [Tool::Pencil, Tool::Move, Tool::RectMarquee] {
+    for tool in [Tool::Pencil, Tool::RectMarquee] {
         let mut h = harness(tool);
         escape(&mut h);
         assert_eq!(selection_bounds(&h), None, "{tool:?}: Escape deselects as before");

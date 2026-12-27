@@ -5,17 +5,17 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
-/// RGB documents by their depth, the others by their mode.
-const KINDS: [&str; 7] = ["8-bit", "16-bit", "32-bit", "Grayscale", "CMYK", "Lab", "Indexed Color"];
+/// RGB documents by their depth, the others by their mode. Indexed Color takes no filter at all, which has tests of its own.
+const KINDS: [&str; 6] = ["8-bit", "16-bit", "32-bit", "Grayscale", "CMYK", "Lab"];
 
 /// Each filter with the kinds of documents that refuse it.
 const REFUSED: [(&str, &[&str]); 7] = [
-    ("filter.noise.dustAndScratches", &["32-bit", "Indexed Color"]),
-    ("filter.noise.median", &["32-bit", "Indexed Color"]),
+    ("filter.noise.dustAndScratches", &["32-bit"]),
+    ("filter.noise.median", &["32-bit"]),
     ("filter.other.hsbHsl", &["32-bit", "Grayscale", "CMYK", "Lab"]),
-    ("filter.render.lensFlare", &["Grayscale", "CMYK", "Lab", "Indexed Color"]),
-    ("filter.stylize.extrude", &["16-bit", "32-bit", "Lab", "Indexed Color"]),
-    ("filter.stylize.oilPaint", &["Grayscale", "CMYK", "Lab", "Indexed Color"]),
+    ("filter.render.lensFlare", &["Grayscale", "CMYK", "Lab"]),
+    ("filter.stylize.extrude", &["16-bit", "32-bit", "Lab"]),
+    ("filter.stylize.oilPaint", &["Grayscale", "CMYK", "Lab"]),
     ("filter.video.ntscColors", &["Grayscale", "CMYK", "Lab"]),
 ];
 
@@ -30,8 +30,7 @@ fn after(filter: &str, kind: &str) -> Session {
         "32-bit" => ("image.mode.bits32", Value::Null),
         "Grayscale" => ("image.mode.grayscale", Value::Null),
         "CMYK" => ("image.mode.cmyk", Value::Null),
-        "Lab" => ("image.mode.lab", Value::Null),
-        _ => ("image.mode.indexedColor", json!({"palette": "web"})),
+        _ => ("image.mode.lab", Value::Null),
     };
     s.execute(command, params).unwrap_or_else(|e| panic!("{kind}: {e}"));
     s
