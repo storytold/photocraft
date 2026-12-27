@@ -27,7 +27,7 @@ enum Active {
     PlainLayer,
 }
 
-/// The document with the saved path 200,300-300,360 picked in the Paths panel and `tool` in hand.
+/// The document with the saved path 200,300-300,360, picked in the Paths panel with Path Selection only, and `tool` in hand.
 fn harness(active: Active, tool: Tool) -> AppHarness {
     let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1000.0)).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -50,7 +50,8 @@ fn harness(active: Active, tool: Tool) -> AppHarness {
         }
         let path = json!({"subpaths": [{"closed": true, "knots": [[200, 300], [300, 300], [300, 360], [200, 360]]}]});
         app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
-        app.ui.selected_path = Some("Path 1".into());
+        // A path selected in the Paths panel takes the box with any tool (#29673).
+        app.ui.selected_path = (tool == Tool::PathSelection).then(|| "Path 1".into());
         app.ui.tool = tool;
         app
     });
