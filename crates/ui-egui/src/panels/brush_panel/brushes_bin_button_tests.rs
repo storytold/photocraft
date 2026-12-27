@@ -85,12 +85,17 @@ fn the_bin_deletes_the_clicked_preset_and_keeps_the_others() {
 
 #[test]
 fn the_bin_deletes_the_highlighted_row_and_not_the_loaded_preset() {
-    // A click with the command key and a right-click move the highlight without loading the preset.
+    // Clicks with the command key (Gamma joins the selection, Alpha leaves it) and a right-click move the highlight
+    // without loading the preset.
     for (button, modifiers) in [(PointerButton::Primary, Modifiers::COMMAND), (PointerButton::Secondary, Modifiers::NONE)] {
         let mut h = panel_over(PresetView::List, &["Alpha", "Beta", "Gamma"]);
         click_row(&mut h, "Alpha");
         let gamma = rows(&h, "Gamma")[0];
         click_with(&mut h, gamma, button, modifiers);
+        if modifiers.command {
+            let alpha = rows(&h, "Alpha")[0];
+            click_with(&mut h, alpha, button, modifiers);
+        }
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
         assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Alpha"), "{button:?}: Alpha stays loaded");
@@ -153,6 +158,23 @@ fn the_bin_deletes_the_highlighted_one_of_two_presets_with_the_same_name() {
         click_bin(&mut h);
         assert_eq!(names(&h).len(), if shown.is_empty() { 2 } else { 1 }, "row {row}: highlighted {shown:?}");
     }
+}
+
+/// A delete shifts the occurrences of the later presets with that name, which their keys name them by.
+#[test]
+fn the_bin_deletes_each_selected_preset_of_several_with_the_same_name() {
+    let mut h = panel_over(PresetView::List, &["Twin", "Beta", "Twin", "Twin"]);
+    let presets = std::sync::Arc::make_mut(&mut *h.state_mut().session.tools.presets);
+    for (at, angle) in [(0, 10.0), (2, 20.0), (3, 30.0)] {
+        presets[at].brush.angle = angle;
+    }
+    h.run_steps(3);
+    click_row(&mut h, "Twin");
+    let second = rows(&h, "Twin")[1];
+    click_with(&mut h, second, PointerButton::Primary, Modifiers::COMMAND);
+    click_bin(&mut h);
+    let twins: Vec<f32> = h.state().session.tools.presets.iter().filter(|p| p.name == "Twin").map(|p| p.brush.angle).collect();
+    assert_eq!(twins, [30.0], "the one that was not selected stays");
 }
 
 #[test]

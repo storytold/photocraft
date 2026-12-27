@@ -443,8 +443,8 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
         .erase_to_history_enabled(props.erase_to_history_enabled)
         .erase_to_history_keeps_check(props.erase_to_history_keeps_check)
         .bar_fields();
-    // Brush Opacity also accepts a leading `+` (#16813). Flow keeps the #17610 filter. Opacity
-    // is where Enter on the canvas puts the keyboard (#17611).
+    // The Brush's Opacity, Flow and Smoothing drop letters and the other decimal separator as typed (#17610, #28392), and
+    // a leading `+` in them is a sign (#16813). Opacity is where Enter on the canvas puts the keyboard (#17611).
     let brush = props.tool == PaintTool::Brush;
     if brush {
         bar = bar.whole_percent_typing(true).opacity_leading_plus_absolute(true).opacity_key(BRUSH_OPACITY);
