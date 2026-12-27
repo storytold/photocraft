@@ -50,11 +50,14 @@ fn with_no_document_the_three_buttons_show_greyed() {
     let mut h = harness(app());
     assert_eq!(live(&h), BUTTONS.map(|name| (name, false)), "all three in place, greyed");
     // A click on a greyed button does nothing.
+    let status = h.state().ui.status.clone();
     for name in BUTTONS {
         h.get_by_label(name).click();
         h.run_steps(2);
     }
     assert!(h.state().session.active().is_none(), "no document was made");
+    assert_eq!(h.state().ui.status, status, "the clicks reported nothing");
+    assert_eq!(live(&h), BUTTONS.map(|name| (name, false)), "the buttons are still greyed after the clicks");
 }
 
 #[test]
