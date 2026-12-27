@@ -108,12 +108,12 @@ fn explicit_documents_merge_whatever_the_active_document() {
     assert_eq!(s.documents().len(), 2, "the three sources closed; the RGB document stays");
 }
 
-/// `documents: null` is no list, to the precondition as to the command: two documents are not enough.
+/// `documents: null` is no list, to the precondition as to the command: one document is not enough
+/// (two were before Multichannel took two, #32100).
 #[test]
 fn a_null_document_list_is_judged_like_an_omitted_one() {
     let mut s = crate::session();
     open(&mut s, "a", json!({}));
-    open(&mut s, "b", json!({}));
     assert!(!s.is_enabled_with("channel.merge", &json!({"documents": null})));
 }
 

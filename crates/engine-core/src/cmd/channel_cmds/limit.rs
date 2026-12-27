@@ -109,7 +109,12 @@ pub(crate) fn admit_command(s: &Session, id: &str, p: &Value) -> Result<()> {
         "image.mode.grayscale" => admit_mode(active, ColorMode::Grayscale),
         "image.mode.cmyk" => admit_mode(active, ColorMode::Cmyk),
         "image.mode.lab" => admit_mode(active, ColorMode::Lab),
-        "channel.merge" => admit_merge(p.get("documents").and_then(Value::as_array).map_or(0, Vec::len)),
+        // Multichannel without `documents` takes every matching document (#32100).
+        "channel.merge" => admit_merge(match p.get("documents").and_then(Value::as_array) {
+            Some(listed) => listed.len(),
+            None if text("mode") == Some("multichannel") => super::mergeable(s).len(),
+            None => 0,
+        }),
         "image.mode.indexedColor" => admit_mode(active, ColorMode::Indexed),
         "image.mode.multichannel" => admit_mode(active, ColorMode::Multichannel),
         "edit.convertToProfile" | "color.profileMismatch" => crate::color_cmds::admit_profile_command(s, id, p),

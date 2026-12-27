@@ -183,13 +183,25 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
         None => mergeable(s).into_iter().take(mode.color_channels()).collect(),
     };
     if srcs.len() < fewest {
-        return Err(bad(cmd, format!("{mode:?} needs {fewest} grayscale documents, got {}", srcs.len())));
+        // A call without `mode` is RGB; point at Multichannel when it would take these documents.
+        let multichannel_fits = p.get("mode").and_then(Value::as_str).is_none()
+            && srcs.len() >= MULTICHANNEL_FEWEST
+            && srcs.first().and_then(|&i| s.documents().get(i)).is_some_and(|d| d.doc.depth != SampleType::F32);
+        let hint = if multichannel_fits { r#"; "mode":"multichannel" merges two or more"# } else { "" };
+        return Err(bad(cmd, format!("{mode:?} needs {fewest} grayscale documents, got {}{hint}", srcs.len())));
     }
     // Each source closes by its *current* index, so a repeated index would shift the later
     // removals onto a document that was never named (#934). Refuse it rather than guess.
     let mut seen = std::collections::HashSet::new();
     if let Some(dup) = srcs.iter().find(|i| !seen.insert(**i)) {
         return Err(bad(cmd, format!("document {dup} is listed more than once")));
+    }
+    // A source another job still works on would be read from its old pixels and closed under the job.
+    for &i in &srcs {
+        let Some(d) = s.documents().get(i) else { continue };
+        if let Some(job) = s.job_on(d.doc.id) {
+            return Err(bad(cmd, format!("\"{}\": “{}” is still running; wait for it to finish or cancel it (Esc)", d.doc.name, job.label)));
+        }
     }
     super::limit::admit_merge(srcs.len())?;
     let Some(first) = srcs.first().and_then(|&i| s.documents().get(i)).map(|d| d.doc.clone()) else {

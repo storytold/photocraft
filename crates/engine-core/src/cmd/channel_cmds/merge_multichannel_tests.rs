@@ -80,3 +80,59 @@ fn thirty_two_bit_documents_keep_todays_merge() {
     assert!(err.contains("32"), "{err}");
     assert_eq!(s.documents().len(), 2, "nothing closed");
 }
+
+/// A source another job is still working on is refused before anything is read or closed, rather
+/// than merged from its old pixels and closed under the job (review on #34304).
+#[test]
+fn a_source_with_a_running_job_is_refused() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut s = crate::session();
+    open(&mut s, "busy", 8, 40);
+    open(&mut s, "idle", 8, 200);
+    s.set_active(0);
+    let gate = Arc::new(AtomicBool::new(false));
+    let open_gate = gate.clone();
+    let started = s
+        .start_job(
+            "test.slow",
+            json!({}),
+            "Slow",
+            true,
+            move |job| {
+                while !open_gate.load(Ordering::Relaxed) {
+                    job.check()?;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(())
+            },
+            |_, ()| Ok(json!({})),
+        )
+        .unwrap();
+    let crate::jobs::Started::Job(job) = started else { panic!("ran inline") };
+    s.set_active(1);
+    let result = s.execute("channel.merge", json!({"mode": "multichannel"}));
+    let open_docs = s.documents().len();
+    gate.store(true, Ordering::Relaxed);
+    s.wait_job(job).unwrap();
+    let err = result.expect_err("the busy source is refused").to_string();
+    assert!(err.contains("busy") && err.contains("still running"), "{err}");
+    assert_eq!(open_docs, 2, "nothing closed");
+}
+
+/// Without `mode` the merge is RGB, which two documents can't fill: the refusal points at
+/// Multichannel, which they can (review on #34304). In 32 bit Multichannel isn't offered, so no hint.
+#[test]
+fn a_call_without_mode_points_at_multichannel() {
+    let mut s = crate::session();
+    open(&mut s, "a", 8, 10);
+    open(&mut s, "b", 8, 120);
+    let err = s.execute("channel.merge", json!({})).unwrap_err().to_string();
+    assert!(err.contains(r#""mode":"multichannel""#), "{err}");
+    assert_eq!(s.documents().len(), 2, "nothing closed");
+    let mut s = crate::session();
+    open(&mut s, "a", 32, 10);
+    open(&mut s, "b", 32, 120);
+    let err = s.execute("channel.merge", json!({})).unwrap_err().to_string();
+    assert!(!err.contains("multichannel"), "{err}");
+}
