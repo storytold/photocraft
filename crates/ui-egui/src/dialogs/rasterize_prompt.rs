@@ -650,13 +650,13 @@ fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params:
         && let Some(photocraft_doc::LayerContent::Text(text)) = doc.layer(photocraft_doc::LayerId(layer)).map(|l| &l.content)
     {
         match &text.cache {
-            Some(pixels) => crate::puppet_ui::check_pixels(ctx, pixels)?,
+            Some(pixels) => crate::puppet_ui::check_pixels(pixels)?,
             // Not rendered yet: the pixels the rasterize command would make.
             None => {
                 let mut text = text.clone();
                 photocraft_engine::type_cmds::refresh(doc, &mut text);
                 if let Some(pixels) = &text.cache {
-                    crate::puppet_ui::check_pixels(ctx, pixels)?;
+                    crate::puppet_ui::check_pixels(pixels)?;
                 }
             }
         }

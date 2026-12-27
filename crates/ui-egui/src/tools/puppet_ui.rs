@@ -447,14 +447,14 @@ pub fn redo(app: &mut PhotocraftApp) -> bool {
     update(app, |s| s.warp.redo(&mut s.solver)).unwrap_or(false)
 }
 
-/// [`begin`]'s refusal of a layer with these pixels under the saved options: an empty one, or one without opaque pixels
-/// to mesh (#29675). Its other refusals are about the layer and the app, not the pixels.
-pub(crate) fn check_pixels(ctx: &egui::Context, surface: &Surface) -> Result<(), String> {
+/// [`begin`]'s refusal of a layer with these pixels under the options every session starts with: an empty one, or one
+/// without opaque pixels to mesh (#29675). Its other refusals are about the layer and the app, not the pixels.
+pub(crate) fn check_pixels(surface: &Surface) -> Result<(), String> {
     let bounds = surface.content_bounds();
     if bounds.is_empty() {
         return Err(EMPTY_LAYER.into());
     }
-    let options = memory::saved_value::<PinWarpSettings>(ctx, &SETTINGS_KEY).options;
+    let options = PinWarpSettings::default().options;
     if build_mesh(surface, bounds, density_of(options.density), options.expansion).tris.is_empty() {
         return Err(EMPTY_MESH.into());
     }
