@@ -61,6 +61,7 @@ mod count_record_label_tests;
 #[cfg(test)]
 mod count_resize_tests;
 pub mod cutout_cmds;
+pub mod deflare_cmds;
 pub mod distort_cmds;
 pub mod document_preset_cmds;
 pub mod edit_cmds;

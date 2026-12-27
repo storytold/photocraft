@@ -774,6 +774,7 @@ filter.adaptiveWideAngle
 filter.cameraRaw
 file.automate.lensCorrection
 filter.vanishingPoint
+filter.reduceLensFlare
 select.saveSelection
 select.loadSelection
 select.editInQuickMaskMode
