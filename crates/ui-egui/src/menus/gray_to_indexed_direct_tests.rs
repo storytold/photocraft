@@ -96,3 +96,18 @@ fn a_refused_direct_conversion_opens_the_dialog_and_leaves_no_error() {
     assert_eq!(st.doc.mode, ColorMode::Grayscale);
     assert_eq!(st.history.past_len(), past);
 }
+
+#[test]
+fn an_open_question_keeps_its_message_and_opens_no_dialog() {
+    let mut app = app("gray");
+    crate::dialogs::live_shape_prompt::open_for_test(&mut app);
+    let question = crate::dialogs::live_shape_prompt::open_question(&app).expect("the question is open");
+    let past = app.session.active().unwrap().history.past_len();
+    click(&mut app);
+    assert_eq!(crate::dialogs::live_shape_prompt::open_question(&app), Some(question), "the question is still the only dialog");
+    assert!(app.ui.status_error, "the refusal is shown: {}", app.ui.status);
+    assert_eq!(app.ui.status, "Answer the open question first.");
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.mode, ColorMode::Grayscale);
+    assert_eq!(st.history.past_len(), past);
+}

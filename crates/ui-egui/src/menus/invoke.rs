@@ -1709,10 +1709,13 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             let status = (app.ui.status.clone(), app.ui.status_error);
             match app.run(id, json!({"palette": "exact", "dither": "none", "forced": "none"})) {
                 Ok(reply) => Some(Ok(reply)),
-                Err(_) => {
+                // Only the engine's own refusal of the exact palette falls back; the app's refusals (a pending
+                // transform, an open question) keep their message.
+                Err(e) if e.contains("Exact with transparency needs") => {
                     (app.ui.status, app.ui.status_error) = status;
                     Some(crate::filter_dialog::open(app, id).map(dialog_reply))
                 }
+                Err(e) => Some(Err(e)),
             }
         }
         fl if crate::filter_dialog::has_dialog(fl)
