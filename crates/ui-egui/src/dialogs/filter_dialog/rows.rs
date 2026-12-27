@@ -40,7 +40,9 @@ const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
+const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+const EXTRUDE: &str = "filter.stylize.extrude";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
@@ -69,6 +71,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
         "filter.stylize.tiles" => tiles(params),
         _ if crate::blur_pins::handles(command) => {
@@ -77,6 +80,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
                 params.push(crate::blur_pins::blur_row(kind, bounds, canvas, crate::blur_pins::smart_layer_active(app), start));
             }
         }
+        MEZZOTINT => mezzotint(params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
@@ -109,6 +113,24 @@ fn row<'a>(params: &'a mut [Param], key: &str) -> Option<&'a mut Param> {
 fn retype(params: &mut [Param], key: &str, kind: impl FnOnce(&ParamKind) -> ParamKind) {
     if let Some(p) = row(params, key) {
         p.kind = kind(&p.kind);
+    }
+}
+
+// --- Extrude ---------------------------------------------------------------------------------------------------
+
+fn extrude(params: &mut [Param]) {
+    // Radio buttons, those for the heights in Depth's row, where only assistive technology names the group (#29813).
+    let radio = |options: [(&str, &str); 2]| {
+        let default = Some(options[0].0.to_owned());
+        ParamKind::radio(options.map(|(id, label)| (id.to_owned(), Label::from(label.to_owned()))).to_vec(), default)
+    };
+    retype(params, "type", |_| radio([("blocks", tl!("Blocks")), ("pyramids", tl!("Pyramids"))]));
+    retype(params, "depthMode", |_| radio([("random", tl!("Random")), ("levelBased", tl!("Level-based"))]));
+    if let Some(p) = row(params, "type") {
+        *p = p.clone().options_after_caption();
+    }
+    if let Some(p) = row(params, "depthMode") {
+        *p = p.clone().options_in_row().beside_previous();
     }
 }
 
@@ -882,6 +904,23 @@ fn radial_blur(params: &mut Vec<Param>) {
     // Point rows store percentages. The command uses fractions, with the same midpoint.
     let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
     params.insert(at.min(params.len()), centre);
+}
+
+// --- Mezzotint -------------------------------------------------------------------------------------------------
+
+/// Where Mezzotint's Type list starts a new group: the lines (Short Lines) and the strokes (Short Strokes). The
+/// dots come first and need no separator above them.
+const MEZZOTINT_GROUP_STARTS: [&str; 2] = ["shortLines", "shortStrokes"];
+
+/// The Type list with a separator after Coarse Dots and after Long Lines. The command's parameter text has no
+/// groups, so they are set here; the options, their order and their values stay the command's own (#30877).
+fn mezzotint(params: &mut [Param]) {
+    let Some(p) = row(params, "type") else { return };
+    let ParamKind::Choice { options, .. } = &p.kind else { return };
+    let starts: Vec<usize> = options.iter().enumerate().filter(|(_, (id, _))| MEZZOTINT_GROUP_STARTS.contains(&id.as_str())).map(|(i, _)| i).collect();
+    for index in starts {
+        *p = p.clone().separated_at(index);
+    }
 }
 
 #[cfg(test)]

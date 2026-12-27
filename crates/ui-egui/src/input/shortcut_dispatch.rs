@@ -1452,8 +1452,41 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         return;
     }
     if delete {
-        // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection or an
-        // anchor tool targets:
+        // The anchor a Curvature Pen click just added is selected without having the keyboard (#33124).
+        match crate::vector_ui::delete_key_curvature_anchors(app) {
+            Some(crate::vector_ui::CurvatureDelete::Anchors(path, anchors)) => {
+                crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
+                return;
+            }
+            Some(crate::vector_ui::CurvatureDelete::Command(command, params)) => {
+                if let Err(e) = app.run(command, params) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+                return;
+            }
+            Some(crate::vector_ui::CurvatureDelete::Refused(why)) => {
+                app.ui.status = why.into();
+                app.ui.status_error = true;
+                return;
+            }
+            // The whole Work Path goes, or the active shape layer by its own ID: the generic Delete below would pick
+            // a pixel selection's Clear (refused on a shape layer), a targeted mask, or every selected layer.
+            Some(crate::vector_ui::CurvatureDelete::Whole(whole)) => {
+                let (command, params) = match whole {
+                    crate::direct_select::PathRef::Layer(id) => ("layer.delete", json!({"layer": id})),
+                    _ => ("path.delete", json!({"name": "work"})),
+                };
+                if let Err(e) = app.run(command, params) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+                return;
+            }
+            None => {}
+        }
+        // A finished work path shown by a Pen or Path Selection, the path a shape tool drew in Path mode (#33236), or
+        // the path or segment Direct Selection or an anchor tool targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
         if let Some((path, anchors)) = crate::vector_ui::delete_key_deletes_anchors(app) {
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
