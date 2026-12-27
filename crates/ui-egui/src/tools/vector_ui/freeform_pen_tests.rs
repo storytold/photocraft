@@ -133,3 +133,33 @@ fn another_freeform_trace_cannot_replace_a_failed_owned_draft_or_retry_it_automa
         assert_eq!(app.session.journal.len(), journal, "drawing must not retry the failed engine command");
     }
 }
+
+/// #33960: Copy and Paste right after a stroke duplicate the path, not the layer; a second Copy takes the pasted
+/// component alone. With a shape tool, or with the path deselected, the layer's pixels are copied as before.
+#[test]
+fn copy_and_paste_after_a_stroke_duplicate_the_path() {
+    let mut app = app();
+    app.ui.tool_options.vector_mode = VectorMode::Path;
+    testing::press(&mut app, [50.0, 50.0], Modifiers::NONE);
+    testing::move_to(&mut app, [90.0, 40.0], Modifiers::NONE);
+    testing::move_to(&mut app, [120.0, 50.0], Modifiers::NONE);
+    testing::release(&mut app, [120.0, 50.0], Modifiers::NONE);
+    let copy_and_paste = |app: &mut PhotocraftApp| {
+        testing::key(app, egui::Key::C, Modifiers::COMMAND);
+        testing::key(app, egui::Key::V, Modifiers::COMMAND);
+        let doc = &app.session.active().unwrap().doc;
+        (doc.work_path.as_ref().map_or(0, |p| p.subpaths.len()), doc.layers.len())
+    };
+    let layers = app.session.active().unwrap().doc.layers.len();
+    assert_eq!(copy_and_paste(&mut app), (2, layers));
+    let st = app.session.active().unwrap();
+    let path = st.doc.work_path.as_ref().unwrap();
+    assert_eq!(path.subpaths[1].knots, path.subpaths[0].knots, "pasted in place");
+    assert_eq!(st.history.undo_label(), Some("Paste Path"));
+    assert_eq!(copy_and_paste(&mut app), (3, layers), "the pasted component alone");
+    app.ui.tool = Tool::Rectangle;
+    assert_eq!(copy_and_paste(&mut app), (3, layers + 1), "a shape tool");
+    app.ui.tool = Tool::FreeformPen;
+    app.ui.selected_path = None;
+    assert_eq!(copy_and_paste(&mut app), (3, layers + 2), "no path is selected");
+}

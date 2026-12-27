@@ -28,7 +28,7 @@ fn pasted_components_join_a_shape_layer_path() {
     assert_eq!(sh.path.components().len(), 2);
     assert_eq!(sh.path.subpaths[1].knots, sh.path.subpaths[0].knots, "in place");
     assert_eq!(r["subpaths"], json!([1]));
-    assert_eq!(st.history.undo_label(), Some("Paste"));
+    assert_eq!(st.history.undo_label(), Some("Paste Path"));
 }
 
 #[test]
