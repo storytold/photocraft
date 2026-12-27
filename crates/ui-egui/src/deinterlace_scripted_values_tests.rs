@@ -43,6 +43,24 @@ fn a_scripted_run_is_what_the_dialog_opens_with() {
     assert_eq!((&f["eliminate"], &f["createBy"]), (&json!("oddFields"), &json!("duplication")), "{f}");
 }
 
+/// The journal holds only the entry of a Conditional, not the De-Interlace its branch ran.
+#[test]
+fn a_run_inside_a_conditional_is_what_the_dialog_opens_with() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut app = app();
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new("Fields", vec![ActionStep::new(COMMAND, json!({"eliminate": "evenFields", "createBy": "duplication"}))]))
+        .unwrap();
+    let journal_from = app.session.journal.len();
+    app.session.execute("actions.conditional", json!({"if": "always", "then": "Fields"})).unwrap();
+    assert!(!app.session.journal[journal_from..].iter().any(|(id, _)| id == COMMAND), "the branch's run is not in the journal");
+    crate::filter_dialog::remember_runs(&mut app, journal_from);
+    let f = shown(&mut app);
+    assert_eq!((&f["eliminate"], &f["createBy"]), (&json!("evenFields"), &json!("duplication")), "{f}");
+}
+
 #[test]
 fn a_background_run_is_what_the_dialog_opens_with() {
     let mut app = app();
