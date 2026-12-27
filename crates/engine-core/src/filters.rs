@@ -866,6 +866,12 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 *transparency_locked = locks.transparency;
             }
             prepare_kernel(&mut fp)?;
+            // Locked transparency changes only the kernel that runs: the command still reports Median.
+            let locked_median = match fp {
+                FilterParams::Median { radius } if locks.transparency && surf.format().alpha => Some(FilterParams::MedianLocked { radius }),
+                _ => None,
+            };
+            let kernel = locked_median.as_ref().unwrap_or(&fp);
             // Stagger under locked transparency is a colour-only edit of every channel (measured, #32458).
             let colors = if colors.is_none() && locks.transparency && surf.format().alpha && turns_rows(&fp) {
                 let count = surf.channels() - 1;
@@ -920,7 +926,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                         filter(&stored, &fp, area, frame, within, extent)?
                     };
                 } else {
-                    let run = || filter(surf, &fp, area, frame, within, extent);
+                    let run = || filter(surf, kernel, area, frame, within, extent);
                     // High Pass on a or b alone in 16-bit Lab was not measured: it keeps its 0.5 middle (#30324).
                     *surf = if one_channel { algo::with_one_channel(run) } else { run() }?;
                 }
@@ -943,7 +949,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // pixel far off the canvas widens the frame but not what it reads. Stagger does read the
             // whole widened frame, and is priced for it.
             let apart = (before.is_some() && opacity_apart(&fp, surf)).then_some(selection.as_ref()).flatten();
-            *surf = filter(surf, &fp, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))?;
+            *surf = filter(surf, kernel, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))?;
             if let Some(before) = &before {
                 keep_alpha_through(before, surf, apart, &|| ctx.cancelled())?;
             }
