@@ -638,3 +638,6 @@ mod place_bitmap_refused_tests;
 mod place_menu_mode_tests;
 #[cfg(test)]
 mod vector_mask_load_empty_tests;
+
+#[cfg(test)]
+mod median_lock_transparency_tests;
