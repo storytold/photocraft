@@ -417,7 +417,7 @@ pub(crate) fn wind_reach(method: WindMethod) -> f32 {
     }
 }
 
-/// Wind: streaks trail downwind from edges (Blast: longer and denser);
+/// Wind: bright areas streak downwind into darker ones (Blast: longer and denser);
 /// Stagger shifts random row segments along the wind.
 pub(crate) fn wind(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Vec<f32> {
     wind::streaks(src, out, ctx, method, from_right, seed).unwrap_or_else(|| wind_direct(src, out, ctx, method, from_right, seed))
@@ -448,24 +448,28 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
             px.copy_from_slice(&tmp[..n]);
             continue;
         }
-        let mut best = (0.0f32, x);
+        // How much the best streak brightens this pixel, its weight, and its source.
+        let mut best = (0.0f32, 0.0f32, x);
+        let target = lum(x, y, &mut tmp);
         for k in 1..=lmax {
             let s = x - d * k;
-            // Each source pixel starts a streak of random length; only edges start visible ones.
+            // Each source pixel starts a streak of random length; only drops start visible ones.
             let len = (hash01(s, y, 44, seed).powi(2) * lmax as f32).max(1.0);
             if (k as f32) > len {
                 continue;
             }
-            let edge = wind::edge_strength(ctx.mode, method, lum(s, y, &mut tmp), lum(s + d, y, &mut tmp2));
+            let bright = lum(s, y, &mut tmp);
+            let edge = wind::edge_strength(ctx.mode, method, bright, lum(s + d, y, &mut tmp2));
             let wgt = edge * (1.0 - k as f32 / (len + 1.0));
-            if wgt > best.0 {
-                best = (wgt, s);
+            let gain = wgt * (bright - target);
+            if gain > best.0 {
+                best = (gain, wgt, s);
             }
         }
         if best.0 > 0.0 {
-            read_px(src, best.1, y, &mut tmp[..n]);
+            read_px(src, best.2, y, &mut tmp[..n]);
             for c in 0..n {
-                px[c] += (tmp[c] - px[c]) * best.0;
+                px[c] += (tmp[c] - px[c]) * best.1;
             }
         }
     }

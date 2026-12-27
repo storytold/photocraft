@@ -48,15 +48,32 @@ fn wind_and_blast_carry_the_bright_side_into_a_darker_step() {
             let columns = changed(&src, &out, from_right);
             assert_eq!(!columns.is_empty(), streaks, "{case}");
             assert!(columns.iter().all(|&x| x >= EDGE), "{case}: the bright side changed at {columns:?}");
+            let bright = f32::from(levels[0]) / 255.0 + 1e-6;
+            let carried = |old: &f32, new: &f32| new > old && *new <= bright;
+            for (x, y) in (0..W).flat_map(|x| (0..H).map(move |y| (x, y))) {
+                let (old, new) = (src.pixel(x, y), out.pixel(x, y));
+                assert!(old == new || old.iter().zip(&new).all(|(o, n)| carried(o, n)), "{case}: {old:?} became {new:?}");
+            }
             let tiled = apply_tiled(&src, &filter, canvas, canvas, None, 7, Some(canvas));
             assert_eq!(tiled.read_region(canvas), out.read_region(canvas), "{case}: tiles");
         }
         for method in [Wind, Blast] {
             let filter = FilterParams::Wind { method, from_right, seed: 1 };
-            // A dark line on white: the white behind it stays white.
-            let line = rows(ColorMode::Rgb, SampleType::U8, [255, 0, 255], from_right);
-            let out = apply_tiled(&line, &filter, canvas, canvas, None, 256, Some(canvas));
-            assert!(changed(&line, &out, from_right).iter().all(|&x| x == EDGE), "{method:?} from right {from_right}");
+            let run = |levels| {
+                let src = rows(ColorMode::Rgb, SampleType::U8, levels, from_right);
+                let out = apply_tiled(&src, &filter, canvas, canvas, None, 256, Some(canvas));
+                (src, out)
+            };
+            // A dark line before white: the white behind it stays white, also when the streak is only grey.
+            for left in [255, 128] {
+                let (line, out) = run([left, 0, 255]);
+                assert_eq!(changed(&line, &out, from_right), [EDGE], "{method:?} {left} from right {from_right}");
+            }
+            // A faint step on the dark side does not cut off the white streak that crosses it.
+            let (clean, faint) = (run([255, 38, 38]).1, run([255, 40, 38]).1);
+            for (x, y) in (0..W).flat_map(|x| (0..H).map(move |y| (x, y))) {
+                assert!(faint.pixel(x, y)[0] >= clean.pixel(x, y)[0], "{method:?} from right {from_right}: gap at {x}, {y}");
+            }
             // Only the dark side is selected: the white beside the selection still streaks into it.
             let step = rows(ColorMode::Rgb, SampleType::U8, [255, 0, 0], from_right);
             let dark = if from_right { Rect::new(0, 0, W - EDGE, H) } else { Rect::new(EDGE, 0, W, H) };
