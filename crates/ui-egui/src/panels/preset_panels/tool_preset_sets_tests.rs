@@ -9,11 +9,12 @@ use craft::ui::runtime::commands::CommandRef;
 use photocraft_engine::presets::tools::{ToolPreset, builtin, print_size_set, type_set};
 use serde_json::json;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::Services;
 use crate::dialogs::alerts;
-use crate::panels::preset_panels::tool_preset_sets::{ReplaceQuestion, SUGGESTED_FILE, SaveQuestion, last_read};
+use crate::panels::preset_panels::tool_preset_sets::{ReplaceQuestion, SUGGESTED_FILE, SaveQuestion, last_read, listed_by};
 
 fn mine() -> Vec<ToolPreset> {
     [("Mine brush", "brush"), ("Mine crop", "crop")]
@@ -280,8 +281,12 @@ fn the_menu_follows_the_files_in_the_tool_presets_folder() {
             if h.query_by_label("Copied in").is_some() == shown {
                 return;
             }
-            let wait = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-            assert!(wait < std::time::Duration::MAX, "an idle app with the menu open asks for its next frame");
+            let mut wait = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            if wait == Duration::MAX {
+                // The folder is being read: the thread that reads it asks for the frame.
+                assert!(within_seconds(|| h.ctx.has_requested_repaint()), "an idle app with the menu open asks for its next frame");
+                wait = Duration::ZERO;
+            }
             let time = h.ctx.input(|i| i.time) + wait.as_secs_f64().max(1.0 / 60.0);
             h.input_mut().time = Some(time);
             h.step();
@@ -296,6 +301,39 @@ fn the_menu_follows_the_files_in_the_tool_presets_folder() {
     follow(&mut h, false);
     let rows = row_labels(h.state());
     assert_eq!(rows[rows.len() - 2..], ["Print Size Presets", "Type Size Presets"], "no saved sets: no group");
+}
+
+/// Whether `done` holds within some seconds: another thread brings it about.
+fn within_seconds(mut done: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    true
+}
+
+/// #28404: a disk that does not answer (a set on a network drive that is gone) holds up no frame: the menu goes on with
+/// the sets it has, asks once, and shows the answer when it comes.
+#[test]
+fn a_disk_that_does_not_answer_holds_up_no_frame() {
+    let files = Arc::new(ScriptedFiles::held());
+    let app = app(&files);
+    let (disk, blocked) = std::sync::mpsc::channel::<()>();
+    let late = vec![("Late".to_owned(), "/sets/Late.pcpresets".to_owned())];
+    let answer = late.clone();
+    let listed = listed_by(&app, Duration::ZERO, move |_, _| {
+        let _ = blocked.recv();
+        answer
+    });
+    assert!(listed.is_empty(), "the frame goes on while the disk is asked");
+    let again = || listed_by(&app, Duration::ZERO, |_, _| panic!("the disk is asked again while it has not answered"));
+    assert!(again().is_empty());
+
+    disk.send(()).unwrap();
+    assert!(within_seconds(|| *again() == late), "the answer is shown once it is there");
 }
 
 /// #28404: Load, Save and Replace start in the tool presets folder; a set saved there is listed at once, and the open

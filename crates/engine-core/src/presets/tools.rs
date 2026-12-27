@@ -15,6 +15,7 @@ use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -409,9 +410,15 @@ pub fn saved_set_name(path: &str) -> String {
 /// and the sets `tool.presets.save` wrote elsewhere, while their file exists. Reads the disk at each call.
 pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
     let presets = s.presets();
-    let folder = presets.tool_presets_folder.as_deref();
+    sets_on_disk(presets.tool_presets_folder.as_deref(), &presets.tool_preset_sets)
+}
+
+/// [`saved_sets`] without a session, so a thread of its own can read the disk: the sets in `folder` and those of the
+/// `remembered` paths whose file exists.
+pub fn sets_on_disk(folder: Option<&Path>, remembered: &[String]) -> Vec<(String, String)> {
     let mut sets = folder.map(|folder| folder_sets(folder, MAX_FOLDER_SETS)).unwrap_or_default();
-    let elsewhere = presets.tool_preset_sets.iter().filter(|path| !in_folder(folder, path) && still_there(path));
+    let real = OnceCell::new();
+    let elsewhere = remembered.iter().filter(|path| !in_folder(folder, &real, path) && still_there(path));
     sets.extend(elsewhere.map(|path| (saved_set_name(path), path.clone())));
     sets.sort_by_cached_key(|(name, path)| set_order(name, path));
     sets
@@ -448,10 +455,12 @@ fn folder_sets(folder: &Path, most: usize) -> Vec<(String, String)> {
 }
 
 /// Whether reading `folder` lists the set file `path`, also when the two spell the folder differently.
-fn in_folder(folder: Option<&Path>, path: &str) -> bool {
+/// `real` keeps the folder's resolved path, so that many paths resolve it once.
+fn in_folder(folder: Option<&Path>, real: &OnceCell<Option<PathBuf>>, path: &str) -> bool {
     let path = Path::new(path);
     let (Some(folder), Some(parent)) = (folder, path.parent()) else { return false };
-    let same = || matches!((std::fs::canonicalize(folder), std::fs::canonicalize(parent)), (Ok(a), Ok(b)) if a == b);
+    let real = || real.get_or_init(|| std::fs::canonicalize(folder).ok()).as_deref();
+    let same = || real().is_some_and(|real| std::fs::canonicalize(parent).is_ok_and(|parent| parent == real));
     is_set_file(path) && (folder == parent || same())
 }
 
@@ -493,7 +502,7 @@ pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Value>, sorte
 /// Lists `path` among the saved sets (once, as the newest), forgetting the oldest past [`MAX_SAVED_SETS`]. A file in the
 /// tool presets folder is listed from there and takes no place among them.
 fn remember_set(s: &mut Session, path: &str) {
-    if in_folder(s.presets().tool_presets_folder.as_deref(), path) {
+    if in_folder(s.presets().tool_presets_folder.as_deref(), &OnceCell::new(), path) {
         return;
     }
     let st = &mut **s.presets_mut();

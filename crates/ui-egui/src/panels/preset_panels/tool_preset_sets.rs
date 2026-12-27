@@ -10,14 +10,16 @@
 //! Every change runs an engine command (`tool.presets.reset`, `tool.presets.loadSet`, `tool.presets.load`,
 //! `tool.presets.save`), so the control channel and MCP do the same without the questions.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use craft::host::PickRequest;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_engine::EngineError;
 use photocraft_engine::presets::PresetsExt;
-use photocraft_engine::presets::tools::{SET_EXTENSION, TYPE_SET, dialog_folder, saved_set_name, saved_sets};
+use photocraft_engine::presets::tools::{SET_EXTENSION, TYPE_SET, dialog_folder, saved_set_name, sets_on_disk};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -30,46 +32,143 @@ pub(crate) const SUGGESTED_FILE: &str = "Untitled Tool Presets.pcpresets";
 /// shows the panel, so a file another program adds or deletes shows up this much later.
 const READING_LASTS: f64 = 1.0;
 
-/// A reading that took long (a remembered set on a network drive that is gone) lasts this many times as long as it took.
-const SLOW_READING_LASTS: f64 = 50.0;
+/// A reading that took long (a remembered set on a network drive that is gone) lasts this many times as long as it took,
+/// so the disk is not asked all the time.
+const SLOW_READING_LASTS: f64 = 10.0;
+
+/// How long a frame waits for the first reading and for the one after a save: a disk that answers has the menu complete
+/// at once, and one that does not holds up the window no longer than this. The sets then follow when it answers.
+#[cfg(not(test))]
+const FIRST_READING_WAIT: Duration = Duration::from_millis(250);
+#[cfg(test)]
+const FIRST_READING_WAIT: Duration = Duration::from_secs(20);
+
+/// [`Reading::until`] of sets that a frame has to read again, waiting for them [`FIRST_READING_WAIT`].
+const AT_ONCE: f64 = f64::NEG_INFINITY;
+
+/// The saved sets, as (name, path).
+type Sets = Vec<(String, String)>;
 
 /// The saved sets as last read from disk, and what they were read for.
 #[derive(Clone)]
 struct Reading {
+    /// When the sets are read again; [`AT_ONCE`] before the first reading and after a save.
     until: f64,
     folder: Option<PathBuf>,
     remembered: Vec<String>,
-    sets: Arc<Vec<(String, String)>>,
+    sets: Arc<Sets>,
+    /// The thread at the next reading, which gives the sets and the seconds it took.
+    next: Option<Arc<Mutex<Receiver<(Sets, f64)>>>>,
+}
+
+impl Reading {
+    /// Takes the next reading if it is done within `wait`; until then the last one stands.
+    fn take_next(&mut self, now: f64, wait: Duration) {
+        let Some(next) = &self.next else { return };
+        let next = next.lock().unwrap_or_else(PoisonError::into_inner);
+        // Looks before it waits: the web's answer is always there, and a wait needs a clock the web's `std` lacks.
+        let answer = match next.try_recv() {
+            Err(TryRecvError::Empty) if !wait.is_zero() => next.recv_timeout(wait).map_err(|error| match error {
+                RecvTimeoutError::Timeout => TryRecvError::Empty,
+                RecvTimeoutError::Disconnected => TryRecvError::Disconnected,
+            }),
+            answer => answer,
+        };
+        drop(next);
+        match answer {
+            Ok((sets, took)) => {
+                self.sets = Arc::new(sets);
+                self.until = now + READING_LASTS.max(took * SLOW_READING_LASTS);
+            }
+            Err(TryRecvError::Empty) => return,
+            // No thread, or it ended without an answer: tried again later.
+            Err(TryRecvError::Disconnected) => self.until = now + READING_LASTS,
+        }
+        self.next = None;
+    }
 }
 
 fn reading_id() -> egui::Id {
     egui::Id::unique("photocraft-tool-preset-sets")
 }
 
+/// Runs `read` on a thread of its own, since a network drive that is gone can take long to say so, and asks for a frame
+/// when it is done. The web has no threads and no disk to wait for.
+fn read_in_background(ctx: &egui::Context, read: impl FnOnce() -> Sets + Send + 'static) -> Arc<Mutex<Receiver<(Sets, f64)>>> {
+    let (answer, answered) = channel();
+    let ctx = ctx.clone();
+    let work = move || {
+        let started = web_time::Instant::now();
+        let sets = read();
+        // Nobody listens any more once other sets were asked for.
+        let _ = answer.send((sets, started.elapsed().as_secs_f64()));
+        ctx.request_repaint();
+    };
+    #[cfg(target_arch = "wasm32")]
+    work();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Err(error) = std::thread::Builder::new().name("tool-preset-sets".into()).spawn(work) {
+        log::warn!("the tool preset sets could not be read: {error}");
+    }
+    Arc::new(Mutex::new(answered))
+}
+
 /// The saved sets the panel menu lists, as (name, path), by name: `tool.presets.list`'s sets, read again when the last
 /// reading is over. Asks for a frame at that time, so a shown panel follows the files without any input.
-pub(crate) fn listed(app: &PhotocraftApp) -> Arc<Vec<(String, String)>> {
+pub(crate) fn listed(app: &PhotocraftApp) -> Arc<Sets> {
+    listed_by(app, FIRST_READING_WAIT, sets_on_disk)
+}
+
+/// [`listed`] with the sets `read` finds for a folder and the remembered paths, and `patience` for
+/// [`FIRST_READING_WAIT`].
+pub(crate) fn listed_by(app: &PhotocraftApp, patience: Duration, read: impl FnOnce(Option<&Path>, &[String]) -> Sets + Send + 'static) -> Arc<Sets> {
     let presets = app.session.presets();
     let ctx = app.ctx();
     let now = ctx.input(|i| i.time);
     let kept = ctx.data(|data| data.get_temp::<Reading>(reading_id()));
-    if let Some(kept) = kept.filter(|r| now < r.until && r.folder == presets.tool_presets_folder && r.remembered == presets.tool_preset_sets) {
-        ask_for_frame(ctx, kept.until - now);
-        return kept.sets;
+    let mut reading = match kept {
+        Some(kept) if kept.folder == presets.tool_presets_folder && kept.remembered == presets.tool_preset_sets => kept,
+        // The sets read before stand until the new ones are there.
+        kept => Reading {
+            until: AT_ONCE,
+            folder: presets.tool_presets_folder.clone(),
+            remembered: presets.tool_preset_sets.clone(),
+            sets: kept.map(|r| r.sets).unwrap_or_default(),
+            next: None,
+        },
+    };
+    let mut wait = Duration::ZERO;
+    if reading.next.is_none() && now >= reading.until {
+        let (folder, remembered) = (reading.folder.clone(), reading.remembered.clone());
+        // Only the frame that starts it waits: a later one takes the answer if it is there.
+        if reading.until == AT_ONCE {
+            wait = patience;
+        }
+        reading.next = Some(read_in_background(ctx, move || read(folder.as_deref(), &remembered)));
     }
-    let started = web_time::Instant::now();
-    let sets = Arc::new(saved_sets(&app.session));
-    let lasts = READING_LASTS.max(started.elapsed().as_secs_f64() * SLOW_READING_LASTS);
-    let reading =
-        Reading { until: now + lasts, folder: presets.tool_presets_folder.clone(), remembered: presets.tool_preset_sets.clone(), sets: Arc::clone(&sets) };
+    reading.take_next(now, wait);
+    if reading.next.is_none() {
+        ask_for_frame(ctx, reading.until - now);
+    }
+    let sets = Arc::clone(&reading.sets);
     ctx.data_mut(|data| data.insert_temp(reading_id(), reading));
-    ask_for_frame(ctx, lasts);
     sets
+}
+
+/// Has the sets read again in the next frame that shows them, also when a reading is under way: it can have missed the
+/// file just written.
+fn read_again(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        if let Some(mut reading) = data.get_temp::<Reading>(reading_id()) {
+            (reading.until, reading.next) = (AT_ONCE, None);
+            data.insert_temp(reading_id(), reading);
+        }
+    });
 }
 
 /// Asks for a frame in `seconds`. A frame drawn earlier can drop the request, so every use of a reading asks again.
 fn ask_for_frame(ctx: &egui::Context, seconds: f64) {
-    if let Ok(wait) = std::time::Duration::try_from_secs_f64(seconds) {
+    if let Ok(wait) = Duration::try_from_secs_f64(seconds) {
         ctx.request_repaint_after(wait);
     }
 }
@@ -279,7 +378,7 @@ pub(crate) fn save(app: &mut PhotocraftApp, then: Option<Then>) {
         if !app.services.write_unconfirmed {
             app.run("tool.presets.save", json!({"path": path, "listOnly": true}))?;
             // The menu lists the new file at once.
-            app.ctx().data_mut(|data| data.remove::<Reading>(reading_id()));
+            read_again(app.ctx());
         }
         app.ui.status_error = false;
         app.ui.status = crate::i18n::fmt(tl!("Saved tool presets to {file}"), &[("file", &crate::file_open::display_name(&path))]);
