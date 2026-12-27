@@ -460,6 +460,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     if crate::transform_tool::owns_custom_grid(&key) {
         return crate::transform_tool::custom_grid_command(fields_of(app, id));
     }
+    // Justification is judged as the `type.setStyle` its OK runs, with the target it opened on and its values.
+    if crate::type_tool::justification_dialog::owns(&key) {
+        return crate::type_tool::justification_dialog::command(app, id);
+    }
     // Character Style Options is judged as the style change its OK runs.
     if let Some(command) = crate::type_panels_ui::options_dialog::command(app, id) {
         return Some(command);

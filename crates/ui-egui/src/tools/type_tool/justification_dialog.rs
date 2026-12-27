@@ -21,8 +21,8 @@ use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, HostedParam
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::focus::Initial;
 use craft::ui::text::{NumberField, RangeAlert};
-use photocraft_doc::DocId;
 use photocraft_doc::text::{ParagraphStyle, SpacingRange};
+use photocraft_doc::{DocId, LayerId};
 use serde_json::{Map, Value, json};
 
 use super::{defaults, editing, insertion_style, values};
@@ -420,7 +420,36 @@ fn changed() -> &'static str {
 /// stays open with the reason.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let captured = params::captured(app, &result.key);
-    if still_there(app, &captured) { Ok(()) } else { Err(Label::from(changed())) }
+    if !still_there(app, &captured) {
+        return Err(Label::from(changed()));
+    }
+    // `type.setStyle` refuses the whole batch when one of its layers is locked.
+    match locked_layer(app, &captured) {
+        Some(name) => Err(Label::from(format!("{} \"{name}\"", tl!("Could not complete your request because the layer is locked:")))),
+        None => Ok(()),
+    }
+}
+
+/// The name of a type layer the dialog's target addresses that is under Lock All (its own or its group's), which
+/// `type.setStyle` refuses to change. A target without a type layer sets the Type tool's options and has none.
+fn locked_layer(app: &PhotocraftApp, captured: &Value) -> Option<String> {
+    let target = captured.get("target")?;
+    let ids: Vec<u64> = match target.get("layers").and_then(Value::as_array) {
+        Some(layers) => layers.iter().filter_map(Value::as_u64).collect(),
+        None => target.get("layer").and_then(Value::as_u64).into_iter().collect(),
+    };
+    let doc = &app.session.active()?.doc;
+    ids.into_iter().map(LayerId).find(|id| doc.effective_locks(*id).all).and_then(|id| doc.layer(id)).map(|layer| layer.name.clone())
+}
+
+/// The command OK of dialog `id` runs, if it is this dialog: what automation's OK is judged as. With no type layer to
+/// address, OK sets the Type tool's own options and runs no command.
+pub(crate) fn command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
+    let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).filter(|dialog| dialog.key() == Some(KEY))?;
+    let captured = params::captured(app, KEY);
+    let Some(Value::Object(mut target)) = captured.get("target").cloned() else { return None };
+    target.extend(props(dialog.fields(), captured.get("stored").unwrap_or(&Value::Null)));
+    Some(("type.setStyle".to_owned(), Value::Object(target)))
 }
 
 /// Whether the text the dialog was opened on is still the one worked on. Automation can show another document, end the

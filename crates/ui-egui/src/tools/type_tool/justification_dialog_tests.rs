@@ -169,6 +169,50 @@ fn the_canvas_filter_preview_leaves_the_dialog_to_the_font_preview() {
     assert!(app.filter_preview.is_none(), "no engine preview job for a key that is no command");
 }
 
+/// A layer under Lock All refuses `type.setStyle` as a whole: OK says so and the dialog stays open with its values.
+#[test]
+fn a_locked_layer_refuses_ok_and_keeps_the_dialog_open() {
+    let mut app = new_app();
+    let id = text(&mut app);
+    let untouched = stored(&app, id);
+    let dialog = open_dialog(&mut app);
+    set(&mut app, dialog, WORD[1], 120).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let ctx = app.ctx().clone();
+    let refused = crate::dialogs::confirm(&mut app, &ctx, dialog).expect_err("a locked layer refuses OK");
+    assert!(refused.contains("locked"), "{refused}");
+    assert_eq!(stored(&app, id), untouched);
+    assert_eq!(word(&app, dialog)[1], 120.0, "the draft is kept");
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    ok(&mut app, dialog);
+    assert_ne!(stored(&app, id), untouched, "OK works once the layer is unlocked");
+}
+
+/// The command policy judges OK as the `type.setStyle` it runs, before the dialog closes.
+#[test]
+fn control_judges_ok_as_the_type_set_style_it_runs() {
+    use crate::control::{ControlRequest, Reply, handle};
+    let services =
+        crate::Services {
+            automation_command: Some(Box::new(|id, _| {
+                if id == "type.setStyle" { Err(photocraft_engine::EngineError::Other("formatting denied".into())) } else { Ok(()) }
+            })),
+            ..Default::default()
+        };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let layer = text(&mut app);
+    let untouched = stored(&app, layer);
+    let dialog = open_dialog(&mut app);
+    set(&mut app, dialog, WORD[1], 120).unwrap();
+    let ctx = app.ctx().clone();
+    let (request, _rx) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": dialog.value().to_string()}));
+    let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("expected an immediate reply") };
+    assert_eq!((reply["ok"].clone(), reply["error"].clone()), (json!(false), json!("formatting denied")), "{reply}");
+    assert!(app.framework.dialogs.get_dyn(dialog).is_some(), "the dialog stays open");
+    assert_eq!(stored(&app, layer), untouched);
+}
+
 #[test]
 fn without_a_type_layer_it_sets_the_next_types_values() {
     let mut app = new_app();
