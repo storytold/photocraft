@@ -243,6 +243,12 @@ impl Session {
         solarize_lab_refusal(self, id, &channel_cmds::inject_target(self, id, params.clone())).is_some()
     }
 
+    /// Whether Difference Clouds (or Last Filter repeating it) on `params`' target is refused for the document's Lab mode,
+    /// which `rasterize_then_filter` asks before it rasterizes or checks locks for a filter that is then refused.
+    pub(crate) fn lab_refuses_difference_clouds(&self, id: &str, params: &Value) -> bool {
+        difference_clouds_refused(self, id, &channel_cmds::inject_target(self, id, params.clone()))
+    }
+
     /// Is the command currently runnable? (drives menu enablement)
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)

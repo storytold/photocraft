@@ -78,3 +78,31 @@ fn a_targeted_layer_mask_and_the_other_modes_keep_it() {
         s.execute(DIFFERENCE, json!({"seed": 1})).unwrap_or_else(|e| panic!("{mode}: {e}"));
     }
 }
+
+/// Asking to rasterize first changes nothing and names the colour mode, also on a locked type layer (which would
+/// otherwise give the lock error) and for Last Filter repeating Difference Clouds.
+#[test]
+fn rasterize_before_difference_clouds_in_lab_is_refused_for_the_mode_even_when_locked() {
+    let mut rgb = session("rgb", 8);
+    rgb.execute(DIFFERENCE, json!({"seed": 1})).unwrap();
+    let mut s = session("lab", 8);
+    s.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+    for lock in [false, true] {
+        if lock {
+            s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+        }
+        let (doc, past) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+        let journal = s.journal.len();
+        let err = s.execute(DIFFERENCE, json!({"seed": 1, "rasterize": true})).expect_err("refused").to_string();
+        assert!(err.contains(REASON), "locked {lock}: {err}");
+        assert!(s.active().unwrap().doc == doc, "locked {lock}: the document is unchanged");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "locked {lock}: no history state");
+        assert_eq!(s.journal.len(), journal, "locked {lock}: no journal entry");
+    }
+    // Last Filter repeating Difference Clouds, from a session that ran it in RGB.
+    rgb.execute("file.new", json!({"width": 24, "height": 16, "mode": "lab", "background": "white"})).unwrap();
+    rgb.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+    rgb.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    let err = rgb.execute(LAST, json!({"rasterize": true})).expect_err("refused").to_string();
+    assert!(err.contains(REASON), "{err}");
+}
