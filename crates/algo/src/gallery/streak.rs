@@ -76,12 +76,13 @@ impl Streak {
         let ((along, across), (first, last), (low, high)) =
             if self.steep { ((y, x), (clip.y0, clip.y1 - 1), (clip.x0, clip.x1 - 1)) } else { ((x, y), (clip.x0, clip.x1 - 1), (clip.y0, clip.y1 - 1)) };
         let along = along.saturating_add(d).clamp(first, last);
-        let across = (across as f32 + self.slope * d as f32).clamp(low as f32, high as f32);
-        let near = across.floor();
-        let between = across - near;
-        for (across, weight) in [(near as i32, weight * (1.0 - between)), (near as i32 + 1, weight * between)] {
+        // Only the way across is a fraction: added to a large coordinate, it would be rounded away.
+        let aside = self.slope * d as f32;
+        let near = aside.floor();
+        let between = aside - near;
+        for (step, weight) in [(near as i32, weight * (1.0 - between)), (near as i32 + 1, weight * between)] {
             if weight > 0.0 {
-                let across = across.min(high);
+                let across = across.saturating_add(step).clamp(low, high);
                 source.add_pixel::<N>(acc, if self.steep { (across, along) } else { (along, across) }, weight);
             }
         }

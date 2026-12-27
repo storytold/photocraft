@@ -109,6 +109,12 @@ fn a_streak_past_the_last_coordinate_reads_the_edge() {
         let level = layer.pixel(edge, 4)[0];
         assert!(level > 0.5 && level < 0.55, "half the streak and the pixel itself are white: {level}");
     }
+    // Down a column at the first or last coordinate: every streak stays in its own one.
+    for (x0, white, beside) in [(i32::MIN, i32::MIN, i32::MIN + 1), (i32::MAX - 64, i32::MAX - 1, i32::MAX - 2)] {
+        let layer = blurred(Rect::new(x0, 0, x0 + 64, 80), Rect::new(white, 0, white + 1, 80), DOWN, 20.0, 0.0);
+        let levels = [white, beside].map(|x| layer.pixel(x, 40)[0]);
+        assert!(levels[0] > 0.999 && levels[1] == 0.0, "{levels:?}");
+    }
 }
 
 #[test]
