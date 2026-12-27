@@ -762,7 +762,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         return;
     }
     if text.trim().is_empty() && ed.created {
-        let _ = app.run("layer.delete", json!({"layer": ed.layer}));
+        drop_new_layer(app, ed.layer);
         super::chosen_preset::new_text_gone(app, &ed.session);
     } else if ed.created {
         let name = photocraft_engine::type_cmds::layer_name(&text);
@@ -1040,6 +1040,15 @@ fn undo_recorded_steps(app: &mut PhotocraftApp, ed: &TextEdit, rows: &[u64]) {
     }
 }
 
+/// Delete a layer this session made and keeps nothing of. It can sit in a group with Lock All, which refuses any other
+/// `layer.delete` of it (#30489); the layer's own Lock All still keeps it.
+fn drop_new_layer(app: &mut PhotocraftApp, layer: u64) {
+    app.session.type_tool_dropping_layer = Some(LayerId(layer));
+    // A refusal is already in the status bar ([`PhotocraftApp::run`]) and the layer stays in the Layers panel.
+    let _ = app.run("layer.delete", json!({"layer": layer}));
+    app.session.type_tool_dropping_layer = None;
+}
+
 /// Remove only this mask's hidden worker in its owning document. An unrelated retained-layer
 /// edit may have ended its coalesced history run, so undo alone cannot always remove it.
 fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
@@ -1053,7 +1062,7 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
     undo_session(app, ed);
     let worker = LayerId(ed.layer);
     if ed.created && app.session.active().is_some_and(|st| st.doc.layer(worker).is_some_and(|layer| !layer.visible && text_layer(&st.doc, worker).is_some())) {
-        let _ = app.run("layer.delete", json!({"layer": ed.layer}));
+        drop_new_layer(app, ed.layer);
     }
     // Undo must not replace a layer selection made after the mask began.
     if let Some((active, selected, anchor)) = chosen
