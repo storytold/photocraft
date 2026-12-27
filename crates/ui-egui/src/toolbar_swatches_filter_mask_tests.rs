@@ -25,7 +25,9 @@ fn target(app: &mut PhotocraftApp, filter_mask: bool) {
     assert_eq!(app.filter_mask_targeted(), filter_mask);
 }
 
-fn grey([r, g, b, _]: [f32; 4]) -> bool {
+/// As drawn, in 8 bits: the colour conversion leaves tiny differences between the components.
+fn grey(colour: [f32; 4]) -> bool {
+    let [r, g, b, _] = colour.map(|v| (v * 255.0).round() as u8);
     r == g && g == b
 }
 
