@@ -468,6 +468,38 @@ fn selects_visible_pixel(src: &Surface, mask: &Surface, canvas: Rect, check: &dy
     Ok(false)
 }
 
+/// The refusal Copy or Cut `id` gives for an area that holds only transparent pixels of the active
+/// pixel layer, judged before dispatch drops a floating selection: the pixels and selection as they
+/// are once the piece is placed ([`crate::float_cmds::displayed`], [`crate::float_cmds::selection_after_drop`]).
+/// A refused command leaves the piece floating, with no History step and the selection where it was.
+/// Without a floating piece, or for a target other than the layer's pixels (a mask, channel or
+/// colour channel), the command's own check decides.
+pub(crate) fn empty_area_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let message = match id {
+        "edit.copy" => EMPTY_AREA_COPY,
+        "edit.cut" => EMPTY_AREA_CUT,
+        _ => return Ok(()),
+    };
+    let Some(st) = s.active() else { return Ok(()) };
+    if crate::float_cmds::floating(st).is_none() || p.get("target").is_some() || crate::commands::is_mask_target(p) || crate::channel_cmds::is_channel_target(p)
+    {
+        return Ok(());
+    }
+    if !matches!(
+        st.channel_view.target,
+        crate::channel_cmds::ChannelTarget::Composite | crate::channel_cmds::ChannelTarget::LayerMask | crate::channel_cmds::ChannelTarget::VectorMask
+    ) || !matches!(crate::color_channels::clip_colors(s, p), Ok(None))
+    {
+        return Ok(());
+    }
+    let Some(doc) = crate::float_cmds::displayed(st, (0, 0)) else { return Ok(()) };
+    let Some(mask) = crate::float_cmds::selection_after_drop(st) else { return Ok(()) };
+    let Some(layer) = st.active_layer.and_then(|l| doc.layer(l)) else { return Ok(()) };
+    let LayerContent::Raster(_) = &layer.content else { return Ok(()) };
+    let Some(surface) = layer.surface() else { return Ok(()) };
+    if selects_visible_pixel(surface, &mask, doc.bounds(), &|| Ok(()))? { Ok(()) } else { Err(EngineError::Other(message.into())) }
+}
+
 /// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
 /// and builds the clip, on any thread.
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.

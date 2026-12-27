@@ -179,6 +179,10 @@ impl Session {
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
         }
+        // Copy and Cut of an area that is empty once the floating piece is placed likewise (#29664).
+        if crate::float_cmds::drops_for(self, id) {
+            crate::edit_cmds::empty_area_refusal(self, id, &run_params)?;
+        }
         // A document with no room for another channel likewise (#29077).
         if crate::float_cmds::drops_for(self, id) {
             channel_cmds::admit_command(self, id, &run_params)?;
