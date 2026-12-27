@@ -700,6 +700,8 @@ fn a_new_backup_folder_is_flushed_into_the_folders_above_it() {
     let dir = std::env::temp_dir().join(format!("photocraft-xmp-new-folder-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
+    // Empty, it could be new as well.
+    fs::write(dir.join("other"), b"").unwrap();
     let backups = dir.join("app").join("sidecar-backups");
     let synced = std::cell::RefCell::new(Vec::new());
     let sync = |parent: &Path| {
@@ -709,14 +711,104 @@ fn a_new_backup_folder_is_flushed_into_the_folders_above_it() {
     create_private_with(&backups, sync).unwrap();
     assert!(backups.is_dir());
     assert_eq!(*synced.borrow(), [dir.clone(), dir.join("app")]);
+    fs::write(backups.join("claim"), b"").unwrap();
     create_private_with(&backups, sync).unwrap();
-    assert_eq!(synced.borrow().len(), 2, "a folder that is there needs no flush");
+    assert_eq!(synced.borrow().len(), 2, "a folder in use needs no flush");
     fs::remove_dir_all(dir.join("app")).unwrap();
     let failed = |parent: &Path| if parent == dir { Ok(()) } else { Err(io::Error::other("the disk is gone")) };
     for _again in 0..2 {
         assert!(create_private_with(&backups, failed).is_err(), "a folder that may not last is not used");
-        assert!(!backups.exists(), "and is made and flushed again the next time");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Another window of the app may have made the folder, or the one above it, a moment ago and not have flushed it yet.
+#[test]
+fn a_backup_folder_another_window_has_just_made_is_flushed_too() {
+    let dir = std::env::temp_dir().join(format!("photocraft-xmp-their-folder-{}", std::process::id()));
+    let app = dir.join("app");
+    let backups = app.join("sidecar-backups");
+    for (theirs, flushed) in [(&backups, vec![app.clone()]), (&app, vec![dir.clone(), app.clone()])] {
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(theirs).unwrap();
+        assert!(create_private_with(&backups, |_| Err(io::Error::other("the disk is gone"))).is_err(), "{theirs:?}");
+        let synced = std::cell::RefCell::new(Vec::new());
+        create_private_with(&backups, |parent| {
+            synced.borrow_mut().push(parent.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*synced.borrow(), flushed, "{theirs:?}");
+        assert!(backups.is_dir());
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What the sidecar is named through leads elsewhere once it is written: the write was made, and its backup is named.
+#[test]
+fn a_sidecar_another_file_replaced_during_the_write_is_not_called_unwritten() {
+    let (dir, sidecar, backups) = folder("replaced-meanwhile");
+    let (other, link) = (dir.join("other"), dir.join("link"));
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("IMG.xmp"), OTHER).unwrap();
+    let point_at = |folder: &Path| {
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_dir(&link);
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(folder).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        #[cfg(unix)]
+        {
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(folder, &link).unwrap();
+        }
+    };
+    point_at(&dir);
+    let result = update_at(&link.join("IMG.xmp"), OLD, NEW, &backups, |step, _| {
+        if step == Step::Identify {
+            point_at(&other);
+        }
+        Ok(())
+    });
+    let error = result.unwrap_err();
+    assert_eq!(write_state(&error), WriteState::Unknown, "{error}");
+    let kept = files(&backups, ".xmpbak");
+    assert!(error.to_string().contains(&*kept[0].to_string_lossy()), "{error}");
+    assert_eq!((fs::read(&sidecar).unwrap(), fs::read(other.join("IMG.xmp")).unwrap()), (NEW.to_vec(), OTHER.to_vec()));
+    #[cfg(windows)]
+    fs::remove_dir(&link).unwrap();
+    #[cfg(unix)]
+    fs::remove_file(&link).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// After a write that was completed, only an empty file counts as emptied and left so. A start of the new bytes is then
+/// another program's, and so is what it writes while it is waited for.
+#[test]
+fn only_a_file_that_stays_empty_counts_as_left_empty() {
+    let (dir, sidecar, _) = folder("left-empty");
+    let mut file = OpenOptions::new().read(true).write(true).open(&sidecar).unwrap();
+    let mut looks = 0;
+    let mut look = |holds: &[u8], then: &dyn Fn(u32)| {
+        fs::write(&sidecar, holds).unwrap();
+        looks = 0;
+        let empty = left_empty(&mut file, || {
+            looks += 1;
+            then(looks);
+            Ok(())
+        });
+        (empty.unwrap(), looks)
+    };
+    assert_eq!(look(&NEW[..20], &|_| {}), (false, 0), "a start of the new bytes is not waited for");
+    let (empty, looks) = look(b"", &|_| {});
+    assert!(empty && looks > 1);
+    let written = look(b"", &|look| {
+        if look == looks {
+            fs::write(&sidecar, &NEW[..20]).unwrap()
+        }
+    });
+    assert_eq!(written, (false, looks), "written at the last moment");
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -959,6 +1051,7 @@ fn a_sidecar_another_program_empties_during_a_save_gets_its_earlier_version_back
     let kept = files(&backups, ".kept");
     assert_eq!(kept.len(), 1);
     assert!(error.to_string().contains(&*kept[0].to_string_lossy()), "{error}");
+    assert!(error.to_string().contains("mix") && error.to_string().contains("check"), "a later write can still spoil it: {error}");
     assert!(files(&backups, ".xmpbak").is_empty(), "the next save is not held up");
     update(&sidecar, OLD, NEW, &backups).unwrap();
     assert_eq!(fs::read(&sidecar).unwrap(), NEW);
@@ -970,22 +1063,39 @@ fn a_sidecar_another_program_empties_during_a_save_gets_its_earlier_version_back
 #[test]
 fn a_program_that_empties_the_sidecar_and_then_writes_it_is_not_written_over() {
     let (dir, sidecar, backups) = folder("emptied-then-written");
-    let result = std::thread::scope(|scope| {
-        update_at(&sidecar, OLD, NEW, &backups, |step, _| {
-            if step == Step::Identify {
-                let mut theirs = File::create(&sidecar)?;
-                scope.spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    theirs.write_all(OTHER).unwrap();
-                });
-            }
-            Ok(())
-        })
+    // Written while the save waits, however long that takes: no clock decides which comes first.
+    let mut theirs = None;
+    let result = update_at(&sidecar, OLD, NEW, &backups, |step, _| {
+        match step {
+            Step::Identify => theirs = Some(File::create(&sidecar)?),
+            Step::Wait => theirs.take().map_or(Ok(()), |mut theirs| theirs.write_all(OTHER))?,
+            _ => {}
+        }
+        Ok(())
     });
     assert_eq!(write_state(&result.unwrap_err()), WriteState::Unknown);
     assert_eq!(fs::read(&sidecar).unwrap(), OTHER);
     let record = fs::read(&files(&backups, ".xmpbak")[0]).unwrap();
     assert_conflict(&sidecar, &backups, &record, "theirs");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A start of the new bytes, once all of them were written, is what another program cut the file down to. It stays, now
+/// and at the next start, and both versions are kept.
+#[cfg(unix)]
+#[test]
+fn a_sidecar_another_program_cuts_short_during_a_save_stays_so() {
+    let (dir, sidecar, backups) = folder("cut-short");
+    let result = update_at(&sidecar, OLD, NEW, &backups, |step, _| if step == Step::Identify { fs::write(&sidecar, &NEW[..20]) } else { Ok(()) });
+    let error = result.unwrap_err();
+    assert_eq!(write_state(&error), WriteState::Unknown, "{error}");
+    for _restart in 0..2 {
+        assert_eq!(fs::read(&sidecar).unwrap(), &NEW[..20]);
+        recover(&sidecar, &backups).unwrap();
+    }
+    let kept = files(&backups, ".kept");
+    assert_eq!(kept.len(), 1);
+    assert!(error.to_string().contains(&*kept[0].to_string_lossy()), "{error}");
     fs::remove_dir_all(&dir).unwrap();
 }
 

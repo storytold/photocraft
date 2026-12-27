@@ -34,9 +34,9 @@
 //! emptied, but what another program writes in the moment between the two is lost. What it does from
 //! there until the file is read back is noticed. A file it left empty gets the earlier version back,
 //! after [`EMPTIED_WAIT`]: one that writes only later than that may leave a mix, and both versions are
-//! still in the backup folder. Any other content stays, also a mix of its bytes and the new ones, and
-//! so do both versions. What it does after the read-back is a change like any later one. A sidecar it
-//! removed is not made again.
+//! still in the backup folder. Any other content stays, also a start of the new bytes or a mix of its
+//! bytes and the new ones, and so do both versions. What it does after the read-back is a change like
+//! any later one. A sidecar it removed is not made again.
 //!
 //! The claim only binds users of the same backup folder. Its file can't be renamed or removed on Windows
 //! while it is held. Elsewhere it can, and another save may then hold a claim of its own under that
@@ -181,10 +181,9 @@ fn names(raw: &str) -> (&str, [String; 2]) {
 /// What an error of [`update`] says about the sidecar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteState {
-    /// The file holds what it held: nothing was written, a failed write was undone, or the file is no longer the one
-    /// that was opened.
+    /// The file holds what it held: nothing was written, or the earlier version was put back.
     Untouched,
-    /// A write was started on the opened file and could not be verified.
+    /// A write was started on the opened file and could not be verified, or another file has its place by now.
     Unknown,
     /// The new bytes were written to the opened file, synced and read back; what failed came after.
     Verified,
@@ -235,6 +234,8 @@ enum Step {
     Identify,
     /// The file has been read back, into the buffer `reached` is given; it is not compared yet.
     ReadBack,
+    /// The file was empty when it was read back, and is looked at again after a wait.
+    Wait,
     /// The new bytes are verified; the outcome is not recorded yet.
     Written,
     /// The outcome is recorded; the backup is still there.
@@ -307,15 +308,15 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
     // A program may have put another file there, or ignored the lock, meanwhile. A lookup or a read that fails, or the
     // same file not holding what was written, leaves the write unverified, which is not the same as not made: the
     // backup stays.
-    let unverified = |kind: io::ErrorKind, why: String| {
-        let message = format!("the sidecar was written, but {why}. Both versions are in {}", destination.backup.display());
-        after_write(WriteState::Unknown, kind, message)
+    let unverified_kept = |kept: &Path, kind: io::ErrorKind, why: String| {
+        after_write(WriteState::Unknown, kind, format!("the sidecar was written, but {why}. Both versions are in {}", kept.display()))
     };
+    let unverified = |kind: io::ErrorKind, why: String| unverified_kept(&destination.backup, kind, why);
     let found = reached(Step::Identify, &mut Vec::new())
         .and_then(|()| identity_at(sidecar))
         .map_err(|error| unverified(error.kind(), format!("the file could not be identified afterwards: {error}")))?;
     if found != id {
-        return Err(changed());
+        return Err(unverified(io::ErrorKind::Other, "another file has its place now".to_string()));
     }
     let mut back = Vec::new();
     read(&mut file)
@@ -325,17 +326,22 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
         })
         .map_err(|error| unverified(error.kind(), format!("it could not be read back: {error}")))?;
     if back != new {
-        // Whoever cut the file short may be about to write it, and that is not written over.
-        if !left_torn(&mut file, new).unwrap_or(false) {
-            return Err(unverified(io::ErrorKind::Other, "it does not read back as written".to_string()));
+        let aside = destination.beside(&record, "kept");
+        // Whoever emptied the file may be about to write it, and that is not written over.
+        if !left_empty(&mut file, || reached(Step::Wait, &mut Vec::new())).unwrap_or(false) {
+            // All of the new bytes were written, so a start of them is another program's work. The record would have it
+            // taken for a cut-off write the next time, and written over: it is set aside.
+            let start = read(&mut file).is_ok_and(|now| !now.is_empty() && torn(&now, new));
+            let kept = if start && claim.set_aside(&aside).is_ok() { &aside } else { &destination.backup };
+            return Err(unverified_kept(kept, io::ErrorKind::Other, "it does not read back as written".to_string()));
         }
-        put_back(&mut file, expected, new)
+        rewrite(&mut file, expected)
             .map_err(|kept| unverified(kept.kind(), format!("another program emptied it, and the earlier version was not put back: {kept}")))?;
         // Set aside, not removed: that program may still write.
-        let aside = destination.beside(&record, "kept");
         let kept = if claim.set_aside(&aside).is_ok() { &aside } else { &destination.backup };
         return Err(io::Error::other(format!(
-            "another program emptied the sidecar while it was written; the earlier version was put back. Both versions are in {}",
+            "another program emptied the sidecar while it was written; the earlier version was put back. If that program writes to it only now, \
+             the sidecar can hold a mix of both: check it. Both versions are in {}",
             kept.display()
         )));
     }
@@ -606,21 +612,18 @@ fn put_back(file: &mut File, original: &[u8], intended: &[u8]) -> io::Result<()>
     rewrite(file, original)
 }
 
-/// Whether the file holds only a start of the `intended` bytes that were written to it, and still the same one after
-/// [`EMPTIED_WAIT`]: another program emptied it and left it so.
-fn left_torn(file: &mut File, intended: &[u8]) -> io::Result<bool> {
+/// Whether the file is empty and stays so for [`EMPTIED_WAIT`]: another program emptied it and left it so. `wait` is
+/// called before each part of the wait: a test writes to the file there.
+fn left_empty(file: &mut File, mut wait: impl FnMut() -> io::Result<()>) -> io::Result<bool> {
     const LOOKS: u32 = 10;
-    let found = read(file)?;
-    if !torn(&found, intended) {
-        return Ok(false);
-    }
     for _ in 0..LOOKS {
-        std::thread::sleep(EMPTIED_WAIT / LOOKS);
-        if read(file)? != found {
+        if !read(file)?.is_empty() {
             return Ok(false);
         }
+        wait()?;
+        std::thread::sleep(EMPTIED_WAIT / LOOKS);
     }
-    Ok(true)
+    Ok(read(file)?.is_empty())
 }
 
 /// What tells one file from another put in its place: its volume or device, its number there and
@@ -762,34 +765,35 @@ fn overwrite(file: &mut File, bytes: &[u8]) -> io::Result<()> {
 
 /// The backup folder, made with the folders above it that are missing. Each new one is flushed into the folder it is
 /// in: without that a power loss can take the folder and the backup in it, after the sidecar was written over.
+///
+/// Nothing is put into a new folder before it is flushed. So one that is there and empty may be new, made by another
+/// window of the app that has not flushed it yet, and is flushed here too.
 fn create_private(dir: &Path) -> io::Result<()> {
     create_private_with(dir, photocraft_format::atomic::sync_dir)
 }
 
 /// [`create_private`] with the flush of a folder given: a test fails it.
 fn create_private_with(dir: &Path, sync: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
-    let mut missing = Vec::new();
+    let mut new = Vec::new();
     for folder in dir.ancestors().filter(|folder| !folder.as_os_str().is_empty()) {
-        if folder.is_dir() {
+        // One that can't be listed is not one the app has made.
+        if folder.is_dir() && fs::read_dir(folder).map_or(true, |mut entries| entries.next().is_some()) {
             break;
         }
-        missing.push(folder);
+        new.push(folder);
     }
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    for folder in missing.into_iter().rev() {
+    for folder in new.into_iter().rev() {
         match builder.create(folder) {
-            // Another window of the app has just made it, and may not have flushed it yet.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && folder.is_dir() => {}
+            Err(_) if folder.is_dir() => {}
             made => made?,
         }
-        let parent = folder.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        if let Err(error) = sync(parent) {
-            // Still empty: gone, it is made and flushed again the next time instead of being taken as it is.
-            let _ = fs::remove_dir(folder);
-            return Err(error);
+        // The top folder of a drive is in no other.
+        if let Some(parent) = folder.parent() {
+            sync(if parent.as_os_str().is_empty() { Path::new(".") } else { parent })?;
         }
     }
     Ok(())
