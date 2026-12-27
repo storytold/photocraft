@@ -213,6 +213,28 @@ fn control_judges_ok_as_the_type_set_style_it_runs() {
     assert_eq!(stored(&app, layer), untouched);
 }
 
+/// A refusal of the engine's own authorizer comes after the dialog closed: the reply carries it, not success.
+#[test]
+fn control_answers_with_the_engines_refusal_of_type_set_style() {
+    use crate::control::{ControlRequest, Reply, handle};
+    fn gate(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id == "type.setStyle" { Err(photocraft_engine::EngineError::Other("formatting denied".into())) } else { Ok(()) }
+    }
+    let services = crate::Services { automation_authorize: Some(gate), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let layer = text(&mut app);
+    let untouched = stored(&app, layer);
+    let dialog = open_dialog(&mut app);
+    set(&mut app, dialog, WORD[1], 120).unwrap();
+    let ctx = app.ctx().clone();
+    let (request, _rx) = ControlRequest::new("ui.dialog.confirm", json!({"dialog": dialog.value().to_string()}));
+    let Reply::Done(reply) = handle(&mut app, &ctx, &request) else { panic!("expected an immediate reply") };
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains("formatting denied")), "{reply}");
+    assert_eq!(stored(&app, layer), untouched);
+}
+
 #[test]
 fn without_a_type_layer_it_sets_the_next_types_values() {
     let mut app = new_app();
