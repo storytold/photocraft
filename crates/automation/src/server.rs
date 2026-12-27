@@ -1231,7 +1231,9 @@ impl PhotocraftMcp {
         }
     }
 
-    #[tool(description = "Bridge mode: activate a menu item by id.")]
+    #[tool(
+        description = "Bridge mode: activate a menu item by id. Layer > Delete > Layer and Delete Hidden Layers (layer.delete, layer.delete.hiddenLayers) may reply confirmationPending with a dialog id and delete nothing yet: answer it with control_call ui.dialog.confirm {dialog} (Yes) or ui.dialog.cancel {dialog} (No), then check the layers are gone before going on."
+    )]
     async fn ui_menu_invoke(&self, Parameters(p): Parameters<MenuParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call("ui.menu.invoke", json!({"id": p.id})).await),

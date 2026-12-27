@@ -104,8 +104,9 @@ impl MenuDelete {
 /// own (`delete_group_alert`), and an empty one goes without. `picked` is what [`take_pick`] found.
 pub(crate) fn before_menu_delete(app: &mut PhotocraftApp, command: &str, params: &Value, picked: bool) -> Option<Result<Value, String>> {
     let command = [COMMAND, HIDDEN].into_iter().find(|id| *id == command)?;
-    // The control channel's `ui.menu.invoke` is a menu pick too, unless it names what to delete.
-    let invoked = app.control_invoked && params.as_object().is_none_or(|fields| fields.is_empty());
+    // The control channel's `ui.menu.invoke` is a menu pick too, unless it names what to delete. Parameters that are not
+    // an object are left to the command's own validation.
+    let invoked = app.control_invoked && (params.is_null() || params.as_object().is_some_and(|fields| fields.is_empty()));
     if !(picked || invoked) || app.automation_input || app.programmatic_playback || alerts::dismissed(app, MENU_PREF) {
         return None;
     }
