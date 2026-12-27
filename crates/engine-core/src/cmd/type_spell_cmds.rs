@@ -10,7 +10,7 @@
 //! #8204) and names the languages it has no dictionary for (`unchecked`).
 //!
 //! `type.insertText` inserts a string (a glyph) into a type layer at a character position or
-//! over a range, optionally in a font, style, size and baseline shift of its own.
+//! over a range, optionally in a font and with character settings of its own.
 
 use std::collections::HashSet;
 
@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
 use crate::type_cmds::{
-    apply_char_props, check_text_unlocked, edit_text_renaming, follows_text, forget_typed_name, norm_text, refresh_at, replace_text, style_range,
+    apply_char_props, check_char_metrics, check_kerning, check_text_unlocked, edit_text_renaming, follows_text, forget_typed_name, norm_text, refresh_at,
+    replace_text, style_range,
 };
 use crate::{EngineError, Result, Session};
 
@@ -401,10 +402,14 @@ fn check_spelling(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// The `font`, `fontStyle`, `size` and `baselineShift` of a `type.insertText` call, as character properties. `None`
-/// without any of them.
-fn inserted_font(cmd: &str, p: &Value) -> Result<Option<Value>> {
-    let mut props = serde_json::Map::new();
+/// The `font` and `fontStyle` of a `type.insertText` call and the character keys of its `style`, as character properties.
+/// `None` without any of them.
+fn inserted_style(cmd: &str, p: &Value) -> Result<Option<Value>> {
+    let mut props = match p.get("style") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(style)) => style.clone(),
+        Some(_) => return Err(bad(cmd, "`style` must be an object of character keys")),
+    };
     for key in ["font", "fontStyle"] {
         match p.get(key) {
             None | Some(Value::Null) => {}
@@ -414,29 +419,24 @@ fn inserted_font(cmd: &str, p: &Value) -> Result<Option<Value>> {
             Some(_) => return Err(bad(cmd, format!("`{key}` must be a name"))),
         }
     }
-    for key in ["size", "baselineShift"] {
-        match p.get(key) {
-            None | Some(Value::Null) => {}
-            Some(v) => {
-                let one = json!({ key: v });
-                crate::type_cmds::check_size_tracking(&one).map_err(|e| bad(cmd, e))?;
-                props.insert(key.into(), v.clone());
-            }
-        }
+    if props.is_empty() {
+        return Ok(None);
     }
-    Ok((!props.is_empty()).then_some(Value::Object(props)))
+    let props = Value::Object(props);
+    check_kerning(&props).map_err(|e| bad(cmd, e))?;
+    check_char_metrics(&props).map_err(|e| bad(cmd, e))?;
+    Ok(Some(props))
 }
 
-/// The `check_params` hook: a `font`, `fontStyle`, `size` or `baselineShift` that is refused is refused before a
-/// floating selection drops, so a refused `type.insertText` leaves it floating and adds no History step. The command
-/// checks it again when it runs.
+/// The `check_params` hook: a refused `font`, `fontStyle` or `style` is refused before a floating selection drops, so a
+/// refused `type.insertText` leaves it floating and adds no History step. The command checks it again when it runs.
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
-    if id == "type.insertText" { inserted_font(id, p).map(|_| ()) } else { Ok(()) }
+    if id == "type.insertText" { inserted_style(id, p).map(|_| ()) } else { Ok(()) }
 }
 
 fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "type.insertText";
-    let font = inserted_font(cmd, p)?;
+    let style = inserted_style(cmd, p)?;
     let id = layer_param(s, p)?;
     let new = p.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "missing `text`"))?.to_string();
     let new = norm_text(&new);
@@ -462,9 +462,9 @@ fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(l) = doc.layer_mut(id) {
             edit_text_renaming(l, follows, |t| {
                 replace_text(t, ba, bb, &new);
-                if let Some(font) = &font {
-                    style_range(t, ba, ba + new.len(), &|style| {
-                        apply_char_props(style, font);
+                if let Some(props) = &style {
+                    style_range(t, ba, ba + new.len(), &|run| {
+                        apply_char_props(run, props);
                     });
                 }
                 refresh_at(dpi, format, t);
@@ -503,7 +503,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Insert Glyph",
             menu: &[],
             shortcut: None,
-            params: r#"{"layer":id?,"text":str,"at":char? (default: end of text),"range":[startChar,endChar]? (replaced),"font":str?,"fontStyle":str?,"size":pt?,"baselineShift":pt? (these four of the inserted text; default: the style at that place),"label":str?} → {"layer","caret"}"#,
+            params: r#"{"layer":id?,"text":str,"at":char? (default: end of text),"range":[startChar,endChar]? (replaced),"font":str?,"fontStyle":str?,"style":{…type.edit's character keys}? (these three of the inserted text; default: the style at that place),"label":str?} → {"layer","caret"}"#,
             enabled: has_text_layer,
             journal: true,
             run: insert_text,
@@ -715,20 +715,18 @@ mod tests {
     }
 
     #[test]
-    fn an_inserted_glyph_takes_its_size_and_baseline_shift() {
+    fn an_inserted_glyph_takes_its_own_character_settings() {
         let (mut s, id) = session("ab");
-        s.execute("type.insertText", json!({"layer": id, "text": "→", "at": 1, "size": 30, "baselineShift": 4})).unwrap();
-        let sizes = |s: &Session| -> Vec<(usize, f32, f32)> {
+        s.execute("type.insertText", json!({"layer": id, "text": "→", "at": 1, "style": {"size": 30, "baselineShift": 4, "underline": true}})).unwrap();
+        let settings = |s: &Session| -> Vec<(bool, f32, f32)> {
             let st = s.active().unwrap();
             let Some(LayerContent::Text(t)) = st.doc.layer(LayerId(id)).map(|l| &l.content) else { panic!("not text") };
-            t.char_runs().iter().map(|r| (r.len, r.style.size_pt, r.style.baseline_shift_pt)).collect()
+            t.char_runs().iter().map(|r| (r.style.underline, r.style.size_pt, r.style.baseline_shift_pt)).collect()
         };
-        let runs = sizes(&s);
+        let runs = settings(&s);
         assert_eq!(runs.len(), 3, "the glyph is a run of its own: {runs:?}");
-        assert_eq!((runs[1].1, runs[1].2), (30.0, 4.0));
-        assert_eq!(runs[0].2, 0.0);
-        assert_eq!(runs[2].2, 0.0);
-        for params in [json!({"layer": id, "text": "c", "size": 0}), json!({"layer": id, "text": "c", "baselineShift": "up"})] {
+        assert_eq!(runs, [(false, 12.0, 0.0), (true, 30.0, 4.0), (false, 12.0, 0.0)]);
+        for params in [json!({"layer": id, "text": "c", "style": {"size": 0}}), json!({"layer": id, "text": "c", "style": 30})] {
             assert!(s.execute("type.insertText", params).is_err());
             assert_eq!(text_of(&s, id), "a→b");
         }

@@ -4,6 +4,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_doc::LayerContent;
 use photocraft_doc::text::CharStyle;
+use photocraft_engine::color_cmds::ColorExt;
 use serde_json::json;
 
 use crate::app::framework::BuildApp;
@@ -73,7 +74,8 @@ fn a_glyph_goes_in_with_the_font_the_panel_shows() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
 
     // A font picked in the panel: a run of its own, and one history state for the text and its font.
-    h.state_mut().ui.type_panels.glyph_face = Some(("Inter".into(), "Bold".into()));
+    let session = h.state().ui.text_edit.as_ref().expect("the edit runs").session.clone();
+    h.state_mut().ui.type_panels.glyph_edit_face = Some((session, ("Inter".into(), "Bold".into())));
     insert_dollar(&mut h, 1, 1);
     let after = runs(&h);
     assert_eq!(after.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["a", "$", "b"]);
@@ -86,4 +88,59 @@ fn a_glyph_goes_in_with_the_font_the_panel_shows() {
     // Over a selection with several fonts the glyph takes the first one, as before.
     insert_dollar(&mut h, 0, 2);
     assert_eq!(runs(&h), [("$".to_string(), a)]);
+}
+
+/// An app with the caret at the end of a new type layer "ab"; its layer.
+fn app_with_edit() -> (Box<PhotocraftApp>, u64) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
+    let layer = app.run("type.create", json!({"x": 10, "y": 60, "text": "ab", "size": 12})).unwrap()["layer"].as_u64().expect("the new layer");
+    app.sync_views();
+    let ctx = crate::canvas::testing::ctx(&app);
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    let ed = app.ui.text_edit.as_mut().expect("the edit starts");
+    (ed.anchor, ed.caret) = (2, 2);
+    (app, layer)
+}
+
+fn layer_runs(app: &PhotocraftApp, layer: u64) -> Vec<CharStyle> {
+    let st = app.session.active().unwrap();
+    let Some(LayerContent::Text(t)) = st.doc.layer(photocraft_doc::LayerId(layer)).map(|l| &l.content) else { panic!("not a type layer") };
+    t.char_runs().into_iter().map(|run| run.style).collect()
+}
+
+#[test]
+fn a_glyph_takes_the_settings_waiting_at_the_caret() {
+    let (mut app, layer) = app_with_edit();
+    crate::type_tool::toggle_char_style(&mut app, crate::type_tool::CharToggle::Underline);
+    crate::type_tool::step_char_metric(&mut app, "baselineShiftBy", 5.0);
+    crate::type_tool::step_bare_caret_size(&mut app, "type.increaseSizeMore");
+    let waiting = crate::type_tool::styles_at(&app).expect("the caret has a style").0;
+    let typed = layer_runs(&app, layer).remove(0);
+    assert!(waiting.underline && waiting.size_pt > typed.size_pt && waiting.baseline_shift_pt > typed.baseline_shift_pt);
+
+    assert!(super::insert(&mut app, "→"));
+    let runs = layer_runs(&app, layer);
+    assert_eq!(runs.len(), 2, "the glyph is a run of its own");
+    assert_eq!(runs[0], typed);
+    assert_eq!((runs[1].underline, runs[1].size_pt, runs[1].baseline_shift_pt), (true, waiting.size_pt, waiting.baseline_shift_pt));
+}
+
+/// The active document can have a type layer with the edited layer's id: the glyph must not go there.
+#[test]
+fn a_glyph_is_refused_while_the_edit_is_in_another_document() {
+    let (mut app, layer) = app_with_edit();
+    let edit = app.ui.text_edit.clone().expect("the edit runs");
+    assert!(edit.document.is_some());
+    // The same file opened twice: both documents have the layer.
+    let twin = app.session.active().unwrap().doc.as_ref().clone();
+    app.session.open_document(twin, None);
+    assert_ne!(app.session.active().map(|st| st.doc.id.0), edit.document, "the other document is active");
+    app.ui.text_edit = Some(edit);
+    let before = app.session.active().unwrap().history.entries();
+    assert!(!super::can_insert(&app));
+    assert!(!super::insert(&mut app, "→"));
+    assert_eq!(app.session.active().unwrap().history.entries(), before);
+    assert_eq!(layer_runs(&app, layer).len(), 1);
+    assert_eq!(app.ui.text_edit.as_ref().map(|ed| ed.caret), Some(2), "the edit's caret stays");
 }
