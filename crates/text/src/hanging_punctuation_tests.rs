@@ -28,9 +28,9 @@ fn end(c: &ClusterInfo) -> f32 {
     c.x + c.advance
 }
 
-/// The text of each line, without the spaces it wraps at.
+/// The text of each line, without the spaces it wraps at or the forced break that ends it.
 fn lines<'a>(text: &'a str, l: &TextLayout) -> Vec<&'a str> {
-    l.lines.iter().map(|line| text[line.range.clone()].trim_end()).collect()
+    l.lines.iter().map(|line| text[line.range.clone()].trim_end_matches([' ', '\u{3}'])).collect()
 }
 
 fn near(a: f32, b: f32) -> bool {
