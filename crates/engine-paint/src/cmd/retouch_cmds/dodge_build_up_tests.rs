@@ -55,6 +55,9 @@ fn every_channel_ends_at_the_full_exposure_dab_of_its_own_curve() {
         (8, [0.75, 0.4, 0.0], json!({})),
         (8, [0.75, 0.4, 1.0 / 255.0], json!({})),
         (32, [0.75, 0.4, 0.0], json!({})),
+        // Each range has its own linear curve in 32-bit RGB, which leaves black alone.
+        (32, [0.0, 0.05, 0.3], json!({"range": "shadows"})),
+        (32, [0.0, 0.3, 0.7], json!({"range": "highlights", "protectTones": false})),
     ] {
         let limit = dodged_colour(depth, colour, &click, 100, &extra);
         for exposure in [50, 100] {
