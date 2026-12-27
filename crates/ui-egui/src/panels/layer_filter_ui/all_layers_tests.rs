@@ -69,17 +69,20 @@ fn the_shortcut_takes_the_listed_layers_and_delete_leaves_the_hidden_ones() {
     assert_eq!(selected(&h), PIXEL);
 
     // #30489: "InLock" sits in a Lock All group, so one such layer keeps the whole selection.
-    let names = |h: &H| -> Vec<String> {
-        let mut names: Vec<String> = h.state().session.active().unwrap().doc.walk().iter().map(|(_, _, l)| l.name.clone()).collect();
+    let names = |doc: &photocraft_doc::Document| -> Vec<String> {
+        let mut names: Vec<String> = doc.walk().iter().map(|(_, _, l)| l.name.clone()).collect();
         names.sort();
         names
     };
-    let before = names(&h);
+    let before = names(&h.state().session.active().unwrap().doc);
     assert!(h.state_mut().run("layer.delete", json!({})).is_err(), "a Lock All group's layer refuses the delete");
-    assert_eq!(names(&h), before, "a refused delete removes nothing");
+    assert_eq!(names(&h.state().session.active().unwrap().doc), before, "a refused delete removes nothing");
 
     h.state_mut().run("layer.select", json!({"name": "InLock", "mode": "toggle"})).unwrap();
-    assert_eq!(selected(&h), ["Bottom", "InHid", "Top"]);
+    let st = h.state().session.active().unwrap();
+    let mut kept: Vec<&str> = st.selected_layers().iter().map(|id| st.doc.layer(*id).unwrap().name.as_str()).collect();
+    kept.sort();
+    assert_eq!(kept, ["Bottom", "InHid", "Top"]);
     h.state_mut().run("layer.delete", json!({})).unwrap();
     let doc = &h.state().session.active().unwrap().doc;
     assert!(doc.walk().iter().any(|(_, _, l)| l.name == "SO"), "the hidden smart object stays");
