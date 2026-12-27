@@ -2,15 +2,19 @@
 //! shapes, and the corner radius widgets of live rectangles, polygons and stars.
 //!
 //! With Path Selection or a shape tool active and shape layers selected, the union of their path
-//! bounds shows as a `TransformBox` (no rotate zone, no reference point, no inside move). A drag
-//! scales every selected shape with one `edit.transform`, which keeps live shapes live, as one
-//! History step named "Transform Path"; no Free Transform session opens. With the Line tool a live line that is
+//! bounds shows as a `TransformBox` (no rotate zone, no reference point, no inside move); right after a
+//! shape tool added a component to a layer, that component's bounds alone (`AddedComponent`). A drag
+//! scales every selected shape with one `edit.transform`, which keeps live shapes live, or the added
+//! component with one `path.transform` of its anchors, as one History step named "Transform Path"; no
+//! Free Transform session opens. With the Line tool a live line that is
 //! the whole selection shows its two ends instead: a drag of one only makes the line longer or shorter. The `CornerWidgets` come
 //! after the box in the canvas body, so a widget wins a press where both reach.
 //!
 //! Neither control keeps a drag in PhotoCraft: the box's id salt carries the document, its revision,
 //! the tool and the selected layers, so a switch, an Undo or a tool change makes a new control and the library cancels
 //! the press of the one that is gone.
+
+use std::ops::Range;
 
 use craft::behavior::geometry::quad::{BoxAllow, BoxRules, BoxState, ScaleRule, TransformMode};
 use craft::behavior::geometry::{SNAP_PX, SnapLine};
@@ -29,6 +33,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::CanvasHost;
+use crate::direct_select::{PathRef, path_of};
 use crate::state::Tool;
 
 #[cfg(test)]
@@ -52,6 +57,7 @@ const CORNERS_OUTLINE_LABEL: &str = "Rounded shape outlines";
 /// proposes. The box comes first so a widget wins a press where both reach.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let rect = ui.max_rect();
+    forget_left_component(app);
     show_box(app, ui, rect);
     show_widgets(app, ui, rect);
 }
@@ -117,6 +123,72 @@ pub(crate) fn pressed_layers(app: &PhotocraftApp) -> Vec<LayerId> {
     layers
 }
 
+/// The component a shape tool's drag added last to a shape layer that had others: the box goes round it alone (#34018).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddedComponent {
+    doc: DocId,
+    layer: LayerId,
+    /// Its subpaths, the last ones of the layer's path.
+    subpaths: Range<usize>,
+}
+
+impl AddedComponent {
+    /// The subpaths after the first `before` of shape layer `layer`; `None` with nothing before or after them.
+    pub(crate) fn last_in(app: &PhotocraftApp, layer: u64, before: usize) -> Option<Self> {
+        let doc = app.session.active()?.doc.id;
+        let subpaths = before..path_of(app, &PathRef::Layer(layer))?.subpaths.len();
+        (before > 0 && !subpaths.is_empty()).then_some(Self { doc, layer: LayerId(layer), subpaths })
+    }
+}
+
+/// Selecting another layer ends the added component's box: back on its layer the box goes round the whole path. So
+/// does an undo or edit that takes its subpaths away, or a later component could pass for it.
+fn forget_left_component(app: &mut PhotocraftApp) {
+    let count = |c: &AddedComponent| path_of(app, &PathRef::Layer(c.layer.0)).map(|path| path.subpaths.len());
+    let left = |c: &AddedComponent| {
+        let here = app.session.active().filter(|st| st.doc.id == c.doc);
+        here.is_some_and(|st| st.selected_layers() != [c.layer] || count(c) != Some(c.subpaths.end))
+    };
+    if app.ui.added_component.as_ref().is_some_and(left) {
+        app.ui.added_component = None;
+    }
+}
+
+/// The subpaths of `path`, the path of layer `id`, that the shape tools' box goes round instead of the whole path. An
+/// undo of the drag that added them, or an edit that adds or removes subpaths, gives the whole path its box back. A
+/// component with no width or height (a level line without weight) has no box to scale, so the whole path keeps its own.
+/// So does a layer with its position or its pixels locked: `edit.transform` refuses the first and scales the second,
+/// `path.transform` does the opposite. The Custom Shape tool's box is the one of the layer it placed.
+fn boxed_component(app: &PhotocraftApp, id: LayerId, path: &Path) -> Option<Range<usize>> {
+    let st = app.session.active()?;
+    let added = app.ui.added_component.as_ref()?;
+    let locks = st.doc.effective_locks(id);
+    let holds = crate::vector_ui::is_shape_tool(app.ui.tool)
+        && app.ui.tool != Tool::CustomShape
+        && (st.doc.id, st.selected_layers()) == (added.doc, &[id][..])
+        && added.layer == id
+        && !(locks.position || locks.pixels)
+        && added.subpaths.end == path.subpaths.len();
+    if !holds {
+        return None;
+    }
+    let (x0, y0, x1, y1) = component_bounds(path, added.subpaths.clone())?;
+    (x1 > x0 && y1 > y0).then(|| added.subpaths.clone())
+}
+
+/// The bounds of some `subpaths` of `path`, their handles included.
+fn component_bounds(path: &Path, subpaths: Range<usize>) -> Option<(f64, f64, f64, f64)> {
+    Path { subpaths: path.subpaths.get(subpaths)?.to_vec(), ..Default::default() }.control_bounds()
+}
+
+/// The anchors of the added component the box goes round, `None` when it goes round whole layers.
+fn boxed_anchors(app: &PhotocraftApp, layers: &[u64]) -> Option<Vec<[usize; 2]>> {
+    let &[id] = layers else { return None };
+    let path = path_of(app, &PathRef::Layer(id))?;
+    let subpaths = boxed_component(app, LayerId(id), &path)?;
+    Some(subpaths.flat_map(|s| (0..path.subpaths.get(s).map_or(0, |sub| sub.knots.len())).map(move |k| [s, k])).collect())
+}
+
 /// The selected shape layers and the box round their paths `[x0, y0, x1, y1]`. `None` unless at least
 /// one layer is selected and all are shape layers whose handles the tool takes (not [`draws_over`]). A box
 /// with no extent along one axis counts only when `flat_ok` (a level or upright live line).
@@ -144,7 +216,10 @@ fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])>
         }
         let l = st.doc.layer(id)?;
         let LayerContent::Shape(sh) = &l.content else { return None };
-        let (x0, y0, x1, y1) = sh.path.control_bounds()?;
+        let (x0, y0, x1, y1) = match boxed_component(app, id, &sh.path) {
+            Some(subpaths) => component_bounds(&sh.path, subpaths)?,
+            None => sh.path.control_bounds()?,
+        };
         rect = Some(rect.map_or([x0, y0, x1, y1], |r| [r[0].min(x0), r[1].min(y0), r[2].max(x1), r[3].max(y1)]));
         layers.push(l.id.0);
     }
@@ -234,6 +309,7 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     }
     let line = live_line(app);
     let (Some((layers, bounds)), Some(salt)) = (selection(app, line.is_some()), salt(app)) else { return };
+    let anchors = boxed_anchors(app, &layers);
     let start = DocRect::new(bounds[0], bounds[1], bounds[2], bounds[3]);
     let given = BoxState::from_rect(start);
     // The corner of one shape layer follows the pointer and ⇧ keeps the proportions (`ScaleRule::Free`, #33299). The
@@ -268,13 +344,20 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     // (`apply` and `discard` are ignored), and a key nudge moves nothing here because the box is re-given from
     // the document.
     if let Some(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) = out.edit.events.ended() {
-        commit_box(app, &layers, bounds, after);
+        commit_box(app, &layers, anchors, bounds, after);
         return;
     }
     let proposed = out.edit.shown.as_ref().and_then(|shown| shown.same()).map(|shown| **shown).filter(|shown| *shown != given);
     if let Some((scale, about)) = proposed.and_then(|p| box_scale(bounds, bounds_of(&p))) {
         let map = Affine { m: [scale[0], 0.0, 0.0, scale[1], about[0] * (1.0 - scale[0]), about[1] * (1.0 - scale[1])] };
-        let paths = layers_paths(app, &layers, |path| path.transform(&map));
+        let paths = layers_paths(app, &layers, |path| {
+            let mut scaled = path.transform(&map);
+            if let Some(&[first, _]) = anchors.as_ref().and_then(|a| a.first()) {
+                // The components before the added one stay.
+                scaled.subpaths.iter_mut().zip(&path.subpaths).take(first).for_each(|(now, was)| now.clone_from(was));
+            }
+            scaled
+        });
         SelectionOutline::solid(BOX_OUTLINE_LABEL, &paths).show_at(ui, rect);
     }
 }
@@ -329,9 +412,26 @@ fn centre_mark(tool: Tool) -> bool {
 }
 
 /// `edit.transform` for the box dragged from `bounds` to `after`: one step for every selected layer. A drag
-/// that scaled nothing runs nothing.
-fn commit_box(app: &mut PhotocraftApp, layers: &[u64], bounds: [f64; 4], after: &BoxState) {
+/// that scaled nothing runs nothing. With `anchors` (the added component's) `path.transform` scales those alone.
+fn commit_box(app: &mut PhotocraftApp, layers: &[u64], anchors: Option<Vec<[usize; 2]>>, bounds: [f64; 4], after: &BoxState) {
     let Some((scale, reference)) = box_scale(bounds, bounds_of(after)) else { return };
+    if let (Some(anchors), Some(layer)) = (anchors, layers.first()) {
+        // Scaled about the box's centre and moved, not a `matrix`: its offsets grow with the distance from the
+        // document's corner and can pass the command's limit.
+        let moved = |axis: usize| (reference[axis] - (bounds[axis] + bounds[axis + 2]) / 2.0) * (1.0 - scale[axis]);
+        let params = json!({
+            "name": "layer",
+            "layer": layer,
+            "anchors": anchors,
+            "scaleX": scale[0],
+            "scaleY": scale[1],
+            "translateX": moved(0),
+            "translateY": moved(1),
+            "stepName": photocraft_engine::transform_cmds::TRANSFORM_PATH,
+        });
+        run_or_report(app, "path.transform", params);
+        return;
+    }
     let params = json!({
         "layers": layers,
         "rect": bounds,
