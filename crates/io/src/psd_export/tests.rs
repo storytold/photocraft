@@ -851,6 +851,27 @@ fn a_layer_past_the_psd_size_limit_is_saved_without_its_pixels() {
     assert!(within_psd_limit(Rect::new(0, 0, 300_000, 300_000)) && !within_psd_limit(Rect::new(0, 0, 1, 300_001)));
 }
 
+/// Cropping invalid stored margins must not discard a layer that can be written (#10760).
+#[test]
+fn unusable_stored_margins_do_not_erase_the_layers_pixels() {
+    use photocraft_geom::Rect;
+    let doc = document(4, 4);
+    let ex = writer(&doc);
+    let mut layer = Surface::new(doc.pixel_format());
+    layer.write_region(Rect::new(1, 1, 2, 2), &[0.2, 0.4, 0.6, 1.0]);
+    let (content, pixels, warnings) = ex.pixel_channels(&layer, None, "Paint");
+    assert_eq!(content, to_psd_rect(Rect::new(1, 1, 2, 2)));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    for stored in [Rect::new(-300_000, 0, 4, 4), Rect::new(0, 0, 4, 300_001)] {
+        let (rect, channels, warnings) = ex.pixel_channels(&layer, Some(stored), "Paint");
+        assert_eq!(rect, content);
+        assert_eq!(channels, pixels);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+    let (kept, _, _) = ex.pixel_channels(&layer, Some(doc.bounds()), "Paint");
+    assert_eq!(kept, to_psd_rect(doc.bounds()), "valid margins still round trip");
+}
+
 /// #8612 review: a value PSD stores as a byte survives the extremes. A broken opacity counts as
 /// full, since `as u8` turns NaN into 0, which would save the layer invisible, and the limit rect
 /// is checked at exactly 300000 px and one past it.

@@ -347,7 +347,9 @@ impl Ex<'_> {
         // otherwise make the save gather a huge empty area.
         let fits = |k: &photocraft_geom::Rect| {
             let bytes = u64::from(k.width()).saturating_mul(u64::from(k.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
-            k.contains_rect(&content) && bytes <= banded::MAX_LAYER_GATHER_BYTES
+            // Never drop writable pixels just because an old record's empty margins
+            // would put it past the reader's per-side limit (#10760).
+            k.contains_rect(&content) && within_psd_limit(*k) && bytes <= banded::MAX_LAYER_GATHER_BYTES
         };
         let r = stored.filter(fits).unwrap_or(content);
         let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
