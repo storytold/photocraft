@@ -1411,6 +1411,8 @@ mod edit_copy_empty_area_tests;
 #[cfg(test)]
 mod edit_paste_no_document_tests;
 #[cfg(test)]
+mod edit_paste_text_attributes_menu_tests;
+#[cfg(test)]
 mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
 mod smart_object_transform_preview_method_tests;
