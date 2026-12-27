@@ -1042,7 +1042,11 @@ mod filter_dialogs_follow_scripts_tests;
 #[cfg(test)]
 mod filter_other_menu_order_tests;
 #[cfg(test)]
+mod gaussian_blur_radius_rounding_tests;
+#[cfg(test)]
 mod global_light_refusal_translation_tests;
+#[cfg(test)]
+mod guide_color_picker_title_tests;
 #[cfg(test)]
 mod layer_content_options_enable_tests;
 #[cfg(test)]
@@ -1057,6 +1061,8 @@ mod magic_eraser_options_fields_tests;
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod menu_new_adjustment_layer_tests;
+#[cfg(test)]
+mod motion_blur_angle_fold_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
