@@ -41,10 +41,10 @@ pub use path_ops::{
     with_active_path,
 };
 pub(crate) use path_ops::{
-    active_shape_path, active_type_path, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path,
-    free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer, path_selection_pick,
-    path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path, targeted_vector_mask, task_bar_free_transform_path,
-    work_path_shown,
+    active_shape_path, active_type_path, current_path_params, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, edit_path,
+    free_transform_path, free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer,
+    path_selection_pick, path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path, targeted_vector_mask,
+    task_bar_free_transform_path, with_current_path, work_path_shown,
 };
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
@@ -120,7 +120,8 @@ pub struct PenPath {
     pub(crate) owner: Option<PenOwner>,
     /// The last commit failed: the draft stays as it was and isn't retried on its own.
     pub(crate) commit_failed: bool,
-    /// Runtime origin of a refused Freeform release; its own tool keeps the existing anchor Undo.
+    /// Runtime origin of a refused Freeform release: a retry commits it as a Freeform stroke, and its own tool keeps
+    /// the existing anchor Undo.
     pub(crate) freeform_origin: bool,
     /// Drawing carries on from an endpoint of this open subpath of a document path (#6593): the
     /// commit replaces that subpath instead of adding one.
@@ -159,6 +160,9 @@ pub struct Resumed {
     pub index: usize,
     /// The subpath as it was when drawing resumed.
     pub was: photocraft_doc::vector::Subpath,
+    /// The commit writes the drawn knots in the opposite order: a Freeform stroke from the first anchor ran the subpath
+    /// backwards, and other contours of its shape component (holes) need it in its own direction.
+    pub turn_back: bool,
 }
 
 impl PenPath {
