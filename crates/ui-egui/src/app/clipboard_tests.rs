@@ -741,6 +741,7 @@ fn changed_os_clipboard_pixels_reach_every_paste_route() {
                         resolution: None,
                         source: None,
                         board: None,
+                        canvas: None,
                         svg: None,
                     });
                     app.export_os_clipboard();

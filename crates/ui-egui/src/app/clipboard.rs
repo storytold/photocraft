@@ -331,8 +331,17 @@ mod signature_tests {
             }
             let mut pixels = vec![[0; 4]; (width * height) as usize];
             surface.read_rgba8_into(bounds, &mut pixels);
-            let clip =
-                photocraft_engine::edit_cmds::Clip { surface, bounds, layers: None, resolution: None, source: None, board: None, svg: None, components: None };
+            let clip = photocraft_engine::edit_cmds::Clip {
+                surface,
+                bounds,
+                layers: None,
+                resolution: None,
+                source: None,
+                board: None,
+                canvas: None,
+                svg: None,
+                components: None,
+            };
             assert_eq!(svg_clip_signature(&clip).unwrap(), clip_signature(width, height, pixels.as_flattened()));
         }
     }
