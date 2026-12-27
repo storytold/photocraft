@@ -121,6 +121,7 @@ fn alt_drag_on_an_anchor_away_and_back_keeps_the_path_the_steps_and_the_selectio
     click_with_modifiers(&mut app, [550.0, 450.0], Modifiers::ALT);
     app.sync_views();
     let selected = (app.ui.direct_selection.target, app.ui.direct_selection.anchors.clone(), app.ui.direct_selection.segment);
+    assert!(!selected.1.is_empty(), "the click selected anchors of C");
     let (before, n) = (path(&app), steps(&app));
     testing::press(&mut app, [100.0, 300.0], Modifiers::ALT);
     testing::move_to(&mut app, [50.0, 350.0], Modifiers::ALT);

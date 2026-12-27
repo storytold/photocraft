@@ -100,26 +100,36 @@ fn selection_and_step(h: &Harness<'static, Box<PhotocraftApp>>) -> (Option<Rect>
     (bounds, st.history.entries().last().unwrap().to_string())
 }
 
+/// Drags from inside the selection to `to`, where the press was for a click; the selection's bounds and the step it made.
+fn stroke(h: &mut Harness<'static, Box<PhotocraftApp>>, to: (f32, f32)) -> (Option<Rect>, String) {
+    let steps = h.state().session.active().unwrap().history.entries().len();
+    shown_at(h, INSIDE, Modifiers::NONE);
+    for (at, pressed) in [(INSIDE, true), (to, false)] {
+        let pos = crate::guide_cursor_tests::screen(h, at.0, at.1);
+        h.event(egui::Event::PointerMoved(pos));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
+    assert!(!h.state().canvas_tools.selection.outline_open(), "to {to:?}: no outline");
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps + 1, "to {to:?}: one step");
+    selection_and_step(h)
+}
+
 /// #33368: with no outline open, a New-mode drag inside the selection moves it and a click there deselects, as the
 /// cursor promises; neither starts an outline.
 #[test]
 fn a_press_inside_the_selection_moves_it_and_a_click_deselects() {
     let mut h = selected(false);
-    let mut stroke = |to: (f32, f32)| {
-        let steps = h.state().session.active().unwrap().history.entries().len();
-        shown_at(&mut h, INSIDE, Modifiers::NONE);
-        for (at, pressed) in [(INSIDE, true), (to, false)] {
-            let pos = crate::guide_cursor_tests::screen(&h, at.0, at.1);
-            h.event(egui::Event::PointerMoved(pos));
-            h.run_steps(1);
-            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-            h.run_steps(2);
-        }
-        assert!(!h.state().canvas_tools.selection.outline_open(), "to {to:?}: no outline");
-        assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps + 1, "to {to:?}: one step");
-        selection_and_step(&h)
-    };
     // Clear of the guide, the canvas edges and its centre, so nothing snaps.
-    assert_eq!(stroke((120.0, 130.0)), (Some(Rect::new(70, 80, 170, 180)), "Move Selection".to_owned()));
-    assert_eq!(stroke(INSIDE), (None, "Deselect".to_owned()));
+    assert_eq!(stroke(&mut h, (120.0, 130.0)), (Some(Rect::new(70, 80, 170, 180)), "Move Selection".to_owned()));
+    assert_eq!(stroke(&mut h, INSIDE), (None, "Deselect".to_owned()));
+}
+
+/// The drag snaps as the other lassos' does.
+#[test]
+fn a_selection_dragged_near_a_guide_snaps_to_it() {
+    let mut h = selected(false);
+    // The right edge comes to x = 197, three pixels short of the guide.
+    assert_eq!(stroke(&mut h, (147.0, 130.0)), (Some(Rect::new(100, 80, 200, 180)), "Move Selection".to_owned()));
 }

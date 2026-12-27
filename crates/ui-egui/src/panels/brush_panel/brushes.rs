@@ -345,8 +345,8 @@ enum BrushesEvent {
     NotANumber,
 }
 
-/// Runs the panel's picks in order. Delete comes as one pick for each selected preset, also from the footer's bin. Its
-/// bare event means that none is selected, so it says so (#27488).
+/// Runs the panel's picks: the preset deletes last, the others in order. Delete comes as one pick for each selected
+/// preset, also from the footer's bin. Its bare event means that none is selected, so it says so (#27488).
 fn run_panel_picks(app: &mut PhotocraftApp, mut picks: Vec<BrushPick<BrushKey>>, rows: &[BrushKey]) {
     // Presets that share a name are told apart by their occurrence, which a delete shifts for the later ones: the last
     // occurrence goes first.

@@ -175,6 +175,7 @@ fn the_bin_deletes_each_selected_preset_of_several_with_the_same_name() {
     click_bin(&mut h);
     let twins: Vec<f32> = h.state().session.tools.presets.iter().filter(|p| p.name == "Twin").map(|p| p.brush.angle).collect();
     assert_eq!(twins, [30.0], "the one that was not selected stays");
+    assert_eq!(names(&h), ["Beta", "Twin"], "Beta, between two selected ones, stays");
 }
 
 #[test]
