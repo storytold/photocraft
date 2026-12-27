@@ -94,3 +94,15 @@ Help › Performance Report… times PhotoCraft on the user's computer and write
 description of what it makes.
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
+## Reduce Glare (filter.reduceGlare)
+
+Filter › Reduce Glare… removes the veil of scattered light a bright light source lays over a photo.
+The name describes that in ordinary words and follows Filter › Noise › Reduce Noise.
+
+Check of 2026-12-22 (standards/naming.md rule 4): no mark containing "Glare" or "Reduce" on the
+reference application owner's published trademark list (as of 2026-05-21). TMview, which includes the
+USPTO and EUIPO registers, finds four marks for "reduce glare", all ended; the named ones are "Glare
+Reducer" for car sun visors, and none is for software. Several unrelated photo editors describe the
+same job as removing or reducing glare. The WIPO Global Brand Database was not searched. This is a
+naming record, not a legal determination.

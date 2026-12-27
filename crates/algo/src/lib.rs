@@ -56,6 +56,7 @@ mod filter_gallery_ocean_ripple_magnitude_tests;
 mod filter_gallery_stained_glass_cells_tests;
 mod fxutil;
 mod gallery;
+pub mod glare;
 pub mod hdr;
 pub mod histogram;
 mod image;
