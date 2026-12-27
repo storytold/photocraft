@@ -28,7 +28,7 @@ use photocraft_engine::BrushSettings;
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
-use crate::state::{Tool, ToolOptions};
+use crate::state::{MarqueeOptions, Tool, ToolOptions};
 
 /// The tool whose brush the session brush is, the other painting tools' brushes, and the pattern Reset Tool gave the
 /// Brush.
@@ -44,6 +44,11 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     if app.ui.tool != tool {
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
+    // The tool a held letter or the pen's eraser end stands in for is the one given up.
+    let leaving = given_up(app);
+    // A held letter's press already decided whether the Pencil's reset is due: the target now doesn't change that.
+    let recorded = app.ui.spring.as_ref().is_some_and(|s| s.commits_pencil_normal);
+    crate::brush_mode_menu::commit_pencil_switch(app, leaving, tool, recorded);
     // A held letter's or the pen eraser's tool chosen explicitly stands from now on.
     let temporary = app.ui.spring.is_some() || app.stylus.tool_before_eraser.is_some();
     app.stylus.tool_before_eraser = None;
@@ -71,13 +76,16 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
 /// ends the Adjustment Brush's "Choose an object" unless `tool` is the Adjustment Brush itself
 /// (#20043). A held letter that springs back is no such switch, and neither is a new document.
 /// It also forgets where the last stroke ended: a ⇧-click after switching tools (and back) marks only its own
-/// point, not a line from the earlier click (#17669).
+/// point, not a line from the earlier click (#17669). And it brings back a shape path or Work Path Escape put away
+/// (#33102, #12745) at once, so it returns even when the anchor tool is chosen again before the next frame.
 pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
     // Written only when set: a write moves the options' revision, which runs the options bar and the canvas.
     if tool != Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object {
         app.ui.tool_options.adjustment_brush_choose_object = false;
     }
     app.last_stroke_end = None;
+    app.ui.put_away_shape = None;
+    app.ui.put_away_work = None;
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
@@ -102,6 +110,15 @@ pub(crate) fn selected(app: &PhotocraftApp) -> Tool {
         return s.previous;
     }
     tool
+}
+
+/// The tool a switch away gives up: [`selected`], except that a held letter pressed while the pen's eraser end was down
+/// returns to the Eraser only as long as that end is, so the tool the eraser end stands in for is the one given up.
+pub(crate) fn given_up(app: &PhotocraftApp) -> Tool {
+    match selected(app) {
+        Tool::Eraser if app.ui.tool != Tool::Eraser => app.stylus.tool_before_eraser.unwrap_or(Tool::Eraser),
+        tool => tool,
+    }
 }
 
 /// The options that differ from the defaults, as JSON (`Null` when none do).
@@ -716,7 +733,9 @@ pub(crate) fn upgrade(value: &mut Value) {
     upgrade_magnetic(o);
     upgrade_transform(o);
     upgrade_shared_fill(o);
+    upgrade_shared_strength(o);
     upgrade_selection_edges(o);
+    upgrade_marquee(o);
     if let Some(v) = o.remove("pen_rubber_band").filter(Value::is_boolean) {
         put(o, &["path_options"], "rubberBand", v);
     }
@@ -852,6 +871,15 @@ fn upgrade_shared_fill(o: &mut Map<String, Value>) {
     }
 }
 
+/// Blur, Sharpen and Smudge shared one Strength (#33405): each takes the old value.
+fn upgrade_shared_strength(o: &mut Map<String, Value>) {
+    if let Some(v) = o.remove("strength").filter(Value::is_number) {
+        for key in ["blur_strength", "sharpen_strength", "smudge_strength"] {
+            put(o, &[], key, v.clone());
+        }
+    }
+}
+
 fn upgrade_eyedropper(o: &mut Map<String, Value>) {
     let size = o.remove("eyedropper_size").and_then(|v| v.as_u64()).and_then(|px| u32::try_from(px).ok()).and_then(SampleSize::from_pixels);
     if let Some(size) = size.and_then(|s| serde_json::to_value(s).ok()) {
@@ -893,6 +921,27 @@ fn upgrade_selection_edges(o: &mut Map<String, Value>) {
     }
 }
 
+/// The Rectangular and the Elliptical Marquee shared one Style, Width and Height (#33536): each starts from what it
+/// showed. A tool preset then applies only its own tool's.
+fn upgrade_marquee(o: &mut Map<String, Value>) {
+    for key in ["style", "width", "height", "ratio", "size", "unit", "height_unit"] {
+        if let Some(v) = o.remove(&format!("marquee_{key}")) {
+            for marquee in MARQUEES {
+                put(o, &[marquee], key, v.clone());
+            }
+        }
+    }
+}
+
+/// The [`ToolOptions`] fields that hold a [`MarqueeOptions`].
+const MARQUEES: [&str; 2] = ["rect_marquee", "ellipse_marquee"];
+
+/// Whether `value` reads as the field `key` of a [`MarqueeOptions`]; a number too large for it does not.
+fn marquee_field_reads(key: &str, value: &Value) -> bool {
+    let Ok(options) = serde_json::from_value::<MarqueeOptions>(json!({ key: value })) else { return false };
+    serde_json::to_value(options).is_ok_and(|back| back.get(key).is_some_and(|back| nulls(back) <= nulls(value)))
+}
+
 fn upgrade_transform(o: &mut Map<String, Value>) {
     for (old, key) in [("transform_reference_point", "showReferencePoint"), ("transform_relative_position", "relativePosition")] {
         if let Some(v) = o.remove(old).filter(Value::is_boolean) {
@@ -914,20 +963,21 @@ fn upgrade_transform(o: &mut Map<String, Value>) {
     }
 }
 
-/// Drops the per-tool Feather and Anti-alias entries that don't read, in an object of tool options:
-/// one bad entry in a hand-edited or damaged file doesn't discard the other tools' values.
+/// Drops the per-tool Feather and Anti-alias entries and the marquee fields that don't read, in an object of tool
+/// options: one bad entry in a hand-edited or damaged file doesn't discard the other values.
 pub(crate) fn drop_unreadable_edges(o: &mut Map<String, Value>) {
     for (field, entries) in o {
-        let reads: fn(&Value) -> bool = match field.as_str() {
-            "selection_feather" => |v| v.as_f64().is_some_and(|v| v.abs() <= f64::from(f32::MAX)),
-            "selection_anti_aliases" => Value::is_boolean,
+        let reads: fn(&str, &Value) -> bool = match field.as_str() {
+            "selection_feather" => |_, v| v.as_f64().is_some_and(|v| v.abs() <= f64::from(f32::MAX)),
+            "selection_anti_aliases" => |_, v| v.is_boolean(),
+            name if MARQUEES.contains(&name) => marquee_field_reads,
             _ => continue,
         };
         if let Value::Object(entries) = entries {
-            entries.retain(|tool, v| {
-                let ok = reads(v);
+            entries.retain(|entry, v| {
+                let ok = reads(entry, v);
                 if !ok {
-                    log::warn!("Ignoring the unreadable tool option `{field}.{tool}`: {v}");
+                    log::warn!("Ignoring the unreadable tool option `{field}.{entry}`: {v}");
                 }
                 ok
             });
@@ -980,6 +1030,8 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.cam_color, 0.0, 10.0, d.cam_color);
     fit(&mut o.exposure, 1.0, 100.0, d.exposure);
     fit(&mut o.strength, 1.0, 100.0, d.strength);
+    fit(&mut o.sharpen_strength, 1.0, 100.0, d.sharpen_strength);
+    fit(&mut o.smudge_strength, 1.0, 100.0, d.smudge_strength);
     fit(&mut o.stroke_width, 0.0, 288.0, d.stroke_width);
     fit(&mut o.corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.corner_radius);
     // The framework's `LINE_WEIGHT_RANGE` is the one source of the weight bounds.
@@ -987,14 +1039,19 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.curve_fit, 0.5, 10.0, d.curve_fit);
     // The marquee's and the Slice tool's Width and Height are a ratio or a size in px, as their
     // Style says.
-    let (lo, hi) = style_range(&o.marquee_style).into_inner();
-    fit(&mut o.marquee_width, lo, hi, d.marquee_width);
-    fit(&mut o.marquee_height, lo, hi, d.marquee_height);
-    // The pairs Fixed Ratio and Fixed Size keep while another Style is picked.
-    for (pair, style, def) in [(&mut o.marquee_ratio, "fixedRatio", d.marquee_ratio), (&mut o.marquee_size, "fixedSize", d.marquee_size)] {
-        let (lo, hi) = style_range(style).into_inner();
-        for (side, def) in pair.iter_mut().zip(def) {
-            fit(side, lo, hi, def);
+    for (marquee, d) in [(&mut o.rect_marquee, &d.rect_marquee), (&mut o.ellipse_marquee, &d.ellipse_marquee)] {
+        if !matches!(marquee.style.as_str(), "normal" | "fixedRatio" | "fixedSize") {
+            marquee.style.clone_from(&d.style);
+        }
+        let (lo, hi) = style_range(&marquee.style).into_inner();
+        fit(&mut marquee.width, lo, hi, d.width);
+        fit(&mut marquee.height, lo, hi, d.height);
+        // The pairs Fixed Ratio and Fixed Size keep while another Style is picked.
+        for (pair, style, def) in [(&mut marquee.ratio, "fixedRatio", d.ratio), (&mut marquee.size, "fixedSize", d.size)] {
+            let (lo, hi) = style_range(style).into_inner();
+            for (side, def) in pair.iter_mut().zip(def) {
+                fit(side, lo, hi, def);
+            }
         }
     }
     if !matches!(o.slice_style.as_str(), "normal" | "fixedRatio" | "fixedSize") {
@@ -1120,6 +1177,8 @@ mod tests {
                 "eyedropper_size": 5,
                 "eyedropper_sample": "current",
                 "magnetic_width": 30.0,
+                "strength": 80.0,
+                "smudge_strength": 20.0,
                 "transform_reference_point": true,
                 "pen_rubber_band": true,
             }
@@ -1138,6 +1197,7 @@ mod tests {
         assert_eq!(o.perspective_crop, o.crop.size, "Perspective Crop took the fields the two tools shared");
         assert_eq!((o.eyedropper.size.pixels(), o.eyedropper.source), (5, SampleSource::Current));
         assert_eq!(o.magnetic.width, 30.0);
+        assert_eq!((o.strength, o.sharpen_strength, o.smudge_strength), (80.0, 80.0, 20.0), "the shared Strength fills the tools without their own");
         assert!(app.session.prefs().tools.show_reference_point);
         assert!(o.path_options.rubber_band);
 
@@ -1147,7 +1207,8 @@ mod tests {
         persist(&mut app, &ctx);
         let saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
         let options = &saved["toolOptions"];
-        for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "transform_reference_point", "pen_rubber_band"] {
+        for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "strength", "transform_reference_point", "pen_rubber_band"]
+        {
             assert!(options.get(old).is_none(), "{old} is written back");
         }
         assert!(options.get("crop").is_some() && options.get("eyedropper").is_some());

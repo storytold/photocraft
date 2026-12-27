@@ -39,6 +39,8 @@ mod convert_profile_same_tests;
 mod duotone_to_grayscale_tests;
 mod extract_channel;
 pub mod gradient_projection;
+#[cfg(test)]
+mod gray32_to_rgb_fill_tests;
 mod profile_dither;
 #[cfg(test)]
 mod working_profile_file_tests;
@@ -1414,6 +1416,62 @@ fn drawn_type_color(c: &mut Color, from: ColorMode) {
     }
 }
 
+/// The record of the gray before widening (`Document::gray_before_linear`) while it still describes
+/// `doc`: a Grayscale document in 32 bits whose profile is still the linear tag widening wrote.
+pub(crate) fn widened_gray_record(doc: &Document) -> Option<&photocraft_doc::GrayBeforeLinear> {
+    doc.gray_before_linear
+        .as_ref()
+        .filter(|before| doc.mode == ColorMode::Grayscale && doc.depth == SampleType::F32 && doc.icc_profile.as_ref() == Some(&before.linear))
+}
+
+/// The gray a [`widened_gray_record`] names: its colours are in it. A record that is not a gray
+/// profile reads as narrowing's stand-in, the default transfer's Dot Gain 20%.
+pub(crate) fn recorded_gray_profile(before: &photocraft_doc::GrayBeforeLinear) -> Arc<Profile> {
+    profile_from_bytes(&before.own).ok().filter(|p| p.color_space == ColorSpace::Gray).unwrap_or_else(|| Arc::new(Builtin::DotGain20Compat.profile().clone()))
+}
+
+/// How the fill, text, shape and effect colours of a widened Grayscale document convert, when that
+/// differs from the pixels' transform (#29778). Those colours are in the gray the document had
+/// before widening (`Document::gray_before_linear`), not in the linear tag its pixels are in:
+/// - A document that leaves Grayscale for `dst` converts them from that gray, as narrowing reads
+///   them ([`crate::image_cmds`]'s `convert_gray_model_colours`) and as they would without the step
+///   through 32 bits. The record ends here: the document no longer holds gray colours for it to
+///   describe. `dst` being linear is not measured: the pixels' transform converts them, as before.
+/// - `dst_colours` is the gray the colours of a widened Grayscale destination are in, when `dst` is
+///   its linear tag (copied layers landing in it): they land in that gray, not in the tag. Copies
+///   from a widened RGB document come from the encoded variant of its tag, as its colours are
+///   encoded at every depth.
+///
+/// `src` is the profile the pixels convert from. The record is dropped only once the transform is
+/// made, so a failure leaves the document as it was. `None` (the pixels' transform converts the
+/// colours, as before) for every other document, and for a gray destination of no record.
+fn widened_gray_colour_transform(
+    doc: &mut Document,
+    src: &Profile,
+    dst: &Profile,
+    dst_colours: Option<&Profile>,
+    intent: Intent,
+    bpc: bool,
+) -> Result<Option<Transform>> {
+    if dst_colours.is_none() && space_mode(dst.color_space) == Some(ColorMode::Grayscale) {
+        return Ok(None);
+    }
+    let linear_dst = dst.trc.as_ref().is_some_and(|t| t.iter().all(craft_cms::Curve::is_identity));
+    let from_record = widened_gray_record(doc).filter(|_| dst_colours.is_some() || !linear_dst).map(recorded_gray_profile);
+    // Copies of a widened RGB document: its colours stay encoded at every depth while its pixels
+    // are linear, so they land from the encoded variant of its tag, not from the tag.
+    let from_record = from_record.map(|p| (*p).clone()).or_else(|| {
+        let encoded = dst_colours.is_some() && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
+        encoded.then(|| crate::image_cmds::encoded_colour_profile(doc.icc_profile.as_deref().map(Vec::as_slice))).flatten()
+    });
+    let transform = match (from_record, dst_colours) {
+        (None, None) => None,
+        (from, to) => Some(Transform::new(from.as_ref().unwrap_or(src), to.unwrap_or(dst), intent, bpc).map_err(cms_err)?),
+    };
+    doc.gray_before_linear = None;
+    Ok(transform)
+}
+
 fn convert_fill(f: &mut Fill, from: ColorMode, separation: Option<&Separation>, cc: &mut dyn FnMut(&mut Color)) {
     match f {
         Fill::Solid(c) => cc(c),
@@ -1577,6 +1635,20 @@ pub fn convert_document(doc: &mut Document, dst: &Profile, intent: Intent, bpc: 
 /// Only that fallback changes: a document with a usable embedded profile converts from it, read
 /// after [`ink_duotone`] has turned a Duotone one into sRGB, exactly as [`convert_document`] does.
 pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profile, intent: Intent, bpc: bool) -> Result<()> {
+    convert_document_landing(doc, untagged, dst, None, intent, bpc)
+}
+
+/// [`convert_document_from`] for layers landing in another document: `dst_colours`, given when `dst`
+/// is the linear tag of a widened Grayscale document, is the gray that document's fill, text, shape
+/// and effect colours are in, which the copies' colours convert to instead of the tag (#29778).
+pub(crate) fn convert_document_landing(
+    doc: &mut Document,
+    untagged: &Profile,
+    dst: &Profile,
+    dst_colours: Option<&Profile>,
+    intent: Intent,
+    bpc: bool,
+) -> Result<()> {
     let to_mode = space_mode(dst.color_space).ok_or_else(|| EngineError::Other(format!("cannot convert to a {:?} profile", dst.color_space)))?;
     if to_mode != ColorMode::Grayscale {
         ink_duotone(doc);
@@ -1585,12 +1657,13 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
     let src: &Profile = embedded.as_deref().unwrap_or(untagged);
     let from_mode = doc.pixel_format().mode;
     let t = Transform::new(src, dst, intent, bpc).map_err(cms_err)?;
+    let widened = widened_gray_colour_transform(doc, src, dst, dst_colours, intent, bpc)?;
     let fmt = PixelFormat::new(to_mode, doc.depth, true);
     crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |surf, _| {
         let f = PixelFormat { alpha: surf.format().alpha, ..fmt };
         *surf = convert_surface(surf, from_mode, f, &t);
     });
-    convert_model_colors(doc, from_mode, to_mode, &t);
+    convert_model_colors(doc, from_mode, to_mode, widened.as_ref().unwrap_or(&t));
     doc.mode = to_mode;
     doc.icc_profile = Some(dst.to_bytes());
     // Leaving Indexed / Duotone: the palette and inks no longer apply.

@@ -1,10 +1,13 @@
-//! Dodge in an 8-bit Grayscale document and on a layer mask uses the reference's single-channel
-//! curve (#12689); RGB documents and the cases the reference wasn't measured in keep the luma
-//! curve. The helpers live in `burn_grayscale_tests`.
+//! Dodge uses the reference's single-channel curve in 8- and 16-bit Grayscale documents and, in 8
+//! bits, on a layer mask, an alpha channel, the Quick Mask and one colour channel (#12689, #33508);
+//! RGB documents have their own (#12680), and the cases the reference wasn't measured in keep the
+//! luma curve. The helpers live in `burn_grayscale_tests`.
 
 use super::burn_grayscale_tests::{
-    GREYS, assert_near, click_each, curve_is_monotone_and_bounded, doc, keeps_luma_curve_where_not_measured, live_matches_commit, masked,
+    GREYS, alpha_channel, assert_near, click_each, click_red_channel, curve_is_monotone_and_bounded, doc, keeps_luma_curve_where_not_measured,
+    live_matches_commit, masked, quick_mask,
 };
+use photocraft_algo::retouch::{ToneRange, dodge_burn_by_luma, single_channel_midtones};
 use serde_json::json;
 
 /// Measured in the reference: one default Dodge click in an 8-bit Grayscale document.
@@ -39,15 +42,69 @@ fn dodge_on_an_adjustment_layers_white_mask_keeps_it_white() {
 }
 
 #[test]
-fn dodge_keeps_rgb_results() {
-    // Pinned from main d5582062a0: neutral greys and a colour in an 8-bit RGB document.
+fn dodge_in_rgb_does_not_take_the_grayscale_curve() {
+    // Measured in the reference (#12680): greys 32, 128 and 224 in an 8-bit RGB document.
     let got = click_each(&mut doc("rgb", 8), "paint.dodge", &json!({}));
-    assert_near(&got, &[46.0, 140.0, 161.0, 198.0, 209.0, 228.0], 0.0, "Dodge, RGB greys");
+    assert_near(&[got[0], got[2], got[5]], &[34.0, 145.0, 230.0], 2.0, "Dodge, RGB greys");
 }
 
 #[test]
 fn dodge_keeps_the_luma_curve_where_the_reference_was_not_measured() {
     keeps_luma_curve_where_not_measured("paint.dodge", false);
+}
+
+/// #12680 measured RGB colour only: CMYK and Lab documents keep the result of moving luma, and one
+/// colour channel of an 8-bit RGB document takes the single-channel curve (#33508), the other
+/// channels staying as they are.
+#[test]
+fn dodge_in_cmyk_lab_and_on_one_colour_channel_keeps_moving_luma() {
+    for (mode, target) in [("cmyk", None), ("lab", None), ("rgb", Some(json!({"color": 0})))] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 60, "height": 60, "mode": mode})).unwrap();
+        s.execute("edit.fill", json!({"contents": "color", "color": "#c82828"})).unwrap();
+        let layer = |s: &crate::Session| {
+            let d = s.active().unwrap();
+            d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone()
+        };
+        let mut surf = layer(&s);
+        let from = surf.rgba(30, 30);
+        let toned = if target.is_some() {
+            [single_channel_midtones(from[0], false), from[1], from[2]]
+        } else {
+            dodge_burn_by_luma([from[0], from[1], from[2]], 0.5, ToneRange::Midtones, false)
+        };
+        // Stored and read back, as the command's result is.
+        let encoded = photocraft_raster::from_rgba(&surf.format(), [toned[0], toned[1], toned[2], from[3]]);
+        surf.write_region(photocraft_geom::Rect::new(30, 30, 31, 31), &encoded);
+        let want = surf.rgba(30, 30);
+        let mut p = json!({"points": [[30, 30]], "size": 40, "hardness": 100});
+        if let Some(target) = target {
+            p["target"] = target;
+        }
+        s.execute("paint.dodge", p).unwrap();
+        let got = layer(&s).rgba(30, 30);
+        assert_near(&got.map(|v| v * 255.0), &want.map(|v| v * 255.0), 1.0, mode);
+    }
+}
+
+/// #33508: measured in the reference, 128 gives 138 on an alpha channel, in Quick Mask and on one
+/// colour channel, whatever the other channels hold, and 32 / 128 / 224 give 45 / 139 / 227 in 16-bit
+/// Grayscale. Twice the Exposure dodges twice as far.
+#[test]
+fn dodge_on_the_other_single_channel_targets_matches_grayscale() {
+    let got = click_each(&mut doc("gray", 16), "paint.dodge", &json!({}));
+    assert_near(&[got[0], got[2], got[5]], &[45.0, 139.0, 227.0], 2.0, "Dodge, 16-bit Grayscale");
+    let got = click_each(&mut alpha_channel(), "paint.dodge", &json!({"target": {"channel": 0}}));
+    assert_near(&got, &REFERENCE, 2.0, "Dodge, alpha channel");
+    let got = click_each(&mut quick_mask(), "paint.dodge", &json!({"target": "quickMask"}));
+    assert_near(&got, &REFERENCE, 2.0, "Dodge, Quick Mask");
+    let red = |rgb, exposure| click_red_channel("paint.dodge", rgb, exposure);
+    for (from, want) in [([128, 128, 128], [138.0, 128.0, 128.0]), ([200, 40, 40], [205.0, 40.0, 40.0]), ([255, 0, 0], [255.0, 0.0, 0.0])] {
+        assert_near(&red(from, 50), &want, 2.0, &format!("Dodge, Red of {from:?}"));
+    }
+    let (less, half, full) = (red([128; 3], 49)[0], red([128; 3], 50)[0], red([128; 3], 100)[0]);
+    assert!(less <= half && half < full, "Red of a grey: 49 / 50 / 100 % give {less} / {half} / {full}");
+    assert_near(&[full - 128.0], &[2.0 * (half - 128.0)], 2.0, "Dodge grows linearly with Exposure");
 }
 
 #[test]

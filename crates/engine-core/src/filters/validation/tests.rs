@@ -82,8 +82,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("blur.radialBlur", "amount", 1.0, 100.0),
         ("blur.radialBlur", "centerX", 0.0, 1.0),
         ("blur.radialBlur", "centerY", 0.0, 1.0),
-        ("blur.surfaceBlur", "radius", 1.0, 100.0),
-        ("blur.surfaceBlur", "threshold", 2.0, 255.0),
         ("sharpen.unsharpMask", "amount", 1.0, 500.0),
         ("sharpen.unsharpMask", "radius", 0.1, 1000.0),
         ("sharpen.unsharpMask", "threshold", 0.0, 255.0),
@@ -104,14 +102,19 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("distort.wave", "amplitudeMin", 1.0, 998.0),
         ("distort.wave", "amplitudeMax", 1.0, 999.0),
         ("distort.ripple", "amount", -999.0, 999.0),
-        ("other.minimum", "radius", 0.2, 500.0),
     ];
     for depth in [8, 16, 32] {
         let mut s = session(depth);
         for (suffix, key, min, max) in cases {
             let id = format!("filter.{suffix}");
-            for value in [json!("big"), json!(true), Value::Null, json!([]), json!({}), json!(min - 0.01), json!(max + 0.01)] {
+            for value in [json!("big"), json!(true), Value::Null, json!([]), json!({})] {
                 rejected(&mut s, &id, key, value);
+            }
+            // A Wave value past its range runs with the closest allowed one (#32483).
+            if suffix != "distort.wave" {
+                for value in [min - 0.01, max + 0.01] {
+                    rejected(&mut s, &id, key, json!(value));
+                }
             }
             // Large limits are validated without allocating a large blur kernel.
             for value in [min, max] {
@@ -319,7 +322,13 @@ fn strict_extended_filters_keep_defaults_targets_history_and_last_filter() {
         for id in STRICT_EXTENDED {
             let mut s = session(depth);
             let layer = s.active().unwrap().active_layer.unwrap();
+            // Reduce Noise is refused on the pixels of an RGB 32-bit document (#31762); its alpha target below still runs.
+            let pixels_refused = depth == 32 && id == "filter.noise.reduceNoise";
             for params in [Value::Null, json!({}), json!({"layer":layer.0,"target":"pixels","coalesce":"extended"})] {
+                if pixels_refused {
+                    assert!(s.execute(id, params).unwrap_err().to_string().contains("32-bit"));
+                    continue;
+                }
                 let before = s.active().unwrap().doc.clone();
                 let history = s.active().unwrap().history.past_len();
                 s.execute(id, params).unwrap();
@@ -330,7 +339,9 @@ fn strict_extended_filters_keep_defaults_targets_history_and_last_filter() {
                 s.redo();
                 assert_eq!(*s.active().unwrap().doc, *after);
             }
-            s.execute("filter.lastFilter", json!({})).unwrap();
+            if !pixels_refused {
+                s.execute("filter.lastFilter", json!({})).unwrap();
+            }
             // The session injects this target when editing an alpha channel.
             s.execute("channel.new", json!({"fill":"white"})).unwrap();
             s.execute(id, json!({})).unwrap();

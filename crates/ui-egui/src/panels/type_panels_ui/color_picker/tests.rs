@@ -124,14 +124,14 @@ fn hdr_style_preview_and_commit_keep_exact_channels_and_cancel_keeps_the_documen
     assert_eq!(st.history.past_len(), history + 1);
 }
 
-/// The picker goes with the document and the style, as its options dialog does; the dialog also goes when the style is
-/// edited from outside, since its draft was made from the style as it opened.
+/// The picker goes with the document and the style, as its options dialog does; an edit from outside takes only the
+/// picker.
 #[test]
 fn an_invalidated_picker_never_redirects() {
     let ctx = egui::Context::default();
     for kind in [Kind::Character, Kind::Paragraph] {
         for (command, params, options_stay) in
-            [("file.new", json!({"width":10,"height":10}), false), ("delete", json!({}), false), ("set", json!({"attrs":{"size":42}}), false)]
+            [("file.new", json!({"width":10,"height":10}), false), ("delete", json!({}), false), ("set", json!({"attrs":{"size":42}}), true)]
         {
             let (mut app, id) = fixture(kind, 8);
             let picker = open(&mut app, kind, id).unwrap();

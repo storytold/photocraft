@@ -21,12 +21,20 @@ pub(crate) fn alt_flipped(tool: Tool, alt: bool) -> Tool {
     }
 }
 
-/// Marks a Dodge or Burn stroke that ⌥ swapped from the other tool (`alt_flipped`), so the engine
-/// tones it as the reference does with Protect Tones off (#12676): `p` is the stroke's
-/// `paint.dodge` / `paint.burn` params. With Protect Tones on the result stays the other tool's own.
-pub(crate) fn alt_swap(tool: Tool, alt: bool, p: &mut Value) {
-    if alt && matches!(tool, Tool::Dodge | Tool::Burn) {
-        p["altSwap"] = json!(true);
+/// Fits the params `p` of a stroke of `tool` that ⌥ swapped from the other tool (`alt_flipped`).
+/// Dodge and Burn are marked, so the engine tones them as the reference does with Protect Tones off
+/// (#12676); with Protect Tones on the result stays the other tool's own. Blur and Sharpen take the
+/// Strength of the tool that was pressed, the one the options bar shows (#33405).
+pub(crate) fn alt_swap(app: &PhotocraftApp, tool: Tool, alt: bool, p: &mut Value) {
+    if !alt {
+        return;
+    }
+    let o = &app.ui.tool_options;
+    match tool {
+        Tool::Dodge | Tool::Burn => p["altSwap"] = json!(true),
+        Tool::Sharpen => p["strength"] = json!(o.strength),
+        Tool::Blur => p["strength"] = json!(o.sharpen_strength),
+        _ => {}
     }
 }
 
@@ -184,11 +192,11 @@ pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static st
         Tool::Blur => ("paint.blur", json!({"strength": o.strength, "sampleAllLayers": o.sample_all.blur, "mode": o.blur_mode.label()})),
         Tool::Sharpen => (
             "paint.sharpen",
-            json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen, "mode": o.sharpen_mode.label()}),
+            json!({"strength": o.sharpen_strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen, "mode": o.sharpen_mode.label()}),
         ),
         Tool::Smudge => (
             "paint.smudge",
-            json!({"strength": o.strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge, "mode": o.smudge_mode.label()}),
+            json!({"strength": o.smudge_strength, "fingerPainting": o.finger_painting, "sampleAllLayers": o.sample_all.smudge, "mode": o.smudge_mode.label()}),
         ),
         Tool::Dodge | Tool::Burn => (
             if tool == Tool::Dodge { "paint.dodge" } else { "paint.burn" },
@@ -396,6 +404,8 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 "style": o.art_history_style,
                 "area": o.art_history_area,
                 "tolerance": o.art_history_tolerance,
+                // Every press paints its own random strokes; recorded, it repeats them (#31194).
+                "seed": photocraft_engine::filters_ext::fresh_seed(),
                 "opacity": app.session.tools.brush.opacity * 100.0,
                 // The tip's Spacing sets the distance of the dabs (#31192): it goes with the
                 // stroke, so a recorded step replays with the spacing it was drawn with, however
@@ -473,7 +483,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
-    alt_swap(tool, mods.alt, &mut p);
+    alt_swap(app, tool, mods.alt, &mut p);
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = if tool == Tool::Remove { remove_paint_target(app) } else { crate::canvas::paint_target(app) };
     if let (Some(p), Some(Value::Object(extra))) = (p.as_object_mut(), art_history_extra) {
@@ -647,7 +657,7 @@ const ART_HISTORY_FAST_MAX: usize = 2500;
 /// `ART_HISTORY_FAST_MS` of the press's time from then on, around wherever the pointer is, moving
 /// or still, until release (#18332): how many depends on the time, not on how many moves arrive.
 /// The R2 low-discrepancy sequence, one for the whole press, spreads them evenly over the circle
-/// at any hold length, and the same press replays the same.
+/// at any hold length, and the same press gives the same points (its strokes follow its `seed`).
 ///
 /// The engine refuses a stroke of more than `MAX_DABS` points (its `MAX_POINTS` is the same) or
 /// dabs, one per `spacing_px` of the path, or whose dabs cover more than `MAX_COVERAGE`, so the
@@ -1165,28 +1175,28 @@ pub(crate) fn patch_refusal(error: &str) -> Option<&'static str> {
 /// Content-Aware Move Tool: the selection was dragged from `start` to `end`. The engine runs it as
 /// a background job (progress dialog, Esc cancels); the selection follows the content. With
 /// Transform On Drop a transform box comes up on the dropped patch first ([`crate::cam_transform`]).
+/// A group is refused with an alert, and a type layer or Smart Object is asked about first (#12187, #33348).
 pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
     let off = patch_offset_for(app, Tool::ContentAwareMove, start, end);
     if off == [0, 0] {
         patch_hint(app);
         return;
     }
-    if crate::rasterize_prompt::intercept_content_aware_move(app, off) {
+    if crate::canvas::tools::group_alert(app, Tool::ContentAwareMove) || crate::rasterize_prompt::intercept_content_aware_move(app, off) {
         return;
     }
-    apply_content_aware_move(app, off);
+    let _ = apply_content_aware_move(app, off);
 }
 
 /// Complete a Content-Aware Move drop of `off`: open the Transform On Drop box when enabled,
-/// otherwise run `paint.contentAwareMove` directly (#12187).
-pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) {
+/// otherwise run `paint.contentAwareMove` directly (#12187). `Err` is why the engine refused the move
+/// right away, which the user has been told by then.
+pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) -> Result<(), String> {
     if app.ui.tool_options.cam_transform_on_drop && crate::cam_transform::begin(app, off) {
-        return;
+        return Ok(());
     }
     let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
-    if let Err(e) = app.run("paint.contentAwareMove", p) {
-        content_aware_move_failed(app, e);
-    }
+    app.run("paint.contentAwareMove", p).map(|_| ()).inspect_err(|e| content_aware_move_failed(app, e.clone()))
 }
 
 /// A `paint.contentAwareMove` error from a drag or a Transform On Drop commit: the four measured
@@ -1546,6 +1556,10 @@ mod remove_pending_controls_tests;
 #[cfg(test)]
 #[path = "art_history_hold_tests.rs"]
 mod art_history_hold_tests;
+
+#[cfg(test)]
+#[path = "art_history_random_strokes_tests.rs"]
+mod art_history_random_strokes_tests;
 
 #[cfg(test)]
 #[path = "art_history_move_rate_tests.rs"]

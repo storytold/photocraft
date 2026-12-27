@@ -1243,6 +1243,10 @@ fn core_filter_previews_keep_minimum_settings_after_downsampling() {
             ("other.maximum", json!({"radius":0.2})),
             ("distort.wave", json!({"wavelengthMin":1,"wavelengthMax":2,"amplitudeMin":1,"amplitudeMax":1})),
         ] {
+            // Not available in 32-bit documents (#29593, #30822).
+            if matches!(suffix, "noise.dustAndScratches" | "noise.median") && depth == SampleType::F32 {
+                continue;
+            }
             let command = format!("filter.{suffix}");
             for k in [2, 4] {
                 let proxy = crate::proxy::proxy_document(&doc, k);
@@ -1426,7 +1430,7 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
         ("filter.gallery.graphicPen", json!({})),
         ("filter.gallery.stainedGlass", json!({"cellSize": 10})),
         ("image.mode.indexedColor", json!({"colors": 16})),
-        ("image.mode.bitmap", json!({"method": "diffusion"})),
+        ("image.mode.bitmap", json!({"method": "diffusion", "seed": 37})),
     ] {
         let doc = if cmd == "image.mode.bitmap" { &gray } else { &doc };
         let bg = doc.layers[0].id;
@@ -1613,6 +1617,124 @@ fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
 }
 
+/// #27718: a later stage must not lower the factor to one that does not divide an earlier Crystallize's cells.
+#[test]
+fn a_smart_stack_keeps_the_divisor_of_every_cell_size() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 20})).unwrap();
+    app.session.execute("filter.pixelate.pointillize", json!({"cellSize": 9})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let params = json!({"layer": layer.0, "index": 1, "params": {"cellSize": 9}});
+    // Pointillize alone allows 3 (9 / 3 = its minimum), which 20 px cells do not divide.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4, true), 2);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 1, true), 1);
+}
+
+/// #27718: an edit to a Smart Filter is planned with the settings it leaves, not with the ones it replaces.
+#[test]
+fn an_edited_smart_filter_is_planned_with_its_new_size_only() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 20, "seed": 3})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let edit = |params: Value| json!({"layer": layer.0, "index": 0, "params": params});
+    // 20 px cells would have capped the factor at 2; 18 px cells allow 3.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit(json!({"cellSize": 18})), 4, true), 3);
+    // An edit of another setting merges into the stored size, which stays; a replacing edit has none.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &edit(json!({"seed": 5})), 4, true), 4);
+    let mut replacing = edit(json!({"seed": 5}));
+    replacing["replace"] = json!(true);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &replacing, 4, true), 4);
+}
+
+/// #27718: a stored size out of 3 to 300 previews as the size OK runs.
+#[test]
+fn a_stored_crystallize_size_out_of_range_previews_as_the_size_it_runs() {
+    let crystallize = |c: f64| preview_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 4);
+    assert_eq!((crystallize(1000.0), crystallize(302.0), crystallize(2.0), crystallize(f64::INFINITY)), (4, 4, 1, 4));
+    // 300 px cells divided by 150 would be 2 proxy px, which the filter runs as 3: 450 px cells.
+    let far = |c: f64, exact: bool| planned_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 150, exact);
+    assert_eq!((far(300.0, true), far(1000.0, true), far(1000.0, false)), (100, 100, 100));
+    let scaled = |c: f64, k: u32| {
+        let mut p = json!({"cellSize": c});
+        scale_preview_params("filter.pixelate.crystallize", &mut p, k);
+        p["cellSize"].as_f64().unwrap()
+    };
+    assert_eq!((scaled(1000.0, 4), scaled(12.4, 3), scaled(10.0, 1)), (75.0, 4.0, 10.0));
+}
+
+/// #27718: a scripted size out of 3 to 300 is stored as the size that ran, so the smart filter's dialog opens at it.
+#[test]
+fn a_scripted_crystallize_size_out_of_range_reopens_at_the_size_it_ran() {
+    for (given, ran) in [(1000, 300.0), (-5, 3.0)] {
+        let mut app = new_app();
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"contents": "black"})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.session.execute("filter.pixelate.crystallize", json!({"cellSize": given})).unwrap();
+        let st = app.session.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        let photocraft_doc::LayerContent::Smart(sm) = st.doc.layer(layer).unwrap().content.clone() else { panic!("a smart object") };
+        let ctx = app.ctx().clone();
+        crate::smart_ui::open_editor(&mut app, &ctx, layer.0, &sm, 0);
+        let id = top_dialog(&app);
+        assert_eq!(field_json(&app, id, "cellSize").as_f64(), Some(ran), "{given}");
+    }
+}
+
+/// #27718: where a full-size preview freezes the page (the web build), a Crystallize size with no divisor above 1
+/// keeps the reduced factor; one with a divisor still previews exactly.
+#[test]
+fn an_inline_preview_never_falls_back_to_full_size_for_a_prime_crystallize_size() {
+    let crystallize = |c: f64, exact: bool| planned_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 4, exact);
+    assert_eq!((crystallize(293.0, true), crystallize(10.6, true)), (1, 1), "exact: no divisor above 1");
+    // 10.6 runs as 11, and its minimum caps the factor at 3 (11 / 3 stays above 3 px).
+    assert_eq!((crystallize(293.0, false), crystallize(10.6, false)), (4, 3));
+    assert_eq!((crystallize(18.0, false), crystallize(20.0, false), crystallize(2.0, false)), (3, 4, 1));
+    assert_eq!(preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 293.0}), 4), 1);
+
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 293})).unwrap();
+    app.session.execute("filter.pixelate.pointillize", json!({"cellSize": 9})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let params = json!({"layer": layer.0, "index": 1, "params": {"cellSize": 9}});
+    // Pointillize lowers the factor to 3, which 293 does not divide either.
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4, false), 3);
+    assert_eq!(smart_preview_factor(&st.doc, "layer.smartFilter.setParams", &params, 4, true), 1);
+}
+
+#[test]
+fn crystallize_picks_its_divisor_at_the_factor_the_view_allows() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.preview_test_area_multiplier = 33_000;
+    app.ui.views[0].zoom = 0.25;
+    let doc = &app.session.active().unwrap().doc;
+    let limit = crate::proxy::app_factor(&app, doc);
+    assert_eq!(limit, 6);
+    // The view allows 4. A cell of 18 px divides by 6, which the view does not allow, and by 3, which 4 would not
+    // preview: the preview picks 3, not 4 with 18 / 4 = 4.5 proxy px rounded to 5 = 20 px.
+    // The web build has no view cap: the document's own 6 divides 18.
+    let expected = if cfg!(target_arch = "wasm32") { 6 } else { 3 };
+    let params = json!({"cellSize": 18.0});
+    assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, doc, "filter.pixelate.crystallize", &params), expected);
+}
+
 #[test]
 fn warp_text_style_choice_keeps_its_label_and_the_layers_preset() {
     use egui::accesskit::Role;
@@ -1722,8 +1844,19 @@ fn smart_object_curves_preview_keeps_its_size_on_a_reduced_proxy() {
 fn proxy_previews_never_clamp_pixel_sized_params() {
     let pointillize = |c: f64| preview_factor("filter.pixelate.pointillize", &json!({"cellSize": c}), 4);
     assert_eq!((pointillize(5.0), pointillize(7.0), pointillize(12.0), pointillize(300.0)), (1, 2, 4, 4));
-    assert_eq!(preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 10.0}), 4), 3);
+    // 10 px at k = 3 would be 3.33 proxy px, which the filter rounds to 3 = 9 px cells (#27718).
+    let crystallize = |c: f64| preview_factor("filter.pixelate.crystallize", &json!({"cellSize": c}), 4);
+    assert_eq!((crystallize(10.0), crystallize(40.0), crystallize(7.0)), (2, 4, 1));
     assert_eq!(preview_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": 8.0}), 4), 2);
+    // The engine rounds a new Color Halftone radius, so the proxy radius must stay whole: 13 px at k = 3 and 17 px at
+    // k = 4 would run as 12 px and 16 px.
+    let halftone = |r: f64, k: u32| preview_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": r}), k);
+    assert_eq!((halftone(13.0, 3), halftone(17.0, 4), halftone(12.0, 4), halftone(16.0, 4), halftone(13.4, 3)), (1, 1, 3, 4, 1));
+    assert_eq!((halftone(8.5, 4), halftone(200.0, 4), halftone(f64::NAN, 4)), (1, 1, 4));
+    // Where a full-size preview is too slow (the web build), those radii keep a reduced one; 12 px still previews exactly.
+    let inline = |r: f64| planned_factor("filter.pixelate.colorHalftone", &json!({"maxRadius": r}), 4, false);
+    assert!(inline(13.0) > 1 && inline(17.0) > 1 && inline(8.5) > 1);
+    assert_eq!(inline(12.0), halftone(12.0, 4));
     assert_eq!(preview_factor("filter.blur.gaussianBlur", &json!({"radius": 8.0}), 4), 4, "unclamped filters keep the proxy");
     // Hostile params never panic and leave the factor alone; a full-size document stays at 1.
     assert_eq!(preview_factor("filter.pixelate.pointillize", &json!({"cellSize": "x"}), 4), 4);
@@ -2615,6 +2748,8 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 
 #[path = "lens_correction_defaults_tests.rs"]
 mod lens_correction_defaults_tests;
+#[path = "lens_labels_tests.rs"]
+mod lens_labels_tests;
 
 #[test]
 fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {

@@ -182,7 +182,7 @@ fn both_can_still_be_floated_and_the_other_floating_panels_still_float() {
         assert!(floats(&app, panel), "{panel}");
         assert_eq!(group_of(&app, panel), [panel]);
     }
-    for panel in ["styles", "shapes", "toolPresets", "cloneSource", "glyphs"] {
+    for panel in ["styles", "shapes", "toolPresets", "cloneSource"] {
         choose(&mut app, panel);
         assert!(floats(&app, panel), "{panel}");
         assert_eq!(group_of(&app, panel), [panel]);
@@ -246,6 +246,7 @@ fn with_auto_collapse_a_style_panel_stays_open_under_its_color_picker() {
         assert!(is_front(h.state(), panel));
         // The picker stands on the style's options dialog, whose own OK sets the style (#28050, #29166).
         press_ok(&mut h);
+        assert!(is_front(h.state(), panel), "{panel} stays open under the options dialog");
         assert!(!h.state().dialog_open());
         assert_ne!(styles(&h), before, "{panel}: OK gives the style its new colour");
 

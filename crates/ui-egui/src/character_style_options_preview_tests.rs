@@ -101,6 +101,10 @@ fn preview_stands_at_the_bottom_left_of_every_page() {
         let preview = h.get_by_role_and_label(Role::CheckBox, "Preview").rect();
         let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
         assert!(preview.right() < ok.left(), "{page}: left of the buttons: {preview:?} {ok:?}");
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Character Style Options").rect();
+        assert!(dialog.contains_rect(preview), "{page}: in view: {preview:?} {dialog:?}");
+        let (left, below) = (preview.left() - dialog.left(), dialog.bottom() - preview.bottom());
+        assert!(left < dialog.width() / 8.0 && below < dialog.height() / 8.0, "{page}: at the bottom left: {preview:?} {dialog:?}");
         for row in ["Basic Character Formats", "Advanced Character Formats", "OpenType Features"] {
             for listed in h.query_all_by_label(row) {
                 assert!(preview.top() >= listed.rect().top(), "{page}: below {row}");
@@ -205,13 +209,29 @@ fn a_colour_picked_with_preview_off_stays_pending() {
     let picker = color_picker::open(h.state_mut(), Kind::Character, style).unwrap();
     h.run_steps(4);
     set(&mut h, "color", json!("#00ff00"));
+    let red = |h: &mut Window| {
+        let (doc, _) = crate::canvas::display_doc(h.state_mut(), 0);
+        let color: photocraft_doc::Color = serde_json::from_value(doc.text_styles.character[0].attrs["color"].clone()).unwrap();
+        color.to_rgb()[0] > 0.5
+    };
+    assert!(!red(&mut h), "the canvas shows the colour being picked");
+    assert!(color_picker::pending_doc(h.state_mut()).is_none(), "off: Properties shows the document");
     crate::dialogs::testing::confirm(h.state_mut(), picker).unwrap();
     h.run_steps(4);
     let (doc, _) = crate::canvas::display_doc(h.state_mut(), 0);
     assert!(Arc::ptr_eq(&doc, &before), "off: the canvas shows the document");
+    // The picker opened again stands on the pending colour, which the canvas shows while it is open.
+    let picker = color_picker::open(h.state_mut(), Kind::Character, style).unwrap();
+    h.run_steps(4);
+    assert!(!red(&mut h), "the picker's colour, not the document's");
+    crate::dialogs::testing::confirm(h.state_mut(), picker).unwrap();
+    h.run_steps(4);
+    assert!(red(&mut h), "the document's again");
     click(&mut h, Role::CheckBox, "Preview");
     let (doc, _) = crate::canvas::display_doc(h.state_mut(), 0);
-    assert_ne!(doc.text_styles.character[0].attrs["color"], before.text_styles.character[0].attrs["color"], "on: the picked colour");
+    let color: photocraft_doc::Color = serde_json::from_value(doc.text_styles.character[0].attrs["color"].clone()).unwrap();
+    let [r, g, b] = color.to_rgb();
+    assert!(r < 0.1 && g > 0.9 && b < 0.1, "on: the picked colour: {r} {g} {b}");
 }
 
 #[test]

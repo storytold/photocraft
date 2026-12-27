@@ -20,6 +20,8 @@ pub(crate) mod style_options;
 pub(crate) mod styles;
 
 #[cfg(test)]
+mod glyphs_first_open_tests;
+#[cfg(test)]
 pub(crate) use spelling::close_spelling;
 pub use spelling::{SPELLING, SpellDialog, open_spelling};
 
@@ -30,8 +32,13 @@ pub struct TypePanelsUi {
     /// The selected row of the Character Styles list (0) and of the Paragraph Styles list (1).
     #[serde(skip)]
     pub style_selection: [Selection<u64>; 2],
-    /// The Glyphs panel's own family and style; `None` follows the type selection.
-    pub glyph_face: Option<(String, String)>,
+    /// The tracked source of the document the Character Styles selection was made in. A file closed and opened again keeps
+    /// its document id, not its source.
+    #[serde(skip)]
+    pub(crate) style_selection_document: Option<u64>,
+    /// The family and style chosen in the Glyphs panel during a text edit, with that edit's session.
+    #[serde(skip)]
+    pub(crate) glyph_edit_face: Option<(String, (String, String))>,
     /// The Glyphs panel's category, zoom and recent glyphs. Saved with the UI state because PhotoCraft's runtime
     /// has no craft-host `Host` to hold a setting.
     pub glyph_settings: craft::font_manager::glyphs::GlyphsPanelSettings,
@@ -71,14 +78,22 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         "type.panels.paragraphStyles" | "window.panel.paragraphStyles" => color_picker::Kind::Paragraph,
         _ => return None,
     };
-    let style = params.get("options").and_then(Value::as_u64)?;
+    let style = params.get("options").filter(|value| !value.is_null())?;
     if !matches!(crate::panel_docking::show_param(params), Ok(None | Some(true))) {
         return None;
     }
+    let Some(style) = style.as_u64() else { return Some(Err("options must be the id of a style".into())) };
+    let was_open = options_dialog::current(app).is_some();
     let opened = u32::try_from(style).map_err(|_| format!("no such {} style", kind.name())).and_then(|style| options_dialog::open_kind(app, kind, style));
-    Some(opened.and_then(|dialog| {
-        let visible = crate::panel_docking::show_panel(app, kind.panel(), Some(true))?;
-        Ok(json!({ "visible": visible, "dialog": dialog.value().to_string() }))
+    Some(opened.and_then(|dialog| match crate::panel_docking::show_panel(app, kind.panel(), Some(true)) {
+        Ok(visible) => Ok(json!({ "visible": visible, "dialog": dialog.value().to_string() })),
+        Err(error) => {
+            // The reply names no dialog, so a dialog this call opened does not stay open behind the error.
+            if !was_open {
+                options_dialog::abandon(app);
+            }
+            Err(error)
+        }
     }))
 }
 

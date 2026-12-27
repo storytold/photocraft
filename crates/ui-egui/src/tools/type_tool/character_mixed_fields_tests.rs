@@ -178,6 +178,37 @@ mod pending_style_preview {
     }
 
     #[test]
+    fn a_pending_typing_size_does_not_show_over_a_preview() {
+        let (mut app, layers, style) = app();
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer: layers[1],
+            document: None,
+            caret: 2,
+            anchor: 2,
+            session: "preview-drops-pending".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
+        let inherited = character_values(&app).size;
+        assert!(crate::type_tool::step_bare_caret_size(&mut app, "type.increaseSize"));
+        assert_ne!(character_values(&app).size, inherited, "a size is pending");
+        let preview = pending(&mut app, style, json!({"kerning": "Optical", "size_pt": 20.0}));
+        let values = character_values_in(&app, Some(&preview));
+        assert_eq!(values.kerning, Some(Kerning::Optical), "the previewed value");
+        assert_eq!(values.size, inherited, "OK would end the pending typing size, so the preview shows the text's own");
+    }
+
+    #[test]
+    fn pending_opentype_features_show_over_the_selected_layer() {
+        let (mut app, _, style) = app();
+        assert!(!character_values(&app).opentype.contains(&"frac"));
+        let preview = pending(&mut app, style, json!({"features": [{"tag": "frac", "value": 1}]}));
+        assert!(character_values_in(&app, Some(&preview)).opentype.contains(&"frac"), "the button shows the pending style");
+        assert!(!character_values(&app).opentype.contains(&"frac"), "the document has not changed");
+    }
+
+    #[test]
     fn pending_japanese_toggle_shows_over_the_selected_layers() {
         let (mut app, _, style) = app();
         let preview = pending(&mut app, style, json!({"language": "ja-JP", "features": [{"tag": "hkna", "value": 1}]}));

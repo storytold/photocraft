@@ -375,8 +375,18 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             let mut imported = load_items(items.clone());
             imported.execute("actions.setHistory", json!({"singleState": single_state})).unwrap();
             imported.actions_mut().list.set_step(0, 10, false).unwrap();
+            // Solarize is refused in Lab, as in the reference (#30264): that playback leaves its step out.
+            let solarize = fixtures().len() + 1; // after the fixtures and Find Edges
+            if mode == "lab" {
+                imported.actions_mut().list.set_step(0, solarize, false).unwrap();
+            }
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
             let steps = imported.actions().list.actions()[0].steps.clone();
+            // Extrude is refused in these documents (#29824).
+            let refused = steps.iter().position(|step| step.command == "filter.stylize.extrude" && (depth > 8 || mode == "lab"));
+            if let Some(index) = refused {
+                imported.actions_mut().list.set_step(0, index, false).unwrap();
+            }
             let mut direct = crate::session();
             for s in [&mut imported, &mut direct] {
                 prepare_pattern(s, depth, mode);
@@ -386,9 +396,9 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             let history = imported.active().unwrap().history.past_len();
             let result = imported.execute("actions.play", json!({"action":"A"})).unwrap();
             assert!(result.get("failed").is_none(), "{depth}/{mode}: {result}");
-            assert_eq!(result["ran"], 11);
+            assert_eq!(result["ran"], 11 - usize::from(mode == "lab") - usize::from(refused.is_some()));
             for (index, ActionStep { command: id, params }) in steps.into_iter().enumerate() {
-                if index != 10 {
+                if index != 10 && !(mode == "lab" && index == solarize) && Some(index) != refused {
                     direct.execute(&id, params).unwrap();
                 }
             }

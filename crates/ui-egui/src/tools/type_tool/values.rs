@@ -17,12 +17,16 @@ use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
 use photocraft_doc::Document;
 use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
+use photocraft_engine::type_extra_cmds::{feature_on, feature_on_at};
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force, in_force_in};
-use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
+use super::defaults::{
+    apply, default_styles, formatting_params, formatting_targets, open_color_picker, shown_scale, style_for_family, target, target_doc, target_text,
+};
+use super::editing::name_edit_history;
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at_in};
-use super::panel::{opentype_command, toggle_opentype};
+use super::panel::{OPENTYPE_BUTTONS, opentype_command, toggle_opentype};
 use super::{LayerId, PhotocraftApp, byte_of, json, text_layer};
 use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, digit_name, paragraph_values as style_paragraph_values};
 
@@ -128,7 +132,7 @@ fn runs_at_target(app: &PhotocraftApp, preview: Option<&Document>) -> Option<Tar
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
         let (mut c, p) = styles_at_in(doc, app)?;
-        // The pending typing style was taken from the document, and a committed change drops it: a preview shows its own.
+        // A preview shows what OK leaves. OK edits the document, which ends the pending typing style as a whole.
         if preview.is_none() {
             super::insertion_style::shown(app, &mut c);
         }
@@ -380,8 +384,21 @@ fn shown_character_values(app: &PhotocraftApp, preview: Option<&Document>, chars
     });
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
-    // The tool defaults have no layer transform.
+    // Each button shows what its Type › OpenType row shows, also where the runs differ. In a text edit that is the first
+    // of `chars`, at a caret the caret's style as in the other controls; without a layer it is new type's.
     let in_force = in_force_in(app, preview);
+    let as_rows = app.ui.text_edit.is_none() && !in_force;
+    // The menu reads the document; over a preview the same run, the target layer's first, is read from the preview.
+    let previewed = preview.filter(|doc| target_doc(app).is_some_and(|st| st.doc.id == doc.id));
+    let previewed = previewed.and_then(|doc| target(app).and_then(|(id, _)| text_layer(doc, LayerId(id))));
+    let row = |tag: &str, id: &str| match previewed {
+        _ if !as_rows => None,
+        Some(t) => Some(feature_on_at(t, 0, tag)),
+        None => crate::view_cmds::checked(app, id),
+    };
+    let in_style = |tag: &str| chars.first().is_some_and(|style| feature_on(style, tag));
+    v.opentype = OPENTYPE_BUTTONS.iter().filter(|&&(tag, id, _)| row(tag, id).unwrap_or_else(|| in_style(tag))).map(|&(tag, _, _)| tag).collect();
+    // The tool defaults have no layer transform.
     let k = if in_force { 1.0 } else { shown_scale(app) };
     // While a box over several layers is open, the size follows it (#25390); the leading was not measured there.
     let size_k = shown_scale_in_box(app).filter(|_| !in_force).unwrap_or(k);
@@ -416,25 +433,29 @@ pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
 /// installed fonts keeps the plain names (not measured), as do the tool defaults and the wait for the font scan.
 ///
 /// Read every frame, so it never waits for the shared text engine: while a background job sets type with it (the
-/// Free Transform box's sharpened type, #25135), the answer last read for the same styles and fonts stands.
+/// Free Transform box's sharpened type, #25135), the answer last read for the same styles and fonts stands. A preview's
+/// answer is kept beside the document's: both are read in one frame.
 fn fonts_missing(app: &PhotocraftApp, preview: Option<&Document>, chars: &[CharStyle]) -> bool {
+    /// The font generation, the styles asked about and the answer.
+    type Answer = (u64, Vec<CharStyle>, bool);
     thread_local! {
-        static LAST: std::cell::RefCell<Option<(u64, Vec<CharStyle>, bool)>> = const { std::cell::RefCell::new(None) };
+        static LAST: std::cell::RefCell<[Option<Answer>; 2]> = const { std::cell::RefCell::new([None, None]) };
     }
     if target(app).is_none() || in_force_in(app, preview) {
         return false;
     }
+    let at = usize::from(preview.is_some());
     let Some(engine) = photocraft_text::try_shared() else { return false };
     let generation = photocraft_text::fonts::shared_generation();
     let mut engine = match engine.try_lock() {
         Ok(engine) => engine,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
-            return LAST.with_borrow(|last| last.as_ref().is_some_and(|(g, styles, missing)| *g == generation && styles == chars && *missing));
+            return LAST.with_borrow(|last| last.iter().flatten().any(|(g, styles, missing)| *g == generation && styles == chars && *missing));
         }
     };
     let missing = chars.iter().all(|c| photocraft_engine::type_extra_cmds::style_font_missing(&mut engine.fonts, c));
-    LAST.with_borrow_mut(|last| *last = Some((generation, chars.to_vec(), missing)));
+    LAST.with_borrow_mut(|last| last[at] = Some((generation, chars.to_vec(), missing)));
     missing
 }
 
@@ -518,13 +539,14 @@ pub(crate) fn point_text(app: &PhotocraftApp) -> bool {
     })
 }
 
-/// The target's orientation, else the tool's. The Horizontal Type Mask tool is horizontal.
+/// The target's orientation, else the tool's. The Horizontal Type Mask tool is horizontal over a selected type layer,
+/// but shows the text it edits as it runs, so the orientation button can turn a mask back (#34015).
 pub(crate) fn orientation(app: &PhotocraftApp) -> TextOrientation {
-    let vertical = app.ui.tool != crate::state::Tool::HorizontalTypeMask
-        && match target_text(app) {
-            Some(t) => t.orientation == photocraft_doc::text::Orientation::Vertical,
-            None => app.ui.tool.is_vertical_type(),
-        };
+    let tool_decides = app.ui.tool == crate::state::Tool::HorizontalTypeMask && app.ui.text_edit.is_none();
+    let vertical = match target_text(app).filter(|_| !tool_decides) {
+        Some(t) => t.orientation == photocraft_doc::text::Orientation::Vertical,
+        None => app.ui.tool.is_vertical_type(),
+    };
     if vertical { TextOrientation::Vertical } else { TextOrientation::Horizontal }
 }
 
@@ -817,6 +839,11 @@ fn remember_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
     }
     let o = &mut app.ui.tool_options;
     if let Some(v) = props.get("font").and_then(serde_json::Value::as_str) {
+        // A family set without a style (a name typed into the Character panel's font field) keeps
+        // the tool's style only where the family has it.
+        if props.get("fontStyle").is_none() {
+            o.type_style = style_for_family(v, &o.type_style);
+        }
         o.type_font = v.into();
     }
     if let Some(v) = props.get("fontStyle").and_then(serde_json::Value::as_str) {
@@ -856,11 +883,37 @@ fn run_command(app: &mut PhotocraftApp, id: &str) {
     }
 }
 
+/// A click on an alignment or direction button that every paragraph `type.setStyle` would style already has: it
+/// records no history state (#31464). Mixed paragraphs or layers still get the change. Without a type target the
+/// click sets the tool defaults, which records nothing anyway.
+pub(super) fn presses_the_shown_paragraph_button(app: &PhotocraftApp, props: &serde_json::Value) -> bool {
+    if !(only_key(props, "align") || only_key(props, "direction")) || formatting_params(app).is_none() {
+        return false;
+    }
+    let targets = formatting_targets(app);
+    // Without a layer to compare the command runs and reports why it cannot.
+    !targets.is_empty()
+        && targets.into_iter().all(|(t, range)| {
+            let (a, b) = range.map_or((0, t.text.len()), |[a, b]| (byte_of(&t.text, a), byte_of(&t.text, b)));
+            // The engine's own walk over the paragraphs, on a copy, so both agree on which ones the click reaches.
+            let changes = std::cell::Cell::new(false);
+            photocraft_engine::type_cmds::style_paragraphs(&mut t.clone(), a, b, &|style| {
+                let mut styled = style.clone();
+                photocraft_engine::type_cmds::apply_para_props(&mut styled, props);
+                changes.set(changes.get() || styled != *style);
+            });
+            !changes.get()
+        })
+}
+
 fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
     for (step, key) in pending {
         match step {
             Step::Style(props) => {
                 remember_defaults(app, &props);
+                if presses_the_shown_paragraph_button(app, &props) {
+                    continue;
+                }
                 if let Some(family) = props.get("font").and_then(serde_json::Value::as_str) {
                     photocraft_text::served::request(family);
                 }
@@ -895,12 +948,18 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
     super::options_bar::finish_size_gestures(app, events);
 }
 
-/// Applies the Paragraph controls' events in order, one history step per gesture.
+/// Applies the Paragraph controls' events in order, one history step per gesture. In an edit of an existing
+/// type layer they are part of its one Edit Type Layer state, also when they open it (#31465).
 pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEvent<ParagraphChange>]) {
     begin_gestures(app, events);
     let mut pending = Vec::new();
     collect(&mut pending, events, paragraph_step);
+    // Runs every frame: only a change names the edit's state.
+    let changes = !pending.is_empty();
     run(app, pending);
+    if changes {
+        name_edit_history(app);
+    }
     finish_gestures(app, events);
 }
 
@@ -965,3 +1024,11 @@ mod character_panel_super_sub_tests;
 #[cfg(test)]
 #[path = "character_mixed_fields_tests.rs"]
 mod character_mixed_fields_tests;
+
+#[cfg(test)]
+#[path = "paragraph_panel_pressed_alignment_tests.rs"]
+mod paragraph_panel_pressed_alignment_tests;
+
+#[cfg(test)]
+#[path = "paragraph_edit_history_name_tests.rs"]
+mod paragraph_edit_history_name_tests;
