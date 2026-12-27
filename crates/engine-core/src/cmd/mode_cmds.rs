@@ -882,17 +882,32 @@ pub(crate) fn forget_bitmap_dialog_seed(id: &str, params: &mut Value) {
     }
 }
 
-fn bitmap(s: &mut Session, p: &Value) -> Result<Value> {
+/// The grain seed a Bitmap call names (its `seed`, else the dialog's): `None` when it names none. Only Diffusion
+/// Dither has grain, so the other methods ignore the key and a bad value there is no error.
+fn bitmap_given_seed(p: &Value) -> Result<Option<u32>> {
+    if str_or(p, "method", "diffusion") != "diffusion" {
+        return Ok(None);
+    }
     let given = |key: &str| p.get(key).filter(|value| !value.is_null());
-    let seed = match given("seed").or_else(|| given(BITMAP_DIALOG_SEED)) {
-        // Only Diffusion Dither has grain; the other methods ignore the key.
-        _ if str_or(p, "method", "diffusion") != "diffusion" => 0,
-        None => crate::filters_ext::fresh_seed(),
-        Some(value) => value
-            .as_f64()
-            .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))
-            .ok_or_else(|| bad("image.mode.bitmap", "seed must be an unsigned 32-bit integer"))? as u32,
-    };
+    given("seed")
+        .or_else(|| given(BITMAP_DIALOG_SEED))
+        .map(|value| {
+            value
+                .as_f64()
+                .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))
+                .map(|n| n as u32)
+                .ok_or_else(|| bad("image.mode.bitmap", "seed must be an unsigned 32-bit integer"))
+        })
+        .transpose()
+}
+
+/// Refuses a bad Bitmap seed before dispatch drops a floating selection, so a refused call leaves it floating.
+pub(crate) fn bitmap_seed_refusal(p: &Value) -> Result<()> {
+    bitmap_given_seed(p).map(|_| ())
+}
+
+fn bitmap(s: &mut Session, p: &Value) -> Result<Value> {
+    let seed = if str_or(p, "method", "diffusion") == "diffusion" { bitmap_given_seed(p)?.unwrap_or_else(crate::filters_ext::fresh_seed) } else { 0 };
     bitmap_in_bands(s, p, 0, seed)
 }
 
@@ -1143,7 +1158,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.bitmap",
             "Bitmap…",
             ["Image", "Mode"],
-            r##"{"resolution":1..30000=document,"method":"diffusion|threshold|pattern|halftone|customPattern"="diffusion","seed":u32,"frequency":1..999=53,"angle":-180..180=45,"shape":"round|ellipse|line|square|diamond|cross"="round","pattern":id|name=Patterns panel selection} (resolution: Output in pixels/inch, resamples first; seed: Diffusion Dither, fresh when omitted; frequency/angle/shape: Halftone Screen, frequency in lines/inch; pattern: Custom Pattern; flattens)"##,
+            r##"{"resolution":1..30000=document,"method":"diffusion|threshold|pattern|halftone|customPattern"="diffusion","seed":u32?,"frequency":1..999=53,"angle":-180..180=45,"shape":"round|ellipse|line|square|diamond|cross"="round","pattern":id|name=Patterns panel selection} (resolution: Output in pixels/inch, resamples first; seed: Diffusion Dither, fresh when omitted; frequency/angle/shape: Halftone Screen, frequency in lines/inch; pattern: Custom Pattern; flattens)"##,
             |s| mode_is_not_gray16(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale image (Image › Mode › Grayscale first)"),
             bitmap
         ),

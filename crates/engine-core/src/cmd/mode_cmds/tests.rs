@@ -580,6 +580,24 @@ fn clearing_color_table_transparency_restores_indexed_pixels() {
     assert_eq!(restored, [0.0, 0.0, 1.0, 1.0]);
 }
 
+/// A bad `seed` is refused before dispatch drops a floating selection: no History step, the piece still floats.
+#[test]
+fn a_bad_bitmap_seed_leaves_a_floating_selection_floating() {
+    let mut s = session(32, 32, 8, "rgb");
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let before = s.active().unwrap().history.past_len();
+    for seed in [json!(-1), json!(1.5), json!(4294967296u64), json!("7")] {
+        let error = s.execute("image.mode.bitmap", json!({"method": "diffusion", "seed": seed})).expect_err("a bad seed is refused").to_string();
+        assert!(error.contains("seed must be an unsigned 32-bit integer"), "{seed}: {error}");
+        assert_eq!(s.active().unwrap().history.past_len(), before, "{seed}: no history state");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{seed}: the piece still floats");
+    }
+    // The other methods ignore the key.
+    s.execute("image.mode.bitmap", json!({"method": "threshold", "seed": -1})).unwrap();
+}
+
 #[test]
 fn bitmap_methods_need_grayscale() {
     let mut s = session(32, 32, 8, "rgb");
