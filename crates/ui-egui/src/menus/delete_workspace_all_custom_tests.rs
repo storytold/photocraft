@@ -63,8 +63,11 @@ fn the_entry_needs_a_saved_workspace_other_than_the_current_one() {
     let mut app = app(&["Current"]);
     // The built-in workspaces can still be deleted, so the list opens.
     let dialog = invoke(&mut app, json!({})).unwrap()["dialog"].clone();
-    let refused = control(&mut app, "ui.dialog.set", json!({"dialog": dialog, "field": "all", "value": true})).unwrap_err();
-    assert!(!refused.to_string().contains("unknown"), "the entry is there, greyed: {refused}");
+    // The field is there only while the list has the entry; greyed, it cannot be picked.
+    let all = |app: &PhotocraftApp| app.framework.dialogs.open_dialogs()[0].fields.as_ref().and_then(|fields| fields.get("all").cloned());
+    assert_eq!(all(&app), Some(json!(false)));
+    assert!(control(&mut app, "ui.dialog.set", json!({"dialog": dialog, "field": "all", "value": true})).is_err());
+    assert_eq!(all(&app), Some(json!(false)));
 }
 
 /// Confirms Delete Workspace… with All Saved Workspaces picked.
@@ -100,7 +103,7 @@ fn the_policy_judges_ok_and_yes_as_deleting_all() {
 #[test]
 fn the_command_deletes_all_without_a_question() {
     let mut app = app(&["First", "Second", "Current"]);
-    for refused in [json!({"all": "yes"}), json!({"all": true, "name": "First"})] {
+    for refused in [json!({"all": "yes"}), json!({"all": true, "name": "First"}), json!({"all": true, "name": ""})] {
         assert!(invoke(&mut app, refused).is_err());
     }
     assert_eq!(saved(&app).len(), 3);

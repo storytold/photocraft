@@ -842,7 +842,7 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
             return Some(Err("`all` must be true or false".into()));
         }
         if flag("all") {
-            if name.is_some_and(|name| !name.is_empty()) {
+            if name.is_some() {
                 return Some(Err("give `name` or `all`, not both".into()));
             }
             let ids: Vec<String> = other_saved(&app.workspaces.set).map(|w| w.id.clone()).collect();
