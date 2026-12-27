@@ -772,10 +772,16 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
 /// mask, alpha channel or Quick Mask keeps taking it: the reference was not measured there.
 fn difference_clouds_refused(s: &Session, id: &str, params: &Value) -> bool {
     const DIFFERENCE_CLOUDS: &str = "filter.render.differenceClouds";
-    matches!(id, DIFFERENCE_CLOUDS | "filter.lastFilter")
-        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Lab)
-        && channel_cmds::gray_target(params).is_none()
-        && (id == DIFFERENCE_CLOUDS || crate::filters::last_filter(s).is_some_and(|(last, _)| last == DIFFERENCE_CLOUDS))
+    if !matches!(id, DIFFERENCE_CLOUDS | "filter.lastFilter") || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Lab) {
+        return false;
+    }
+    if id == DIFFERENCE_CLOUDS {
+        return channel_cmds::gray_target(params).is_none();
+    }
+    // A repeat is redirected before dispatch, so resolve the target as the repeated filter does: a shown filter mask
+    // is followed by Difference Clouds but not by Last Filter.
+    crate::filters::repeat_last_filter(s, id, params)
+        .is_some_and(|(filter, p)| filter == DIFFERENCE_CLOUDS && channel_cmds::gray_target(&channel_cmds::inject_target(s, DIFFERENCE_CLOUDS, p)).is_none())
 }
 
 #[cfg(test)]

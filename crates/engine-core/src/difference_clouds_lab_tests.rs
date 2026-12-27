@@ -52,6 +52,21 @@ fn last_filter_follows_the_filter_it_repeats_and_the_mode() {
     s.execute(LAST, json!({})).unwrap();
 }
 
+/// Last Filter is redirected to Difference Clouds, which edits a shown smart filter mask (Last Filter itself doesn't
+/// follow it): the menu admits the repeat as the dispatch does.
+#[test]
+fn last_filter_is_admitted_for_a_shown_smart_filter_mask() {
+    let mut s = session("rgb", 8);
+    s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+    s.execute(DIFFERENCE, json!({"seed": 1})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("setup", |doc, _| crate::smart_cmds::filter_mask_surface(doc, id).map(|_| ())).unwrap();
+    s.execute("image.mode.lab", json!({})).unwrap();
+    refused(&mut s, LAST, json!({}));
+    s.execute("view.layerMask", json!({"mode": "gray", "mask": "filter"})).unwrap();
+    assert_eq!(s.disabled_reason(LAST), None);
+}
+
 #[test]
 fn a_targeted_layer_mask_and_the_other_modes_keep_it() {
     let mut s = session("lab", 8);
