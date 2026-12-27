@@ -81,9 +81,16 @@ fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
 
 /// The Properties panel's Reset for an adjustment layer: the `layer.setAdjustment` params.
 /// Color Balance resets all three tones and selects Midtones, keeping Preserve Luminosity.
+/// Vibrance first returns to the settings the panel found, within the edit's history step (#28971).
 /// Other kinds go to the defaults for the document's mode.
 pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Value {
     let kind = photocraft_engine::commands::adjustment_kind(adj);
+    if let Some(found) = crate::adjustment_bottom_row::vibrance_found(app, id, adj) {
+        let mut params = adjust_params::to_params(found);
+        params["layer"] = json!(id.0);
+        params["coalesce"] = json!(layer_key(app, id, kind));
+        return params;
+    }
     let mode = app.session.active().map_or(ColorMode::Rgb, |s| s.doc.mode);
     let mut params = if kind == "gradientMap"
         && mode == ColorMode::Rgb
