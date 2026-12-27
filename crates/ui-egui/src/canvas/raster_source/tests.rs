@@ -491,6 +491,81 @@ fn channel_views_live_stroke_then_escape(tool: crate::state::Tool, kept: bool) {
     }
 }
 
+/// A Move drag of a layer as large as an 8 MP document, a Threshold layer on top or none: is the part in view drawn
+/// reduced, with the layer where it was dragged, and the document itself again after the release?
+#[test]
+fn a_costly_drag_shows_the_view_reduced_until_the_release() {
+    use crate::canvas::testing;
+    let m = egui::Modifiers::NONE;
+    for (threshold, zoom) in [(false, None), (false, Some(1.0)), (true, None)] {
+        let case = format!("threshold {threshold}, zoom {zoom:?}");
+        let mut app = app_with(4000, 2000, "white");
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 1800, "y": 0, "width": 2200, "height": 2000})).unwrap();
+        app.run("edit.fill", json!({"color": [1.0, 0.0, 0.0, 1.0]})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        if threshold {
+            let layer = app.session.active().unwrap().active_layer.unwrap();
+            app.run("layer.newAdjustmentLayer.threshold", json!({})).unwrap();
+            app.run("layer.select", json!({"layer": layer.0})).unwrap();
+        }
+        app.ui.tool = crate::state::Tool::Move;
+        app.ui.extras.snap = false;
+        app.ui.view.show.smart_guides = false;
+        testing::open_fitted(&mut app);
+        testing::shown(&mut app);
+        if let Some(zoom) = zoom {
+            app.ui.views[0].zoom = zoom;
+            testing::shown(&mut app);
+        }
+        let ctx = app.ctx().clone();
+        // The composite's size, and whether it is white at two document points in view, 100 pixels apart.
+        let look = |app: &mut PhotocraftApp| {
+            let shown = testing::view(app).map(|view| (app.ui.views[0].zoom, crate::canvas::textures::visible_doc_rect(&view)));
+            let source = CompositePrep::in_view(app, &ctx, 0, None, None, shown).unwrap().source(app);
+            let (size, b) = (source.size(), source.bounds());
+            let at = |x: i32| {
+                let x = i64::from(x - b.x0) * i64::from(size.width) / i64::from(b.width());
+                let y = i64::from(1000 - b.y0) * i64::from(size.height) / i64::from(b.height());
+                read(&source, PixelRect::new(x as i32, y as i32, x as i32 + 1, y as i32 + 1), 1).pixels[0] == Color32::WHITE
+            };
+            (size, [at(1950), at(2050)])
+        };
+        let document = PixelSize::new(4000, 2000);
+        assert_eq!(look(&mut app), (document, [false, false]), "{case}: before the drag");
+        testing::press(&mut app, [2000.0, 1000.0], m);
+        assert_eq!(look(&mut app).0, document, "{case}: a press changes nothing");
+        // The layer's left edge goes from 1800 to 2000.
+        testing::move_to(&mut app, [2100.0, 1000.0], m);
+        testing::move_to(&mut app, [2200.0, 1000.0], m);
+        let (size, white) = look(&mut app);
+        assert_eq!(white, [true, false], "{case}: the layer is where it was dragged");
+        if threshold {
+            assert_eq!(size, document, "{case}: Threshold needs the document's own pixels");
+        } else {
+            assert!(size.width < 1500 && size.height < 1500, "{case}: about the size of the window, not {size:?}");
+            let mut revision = |zoom| {
+                let shown = Some((zoom, DRect::new(0, 0, 4000, 2000)));
+                CompositePrep::in_view(&mut app, &ctx, 0, None, None, shown).unwrap().source(&app).revision()
+            };
+            assert_ne!(revision(0.5), revision(0.25), "{case}: the same area at another size");
+            let part_size = |app: &mut PhotocraftApp| {
+                let shown = Some((0.5, DRect::new(0, 0, 4000, 2000)));
+                CompositePrep::in_view(app, &ctx, 0, None, None, shown).unwrap().source(app).size()
+            };
+            assert_eq!(part_size(&mut app), PixelSize::new(2000, 1000), "{case}: square pixels at 50 %");
+            // A pixel twice as wide is one device pixel wide at 50 %: nothing to average away.
+            app.ui.view.pixel_aspect = "anamorphic2To1".into();
+            app.ui.view.pixel_aspect_correction = true;
+            assert!(app.ui.view.display_aspect() >= 2.0, "{case}: the ratio is on");
+            assert_eq!(part_size(&mut app), PixelSize::new(4000, 2000), "{case}: wide pixels at 50 %");
+            app.ui.view.pixel_aspect_correction = false;
+        }
+        testing::release(&mut app, [2200.0, 1000.0], m);
+        assert_eq!(look(&mut app), (document, [true, false]), "{case}: after the release");
+    }
+}
+
 mod gpu_tests {
     use super::*;
 
@@ -526,4 +601,41 @@ mod gpu_tests {
         assert_ne!(overlay, overlay_before, "the overlay shows the live preview");
         assert_eq!(composite, composite_before, "the composite shows the document");
     }
+}
+
+/// Other baked cells (another zoom) mix into the composite the source kept instead of compositing again, and what they
+/// mix into follows the edits, whether or not a read saw them.
+#[test]
+fn other_cells_mix_into_the_kept_composite_and_follow_edits() {
+    let mut app = app_with(16, 8, "transparent");
+    let ctx = app.ctx().clone();
+    let whole = PixelRect::new(0, 0, 16, 8);
+    let cells = |zoom: f64| {
+        let view = craft::behavior::CanvasView::new(egui::Rect::ZERO, Default::default(), zoom);
+        BakedChecker::of(&view, 1.0, 8.0, [[255; 3], [204; 3]])
+    };
+    let prep = |app: &mut PhotocraftApp, zoom: f64, keep: bool| CompositePrep::over_checker(app, &ctx, 0, None, None, cells(zoom), keep).unwrap();
+    let kept = |app: &mut PhotocraftApp, zoom: f64| read(&prep(app, zoom, true).source(app), whole, 1).pixels;
+    let fresh = |app: &mut PhotocraftApp, zoom: f64| read(&prep(app, zoom, false).source(app), whole, 1).pixels;
+    let fill = |app: &mut PhotocraftApp, x: i32, color: &str| {
+        app.run("select.rect", json!({"x": x, "y": 1, "width": 3, "height": 3})).unwrap();
+        app.run("edit.fill", json!({"color": color, "opacity": 50})).unwrap();
+    };
+
+    kept(&mut app, 1.0);
+    let other = prep(&mut app, 2.0, true);
+    let source = other.source(&app);
+    let area = photocraft_geom::Rect::new(0, 0, 16, 8);
+    assert!(source.unmixed.unwrap().lock().unwrap().copy(area, 1).is_some(), "the other cells need no new composite");
+
+    fill(&mut app, 2, "#ff0000");
+    assert_eq!(kept(&mut app, 2.0), fresh(&mut app, 2.0), "an edit no read followed");
+
+    let before = prep(&mut app, 2.0, true).source(&app).revision();
+    fill(&mut app, 9, "#0000ff");
+    let next = prep(&mut app, 2.0, true);
+    let source = next.source(&app);
+    let damage = source.damage(before).expect("the edit's damage is known");
+    read(&source, damage, 1);
+    assert_eq!(kept(&mut app, 4.0), fresh(&mut app, 4.0), "an edit read as damage");
 }

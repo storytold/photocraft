@@ -55,6 +55,12 @@ pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
     })
 }
 
+/// How far Pinch moves the place a pixel is read from, as a part of its distance `d` from the centre (1 on the edge of
+/// the inscribed ellipse) at Amount 100: a curve through the values measured in the reference application (#31628).
+fn pinch_shift(d: f32) -> f32 {
+    0.795 * (1.0 - d * d).powf(2.05)
+}
+
 pub(crate) fn pinch(src: &Image, out: Rect, ctx: &Ctx, amount: f32) -> Vec<f32> {
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
     let a = (amount / 100.0).clamp(-1.0, 1.0);
@@ -64,10 +70,10 @@ pub(crate) fn pinch(src: &Image, out: Rect, ctx: &Ctx, amount: f32) -> Vec<f32> 
         }
         let (u, v) = ((x - cx) / hx, (y - cy) / hy);
         let r = (u * u + v * v).sqrt();
-        if r >= 1.0 || r <= 0.0 {
+        if r >= 1.0 {
             return (x, y);
         }
-        let k = r.powf(1.0 - a * 0.5) / r;
+        let k = 1.0 + a * pinch_shift(r);
         (cx + u * k * hx, cy + v * k * hy)
     })
 }
