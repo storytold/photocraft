@@ -1995,6 +1995,24 @@ fn revert_reloads_as_one_undoable_step() {
     assert!(s.execute("file.revert", json!({})).is_err());
 }
 
+/// Revert is a history step of its own even when a `coalesce` key matches the edit before it: Undo brings back the
+/// document as it was when Revert ran, not as it was before that edit.
+#[test]
+fn revert_with_the_key_of_the_edit_before_it_is_still_a_step_of_its_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let path = png(&dir, "a.png", 16, 12, "#ff0000");
+    let mut s = crate::session();
+    let bytes = std::fs::read(&path).unwrap();
+    open_bytes_as(&mut s, &path, &bytes, None, Some(path.clone())).unwrap();
+    s.execute("layer.new.layer", json!({"coalesce": "k"})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 2);
+    s.execute("file.revert", json!({"coalesce": "k"})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 1);
+    assert!(s.undo());
+    assert_eq!(doc(&s).layers.len(), 2, "Undo restores the document as it was before Revert");
+}
+
 /// Whether Revert is enabled is asked while menus draw, so it must not ask the disk: a file on a network share that is
 /// off would hold the window. A missing file is refused when Revert runs, before a floating selection drops (#30124).
 #[test]
