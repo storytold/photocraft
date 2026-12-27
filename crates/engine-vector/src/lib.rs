@@ -38,3 +38,5 @@ pub use install::{command_tables, install, register, session};
 
 #[cfg(test)]
 mod character_styles_load_tests;
+#[cfg(test)]
+mod paragraph_styles_load_tests;
