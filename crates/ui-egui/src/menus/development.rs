@@ -5,6 +5,7 @@
 use craft::host::PickRequest;
 use craft::menu::Row;
 use craft::ui::dialog::HostedAlert;
+use photocraft_engine::Session;
 use photocraft_engine::development_record_cmds::{RECORD_COMMANDS, RECORD_EVENTS, RecordKind, STOP, Steps};
 use serde_json::{Value, json};
 
@@ -19,6 +20,8 @@ pub(super) const MENU: &str = "Plugins";
 pub(crate) struct Development {
     /// The developer mode this run of the app started with: a change of the preference shows after a restart.
     mode: Option<bool>,
+    /// Whether the pass that ended last had an automation client's input. Its commands run in the next one.
+    last_pass_client: bool,
     /// The alerts whose opening a recording has, until their closing is reported.
     alerts: Vec<OpenAlert>,
 }
@@ -42,6 +45,18 @@ pub(crate) fn frame_starts(app: &mut PhotocraftApp) {
     app.session.development.client = app.automation_input;
     let mode = developer_mode(app);
     app.development.mode = Some(mode);
+}
+
+/// A pass ended.
+pub(crate) fn pass_ends(app: &mut PhotocraftApp) {
+    app.development.last_pass_client = std::mem::take(&mut app.session.development.client);
+}
+
+/// Runs what the input of the pass before asked for, under that input's origin.
+pub(crate) fn for_last_pass(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp)) {
+    let client = std::mem::replace(&mut app.session.development.client, app.development.last_pass_client);
+    run(app);
+    app.session.development.client = client;
 }
 
 /// After a frame's dialogs ran: reports the alerts that closed, and shows why a recording ended by itself.
@@ -72,6 +87,13 @@ pub(crate) fn alert_opened(app: &mut PhotocraftApp, once: bool, title: Option<&s
     if app.session.record_alert_event(true, title, message) {
         let recording = app.session.development.serial();
         app.development.alerts.push(OpenAlert { recording, once, title: title.map(str::to_owned), message: message.to_owned() });
+    }
+}
+
+impl Development {
+    /// The session, to report what a person's input did in the pass before.
+    pub(crate) fn of_person<'a>(&self, session: &'a mut Session) -> Option<&'a mut Session> {
+        (!self.last_pass_client).then_some(session)
     }
 }
 

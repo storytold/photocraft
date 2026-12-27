@@ -1039,8 +1039,6 @@ pub(crate) fn run_floating_screen_modes(app: &mut PhotocraftApp, ctx: &egui::Con
 /// item alike. The ones app code asked for (`run_view`) never reach the runtime and are journaled when asked.
 /// The screen-mode rows the shell ran go to the shortcut log only.
 pub(crate) fn record_view_commands(app: &mut PhotocraftApp) {
-    // They ran in the pass before, which may have had another's input than this one.
-    let client = std::mem::replace(&mut app.session.development.client, app.framework.delivered_to_client);
     for fired in std::mem::take(&mut app.framework.delivered) {
         match bridge_of(&fired.command) {
             Some((id, Bridged::View(_))) => {
@@ -1055,16 +1053,18 @@ pub(crate) fn record_view_commands(app: &mut PhotocraftApp) {
             _ => {}
         }
     }
-    app.session.development.client = client;
 }
 
 /// Records each chrome toggle a key ran since the last frame as its row of [`RUNTIME_COMMANDS`]: the runtime runs a key's
-/// toggle in its key stage and fires no command for it, and the window's shell hides its panels.
-pub(crate) fn record_chrome_toggles(session: &mut photocraft_engine::Session, ctx: &egui::Context, toggles: &[(egui::ViewportId, ChromeToggle)]) {
+/// toggle in its key stage and fires no command for it, and the window's shell hides its panels. `session` is the one to
+/// report them to, unless a client's input did it.
+pub(crate) fn record_chrome_toggles(mut session: Option<&mut photocraft_engine::Session>, ctx: &egui::Context, toggles: &[(egui::ViewportId, ChromeToggle)]) {
     for (_, toggle) in toggles {
         let row = RUNTIME_COMMANDS.iter().find(|(_, bridged)| matches!(bridged, Bridged::Chrome(command) if command.toggle() == *toggle));
         if let Some((id, _)) = row {
-            session.record_command_event(id);
+            if let Some(session) = session.as_deref_mut() {
+                session.record_command_event(id);
+            }
             record(ctx, id, Outcome::Ran);
         }
     }

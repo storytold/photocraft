@@ -107,6 +107,13 @@ pub(crate) struct Admitted {
     steps: Steps,
 }
 
+/// A replayable command that is written once it has ended ([`Session::hold_shell_step`]).
+#[derive(Clone, Debug)]
+pub struct HeldStep {
+    serial: u64,
+    line: Value,
+}
+
 /// The session's recording to a JSON file, idle until one starts.
 #[derive(Default)]
 pub struct DevelopmentRecorder {
@@ -171,9 +178,18 @@ impl DevelopmentRecorder {
         if let Some(recording) = &mut self.recording
             && let Err(error) = recording.write(line)
         {
-            self.failure = Some(format!("{}: {error}", recording.path));
+            let error = format!("{}: {error}", recording.path);
+            self.fail(error);
             self.recording = None;
         }
+    }
+
+    /// Keeps `error` for [`Self::take_failure`], after one that was not told yet.
+    fn fail(&mut self, error: String) {
+        self.failure = Some(match self.failure.take() {
+            Some(earlier) => format!("{earlier}; {error}"),
+            None => error,
+        });
     }
 
     fn event(&mut self, line: &Value) {
@@ -310,11 +326,17 @@ impl Session {
             }
             // By id, not by place: old states drop off the list, and a non-linear history keeps the later ones in it.
             let added = |state: &u64| was.is_none_or(|(_, _, kept)| !kept.contains(state));
-            for (index, (name, state)) in history.entries().iter().zip(history.row_ids()).enumerate() {
-                if index == past || added(&state) {
-                    lines.push(json!({"event": "history", "id": state, "name": name, "index": index, "document": document.0, "command": id}));
+            let names = history.entries().into_iter().chain(history.redo_labels().map(str::to_owned));
+            let mut current = None;
+            for (index, (name, state)) in names.zip(history.row_ids()).enumerate() {
+                let line = json!({"event": "history", "id": state, "name": name, "index": index, "document": document.0, "command": id});
+                if index == past {
+                    current = Some(line);
+                } else if added(&state) {
+                    lines.push(line);
                 }
             }
+            lines.extend(current);
         }
         lines
     }
@@ -335,6 +357,19 @@ impl Session {
             self.note_recorded_step(id, params);
         } else if self.person_runs() && self.development.steps_are == Steps::Own {
             self.development.write(&json!({"command": id, "params": params}));
+        }
+    }
+
+    /// The step [`Self::record_shell_step`] would write now, for a command that has not ended: an action's Play that waits.
+    pub fn hold_shell_step(&self, id: &str, params: &Value) -> Option<HeldStep> {
+        let admitted = self.admit_recorded().filter(|admitted| admitted.steps == Steps::Own)?;
+        Some(HeldStep { serial: admitted.serial, line: json!({"command": id, "params": params}) })
+    }
+
+    /// The command of `held` ended.
+    pub fn record_held_step(&mut self, held: &HeldStep) {
+        if self.development.serial() == Some(held.serial) {
+            self.development.write(&held.line);
         }
     }
 }
@@ -367,7 +402,7 @@ fn stop(s: &mut Session, _: &Value) -> Result<Value> {
     let (failed, path) = match ended {
         Some((Ok(()), path)) => (false, path),
         Some((Err(error), path)) => {
-            s.development.failure = Some(format!("{path}: {error}"));
+            s.development.fail(format!("{path}: {error}"));
             (true, path)
         }
         None => (true, String::new()),

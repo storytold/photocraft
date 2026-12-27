@@ -141,8 +141,10 @@ impl PhotocraftApp {
             crate::dialogs::filter_preview_worker::discard_closed(self);
             // `fired` and `delivered` come only from the runtime's last pass, so a hidden logic
             // tick finds them taken.
-            crate::shortcut_dispatch::record_view_commands(self);
-            shortcuts::handle(self, ctx);
+            crate::menus::development::for_last_pass(self, |app| {
+                crate::shortcut_dispatch::record_view_commands(app);
+                shortcuts::handle(app, ctx);
+            });
         }
         let arrived: Vec<(String, Vec<u8>)> =
             self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
@@ -395,7 +397,7 @@ impl PhotocraftApp {
             None => {}
         }
         self.automation_input = false;
-        self.session.development.client = false;
+        crate::menus::development::pass_ends(self);
         native_menu::sync(self, &ctx);
     }
 }

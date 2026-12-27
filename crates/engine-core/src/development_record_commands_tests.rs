@@ -113,7 +113,7 @@ fn a_command_is_written_with_the_states_it_added() {
     for _ in 0..3 {
         s.execute(invert, json!({})).unwrap();
     }
-    s.active_mut().unwrap().history.non_linear = true;
+    s.edit_prefs(|p| p.history_options.allow_non_linear_history = true);
     s.execute("history.stepBackward", json!({})).unwrap();
     s.execute("history.stepBackward", json!({})).unwrap();
     s.actions_mut().list.push(Action::new("Twice", vec![ActionStep::new(invert, json!({})), ActionStep::new(invert, json!({}))])).unwrap();
@@ -121,9 +121,9 @@ fn a_command_is_written_with_the_states_it_added() {
     s.execute(RECORD_EVENTS, json!({"path": path.to_str().unwrap()})).unwrap();
     s.execute(invert, json!({})).unwrap();
     let states = s.active().unwrap().history.past_len();
-    s.active_mut().unwrap().history.max_states = states;
+    s.edit_prefs(|p| p.performance.history_states = states as _);
     s.execute("actions.play", json!({"action": "Twice"})).unwrap();
-    assert_eq!(s.active().unwrap().history.past_len(), states, "the oldest states are gone");
+    assert!(s.active().unwrap().history.past_len() < states, "the oldest states are gone");
     s.execute("edit.purge.histories", json!({})).unwrap();
     s.execute(STOP, json!({})).unwrap();
 
@@ -136,12 +136,12 @@ fn a_command_is_written_with_the_states_it_added() {
 #[test]
 fn an_opened_file_is_recorded_with_its_first_state() {
     let dir = tempfile::tempdir().unwrap();
-    let (path, file) = (dir.path().join("Action.json"), dir.path().join("a.psd"));
+    let path = dir.path().join("Action.json");
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    s.execute("file.saveAs", json!({"path": file.to_str().unwrap()})).unwrap();
+    let bytes = photocraft_io::export(&s.active().unwrap().doc, "a.psd", &Default::default()).unwrap().bytes;
     s.execute(RECORD_EVENTS, json!({"path": path.to_str().unwrap()})).unwrap();
-    let source = crate::jobs::OpenSource::Path(file.to_str().unwrap().into());
+    let source = crate::jobs::OpenSource::Bytes(std::sync::Arc::new(bytes));
     let crate::jobs::Started::Job(id) = s.start_open_for_user("a.psd", source).unwrap() else { panic!("it opened inline") };
     s.wait_job(id).unwrap();
     s.execute(STOP, json!({})).unwrap();

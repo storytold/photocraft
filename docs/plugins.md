@@ -45,14 +45,15 @@ JSON array with one object per line:
 
 | Object | When |
 |---|---|
-| `{"command": id, "params": {…}}` | A command finished; `photocraft-cli run` reads this shape. Undo and redo have none. Typing and dragged sliders write one per change. |
+| `{"command": id, "params": {…}}` | A command finished; `photocraft-cli run` reads this shape. Undo, redo and opening a file have none. Typing and dragged sliders write one per change. |
 | `{"event": "command", "command": id}` | You chose an entry of the menu bar or pressed its shortcut, also when the command then fails. Greyed entries, tool keys and right-click menus write none. |
 | `{"event": "history", "id", "name", "index", "document", "command"}` | The document moved to this history state. A file that asks something while it opens writes none for its first state. |
 | `{"event": "alert", "state": "open" or "close", "message", "title"}` | A message alert opened or closed. `title` is missing for some alerts. Questions, files that fail to open and the angle range of the Blur tool write none. |
 
 The `event` objects are only in a recording of the events. What automation clients, scripts and playing actions run is in
-neither file: a Play is one `actions.play`, with a history event for each state it added. A command that still works in the
-background when you stop is left out. The web version can't record.
+neither file: a Play is one `actions.play`, with a history event for each state it added that is still in
+the history. A command that still works in the background when you stop, or an action that still waits, is left out. The
+web version can't record.
 
 ## The sandbox
 

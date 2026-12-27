@@ -136,8 +136,8 @@ fn quitting_ends_the_file() {
     assert!(events(&path).iter().any(|event| event["command"] == "file.new"));
 }
 
-/// A set of two actions, the first of which waits at a step's dialog: two Plays, and what they did to the history. The
-/// step the dialog confirms is the action's own.
+/// A set of two actions, the first of which waits at a step's dialog: two Plays, each after what it did to the history.
+/// The step the dialog confirms is the action's own, and a Play cancelled in its first dialog did nothing.
 #[test]
 fn a_paused_action_is_recorded_as_its_play() {
     use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
@@ -145,7 +145,7 @@ fn a_paused_action_is_recorded_as_its_play() {
     let path = dir.path().join("Action.json");
     let mut app = app(ScriptedFiles::answering([]));
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
-    app.run("edit.fill", json!({"color": "#cc3311"})).unwrap();
+    app.run("filter.noise.addNoise", json!({"amount": 50})).unwrap();
     let mut asks = Action::new("Asks", vec![ActionStep::new("filter.pixelate.crystallize", json!({"cellSize": 5}))]);
     asks.dialogs.insert(0);
     let plain = Action::new("Plain", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
@@ -154,15 +154,49 @@ fn a_paused_action_is_recorded_as_its_play() {
         app.session.actions_mut().list.push(action).unwrap();
     }
     app.run(RECORD_EVENTS, json!({"path": path.to_str().unwrap()})).unwrap();
-    crate::panels::actions::runner::play_targets(&mut app, &[first, first + 1], 0, 0).unwrap();
-    crate::dialogs::testing::show(&mut app);
-    let dialog = crate::new_layer_ui::testing::top(&app);
-    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    let ctx = app.ctx().clone();
+    for confirmed in [false, true] {
+        crate::panels::actions::runner::play_targets(&mut app, &[first, first + 1], 0, 0).unwrap();
+        crate::dialogs::testing::show(&mut app);
+        let dialog = crate::new_layer_ui::testing::top(&app);
+        if confirmed {
+            crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+        } else {
+            crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+        }
+    }
     app.run(STOP, json!({})).unwrap();
 
     let events = events(&path);
     let played: Vec<_> = events.iter().filter(|event| event["command"] != STOP).collect();
     assert!(played.iter().all(|event| event["command"] == "actions.play"), "{events:?}");
-    let of = |kind: Option<&str>| played.iter().filter(|event| event["event"].as_str() == kind).count();
-    assert_eq!((of(None), of(Some("history"))), (2, 2), "{events:?}");
+    let mut kinds: Vec<_> = played.iter().map(|event| event["event"].as_str().unwrap_or("replayable")).collect();
+    kinds.dedup();
+    assert_eq!(kinds, ["history", "replayable", "history", "replayable"], "{events:?}");
+}
+
+/// Keys that a tool or the options bar takes are reported by PhotoCraft's command, before what it does.
+#[test]
+fn keys_of_a_tool_and_a_bar_are_recorded() {
+    use craft::ui::bars::AlignAction;
+    use craft::ui::runtime::commands::{CommandRef, CommandSet as _, FirePhase, FireSource, Fired};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Action.json");
+    let mut app = app(ScriptedFiles::answering([]));
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [20, 20, 30, 30], "fill": "#ff8000"})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run(RECORD_EVENTS, json!({"path": path.to_str().unwrap()})).unwrap();
+    app.ui.tool = crate::state::Tool::MagneticLasso;
+    for id in ["tools.increaseBrushSize", AlignAction::AlignLeftEdges.id()] {
+        let fired = Fired::new(CommandRef::new(id), FireSource::Key, FirePhase::Press, 0.0);
+        crate::shortcut_dispatch::run_fired(&mut app, &ctx, &[fired]);
+    }
+    app.run(STOP, json!({})).unwrap();
+
+    let events = events(&path);
+    let lines: Vec<_> = events.iter().map(|event| (event["event"].as_str().unwrap_or("replayable"), event["command"].as_str().unwrap())).collect();
+    let align = "layer.align.leftEdges";
+    assert_eq!(lines, [("command", "tools.increaseBrushSize"), ("command", align), ("history", align), ("replayable", align), ("command", STOP)]);
 }

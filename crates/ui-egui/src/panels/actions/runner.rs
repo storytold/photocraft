@@ -6,6 +6,7 @@ use craft::automation::actions::{ActionPlayer, ActionRunner, ActionStep, Playbac
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{FieldValue, HostedCanvasSize, HostedImageSize, HostedParamDialog};
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::development_record_cmds::HeldStep;
 use photocraft_engine::error::AutomationErrorCode;
 use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::{EngineError, Result as EngineResult};
@@ -353,11 +354,20 @@ fn play_owned(
     }
     // The call journaled into a recording while automation's gate is installed marks the recorded
     // action, as the engine's `actions.play` does (the kept gate is already removed).
-    if played.is_ok() {
+    let waits = played.as_ref().ok().and_then(|v| v.get("paused")).and_then(waiting_dialog).and_then(|dialog| paused_token(app, dialog));
+    if played.is_ok() && waits.is_none() {
         actions_cmds::note_automation_step(&mut app.session, "actions.play", params);
     } else {
-        // A refused Play is no command that ran.
+        // A refused Play is no command that ran, and one that waits is written when it ends.
         crate::menus::development::without_steps(app, |app| actions_cmds::note_automation_step(&mut app.session, "actions.play", params));
+    }
+    if let Some(token) = waits {
+        let play = app.session.hold_shell_step("actions.play", params);
+        let ran = played.as_ref().ok().and_then(|v| v.get("ran")).and_then(Value::as_u64).is_some_and(|ran| ran > 0);
+        if let Some(entry) = app.paused_playbacks.paused.get_mut(&token) {
+            let ran = ran || !entry.callers.is_empty();
+            entry.play = play.map(|play| (play, ran));
+        }
     }
     played
 }
@@ -1079,11 +1089,15 @@ pub(crate) fn suspended_guard(app: &PhotocraftApp, id: &str) -> Result<(), Strin
 /// A step dialog's command failed: the action ends there.
 pub fn abandoned(app: &mut PhotocraftApp, token: u64) {
     let paused = app.paused_playbacks.take(token);
-    let record = paused.and_then(|p| {
+    let (record, play) = paused.map_or((None, None), |p| {
         drop(p.history);
-        p.record
+        (p.record, p.play)
     });
     actions_cmds::finish_pending_history(&mut app.session);
+    // Cancelled at its first dialog, the Play did nothing.
+    if let Some((play, true)) = play {
+        app.session.record_held_step(&play);
+    }
     restore_recording(app, record.as_ref());
 }
 
@@ -1176,6 +1190,8 @@ pub(crate) struct PausedPlayback {
     pub(super) kept: bool,
     /// What a step before the pause could not do ([`PausedPlaybacks::warning`]): it belongs to this Play alone.
     warning: Option<String>,
+    /// The Play as a development recording gets it when it ends, and whether a step of it ran.
+    play: Option<(HeldStep, bool)>,
 }
 
 /// The longest caller chain a paused playback keeps; [`actions_cmds::playback_plan`] refuses deeper
@@ -1235,6 +1251,8 @@ pub(crate) struct PausedPlaybacks {
     /// What a step of the running Play could not do, though the step succeeded; a pause takes it along
     /// ([`PausedPlayback::warning`]).
     warning: Option<String>,
+    /// [`PausedPlayback::play`] of the Play that goes on now.
+    play: Option<HeldStep>,
 }
 
 impl PausedPlaybacks {
@@ -1268,6 +1286,7 @@ impl PausedPlaybacks {
                 played: Vec::new(),
                 kept: false,
                 warning: None,
+                play: None,
             },
         );
         self.last
@@ -1386,9 +1405,12 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
         authorize(command, &params).map_err(|error| error.to_string())?;
     }
     let gate = continuation_gate(captured, continuation_gate(saved, service)?)?;
+    let kept = paused.kept && saved.or(service).is_none() && !app.automation_input;
     prepare_history(app, token)?;
     app.session.authorize = gate;
+    app.session.development.kept_gate = kept;
     let result = crate::menus::development::as_played_step(app, |app| app.run(command, params));
+    app.session.development.kept_gate = false;
     app.session.authorize = saved;
     result
 }
@@ -1468,6 +1490,20 @@ fn played_changed(paused: &PausedPlayback, session: &photocraft_engine::Session)
 /// The remaining steps run under the gate the playback paused with, however the dialog was
 /// confirmed: a control request, synthetic Enter or OK, or a click.
 pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
+    app.paused_playbacks.play = app.paused_playbacks.paused.get_mut(&token).and_then(|paused| paused.play.take()).map(|(play, _)| play);
+    let done = go_on(app, token);
+    play_ended(app);
+    done
+}
+
+/// Writes the Play that went on to a development recording, unless it waits again.
+fn play_ended(app: &mut PhotocraftApp) {
+    if let Some(play) = app.paused_playbacks.play.take() {
+        app.session.record_held_step(&play);
+    }
+}
+
+fn go_on(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     let Some(paused) = app.paused_playbacks.take(token) else {
         return Err("this dialog doesn't belong to a paused action".into());
     };
@@ -1546,7 +1582,7 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     app.session.authorize = gate;
     let journal_from = app.session.journal.len();
     app.paused_playbacks.warning = paused.warning.clone();
-    // The Play it goes on with is a step of a development recording already.
+    // A development recording gets the Play it goes on with, not this one.
     let mut played = crate::menus::development::without_steps(app, |app| play_owned(app, &params, owner, inner, &mut PlaybackBudget::new()))
         .map_err(|error| error.to_string());
     let warning = app.paused_playbacks.warning.take();
@@ -1563,6 +1599,7 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
         && let Some(entry) = app.paused_playbacks.paused.get_mut(&token)
         && entry.outermost() == paused.outermost()
     {
+        entry.play = app.paused_playbacks.play.take().map(|play| (play, true));
         entry.then = paused.then.clone();
         entry.ran = paused.ran.saturating_add(own).saturating_add(v.get("ran").and_then(Value::as_u64).unwrap_or(0));
     }
@@ -1584,6 +1621,7 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     {
         let list = app.session.actions().list.actions();
         let rest: Vec<usize> = paused.then.iter().map_while(|then| list.iter().position(|a| a == then)).collect();
+        play_ended(app);
         match play_targets(app, &rest, 0, ran) {
             Ok(Some(mut r)) => {
                 let warning = v["warning"].as_str().map(str::to_owned);
