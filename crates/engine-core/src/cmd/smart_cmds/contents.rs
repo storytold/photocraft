@@ -34,6 +34,9 @@ pub enum Fit {
     /// Keep the placement as it is: the new contents are mapped by the old transform, at their
     /// own pixel size from the source origin.
     None,
+    /// Keep the scale and rotation, and the centre of the frame where it is (Relink to File, #31752). Not offered as
+    /// a `fit`.
+    Centre,
 }
 
 impl Fit {
@@ -64,12 +67,13 @@ pub(super) fn set_source(
     label: &str,
     keep_psd: bool,
     alone: bool,
+    fit: Option<Fit>,
     make: impl FnOnce(&Metadata, &SmartSource) -> Result<SmartSource>,
 ) -> Result<Value> {
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let new = make(&doc.metadata, &smart(doc, id)?.source)?;
-    set_shared_source(s, id, label, keep_psd, new, None, alone)
+    set_shared_source(s, id, label, keep_psd, new, fit, alone)
 }
 
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
@@ -90,7 +94,11 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             let sm = smart(doc, instance)?;
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
             // The frame the replaced contents filled, measured while they are still the source.
-            let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
+            let frame = match fit {
+                Some(Fit::Centre) => shown_frame(doc, sm),
+                _ if fit.is_some() || kept_warp => contents_frame(doc, sm),
+                _ => None,
+            };
             warnings.extend(unreadable_warp_note(doc, instance)?);
             let sm = smart_mut(doc, instance)?;
             sm.source = new.clone();
@@ -101,8 +109,10 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             if !keep_psd {
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             }
-            if let Some(fit) = fit {
-                warnings.extend(fit_replaced_contents(doc, instance, frame, fit)?);
+            match fit {
+                Some(Fit::Centre) => keep_centre(doc, instance, frame)?,
+                Some(fit) => warnings.extend(fit_replaced_contents(doc, instance, frame, fit)?),
+                None => {}
             }
             if kept_warp {
                 warnings.extend(kept_warp_warning(doc, instance, frame)?);
@@ -237,6 +247,33 @@ fn contents_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
     source_box(doc, sm).or_else(|| placed_frame(sm))
 }
 
+/// The frame `sm` shows its contents in. A linked file may have changed or gone since it was read, so the size it had
+/// then counts.
+fn shown_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    match (&sm.source, sm.source_size) {
+        (SmartSource::Linked { .. }, Some(size)) => Some([0.0, 0.0, f64::from(size.width), f64::from(size.height)]),
+        _ => contents_frame(doc, sm),
+    }
+}
+
+/// Moves smart object `id`, whose source was swapped, so that the centre of its contents stays where the centre of
+/// `old`, the frame of the replaced ones, was. Its scale and rotation stay. A warp or perspective wasn't measured: such
+/// a layer keeps its placement, as does one with a frame that can't be measured.
+fn keep_centre(doc: &mut Document, id: LayerId, old: Option<[f64; 4]>) -> Result<()> {
+    let (Some(old), Some(new)) = (old, contents_frame(doc, smart(doc, id)?)) else { return Ok(()) };
+    let sm = smart_mut(doc, id)?;
+    if sm.perspective.is_some() || sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
+        return Ok(());
+    }
+    let centre = |[x0, y0, x1, y1]: [f64; 4]| ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let ((ox, oy), (nx, ny)) = (centre(old), centre(new));
+    let [a, b, c, d, ..] = sm.transform.m;
+    let (dx, dy) = (ox - nx, oy - ny);
+    sm.transform.m[4] += a * dx + c * dy;
+    sm.transform.m[5] += b * dx + d * dy;
+    Ok(())
+}
+
 /// The source-pixel frame a PSD placed layer records for its embedded file.
 fn placed_frame(sm: &SmartObject) -> Option<[f64; 4]> {
     let placed = photocraft_io::smart_map::parse_sold(sm.psd_raw.as_ref()?.as_slice())?;
@@ -269,7 +306,7 @@ fn fit_map(old: [f64; 4], new: [f64; 4], fit: Fit) -> Option<Affine> {
         Fit::Contents => (kx, ky),
         Fit::Cover => (kx.max(ky), kx.max(ky)),
         Fit::Contain => (kx.min(ky), kx.min(ky)),
-        Fit::None => return Some(Affine::IDENTITY),
+        Fit::None | Fit::Centre => return Some(Affine::IDENTITY),
     };
     // Centred on the frame: for `Contents` the slack is zero on both axes.
     let (ex, ey) = ((ow - kx * nw) / 2.0, (oh - ky * nh) / 2.0);

@@ -728,7 +728,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, one_relinkable_smart, |s, p| {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
-            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path }))
+            set_source(s, p, "Relink to File", false, false, Some(Fit::Centre), |_, _| Ok(SmartSource::Linked { path }))
         }),
         spec!(
             "layer.smartObjects.updateModifiedContent",
@@ -803,7 +803,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
                 let p = &selected_target(s, p, is_smart);
                 // The reference names the History state "Convert Smart Object to Linked" (#26923).
-                set_source(s, p, "Convert Smart Object to Linked", false, true, |meta, src| {
+                set_source(s, p, "Convert Smart Object to Linked", false, true, None, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
                     Ok(SmartSource::Linked { path })
@@ -948,6 +948,8 @@ mod menu_lock_all_tests;
 mod psd_embedded_kind_tests;
 #[cfg(test)]
 mod psd_library_link_tests;
+#[cfg(test)]
+mod relink_centre_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
 #[cfg(test)]
