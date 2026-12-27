@@ -36,8 +36,8 @@ fn the_command_says_which_characters_it_refuses_and_keeps_spaces() {
     invoke(&mut app, "window.workspace.select", json!({"name": " Mine "})).unwrap();
     assert_eq!(app.workspaces.set.current, spaced);
     invoke(&mut app, "window.workspace.select", json!({"name": "Mine"})).unwrap();
-    invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": " Mine "})).unwrap();
-    assert_eq!(saved(&app), ["Mine", "a*?\"<>|"], "the one with the spaces is deleted");
+    invoke(&mut app, "window.workspace.deleteWorkspace", json!({"name": " Mine \n"})).unwrap();
+    assert_eq!(saved(&app), ["Mine", "a*?\"<>|"], "the one with the spaces is deleted; a line break at the end is not part of a name");
 }
 
 #[test]
