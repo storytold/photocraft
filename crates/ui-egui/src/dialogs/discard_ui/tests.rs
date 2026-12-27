@@ -566,17 +566,19 @@ fn cancel_after_no_keeps_the_unanswered_documents_and_the_app_open() {
 /// the quit wording, so one answer never reaches the wrong prompt.
 #[test]
 fn quitting_over_a_pending_close_replaces_the_open_question() {
+    use egui_kittest::kittest::Queryable;
     let mut app = app_with_docs(2);
     make_dirty(&mut app, 0);
     make_dirty(&mut app, 1);
     let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
-    assert!(question_open(&h));
+    let asks = |h: &Prompted, when: &str| h.query_all_by_label_contains(when).next().is_some();
+    assert!(question_open(&h) && asks(&h, "before closing"));
     assert!(intercept(h.state_mut(), EXIT, &Value::Null));
     h.run_steps(3);
     assert!(question_open(&h));
     assert_eq!(h.state().discard.as_ref().map(|p| p.id.as_str()), Some(EXIT));
     assert_eq!(docs_left(&h), Some(2));
-    assert!(question_fields(&h).get("applyToAll").is_some(), "the new question counts both documents");
+    assert!(asks(&h, "before quitting") && !asks(&h, "before closing"), "the new question replaced the old one");
 }
 
 /// Beneath the prompt the shortcuts hold their keys, so ⌘D with a selection on the document
@@ -623,15 +625,17 @@ fn saving_from_the_prompt_waits_for_the_save_dialog_then_closes() {
         Ok(())
     }));
     let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
-    // Cancelling the save dialog brings the question back.
+    // Cancelling the save dialog cancels the close (#29996).
     answer(&mut h, "save", false);
     h.run_steps(3);
     assert!(h.state().file_dialog_open());
     assert!(!question_open(&h), "the question waits behind the dialog");
     files.answer(Picked::Cancelled);
     h.run_steps(3);
-    assert_eq!(docs_left(&h), Some(1));
-    assert!(question_open(&h), "the question comes back");
+    assert_eq!(docs_left(&h), None);
+    assert!(!question_open(&h), "the question does not come back");
+    assert!(intercept(h.state_mut(), "file.close", &Value::Null), "closing it again asks again");
+    h.run_steps(3);
     // Saving closes the document.
     answer(&mut h, "save", false);
     h.run_steps(3);
@@ -748,6 +752,12 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
     assert!(h.state().ui.status.contains("file.save"), "status: {:?}", h.state().ui.status);
     assert!(h.state().ui.status_error, "the refusal is shown as an error");
 }
+
+#[path = "../discard_exit_apply_to_all_tests.rs"]
+mod discard_exit_apply_to_all_tests;
+
+#[path = "../close_save_as_cancel_tests.rs"]
+mod close_save_as_cancel_tests;
 
 #[path = "tests/tiff_tests.rs"]
 mod tiff_tests;
@@ -910,9 +920,11 @@ fn prompted_bucket_background_close_waits_for_save_and_keeps_the_mode_when_save_
         assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
         files.answer(Picked::Cancelled);
         h.run_steps(3);
-        assert!(question_open(&h));
+        assert!(!question_open(&h), "the close is cancelled (#29996)");
         assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
         assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
+        assert!(intercept(h.state_mut(), "file.close", &Value::Null));
+        h.run_steps(3);
         answer(&mut h, "save", false);
         h.run_steps(3);
         files.answer(Picked::Paths(vec!["/pics/bucket.psd".into()]));

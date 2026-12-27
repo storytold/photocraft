@@ -330,6 +330,7 @@ impl PhotocraftApp {
         kys_import::offer(&mut app);
         // File › Scripts › Script Events Manager: "Start Application".
         photocraft_engine::automate_cmds::fire_event(&mut app.session, "startApplication");
+        app.apply_picked_preset_captures();
         Box::new(app)
     }
 

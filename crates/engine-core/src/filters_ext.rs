@@ -162,7 +162,7 @@ const PARAMS: &[(&str, Build)] = &[
         max_radius: f(p, "maxRadius", 8.0).clamp(4.0, 127.0),
         angles: [f(p, "channel1", 108.0), f(p, "channel2", 162.0), f(p, "channel3", 90.0), f(p, "channel4", 45.0)],
     }),
-    ("filter.pixelate.crystallize", |p| FilterParams::Crystallize { cell_size: f(p, "cellSize", 10.0).clamp(3.0, 300.0), seed: seed(p) }),
+    ("filter.pixelate.crystallize", |p| FilterParams::Crystallize { cell_size: i(p, "cellSize", 10).clamp(3, 300) as f32, seed: seed(p) }),
     ("filter.pixelate.facet", |_| FilterParams::Facet),
     ("filter.pixelate.fragment", |_| FilterParams::Fragment),
     ("filter.pixelate.mezzotint", |p| FilterParams::Mezzotint { kind: choice(p, "type", "fineDots", MEZZOTINT_TYPES, MezzotintType::FineDots), seed: seed(p) }),
@@ -472,7 +472,11 @@ fn spin_blur(p: &Value) -> FilterParams {
 }
 
 /// Blur Gallery › Path Blur parameters: the listed paths with bounded speeds, or one straight path from the flat params.
+/// An empty list is no path, which blurs nothing (#31526).
 fn path_blur(p: &Value) -> FilterParams {
+    if p.get("paths").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+        return FilterParams::PathBlur { paths: Vec::new() };
+    }
     FilterParams::PathBlur {
         paths: list::<BlurPath>(p, "paths")
             .map(|mut v| {
@@ -744,6 +748,18 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
     let (img, levels) = img.ok_or_else(|| EngineError::Other("the displacement map is empty".into()))?;
     (*map, *map_8bit) = (Some(Arc::new(img)), levels);
     Ok(())
+}
+
+/// Why running Displace with the map [`resolve`] read must stop before it edits anything: a map file
+/// has to be 8 bits per channel (#29512). Only a new run asks this: an open document as the map, and
+/// a smart filter already in a document (its edit and its re-render), take any depth.
+pub(crate) fn displace_map_refusal(fp: &FilterParams, p: &Value) -> Result<()> {
+    match (fp, map_path(p)) {
+        (FilterParams::Displace { map: Some(_), map_8bit: false, .. }, Some(path)) => {
+            Err(EngineError::Other(format!("Displace: the displacement map `{path}` has to be 8 bits per channel")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Displace's params as a request for its map: a map named in them (`mapPath` or `mapDocument`)

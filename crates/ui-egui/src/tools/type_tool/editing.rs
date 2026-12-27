@@ -404,6 +404,27 @@ pub(crate) fn step_char_metric(app: &mut PhotocraftApp, key: &str, by: f32) {
     set_style(app, &ed, range, json!({ key: by, "metricsAsShown": key == "leadingBy" }), false);
 }
 
+/// ⇧⌘Q tracking 0, ⇧⌘X horizontal scale 100 %, ⌥⇧⌘X vertical scale 100 % and ⌥⇧⌘A auto leading (#28588): puts one setting
+/// of the selected characters back to its default; with a bare caret in non-empty text, of the characters typed next.
+/// It shares the typing session's history state.
+pub(super) fn reset_char_setting(app: &mut PhotocraftApp, which: craft::text::ui::editor::CharReset) {
+    use craft::text::ui::editor::CharReset;
+    let (key, value) = match which {
+        CharReset::Tracking => ("tracking", json!(0)),
+        CharReset::HorizontalScale => ("horizontalScale", json!(100)),
+        CharReset::VerticalScale => ("verticalScale", json!(100)),
+        CharReset::Leading => ("leading", json!("auto")),
+        _ => return,
+    };
+    let Some(ed) = app.ui.text_edit.clone() else { return };
+    let Some(range) = format_range(app, &ed) else {
+        super::insertion_style::toggle(app, |_| Some((key, value)));
+        return;
+    };
+    set_style(app, &ed, range, json!({ key: value }), false);
+    name_edit_history(app);
+}
+
 /// The plain ⇧⌥↑/↓ step the editor sends for a selection, in points.
 const SELECTION_BASELINE_STEP: f32 = 2.0;
 
@@ -427,6 +448,21 @@ pub(crate) fn step_bare_caret_size(app: &mut PhotocraftApp, id: &str) -> bool {
         _ => return false,
     };
     super::insertion_style::step_size(app, by)
+}
+
+/// Runs a command that changes no character setting during a text edit, and keeps the font, size and toggles chosen
+/// at a bare caret and not yet typed: the command bumps the document revision, which alone would drop them. A
+/// command that fails leaves the pending choice as it was.
+pub(crate) fn run_keeping_caret_style(app: &mut PhotocraftApp, id: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let kept = super::insertion_style::pending(app).cloned();
+    let before = app.ui.type_insertion_style.take();
+    let result = app.run(id, params);
+    match (&result, kept) {
+        (Ok(_), Some(kept)) => super::insertion_style::rebase(app, kept, &json!({})),
+        (Err(_), _) => app.ui.type_insertion_style = before,
+        _ => {}
+    }
+    result
 }
 
 /// ⌥⇧⌘H: flips Hyphenate for the paragraphs the selection (or the caret) is in: off when all of
