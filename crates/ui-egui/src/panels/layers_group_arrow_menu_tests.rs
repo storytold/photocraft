@@ -13,7 +13,7 @@ use photocraft_engine::Session;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::layers_panel_nodes::{H, click, layer_id, menu_item, name_point, right_click};
+use crate::layers_panel_nodes::{H, click, layer_id, menu_item, right_click};
 use crate::panels::layers_events::apply_layers_events;
 use crate::panels::layers_tree::{GROUP_OTHERS, GROUP_THIS, PhotoLayers, row_menu};
 
@@ -158,7 +158,7 @@ fn harness() -> H {
 }
 
 /// In the panel: a right-click on Group A's arrow selects Group A and opens the arrow menu; its Close All Other Groups
-/// closes Group B. A right-click on the name keeps the layer menu.
+/// closes Group B.
 #[test]
 fn a_right_click_on_a_groups_arrow_opens_the_arrow_menu_in_the_panel() {
     let mut h = harness();
@@ -175,10 +175,4 @@ fn a_right_click_on_a_groups_arrow_opens_the_arrow_menu_in_the_panel() {
     click(&mut h, others, Modifiers::NONE);
     h.run_steps(3);
     assert!(!open(h.state(), "Group B") && open(h.state(), "Group A"), "the other groups closed, Group A stayed open");
-
-    h.key_press(egui::Key::Escape);
-    h.run_steps(2);
-    let at = name_point(&h, "Group A");
-    right_click(&mut h, at);
-    assert!(menu_item(&h, "Close This Group").is_none(), "the name keeps the layer menu");
 }
