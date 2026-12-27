@@ -27,6 +27,8 @@ pub struct ParkedSave {
     /// `file.saveAs` for Save As (#2032), `file.saveACopy` for Save a Copy (#4373), and
     /// `file.save` (with no path) for File › Save writing the document's own file (#3531).
     pub record: &'static str,
+    /// Whether `path` was named for this save, not taken from the document as File › Save does.
+    pub picked: bool,
     /// The format asked about, with what only its answer needs.
     pub format: ParkedFormat,
 }
@@ -92,6 +94,14 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     jpeg_options_ui::poll_estimate(app, ctx);
     let Some(result) = app.framework.dialogs.take::<HostedFormatOptions>() else { return };
     let Some(save) = app.parked_save.take() else { return };
+    if matches!(result, DialogResult::Ok(_))
+        && let Some(refused) = refused(app, &save)
+    {
+        crate::dialogs::save_all::failed(app, save.doc, &refused);
+        app.ui.status = crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &refused)]);
+        app.ui.status_error = true;
+        return;
+    }
     // A mismatched or unknown answer drops the save as a cancel does.
     match result {
         DialogResult::Ok(FormatOptions::Jpeg(options)) if matches!(save.format, ParkedFormat::Jpeg(_)) => jpeg_options_ui::finish(app, ctx, save, options),
@@ -103,6 +113,16 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Save All's own turn came earlier in this pass: a save of its run that the answer just wrote
     // leaves a recording now, before anything else can save.
     crate::dialogs::save_all::note_current_save(app);
+}
+
+/// Why `save` may not write the document's file any more: the document's file is no longer the one parked (another document
+/// was saved over it, or it was given another file), or another document may have been saved over it while the options were open.
+fn refused(app: &PhotocraftApp, save: &ParkedSave) -> Option<String> {
+    let st = app.session.documents().iter().find(|st| st.doc.id == save.doc).filter(|_| !save.picked)?;
+    if st.path.as_deref() != Some(save.path.as_str()) {
+        return Some(tl!("the file being saved is no longer this document's file; save the document again").into());
+    }
+    st.file_in_question.then(|| crate::app::files::FILE_IN_QUESTION.into())
 }
 
 /// The save was canceled: nothing is written.

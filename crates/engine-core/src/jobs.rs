@@ -2146,8 +2146,8 @@ impl Session {
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
         // the canvas, which Trim then refuses (#26687).
         let requires_pixels = crate::filters::requires_pixels(id);
-        // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
-        let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
+        // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
+        let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
         // leaves the document as it was.
         // View edits and geometry commands also validate arguments (such
@@ -2163,7 +2163,7 @@ impl Session {
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
             || requires_pixels
-            || posterize
+            || adjustment
             || id == "filter.distort.displace"
         {
             self.active.and_then(|index| {
@@ -2664,6 +2664,11 @@ impl Session {
             }
         }));
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
+            return;
+        }
+        // Clear Smart Filters refused by Lock All left the document as it was: replayed on an unlocked smart object,
+        // a recorded step would clear its filters, which the recording never did.
+        if crate::smart_cmds::clear_does_nothing(self, id, &params) && before.kept(self) {
             return;
         }
         crate::filters::note_run(self, id, &params);

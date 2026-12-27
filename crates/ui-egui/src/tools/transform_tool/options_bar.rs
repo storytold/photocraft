@@ -45,7 +45,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let t = t.clone();
     let ctx = ui.ctx().clone();
-    let popup_picked = t.session.warp().is_some() && bar_popup_closed(ui);
+    // A closed Warp list or Content-Aware Scale's Protect list hands the keys back to the canvas (#27757, #30932).
+    let popup_picked = (t.session.warp().is_some() || t.content_aware.is_some()) && bar_popup_closed(ui);
     let popup_open = !overlay::open_popups(&ctx).is_empty();
     let (x_text, y_text) = ruler_texts(app);
     let position_zero = position_zero(app, &t);

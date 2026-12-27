@@ -474,7 +474,7 @@ pub(crate) fn fix_view(st: &mut DocState) {
 /// shown change the picture, so the whole canvas is drawn again.
 pub(super) fn touch(st: &mut DocState) {
     let floating = crate::float_cmds::floating(st).is_some();
-    st.bump_view_revision(!st.is_dirty());
+    st.bump_view_revision(st.at_saved_revision());
     if floating && let Some(f) = &mut st.floating {
         f.revision = st.revision;
     }

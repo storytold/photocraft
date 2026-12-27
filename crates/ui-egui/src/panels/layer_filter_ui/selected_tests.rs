@@ -10,10 +10,10 @@ use photocraft_doc::{Layer, LayerId, PixelFormat};
 use photocraft_engine::Session;
 use serde_json::{Value, json};
 
-use crate::layers_panel_nodes::{H, click, harness, layer_id, name_point, row_drawn};
+use crate::layers_panel_nodes::{H, click, layer_id, name_point, panel_harness, row_drawn};
 
 /// Background, "Outer" (a group holding "Deep"), "Loose" and "Other" on top; "Deep" and "Loose" selected, "Loose"
-/// active, in the real window.
+/// active, in the Layers panel.
 fn fixture() -> H {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -24,7 +24,7 @@ fn fixture() -> H {
         Ok(())
     })
     .unwrap();
-    let mut h = harness(s);
+    let mut h = panel_harness(s);
     select(&mut h, &["Deep", "Loose"]);
     h
 }
@@ -117,7 +117,7 @@ fn selected_lists_the_snapshot_without_its_groups_and_keeps_it_after_a_click() {
     assert_eq!(inspected["result"]["layerFilter"]["by"], "selected");
 }
 
-/// #27799: under Selected, the copy Ctrl+J makes is listed above the layer it was made from and selected, and Undo takes
+/// #27799: under Selected, the copy Layer Via Copy makes is listed above the layer it was made from and selected, and Undo takes
 /// the row away.
 #[test]
 fn a_layer_made_under_selected_is_listed_and_selected() {
@@ -125,7 +125,9 @@ fn a_layer_made_under_selected_is_listed_and_selected() {
     pick_type(&mut h, "Selected");
     let at = name_point(&h, "Loose");
     click(&mut h, at, Modifiers::NONE);
-    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::J);
+    h.state_mut().run("layer.new.layerViaCopy", json!({})).unwrap();
+    let ctx = h.ctx.clone();
+    super::settle::settle(h.state_mut(), &ctx);
     h.run_steps(4);
     let made = "Loose copy";
     assert!(row_drawn(&h, made), "the copy has a row");
@@ -143,6 +145,7 @@ fn a_layer_made_under_selected_is_listed_and_selected() {
     h.run_steps(4);
     assert_eq!(rows(&h), ["Deep"]);
     h.state_mut().run("edit.undo", json!({})).unwrap();
+    super::settle::settle(h.state_mut(), &ctx);
     h.run_steps(4);
     assert_eq!(rows(&h), ["Loose", "Deep"], "the restored layer has its row again");
     assert_eq!(selected(&h), ["Loose"]);

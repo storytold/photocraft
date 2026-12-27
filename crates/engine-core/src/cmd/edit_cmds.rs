@@ -34,15 +34,17 @@ fn takes_whole(d: &crate::DocState, id: LayerId) -> bool {
     d.doc.selection.is_none() && d.selected_layers().len() <= 1 && crate::layer_copy_cmds::layered(d.doc.mode) && d.doc.layer(id).is_some()
 }
 
-/// Whether `clip` is one pixel layer taken whole ([`takes_whole`]). The clip holds its pixels within
-/// the canvas too: it is placed by them, as copied pixels are, and Paste Into / Outside, masks and
-/// channels take them instead of the layer (#29629).
-pub(crate) fn whole_pixel_layer(clip: &Clip) -> bool {
+/// Whether `clip` is one pixel layer taken whole ([`takes_whole`]). Its pixels are the clip's own,
+/// so it is placed as copied pixels are (#29629). Paste Into / Outside refuse it where they would
+/// paste it as a layer (#29692).
+fn whole_pixel_layer(clip: &Clip) -> bool {
     matches!(clip.layers.as_deref().map(|copies| copies.layers.as_slice()), Some([only]) if matches!(only.content, LayerContent::Raster(_)))
 }
 
-/// Whether `clip` holds whole layers that are placed as layers, not as their pixels
-/// ([`whole_pixel_layer`]).
+/// Whether `clip` holds whole layers that are placed as layers are, not as copied pixels: every
+/// whole-layer clip but one pixel layer ([`whole_pixel_layer`]). It does not look at the document
+/// pasted into and refuses nothing; [`crate::extra_cmds::paste_into_ready`] has the refusal of
+/// Paste Into and Paste Outside.
 pub(crate) fn placed_as_layers(clip: &Clip) -> bool {
     clip.layers.is_some() && !whole_pixel_layer(clip)
 }
@@ -51,6 +53,8 @@ pub(crate) fn placed_as_layers(clip: &Clip) -> bool {
 fn scratch_doc(doc: &Document) -> Document {
     let mut copies = Document::new("", doc.size, doc.mode, doc.depth);
     copies.icc_profile = doc.icc_profile.clone();
+    // A widened Grayscale source's colours are still in its gray from before (#29778).
+    copies.gray_before_linear.clone_from(&doc.gray_before_linear);
     copies.resolution_dpi = doc.resolution_dpi;
     copies.patterns = doc.patterns.clone();
     copies.text_styles = doc.text_styles.clone();
@@ -829,11 +833,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
         super::vector_clipboard::layer_target(s)?;
     }
     crate::allocation::checkpoint("pasting pixels")?;
-    let mut clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
-    // Paste Into / Outside take the pixels of one pixel layer copied whole (#29629); the clipboard itself stays as it is.
-    if s.paste_pixel_layer_as_pixels && whole_pixel_layer(&clip) {
-        clip.layers = None;
-    }
+    let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
     let Some(d) = s.active() else {
         // Retain the existing Paste in Place path. Ordinary Paste requires a document.
         return new_from_clipboard(s);
@@ -2099,7 +2099,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Cut",
             &["Edit"],
             Some("Cmd+X"),
-            r##"{"target":"mask|filterMask|quickMask"|{"color":i}|{"colors":[i,…]}|{"channel":i}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, Quick Mask, colour or alpha channel cuts that channel only; a colour set cuts its selected components; the Quick Mask needs a selection)"##,
+            r##"{"target":"mask|filterMask|quickMask"|{"color":i}|{"colors":[i,…]}|{"channel":i}?=Channels panel target,"layer":id|name?=active (colour targets only),"wholeLayer":bool?=false} (without a selection a layer's pixels are cut only with wholeLayer, which a selection still limits; a targeted mask, Quick Mask, colour or alpha channel cuts that channel only; a colour set cuts its selected components; the Quick Mask needs a selection)"##,
             has_pixels,
             |s, p| {
                 if crate::commands::is_mask_target(p) {
@@ -2281,6 +2281,10 @@ mod edit_paste_history_name_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "edit_cut_clear_enabled_tests.rs"]
+mod edit_cut_clear_enabled_tests;
 
 #[cfg(test)]
 #[path = "edit_cut_selection_tests.rs"]

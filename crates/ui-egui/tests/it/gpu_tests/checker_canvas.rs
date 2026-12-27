@@ -491,3 +491,66 @@ fn pixel_grid_is_solid_and_visible_cpu_1x() {
 fn pixel_grid_is_solid_and_visible_cpu_2x() {
     pixel_grid_is_solid_and_visible_at_scale(false, 2.0);
 }
+
+/// Renders a transparent document at 200 % with the view turned by `degrees` and checks the cells along the document's
+/// own axes: a light cell at its top-left corner, and neighbours along either axis alternate (#34342).
+fn cells_turn_with_the_view(gpu: bool, degrees: f32) {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut h) = harness_with(gpu) else { return };
+    h.run_steps(4);
+    let doc = 64;
+    open_document(&mut h, doc, false, false);
+    // Half a screen pixel off the middle, so the corner and the cells' edges fall on pixel centres.
+    set_view(&mut h, 2.0, [doc as f32 / 2.0 + 0.25; 2]);
+    let ctx = h.ctx.clone();
+    let (req, _rx) = ControlRequest::new("ui.set", json!({"rotation": degrees}));
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &req) else { panic!("turning the view did not finish") };
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(4);
+    assert_eq!(h.state().perf.gpu, gpu, "{degrees}°: expected the {} canvas", if gpu { "GPU" } else { "CPU" });
+    let view = photocraft_ui_egui::canvas::active_view(h.state()).expect("view");
+    assert!((view.rotation - f64::from(degrees)).abs() < 1e-6, "the view is turned by {degrees}°, not {}°", view.rotation);
+    let ppp = h.ctx.pixels_per_point();
+    let rendered = h.render().expect("render");
+    let img = Shot { w: rendered.width(), px: rendered.into_raw() };
+    // 8 screen pixels a cell, in document pixels at 200 %.
+    let cell = 8.0 / (2.0 * f64::from(ppp));
+    // Each cell's centre and, at a quarter turn, the pixels whose centres lie on its edges with the cells before it,
+    // which belong to it.
+    let quarter = degrees % 90.0 == 0.0;
+    let mut samples = Vec::new();
+    for row in 0..6u32 {
+        for col in 0..6u32 {
+            let (x, y) = (f64::from(col) * cell, f64::from(row) * cell);
+            samples.push((col, row, x + cell / 2.0, y + cell / 2.0));
+            if quarter && col > 0 {
+                samples.push((col, row, x, y + cell / 2.0));
+            }
+            if quarter && row > 0 {
+                samples.push((col, row, x + cell / 2.0, y));
+            }
+        }
+    }
+    for (col, row, x, y) in samples {
+        let at = view.to_screen(craft::behavior::kurbo::Point::new(x, y)) * ppp;
+        // The pixel the point lies in: pixel `i` spans [i, i + 1).
+        let (sx, sy) = (at.x.floor() as u32, at.y.floor() as u32);
+        let got = img.at(sx, sy);
+        let want = if (col + row) % 2 == 0 { LIGHT } else { DARK };
+        assert!(
+            got[..3] == [want; 3],
+            "{} canvas at {degrees}°, cell ({col}, {row}) of the document at ({x}, {y}), screen ({sx}, {sy}): got {got:?}, want grey {want}",
+            if gpu { "GPU" } else { "CPU" }
+        );
+    }
+}
+
+#[test]
+fn checker_cells_turn_with_the_view() {
+    cells_turn_with_the_view(true, 30.0);
+}
+
+#[test]
+fn checker_cells_turn_with_a_quarter_turned_view() {
+    cells_turn_with_the_view(true, 90.0);
+}

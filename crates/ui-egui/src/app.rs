@@ -12,11 +12,12 @@ pub(crate) use commands::{empty_area_refusal, refusal_status, translated_refusal
 #[cfg(not(target_arch = "wasm32"))]
 mod control;
 pub(crate) mod doc_queries;
-mod files;
+pub(crate) mod files;
 pub(crate) use files::ensure_memory_to_save;
 mod frame;
 pub(crate) mod framework;
 mod gpu;
+pub(crate) mod other_files;
 mod prefs;
 mod targets;
 pub(crate) mod thumbs;
@@ -262,6 +263,7 @@ impl PhotocraftApp {
             hist_job: None,
             hist_uncached: None,
             hist_sel_key: None,
+            hist_layer: None,
             gpu: None,
             window_device: None,
             window_lost: false,
@@ -285,6 +287,7 @@ impl PhotocraftApp {
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
+            other_files: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             doc_watch: Default::default(),
             held_opens: Default::default(),
@@ -355,9 +358,10 @@ impl eframe::App for PhotocraftApp {
         craft::ui::runtime::windows::finish_placement_writes(&self.ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
+        // The save above kept the toolbar of a workspace with its own; the reset is written without keeping it again.
         let reset = photocraft_engine::prefs::finish_preferences_on_quit(&mut self.session)
             .map_err(|error| error.to_string())
-            .and_then(|reset| if reset { crate::prefs_ui::save_preferences(self) } else { Ok(()) });
+            .and_then(|reset| if reset { crate::prefs_ui::write_preferences(self) } else { Ok(()) });
         if let Err(error) = reset {
             log::warn!("Preferences: could not reset on quit: {error}");
         }

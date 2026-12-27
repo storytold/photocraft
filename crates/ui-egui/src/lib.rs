@@ -727,6 +727,10 @@ pub struct PhotocraftApp {
     /// (`histogram_panel::update` refreshes it once per frame; the hash walks every tile of the
     /// selection mask, while any change to the selection arrives as a new document revision).
     pub(crate) hist_sel_key: Option<(DocId, u64, u64)>,
+    /// The (document, its admission serial, selected layer) the Histogram panel last saw, to tell a layer
+    /// change in the same opening of a document from a document switch or a reopened file
+    /// (`histogram_panel::keep_source_fallback`).
+    pub(crate) hist_layer: Option<(DocId, Option<u64>, Option<photocraft_doc::LayerId>)>,
     /// Free Transform preview (document without the moving pixels + their texture).
     pub(crate) transform_preview: Option<transform_tool::OpenPreview>,
     /// The canvas area the last Free Transform box's preview changes (`transform_tool::damage`).
@@ -929,6 +933,8 @@ pub struct PhotocraftApp {
     /// Each document's own file as it was when the document was opened from it or saved to it
     /// (see [`FileStamp`]).
     pub(crate) disk_stamps: HashMap<photocraft_doc::DocId, (String, FileStamp)>,
+    /// The open documents a save has still to hear about: are they bound to the file it wrote?
+    pub(crate) other_files: app::other_files::OtherFiles,
     /// Open documents whose own file another app changes ([`doc_watch`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) doc_watch: doc_watch::DocWatch,
@@ -1062,7 +1068,11 @@ mod layer_content_options_enable_tests;
 #[cfg(test)]
 mod layer_harmonize_enable_tests;
 #[cfg(test)]
+mod layer_new_submenu_separator_tests;
+#[cfg(test)]
 mod layer_style_submenu_separator_tests;
+#[cfg(test)]
+mod load_selection_fresh_values_tests;
 #[cfg(test)]
 mod load_selection_operation_labels_tests;
 #[cfg(test)]
@@ -1313,6 +1323,8 @@ mod color_swatch_tests;
 #[cfg(test)]
 mod crystallize_slider_whole_numbers_tests;
 #[cfg(test)]
+mod deinterlace_scripted_values_tests;
+#[cfg(test)]
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;
@@ -1403,6 +1415,8 @@ mod edit_clear_targeted_path_tests;
 mod edit_copy_empty_area_tests;
 #[cfg(test)]
 mod edit_paste_no_document_tests;
+#[cfg(test)]
+mod edit_paste_text_attributes_menu_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
@@ -1981,7 +1995,22 @@ mod lens_blur_shape_menu_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod character_style_options_dialog_tests;
+
+#[cfg(test)]
+mod character_style_options_preview_tests;
+
+#[cfg(test)]
+mod polar_coordinates_radio_tests;
+
+#[cfg(test)]
 mod view_pixel_aspect_label_tests;
 
 #[cfg(test)]
+mod view_pixel_aspect_check_tests;
+
+#[cfg(test)]
 mod guide_layout_preset_memory_tests;
+
+#[cfg(test)]
+mod warp_session_undo_tests;

@@ -191,6 +191,17 @@ fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
     }
 }
 
+/// Layer › Video Layers › Hide Altered Video reads Show Altered Video while the active video layer hides its altered
+/// frames (#30676).
+fn name_altered_video_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)));
+    if layer.and_then(|l| l.video.as_ref()).is_some_and(|video| !video.show_altered)
+        && let Some(item) = find(rows, "layer.videoLayers.showAlteredVideo")
+    {
+        item.label = tl_en!("Show Altered Video").into();
+    }
+}
+
 /// Edit › Free Transform reads Free Transform Path while it would transform a Work Path or saved path (#19685). Any
 /// anchor Direct Selection has selected, even one that spans no area and so still transforms the whole path today, is
 /// the Free Transform Points case (#13209, #19684), and the paths of shape layers and vector masks keep the plain
@@ -266,6 +277,27 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
 }
 
+/// Image › Adjustments › Equalize reads Equalize… while it asks first, which it does with a selection (#30382). Greyed,
+/// by its own state or by the menu gate (an open dialog), it keeps the plain name.
+fn name_equalize_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    if let Some(item) = find(rows, crate::equalize_ui::COMMAND)
+        && item.enabled
+        && crate::equalize_ui::asks(app)
+        && super::allows(app, &item.command)
+    {
+        item.label.push('…');
+    }
+}
+
+/// Equalize's `label` translated. The ellipsis goes after the translated name: the catalogues have the name only without it.
+pub(super) fn translated_equalize_label(lang: crate::i18n::Lang, label: &str) -> String {
+    let id = crate::equalize_ui::COMMAND;
+    match label.strip_suffix('…') {
+        Some(name) => translated_menu_label(lang, id, name) + "…",
+        None => translated_menu_label(lang, id, label),
+    }
+}
+
 /// Layer › Rasterize › Layer reads Layers with several layers selected, also while greyed (#30597).
 fn name_rasterize_layer_row(app: &PhotocraftApp, rows: &mut [Row]) {
     if app.session.active().is_some_and(|st| st.selected_layers().len() > 1)
@@ -330,6 +362,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     crate::plugin_ui::rows(app, &mut rows);
     name_layer_mask_rows(app, &mut rows);
     name_vector_mask_rows(app, &mut rows);
+    name_altered_video_row(app, &mut rows);
     // Layer › Merge Layers reads Merge Group with just a group selected, as in Photoshop (#3832).
     if let Some(st) = app.session.active()
         && st.selected_layers().len() <= 1
@@ -407,7 +440,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Window › Workspace: saved workspaces form a block above the presets, by name, checked while current.
     let set = &app.workspaces.set;
     if !set.saved.is_empty()
-        && let Some(first) = rows.iter().position(|i| i.command.id == "window.workspace.essentials")
+        && let Some(first) = rows.iter().position(|i| i.path == ["Window", "Workspace"])
     {
         let wp = ["Window", "Workspace"];
         let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
@@ -565,6 +598,7 @@ fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
 /// Edit › Menus applied (hidden rows and the rows of hidden submenus dropped, and the chosen colours set).
 pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let mut rows = base_rows(app);
+    name_equalize_row(app, &mut rows);
     // Layer › New lists Layer from Background… while the document has a Background (or none is open) and Background
     // from Layer while it has none, in the same slot (#16761). The Keyboard Shortcuts dialog keeps both.
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
@@ -751,7 +785,7 @@ fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
 /// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
 /// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
 /// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
-/// for a font that offers none of its features to the text's language.
+/// for a font that offers none of its features to the text.
 fn opentype_submenu_availability(bar: &mut MenuBar) {
     let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type") else { return };
     for node in &mut menu.children {
@@ -822,6 +856,8 @@ fn build(app: &PhotocraftApp) -> Built {
         {
             // The built-in workspace's name is translated here, in the language the menu is built in.
             translated_reset_label(lang, name)
+        } else if row.command.id == crate::equalize_ui::COMMAND {
+            translated_equalize_label(lang, &row.label)
         } else {
             translated_menu_label(lang, &row.command.id, &row.label)
         };

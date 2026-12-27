@@ -262,11 +262,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
     }
     // A Type › OpenType row the menu greys because the run's face does not offer its feature for the run's script
-    // and language, or because a pixel layer is selected beside the type layer (#32344), refuses a control-channel
-    // click too, as the menus and shortcuts do (#18314). Only a click bound to the selection, which the menu's state
-    // describes: a request that names its `layer`, `layers` or `range` is a formatting request for that target and,
-    // like `engine.execute`, goes to the engine (a JSON null names nothing, as the engine reads it). An unregistered id
-    // takes the unknown-command path.
+    // and language, or at all for a run with no language (#32343), or because a pixel layer is selected beside the type
+    // layer (#32344), refuses a control-channel click too, as the menus and shortcuts do (#18314). Only a click bound
+    // to the selection, which the menu's state describes: a request that names its `layer`, `layers` or `range` is a
+    // formatting request for that target and, like `engine.execute`, goes to the engine (a JSON null names nothing, as
+    // the engine reads it). An unregistered id takes the unknown-command path.
     let targeted = ["layer", "layers", "range"].iter().any(|key| params.get(key).is_some_and(|value| !value.is_null()));
     if req.method == "ui.menu.invoke"
         && id.starts_with("type.openType.")
@@ -625,7 +625,7 @@ struct ToolSet {
     pen_path_op: Option<String>,
     /// The marquees `marqueeStyle` and `marqueeSize` set, each with its new options.
     marquees: Vec<(Tool, crate::state::MarqueeOptions)>,
-    /// Path Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
+    /// Path Selection's and Direct Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
     path_select_all_layers: Option<bool>,
 }
 

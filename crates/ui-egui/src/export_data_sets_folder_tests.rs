@@ -6,6 +6,8 @@ use std::sync::Arc;
 use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use craft::ui::runtime::env::RootEnv;
+use craft::ui::runtime::frame::{FrameInput, set_input};
 use egui::accesskit::Role;
 use egui::{Key, vec2};
 use egui_kittest::Harness;
@@ -20,21 +22,23 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn opened(saved: Option<PathBuf>) -> (H, DialogId, Arc<ScriptedFiles>) {
     let files = Arc::new(ScriptedFiles::held());
-    let service = files.clone();
-    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(
-            cc.egui_ctx.clone(),
-            photocraft_engine::Session::new(),
-            Services { files: Some(service.clone()), ..Default::default() },
-        );
-        app.background_jobs = false;
-        app.run("file.new", json!({"width": 2, "height": 1})).unwrap();
-        app.run("image.variables.dataSets", json!({"dataSets": [{"name": "Example", "values": []}]})).unwrap();
-        app.session.active_mut().unwrap().path = saved.as_ref().map(|path| path.to_string_lossy().into_owned());
-        app
-    });
-    h.run_steps(3);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() });
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 2, "height": 1})).unwrap();
+    app.run("image.variables.dataSets", json!({"dataSets": [{"name": "Example", "values": []}]})).unwrap();
+    app.session.active_mut().unwrap().path = saved.as_ref().map(|path| path.to_string_lossy().into_owned());
+    app.sync_views();
+    let host = Arc::clone(app.framework.host());
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            crate::dialogs::run(app, ui);
+            app.poll_file_dialog();
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    // The folder row asks the host of the frame for its picker.
+    set_input(&h.ctx, FrameInput::new(RootEnv::default()).host(host));
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
     let id = h.state().framework.dialogs.open_dialogs().into_iter().find(|dialog| dialog.key.as_deref() == Some(COMMAND)).unwrap().id;
