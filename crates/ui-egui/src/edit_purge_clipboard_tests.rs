@@ -43,6 +43,11 @@ fn invoke(app: &mut PhotocraftApp, id: &str) -> Result<serde_json::Value, String
     crate::menus::invoke(app, &ctx, id, json!({}))
 }
 
+/// Runs purge `id` as OK in its question does (#29699).
+fn purged(app: &mut PhotocraftApp, id: &str) {
+    app.run(id, json!({})).unwrap();
+}
+
 fn enabled(app: &PhotocraftApp) -> [bool; 3] {
     PASTES.map(|id| crate::menus::is_enabled(app, id))
 }
@@ -58,7 +63,7 @@ fn a_purged_copy_is_not_pasted_back_from_the_os_clipboard() {
         let os = OsClipboard::default();
         let mut app = copied(&os);
         assert_eq!(enabled(&app), [true; 3]);
-        invoke(&mut app, purge).unwrap();
+        purged(&mut app, purge);
         assert_eq!(enabled(&app), [false; 3], "{purge}");
 
         // Back from another application that copied nothing: the image there is still our purged one.
@@ -134,7 +139,7 @@ fn a_purge_does_not_read_back_the_copy_it_exported() {
     let mut app = counting_app(&os);
     app.run("edit.copy", json!({})).unwrap();
     assert!(os.lock().unwrap().is_some(), "the copy is on the OS clipboard");
-    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    purged(&mut app, "edit.purge.clipboard");
     assert_eq!(*reads.lock().unwrap(), 0, "the exported image stays where it is");
     assert_eq!(enabled(&app), [false; 3]);
 
@@ -144,7 +149,7 @@ fn a_purge_does_not_read_back_the_copy_it_exported() {
     app.session.edit_prefs(|prefs| prefs.general.export_clipboard = false);
     app.run("edit.copy", json!({})).unwrap();
     assert!(os.lock().unwrap().is_none());
-    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    purged(&mut app, "edit.purge.clipboard");
     assert!(*reads.lock().unwrap() > 0);
     assert_eq!(enabled(&app), [false; 3]);
 }
@@ -221,7 +226,7 @@ fn a_paste_before_the_purge_keeps_the_copy_known_on_a_clipboard_that_premultipli
     invoke(&mut app, "edit.paste").unwrap();
     let (w, h, seen) = os.lock().unwrap().clone().unwrap();
     assert_eq!(app.os_clip_sig, Some(super::clip_signature(w, h, &seen)), "the next read stops at the signature");
-    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    purged(&mut app, "edit.purge.clipboard");
     assert_eq!(enabled(&app), [false; 3]);
 }
 
@@ -236,7 +241,7 @@ fn a_purge_leaves_another_applications_image_to_paste() {
     // Copied there after the purge: Paste is enabled once the window is back.
     let os = OsClipboard::default();
     let mut app = copied(&os);
-    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    purged(&mut app, "edit.purge.clipboard");
     let purged = os.lock().unwrap().clone();
     *os.lock().unwrap() = theirs.clone();
     window_was_away(&app);
@@ -252,20 +257,20 @@ fn a_purge_leaves_another_applications_image_to_paste() {
         let mut app = copied(&os);
         *os.lock().unwrap() = theirs.clone();
         window_was_away(&app);
-        invoke(&mut app, purge).unwrap();
+        purged(&mut app, purge);
         assert_eq!(enabled(&app), [true; 3], "{purge}");
         assert_eq!(paste_width(&mut app), 3, "{purge}");
 
         // The window was away, but nothing was copied there: our purged copy stays unpasteable.
         let mut app = copied(&os);
         window_was_away(&app);
-        invoke(&mut app, purge).unwrap();
+        purged(&mut app, purge);
         assert_eq!(enabled(&app), [false; 3], "{purge}");
     }
 
     // Our own copy came back from there with one pixel changed.
     let mut app = copied(&os);
-    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    purged(&mut app, "edit.purge.clipboard");
     os.lock().unwrap().as_mut().unwrap().2[4] ^= 0xff;
     window_was_away(&app);
     assert_eq!(paste_width(&mut app), 16);
@@ -273,7 +278,7 @@ fn a_purge_leaves_another_applications_image_to_paste() {
     assert_eq!(paste_width(&mut app), 3);
 
     // Already pasted from there, then purged: it stays on the OS clipboard and can be pasted again.
-    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    purged(&mut app, "edit.purge.clipboard");
     assert_eq!(*os.lock().unwrap(), theirs);
     assert_eq!(enabled(&app), [true; 3]);
     assert_eq!(paste_width(&mut app), 3);
@@ -282,6 +287,6 @@ fn a_purge_leaves_another_applications_image_to_paste() {
     app.session.edit_prefs(|prefs| prefs.general.export_clipboard = false);
     app.run("select.all", json!({})).unwrap();
     app.run("edit.copyMerged", json!({})).unwrap();
-    invoke(&mut app, "edit.purge.clipboard").unwrap();
+    purged(&mut app, "edit.purge.clipboard");
     assert_eq!(paste_width(&mut app), 3);
 }

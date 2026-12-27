@@ -53,6 +53,8 @@ document.activate
 document.move
 command.list
 document.pixel
+document.before
+document.openBefore
 layer.newAdjustmentLayer.light
 layer.newAdjustmentLayer.brightnessContrast
 image.adjustments.brightnessContrast
@@ -519,6 +521,7 @@ layer.new.backgroundFromLayer
 file.closeAll
 file.closeOthers
 file.revealInFinder
+file.setContentCredentials
 file.revert
 file.saveACopy
 file.openAs

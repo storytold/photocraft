@@ -124,6 +124,8 @@ struct UiRuleFacts<'a> {
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
     pen: (Option<bool>, Option<bool>),
     crop: (Option<bool>, Option<bool>, bool),
+    /// The undo steps' revision of the box Transform On Drop puts on a dropped patch.
+    dropped_patch: Option<u64>,
     /// Perspective Crop blocks File and Window rows once a complete quad exists.
     perspective_crop: bool,
     /// Remove strokes waiting for Apply grey most rows.
@@ -145,6 +147,8 @@ struct UiRuleFacts<'a> {
     clipboard_kinds: (bool, bool),
     /// Edit › Paste while editing type: on a host without a text probe it also follows what was copied last (#18977).
     type_edit_paste: bool,
+    /// Edit › Paste Special › Paste Text Attributes follows the app's own copy of styled text, which moves no other fact.
+    paste_text_attributes: bool,
     /// Help's manual update check needs an updater for this launch.
     updates_available: bool,
     /// Window › Agent shows with the suite's AI-MCP flag.
@@ -162,7 +166,12 @@ struct UiRuleFacts<'a> {
     /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
+    /// Edit › Cut and Clear run without a selection while a path is selected in the Paths panel (#29608).
+    panel_path_selected: bool,
+    /// Layer › Vector Mask › Current Path: a work or saved path is selected or drawn (#30657).
+    current_path: bool,
     pin_warp: bool,
+    warp_history: Option<(bool, bool)>,
 }
 
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
@@ -190,7 +199,7 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
-    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902) or Add Anchor Point.
+    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902), Add or Delete Anchor Point.
     free_transform_points: bool,
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
@@ -302,6 +311,7 @@ impl<'a> RuleFacts<'a> {
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
+                dropped_patch: ui.cam_transform.as_ref().map(|t| t.session.revision()),
                 perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),
                 remove_strokes: crate::retouch_ui::bar::strokes_wait(app),
                 targets: (app.filter_mask_targeted(), app.vector_mask_targeted(), app.layer_mask_targeted(), crate::canvas::multiple_color_target(app)),
@@ -320,6 +330,7 @@ impl<'a> RuleFacts<'a> {
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 clipboard_kinds: super::state::clipboard_kinds(app),
                 type_edit_paste: ui.text_edit.is_some() && super::state::type_edit_paste_enabled(app),
+                paste_text_attributes: crate::canvas_tool_menu::paste_text_attributes_enabled(app),
                 updates_available: app.updates_rt.available(),
                 agent_offered: crate::agent_panel::offered(app),
                 workspaces_locked: app.workspaces.set.locked,
@@ -327,7 +338,10 @@ impl<'a> RuleFacts<'a> {
                 batch_action: crate::actions::selected_action(app).is_some(),
                 path_selected: crate::path_components::copies_and_cuts(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
+                panel_path_selected: app.path_selected(),
+                current_path: crate::vector_ui::current_path_params(app).is_some(),
                 pin_warp: app.distort.puppet.is_some(),
+                warp_history: crate::distort_ui::session_history(app),
             },
         }
     }
