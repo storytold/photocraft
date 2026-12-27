@@ -252,6 +252,15 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
 }
 
+/// Layer › Rasterize › Layer reads Layers with several layers selected, also while greyed (#30597).
+fn name_rasterize_layer_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    if app.session.active().is_some_and(|st| st.selected_layers().len() > 1)
+        && let Some(item) = find(rows, "layer.rasterize.layer")
+    {
+        item.label = "Layers".into();
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -327,6 +336,8 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = "Merge Clipping Mask".into();
     }
+    name_delete_row(app, &mut rows);
+    name_rasterize_layer_row(app, &mut rows);
     // Edit › Fade names the step it fades (#13803).
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
@@ -450,6 +461,20 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         decorate(row);
     }
     rows
+}
+
+/// Layer › Delete's first entry names what it deletes: Group for one plain group, Layer for one other layer, and Layers
+/// for several or none (#30493). An artboard and no open document were not measured and keep Layer.
+fn name_delete_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    let Some(st) = app.session.active() else { return };
+    if let Some(item) = find(rows, "layer.delete") {
+        item.label = match st.selected_layers() {
+            [id] if st.doc.layer(*id).is_some_and(crate::layer_menu_ui::plain_group) => "Group",
+            [_] => "Layer",
+            _ => "Layers",
+        }
+        .into();
+    }
 }
 
 /// Edit › Free Transform's label while ⌘T would transform the selected anchors (#16902).
@@ -873,6 +898,10 @@ mod view_snap_to_enabled_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "layer_align_selection_label_tests.rs"]
 mod layer_align_selection_label_tests;
+
+#[cfg(test)]
+#[path = "layer_delete_label_tests.rs"]
+mod layer_delete_label_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "quick_mask_shortcut_text_tests.rs"]

@@ -25,7 +25,7 @@ pub(crate) fn panel_alias(id: &str) -> Option<&'static str> {
         "history" => "window.toggle.history",
         "properties" | "adjustments" => "window.toggle.properties",
         "color" | "swatches" => "window.toggle.color",
-        "navigator" | "info" | "histogram" => "window.toggle.navigator",
+        "navigator" => "window.toggle.navigator",
         "tools" => "window.toggle.toolbar",
         "options" => "window.toggle.options",
         "contextualTaskBar" => "window.toggle.contextualTaskBar",
@@ -120,8 +120,8 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
-    // Flatten Image's question comes first, so that its Cancel leaves the box alone.
-    if !keeps_box_drag(id) && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params) {
+    // Flatten Image's and Purge's questions come first, so that their Cancel leaves the box alone.
+    if !keeps_box_drag(id) && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params) && crate::dialogs::purge_prompt::asks(app, id, &params).is_none() {
         crate::type_box_preview::end_drag(app);
     }
     // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
@@ -141,6 +141,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         && app.session.is_enabled(id)
         && let Some(message) = photocraft_engine::file_cmds::revert_refusal(&app.session)
     {
+        tell_missing_revert_file(app);
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
     if crate::discard_ui::intercept(app, id, &params) {
@@ -160,6 +161,22 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         crate::palette::note_recent(app, id);
     }
     Ok(r)
+}
+
+/// An error box for a Revert that was refused because the changed document's file is gone (#29993). Only for a person's
+/// choice: a control client or a script gets the error reply alone. A file that is there but can't be read, and a
+/// document without changes, were not measured and keep the status line alone.
+fn tell_missing_revert_file(app: &mut PhotocraftApp) {
+    if app.control_invoked || app.programmatic_playback {
+        return;
+    }
+    let Some(path) = app.session.active().filter(|st| st.is_dirty()).and_then(|st| st.path.as_deref()) else { return };
+    if !std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return;
+    }
+    let name = crate::file_open::display_name(path);
+    let message = crate::i18n::fmt(tl!("“{name}” was not reverted: its file was not found."), &[("name", name.as_str())]);
+    crate::dialogs::alerts::alert(app, message);
 }
 
 /// Does Edit › Clear delete the work path: it is selected in the Paths panel, nothing is selected in the document, and
@@ -1395,7 +1412,12 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                     target[key] = value.clone();
                 }
             }
-            app.run(id, target)
+            let reply = app.run(id, target)?;
+            // As the first change of an edit it opens the edit's one history state (#32317, #32352).
+            if id.starts_with("type.antiAlias.") || id.starts_with("type.orientation.") {
+                crate::type_tool::name_edit_history(app);
+            }
+            Ok(reply)
         })()),
         // During a text edit, the paragraphs of the selection or of a bare caret, which `formatting_params` leaves out (#31471).
         "type.resetParagraph"
@@ -1646,6 +1668,11 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         flatten if crate::dialogs::flatten_hidden_alert::asks(app, flatten, params) => {
             crate::dialogs::flatten_hidden_alert::open(app).map(|id| Ok(dialog_reply(id)))
         }
+        // Edit › Purge asks before it deletes the clipboard or the histories (#29699).
+        "edit.purge.clipboard" | "edit.purge.histories" | "edit.purge.all" => {
+            let command = crate::dialogs::purge_prompt::asks(app, id, params)?;
+            Some(crate::dialogs::purge_prompt::open(app, command).map(dialog_reply))
+        }
         // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).
         "layer.smartObjects.convertToLayers" if params.as_object().is_none_or(|object| object.is_empty()) => {
             use crate::dialogs::convert_layers_filters_prompt::{Before, before};
@@ -1844,3 +1871,7 @@ mod transform_presets_on_path_tests;
 #[cfg(test)]
 #[path = "type_edit_paste_automation_tests.rs"]
 mod type_edit_paste_automation_tests;
+
+#[cfg(test)]
+#[path = "type_anti_alias_edit_history_tests.rs"]
+mod type_anti_alias_edit_history_tests;

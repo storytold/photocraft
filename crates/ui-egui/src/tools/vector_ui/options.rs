@@ -241,12 +241,15 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     }
     let mode_before = app.ui.tool_options.vector_mode;
     VectorModeSelect::new(bind_tracked!(app.ui.tool_options => vector_mode), offered).show(ui);
-    // #12910 measured: in an Indexed Color document the Pen lists Shape and keeps the entry enabled,
-    // but picking it leaves the tool in Path mode. Only a pick through this dropdown counts: a Shape
-    // mode that arrived another way (a tool preset, `penMode`) is not measured and keeps today's
-    // behaviour, and the Curvature Pen keeps its.
+    // Measured for the Pen (#12910) and the Curvature Pen (#33443): in an Indexed Color document they
+    // list Shape and keep the entry enabled, but picking it leaves the tool in Path mode. Only a pick
+    // through this dropdown counts: a Shape mode that arrived another way (a tool preset, `penMode`)
+    // is not measured and keeps today's behaviour.
     if (path_only && app.ui.tool_options.vector_mode != VectorMode::Path)
-        || (tool == Tool::Pen && mode_before == VectorMode::Path && app.ui.tool_options.vector_mode == VectorMode::Shape && indexed_document(app))
+        || (matches!(tool, Tool::Pen | Tool::CurvaturePen)
+            && mode_before == VectorMode::Path
+            && app.ui.tool_options.vector_mode == VectorMode::Shape
+            && indexed_document(app))
     {
         app.ui.tool_options.vector_mode = VectorMode::Path;
     }
@@ -331,12 +334,10 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
 
 /// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, else the
 /// selected shape layer's (#26846), 0 px when there is neither. The Pen and the Curvature Pen draw
-/// into `app.ui.pen`, measured with the crate's one finite-guarded path bounds helper
-/// (`photocraft_text::area::path_bounds`, anchors and handles): the measured shapes are straight
-/// (200 × 200 px), and what a handle beyond the anchors or a typed size does was not measured and
-/// changes nothing today. A Freeform Pen trace is not a path while the pointer is down: the tool
-/// keeps its live points in its own outline draft and fits them into a path only when the pass
-/// ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
+/// into `app.ui.pen`, measured along the curve: a handle that reaches past it does not count. What
+/// a typed size does was not measured and changes nothing today. A Freeform Pen trace is not a path
+/// while the pointer is down: the tool keeps its live points in its own outline draft and fits them
+/// into a path only when the pass ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
 /// path of a trace whose commit failed) once no trace is in progress.
 fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     if tool == Tool::FreeformPen
@@ -347,7 +348,7 @@ fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else {
         return crate::shape_options::selected_shape_size(&app.session).unwrap_or((0.0, 0.0));
     };
-    photocraft_text::area::path_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |(x0, y0, x1, y1)| (x1 - x0, y1 - y0))
+    super::outline_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |b| (b.width(), b.height()))
 }
 
 /// The box the Freeform Pen's live trace covers, from the points the tool paints between presses
@@ -543,7 +544,36 @@ fn edit_of(change: &fw::ShapeChange, sh: &photocraft_doc::ShapeLayer, gradients:
         fw::ShapeChange::StarRatio(f) => plain("star", json!({"starRatio": f})),
         fw::ShapeChange::Weight(w) => plain("weight", json!({"weight": w})),
         fw::ShapeChange::Arrowheads(a) => {
-            plain("arrow", json!({"arrowStart": a.start, "arrowEnd": a.end, "arrowWidth": a.width, "arrowLength": a.length, "arrowConcavity": a.concavity}))
+            // Only the field that changed, so the step is named after it, as in the reference application (#31390); a
+            // change of several at once sends them all, as before. A field reports the value it applied as typed again
+            // when it commits: that is no edit. Sent as all five, it is refused on a head scaled past a new size's range.
+            let now = match sh.live.as_ref() {
+                Some(photocraft_doc::vector::LiveShape::ArrowLine { start, end, width, length, concavity, .. }) => (*start, *end, *width, *length, *concavity),
+                _ => {
+                    let d = Arrowheads::new();
+                    (d.start, d.end, d.width, d.length, d.concavity)
+                }
+            };
+            let differs = |x: f64, y: f64| (x - y).abs() > f64::EPSILON;
+            let changed: Vec<(&str, Value)> = [
+                ("arrowStart", a.start != now.0, json!(a.start)),
+                ("arrowEnd", a.end != now.1, json!(a.end)),
+                ("arrowWidth", differs(a.width, now.2), json!(a.width)),
+                ("arrowLength", differs(a.length, now.3), json!(a.length)),
+                ("arrowConcavity", differs(a.concavity, now.4), json!(a.concavity)),
+            ]
+            .into_iter()
+            .filter(|(_, changed, _)| *changed)
+            .map(|(key, _, value)| (key, value))
+            .collect();
+            match changed.as_slice() {
+                [] => None,
+                [(key, value)] => plain("arrow", json!({ *key: value })),
+                _ => plain(
+                    "arrow",
+                    json!({"arrowStart": a.start, "arrowEnd": a.end, "arrowWidth": a.width, "arrowLength": a.length, "arrowConcavity": a.concavity}),
+                ),
+            }
         }
         _ => None,
     }
@@ -669,6 +699,9 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     }
 }
 
+#[cfg(test)]
+#[path = "arrowhead_panel_history_tests.rs"]
+mod arrowhead_panel_history_tests;
 #[cfg(test)]
 #[path = "line_arrow_concavity_field_tests.rs"]
 mod line_arrow_concavity_field_tests;

@@ -26,11 +26,16 @@ fn groups<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Vec<Group<T>>
     v.get(key).cloned().and_then(|g| serde_json::from_value(g).ok()).unwrap_or_default()
 }
 
-fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p
-        .get("path")
+/// The file a call names. `Session::admit` asks for it before dispatch drops a floating selection, so that a call
+/// without one (which the automation rule lets through, for the menu item's message box) leaves the piece floating.
+pub(crate) fn require_path(p: &Value) -> Result<&str> {
+    p.get("path")
         .and_then(Value::as_str)
-        .ok_or_else(|| EngineError::BadParams { cmd: "edit.presets.migratePresets".into(), msg: "need `path` to a presets or preferences file".into() })?;
+        .ok_or_else(|| EngineError::BadParams { cmd: "edit.presets.migratePresets".into(), msg: "need `path` to a presets or preferences file".into() })
+}
+
+fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = require_path(p)?;
     let text = std::fs::read_to_string(path).map_err(|e| EngineError::Other(format!("read `{path}`: {e}")))?;
     let root: Value = serde_json::from_str(&text).map_err(|e| EngineError::Other(format!("`{path}` is not JSON: {e}")))?;
     // Accept a full preferences file (has a `presets` section) or a bare presets object.

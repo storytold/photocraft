@@ -186,6 +186,21 @@ pub struct StepRun {
     pub stood: Option<u64>,
 }
 
+/// What [`History::rework_undone`] does with an undone state.
+#[derive(Clone, Debug)]
+pub enum UndoneState {
+    /// It stays as it is.
+    Keep,
+    /// It goes, so no redo reaches it.
+    Discard,
+    /// It goes too, unless it is the History Brush's source: then it stays the source, with this
+    /// document instead of its own. As the farthest later state it is then not one to step forward
+    /// to, as a source a new step kept ([`History::is_kept_source`]).
+    DiscardUnlessSource(Arc<Document>),
+    /// It stays with this document instead of its own.
+    Replace(Arc<Document>),
+}
+
 /// What ⌘Z does next with Use Legacy Undo Shortcuts ([`History::legacy_toggle`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegacyToggle {
@@ -1050,6 +1065,94 @@ impl History {
             next.color_samplers = combine_sampler_changes(state.color_samplers, next.color_samplers.take());
         }
         true
+    }
+
+    /// Go over the undone states, so no redo brings back what they should no longer hold: the redo
+    /// states in list order and the one legacy ⌘Z took off the list. `rework` is given the document
+    /// of the state before each one, as it was whatever became of that state (`current` for the
+    /// next redo and the held state), and the state's own, and says what becomes of it. A
+    /// discarded state goes as [`Self::remove_later`] deletes it, which ends the legacy toggle, as
+    /// every change to the list does; a replaced one keeps its place, name and id. The History
+    /// Brush's source given [`UndoneState::DiscardUnlessSource`] is replaced instead; if that is
+    /// the held state, it goes back on the list as the farthest later state, since off the list it
+    /// is no source. Returns whether any state was discarded or replaced.
+    pub fn rework_undone(&mut self, current: &Arc<Document>, mut rework: impl FnMut(&Document, &Document) -> UndoneState) -> bool {
+        let mut changed = false;
+        // The source state that stays only because it is the source, and the held one while it
+        // waits to go back on the list.
+        let mut stayed = None;
+        let mut unheld = None;
+        if let Some(state) = &self.held_undone {
+            let id = state.id;
+            match rework(current, &state.doc) {
+                UndoneState::Keep => {}
+                UndoneState::DiscardUnlessSource(doc) if self.brush_source == Some(id) => {
+                    self.replace_undone_doc(None, doc);
+                    // Taken now: discarding a redo state below would drop a held one.
+                    unheld = self.held_undone.take();
+                    stayed = Some(id);
+                    changed = true;
+                }
+                UndoneState::Discard | UndoneState::DiscardUnlessSource(_) => {
+                    self.changed();
+                    self.end_legacy();
+                    changed = true;
+                }
+                UndoneState::Replace(doc) => {
+                    self.replace_undone_doc(None, doc);
+                    changed = true;
+                }
+            }
+        }
+        let mut before = current.clone();
+        // `redo` holds the next redo last: list order runs from its end to its start.
+        for k in (0..self.redo.len()).rev() {
+            let Some((id, doc)) = self.redo.get(k).map(|state| (state.id, state.doc.clone())) else { continue };
+            match rework(&before, &doc) {
+                UndoneState::Keep => {}
+                UndoneState::DiscardUnlessSource(replacement) if self.brush_source == Some(id) => {
+                    self.replace_undone_doc(Some(k), replacement);
+                    stayed = Some(id);
+                    changed = true;
+                }
+                UndoneState::Discard | UndoneState::DiscardUnlessSource(_) => {
+                    self.remove_later(self.redo.len() - 1 - k);
+                    changed = true;
+                }
+                UndoneState::Replace(replacement) => {
+                    self.replace_undone_doc(Some(k), replacement);
+                    changed = true;
+                }
+            }
+            before = doc;
+        }
+        if let Some(state) = unheld {
+            self.redo.insert(0, state);
+        }
+        // With later states beyond it, Redo passes through it to reach them.
+        if let Some(id) = stayed
+            && self.redo.first().is_some_and(|state| state.id == id)
+        {
+            self.end_legacy();
+            self.last_record = None;
+            self.kept_source = Some(id);
+        }
+        changed
+    }
+
+    /// Give the redo state at `redo[k]`, or with `None` the held state, the document `doc`.
+    fn replace_undone_doc(&mut self, k: Option<usize>, doc: Arc<Document>) {
+        let state = match k {
+            Some(k) => self.redo.get_mut(k),
+            None => self.held_undone.as_mut(),
+        };
+        let Some(state) = state else { return };
+        if let Some(tiles) = &mut self.tiles {
+            tiles.remove(&state.doc);
+            tiles.add(&doc);
+        }
+        state.doc = doc;
+        self.changed();
     }
 
     /// Step back like [`History::undo`] but drop the current document instead of making it
