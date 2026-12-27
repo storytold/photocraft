@@ -20,8 +20,9 @@ fn entry(app: &mut PhotocraftApp) -> (String, bool) {
     let (request, _reply) = crate::ControlRequest::new("ui.menu.list", json!({}));
     let crate::control::Reply::Done(answer) = crate::control::handle(app, &ctx, &request) else { panic!("the list replies at once") };
     let listed = answer["result"].as_array().unwrap().iter().find(|r| r["id"] == EQUALIZE).unwrap();
-    assert_eq!((&listed["label"], &listed["enabled"]), (&json!(row.label), &json!(row.enabled)));
-    (row.label, row.enabled)
+    let enabled = row.enabled && allows(app, &row.command);
+    assert_eq!((&listed["label"], &listed["enabled"]), (&json!(row.label), &json!(enabled)));
+    (row.label, enabled)
 }
 
 #[test]
@@ -30,6 +31,15 @@ fn the_entry_has_an_ellipsis_only_while_it_asks() {
     assert_eq!(entry(&mut app), ("Equalize".into(), true));
     app.run("select.all", json!({})).unwrap();
     assert_eq!(entry(&mut app), ("Equalize…".into(), true));
+    // The menu gate greys it under a dialog, of the dialog host or not, and the held model follows both ways.
+    let ctx = app.ctx().clone();
+    for command in ["image.imageSize", "edit.keyboardShortcuts"] {
+        let dialog = crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap()["dialog"].clone();
+        assert_eq!(entry(&mut app), ("Equalize".into(), false), "{command}");
+        let (request, _reply) = crate::ControlRequest::new("ui.dialog.cancel", json!({"dialog": dialog}));
+        crate::control::handle(&mut app, &ctx, &request);
+        assert_eq!(entry(&mut app), ("Equalize…".into(), true), "{command} closed");
+    }
     // Greyed, it keeps the plain name: the reference was not measured there.
     app.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
     assert!(app.session.active().unwrap().doc.selection.is_some());

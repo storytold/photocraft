@@ -135,6 +135,9 @@ struct UiRuleFacts<'a> {
     /// The modal state the rows read: open dialogs, the discard prompt, a distort workspace, the shortcut recorder,
     /// a brush resize, a running Save All.
     modal: (usize, bool, Option<&'static str>, bool, bool, bool),
+    /// The menu gate's modals outside the dialog host, which a label follows (Equalize…): the Keyboard Shortcuts and
+    /// Menus dialog, and the choice of an editor for a Smart Object's contents.
+    unhosted_modals: (bool, bool),
     selected_guide: bool,
     zoom_out_at_minimum: bool,
     zoom_in_at_maximum: bool,
@@ -315,6 +318,7 @@ impl<'a> RuleFacts<'a> {
                     app.brush_resize.active(),
                     app.save_all.is_some(),
                 ),
+                unhosted_modals: (crate::prefs_ui::shortcuts_open(app), app.smart_svg.modal_open()),
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 zoom_in_at_maximum: super::state::zoom_in_at_maximum(app),

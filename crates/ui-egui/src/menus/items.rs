@@ -277,11 +277,13 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
 }
 
-/// Image › Adjustments › Equalize reads Equalize… while it asks first, which it does with a selection (#30382).
+/// Image › Adjustments › Equalize reads Equalize… while it asks first, which it does with a selection (#30382). Greyed,
+/// by its own state or by the menu gate (an open dialog), it keeps the plain name.
 fn name_equalize_row(app: &PhotocraftApp, rows: &mut [Row]) {
     if let Some(item) = find(rows, crate::equalize_ui::COMMAND)
         && item.enabled
         && crate::equalize_ui::asks(app)
+        && super::allows(app, &item.command)
     {
         item.label.push('…');
     }
