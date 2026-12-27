@@ -22,10 +22,13 @@ fn app_with_red() -> (Box<PhotocraftApp>, LayerId) {
     (app, LayerId(red))
 }
 
-/// Layer › New Fill Layer › Pattern…, as the menu runs it: the dialog opens and no command runs yet.
+/// Layer › New Fill Layer › Pattern…, as the menu runs it, with its New Layer step confirmed as it opens: the Pattern
+/// Fill dialog opens and no command runs yet.
 fn open_create(app: &mut PhotocraftApp) -> DialogId {
     let ctx = app.ctx().clone();
     crate::menus::invoke(app, &ctx, cmds::CREATE, json!({})).unwrap();
+    let new_layer = crate::new_layer_ui::testing::top(app);
+    crate::dialogs::confirm(app, &ctx, new_layer).unwrap();
     app.framework.dialogs.open_dialogs().iter().find(|d| d.key.as_deref() == Some("patternFill")).unwrap().id
 }
 
