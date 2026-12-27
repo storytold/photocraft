@@ -26,13 +26,7 @@ pub fn import(doc: &mut Document) -> Vec<String> {
             continue;
         }
         let Some(sh) = photocraft_text::psd_styles::read_style_sheets(&raw, dpi) else { continue };
-        // Every type layer has the same entry: the first one counts, as for a style's name.
-        if let Some((para_attrs, char_attrs)) = sh.basic.clone()
-            && styles.basic.para_attrs.is_empty()
-            && styles.basic.char_attrs.is_empty()
-        {
-            (styles.basic.para_attrs, styles.basic.char_attrs) = (para_attrs, char_attrs);
-        }
+        adopt_basic(&sh, &mut styles);
         let cmap = merge_character_sheets(&sh, &mut styles, &mut char_ids, &mut warnings);
         let mut pmap: HashMap<usize, u32> = HashMap::new();
         for (((ix, name, p, cs), para_set), char_set) in sh.para_sheets.iter().zip(&sh.para_attrs).zip(&sh.para_char_attrs) {
@@ -56,6 +50,17 @@ pub fn import(doc: &mut Document) -> Vec<String> {
     }
     doc.text_styles = styles;
     warnings
+}
+
+/// Takes what Basic Paragraph sets from a type layer's sheets. Every type layer has the same entry: the first one
+/// counts, as for a style's name.
+fn adopt_basic(sh: &photocraft_text::psd_styles::PsdStyleSheets, styles: &mut TextStyles) {
+    if let Some((para_attrs, char_attrs)) = sh.basic.clone()
+        && styles.basic.para_attrs.is_empty()
+        && styles.basic.char_attrs.is_empty()
+    {
+        (styles.basic.para_attrs, styles.basic.char_attrs) = (para_attrs, char_attrs);
+    }
 }
 
 /// Takes the exact face name out of the attributes read for a named style: a sheet's may only be derived from its
@@ -121,10 +126,12 @@ fn character_styles_in(source: craft_psd::Source) -> Result<Vec<CharacterStyleDe
     // As in the import, a record with an adjustment's data is that adjustment, whatever type data it has.
     let is_adjustment = |layer: &craft_psd::LayerRecord| crate::adjust_map::ADJUSTMENT_KEYS.into_iter().any(|k| layer.block(k).is_some());
     for block in file.layers().iter().filter(|layer| !is_adjustment(layer)).filter_map(|layer| layer.block(b"TySh")) {
-        if photocraft_text::psd_styles::has_named_sheets(&block.data)
+        // Basic Paragraph's face name decides what a style without one says, as when opening the file.
+        if photocraft_text::psd_styles::has_styles(&block.data)
             && crate::psd_import::text_layer_of(block, dpi).is_some()
             && let Some(sheets) = photocraft_text::psd_styles::read_style_sheets(&block.data, dpi)
         {
+            adopt_basic(&sheets, &mut styles);
             merge_character_sheets(&sheets, &mut styles, &mut ids, &mut warnings);
         }
     }
