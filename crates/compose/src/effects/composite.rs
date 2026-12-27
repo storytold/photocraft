@@ -158,7 +158,7 @@ pub(crate) fn build_maps_prepared(
                         } else {
                             // The shape keeps its own (anti-aliased) edge; the stroke adds what lies outside it.
                             let outline = Map { w, h, v: shape.v.iter().zip(&band.v).map(|(a, s)| if *a > INSIDE_EPS { *a } else { a.max(*s) }).collect() };
-                            bevel_maps(&outline, &Bevel { style: BevelStyle::InnerBevel, ..(*b).clone() }, light, tex, patterns).0
+                            bevel_maps(&outline, b, light, tex, patterns).0
                         };
                         // Outside-only emboss shading is clipped to the band, then composited by the band's
                         // anti-aliased coverage once (paint_outside_strokes_with): masking the map itself by the
