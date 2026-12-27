@@ -1128,6 +1128,8 @@ mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
 #[cfg(test)]
+mod extrude_radio_buttons_tests;
+#[cfg(test)]
 mod fibers_scripted_run_tests;
 #[cfg(test)]
 mod filter_range_alert_tests;
@@ -1316,6 +1318,8 @@ mod scale_effects_layout_tests;
 #[cfg(test)]
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
+#[cfg(test)]
+mod mezzotint_type_list_tests;
 pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;

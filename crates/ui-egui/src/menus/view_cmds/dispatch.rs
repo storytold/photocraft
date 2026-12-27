@@ -10,8 +10,8 @@ use super::options::{pixel_aspect_ratio, show_slot, snap_slot};
 use super::screen_mode_names;
 use super::{GuideKinds, LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
 
-/// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
-const PANEL_IDS: [&str; 27] = [
+/// The ids `panel_docking::command` runs for Window › panels and Type › Panels.
+const PANEL_IDS: [&str; 30] = [
     "window.panel.layerComps",
     "window.panel.layers",
     "window.panel.history",
@@ -39,6 +39,9 @@ const PANEL_IDS: [&str; 27] = [
     "window.panel.timeline",
     "type.panels.character",
     "type.panels.paragraph",
+    "type.panels.glyphs",
+    "type.panels.characterStyles",
+    "type.panels.paragraphStyles",
 ];
 
 /// The Window item and its shell command for the contextual task bar, which is a flag of the canvas tools, not a
@@ -597,6 +600,22 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
         (None, key) => opentype_tag(key).is_some_and(|tag| offered.contains(tag)),
     };
     Some(any_row && row)
+}
+
+/// A pixel layer selected beside the type layers greys every row of Type › OpenType, and with them the submenu, as in
+/// the reference application (#32344). The Background, a video layer and other kinds of layers beside a type layer were
+/// not measured and keep the rows, as does an open text edit, whose layer the rows format whatever is selected. Only
+/// the menu, its shortcuts and clicks on it follow this: the Character panel's buttons and requests that name their
+/// layers do not.
+pub(crate) fn opentype_greyed_by_pixel_layer(app: &PhotocraftApp, id: &str) -> bool {
+    id.starts_with("type.openType.")
+        && app.ui.text_edit.is_none()
+        && app.session.active().is_some_and(|st| {
+            let pixels = |layer: &photocraft_doc::Layer| {
+                matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && layer.video.is_none() && !st.doc.is_background(layer.id)
+            };
+            st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).any(pixels)
+        })
 }
 
 /// Type › OpenType's Japanese 78 / Expert / Traditional rows: enabled only when the font where the

@@ -30,8 +30,8 @@ pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
 pub use text_edit::{MaskSelectionMode, StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{
-    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY, RemoveGenerative,
-    SampleAllLayers, SelectionOverlayColor, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
+    GenerativeMode, GenerativeProcessing, MarqueeOptions, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY,
+    RemoveGenerative, SampleAllLayers, SelectionOverlayColor, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
 };
 use tool_options::{default_brush_tool, yes};
 pub(crate) use transform::TransformHint;
@@ -458,6 +458,9 @@ pub struct UiState {
     /// The text layer whose anti-aliasing the Type tool took last (document source, layer id) and that method.
     #[serde(skip)]
     pub type_aa_followed: Option<(u64, u64, &'static str)>,
+    /// The layer-selection marker (`Session::active_layer_changes`) taken when the new text went away under its open edit.
+    #[serde(skip)]
+    pub type_aa_gone_changes: Option<u64>,
     /// The type tool preset chosen with type layers selected, which the type controls show instead of the layers (#31404).
     #[serde(skip)]
     pub chosen_type_preset: Option<crate::type_tool::chosen_preset::ChosenTypePreset>,
@@ -468,6 +471,11 @@ pub struct UiState {
     /// A later explicit layer choice must still end the edit (#12078).
     #[serde(skip)]
     pub type_mask_layer_changes: Option<u64>,
+    /// The document the open Type Mask started from. History may list another state before the mask's
+    /// first (non-linear History moves later states in between), so Cancel and Undo of the mask compare
+    /// with this one (#33252).
+    #[serde(skip)]
+    pub type_mask_start: Option<std::sync::Arc<photocraft_doc::Document>>,
     /// Ctrl/Cmd Type-tool gesture; never saved or restored.
     #[serde(skip)]
     pub type_transform: Option<TypeTransform>,
@@ -866,9 +874,11 @@ impl Default for UiState {
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
             type_aa_followed: None,
+            type_aa_gone_changes: None,
             chosen_type_preset: None,
             text_edit_return_tool: None,
             type_mask_layer_changes: None,
+            type_mask_start: None,
             type_transform: None,
             type_transform_pivot: None,
             layer_field_commit: None,
