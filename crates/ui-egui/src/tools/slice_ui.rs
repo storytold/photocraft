@@ -186,7 +186,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
 /// slices, passively.
 pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, idx: usize) {
     let Some(id) = app.session.documents().get(idx).map(|st| st.doc.id) else { return };
-    if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.document_show(Some(id)).slices)) {
+    if !(is_slice_tool(app.ui.tool) || app.ui.view.shows_item(app.document_show(Some(id)).slices, |s| s.slices)) {
         return;
     }
     let Some(doc) = app.session.documents().get(idx).map(|st| st.doc.clone()) else { return };

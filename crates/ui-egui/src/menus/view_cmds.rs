@@ -63,6 +63,27 @@ pub struct Show {
     pub artboard_guides: bool,
 }
 
+impl Show {
+    /// Every item on, or every item off.
+    pub(crate) const fn every(on: bool) -> Self {
+        Self {
+            layer_edges: on,
+            selection_edges: on,
+            target_path: on,
+            pixel_grid: on,
+            smart_guides: on,
+            brush_preview: on,
+            slices: on,
+            notes: on,
+            mesh: on,
+            edit_pins: on,
+            count: on,
+            canvas_guides: on,
+            artboard_guides: on,
+        }
+    }
+}
+
 impl Default for Show {
     fn default() -> Self {
         Self {
@@ -124,6 +145,14 @@ pub struct ViewOptions {
     /// View › Extras (⌘H): master switch for guides, grid, edges and other overlays.
     pub extras: bool,
     pub show: Show,
+    /// Show Extras Options: the Show items View › Extras hides (#31966). One left out stays visible with Extras off. The
+    /// same for every document. Mesh and Edit Pins keep their choice too, though Extras hides neither of them. Pixel Grid
+    /// and Brush Preview are not listed there, so theirs stay on (#31969).
+    pub in_extras: Show,
+    /// [`Self::in_extras`] for Grid, whose switch is not in [`Show`] (#31969).
+    pub grid_in_extras: bool,
+    /// [`Self::in_extras`] for Artboard Names, whose switch is a preference (#31969).
+    pub artboard_names_in_extras: bool,
     /// The active document's View › Snap To targets; the remembered ones when no document is open.
     pub snap_to: SnapTo,
     /// The document [`Self::snap_to`] belongs to (#19610): the last active one, kept after it closes
@@ -173,6 +202,9 @@ impl Default for ViewOptions {
             screen_mode: ScreenMode::Standard,
             extras: true,
             show: Show::default(),
+            in_extras: Show::every(true),
+            grid_in_extras: true,
+            artboard_names_in_extras: true,
             snap_to: SnapTo::default(),
             snap_to_doc: None,
             snap_to_docs: HashMap::new(),
@@ -201,9 +233,23 @@ impl ViewOptions {
             _ => self.snap_to,
         }
     }
-    /// Is an overlay with this Show flag visible (Extras on and the flag on)?
+    /// Is an overlay that always follows Extras visible (Extras on and the flag on)? An item Show Extras Options lists
+    /// asks [`Self::shows_item`].
     pub fn shows(&self, flag: bool) -> bool {
         self.extras && flag
+    }
+    /// Is a Show item that Show Extras Options lists visible: `on`, with Extras on or the item left out of it (#31966)?
+    /// `item` picks its flag.
+    pub fn shows_item(&self, on: bool, item: impl Fn(&Show) -> bool) -> bool {
+        on && (self.extras || !item(&self.in_extras))
+    }
+    /// [`Self::shows_item`] for Grid.
+    pub(crate) fn shows_grid(&self, on: bool) -> bool {
+        on && (self.extras || !self.grid_in_extras)
+    }
+    /// [`Self::shows_item`] for Artboard Names.
+    pub(crate) fn shows_artboard_names(&self, on: bool) -> bool {
+        on && (self.extras || !self.artboard_names_in_extras)
     }
     /// Whether document `doc` outlines its original tile among the Pattern Preview copies: Pattern Preview on, View ›
     /// Show › Pattern Preview Tile Bounds checked for it, and Extras on.
@@ -460,3 +506,7 @@ mod arrange_n_up_window_count_tests;
 #[cfg(test)]
 #[path = "view_show_none_tests.rs"]
 mod view_show_none_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/type_anti_alias_check_tests.rs"]
+mod type_anti_alias_check_tests;

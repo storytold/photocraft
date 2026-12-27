@@ -80,6 +80,8 @@ pub(crate) struct TypeState {
     /// Spell check as you type (`spell_underline`): the misspelled words of the edited text, the words Ignore All
     /// took this run, and the notice for languages without a dictionary.
     pub(super) spell: super::spell_underline::SpellState,
+    /// The selection highlight and the line under the text that View › Extras hid in the open edit (`edit_marks`).
+    pub(super) hidden_marks: Option<super::edit_marks::HiddenMarks>,
 }
 
 /// A press that began an edit, while its button is held.
@@ -178,10 +180,10 @@ fn arc_length_to(sub: &photocraft_doc::Subpath, seg: usize, t: f64) -> f64 {
 /// or the work path), type on that path; inside a closed one, area type. The work path counts only
 /// while the canvas draws it (selected in the Paths panel, #6551): a hidden Work Path left after
 /// Load as Selection must not turn a plain click into type on or in it (#12704). None while
-/// View › Show › Target Path (or Extras) hides paths.
+/// View › Show › Target Path hides paths, or Extras does (not with Target Path left out in Show Extras Options).
 pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathClick> {
     use photocraft_vector::edit::{Hit, hit};
-    if !app.ui.view.shows(app.active_show().target_path) {
+    if !app.ui.view.shows_item(app.active_show().target_path, |s| s.target_path) {
         return None;
     }
     let shape_path = crate::vector_ui::active_shape_path(app);
@@ -584,7 +586,10 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
         app.ui.status = e;
         app.ui.status_error = true;
     }
-    if o.type_aa != "sharp" {
+    // `type.create` makes Smooth text; the tool's method, Sharp unless changed, is the new layer's (#9938). A Type Mask
+    // still starts Smooth when the tool is at Sharp: its method is not measured (#28616).
+    let made_with = if mask { "sharp" } else { photocraft_engine::type_extra_cmds::aa_name(photocraft_doc::text::AntiAlias::default()) };
+    if o.type_aa != made_with {
         let _ = app.run("type.edit", json!({"layer": id, "antialias": o.type_aa, "coalesce": key}));
     }
     // A Type Mask's text is a hidden working layer: the canvas shows the mask overlay

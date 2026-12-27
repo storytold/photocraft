@@ -238,9 +238,9 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         let view = &app.ui.view;
         let snap = &view.snap_to;
         return Some(match target {
-            "guides" => view.extras,
-            "grid" => view.extras && app.ui.extras.grid,
-            "slices" => view.extras && view.show.slices,
+            "guides" => view.extras || GuideKinds::shown(app, Some(active.doc.id)).any(),
+            "grid" => view.shows_grid(app.ui.extras.grid),
+            "slices" => view.shows_item(view.show.slices, |s| s.slices),
             "all" => !(snap.guides && snap.grid && snap.layers && snap.slices && snap.document_bounds),
             _ => true,
         });
@@ -270,8 +270,11 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
             command.arrangement().enabled(crate::canvas::tabs::view_count(app), windows.docked.len(), floating)
         }),
         // Embedded placement reads the picker's bytes on every platform. Linked placement keeps
-        // the engine's native filesystem guard because its source must remain reachable.
-        "file.placeEmbedded" => doc && app.services.files.is_some(),
+        // the engine's native filesystem guard because its source must remain reachable. Neither
+        // places into Bitmap or Indexed Color (#30968); the engine's check covers Place Linked.
+        "file.placeEmbedded" => {
+            app.services.files.is_some() && app.session.active().is_some_and(|st| !matches!(st.doc.mode, ColorMode::Bitmap | ColorMode::Indexed))
+        }
         // Batch's dialog is built from an Actions-panel action. Keep it disabled until one
         // exists instead of opening a menu item that can only report "record an action".
         "file.automate.batch" => crate::actions::selected_action(app).is_some() && engine_enabled(),
@@ -283,7 +286,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
     })
 }
 
-/// Whether every View › Show flag is already off (including Grid and Guides in `extras`, and Artboard Names).
+/// Whether every View › Show flag is off, including Tile Bounds while Pattern Preview is active.
 fn show_all_off(app: &PhotocraftApp) -> bool {
     let mut show = app.ui.view.show;
     let show_off = [
@@ -303,7 +306,8 @@ fn show_all_off(app: &PhotocraftApp) -> bool {
     ]
     .iter()
     .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
-    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden
+    let tile_bounds_off = !app.ui.view.pattern_preview || !active_tile_bounds_shown(app);
+    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden && tile_bounds_off
 }
 
 /// A full screen mode with no document left (the last one closed) goes back to Standard Screen
@@ -390,21 +394,40 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
-/// Extras being off hides it. Guides and Pattern Preview Tile Bounds, which Show Extras Options
-/// does not list, keep their check: the reference keeps Tile Bounds' check with Extras off, and
-/// Guides is not measured.
+/// Extras being off hides it, which it doesn't do to an item left out in Show Extras Options (#31966).
+/// Pattern Preview Tile Bounds keeps its check, as the reference does, and so does Selection Edges
+/// while a selection made with Extras off shows. Guides draws the dash while the document has a guide
+/// to hide (#31972), so not for a kind left out; without one the reference is not measured, and it
+/// keeps its check.
 pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
-    id.starts_with("view.show.") && !matches!(id, "view.show.guides" | TILE_BOUNDS) && !app.ui.view.extras && checked(app, id) == Some(true)
+    let Some(key) = id.strip_prefix("view.show.") else { return false };
+    if app.ui.view.extras || checked(app, id) != Some(true) {
+        return false;
+    }
+    let mut in_extras = app.ui.view.in_extras;
+    match id {
+        TILE_BOUNDS => false,
+        SHOW_NAMES_COMMAND => app.ui.view.artboard_names_in_extras,
+        "view.show.selectionEdges" => in_extras.selection_edges && !app.active_show().selection_over_extras,
+        "view.show.guides" => {
+            let held = super::held_guide_kinds(app);
+            (held.canvas && in_extras.canvas_guides) || (held.artboard && in_extras.artboard_guides)
+        }
+        _ => show_slot(&mut in_extras, key).is_none_or(|included| *included),
+    }
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
 /// options bar and Properties show: the one being edited, else the active or a selected type layer.
+/// With several selected, anti-aliasing reads the topmost type layer instead (#32316).
 /// Anti-aliasing and orientation stay check items (`Some(false)`) without a type layer: a native
 /// menu can't change an item's kind in place.
 fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let t = crate::type_tool::target_text(app);
     if let Some(k) = id.strip_prefix("type.antiAlias.") {
-        return Some(t.is_some_and(|t| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
+        // Selected layers come in bottom-to-top order.
+        let topmost = crate::type_tool::formatting_targets(app).pop();
+        return Some(topmost.is_some_and(|(t, _)| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
     }
     if let Some(k) = id.strip_prefix("type.orientation.") {
         return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
@@ -754,21 +777,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             {
                 app.ui.view.tile_bounds_hidden.push(doc);
             }
-            app.ui.view.show = Show {
-                layer_edges: false,
-                selection_edges: false,
-                target_path: false,
-                pixel_grid: false,
-                smart_guides: false,
-                brush_preview: false,
-                slices: false,
-                notes: false,
-                mesh: false,
-                edit_pins: false,
-                count: false,
-                canvas_guides: false,
-                artboard_guides: false,
-            };
+            app.ui.view.show = Show::every(false);
             app.ui.extras.grid = false;
             app.ui.extras.guides = false;
             app.ui.document_show.defaults.grid = false;
@@ -850,6 +859,12 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             o.extras = on;
             if was && !on {
                 app.ui.document_show.extras_turned_off();
+            } else if !on {
+                // Set off while off already: it hides an outline shown since, as it did when that turned Extras on.
+                app.ui.document_show.hide_selections_over_extras();
+            }
+            if !on {
+                app.ui.analysis.samplers_over_extras.clear();
             }
             Ok(json!(on))
         }
@@ -863,7 +878,11 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         }
         "view.patternPreview" => {
             let was = o.pattern_preview;
-            o.pattern_preview = flag_param(p, o.pattern_preview);
+            let on = flag_param(p, was);
+            if on && !was && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
+                return Err("Pattern Preview is not available in a document with artboards".into());
+            }
+            o.pattern_preview = on;
             if o.pattern_preview && !was {
                 // Turning Pattern Preview on checks Pattern Preview Tile Bounds again, also where it was unchecked.
                 o.tile_bounds_hidden.clear();
