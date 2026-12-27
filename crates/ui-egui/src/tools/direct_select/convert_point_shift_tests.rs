@@ -11,6 +11,8 @@
 //! framework turns every ⇧ handle drag itself (a diagonal keeping the SHORTER offset), so the
 //! Convert Point handle lock reads the pointer's own move instead of the turned handle.
 
+use craft::keymap::{Key, Mods};
+use craft::ui::runtime::windows::{Released, WindowHost};
 use egui::Modifiers;
 use photocraft_geom::Point;
 use serde_json::json;
@@ -107,6 +109,35 @@ fn shift_at_the_release_puts_a_corner_drags_handles_on_the_horizontal_step() {
             assert!(app.session.undo());
             assert_eq!(work(&app), before);
         }
+    }
+}
+
+/// #33377, measured: Space held during the drag moves the anchor with its handles, and the release keeps the move. The
+/// out handle ends where the pointer left it; with ⇧ at the release it locks about the moved anchor, (+60,+30) on (+60,0).
+#[test]
+fn space_during_the_drag_moves_the_anchor_with_its_handles() {
+    const OFF: Modifiers = Modifiers::NONE;
+    for (end, out) in [(OFF, p(360.0, 370.0)), (Modifiers::SHIFT, p(360.0, 340.0))] {
+        let mut app = app(Tool::ConvertPoint);
+        let (before, n) = (work(&app), steps(&app));
+        testing::press(&mut app, [300.0, 300.0], OFF);
+        testing::move_to(&mut app, [350.0, 330.0], OFF);
+        let window = WindowHost::of(&testing::ctx(&app));
+        window.inject_key(egui::ViewportId::ROOT, Key::Space, Mods::NONE, true);
+        testing::frame(&mut app);
+        testing::move_to(&mut app, [350.0, 370.0], OFF);
+        window.inject_release(egui::ViewportId::ROOT, None, Released::Key(Key::Space));
+        testing::frame(&mut app);
+        testing::move_to(&mut app, [360.0, 370.0], end);
+        testing::release(&mut app, [360.0, 370.0], end);
+        window.end_injection();
+        let k = knot(&app, 0, 1);
+        assert!(close(k.anchor, p(300.0, 340.0)), "{end:?}: the anchor moved: {k:?}");
+        assert!(close(k.out_ctrl, out), "{end:?}: the out handle: {k:?}");
+        assert!(close(k.in_ctrl, p(600.0 - out.x, 680.0 - out.y)), "{end:?}: the in handle mirrors it: {k:?}");
+        assert_eq!(steps(&app), n + 1, "{end:?}: one history step");
+        assert!(app.session.undo());
+        assert_eq!(work(&app), before);
     }
 }
 

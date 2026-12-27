@@ -1,6 +1,6 @@
 //! #12736: the Convert Point tool's History steps read "Change Anchor Point" (a click or drag on
 //! an anchor) and "Corner Drag" (a handle drag), as in the reference. Direct Selection, the Pen's
-//! ⌥ conversion and the Curvature Pen's double-click keep their names.
+//! ⌥ conversion and the Curvature Pen's double-click (#12752) have names of their own.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -87,5 +87,5 @@ fn other_tools_keep_their_step_names() {
     assert_eq!(added(&mut app, |a| click(a, [120.0, 40.0], Modifiers::ALT)), ["Convert Point"], "Pen ⌥-click");
     assert_eq!(added(&mut app, |a| drag(a, [40.0, 120.0], [40.0, 140.0], Modifiers::ALT)), ["Convert Point"], "Pen ⌥-drag");
     app.ui.tool = Tool::CurvaturePen;
-    assert_eq!(added(&mut app, |a| testing::double_click(a, [120.0, 120.0], Modifiers::NONE)), ["Convert Point"], "Curvature Pen double-click");
+    assert_eq!(added(&mut app, |a| testing::double_click(a, [120.0, 120.0], Modifiers::NONE)), ["Toggle Corner Point"], "Curvature Pen double-click");
 }

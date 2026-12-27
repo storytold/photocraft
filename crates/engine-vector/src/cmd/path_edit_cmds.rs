@@ -224,19 +224,33 @@ fn bend_segment(s: &mut Session, p: &Value) -> Result<Value> {
 fn convert_point(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.convertPoint";
     let k = knot(CMD, p)?;
-    let label = step_name(CMD, p, "Convert Point", &["Change Anchor Point"])?;
+    let curvature = p.get("curvature").and_then(Value::as_bool).unwrap_or(false);
+    let label = step_name(CMD, p, if curvature { "Toggle Corner Point" } else { "Convert Point" }, &["Change Anchor Point"])?;
+    let by = match p.get("move") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(offset(CMD, p)?),
+    };
     let independent = match p.get("independent") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(bad(CMD, "`independent` must be true or false")),
     };
-    if p.get("curvature").and_then(Value::as_bool).unwrap_or(false) {
-        return edit_path(s, CMD, p, label, |path| edit::toggle_curvature_point(path, k));
+    if curvature {
+        return edit_path(s, CMD, p, label, |path| match by {
+            Some(d) => edit::move_curvature_corner(path, k, d),
+            None => edit::toggle_curvature_point(path, k),
+        });
     }
     let out = point(CMD, p, "out")?;
-    edit_path(s, CMD, p, label, |path| match out {
-        Some(out) if independent => edit::move_handle(path, k, Handle::Out, out, true),
-        _ => edit::convert_point(path, k, out),
+    edit_path(s, CMD, p, label, |path| {
+        // The anchor moves with its handles first; `out` is where the handle ends up after that move.
+        if let Some(d) = by {
+            edit::move_anchors(path, &[k], d)?;
+        }
+        match out {
+            Some(out) if independent => edit::move_handle(path, k, Handle::Out, out, true),
+            _ => edit::convert_point(path, k, out),
+        }
     })
 }
 
@@ -454,7 +468,7 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
     };
     vec![
-        spec("path.moveAnchors", "Drag Anchor Points", r#""anchors":[[subpath,knot],…],"move":[dx,dy],"curvature":bool=false (anchors move with their handles; Direct Selection drag. curvature = the Curvature Pen's drag: every smooth knot of the touched subpaths gets its handles recomputed so the curve flows through the anchors),"duplicate":bool=false (anchors = every anchor of each subpath to copy; those subpaths are copied, in order, with their operations (a joined subpath's copy takes its component's unless the subpath before it is copied too), as the path's last subpaths, and the copies' anchors move instead; the sources stay; Direct Selection's ⌥-drag on a segment, Add Anchor Point's ⌥-drag, Path Selection's ⌥-drag on the selected components; not with curvature),"stepName":"Drag Path"|"Drag Anchor Point"|"Nudge Path"|"Duplicate Paths"|"Drag Paths"? (History step name; the Convert Point tool sends "Drag Path" when it drags a whole path, Direct Selection "Drag Anchor Point" when it drags one anchor and "Nudge Path" for its arrow-key nudges, Add Anchor Point "Drag Path" when it duplicates a subpath, Path Selection "Duplicate Paths" when it duplicates components and "Drag Paths" when it drags them; default "Drag Anchor Points", "Drag Path" with duplicate; any other value is refused)"#.into(), move_anchors),
+        spec("path.moveAnchors", "Drag Anchor Points", r#""anchors":[[subpath,knot],…],"move":[dx,dy],"curvature":bool=false (anchors move with their handles; Direct Selection drag. curvature = the Curvature Pen's drag: every smooth knot of the touched subpaths gets its handles recomputed so the curve flows through the anchors),"duplicate":bool=false (anchors = every anchor of each subpath to copy; those subpaths are copied, in order, with their operations (a joined subpath's copy takes its component's unless the subpath before it is copied too), as the path's last subpaths, and the copies' anchors move instead; the sources stay; Direct Selection's ⌥-drag on a segment, Add Anchor Point's ⌥-drag, Path Selection's ⌥-drag on the selected components; not with curvature),"stepName":"Drag Path"|"Drag Anchor Point"|"Nudge Path"|"Duplicate Paths"|"Drag Paths"? (History step name; the Convert Point tool sends "Drag Path" when it drags a whole path, Direct Selection "Drag Anchor Point" when it drags one anchor and "Nudge Path" for its arrow-key nudges, Add Anchor Point "Drag Path" when it duplicates a subpath dragged from a segment and "Duplicate Paths" when it is dragged from an anchor, Path Selection "Duplicate Paths" when it duplicates components and "Drag Paths" when it drags them; default "Drag Anchor Points", "Drag Path" with duplicate; any other value is refused)"#.into(), move_anchors),
         spec(
             "path.moveHandle",
             "Drag Control Point",
@@ -470,7 +484,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.convertPoint",
             "Convert Point",
-            r#""subpath":i,"knot":j,"out":[x,y]? (none: corner with retracted handles; given: smooth with this out handle and its mirror, unless independent),"independent":bool=false (with out: only the out handle moves, the in handle stays and the point is a corner; the Convert Point and Pen tools' ⌥-drag from a corner),"curvature":bool=false (the Curvature Pen's double-click: toggles smooth/corner and reflows the smooth knots of the subpath; out ignored),"stepName":"Change Anchor Point"? (History step name; the Convert Point tool sends it; default "Convert Point"; any other value is refused)"#.into(),
+            r#""subpath":i,"knot":j,"out":[x,y]? (none: corner with retracted handles; given: smooth with this out handle and its mirror, unless independent),"independent":bool=false (with out: only the out handle moves, the in handle stays and the point is a corner; the Convert Point and Pen tools' ⌥-drag from a corner),"curvature":bool=false (the Curvature Pen's double-click: toggles smooth/corner and reflows the smooth knots of the subpath; out ignored),"move":[dx,dy]? (the anchor moves with its handles in the same step: without curvature before the conversion, with out the absolute position after the move (Convert Point's Space during the drag); with curvature, the Curvature Pen's ⌥-drag, the point becomes a corner instead of toggling and moves; a corner stays one, with its handles),"stepName":"Change Anchor Point"? (History step name; the Convert Point tool sends it; default "Convert Point", with curvature "Toggle Corner Point"; any other value is refused)"#.into(),
             convert_point,
         ),
         spec(
@@ -613,6 +627,11 @@ mod tests {
         s.execute("path.convertPoint", json!({"subpath": 0, "knot": 1, "curvature": true})).unwrap();
         assert_eq!(work(&s), before);
         assert!(s.execute("path.convertPoint", json!({"subpath": 0, "knot": 9, "curvature": true})).is_err());
+
+        // With `move` a corner stays one and moves (#12700).
+        s.execute("path.convertPoint", json!({"subpath": 0, "knot": 1, "curvature": true, "move": [5, 7]})).unwrap();
+        let (old, new) = (before.subpaths[0].knots[1], work(&s).subpaths[0].knots[1]);
+        assert_eq!((new.anchor.x, new.anchor.y, new.smooth), (old.anchor.x + 5.0, old.anchor.y + 7.0, false));
     }
 
     #[test]
@@ -648,6 +667,10 @@ mod tests {
         assert_eq!((anchor(&r, 2), anchor(&r, 3)), ([60.0, 68.0], [10.0, 68.0]));
         let r = s.execute("path.convertPoint", json!({"subpath": 0, "knot": 1})).unwrap();
         assert_eq!(r["path"]["subpaths"][0]["knots"][1]["out"], json!([60.0, 10.0]));
+        // With `move` the anchor moves first, its handles with it; `out` is absolute.
+        let r = s.execute("path.convertPoint", json!({"subpath": 0, "knot": 1, "move": [5, 7], "out": [75, 17]})).unwrap();
+        let k = &r["path"]["subpaths"][0]["knots"][1];
+        assert_eq!((anchor(&r, 1), k["in"].clone(), k["out"].clone()), ([65.0, 17.0], json!([55.0, 17.0]), json!([75.0, 17.0])));
     }
 
     #[test]
@@ -1032,6 +1055,7 @@ mod tests {
             ("path.bendSegment", json!({"subpath": 5, "knot": 0, "move": [1, 1]})),
             ("path.convertPoint", json!({"subpath": 0, "knot": 4})),
             ("path.convertPoint", json!({"subpath": 0, "knot": 0, "out": "x"})),
+            ("path.convertPoint", json!({"subpath": 0, "knot": 0, "move": [1e300, 1]})),
             ("path.convertPoint", json!({"subpath": 0, "knot": 0, "out": [1, 1], "independent": "yes"})),
             ("path.convertPoint", json!({"name": "nope", "subpath": 0, "knot": 0})),
             ("path.convertPoint", json!({"name": "layer", "subpath": 0, "knot": 0})),
