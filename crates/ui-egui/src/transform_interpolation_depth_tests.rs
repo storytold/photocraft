@@ -60,6 +60,10 @@ fn entries_enabled(h: &mut AppHarness) -> Vec<(String, bool)> {
 /// Opening stores nothing, a click on a greyed entry picks nothing, and the next 8-bit document has the stored Bicubic.
 #[test]
 fn a_32_bit_document_greys_bicubic_and_shows_bilinear() {
+    let mut h = harness(16, Some(Interpolation::Bicubic));
+    open(&mut h);
+    assert_eq!(session_interpolation(&h), Interpolation::Bicubic, "16 bit keeps it");
+
     let mut h = harness(32, Some(Interpolation::Bicubic));
     open(&mut h);
     assert_eq!(session_interpolation(&h), Interpolation::Bilinear, "the box opens with what the depth can use");
