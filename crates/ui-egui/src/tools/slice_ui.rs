@@ -351,7 +351,7 @@ impl CanvasTool for SlicePass<'_> {
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let action = self.inner.press(pointer, cx);
-        // Only the Slice tool's drawing claims the press.
+        // Only the Slice tool's drawing claims the press. Its unsnapped points are noted for [`drain`] (#26602).
         let press = Self::at(pointer, cx).filter(|_| action == ToolAction::Claimed);
         self.scope.with_app(|app| app.ui.slices.pointer = press.map(|press| SlicePointer { press, moved: false, release: None }));
         action
@@ -495,6 +495,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
     if gesture.is_some() {
         app.ui.slices.pointer = None;
     }
+    let gesture = gesture.filter(|_| locked_press.is_none());
     let clicked = gesture.is_some_and(|(moved, ..)| !moved) && !matches!(settings(app).style, Constraint::Size(..));
     for (i, event) in events.into_iter().enumerate() {
         if locked_press.is_some_and(|at| i == at || i == at + 1) {
