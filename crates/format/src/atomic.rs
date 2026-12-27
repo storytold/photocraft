@@ -600,6 +600,11 @@ fn publish_with<T>(
     };
     if let Err(e) = retry_rename(retry, swap) {
         let _ = fs.remove(&tmp);
+        // The folder may allow staging but refuse the name chosen in Save As (#11187).
+        // A new file has no original to unlock. Keep guarded validation errors separate.
+        if !replacing && validate.is_none() && e.kind() == io::ErrorKind::PermissionDenied {
+            return Err(write_error(e, &target, dir));
+        }
         return Err(rename_error(e, &target));
     }
     // In the document portal a name its Save dialog did not grant is only a hidden `.xdp-` staging
