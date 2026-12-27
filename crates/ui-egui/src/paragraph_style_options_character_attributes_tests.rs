@@ -54,7 +54,7 @@ fn a_style_that_sets_nothing_shows_full_values_and_ok_stores_none() {
     open(&mut h, style);
     assert_eq!(seen(&mut h), (texts(["Metrics", "Normal", "Normal", "100", "100"]), true, vec!["liga", "calt"]));
     page(&mut h, PAGES[1]);
-    assert_eq!(language(&h).unwrap_or_default(), "", "no language is claimed, as in the Character panel");
+    assert_eq!(language(&h).as_deref(), Some("—"), "no language is claimed, as in the Character panel");
     click(&mut h, Role::Button, "OK");
     assert_eq!(stored(&h), json!({"size_pt": 20.0}));
 }
