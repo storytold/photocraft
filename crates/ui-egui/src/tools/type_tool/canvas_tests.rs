@@ -527,6 +527,14 @@ mod panel_defaults {
         assert_eq!(params["variations"], saved);
         assert_eq!(cold.font_family, app.ui.tool_options.type_font);
         assert!(cold.variations.is_empty());
+        // Once the font registry is ready (`try_shared().is_some()`), `default_styles` applies saved axes.
+        let (ready_style, _) = super::super::default_styles(&app);
+        assert!(
+            ready_style.variations.contains(&photocraft_doc::text::FontVariation { axis: "wght".into(), value: 500.0 })
+                && ready_style.variations.contains(&photocraft_doc::text::FontVariation { axis: "wdth".into(), value: 75.0 }),
+            "{:?}",
+            ready_style.variations
+        );
     }
 
     #[test]
@@ -1749,7 +1757,9 @@ fn postscript_variable_instances_and_weighted_runs_do_not_revert_to_regular() {
     // Explicit `wght=500` overrides `UIVarTest-Black`'s 900: must not report "Heavy".
     let overridden_named =
         CharStyle { font_style: "Medium".into(), variations: vec![FontVariation { axis: "wght".into(), value: 500.0 }], ..heavy_style.clone() };
-    assert!(font_engine_free_within(|| super::selected_style(&overridden_named) == "Medium"), "{}", super::selected_style(&overridden_named));
+    let resolved = super::fonts::selected_style_with_fonts(&mut photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts, &overridden_named);
+    assert_eq!(resolved, None, "explicit wght=500 must not resolve back to UIVarTest-Black (Heavy)");
+    assert_eq!(super::selected_style(&overridden_named), "Medium");
 
     let missing_bold =
         CharStyle { font_family: "Missing PSD Sans".into(), weight: 700, postscript_name: Some("MissingPSDSans-Bold".into()), ..Default::default() };

@@ -1741,19 +1741,165 @@ fn picking_named_instance_clears_stale_wght_and_opsz_overrides() {
     apply_char_props(&mut style, &json!({"font": family}));
     apply_char_props(&mut style, &json!({"variations": {"wght": 650, "opsz": 48}}));
     // Picking "Bold" (wght=700, default opsz=14) clears both stale wght=650 and stale opsz=48
-    // while keeping postscript_name unset for automatic optical size and exporting the real PS name.
+    // while keeping postscript_name unset for automatic optical size. Exporting without explicit
+    // `opsz` uses a coordinate name (`_700wght`) rather than `OpszInstanceTest-Bold` so reopening
+    // does not materialize `opsz=14` and disable automatic optical sizing.
     apply_char_props(&mut style, &json!({"fontStyle": "Bold"}));
     assert_eq!(style.weight, 700);
     assert!(style.variations.is_empty(), "{:?}", style.variations);
     assert_eq!(style.postscript_name, None);
     let export_ps = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.export_postscript(&style);
-    assert_eq!(export_ps.as_deref(), Some("OpszInstanceTest-Bold"));
+    assert_eq!(export_ps.as_deref(), Some("OpszInstanceTest_700wght"));
 
-    // Picking "Display" (wght=400, opsz=72 != default 14) stores opsz=72 and clears stale wght.
+    // At default weight with no explicit `opsz` override (e.g. 72 pt automatic optical sizing),
+    // export falls back to the base face (`OpszInstanceTest-Regular`) instead of a named instance
+    // whose explicit `opsz` would lock optical size on reopen.
+    let auto_regular = CharStyle { font_family: family.into(), size_pt: 72.0, weight: 400, ..Default::default() };
+    let export_regular = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.export_postscript(&auto_regular);
+    assert_eq!(export_regular.as_deref(), Some("OpszInstanceTest-Regular"));
+
+    // Picking "Display" (wght=400, opsz=72 != default 14) stores opsz=72 and clears stale wght;
+    // with explicit `opsz=72`, export matches the named instance `OpszInstanceTest-Display`.
     apply_char_props(&mut style, &json!({"variations": {"wght": 650}}));
     apply_char_props(&mut style, &json!({"font": "OpszInstanceTest-Display"}));
     assert_eq!(style.weight, 400);
     assert_eq!(style.variations, vec![FontVariation { axis: "opsz".into(), value: 72.0 }]);
+    let mut unnamed_display = style.clone();
+    unnamed_display.postscript_name = None;
+    let export_display = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.export_postscript(&unnamed_display);
+    assert_eq!(export_display.as_deref(), Some("OpszInstanceTest-Display"));
+}
+
+/// Major 1 + Arch Minor: in a family with an upright weight-only variable face followed by an
+/// upright weight+width variable face, editing `variations.wght` after selecting the second face's
+/// `Light Condensed` instance must keep ownership on the width-capable second face, and exporting
+/// an unnamed run with a custom `wdth` must not lock onto the weight-only first face.
+#[test]
+fn multi_variable_face_family_retains_width_capable_owner_on_weight_edit_and_export() {
+    let family = "TwoVarFacesTest";
+    {
+        let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        if !eng.fonts.has_family(family) {
+            let build = |prefix: &str, with_wdth: bool| -> Vec<u8> {
+                let source = photocraft_text::fonts::INTER_REGULAR.as_slice();
+                let fixed = |v: f32| ((v * 65536.0).round() as i32).to_be_bytes();
+                let face_ps = format!("{prefix}-Regular");
+                let names = [
+                    (1u16, family),
+                    (2, "Regular"),
+                    (6, face_ps.as_str()),
+                    (16, family),
+                    (25, prefix),
+                    (256, "Weight"),
+                    (257, "Width"),
+                    (258, "Bold"),
+                    (259, "Light Condensed"),
+                ];
+                let mut name = Vec::new();
+                let mut strings = Vec::new();
+                for v in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
+                    name.extend(v.to_be_bytes());
+                }
+                for (id, value) in names {
+                    let encoded: Vec<_> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
+                    for n in [3, 1, 0x409, id, encoded.len() as u16, strings.len() as u16] {
+                        name.extend(n.to_be_bytes());
+                    }
+                    strings.extend(encoded);
+                }
+                name.extend(strings);
+
+                let axis_count: u16 = if with_wdth { 2 } else { 1 };
+                let inst_count: u16 = if with_wdth { 2 } else { 1 };
+                let inst_size: u16 = 4 + axis_count * 4;
+                let mut fvar = Vec::new();
+                for n in [1u16, 0, 16, 2, axis_count, 20, inst_count, inst_size] {
+                    fvar.extend(n.to_be_bytes());
+                }
+                fvar.extend(b"wght");
+                for v in [100.0f32, 400.0, 900.0] {
+                    fvar.extend(fixed(v));
+                }
+                fvar.extend([0, 0]);
+                fvar.extend(256u16.to_be_bytes());
+                if with_wdth {
+                    fvar.extend(b"wdth");
+                    for v in [75.0f32, 100.0, 125.0] {
+                        fvar.extend(fixed(v));
+                    }
+                    fvar.extend([0, 0]);
+                    fvar.extend(257u16.to_be_bytes());
+                    for (subfamily, coords) in [(258u16, [700.0f32, 100.0]), (259, [300.0, 75.0])] {
+                        fvar.extend(subfamily.to_be_bytes());
+                        fvar.extend([0, 0]);
+                        for v in coords {
+                            fvar.extend(fixed(v));
+                        }
+                    }
+                } else {
+                    fvar.extend(258u16.to_be_bytes());
+                    fvar.extend([0, 0]);
+                    fvar.extend(fixed(700.0));
+                }
+
+                let count = u16::from_be_bytes(source[4..6].try_into().unwrap()) as usize;
+                let mut tables: Vec<([u8; 4], Vec<u8>)> = (0..count)
+                    .map(|i| {
+                        let r = 12 + i * 16;
+                        let at = u32::from_be_bytes(source[r + 8..r + 12].try_into().unwrap()) as usize;
+                        let len = u32::from_be_bytes(source[r + 12..r + 16].try_into().unwrap()) as usize;
+                        (source[r..r + 4].try_into().unwrap(), source[at..at + len].to_vec())
+                    })
+                    .filter(|(tag, _)| tag != b"name" && tag != b"fvar")
+                    .collect();
+                tables.push((*b"name", name));
+                tables.push((*b"fvar", fvar));
+                tables.sort_by_key(|(tag, _)| *tag);
+                let mut out = source[0..4].to_vec();
+                for n in [tables.len() as u16, 0, 0, 0] {
+                    out.extend(n.to_be_bytes());
+                }
+                let mut at = 12 + 16 * tables.len();
+                for (tag, data) in &tables {
+                    out.extend(tag);
+                    out.extend(0u32.to_be_bytes());
+                    out.extend((at as u32).to_be_bytes());
+                    out.extend((data.len() as u32).to_be_bytes());
+                    at += data.len().next_multiple_of(4);
+                }
+                for (_, data) in &tables {
+                    out.extend(data);
+                    out.resize(out.len().next_multiple_of(4), 0);
+                }
+                out
+            };
+            eng.fonts.register_font_data(build("TwoVarWght", false));
+            eng.fonts.register_font_data(build("TwoVarFlex", true));
+        }
+    }
+
+    // Major 1: pick second face's Light Condensed (`postscript_name: None`, `font_style: "Light Condensed"`),
+    // then move `wght` slider to 650 — must stay on `TwoVarFlex` and preserve `wdth=75`.
+    let mut style = CharStyle::default();
+    apply_char_props(&mut style, &json!({"font": family}));
+    apply_char_props(&mut style, &json!({"fontStyle": "Light Condensed"}));
+    assert_eq!(style.postscript_name, None);
+    assert_eq!(style.variations, vec![FontVariation { axis: "wdth".into(), value: 75.0 }]);
+    apply_char_props(&mut style, &json!({"variations": {"wght": 650}}));
+    assert_eq!(style.weight, 650);
+    assert!(style.variations.contains(&FontVariation { axis: "wdth".into(), value: 75.0 }), "{:?}", style.variations);
+    assert!(
+        style.postscript_name.as_deref().is_some_and(|ps| ps.starts_with("TwoVarFlex")),
+        "expected width-capable second face, got {:?}",
+        style.postscript_name
+    );
+
+    // Arch Minor: unnamed run at weight=700 with custom `wdth=80` must export on `TwoVarFlex`,
+    // never locking onto `TwoVarWght-Bold` which has no width axis.
+    let unnamed_narrow =
+        CharStyle { font_family: family.into(), weight: 700, variations: vec![FontVariation { axis: "wdth".into(), value: 80.0 }], ..Default::default() };
+    let exported = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.export_postscript(&unnamed_narrow);
+    assert_eq!(exported.as_deref(), Some("TwoVarFlex_700wght_80wdth"));
 }
 
 #[test]

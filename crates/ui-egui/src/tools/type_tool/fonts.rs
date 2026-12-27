@@ -84,42 +84,48 @@ pub(crate) fn with_fonts_unless_busy<T>(f: impl FnOnce(&mut photocraft_text::Fon
     Some(f(&mut held.fonts))
 }
 
+/// Resolve the real subfamily label for a style carrying a PostScript name against `fonts`,
+/// verifying that explicit variation overrides have not moved a variable instance off its style.
+pub(super) fn selected_style_with_fonts(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> Option<String> {
+    let ps = style.postscript_name.as_ref()?;
+    let faces = fonts.faces(&style.font_family);
+    if let Some(face) = faces.iter().find(|f| f.postscript_name.as_ref() == Some(ps)) {
+        let matches_default = face.axes.is_empty()
+            || (face.italic == style.italic
+                && face.weight.round() as u16 == style.weight
+                && face
+                    .axes
+                    .iter()
+                    .all(|(tag, _, def, _)| tag == "opsz" || style.variations.iter().find(|v| &v.axis == tag).is_none_or(|v| (v.value - def).abs() <= 0.5)));
+        if matches_default {
+            return Some(face.style.clone());
+        }
+    }
+    let inst = fonts.instance_by_postscript(&style.font_family, ps)?;
+    let face = faces.get(inst.face_index)?;
+    let has_wght_override = style.variations.iter().any(|v| v.axis == "wght" && v.value.is_finite());
+    let matches_inst = inst.italic == style.italic
+        && (has_wght_override || inst.weight.round() as u16 == style.weight)
+        && face.axes.iter().all(|(tag, min, def, max)| {
+            if tag == "opsz" {
+                return true;
+            }
+            let Some(override_val) = style.variations.iter().find(|v| &v.axis == tag && v.value.is_finite()).map(|v| v.value) else {
+                return true;
+            };
+            let target = inst.axes.iter().find(|(t, _)| t == tag).map_or(*def, |(_, v)| *v);
+            let clamped = if min.is_finite() && max.is_finite() && min <= max { override_val.clamp(*min, *max) } else { override_val };
+            (clamped - target).abs() <= 0.5
+        });
+    matches_inst.then_some(inst.style)
+}
+
 /// PSD text can identify a face only by its PostScript name. Show its real subfamily too,
 /// verifying that explicit variation overrides have not moved a variable instance off its style.
 pub(crate) fn selected_style(style: &photocraft_doc::text::CharStyle) -> String {
     // Drawn every frame: while the font scan runs or a job holds the engine, the stored style name stands in.
-    if let Some(ps) = &style.postscript_name
-        && let Some(Some(label)) = with_fonts_unless_busy(|fonts| {
-            let faces = fonts.faces(&style.font_family);
-            if let Some(face) = faces.iter().find(|f| f.postscript_name.as_ref() == Some(ps)) {
-                let matches_default = face.axes.is_empty()
-                    || (face.italic == style.italic
-                        && face.weight.round() as u16 == style.weight
-                        && face.axes.iter().all(|(tag, _, def, _)| {
-                            tag == "opsz" || style.variations.iter().find(|v| &v.axis == tag).is_none_or(|v| (v.value - def).abs() <= 0.5)
-                        }));
-                if matches_default {
-                    return Some(face.style.clone());
-                }
-            }
-            let inst = fonts.instance_by_postscript(&style.font_family, ps)?;
-            let face = faces.get(inst.face_index)?;
-            let has_wght_override = style.variations.iter().any(|v| v.axis == "wght" && v.value.is_finite());
-            let matches_inst = inst.italic == style.italic
-                && (has_wght_override || inst.weight.round() as u16 == style.weight)
-                && face.axes.iter().all(|(tag, min, def, max)| {
-                    if tag == "opsz" {
-                        return true;
-                    }
-                    let Some(override_val) = style.variations.iter().find(|v| &v.axis == tag && v.value.is_finite()).map(|v| v.value) else {
-                        return true;
-                    };
-                    let target = inst.axes.iter().find(|(t, _)| t == tag).map_or(*def, |(_, v)| *v);
-                    let clamped = if min.is_finite() && max.is_finite() && min <= max { override_val.clamp(*min, *max) } else { override_val };
-                    (clamped - target).abs() <= 0.5
-                });
-            matches_inst.then_some(inst.style)
-        })
+    if style.postscript_name.is_some()
+        && let Some(Some(label)) = with_fonts_unless_busy(|fonts| selected_style_with_fonts(fonts, style))
     {
         return label;
     }

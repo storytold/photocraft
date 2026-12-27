@@ -361,6 +361,18 @@ fn installed_postscript_for(
     if faces.iter().all(|f| f.axes.is_empty()) {
         return None;
     }
+    let auto_opsz = !s.variations.iter().any(|v| v.axis == "opsz");
+    let supports_requested_axes = |face: &photocraft_text::FaceInfo| {
+        s.variations.iter().all(|v| {
+            if !v.value.is_finite() {
+                return true;
+            }
+            let reaches = |f: &photocraft_text::FaceInfo| {
+                f.axes.iter().any(|(t, min, _, max)| t == &v.axis && min.is_finite() && max.is_finite() && (*min..=*max).contains(&v.value))
+            };
+            !faces.iter().any(reaches) || reaches(face)
+        })
+    };
     if let Some(inst) = fonts
         .named_instances(&s.font_family)
         .into_iter()
@@ -369,7 +381,10 @@ fn installed_postscript_for(
                 return false;
             }
             let Some(face) = faces.get(inst.face_index) else { return false };
-            if !face_weight_matches(face, s) {
+            if !face_weight_matches(face, s) || (owner.is_none() && !supports_requested_axes(face)) {
+                return false;
+            }
+            if auto_opsz && face.axes.iter().any(|(tag, ..)| tag == "opsz") {
                 return false;
             }
             face.axes.iter().all(|(tag, min, default, max)| {
@@ -383,7 +398,11 @@ fn installed_postscript_for(
         return Some((inst.postscript_name, inst.style));
     }
     for (i, face) in faces.iter().enumerate() {
-        if face.axes.is_empty() || !face_weight_matches(face, s) || owner.map_or(face.italic != s.italic, |index| i != index) {
+        if face.axes.is_empty()
+            || !face_weight_matches(face, s)
+            || (owner.is_none() && !supports_requested_axes(face))
+            || owner.map_or(face.italic != s.italic, |index| i != index)
+        {
             continue;
         }
         let coords = || face.axes.iter().map(|(tag, min, default, max)| (tag.as_str(), effective_axis_coord(s, tag, *min, *default, *max), *default));
@@ -870,6 +889,7 @@ fn apply_variations(s: &mut CharStyle, edits: &serde_json::Map<String, Value>) {
     let ps = s.postscript_name.as_deref();
     let literal_face_index = ps.and_then(|ps| faces.iter().position(|f| f.postscript_name.as_deref() == Some(ps)));
     let instance = if literal_face_index.is_some() { None } else { ps.and_then(|ps| fonts.instance_by_postscript(&s.font_family, ps)) };
+    let style_instance = if ps.is_none() && !s.font_style.is_empty() { fonts.named_style_instance(&s.font_family, &s.font_style, s.italic) } else { None };
     if let Some(inst) = &instance
         && let Some(face) = faces.get(inst.face_index)
     {
@@ -899,12 +919,16 @@ fn apply_variations(s: &mut CharStyle, edits: &serde_json::Map<String, Value>) {
         }
     } else if let Some(inst) = instance {
         Some(inst.face_index)
+    } else if let Some(inst) = style_instance {
+        Some(inst.face_index)
     } else {
         faces
             .iter()
             .enumerate()
             .filter(|(_, f)| f.axes.iter().any(|(tag, ..)| edits.contains_key(tag)))
-            .min_by_key(|(_, f)| (f.italic != s.italic, !face_weight_matches(f, s)))
+            .min_by_key(|(_, f)| {
+                (f.italic != s.italic, !s.variations.iter().all(|v| f.axes.iter().any(|(tag, ..)| tag == &v.axis)), !face_weight_matches(f, s))
+            })
             .map(|(i, _)| i)
     };
     if let Some(index) = owner {

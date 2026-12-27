@@ -1443,6 +1443,20 @@ impl FontDb {
             if v.is_finite() { v.clamp(min, max) } else { d }
         };
         let weight_matches = |face: &FaceInfo| face.axes.iter().any(|(tag, ..)| tag == "wght") || face.weight.round() as u16 == s.weight;
+        let auto_opsz = !s.variations.iter().any(|v| v.axis == "opsz");
+        // If any face in the family can draw a requested custom variation axis (such as `wdth`),
+        // require the exported candidate face/instance to own and reach that axis too, matching
+        // live shaping so export never locks an unnamed run onto a weight-only sibling face.
+        let supports_requested_axes = |face: &FaceInfo| {
+            s.variations.iter().all(|v| {
+                if !v.value.is_finite() {
+                    return true;
+                }
+                let reaches =
+                    |f: &FaceInfo| f.axes.iter().any(|(t, min, _, max)| t == &v.axis && min.is_finite() && max.is_finite() && (*min..=*max).contains(&v.value));
+                !faces.iter().any(reaches) || reaches(face)
+            })
+        };
         if let Some(inst) = self
             .known_named_instances(&s.font_family)
             .into_iter()
@@ -1451,13 +1465,16 @@ impl FontDb {
                     return false;
                 }
                 let Some(face) = faces.get(inst.face_index) else { return false };
-                if !weight_matches(face) {
+                if !weight_matches(face) || !supports_requested_axes(face) {
+                    return false;
+                }
+                // Reopening a named instance on an `opsz` face materializes its `opsz` coordinate
+                // and disables automatic optical sizing; fall through to the base face / coordinate
+                // name instead whenever `opsz` is automatic (absent from `s.variations`).
+                if auto_opsz && face.axes.iter().any(|(tag, ..)| tag == "opsz") {
                     return false;
                 }
                 face.axes.iter().all(|(tag, min, default, max)| {
-                    if tag == "opsz" && !s.variations.iter().any(|v| v.axis == "opsz") {
-                        return true;
-                    }
                     let coord = inst.axes.iter().find(|(t, _)| t == tag).map_or(*default, |(_, v)| *v);
                     axis_matches(effective(tag, *min, *default, *max), coord)
                 })
@@ -1468,7 +1485,7 @@ impl FontDb {
             return inst.postscript_name;
         }
         for face in &faces {
-            if face.axes.is_empty() || !weight_matches(face) || face.italic != s.italic {
+            if face.axes.is_empty() || !weight_matches(face) || !supports_requested_axes(face) || face.italic != s.italic {
                 continue;
             }
             let coords = || face.axes.iter().map(|(tag, min, default, max)| (tag.as_str(), effective(tag, *min, *default, *max), *default));
