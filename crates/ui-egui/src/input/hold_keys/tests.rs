@@ -14,6 +14,38 @@ use super::*;
 use crate::canvas::testing;
 use crate::canvas_tool_menu::MenuKind;
 
+/// #9051: the pinch reported as Zoom has no wheel event to disarm the menu's Alt tap.
+#[test]
+fn alt_pinch_keeps_the_next_tool_key_on_the_canvas() {
+    for same_frame in [true, false] {
+        let mut h = harness(Tool::Brush);
+        testing::not_a_mac(&h.ctx);
+        let p = screen(&h, 200.0, 150.0);
+        h.event(Event::PointerMoved(p));
+        h.run_steps(2);
+        let pinch = [Event::ModifiersChanged(Modifiers::ALT), Event::Zoom(1.25), Event::ModifiersChanged(Modifiers::NONE)];
+        if same_frame {
+            h.input_mut().events.extend(pinch);
+        } else {
+            for event in pinch {
+                h.event(event);
+                h.run_steps(1);
+            }
+        }
+        h.run_steps(2);
+        assert!(!craft::ui::menu::bar::is_focused(&h.ctx), "Alt used to zoom, same frame: {same_frame}");
+        tap(&mut h, Key::V, Modifiers::NONE);
+        assert_eq!(h.state().ui.tool, Tool::Move);
+        assert!(!craft::ui::menu::bar::is_open(&h.ctx));
+        // A later, independent tap still focuses the menu.
+        h.event(Event::ModifiersChanged(Modifiers::ALT));
+        h.run_steps(1);
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+        assert!(craft::ui::menu::bar::is_focused(&h.ctx));
+    }
+}
+
 /// A 400 × 300 document in the whole app, shown at 100 %, with `tool` selected.
 fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
