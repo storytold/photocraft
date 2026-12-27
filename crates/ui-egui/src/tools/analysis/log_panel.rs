@@ -72,7 +72,7 @@ pub(super) fn column_tip(key: &str) -> Option<String> {
             "integratedDensity" => tl!("Integrated Density – the sum of the gray values of the feature."),
             "histogram" => tl!("Histogram – the distribution of the gray values of the feature."),
             "length" => tl!("Length – the length of the measured line, in scale units."),
-            "angle" => tl!("Angle – the direction of the measured line."),
+            "angle" => tl!("Angle – the direction of the measured line, or the angle between the protractor's two lines, in degrees."),
             _ => return None,
         }
         .to_string(),

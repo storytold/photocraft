@@ -102,6 +102,7 @@ fn every_shown_header_has_a_tooltip_with_its_name_and_a_description() {
 fn the_shown_tooltips_differ_per_column() {
     let h = panel(app());
     let found = headers(&h);
+    assert!(found.len() >= photocraft_engine::analysis_cmds::COLUMNS.len() - 1, "the log's columns are shown: {found:?}");
     let mut tips: Vec<String> = found.iter().filter_map(|(_, tip)| tip.clone()).collect();
     tips.sort();
     tips.dedup();
@@ -120,6 +121,13 @@ fn column_tip_covers_every_column() {
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), photocraft_engine::analysis_cmds::COLUMNS.len());
+}
+
+/// A protractor's summary row holds the angle between its two lines, not a direction, so the Angle tip names both.
+#[test]
+fn the_angle_tip_covers_the_protractor_s_angle_in_degrees() {
+    let tip = log_panel::column_tip("angle").unwrap_or_default();
+    assert!(tip.contains("direction") && tip.contains("protractor") && tip.contains("degrees"), "{tip:?}");
 }
 
 /// Not measured: a log with fewer columns shows just those headers, in the engine's order, as today.
