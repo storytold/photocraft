@@ -1015,9 +1015,18 @@ fn bits32_discard_choice_is_not_exported_as_a_plain_depth() {
     assert!(export_item("image.mode.bits32", &json!({"flatten": false}), "S").is_none());
     assert!(export_item("image.mode.bits32", &json!({"flatten": true}), "S").is_none());
     assert!(export_item("image.mode.bits32", &json!({}), "S").is_some());
-    // A Bitmap step's own grain seed has no field either; only Diffusion Dither uses it.
-    assert!(export_item("image.mode.bitmap", &json!({"method": "diffusion", "seed": 37}), "S").is_none());
-    assert!(export_item("image.mode.bitmap", &json!({"method": "threshold", "seed": 37}), "S").is_some());
+}
+
+/// The Bitmap event has no field for a Diffusion Dither step's own grain seed, so the step saves as a PhotoCraft one and
+/// loads with its seed.
+#[test]
+fn a_bitmap_step_keeps_its_grain_seed_through_an_action_file() {
+    let step = ActionStep::new("image.mode.bitmap", json!({"method": "diffusion", "seed": 37}));
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action::new("Dither", vec![step.clone()])).unwrap();
+    let saved = s.execute("actions.save", json!({"action": "Dither"})).unwrap();
+    let back = import(&photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(back.actions[0].steps, vec![step]);
 }
 
 #[test]

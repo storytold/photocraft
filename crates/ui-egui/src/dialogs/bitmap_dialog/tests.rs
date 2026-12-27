@@ -131,7 +131,7 @@ fn a_step_with_its_own_seed_repeats_its_grain_after_record_again() {
     let shown = |app: &PhotocraftApp| pixels(&app.session.active().unwrap().doc);
     let seed = |app: &PhotocraftApp| {
         let list = &app.session.actions().list;
-        list.actions().iter().find(|a| a.name == "Dither").unwrap().steps[0].params["seed"].clone()
+        list.actions().iter().find(|a| a.name == "Dither").unwrap().steps[0].params["seed"].as_f64()
     };
     let mut app = app(72.0, 8);
     app.run("edit.fill", json!({"contents": "color", "color": "#808080"})).unwrap();
@@ -139,7 +139,7 @@ fn a_step_with_its_own_seed_repeats_its_grain_after_record_again() {
     app.run(COMMAND, json!({"method": "diffusion", "seed": 37})).unwrap();
     app.run("actions.stop", json!({})).unwrap();
     let grain = shown(&app);
-    assert_eq!(seed(&app), json!(37));
+    assert_eq!(seed(&app), Some(37.0));
 
     app.run("edit.undo", json!({})).unwrap();
     let at = app.session.actions().list.actions().iter().position(|a| a.name == "Dither").unwrap();
@@ -152,7 +152,7 @@ fn a_step_with_its_own_seed_repeats_its_grain_after_record_again() {
     assert!(pixels(&preview) == grain, "the preview shows the step's grain");
     confirm(&mut app, id);
     assert!(shown(&app) == grain, "OK applies the step's grain");
-    assert_eq!(seed(&app), json!(37));
+    assert_eq!(seed(&app), Some(37.0));
 
     app.run("edit.undo", json!({})).unwrap();
     app.run("actions.play", json!({"action": "Dither"})).unwrap();
