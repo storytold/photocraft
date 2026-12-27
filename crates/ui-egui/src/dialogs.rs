@@ -185,7 +185,7 @@ pub(crate) mod params {
             footer: Some(crate::dialogs::convert_tool_presets_dialog::footer),
             ..ParamFamily::new(crate::dialogs::convert_tool_presets_dialog::owns, crate::dialogs::convert_tool_presets_dialog::run_ok)
         },
-        ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
+        ParamFamily { check: Some(equalize_ui::check), cancel: Some(equalize_ui::cancel), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
         ParamFamily {
             check: Some(crate::transform_tool::check_custom_grid),
@@ -454,7 +454,11 @@ pub(crate) mod params {
             if key == image_processor_ui::COMMAND {
                 app.forget_image_processor_source_folder(id);
             }
-            app.framework.captured.remove(&key);
+            // An OK that went on with an Action can have opened the next step's dialog under the same key: that one keeps
+            // the state it was opened with.
+            if !app.framework.dialogs.stack().contains(id) {
+                app.framework.captured.remove(&key);
+            }
         }
         answer_held(app);
         answer_requests(app, ctx);
@@ -551,6 +555,7 @@ pub(crate) mod params {
                 }
             }
             if let Some(alert) = range {
+                let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
                 let _ = alerts::show(app, alert);
             }
             if let Some(request) = colour {
@@ -719,9 +724,11 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_profile_adjustment_alert::answer,
     convert_layers_filters_prompt::answer,
     flatten_hidden_alert::answer,
+    purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
+    layer_style::pattern_field::answer_delete,
     crate::panels::preset_browser::answer_tool_preset_delete,
     crate::panels::preset_browser::answer_append_default_gradients,
     crate::panels::preset_panels::new_tool_preset::answer,
@@ -735,12 +742,14 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
     contact_sheet_ui::answer,
+    content_credentials_prompt::answer,
     crate::jobs_ui::answer,
     crate::gpu_status::answer,
     #[cfg(not(target_arch = "wasm32"))]
     crate::perf_report::answer,
     crate::actions::library::answer,
     crate::workspace_ui::answer_reset_par,
+    crate::workspace_ui::answer_replace,
 ];
 
 /// [`prompts_take`] over the rows `rows`.
@@ -1128,6 +1137,8 @@ mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
 #[cfg(test)]
+mod extrude_radio_buttons_tests;
+#[cfg(test)]
 mod filter_range_alert_tests;
 #[cfg(test)]
 mod new_brush_include_color_row_tests;
@@ -1164,6 +1175,7 @@ mod color_settings_policy_greying_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
+pub(crate) mod content_credentials_prompt;
 pub mod convert_layers_prompt;
 pub(crate) mod convert_tool_presets_dialog;
 #[cfg(test)]
@@ -1310,6 +1322,8 @@ mod scale_effects_layout_tests;
 #[cfg(test)]
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
+#[cfg(test)]
+mod mezzotint_type_list_tests;
 pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;
@@ -1375,3 +1389,6 @@ mod convert_profile_adjustment_alert_tests;
 pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
+#[cfg(test)]
+mod purge_confirmation_tests;
+pub(crate) mod purge_prompt;

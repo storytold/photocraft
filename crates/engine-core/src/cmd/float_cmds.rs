@@ -256,7 +256,7 @@ fn cut_piece(base: &Surface, sel: &Surface, b: photocraft_geom::Rect, with_alpha
 /// tile in parallel from the piece's own tiles. A fully opaque piece tile shares one solid tile,
 /// and a tile with no coverage is left out. (Reading the whole piece as one `f32` region and
 /// writing it back took over a second on the UI thread for a large selection.)
-fn piece_outline(piece: &Surface, sample: photocraft_color::SampleType) -> Result<Surface> {
+pub(crate) fn piece_outline(piece: &Surface, sample: photocraft_color::SampleType) -> Result<Surface> {
     use photocraft_color::read_sample;
     use photocraft_geom::TileCoord;
     use photocraft_raster::Tile;
@@ -477,6 +477,8 @@ fn keeps_floating(id: &str) -> bool {
             | "brush.mixer.clean"
             // Reorders the open documents: a tab dragged along the strip, a floating window docked last (#26018).
             | "document.move"
+            // Content Credentials change a setting of the document, no pixels, and add no History step (#27779).
+            | crate::file_cmds::SET_CONTENT_CREDENTIALS
             // Shadows/Highlights settings files: Load… and Save… read and write a file, not a document.
             | "shadowsHighlights.presets.save"
             | "shadowsHighlights.presets.load"

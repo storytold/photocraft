@@ -176,7 +176,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
         Which::Freeform => {
-            scope.with_app(|app| state.freeform.work_path_ends(app, host.idx));
+            scope.with_app(|app| state.freeform.path_ends(app, host.idx));
             Box::new(&mut state.freeform)
         }
         Which::PathSelection => Box::new(PathSelectionPass { scope, tool: &mut state.path_selection }),
@@ -241,11 +241,13 @@ impl CanvasTool for AnchorsPass<'_> {
             if app.ui.transform.is_some() || selection.editing.is_some() || selection.anchors.is_empty() || !crate::direct_select::still_valid(app, selection) {
                 return false;
             }
-            let Some((index, _)) = super::selected_saved_path_index(app) else { return false };
-            if selection.target != Some(PathRef::Saved(index)) {
-                return false;
-            }
-            let Some(name) = app.ui.selected_path.clone() else { return false };
+            let name = match selection.target {
+                // The Work Path goes too, selected in the Paths panel or only shown (#33499).
+                Some(PathRef::Work) => Some("work".to_owned()),
+                Some(PathRef::Saved(target)) if super::selected_saved_path_index(app).is_some_and(|(index, _)| index == target) => app.ui.selected_path.clone(),
+                _ => None,
+            };
+            let Some(name) = name else { return false };
             crate::path_components::deselect_components(app);
             super::path_ops::deselect_loaded_path(app, &name);
             true
@@ -453,6 +455,17 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 // a hole is no shape pressed, so both keep the saved path.
                 let lent = crate::direct_select::lender(app.ui.tool);
                 let hit = app.session.active().and_then(|st| super::pick_shape_at(&st.doc, at, tol));
+                state.path_selection.press_deselects = false;
+                state.path_selection.press_restores = None;
+                if !lent {
+                    // Before the saved path is untargeted: with one targeted the click was not measured (#27735).
+                    let before = app.ui.unselected_shape_path.clone().map(|owner| (owner, app.ui.direct_selection.clone()));
+                    state.path_selection.press_deselects = super::path_ops::press_shape_path(app, at, tol, shift);
+                    // A press on the active shape selects its path at once; a cancelled press puts the state back.
+                    if app.ui.unselected_shape_path.is_none() {
+                        state.path_selection.press_restores = before;
+                    }
+                }
                 if lent {
                     let inked = |app: &PhotocraftApp, id| app.session.active().is_some_and(|st| super::path_ops::shape_inked_at_point(&st.doc, id, at, tol));
                     if hit.is_some_and(|id| crate::direct_select::writable(app, &PathRef::Layer(id.0)) && inked(app, id)) {
@@ -475,12 +488,26 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                     state.path_selection.owned_by(owner);
                 }
             }
-            PathSelectionEvent::Release { start, end, snap, shift, locked, owner, duplicate } => {
+            PathSelectionEvent::Cancel => {
+                // The press also selected the component it landed on, which would end the state again.
+                if let Some((owner, selection)) = state.path_selection.press_restores.take()
+                    && app.ui.unselected_shape_path.is_none()
+                {
+                    app.ui.unselected_shape_path = Some(owner);
+                    app.ui.direct_selection = selection;
+                }
+            }
+            PathSelectionEvent::Release { start, end, snap, shift, locked, owner, duplicate, dragged } => {
+                state.path_selection.press_restores = None;
                 // Nor does its release move the whole path, as Path Selection's own does; a click still selects.
                 let nothing_pressed =
                     crate::direct_select::lender(app.ui.tool) && !app.ui.direct_selection.lent && super::path_ops::path_selection_offset(start, end).is_some();
                 if !nothing_pressed && owner.is_none_or(|o| o.valid(app)) {
                     super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, locked, duplicate);
+                    // An ⌥-click was not measured, nor is a drag that came back to the press.
+                    if state.path_selection.press_deselects && !duplicate && !dragged && super::path_ops::path_selection_offset(start, end).is_none() {
+                        super::path_ops::deselect_shape_path(app);
+                    }
                 }
             }
         }

@@ -12,8 +12,8 @@ use craft::behavior::IconId;
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
 use craft::keymap::{CommandRef, Mods};
 use craft::ui::contract::overlay::{OverlayFit, ViewportShare};
-use craft::ui::contract::{Bind, CommandSet as _, Entry};
-use craft::ui::dialog::{ButtonPlace, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::contract::{Bind, CommandSet as _, EnterConfirms, Entry};
+use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::docking::{WorkspaceAsk, WorkspaceCommands, run_workspace, workspace_states};
 use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWorkspace};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
@@ -461,6 +461,71 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The question New Workspace… asks before it replaces the saved workspace that has the name. Holds the dialog's answer.
+pub(crate) struct ReplaceAsk(NewWorkspace);
+
+/// Opens New Workspace… with `value` filled in.
+fn open_new(app: &mut PhotocraftApp, value: NewWorkspace) -> DialogId {
+    let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true)).value(value);
+    app.framework.dialogs.open(dialog)
+}
+
+/// Whether saving under `name` would replace a saved workspace.
+pub(crate) fn replaces_saved(app: &PhotocraftApp, name: &str) -> bool {
+    matches!(app.workspaces.set.check_name(name), Ok((_, Some(_))))
+}
+
+/// Asks before `workspace` replaces the saved workspace of that name. With another question open the dialog comes back.
+fn ask_replace(app: &mut PhotocraftApp, workspace: NewWorkspace) {
+    let question = crate::i18n::fmt(tl!("Replace the saved workspace “{name}”? This cannot be undone."), &[("name", workspace.name.trim())]);
+    let prompt = StandardPrompt::custom(question)
+        .title(tl!("New Workspace").to_owned())
+        .button(PromptChoice::Proceed, tl!("Yes").to_owned())
+        .button(PromptChoice::Cancel, tl!("No").to_owned())
+        .tag(ReplaceAsk(workspace.clone()));
+    if crate::dialogs::alerts::open_prompt(app, prompt).is_err() {
+        open_new(app, workspace);
+        crate::dialogs::alerts::report_error(app, tl!("Answer the open question first."));
+    }
+}
+
+/// The command and params Yes on the open replace question is judged as by the automation policy; `None` while another
+/// question or none is open.
+pub(crate) fn replace_question_command(app: &PhotocraftApp) -> Option<(String, Value)> {
+    crate::dialogs::alerts::prompt_tag::<ReplaceAsk>(app).map(|ask| replace_command(&ask.0))
+}
+
+fn replace_command(workspace: &NewWorkspace) -> (String, Value) {
+    let keeps = workspace.keeps;
+    let params = json!({"name": workspace.name, "keyboardShortcuts": keeps.shortcuts, "menus": keeps.menus, "toolbar": keeps.toolbar});
+    ("window.workspace.newWorkspace".to_owned(), params)
+}
+
+/// The `PROMPTS` row of the replace question: Yes saves over the workspace, No returns to New Workspace… with its name
+/// and boxes. `false` for another family's answer.
+pub(crate) fn answer_replace(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(ReplaceAsk(workspace)) = answer.take_tag::<ReplaceAsk>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        open_new(app, workspace);
+        return true;
+    }
+    // A Yes that automation gives with a synthetic key or click is judged here; a control request already was, and
+    // answers without `automation_input` set, so it is not judged twice.
+    let (command, params) = replace_command(&workspace);
+    if app.automation_input
+        && let Some(authorize) = app.services.automation_command.as_ref()
+        && let Err(error) = authorize(&command, &params)
+    {
+        crate::dialogs::alerts::report_error(app, error.to_string());
+        open_new(app, workspace);
+        return true;
+    }
+    if let Err(error) = save_keeping(app, &workspace.name, workspace.keeps) {
+        crate::dialogs::alerts::report_error(app, error);
+    }
+    true
+}
+
 /// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id; Delete with
 /// nothing to delete opens a message instead.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceCommands) -> Result<Value, String> {
@@ -469,8 +534,7 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     panel_docking::keep_layers_name(app, before);
     match ask {
         Some(WorkspaceAsk::Name) => {
-            let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true));
-            let id = app.framework.dialogs.open(dialog);
+            let id = open_new(app, NewWorkspace::default());
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(WorkspaceAsk::Which) => {
@@ -565,9 +629,12 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 /// A `TAKERS` row: the answers of the hosted New and Delete Workspace dialogs.
 pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     while let Some(result) = app.framework.dialogs.take::<HostedNewWorkspace<String>>() {
-        if let DialogResult::Ok(NewWorkspace { name, keeps, .. }) = result {
+        let DialogResult::Ok(workspace) = result else { continue };
+        if replaces_saved(app, &workspace.name) {
+            ask_replace(app, workspace);
+        } else {
             // `confirm` refused what `check_name` refuses, so a refusal here has nothing to reopen.
-            let _ = save_keeping(app, &name, keeps);
+            let _ = save_keeping(app, &workspace.name, workspace.keeps);
         }
     }
     while let Some(result) = app.framework.dialogs.take::<HostedDeleteWorkspace<String>>() {
@@ -701,7 +768,14 @@ fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> i
     // narrow window it was placed by that cap, not by its width, and ran past the window's edge, taking OK and Cancel
     // along (#9950). Let it take the window's width, as it does its height.
     move |fields| {
-        ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked).shaped(move |dialog| {
+        let mut form = ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked);
+        if key == EXTRAS_OPTIONS {
+            // A click on a box moves the focus to it, so Space and Tab go on from there (#31973).
+            form = form.env(|values| {
+                values.set(EnterConfirms::new(true));
+            });
+        }
+        form.shaped(move |dialog| {
             let dialog = dialog.overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(1.0, 0.9))));
             // Save Pixel Aspect Ratio stands OK and Cancel beside its fields; the other forms keep them at the foot.
             if key == CUSTOM_PAR { dialog.button_place(ButtonPlace::Side) } else { dialog }
@@ -1383,6 +1457,14 @@ mod workspace_automation_params_tests;
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]
 mod workspace_id_clash_tests;
+
+#[cfg(test)]
+#[path = "workspace_replace_question_tests.rs"]
+mod workspace_replace_question_tests;
+
+#[cfg(test)]
+#[path = "show_extras_options_click_focus_tests.rs"]
+mod show_extras_options_click_focus_tests;
 
 #[cfg(test)]
 #[path = "delete_workspace_nothing_left_tests.rs"]

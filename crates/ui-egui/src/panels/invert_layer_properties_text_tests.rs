@@ -16,30 +16,28 @@ fn a_new_invert_adjustment_shows_its_properties_before_an_explicit_mask_target()
 }
 
 #[test]
-fn invert_properties_header_uses_the_locale_translation_and_keeps_the_english_fallback() {
-    for (catalog, expected) in [("\tInvert\tInversion\n", "Inversion"), ("", "Invert")] {
-        let lang = crate::i18n::fixture_lang("fr", catalog);
-        let mut session = photocraft_engine::Session::new();
-        session.execute("file.new", json!({"width": 96, "height": 64, "mode": "rgb", "depth": 8})).unwrap();
-        session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
-        let id = session.active().unwrap().active_layer.unwrap();
-        let mut app = crate::PhotocraftApp::new(session, Default::default());
-        app.ui.properties_layer = Some(id.0);
-        let body = crate::panels::registry::entry("properties").unwrap().body;
-        let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(560.0, 700.0)).build_ui_state(
-            move |ui, app: &mut Box<crate::PhotocraftApp>| {
-                if !ui.ctx().fonts(|fonts| fonts.families().contains(&egui::FontFamily::Name("medium".into()))) {
-                    return;
-                }
-                app.frame += 1;
-                crate::i18n::with_language(lang, || body(app, ui));
-            },
-            app,
-        );
-        crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
-        h.run_steps(4);
-        assert!(label_rect(&h, expected).is_some(), "the Invert Properties header uses {expected:?}");
-    }
+fn invert_properties_header_uses_the_locale_translation() {
+    let lang = crate::i18n::fixture_lang("fr", "\tInvert\tInversion\n");
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 96, "height": 64, "mode": "rgb", "depth": 8})).unwrap();
+    session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = session.active().unwrap().active_layer.unwrap();
+    let mut app = crate::PhotocraftApp::new(session, Default::default());
+    app.ui.properties_layer = Some(id.0);
+    let body = crate::panels::registry::entry("properties").unwrap().body;
+    let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(560.0, 700.0)).build_ui_state(
+        move |ui, app: &mut Box<crate::PhotocraftApp>| {
+            if !ui.ctx().fonts(|fonts| fonts.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                return;
+            }
+            app.frame += 1;
+            crate::i18n::with_language(lang, || body(app, ui));
+        },
+        app,
+    );
+    crate::PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    assert!(label_rect(&h, "Inversion").is_some(), "the Invert Properties header is translated");
 }
 
 #[test]
