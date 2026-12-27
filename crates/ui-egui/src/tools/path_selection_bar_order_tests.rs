@@ -137,7 +137,8 @@ fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
             assert_eq!(node.accesskit_node().is_disabled(), !ops, "{case}: {:?}", node.accesskit_node().label());
         }
         assert!(!menus[4].accesskit_node().is_disabled(), "{case}: the gear always applies");
-        assert!(h.query_by_label("Constrain Path Dragging").is_none(), "{case}: not built for this tool (#13214)");
+        let (gear, constrain) = (menus[4].rect(), bar_node(h, "Constrain Path Dragging").rect());
+        assert!(gear.right() <= constrain.left() && (gear.center().y - constrain.center().y).abs() < 12.0, "{case}: {gear:?} left of {constrain:?} (#13214)");
     };
     let mut h = harness(Tool::DirectSelection);
     check(&h, "no shape", false, false);
