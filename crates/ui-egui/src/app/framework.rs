@@ -39,7 +39,7 @@ use craft::window::system::NoWindows as Desktop;
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity, UiFontSize};
+use photocraft_engine::prefs::{AppearanceMode, HighlightColor, Preferences, TransformationValues, UiDensity, UiFontSize};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -89,7 +89,9 @@ pub(crate) fn install(
     let system = if frame.is_some() { SystemReader::start(move || wake.request_repaint()) } else { SystemReader::unwatched() };
     #[cfg(all(test, target_os = "linux"))]
     let watching = system.watching();
-    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
+    // Tests place windows, which a Wayland session of the developer would not allow.
+    let backend = if cfg!(test) { Backend::X11 } else { Backend::from_env() };
+    let mut spec = InstallSpec::new(ShellInfo::default().backend(backend), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
     if let Some(decision) = frame {
         spec = spec.frame(decision);
     }
@@ -110,6 +112,7 @@ pub(crate) fn install(
     ctx.add_plugin(crate::canvas::tools::PersonPress);
     ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
     ctx.add_plugin(crate::shortcuts::WakeMainWindow);
+    ctx.add_plugin(crate::panels::preset_browser::TabAfterClick);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             #[cfg(all(test, target_os = "linux"))]
@@ -195,6 +198,9 @@ pub struct Framework {
     /// Whether the start's agreement ran: the suite's chosen fields over the preferences, once the
     /// suite's selection is read.
     started: bool,
+    /// Whether the theme on screen is one the open Preferences window picked and has not saved: a library theme the
+    /// suite is loading must not keep it on screen once the pick is gone (#25942).
+    pub(crate) preview_shown: bool,
     /// How many times `theme_for` ran, for tests that count resolves.
     #[cfg(test)]
     pub(crate) theme_resolves: std::sync::atomic::AtomicUsize,
@@ -357,6 +363,15 @@ fn number_field_sizes(size: UiFontSize) -> &'static Arc<AppSizes> {
     }
 }
 
+/// [`base_root`] in the app's theme and mode, with the selected rows `highlight` asks for (#25950).
+fn themed_root(theme: &AppTheme, highlight: HighlightColor) -> RootEnv {
+    let root = match theme.definition(highlight) {
+        Some(def) => base_root().library_theme(def),
+        None => base_root().theme(theme.id().clone()),
+    };
+    root.mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
+}
+
 /// The root values PhotoCraft gives the runtime before the theme, mode, scale and direction: the
 /// contrast, size and sizes a theme's tokens resolve under.
 fn base_root() -> RootEnv {
@@ -386,6 +401,11 @@ fn base_root() -> RootEnv {
     // The window behind a modal dialog stays as it is, the reference application's: no dim fading in over a window
     // whose controls all turned grey at once, which read as a blink (#26844).
     root.values.set(craft::ui::style::ModalBackdrop::Clear);
+    // Short of room, the document tabs behind the shown one shorten their titles before any goes to the overflow menu
+    // (#27806). A floating window's tab row keeps whole titles (`canvas::document_windows`).
+    root.values.set(craft::ui::tabs::DocumentTabLook::Fitting);
+    // The readout of a transform box's drag: whole pixels, arrows for a move, the angle alone (#28336).
+    root.values.set(craft::draw::ui::transform::BoxReadout::Compact);
     root
 }
 
@@ -490,6 +510,7 @@ impl Framework {
             synced: None,
             synced_rev: None,
             started: false,
+            preview_shown: false,
             #[cfg(test)]
             theme_resolves: Default::default(),
         }
@@ -515,7 +536,7 @@ impl Framework {
         &mut self,
         session: &mut Session,
         ctx: &egui::Context,
-        theme: &AppTheme,
+        root: RootEnv,
         gate: craft::ui::runtime::commands::CommandGate,
         latched: craft::keymap::Mods,
         shortcuts_repeat: bool,
@@ -527,12 +548,7 @@ impl Framework {
             self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref(), i18n::framework_i18n()));
         }
         let rtl = crate::direction::is_rtl();
-        let root = match theme.library() {
-            Some(def) => base_root().library_theme(Arc::clone(def)),
-            None => base_root().theme(theme.id().clone()),
-        };
         let mut root = root
-            .mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
             .scale(Scale::new(crate::prefs_ui::interface_zoom(session.prefs().interface.ui_scale, ctx)))
             .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
             .density(suite_size(session.prefs().interface.density));
@@ -665,7 +681,8 @@ impl Framework {
         if let Some(theme) = AppTheme::palette(id, dark) {
             return theme;
         }
-        let Some(def) = self.suite.theme(id) else {
+        // An installed theme Preferences only previews is in the library but not loaded: `preview` has it too.
+        let Some(def) = self.suite.preview(id) else {
             let defaults = defaults().theme;
             return AppTheme::palette(if dark { &defaults.dark } else { &defaults.light }, dark).unwrap_or_default();
         };
@@ -940,11 +957,15 @@ impl PhotocraftApp {
         if self.framework.sync_theme(&mut self.session) {
             crate::prefs_ui::show_selected_theme(self, ctx);
         }
+        // Before the pass, so every window and the runtime's own root take a theme picked in Preferences, or the saved
+        // one after Cancel, in the same frame (#25942).
+        crate::prefs_ui::sync_appearance(self, ctx);
         let mut held = std::mem::take(&mut self.framework.held_states);
         command_states(self, &mut held);
         self.framework.held_states = held;
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
+        let root = themed_root(&self.ui.theme, crate::prefs_ui::shown_highlight(self));
         crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
@@ -952,7 +973,7 @@ impl PhotocraftApp {
             self.framework.declined.extend(output.declined);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
-            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched, shortcuts_repeat)
+            self.framework.frame_input(&mut self.session, ctx, root, gate, latched, shortcuts_repeat)
         });
     }
 

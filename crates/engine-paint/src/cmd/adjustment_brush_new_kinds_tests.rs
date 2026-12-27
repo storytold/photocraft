@@ -65,7 +65,7 @@ fn mode_and_depth(s: &Session) -> (ColorMode, SampleType) {
 fn color_vibrance_is_offered_in_8_and_16_bit_rgb() {
     assert!(enabled_in("colorVibrance", ColorMode::Rgb, SampleType::U8));
     assert!(enabled_in("colorVibrance", ColorMode::Rgb, SampleType::U16));
-    assert!(!enabled_in("light", ColorMode::Rgb, SampleType::U8));
+    assert!(enabled_in("light", ColorMode::Rgb, SampleType::U8));
 }
 
 /// A stroke with the Color and vibrance entry makes a NEW adjustment layer at Vibrance +100; the
@@ -98,7 +98,7 @@ fn a_color_vibrance_stroke_makes_a_new_vibrance_layer_at_plus_100() {
 #[test]
 fn starting_adjustment_of_color_vibrance_is_vibrance_plus_100() {
     assert_eq!(
-        starting_adjustment("colorVibrance", ColorMode::Rgb).unwrap(),
+        starting_adjustment("colorVibrance", ColorMode::Rgb, SampleType::U8).unwrap(),
         Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false }
     );
 }
@@ -243,8 +243,8 @@ fn an_active_vibrance_layer_still_gets_a_new_layer_from_the_brush() {
 /// Neighbor case: the kinds that exist keep their measured starting values next to the new entry.
 #[test]
 fn existing_entries_keep_their_starting_values() {
-    let Adjustment::Levels { .. } = starting_adjustment("levels", ColorMode::Rgb).unwrap() else { panic!("levels") };
-    let Adjustment::Exposure { exposure, offset, gamma } = starting_adjustment("exposure", ColorMode::Rgb).unwrap() else { panic!("exposure") };
+    let Adjustment::Levels { .. } = starting_adjustment("levels", ColorMode::Rgb, SampleType::U8).unwrap() else { panic!("levels") };
+    let Adjustment::Exposure { exposure, offset, gamma } = starting_adjustment("exposure", ColorMode::Rgb, SampleType::U8).unwrap() else { panic!("exposure") };
     assert_eq!((exposure, offset, gamma), (1.0, 0.0, 1.0));
 }
 

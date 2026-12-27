@@ -26,6 +26,8 @@ skrifa = "0.47"
 icu_properties = { version = "2.1.2", default-features = false, features = ["compiled_data"] }
 # Decodes the embedded PNG strikes of colour emoji fonts.
 photocraft-codecs = { workspace = true }
+# Hyphenation points per language (Paragraph › Hyphenate).
+craft = { workspace = true, features = ["proof"] }
 flate2 = { workspace = true }
 # Subresource Integrity values for served fonts.
 base64 = "0.23"
