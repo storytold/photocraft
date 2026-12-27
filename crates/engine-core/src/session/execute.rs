@@ -291,7 +291,8 @@ impl Session {
             return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
         if spec.id == "layer.smartFilter.deleteFilterMask" && params.get("ifPresent").and_then(Value::as_bool) == Some(true) {
-            return smart_cmds::smart_layer_active(self);
+            // Needs only a smart object, but one with a filter mask and Lock All is refused, as the run refuses it.
+            return smart_cmds::delete_mask_if_present_enabled(self, params);
         }
         // Older files can still have off-canvas pixels on a lone Background (#7086).
         // Keep explicit Reveal All calls working without scanning pixels to build the menu.
@@ -441,6 +442,7 @@ impl Session {
         // the menu reads (#26177).
         channel_cmds::mask_target_enabled(self, spec.id, params)
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_filter_lock_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
             .or_else(|| crate::layer_menu_cmds::explicit_mask_from_transparency_enabled(self, spec.id, params))

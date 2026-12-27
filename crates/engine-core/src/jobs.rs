@@ -2559,6 +2559,11 @@ impl Session {
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }
+        // Clear Smart Filters refused by Lock All left the document as it was: replayed on an unlocked smart object,
+        // a recorded step would clear its filters, which the recording never did.
+        if crate::smart_cmds::clear_does_nothing(self, id, &params) && before.kept(self) {
+            return;
+        }
         crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
