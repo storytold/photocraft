@@ -685,15 +685,15 @@ fn default_name(kind: &str) -> &'static str {
 }
 
 /// The label of a shape addition (`addTo`): Add Shape, or the tool's own step named by
-/// `addHistoryName`. The Polygon (#13320), Triangle (#16975) and Ellipse (#26360) tools can name
-/// their press-modifier additions "Polygon Tool", "Triangle Tool" and "Ellipse Tool", respectively.
+/// `addHistoryName`. A press-modifier addition takes the tool name; options-bar additions omit it.
 fn addition_history_name(p: &Value, cmd: &str) -> Result<&'static str> {
     match p.get("addHistoryName") {
         None | Some(Value::Null) => Ok("Add Shape"),
+        Some(v) if v.as_str() == Some("Rectangle Tool") => Ok("Rectangle Tool"),
         Some(v) if v.as_str() == Some("Polygon Tool") => Ok("Polygon Tool"),
         Some(v) if v.as_str() == Some("Triangle Tool") => Ok("Triangle Tool"),
         Some(v) if v.as_str() == Some("Ellipse Tool") => Ok("Ellipse Tool"),
-        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\", \"Triangle Tool\" or \"Ellipse Tool\"")),
+        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Rectangle Tool\", \"Polygon Tool\", \"Triangle Tool\" or \"Ellipse Tool\"")),
     }
 }
 
@@ -707,8 +707,8 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
 }
 
 /// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool and Custom Shape Tool additions keep the tool's History name. Polygon, Triangle and Ellipse press-modifier additions take
-/// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
+/// Line Tool and Custom Shape Tool additions keep the tool's History name. Rectangle, Polygon, Triangle
+/// and Ellipse press additions use `addHistoryName` ([`addition_history_name`]). Other additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
     let add_to = p.get("addTo").and_then(Value::as_u64);
@@ -753,10 +753,12 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let mut sh = ShapeLayer { path, fill, stroke, live, use_aligned_rendering: use_aligned_rendering.unwrap_or(false), ..Default::default() };
+    // Several selected layers: above the topmost of them, whichever is active (#33468).
+    let top = s.active().and_then(|st| crate::layer_place::selected_siblings_top(&st.doc, st.selected_layers()));
     let id = s.edit(label, |doc, active| {
         refresh_shape(doc, &mut sh);
         let name = name.unwrap_or_else(|| doc.next_layer_name(default_name(kind)));
-        let id = crate::layer_place::insert_new(doc, *active, Layer::new(name, LayerContent::Shape(sh)), crate::layer_place::Place::AutoEditable);
+        let id = crate::layer_place::insert_new(doc, top.or(*active), Layer::new(name, LayerContent::Shape(sh)), crate::layer_place::Place::AutoEditable);
         *active = Some(id);
         Ok(id)
     })?;
@@ -913,6 +915,9 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
 /// The History name of a fill colour changed in Layer Content Options, the same as a Solid Color fill layer's (#27157).
 pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
 
+/// The History name of a Freeform Pen stroke, also one that continues a shape.
+const FREEFORM_PEN: &str = "Freeform Pen";
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
@@ -928,6 +933,8 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
         // Layer Content Options' Color Picker (Solid Color) changing the fill, as a Solid Color fill layer's (#27157).
         Some(v) if v.as_str() == Some(MODIFY_COLOR_FILL) && p.get("fill").is_some() => MODIFY_COLOR_FILL,
+        // A Freeform Pen stroke that carries the shape's open path on (#33954).
+        Some(v) if v.as_str() == Some(FREEFORM_PEN) && p.get("path").is_some() => FREEFORM_PEN,
         // The Line tool's end handles (#33235). A locked position refuses them, as it refuses the shape tools' box.
         Some(v) if v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => {
             if s.active().is_some_and(|st| st.doc.effective_locks(id).position) {
@@ -935,7 +942,12 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             }
             crate::transform_cmds::TRANSFORM_PATH
         }
-        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\", \"Transform Path\", or \"Modify Color Fill Layer\" with `fill`")),
+        Some(_) => {
+            return Err(bad(
+                CMD,
+                "`stepName` must be \"Drag Paths\", \"Transform Path\", \"Modify Color Fill Layer\" with `fill`, or \"Freeform Pen\" with `path`",
+            ));
+        }
     };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {

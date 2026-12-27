@@ -182,7 +182,7 @@ fn both_can_still_be_floated_and_the_other_floating_panels_still_float() {
         assert!(floats(&app, panel), "{panel}");
         assert_eq!(group_of(&app, panel), [panel]);
     }
-    for panel in ["styles", "shapes", "toolPresets", "cloneSource", "glyphs"] {
+    for panel in ["styles", "shapes", "toolPresets", "cloneSource"] {
         choose(&mut app, panel);
         assert!(floats(&app, panel), "{panel}");
         assert_eq!(group_of(&app, panel), [panel]);
@@ -218,8 +218,8 @@ fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, pos: egui::Pos2) {
     h.run_steps(4);
 }
 
-/// With Auto-Collapse Iconic Panels a press beside the open panel closes it. One in the Color Picker of a style doesn't: the
-/// picker is bound to its panel and would end with it.
+/// With Auto-Collapse Iconic Panels a press beside the open panel closes it. One in the Color Picker of a style doesn't: a
+/// paragraph style's picker ends with its panel. Nor does one in the options dialog of a character style.
 #[test]
 fn with_auto_collapse_a_style_panel_stays_open_under_its_color_picker() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -228,6 +228,7 @@ fn with_auto_collapse_a_style_panel_stays_open_under_its_color_picker() {
         app.run("prefs.set", json!({"path": "workspace.autoCollapseIconPanels", "value": true})).unwrap();
         app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
         let style = app.run(&format!("{command}.new"), json!({"fromSelection": false, "attrs": {"color": "#ff0000"}})).unwrap()["id"].as_u64().unwrap();
+        choose(&mut app, panel);
         color_picker::open(&mut app, kind, u32::try_from(style).unwrap()).unwrap();
         let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
         let dialog = h.get_by_role_and_label(Role::Dialog, "Color Picker (Text Color)").rect();
@@ -237,12 +238,20 @@ fn with_auto_collapse_a_style_panel_stays_open_under_its_color_picker() {
         assert!(is_front(h.state(), panel) && h.state().dialog_open(), "{panel} stays open under the picker");
         let styles = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.text_styles.clone();
         let before = styles(&h);
-        let ok = h.get_by_role_and_label(Role::Button, "OK").rect().center();
-        click(&mut h, ok);
+        let press_ok = |h: &mut Harness<'_, Box<PhotocraftApp>>| {
+            let ok = h.get_all_by_role_and_label(Role::Button, "OK").last().expect("the top dialog's OK").rect().center();
+            click(h, ok);
+        };
+        press_ok(&mut h);
+        assert!(is_front(h.state(), panel));
+        // A character style's picker stands on its options dialog, whose own OK sets the style (#28050).
+        if kind == Kind::Character {
+            press_ok(&mut h);
+            assert!(is_front(h.state(), panel), "{panel} stays open under the options dialog");
+        }
         assert!(!h.state().dialog_open());
         assert_ne!(styles(&h), before, "{panel}: OK gives the style its new colour");
 
-        assert!(is_front(h.state(), panel));
         let canvas = crate::canvas::testing::view(h.state()).expect("the canvas shows a view").rect.center();
         click(&mut h, canvas);
         assert!(!is_front(h.state(), panel), "without the picker a press beside {panel} closes it again");

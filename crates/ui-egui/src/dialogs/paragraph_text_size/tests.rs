@@ -2,10 +2,11 @@
 //! measured (prefilled with the dragged size, decimals kept, OK creates the box at the drag start
 //! and adds one History state, Cancel creates nothing and adds none), and the neighbours of that
 //! route are checked to keep today's behaviour: a plain drag still makes the box directly, Alt+click
-//! is still point text, the vertical Type tool keeps its plain drag, ⌥ is read at the press so it can
+//! is still point text, ⌥ is read at the press so it can
 //! come up or go down mid-drag, a second drag while the dialog is open is swallowed by that dialog,
 //! the layer keeps the tool, the type options and the placeholder preference that were active when
-//! the dialog opened, and a name the dialog does not show as a field is refused.
+//! the dialog opened, and a name the dialog does not show as a field is refused. The Vertical Type
+//! tool's Alt+drag opens the dialog too (#29448).
 //!
 //! The gestures go through the canvas pass (`canvas::testing`), the way the released Type tool does
 //! on the hosted framework: a press with ⌥ held, a move, a release. The dialog is driven the way a
@@ -221,16 +222,25 @@ fn a_second_drag_while_the_dialog_is_open_creates_nothing() {
     assert!(app.ui.text_edit.is_none(), "and starts no edit session");
 }
 
-/// Guard (pattern 4, scope): the ticket measured the horizontal Type tool alone, so the vertical one
-/// keeps today's gesture - an Alt+drag there still commits the box at once, with no dialog.
+/// #29448: the Vertical Type tool's Alt+drag opens the same dialog, and OK makes a vertical box of
+/// the size typed there, its top-left where the drawn rectangle's was.
 #[test]
-fn an_alt_drag_with_the_vertical_type_tool_still_makes_the_box_directly() {
+fn an_alt_drag_with_the_vertical_type_tool_sizes_a_vertical_box_in_the_dialog() {
     let mut app = app();
     app.ui.tool = Tool::VerticalType;
+    let (before, steps) = (layers(&app), history_len(&app));
     drag(&mut app, [10.0, 10.0], [110.0, 60.0], Modifiers::ALT, Modifiers::ALT);
-    assert!(app.framework.dialogs.open_dialogs().is_empty(), "the vertical Type tool opens no dialog");
-    let ed = app.ui.text_edit.as_ref().expect("the drag creates the text at once");
-    assert_eq!(box_rect(&app, ed.layer), [10.0, 10.0, 100.0, 50.0], "the plain drag's box");
+    let (d, f) = only_dialog(&app);
+    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(100.0), Some(50.0)), "the dragged size");
+    assert_eq!((layers(&app), history_len(&app)), (before, steps), "nothing is made before OK");
+    set(&mut app, d, [("width", json!(120.0)), ("height", json!(80.0))]);
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
+    assert_eq!(history_len(&app), steps + 1, "OK adds one History state");
+    let ed = app.ui.text_edit.as_ref().expect("OK starts the edit session");
+    assert!(!ed.mask, "a type layer, not a mask");
+    assert_eq!(box_rect(&app, ed.layer), [10.0, 10.0, 120.0, 80.0], "the typed size at the drawn top-left");
+    assert_eq!(text(&app, ed.layer).orientation, photocraft_doc::text::Orientation::Vertical);
 }
 
 /// The point size of the new layer's first run, as `type.create` stored it.
