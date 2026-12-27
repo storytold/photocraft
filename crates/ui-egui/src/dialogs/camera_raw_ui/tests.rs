@@ -840,8 +840,8 @@ fn several_raws_share_the_dialog_and_keep_their_own_settings() {
     assert_eq!(app.session.documents().len(), 3);
 }
 
-/// #23540: with background jobs on, raws opened together land one at a time. The dialog waits for a raw still
-/// opening, so its filmstrip holds every one of them.
+/// #23540: with background jobs on, raws opened together land one at a time. The dialog opens with the first, the
+/// others join its filmstrip as they land, and Cancel also stops the ones still opening.
 #[test]
 fn raws_still_opening_in_the_background_join_the_filmstrip() {
     let (mut app, dng) = raw_app();
@@ -856,13 +856,61 @@ fn raws_still_opening_in_the_background_join_the_filmstrip() {
     app.open_bytes("one.dng", &dng).unwrap();
     land(&mut app);
     assert_eq!(app.raw_shelf.len(), 1, "the first raw is queued");
+    let first = app.raw_shelf[0].raw.document;
     app.open_bytes("two.dng", &dng).unwrap();
     take(&mut app, &ctx);
-    assert!(app.raw.is_none(), "the dialog waits while the second raw opens");
+    let shown = |app: &PhotocraftApp| app.raw.as_ref().map(|session| session.document);
+    assert_eq!(shown(&app), Some(first), "the dialog does not wait for the second raw");
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
     land(&mut app);
     take(&mut app, &ctx);
-    let tiles = app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open").workspace().items().len();
-    assert_eq!(tiles, app.session.documents().len(), "one tile per raw opened");
+    let tiles = |app: &PhotocraftApp| {
+        let hosted = app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open");
+        hosted.workspace().items().iter().map(|item| item.name.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(tiles(&app), ["one.dng", "two.dng"], "the second raw joins after the first");
+    assert_eq!((shown(&app), settings(&app).map(|s| s.exposure)), (Some(first), Some(1.0)), "the raw shown stays, with its edit");
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"undo": true}})).unwrap().unwrap();
+    assert_eq!(settings(&app).map(|s| s.exposure), Some(0.0), "and its undo steps");
+
+    // One raw still loads from its bytes, one from its path, and one waits for a free job.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("four.dng").to_string_lossy().into_owned();
+    std::fs::write(&path, &dng).unwrap();
+    app.open_bytes("three.dng", &dng).unwrap();
+    app.open_path(&path).unwrap();
+    app.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path, order: None });
+    assert_eq!(app.jobs.opens.len(), 2, "both load in the background");
+    let name = app.raw.as_ref().and_then(|session| session.raw_open.as_ref()).map(|raw| raw.name.clone()).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
+    assert!(app.jobs.opens.is_empty() && app.jobs.pending_opens.is_empty(), "Cancel stops every raw still opening");
+    land(&mut app);
+    take(&mut app, &ctx);
+    assert!(app.raw.is_none() && app.session.documents().is_empty(), "the raws still opening do not bring the dialog back");
+    assert!(app.ui.status.contains(&name), "the status still names the raw cancelled: {}", app.ui.status);
+}
+
+/// A raw that landed too late to have a tile was not on screen: Open and Done leave it queued, and the dialog comes back
+/// for it.
+#[test]
+fn open_and_done_leave_a_raw_without_a_tile_queued() {
+    for open in [true, false] {
+        let (mut app, dng) = raw_app();
+        let ctx = app.ctx().clone();
+        app.open_bytes("one.dng", &dng).unwrap();
+        app.open_bytes("two.dng", &dng).unwrap();
+        let (first, late) = (app.raw_shelf[0].raw.clone(), app.raw_shelf[1].raw.document);
+        let settings = CameraRaw::default();
+        if open {
+            filmstrip::open_all(&mut app, &settings, &first, &settings, (&[0], 1)).unwrap();
+        } else {
+            filmstrip::done(&mut app, &settings, &first, &settings, 1);
+        }
+        let documents: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
+        assert_eq!((documents.contains(&first.document), documents.contains(&late)), (open, true), "open: {open}");
+        take(&mut app, &ctx);
+        assert_eq!(app.raw.as_ref().map(|session| session.document), Some(late), "open: {open}, the dialog shows the late raw");
+    }
 }
 
 /// A raw whose Open fails stays in the filmstrip with its settings, and the dialog comes back

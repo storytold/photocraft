@@ -795,11 +795,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// [`take`], with the reply of a finish that landed in this call: the command's result, an error, or `{"cancelled": true}`.
 pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
-    // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for raws
-    // still opening in the background: raws opened together share one filmstrip (#23540).
+    // filmstrip's tile while it is shown. Raws still opening in the background join that filmstrip as they land
+    // (`filmstrip::join_late`): raws opened together share one dialog (#23540).
     if app.raw.is_none()
         && !app.raw_shelf.is_empty()
-        && !raw_still_opening(app)
         && let Err(e) = filmstrip::open_held(app, ctx, 0)
     {
         // The document stays open, developed with the defaults.
@@ -834,8 +833,6 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         sidecar::report_file_error(app, outcome);
     }
     let mut reply = None;
-    // PLAN: raws opened after the workspace opened are not in its filmstrip: the workspace has no call to add a tile
-    // (owner: dialogs-w17).
     if app.raw.as_ref().is_some_and(|s| s.target == Target::OpenRaw) {
         filmstrip::sync_pictures(app, ctx);
         save_images::sync_progress(app);
@@ -856,16 +853,13 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         Some(_) => app.raw = None,
         None => {}
     }
+    // After the answers above: their filmstrip places are those of the tiles the user saw.
+    filmstrip::join_late(app, ctx);
+    if app.raw.is_none() && !app.raw_shelf.is_empty() {
+        // A raw that landed as the dialog finished: its own dialog comes on the next pass.
+        ctx.request_repaint();
+    }
     reply
-}
-
-/// Whether a background open that will queue a raw is still running: a raw path, or a pathless raw whose bytes
-/// `jobs_ui::start_open` kept.
-fn raw_still_opening(app: &PhotocraftApp) -> bool {
-    let raw_path = |path: &str| {
-        std::path::Path::new(path).extension().is_some_and(|ext| photocraft_io::raw::EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
-    };
-    app.jobs.opens.iter().any(|o| app.jobs.open_bytes.contains_key(&o.job) || o.path.as_deref().is_some_and(raw_path))
 }
 
 /// Closes RAW Develop without acting on it: a request that opened it and was then refused.
@@ -899,10 +893,11 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             filmstrip::keep(app, settings, raw.demosaic, false);
             // An edit of this request may have changed other selected raws after the last pass reported them.
             filmstrip::take_workspace_items(app);
+            let tiles = hosted(app).map_or(0, |h| h.workspace().filmstrip().len());
             // Apply Previous Settings, in this window and the next, gives a raw the settings of the raw
             // shown at a Done, or at an Open once that raw has opened (`open_all`).
             if result.finish == RawFinish::Done {
-                let reply = filmstrip::done(app, settings, &raw, &original);
+                let reply = filmstrip::done(app, settings, &raw, &original, tiles);
                 // Keep the workspace and every raw open when Done cannot save the edits.
                 if reply.get("done").and_then(Value::as_bool) == Some(false) {
                     return Err(app.ui.status.clone());
@@ -910,7 +905,6 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
                 RawDevelopWorkspace::remember_previous(app.ctx(), settings);
                 reply
             } else {
-                let tiles = hosted(app).map_or(0, |h| h.workspace().filmstrip().len());
                 filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles))?
             }
         }

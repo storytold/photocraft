@@ -614,12 +614,13 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
 }
 
 /// Cancel: closes the dialog; for the open-time dialog also the documents it was opening (every
-/// raw in its filmstrip).
+/// raw in its filmstrip) and the opens of raws still loading.
 pub(super) fn cancel(app: &mut PhotocraftApp) {
     let Some(d) = app.raw.take() else { return };
     if let (Target::OpenRaw, Some(raw)) = (d.target, &d.raw_open) {
         let mut opening: Vec<_> = std::mem::take(&mut app.raw_shelf).into_iter().map(|h| h.raw.document).collect();
         opening.push(raw.document);
+        cancel_raws_still_opening(app);
         for id in opening {
             if let Some(index) = document_index(app, id) {
                 app.session.close(index);
@@ -629,6 +630,24 @@ pub(super) fn cancel(app: &mut PhotocraftApp) {
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &raw.name)]);
         app.ui.status_error = false;
     }
+}
+
+/// Stops the background opens of raws (a raw path, or a pathless raw whose bytes `jobs_ui::start_open` kept): landing
+/// after a Cancel they would bring the dialog back.
+fn cancel_raws_still_opening(app: &mut PhotocraftApp) {
+    let raw_path = |path: &str| {
+        std::path::Path::new(path).extension().is_some_and(|ext| photocraft_io::raw::EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
+    };
+    app.jobs.pending_opens.retain(|open| !raw_path(&open.path));
+    let (jobs, session) = (&mut app.jobs, &mut app.session);
+    jobs.opens.retain(|open| {
+        let raw = jobs.open_bytes.contains_key(&open.job) || open.path.as_deref().is_some_and(raw_path);
+        if raw {
+            session.cancel_job(open.job);
+        }
+        !raw
+    });
+    crate::jobs_ui::end_batch(app);
 }
 
 /// What limits the preview: the document selection (a new filter applies through it, as the
