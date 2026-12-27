@@ -35,7 +35,7 @@ fn defaults_are_none_and_ask_when_opening() {
     // The History Log settings are where they were.
     let log = s.execute("prefs.get", json!({})).unwrap()["historyLog"].clone();
     assert_eq!(log["enabled"], json!(false));
-    assert_eq!(log["detail"], json!("concise"));
+    assert_eq!(log["detail"], json!("sessionsOnly"));
 }
 
 #[test]
