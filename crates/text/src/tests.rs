@@ -6045,7 +6045,8 @@ fn right_to_left_line_wrapping_after_a_latin_word_keeps_its_alignment() {
     let mut e = TextEngine::new();
     let text = "שלום abc def ghi";
     for horizontal_scale in [1.0, 1.5] {
-        for (align, factor) in [(TextAlign::Right, 1.0), (TextAlign::Center, 0.5), (TextAlign::Left, 0.0)] {
+        // Left is the right edge of a box set right-to-left (#31461).
+        for (align, factor) in [(TextAlign::Right, 1.0), (TextAlign::Center, 0.5), (TextAlign::Left, 1.0)] {
             let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, horizontal_scale, ..Default::default() };
             let width = 150.0 * horizontal_scale;
             let l = e.layout(&right_to_left_box(text, style, align, width), 72.0);
@@ -6142,7 +6143,9 @@ fn right_to_left_trailing_spaces_in_the_words_run_hang() {
         for (align, factor) in [(TextAlign::Left, 0.0), (TextAlign::Center, 0.5), (TextAlign::Right, 1.0)] {
             let boxed = right_to_left_box(&text, style.clone(), align, 300.0);
             let point = TextLayer { shape: TextShape::Point, ..boxed.clone() };
-            for (t, width) in [(boxed, 300.0), (point, 0.0)] {
+            // Left is the left edge for point text and the right edge of a box (#31461).
+            let box_factor = if align == TextAlign::Left { 1.0 } else { factor };
+            for (t, width, factor) in [(boxed, 300.0, box_factor), (point, 0.0, factor)] {
                 let (x0, x1) = letters_of(&e.layout(&t, 72.0), &text, 0);
                 assert!((x0 + (x1 - x0) * factor - width * factor).abs() < 0.05, "{align:?} spaces={spaces} width={width}: ink {x0}..{x1}");
             }
