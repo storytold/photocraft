@@ -149,31 +149,39 @@ impl Stack<'_> {
     }
 }
 
+/// Whether a frame shows nothing, also one that was painted and erased again.
 fn is_blank(frame: &Surface) -> bool {
-    *frame == blank_of(frame.format())
+    frame.tile_count() == 0 || !kept_answer((frame.generation(), 0), || frame.has_content())
 }
 
-/// Whether two frames hold different pixels. The menu asks often. Frames that share their tiles compare fast, but an
-/// edit of the whole stack (Image Size, a move) makes separate copies, so an answer is kept for the two pixel states.
+/// Whether two frames hold different pixels.
 fn pixels_differ(a: &Surface, b: &Surface) -> bool {
+    let key = (a.generation(), b.generation());
+    key.0 != key.1 && kept_answer(key, || a != b)
+}
+
+/// The answer to a question about the pixel states `key` (0 for none). The menu asks often. Frames that share their
+/// tiles compare fast, but an edit of the whole stack (Image Size, a move) makes separate copies, so an answer is kept,
+/// unless tiles could not be read: those read as zeros until they recover.
+fn kept_answer(key: (u64, u64), ask: impl FnOnce() -> bool) -> bool {
+    use photocraft_raster::spill;
     const KEPT: usize = 1 << 14;
     thread_local! {
         static ANSWERS: std::cell::RefCell<std::collections::HashMap<(u64, u64), bool>> = std::cell::RefCell::default();
     }
-    let key = (a.generation(), b.generation());
-    if key.0 == key.1 {
-        return false;
-    }
     if let Some(answer) = ANSWERS.with_borrow(|answers| answers.get(&key).copied()) {
         return answer;
     }
-    let answer = a != b;
-    ANSWERS.with_borrow_mut(|answers| {
-        if answers.len() >= KEPT {
-            answers.clear();
-        }
-        answers.insert(key, answer);
-    });
+    let reads = spill::read_error_generation();
+    let answer = ask();
+    if !spill::any_failed() && spill::check_since(reads).is_ok() {
+        ANSWERS.with_borrow_mut(|answers| {
+            if answers.len() >= KEPT {
+                answers.clear();
+            }
+            answers.insert(key, answer);
+        });
+    }
     answer
 }
 
@@ -314,6 +322,8 @@ fn insert_blank(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     edit_video_and_seek(s, "Duplicate Frame", |v, cur| {
+        // The frame shown: past the layer's end that is its last one, as in `sync`.
+        let cur = cur.min(v.frames.len().saturating_sub(1));
         if let Some(f) = v.frames.get(cur) {
             check_frame_growth(v.frames.len(), v.original_frames.as_ref().map(Vec::len))?;
             let f = f.clone();
@@ -345,6 +355,8 @@ fn delete_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 fn restore_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
     edit_video(s, "Restore Frame", move |v, cur| {
+        // The frame shown, as for Duplicate Frame.
+        let cur = cur.min(v.frames.len().saturating_sub(1));
         let original = v.original_frames.as_ref().and_then(|frames| frames.get(cur)).cloned();
         if let Some(f) = v.frames.get_mut(cur) {
             *f = original.unwrap_or_else(|| blank_of(fmt));

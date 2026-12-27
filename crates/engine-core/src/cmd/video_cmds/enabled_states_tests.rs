@@ -116,3 +116,34 @@ fn an_edit_of_the_whole_stack_is_no_paint() {
     paint(&mut s);
     assert_eq!(enabled(&mut s, &COLUMNS), ["restoreFrame", "restoreAllFrames", "reloadFrame"]);
 }
+
+#[test]
+fn an_erased_frame_is_no_longer_painted() {
+    let mut s = blank();
+    paint(&mut s);
+    s.edit("Erase", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[0.0; 4]);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(enabled(&mut s, &COLUMNS), ["insertBlankFrame", "deleteFrame"]);
+}
+
+/// Past the end of a layer its last frame is shown and painted, so that is the one the commands act on.
+#[test]
+fn past_the_last_frame_the_commands_act_on_the_one_shown() {
+    let mut s = session();
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    s.execute("timeline.setProps", json!({"duration": 3})).unwrap();
+    set_frame(&mut s, 2);
+    paint(&mut s);
+    let frames = |s: &Session| {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().video.as_ref().unwrap().frames.clone()
+    };
+    s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
+    assert_eq!(frames(&s).len(), 2);
+    assert!(frames(&s)[0] == frames(&s)[1] && frames(&s)[0].has_content());
+    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
+    assert!(!frames(&s)[1].has_content() && frames(&s)[0].has_content());
+}
