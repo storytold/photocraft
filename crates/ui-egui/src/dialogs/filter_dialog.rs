@@ -2075,6 +2075,12 @@ fn open_as(
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
+    // Auto Options… keeps the Levels layer whose menu opened it, whichever layer is active at OK (#25709).
+    if command == photocraft_engine::presets::levels::AUTO
+        && let Some(layer) = layer
+    {
+        fields.set("layer", FieldValue::Json(json!(layer.0)));
+    }
     // Crystallize draws new cells on every run: the preview and OK share a seed drawn here, and the Seed field keeps
     // its 0 (#27685).
     if command == "filter.pixelate.crystallize" {
@@ -2095,6 +2101,9 @@ fn open_as(
     let params = if command == super::define_brush_dialog::COMMAND { brush_name_row(app, &fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
+    } else if command == photocraft_engine::presets::levels::AUTO && layer.is_some() {
+        // The Levels layer belongs to this document: OK under another active document is refused, as a frame dialog's is.
+        json!({ "frameDocument": app.session.active().map(|st| st.doc.id) })
     } else if command == rows::LENS_BLUR {
         // The Depth Map Source lists this document's alpha channels by index.
         json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) })
