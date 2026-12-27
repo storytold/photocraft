@@ -1169,27 +1169,31 @@ fn hidden_layers(doc: &Document) -> Vec<LayerId> {
 
 /// The layers Delete All Empty Layers removes. Lock All on a group protects everything in it (#30018).
 fn empty_layers(doc: &Document) -> Vec<LayerId> {
-    fn rec(ls: &[Layer], out: &mut Vec<LayerId>) {
+    fn rec(ls: &[Layer], keep_styled: bool, out: &mut Vec<LayerId>) {
         for l in ls {
-            if is_empty_layer(l) {
+            if is_empty_layer(l, keep_styled) {
                 out.push(l.id);
             }
             if let LayerContent::Group(g) = &l.content
                 && !l.locks.all
             {
-                rec(&g.children, out);
+                rec(&g.children, keep_styled, out);
             }
         }
     }
+    // Artboards and 32-bit, Lab and Indexed documents keep the older rule: a mask or effects keep an
+    // empty pixel layer (#30021 leaves these unmeasured).
+    let keep_styled = doc.has_artboards() || doc.depth == SampleType::F32 || matches!(doc.mode, ColorMode::Lab | ColorMode::Indexed);
     let mut out = Vec::new();
-    rec(&doc.layers, &mut out);
+    rec(&doc.layers, keep_styled, &mut out);
     out
 }
 
-/// Nothing in the layer (or, for a group, in any layer inside it), whatever Lock All says.
+/// Nothing in the layer (or, for a group, in any layer inside it), whatever Lock All says. Only asked where
+/// [`keeps_last_layer`] holds, so a mask or effects are not content (#30021).
 fn has_nothing(l: &Layer) -> bool {
     match &l.content {
-        LayerContent::Raster(s) => s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
+        LayerContent::Raster(s) => s.content_bounds().is_empty() && s.default_is_clear(),
         LayerContent::Group(g) => g.children.iter().all(has_nothing),
         LayerContent::Smart(so) => has_no_render(so),
         _ => false,
@@ -1202,11 +1206,15 @@ fn has_no_render(so: &SmartObject) -> bool {
     matches!(so.source, SmartSource::Embedded { .. }) && so.smart_filters.is_empty() && so.cache.as_ref().is_some_and(|c| c.content_bounds().is_empty())
 }
 
-/// Nothing in the layer, and no Lock All that keeps it (#30018). A group without any layer goes even when locked.
-fn is_empty_layer(l: &Layer) -> bool {
+/// Nothing in the layer (no tiles and a clear default pixel), and no Lock All that keeps it (#30018). A mask or effects are not content (#30021), unless `keep_styled`
+/// (artboard, 32-bit, Lab and Indexed documents), where they still keep an empty pixel layer. A group without any layer goes even when locked.
+fn is_empty_layer(l: &Layer, keep_styled: bool) -> bool {
     match &l.content {
-        LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
-        LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(is_empty_layer)),
+        LayerContent::Raster(s) => {
+            !l.locks.all && s.content_bounds().is_empty() && s.default_is_clear() && (!keep_styled || (l.mask.is_none() && l.effects.items.is_empty()))
+        }
+        LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(|c| is_empty_layer(c, keep_styled))),
+        // An embedded smart object whose render has no pixels (#30024).
         LayerContent::Smart(so) => !l.locks.all && has_no_render(so),
         _ => false,
     }
@@ -1960,6 +1968,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod delete_empty_last_layer_tests;
 #[cfg(test)]
 mod delete_empty_locked_tests;
+#[cfg(test)]
+mod delete_empty_masked_styled_tests;
 #[cfg(test)]
 mod delete_empty_smart_object_tests;
 #[cfg(test)]
