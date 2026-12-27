@@ -582,6 +582,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if greyed_while_typing(id) && editing_here(app) {
         return true;
     }
+    // Current Path copies the path selected in the Paths panel or being drawn with the Pen, so it needs one (#30657).
+    if id == "layer.vectorMask.currentPath" && crate::vector_ui::current_path_params(app).is_none() {
+        return true;
+    }
     // Layer Style › Copy Layer Style, Create Layer and Global Light… need a single selected layer: the first two would
     // act on the active one only (#30520). The commands themselves still take a named layer.
     if matches!(id, "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.createLayer" | "layer.layerStyle.globalLight") && st.selected_layers().len() > 1 {
@@ -1128,6 +1132,10 @@ mod several_layers_distort_greyed_tests;
 #[cfg(test)]
 #[path = "../vector_mask_add_enabled_tests.rs"]
 mod vector_mask_add_enabled_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_current_path_tests.rs"]
+mod vector_mask_current_path_tests;
 
 #[cfg(test)]
 #[path = "../vector_mask_delete_enabled_tests.rs"]
