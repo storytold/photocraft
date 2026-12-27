@@ -124,6 +124,31 @@ pub(crate) fn refresh(s: &mut Session) {
     }
 }
 
+/// The slice stops following its layer and keeps its rectangle and options.
+fn detach(sl: &mut Slice) {
+    sl.origin = SliceOrigin::User;
+    sl.layer = None;
+}
+
+/// Turns the layer-based slices of shown layers into user slices, for an edit that is about to
+/// merge those layers away (Flatten Image). Call it inside that edit, before the layers go; the
+/// slice of a hidden or empty layer is left for [`refresh`] to drop with its layer.
+pub(crate) fn keep_layer_slices(doc: &mut Document) {
+    let kept: Vec<u32> = doc
+        .slices
+        .list
+        .iter()
+        .filter(|sl| sl.origin == SliceOrigin::Layer && !sl.rect.is_empty())
+        .filter(|sl| sl.layer.and_then(|l| doc.path_of(l)).is_some_and(|path| doc.shown_at(&path)))
+        .map(|sl| sl.id)
+        .collect();
+    for id in kept {
+        if let Some(sl) = doc.slices.get_mut(id) {
+            detach(sl);
+        }
+    }
+}
+
 // ---------- params ----------
 
 pub(crate) fn rect_param(p: &Value) -> Option<Rect> {
@@ -188,8 +213,7 @@ fn apply_options(sl: &mut Slice, p: &Value, cmd: &str) -> Result<()> {
     if let Some(r) = rect_param(p) {
         if sl.origin == SliceOrigin::Layer {
             // Editing a layer-based slice's geometry promotes it to a user slice.
-            sl.origin = SliceOrigin::User;
-            sl.layer = None;
+            detach(sl);
         }
         sl.rect = r;
     }
@@ -469,8 +493,7 @@ fn promote(s: &mut Session, p: &Value) -> Result<Value> {
         _ => s.edit("Promote to User Slice", |doc, _| {
             let id = store(doc, t)?;
             if let Some(sl) = doc.slices.get_mut(id) {
-                sl.origin = SliceOrigin::User;
-                sl.layer = None;
+                detach(sl);
             }
             Ok(id)
         })?,
@@ -906,3 +929,7 @@ mod combine_tests;
 #[cfg(test)]
 #[path = "slice_cmds/arrange_tests.rs"]
 mod arrange_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/flatten_keeps_slices_tests.rs"]
+mod flatten_keeps_slices_tests;
