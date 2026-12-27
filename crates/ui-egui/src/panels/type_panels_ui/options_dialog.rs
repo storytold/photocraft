@@ -532,11 +532,17 @@ pub(super) fn holds(app: &PhotocraftApp, kind: Kind, document: DocId, style: u32
     })
 }
 
+/// Whether the style of `open` is still as the dialog opened: a style that was deleted and whose id a new style took
+/// over is not.
+fn unchanged(app: &PhotocraftApp, open: &TextStyleOptionsDialog) -> bool {
+    app.session.active().and_then(|st| style_of(&st.doc.text_styles, open.kind, open.style())).is_some_and(|stored| stored == open.opening)
+}
+
 /// Once per pass before the host runs: hands the dialog the font picker's settings and the type unit, or cancels it
-/// when its document is no longer the active one or its style is gone.
+/// when its document is no longer the active one or its style is gone or was replaced.
 pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some((kind, document, style)) = current(app).map(|open| (open.kind, open.document, open.style())) else { return };
-    if !holds(app, kind, document, style) {
+    if !holds(app, kind, document, style) || !current(app).is_some_and(|open| unchanged(app, open)) {
         app.framework.dialogs.cancel_by_id(ctx, dialog_id(key(kind)));
         return;
     }

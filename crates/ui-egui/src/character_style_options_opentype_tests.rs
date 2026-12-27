@@ -65,6 +65,15 @@ fn a_box_ticked_and_unticked_stores_off_and_the_others_store_nothing() {
 }
 
 #[test]
+fn a_style_with_an_alternate_above_one_shows_the_box_ticked_and_unticking_stores_off() {
+    let (mut h, _) = opentype(json!({"features": [{"tag": "salt", "value": 2}]}));
+    assert_eq!(ticked(&h), ["salt"]);
+    click(&mut h, Role::CheckBox, "Stylistic Alternates");
+    click(&mut h, Role::Button, "OK");
+    assert_eq!(stored(&h), json!({"features": [{"tag": "salt", "value": 0}]}));
+}
+
+#[test]
 fn a_style_shows_the_features_it_holds_and_keeps_the_tags_the_page_lacks() {
     let held = json!([{"tag": "ss01", "value": 1}, {"tag": "onum", "value": 1}, {"tag": "cv01", "value": 3}, {"tag": "swsh", "value": 0}]);
     let (mut h, _) = opentype(json!({"discretionary_ligatures": true, "features": held}));

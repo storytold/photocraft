@@ -110,6 +110,9 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     values.size = Some(style.size_pt);
     values.leading = Some(style.leading_pt.map_or(Leading::Auto, Leading::Fixed));
     values.kerning = Some(match style.kerning {
+        // A style that stores only `kern` keeps the mode Metrics, but the number replaces the font's pair kerning in the
+        // layout: it is what spaces the text.
+        d::Kerning::Metrics if style.kern != 0.0 => Kerning::Manual(style.kern),
         d::Kerning::Metrics => Kerning::Metrics,
         d::Kerning::Optical => Kerning::Optical,
         d::Kerning::Off => Kerning::Manual(style.kern),
@@ -262,12 +265,16 @@ fn features_of(attrs: &Value) -> Vec<FontFeature> {
 }
 
 /// The OpenType boxes that are ticked for a character style with the attributes `attrs`. A feature the style does not
-/// set is off, Standard Ligatures too, although text has them by default.
+/// set is off, Standard Ligatures and Contextual Alternates too, although text has them by default. A feature with an
+/// alternate number above 1 is on, as in a paragraph style ([`in_use`]).
 fn ticked_features(attrs: &Value) -> Vec<&'static str> {
     let on = |key: &str| attrs.get(key).and_then(Value::as_bool).unwrap_or(false);
     let own =
         CharStyle { ligatures: on("ligatures"), discretionary_ligatures: on("discretionary_ligatures"), features: features_of(attrs), ..CharStyle::default() };
-    OPENTYPE_BOXES.into_iter().filter(|tag| feature_on(&own, tag)).collect()
+    let ticked = |tag: &str| {
+        if matches!(tag, "liga" | "dlig") { feature_on(&own, tag) } else { own.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value > 0) }
+    };
+    OPENTYPE_BOXES.into_iter().filter(|tag| ticked(tag)).collect()
 }
 
 /// The OpenType boxes that are ticked for a paragraph style, which results in `style` (#29170).

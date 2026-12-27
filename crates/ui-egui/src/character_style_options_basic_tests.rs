@@ -264,6 +264,12 @@ fn unsetting_kerning_removes_both_stored_parts() {
 }
 
 #[test]
+fn a_style_that_stores_only_a_kern_shows_the_number() {
+    let (h, _) = opened(json!({"kern": 35.0}));
+    assert_eq!(control(&h, Role::SpinButton, "Kerning").1.as_deref(), Some("35"));
+}
+
+#[test]
 fn a_style_that_holds_the_values_shows_them() {
     let (h, _) = opened(json!({"kerning": "optical", "caps": "smallCaps", "baseline": "subscript", "rotateRoman": false}));
     assert_eq!(control(&h, Role::SpinButton, "Kerning").1.as_deref(), Some("Optical"));
