@@ -1,6 +1,6 @@
 //! Paste Text Attributes applies the copied paragraph's attributes to the paragraphs the selection touches (#28246).
 
-use photocraft_doc::text::{ParagraphStyle, TextAlign};
+use photocraft_doc::text::{ParagraphRun, ParagraphStyle, TextAlign};
 use photocraft_doc::{LayerContent, LayerId, TextLayer};
 use serde_json::{Value, json};
 
@@ -75,6 +75,41 @@ fn copied_paragraph_attributes_go_to_every_paragraph_the_range_touches() {
     assert_eq!(entries(&s), before + 1);
     s.execute(CMD, at_caret).unwrap();
     assert_eq!(entries(&s), before + 1, "a paragraph that has the attributes already records no edit");
+
+    // A paragraph-only paste over a range whose paragraphs have the attributes already records no edit either; one
+    // that changes a paragraph records a single step.
+    let center = json!({"align": "center"});
+    let before = entries(&s);
+    s.execute(CMD, json!({"layer": target, "range": [14, 17], "paragraph": center})).unwrap();
+    assert_eq!(entries(&s), before + 1);
+    s.execute(CMD, json!({"layer": target, "range": [14, 17], "paragraph": center})).unwrap();
+    assert_eq!(entries(&s), before + 1, "a range over paragraphs that have the attributes records no edit");
+    s.execute("edit.undo", json!({})).unwrap();
+
+    // A caret in a paragraph whose runs differ is not skipped because the run at the caret has the attributes: the
+    // edit styles the whole paragraph.
+    let two_runs = create(&mut s, "AB");
+    let centred = ParagraphStyle { align: TextAlign::Center, ..ParagraphStyle::default() };
+    {
+        let Some(LayerContent::Text(t)) = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(LayerId(two_runs)).map(|l| &mut l.content)
+        else {
+            panic!("type layer")
+        };
+        t.paragraphs = vec![ParagraphRun { len: 1, style: ParagraphStyle::default() }, ParagraphRun { len: 1, style: centred.clone() }];
+    }
+    let before = entries(&s);
+    s.execute(CMD, json!({"layer": two_runs, "range": [1, 1], "paragraph": center})).unwrap();
+    assert_eq!(entries(&s), before + 1);
+    assert_eq!(paragraph_style_at(&text(&s, two_runs), 0), centred);
+
+    // A caret over `layers` and a `fromLayer` that is not a type layer are refused before the command runs (so before
+    // a floating selection drops), by the parameter check.
+    let raster = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let refused = |s: &Session, p: Value| crate::cmd::type_cmds::check_params(s, CMD, &p).is_err();
+    assert!(refused(&s, json!({"layers": [target], "range": [2, 2], "paragraph": center})));
+    assert!(!refused(&s, json!({"layer": target, "range": [2, 2], "paragraph": center})));
+    assert!(!refused(&s, json!({"layers": [target], "range": [2, 2]})));
+    assert!(refused(&s, json!({"layer": target, "fromLayer": raster})));
 
     // A given key wins over the source layer's, the others still come from it.
     s.execute(CMD, json!({"layer": target, "range": [14, 14], "fromLayer": source, "paragraph": {"align": "right", "endIndent": null}})).unwrap();

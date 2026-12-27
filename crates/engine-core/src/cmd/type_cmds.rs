@@ -151,9 +151,10 @@ fn check_paragraph_ranges(p: &Value) -> std::result::Result<(), String> {
 /// The `check_params` hook: an `autoLeading` or a hyphenation limit outside its range, or a `paragraph` to paste that
 /// cannot be applied, is refused before a floating selection drops, so a refused call changes nothing and adds no
 /// History step. The commands check it again when they run (direct callers).
-pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id == "type.pasteTextAttributes" {
-        return check_pasted_paragraph(p).map_err(|m| bad(id, m));
+        check_pasted_paragraph(p).map_err(|m| bad(id, m))?;
+        return check_paste_target_shape(s, p);
     }
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
@@ -2162,10 +2163,65 @@ fn copied_attributes(src: &TextLayer, p: &Value) -> (CharStyle, Value) {
     (style, pasted_paragraph(&paragraph_style_at(src, at)))
 }
 
+/// Whether `range` is an explicit empty range: a bare caret.
+fn is_caret(p: &Value) -> bool {
+    p.get("range").and_then(Value::as_array).is_some_and(|r| r.len() == 2 && matches!((r[0].as_u64(), r[1].as_u64()), (Some(a), Some(b)) if a == b))
+}
+
+/// The type layer `fromLayer` names; another kind of layer is refused, because the copied attributes come from it.
+fn source_layer<'a>(doc: &'a Document, src_id: u64, cmd: &str) -> Result<&'a TextLayer> {
+    let src_layer = doc.layer(LayerId(src_id)).ok_or(EngineError::NoLayer(LayerId(src_id)))?;
+    match &src_layer.content {
+        LayerContent::Text(src) => Ok(src),
+        _ => Err(bad(cmd, format!("fromLayer {src_id} is not a type layer"))),
+    }
+}
+
+/// The paragraph attributes a paste applies: the copied ones (if any) with each key given in `paragraph` over them;
+/// `None` when there are none.
+fn paragraph_to_paste(copied: Option<Value>, p: &Value) -> Option<Value> {
+    let mut paragraph = copied.unwrap_or_else(|| json!({}));
+    for (key, value) in p.get("paragraph").and_then(Value::as_object).into_iter().flatten().filter(|(_, v)| !v.is_null()) {
+        paragraph[key] = value.clone();
+    }
+    Some(paragraph).filter(|v| apply_para_props(&mut ParagraphStyle::default(), v))
+}
+
+/// The refusal of an empty `range` (a caret) over `layers` without `layer`, when paragraph attributes apply: a caret
+/// is in one layer.
+const CARET_IN_ONE_LAYER: &str = "an empty `range` is a caret in one layer: give `layer`, not `layers`";
+
+/// Whether a caret or range paste of `paragraph` over bytes `a..b` changes any paragraph of `t`. The probe copies the
+/// text and the paragraph runs only, which is all `style_paragraphs` reads, so it sees what that edit would do to every
+/// run of a touched paragraph.
+fn paragraphs_change(t: &TextLayer, (a, b): (usize, usize), paragraph: &Value) -> bool {
+    let mut probe = TextLayer { text: t.text.clone(), paragraphs: t.paragraphs.clone(), ..Default::default() };
+    let before = probe.paragraph_runs();
+    style_paragraphs(&mut probe, a, b, &|st| {
+        apply_para_props(st, paragraph);
+    });
+    probe.paragraph_runs() != before
+}
+
+/// The `check_params` refusals of `type.pasteTextAttributes` that need the document: a `fromLayer` that is not a type
+/// layer, and a caret over `layers` without `layer` when paragraph attributes apply.
+fn check_paste_target_shape(s: &Session, p: &Value) -> Result<()> {
+    const CMD: &str = "type.pasteTextAttributes";
+    let Some(st) = s.active() else { return Ok(()) };
+    let copied = match p.get("fromLayer").and_then(Value::as_u64) {
+        Some(src_id) => Some(copied_attributes(source_layer(&st.doc, src_id, CMD)?, p).1),
+        None => None,
+    };
+    if is_caret(p) && p.get("layers").is_some() && p.get("layer").is_none() && paragraph_to_paste(copied, p).is_some() {
+        return Err(bad(CMD, CARET_IN_ONE_LAYER));
+    }
+    Ok(())
+}
+
 /// Applies copied text attributes to the target type layer without changing any characters: the character attributes
 /// to the selected range (#19578), the paragraph attributes to every paragraph the range touches (#28246). An explicit
 /// empty range (bare caret) takes the paragraph attributes only. With no attributes (plain clipboard text) the target
-/// keeps its own and records no edit.
+/// keeps its own and records no edit; so does a paragraph-only paste that changes no touched paragraph.
 fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "type.pasteTextAttributes";
     check_pasted_paragraph(p).map_err(|m| bad(CMD, m))?;
@@ -2176,31 +2232,15 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
         check_text_unlocked(doc, *id)?;
     }
 
-    let caret = p.get("range").and_then(Value::as_array).is_some_and(|r| {
-        r.len() == 2
-            && match (r[0].as_u64(), r[1].as_u64()) {
-                (Some(a), Some(b)) => a == b,
-                _ => false,
-            }
-    });
+    let caret = is_caret(p);
 
     // Source 1: another type layer's first copied character (`fromRange`, default char 0) and its paragraph.
     let copied = match p.get("fromLayer").and_then(Value::as_u64) {
-        Some(src_id) => {
-            let src_layer = doc.layer(LayerId(src_id)).ok_or(EngineError::NoLayer(LayerId(src_id)))?;
-            let LayerContent::Text(src) = &src_layer.content else {
-                return Err(bad(CMD, format!("fromLayer {src_id} is not a type layer")));
-            };
-            Some(copied_attributes(src, p))
-        }
+        Some(src_id) => Some(copied_attributes(source_layer(doc, src_id, CMD)?, p)),
         None => None,
     };
     let (source, copied_paragraph) = copied.unzip();
-    let mut paragraph = copied_paragraph.unwrap_or_else(|| json!({}));
-    for (key, value) in p.get("paragraph").and_then(Value::as_object).into_iter().flatten().filter(|(_, v)| !v.is_null()) {
-        paragraph[key] = value.clone();
-    }
-    let paragraph = Some(paragraph).filter(|v| apply_para_props(&mut ParagraphStyle::default(), v));
+    let paragraph = paragraph_to_paste(copied_paragraph, p);
     let paste_paragraph = |t: &mut TextLayer, a: usize, b: usize| {
         if let Some(paragraph) = &paragraph {
             style_paragraphs(t, a, b, &|st| {
@@ -2211,15 +2251,12 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
 
     if caret {
         if paragraph.is_some() && p.get("layers").is_some() && p.get("layer").is_none() {
-            return Err(bad(CMD, "an empty `range` is a caret in one layer: give `layer`, not `layers`"));
+            return Err(bad(CMD, CARET_IN_ONE_LAYER));
         }
-        // A paragraph that has the attributes already records no edit.
+        // A paragraph that has the attributes already, in every run, records no edit.
         let changes = paragraph.as_ref().is_some_and(|paragraph| {
             let Some(LayerContent::Text(t)) = doc.layer(first).map(|l| &l.content) else { return false };
-            let own = paragraph_style_at(t, range_param(&t.text, p).0);
-            let mut after = own.clone();
-            apply_para_props(&mut after, paragraph);
-            after != own
+            paragraphs_change(t, range_param(&t.text, p), paragraph)
         });
         if changes {
             with_text_targets(s, p, "Paste Text Attributes", |t, (a, b)| {
@@ -2271,6 +2308,22 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     if !styles_characters && paragraph.is_none() {
         // Clipboard text carried no attributes: keep the selection's.
         return info(s, &json!({ "layer": first.0 }));
+    }
+    if !styles_characters {
+        // Paragraph attributes only: when every touched paragraph of every target has them already, nothing changes, so
+        // no History step is recorded (as for a caret). This mirrors the targets' ranges and the empty-range rule of the
+        // edit below.
+        let changes = ids.iter().any(|id| {
+            let Some(LayerContent::Text(t)) = doc.layer(*id).map(|l| &l.content) else { return true };
+            let (a, b) = if p.get("layers").is_none() || p.get("layer").is_some() { range_param(&t.text, p) } else { (0, t.text.len()) };
+            if a >= b && !t.text.is_empty() {
+                return false;
+            }
+            paragraph.as_ref().is_none_or(|paragraph| paragraphs_change(t, (a, b), paragraph))
+        });
+        if !changes {
+            return info(s, &json!({ "layer": first.0 }));
+        }
     }
     let clear_features = style_props.get("features").and_then(Value::as_object).is_some();
     let clear_variations = style_props.get("variations").and_then(Value::as_object).is_some();
