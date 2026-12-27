@@ -2525,7 +2525,8 @@ impl GeneralTip<'_> {
             let start = x0 + (first + i * LANES) as i32;
             let (mut us, mut vs) = ([0.0f32; LANES], [0.0f32; LANES]);
             for (k, (su, sv)) in us.iter_mut().zip(&mut vs).enumerate() {
-                let (u, v) = self.to_tip((start + k as i32) as f32 + 0.5 - cx, dy);
+                // The last chunk's lanes past the row are not read, and may lie past `i32::MAX`.
+                let (u, v) = self.to_tip(start.wrapping_add(k as i32) as f32 + 0.5 - cx, dy);
                 let (px, py) = (u * inv_scale + hot_x, -(v / ro) * inv_scale + hot_y);
                 let outside = (px < -1.0) | (py < -1.0) | (px > tw + 1.0) | (py > th + 1.0);
                 // Two texels before the first one the sample is 0, as it is outside.
