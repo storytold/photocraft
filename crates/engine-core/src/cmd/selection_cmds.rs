@@ -928,7 +928,16 @@ fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let step = if b(p, "polygonal", false) { "Polygonal Lasso" } else { named.unwrap_or("Lasso") };
-    polygon_selection(s, "select.lasso", step, &pts, p)
+    let mut reply = polygon_selection(s, "select.lasso", step, &pts, p)?;
+    // Automation reports what the Lasso gesture warns about, without opening UI (#34064).
+    let weak = s.active().is_some_and(|st| {
+        let mask = st.doc.selection.as_ref();
+        mask.is_some_and(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, st.doc.bounds()))
+    });
+    if weak {
+        reply["noPixelsAbove50Percent"] = json!(true);
+    }
+    Ok(reply)
 }
 
 /// The History step name for `historyName` `n`: refused when it has a control or line-break
@@ -1025,15 +1034,20 @@ const LASSO_REACH_MIN: i32 = 1024;
 /// canvas keeps its mask bounded.
 const LASSO_REACH_MAX: i32 = 8192;
 
+/// The furthest a selection drawn by a lasso or a path reaches past `canvas`: the canvas's own width and height past each
+/// edge, within [`LASSO_REACH_MIN`]..=[`LASSO_REACH_MAX`].
+pub(crate) fn selection_limit(canvas: Rect) -> Rect {
+    let reach = |side: u32| i32::try_from(side).unwrap_or(i32::MAX).clamp(LASSO_REACH_MIN, LASSO_REACH_MAX);
+    let (rx, ry) = (reach(canvas.width()), reach(canvas.height()));
+    Rect::new(canvas.x0.saturating_sub(rx), canvas.y0.saturating_sub(ry), canvas.x1.saturating_add(rx), canvas.y1.saturating_add(ry))
+}
+
 /// The area a lasso polygon `pts` is rasterised over (#18117): `canvas` widened to the polygon's
-/// points, up to the canvas's own width and height past each edge (within
-/// [`LASSO_REACH_MIN`]..=[`LASSO_REACH_MAX`]). A polygon inside the canvas gets the canvas itself,
+/// points, up to [`selection_limit`]. A polygon inside the canvas gets the canvas itself,
 /// and one past its right or bottom edge keeps the canvas's left and top edges, so their coverage
 /// stays bit-identical.
 fn lasso_area(pts: &[(f32, f32)], canvas: Rect) -> Rect {
-    let reach = |side: u32| i32::try_from(side).unwrap_or(i32::MAX).clamp(LASSO_REACH_MIN, LASSO_REACH_MAX);
-    let (rx, ry) = (reach(canvas.width()), reach(canvas.height()));
-    let limit = Rect::new(canvas.x0.saturating_sub(rx), canvas.y0.saturating_sub(ry), canvas.x1.saturating_add(rx), canvas.y1.saturating_add(ry));
+    let limit = selection_limit(canvas);
     let finite = pts.iter().filter(|q| q.0.is_finite() && q.1.is_finite());
     let (lo, hi) = finite.fold(((f32::INFINITY, f32::INFINITY), (f32::NEG_INFINITY, f32::NEG_INFINITY)), |(lo, hi), &(x, y)| {
         ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y)))
