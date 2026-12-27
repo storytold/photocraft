@@ -106,6 +106,19 @@ fn a_click_on_the_current_state_arms_nothing() {
     assert_eq!(at(&s), newest - 1);
 }
 
+/// A click on the current state moves nothing, so the click after it is the first of a run and arms the swap.
+#[test]
+fn a_click_after_a_click_on_the_current_state_still_arms_the_swap() {
+    let mut s = session(false);
+    let newest = at(&s);
+    click(&mut s, newest);
+    click(&mut s, 3);
+    toggle(&mut s);
+    assert_eq!(at(&s), newest, "back to the state before the real click, not one redo step");
+    toggle(&mut s);
+    assert_eq!(at(&s), 3);
+}
+
 #[test]
 fn a_click_after_a_fallback_toggle_stays_unarmed() {
     let mut s = session(false);

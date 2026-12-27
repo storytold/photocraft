@@ -33,13 +33,11 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     // A click that follows another click or a Toggle Last State keeps today's Toggle Last State (not measured).
     let first_click = st.click_return.is_none_or(|c| c.generation != generation);
     let out = move_to_state(s, target)?;
-    if let Some(st) = s.active_mut() {
-        st.click_return = Some(ClickReturn {
-            generation: st.history.generation(),
-            before: leaving,
-            clicked: st.history.current_id(),
-            armed: first_click && st.history.current_id() != leaving,
-        });
+    // A click on the current state moves nothing and is not a click of the run: the next click still arms the swap.
+    if let Some(st) = s.active_mut()
+        && st.history.current_id() != leaving
+    {
+        st.click_return = Some(ClickReturn { generation: st.history.generation(), before: leaving, clicked: st.history.current_id(), armed: first_click });
     }
     Ok(out)
 }
