@@ -504,15 +504,23 @@ enum Texels {
     Rgba16(Vec<[u16; 4]>),
 }
 
+/// What a [`Tile`] was made from: pixel state, space and CMYK profile.
+type TileSource = (u64, PatternSpace, Option<u64>);
+
+/// The profile CMYK colours convert with on this thread (`None`: the built-in one).
+fn active_cmyk_id() -> Option<u64> {
+    photocraft_color::convert::active_cmyk_space().map(|s| s.id)
+}
+
 /// A pattern converted once for sampling.
 pub struct Tile {
     w: usize,
     h: usize,
     texels: Texels,
-    /// What the tile was made from: the pattern's pixel state ([`photocraft_raster::Surface::generation`])
-    /// and the space it was converted in. Names this tile's blurred copies in [`PREFILTER_CACHE`]
-    /// across rendering calls. `None` for a tile that is itself a blurred copy.
-    source: Option<(u64, PatternSpace)>,
+    /// What the tile was made from: the pattern's pixel state ([`photocraft_raster::Surface::generation`]),
+    /// the space it was converted in and the CMYK profile active then ([`active_cmyk_id`]). Names this
+    /// tile's blurred copies in [`PREFILTER_CACHE`] across rendering calls. `None` for a tile that is itself a blurred copy.
+    source: Option<TileSource>,
     /// This tile's view of its blurred copies for placements below 1 / [`MAX_TAPS`]: entry `i` is
     /// blurred over `2^(i + 1)` tile pixels per axis (see [`Tile::minified`]), taken from
     /// [`PREFILTER_CACHE`] on first use so each pixel's lookup is one atomic load. A tile lives
@@ -559,10 +567,10 @@ impl Tile {
         };
         // Scratch placeholders must not enter either the prepared or blurred tile caches.
         let readable = photocraft_raster::spill::check_since(generation).is_ok() && p.surface.scratch_health().is_ok();
-        Some(Tile::with_texels(w, h, texels, readable.then_some((p.surface.generation(), space))))
+        Some(Tile::with_texels(w, h, texels, readable.then(|| (p.surface.generation(), space, active_cmyk_id()))))
     }
 
-    fn with_texels(w: usize, h: usize, texels: Texels, source: Option<(u64, PatternSpace)>) -> Tile {
+    fn with_texels(w: usize, h: usize, texels: Texels, source: Option<TileSource>) -> Tile {
         Tile { w, h, texels, source, minified: std::array::from_fn(|_| OnceLock::new()) }
     }
 
@@ -587,10 +595,10 @@ impl Tile {
     fn cached_blur(&self, level: usize) -> Option<Arc<Tile>> {
         let k = 2usize << level;
         let bytes = self.w.checked_mul(self.h)?.checked_mul(std::mem::size_of::<[f32; 4]>())?;
-        let Some((generation, space)) = self.source.filter(|_| bytes <= MAX_PREFILTER_BYTES) else {
+        let Some((generation, space, cmyk)) = self.source.filter(|_| bytes <= MAX_PREFILTER_BYTES) else {
             return self.box_blurred(k).map(Arc::new);
         };
-        let key = PrefilterKey { generation, space, w: self.w, h: self.h, level };
+        let key = PrefilterKey { generation, space, cmyk, w: self.w, h: self.h, level };
         let slot = PREFILTER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).slot(key, bytes, MAX_PREFILTER_CACHE_BYTES);
         let copy = slot.get_or_init(|| self.box_blurred(k).map(Arc::new)).clone();
         if copy.is_none() {
@@ -659,7 +667,7 @@ impl Tile {
     pub fn sample_area(&self, place: &Placement, x: f64, y: f64) -> [f32; 4] {
         let n = pixel_taps(place.inv_scale);
         if n == 1 {
-            let (u, v) = place.map(x, y);
+            let (u, v) = place.tile_point(x, y, self.w, self.h);
             return self.sample(u, v);
         }
         let minified = self.minified(place.inv_scale);
@@ -737,6 +745,7 @@ const MAX_PREFILTER_CACHE_BYTES: usize = 2 * MAX_PREFILTER_BYTES;
 struct PrefilterKey {
     generation: u64,
     space: PatternSpace,
+    cmyk: Option<u64>,
     w: usize,
     h: usize,
     level: usize,
@@ -851,6 +860,41 @@ pub struct Placement {
     /// Inverse rotation (cos, sin) and inverse scale.
     cs: (f64, f64),
     inv_scale: f64,
+    /// The tile axis a quarter-turned Pattern Fill reads backwards ([`Placement::fill`]).
+    reversed: Option<TileAxis>,
+}
+
+/// An axis of a pattern tile: `U` along its width, `V` along its height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileAxis {
+    U,
+    V,
+}
+
+/// The tile axis a quarter-turned Pattern Fill reads one texel lower ([`lowered_axis`]) in a tile
+/// of `w` x `h` texels, given the axis the turn reads backwards (#26332, measured on the reference
+/// application). Only an axis of even length is affected: the reversed one when the other side is
+/// even too, the forward one when the other side is odd. Every other tile is a plain rotation.
+pub fn quarter_turn_lowered_axis(reversed: Option<TileAxis>, w: usize, h: usize) -> Option<TileAxis> {
+    let reversed = reversed?;
+    let (forward, reversed_len, forward_len) = match reversed {
+        TileAxis::U => (TileAxis::V, w, h),
+        TileAxis::V => (TileAxis::U, h, w),
+    };
+    match (reversed_len % 2 == 0, forward_len % 2 == 0) {
+        (true, true) => Some(reversed),
+        (false, true) => Some(forward),
+        _ => None,
+    }
+}
+
+/// Tile coordinate `t` on an axis of `n` texels that a quarter-turned Pattern Fill reads one texel
+/// lower than the plain rotation does (#26332): every texel but the first reads its lower
+/// neighbour, so a period shows the tile's first texel twice and never its last one.
+#[inline]
+fn lowered_axis(t: f64, n: usize) -> f64 {
+    let texel = (t.floor() as i64).rem_euclid((n as i64).max(1));
+    if texel > 0 { t - 1.0 } else { t }
 }
 
 impl Placement {
@@ -864,6 +908,9 @@ impl Placement {
     /// Pattern Fill placement (#25836). At 100%, unlinked and with no phase, a quarter turn
     /// rotates the pixel grid around the centre of its first pixel. The sampler still reads pixel
     /// centres, so move the origin by the difference between that centre and its rotated point.
+    /// Such a turn reads one tile axis backwards (the width at 90 degrees, the height at -90), and
+    /// by the tile's size one axis follows the measured [`quarter_turn_lowered_axis`] rule instead
+    /// of the plain rotation (#26332).
     /// Other placements keep the existing transform, including all shape and effect patterns.
     pub fn fill(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
         let mut place = Self::new(frame, link, phase, scale, angle);
@@ -871,8 +918,27 @@ impl Placement {
             let sin = f64::from(angle.signum());
             place.origin = ((1.0 - sin) / 2.0, (1.0 + sin) / 2.0);
             place.cs = (0.0, sin);
+            place.reversed = Some(if angle > 0.0 { TileAxis::U } else { TileAxis::V });
         }
         place
+    }
+
+    /// The tile axis this placement's quarter turn reads backwards, for GPU shaders together with
+    /// [`quarter_turn_lowered_axis`]; `None` for every placement that is a plain transform.
+    pub fn reversed(&self) -> Option<TileAxis> {
+        self.reversed
+    }
+
+    /// Tile coordinates of the document point `(x, y)` in a tile of `w` x `h` texels:
+    /// [`Placement::map`], then the quarter-turn rule on the axis it lowers.
+    #[inline]
+    fn tile_point(&self, x: f64, y: f64, w: usize, h: usize) -> (f64, f64) {
+        let (u, v) = self.map(x, y);
+        match quarter_turn_lowered_axis(self.reversed, w, h) {
+            None => (u, v),
+            Some(TileAxis::U) => (lowered_axis(u, w), v),
+            Some(TileAxis::V) => (u, lowered_axis(v, h)),
+        }
     }
 
     /// Like [`Placement::new`], with the linked origin given as a point. Layer effects anchor
@@ -886,7 +952,7 @@ impl Placement {
         // well below 0.1 %. Only 0, negatives and non-finite values fall back to 100 %.
         let inv_scale = if s.is_finite() && s > 0.0 { 1.0 / s.max(MIN_PLACEMENT_SCALE) } else { 1.0 };
         let a = f64::from(angle).to_radians();
-        Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
+        Placement { origin, cs: (a.cos(), a.sin()), inv_scale, reversed: None }
     }
 
     /// A Pattern Overlay's placement (#14961). Unlinked and unrotated at 100 % and above, it
@@ -1232,8 +1298,20 @@ mod tests {
     }
 
     #[test]
+    fn blurred_copies_of_a_cmyk_pattern_are_kept_per_profile() {
+        let mut surface = Surface::new(PixelFormat::new(ColorMode::Cmyk, SampleType::U8, false));
+        surface.fill_rect(Rect::new(0, 0, 8, 8), &[1.0, 0.5, 0.0, 0.0]);
+        let p = Pattern::new("inks", surface, 8, 8);
+        let icc = Arc::new(craft_cms::Builtin::CoatedFogra39.profile().to_bytes().to_vec());
+        let space = photocraft_color::convert::CmykSpace::for_profile(Some(&icc));
+        let built_in = Tile::new(&p).unwrap().minified(40.0).unwrap();
+        let tagged = photocraft_color::convert::with_cmyk_space(space.as_ref(), || Tile::new(&p).unwrap()).minified(40.0).unwrap();
+        assert!(!Arc::ptr_eq(&built_in, &tagged));
+    }
+
+    #[test]
     fn the_blurred_copy_cache_drops_the_least_recently_used_over_budget() {
-        let key = |generation| PrefilterKey { generation, space: PatternSpace::Mode(ColorMode::Rgb), w: 4, h: 4, level: 0 };
+        let key = |generation| PrefilterKey { generation, space: PatternSpace::Mode(ColorMode::Rgb), cmyk: None, w: 4, h: 4, level: 0 };
         let mut cache = PrefilterCache::default();
         let first = cache.slot(key(1), 100, 250);
         cache.slot(key(2), 100, 250);

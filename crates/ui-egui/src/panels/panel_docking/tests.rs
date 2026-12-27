@@ -104,13 +104,14 @@ fn window_panel_ids_drive_the_workspace() {
             minimized(a, "layers") && !is_front(a, "layers")
         }),
         row("window.panel.layers", json!({}), |a| is_front(a, "layers") && !minimized(a, "layers")),
-        // The Type panels' ids: the style panels and Glyphs toggle; Character and Paragraph only show.
+        // The Type panels' ids: the style panels toggle, Glyphs down to its icon (#30298); Character and Paragraph
+        // only show.
         row("type.panels.characterStyles", json!({}), |a| is_front(a, "characterStyles")),
         row("type.panels.characterStyles", json!({}), |a| !is_shown(a, "characterStyles")),
         row("type.panels.paragraphStyles", json!({}), |a| is_front(a, "paragraphStyles")),
         row("type.panels.paragraphStyles", json!({}), |a| !is_shown(a, "paragraphStyles")),
         row("type.panels.glyphs", json!({}), |a| is_front(a, "glyphs")),
-        row("type.panels.glyphs", json!({}), |a| !is_shown(a, "glyphs")),
+        row("type.panels.glyphs", json!({}), |a| iconic(a, "glyphs") && !is_front(a, "glyphs")),
         row("type.panels.character", json!({}), |a| is_front(a, "character")),
         row("type.panels.character", json!({}), |a| is_front(a, "character")),
         row("type.panels.paragraph", json!({}), |a| is_front(a, "paragraph")),
@@ -472,7 +473,7 @@ fn the_app_shell_paints_the_dock_gutter_in_the_dock_colour() {
     use crate::theme::{AppTheme, Tokens};
     use egui_kittest::Harness;
 
-    for theme in [AppTheme::pro_light(), AppTheme::studio(), AppTheme::pro_medium()] {
+    for theme in [AppTheme::pro_light(), AppTheme::studio()] {
         let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());

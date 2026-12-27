@@ -71,6 +71,21 @@ fn a_name_param_sets_the_filter_text_without_changing_the_selection() {
     assert!(h.ctx.memory(|m| m.focused()).is_none(), "a script does not take the keyboard focus");
 }
 
+/// #27829: the spaces around the Name text count, in the panel and in the reply; only spaces filter nothing.
+#[test]
+fn spaces_around_the_name_text_count() {
+    let mut h = harness();
+    h.state_mut().run("layer.new.layer", json!({"name": "Inside Pixel"})).unwrap();
+    let every = ["LinkB", "Inside Pixel", "Other", "LinkA", "Background"];
+    for (name, matching) in [("link ", &[][..]), (" link", &[]), ("inside ", &["Inside Pixel"]), (" ", &every)] {
+        let reply = find(&mut h, json!({"name": name}));
+        assert_eq!(listed(&h), matching, "{name:?} in the panel");
+        let mut ids: Vec<u64> = matching.iter().map(|layer| id(&h, layer).0).collect();
+        ids.reverse();
+        assert_eq!(reply["selected"], json!(ids), "{name:?} in the reply");
+    }
+}
+
 #[test]
 fn a_hidden_filter_row_stays_hidden_and_does_not_take_the_focus_later() {
     // Measured in Photoshop: with Filter Options › Hide, Find Layers switches to Name but leaves
@@ -91,26 +106,14 @@ fn a_hidden_filter_row_stays_hidden_and_does_not_take_the_focus_later() {
 #[test]
 fn engine_execute_without_a_name_lists_what_the_panel_lists() {
     let mut h = harness();
-    h.state_mut().ui.layer_filter.name = "link".into();
+    h.state_mut().run("select.findLayers", json!({"name": "link"})).unwrap();
+    h.state_mut().ui.layer_filter.by = FilterBy::Kind;
     let reply = h.state_mut().run("select.findLayers", json!({})).unwrap();
     h.run_steps(4);
     assert_eq!(h.state().ui.layer_filter.name, "link", "the Name text is kept");
     assert_eq!(reply["selected"], json!([id(&h, "LinkA").0, id(&h, "LinkB").0]), "the reply lists the layers the kept text matches");
     assert_eq!(reply["layerFilter"], json!({"by": "name", "name": "link"}));
     assert_eq!(listed(&h), ["LinkB", "LinkA"]);
-}
-
-#[test]
-fn engine_execute_sets_the_panel_filter_too() {
-    // `engine.execute` runs engine commands through `PhotocraftApp::run`, not `menus::invoke`.
-    let mut h = harness();
-    h.state_mut().ui.layer_filter.by = FilterBy::Kind;
-    h.state_mut().run("select.findLayers", json!({"name": "link"})).unwrap();
-    h.run_steps(4);
-    assert_eq!((h.state().ui.layer_filter.by, h.state().ui.layer_filter.name.as_str()), (FilterBy::Name, "link"));
-    assert_eq!(listed(&h), ["LinkB", "LinkA"]);
-    assert_eq!(selected(&h), [], "the filter hides \"Other\" (#10879) and selects none of the matches");
-    assert!(h.ctx.memory(|m| m.focused()).is_none(), "a script does not take the keyboard focus");
 }
 
 #[test]

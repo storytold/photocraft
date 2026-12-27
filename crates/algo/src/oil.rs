@@ -39,17 +39,57 @@ fn round_index(v: f32, n: usize) -> usize {
     round_i32(v).clamp(0, n as i32 - 1) as usize
 }
 
-fn tensor_sigma(scale: f32) -> f32 {
-    0.8 + scale.clamp(0.1, 10.0) * 0.6
+fn tensor_sigma(scale: f32, cleanliness: f32) -> f32 {
+    0.8 + scale.clamp(0.1, 10.0) * 0.6 + cleanliness.clamp(0.0, 10.0) * 0.25
+}
+
+fn clean_sigma(cleanliness: f32) -> f32 {
+    cleanliness.clamp(0.0, 10.0) * 0.4
 }
 
 /// Pixels read beyond an output tile.
-pub(crate) fn reach(stylization: f32, scale: f32) -> f32 {
-    stroke_len(stylization) + 3.0 * tensor_sigma(scale) + 3.0 * 2.5 + 4.0
+pub(crate) fn reach(stylization: f32, cleanliness: f32, scale: f32) -> f32 {
+    stroke_len(stylization) + 3.0 * tensor_sigma(scale, cleanliness).max(clean_sigma(cleanliness)) + 4.0
+}
+
+/// The direction of the strokes for a smoothed structure tensor: the minor eigenvector, along the edges.
+fn stroke_direction([e, f, g]: [f32; 3]) -> (f32, f32) {
+    let l1 = larger_eigenvalue([e, f, g]);
+    // Each form of the vector is zero for one direction of the edges; the larger diagonal entry picks the other one.
+    let (tx, ty) = if e >= g { (-f, l1 - g) } else { (l1 - e, -f) };
+    let m = (tx * tx + ty * ty).sqrt();
+    // Near-isotropic structure has no stable direction; treat as flat.
+    if m < 1e-6 || (l1 - (e + g - l1)) < 1e-6 {
+        // Flat areas: gentle diagonal strokes.
+        (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2)
+    } else {
+        (tx / m, ty / m)
+    }
+}
+
+/// How much edges of different directions meet in a smoothed structure tensor: near 0 along a straight edge, 1 where no
+/// direction leads. That includes a place without edges, which may be a texture of colours with the same intensity.
+fn mixed_directions([e, f, g]: [f32; 3]) -> f32 {
+    /// Far below what an edge of a few levels adds up to.
+    const FAINT: f32 = 1e-4;
+    let l1 = larger_eigenvalue([e, f, g]);
+    ((e + g - l1 + FAINT) / (l1 + FAINT)).clamp(0.0, 1.0)
+}
+
+fn larger_eigenvalue([e, f, g]: [f32; 3]) -> f32 {
+    0.5 * (e + g + ((e - g) * (e - g) + 4.0 * f * f).sqrt())
 }
 
 pub(crate) fn oil_paint(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec) -> Vec<f32> {
     if spec.lighting { paint::<true>(src, out, ctx, spec) } else { paint::<false>(src, out, ctx, spec) }
+}
+
+/// Adds the light of the relief to a colour, the same amount to each channel (#31305): `slope` rises towards the light
+/// and is 0 without shine. The light grows with the brightness of the colour, up to twice it or down to black.
+fn light_equally(color: &mut [f32], slope: f32) {
+    let brightness = color.iter().sum::<f32>() / color.len() as f32;
+    let light = brightness * slope / (1.0 + slope * slope).sqrt();
+    color.iter_mut().for_each(|v| *v += light);
 }
 
 // Select lighting once per tile so the unlit stroke walk needs only colour samples.
@@ -59,9 +99,8 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
     let (ww, wh) = (win.width() as usize, win.height() as usize);
     let alpha = ctx.alpha;
     let cc = ncol(ctx, n);
-    // 1. Premultiplied colour, cleaned (pre-smoothed) by `cleanliness`.
+    // 1. Premultiplied colour.
     let mut p = premul_window(src, win, alpha);
-    gauss_blur_n(&mut p, ww, wh, n, spec.cleanliness.clamp(0.0, 10.0) * 0.25);
     // 2. Luminance-like intensity for the structure tensor (channel mean works in every model).
     let lum: Vec<f32> = p.chunks_exact(n).map(|px| px[..cc].iter().sum::<f32>() / cc as f32).collect();
     // 3. Smoothed structure tensor (E, F, G).
@@ -77,26 +116,22 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
             efg[o + 2] = gy * gy;
         }
     }
-    gauss_blur_n(&mut efg, ww, wh, 3, tensor_sigma(spec.scale));
-    // 4. Stroke direction = minor eigenvector (along edges).
-    let tangent: Vec<(f32, f32)> = efg
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|t| {
-            let (e, f, g) = (t[0], t[1], t[2]);
-            let l1 = 0.5 * (e + g + ((e - g) * (e - g) + 4.0 * f * f).sqrt());
-            let (tx, ty) = (l1 - e, -f);
-            let m = (tx * tx + ty * ty).sqrt();
-            // Near-isotropic structure has no stable direction; treat as flat.
-            if m < 1e-6 || (l1 - (e + g - l1)) < 1e-6 {
-                // Flat areas: gentle diagonal strokes.
-                (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2)
-            } else {
-                (tx / m, ty / m)
-            }
-        })
-        .collect();
+    drop(lum);
+    gauss_blur_n(&mut efg, ww, wh, 3, tensor_sigma(spec.scale, spec.cleanliness));
+    let tensors = efg.as_chunks::<3>().0;
+    // `cleanliness` smooths the colour only where edges of different directions meet, in texture and at corners: a
+    // straight edge or a thin line stays hard (#31303).
+    if spec.cleanliness > 0.0 {
+        let mut clean = p.clone();
+        gauss_blur_n(&mut clean, ww, wh, n, clean_sigma(spec.cleanliness));
+        for ((px, clean), tensor) in p.chunks_exact_mut(n).zip(clean.chunks_exact(n)).zip(tensors) {
+            let k = mixed_directions(*tensor);
+            px.iter_mut().zip(clean).for_each(|(v, clean)| *v += (clean - *v) * k);
+        }
+    }
+    // 4. Stroke direction.
+    let tangent: Vec<(f32, f32)> = tensors.iter().map(|tensor| stroke_direction(*tensor)).collect();
+    drop(efg);
     // 5. Only relief lighting needs the neighbouring strokes for its height gradient.
     let r1 = if LIGHTING { out.inflate(1).intersect(&win) } else { out };
     let (rw, rh) = (r1.width() as usize, r1.height() as usize);
@@ -177,13 +212,16 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
     };
     let amp = spec.bristle_detail.clamp(0.0, 10.0) / 10.0;
     let shine = spec.shine.clamp(0.0, 10.0) / 10.0;
+    let rgb = ctx.mode == ColorMode::Rgb;
+    // How much the colours and the bristles rise. The RGB values are fitted to the relief measured for #31305.
+    let (color_height, bristle_height) = if rgb { (4.0, 7.5 + 4.5 * amp) } else { (2.0, 6.0 * amp) };
     let sub = ctx.mode == ColorMode::Cmyk;
     let lab = ctx.mode == ColorMode::Lab;
     let height = |rx: usize, ry: usize| -> f32 {
         let o = (ry * rw + rx) * n;
         let l = col[o..o + cc].iter().sum::<f32>() / cc as f32;
         let l = if sub { 1.0 - l } else { l };
-        l * 2.0 + bristle[ry * rw + rx] * amp * 6.0
+        l * color_height + bristle[ry * rw + rx] * bristle_height
     };
     let flat_spec = half[2].powf(40.0);
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
@@ -202,6 +240,11 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
             if LIGHTING {
                 let hx = height((rx + 1).min(rw - 1), ry) - height(rx.saturating_sub(1), ry);
                 let hy = height(rx, (ry + 1).min(rh - 1)) - height(rx, ry.saturating_sub(1));
+                if rgb {
+                    light_equally(&mut px[..cc], -(hx * lc - hy * ls) * shine);
+                    res.extend_from_slice(&px[..n]);
+                    continue;
+                }
                 let nv = [-hx * 0.5, -hy * 0.5, 1.0];
                 let m = (nv[0] * nv[0] + nv[1] * nv[1] + 1.0).sqrt();
                 let ndl = (nv[0] * light[0] + nv[1] * light[1] + nv[2] * light[2]) / m;
