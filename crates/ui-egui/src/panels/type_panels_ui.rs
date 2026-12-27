@@ -29,13 +29,13 @@ pub use spelling::{SPELLING, SpellDialog, open_spelling};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TypePanelsUi {
-    /// The selected row of the Character Styles list (0) and of the Paragraph Styles list (1).
+    /// The selected rows of the Character Styles list (0) and of the Paragraph Styles list (1).
     #[serde(skip)]
     pub style_selection: [Selection<u64>; 2],
-    /// The tracked source of the document the Character Styles selection was made in. A file closed and opened again keeps
+    /// The tracked source of the document each selection of `style_selection` was made in. A file closed and opened again keeps
     /// its document id, not its source.
     #[serde(skip)]
-    pub(crate) style_selection_document: Option<u64>,
+    pub(crate) style_selection_document: [Option<u64>; 2],
     /// The family and style chosen in the Glyphs panel during a text edit, with that edit's session.
     #[serde(skip)]
     pub(crate) glyph_edit_face: Option<(String, (String, String))>,

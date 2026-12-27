@@ -47,10 +47,50 @@ fn kinds_id() -> egui::Id {
     egui::Id::unique("photocraft-clipboard-kinds")
 }
 
+fn purged_id() -> egui::Id {
+    egui::Id::unique("photocraft-clipboard-purged")
+}
+
+fn may_be_newer_id() -> egui::Id {
+    egui::Id::unique("photocraft-clipboard-may-be-newer")
+}
+
+/// Whether something else may have reached the OS clipboard since the app put its own copy there or last found it
+/// empty of anything newer: the window was away, or the app copied text or another image (#29695).
+pub(crate) fn os_clipboard_may_be_newer(app: &PhotocraftApp) -> bool {
+    app.ctx().data(|d| d.get_temp(may_be_newer_id())).unwrap_or(false)
+}
+
+/// The app's own copy reached the OS clipboard: what the probes said before is outdated, and nothing newer is there.
+pub(crate) fn note_clipboard_exported(app: &PhotocraftApp) {
+    forget_clipboard_kinds(app.ctx());
+    app.ctx().data_mut(|d| d.remove::<bool>(may_be_newer_id()));
+}
+
+/// Edit › Purge emptied the clipboard and no other application's image is on the OS clipboard: Paste stays grey until
+/// the app copies again or [`forget_clipboard_kinds`] says something else may be there (#29695).
+pub(crate) fn note_clipboard_purged(app: &PhotocraftApp) {
+    let revision = app.session.clipboard.revision();
+    app.ctx().data_mut(|d| {
+        d.insert_temp(purged_id(), revision);
+        d.remove::<bool>(may_be_newer_id());
+    });
+}
+
+/// Whether the clipboard is known to be empty since a purge ([`note_clipboard_purged`]).
+pub(crate) fn clipboard_purged(app: &PhotocraftApp) -> bool {
+    let revision = app.session.clipboard.revision();
+    app.session.clipboard.is_none() && app.ctx().data(|d| d.get_temp::<Revision>(purged_id())) == Some(revision)
+}
+
 /// Drop the probed clipboard kinds: the next menu read probes again. The shell calls it when the window gains focus,
-/// the one moment another application's copy shows up (#18253).
+/// the one moment another application's copy shows up (#18253). It ends the purged state for the same reason (#29695).
 pub(crate) fn forget_clipboard_kinds(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove::<ClipboardKinds>(kinds_id()));
+    ctx.data_mut(|d| {
+        d.remove::<ClipboardKinds>(kinds_id());
+        d.remove::<Revision>(purged_id());
+        d.insert_temp(may_be_newer_id(), true);
+    });
 }
 
 /// [`forget_clipboard_kinds`] when this pass copied text or an image to the OS clipboard (Copy Color's Hex Code, a
@@ -91,10 +131,17 @@ pub(crate) fn type_edit_paste_enabled(app: &PhotocraftApp) -> bool {
     app.session.clipboard.is_none() || app.ctx().data(|d| d.get_temp::<Revision>(newer_text_id())) == Some(revision)
 }
 
-/// Whether the OS clipboard holds (text, content the image getter pastes beside text). The probes read the OS
-/// clipboard, so the answer is kept until the window gains focus or the app's own copy changes: the menu model is
-/// built from it (`MenuFacts`), and the clipboard is never read on idle frames (#18253).
+/// Whether the OS clipboard holds (text, an image to paste). The menu model is built from the answer (`MenuFacts`).
+/// The image is the host's hint (copied image files and SVG source beside text), else today's "getter installed" rule,
+/// except when the text probe says the clipboard holds text (#18253) or a purge emptied the clipboard (#29695).
 pub(crate) fn clipboard_kinds(app: &PhotocraftApp) -> (bool, bool) {
+    let (text, image) = probed_kinds(app);
+    (text, !clipboard_purged(app) && (image || (app.services.clipboard_get_image.is_some() && !text)))
+}
+
+/// What the host's probes say: (text, content the image getter pastes beside text). They read the OS clipboard, so
+/// the answer is kept until the window gains focus or the app's own copy changes: never on idle frames (#18253).
+fn probed_kinds(app: &PhotocraftApp) -> (bool, bool) {
     let ctx = app.ctx();
     let revision = app.session.clipboard.revision();
     if let Some(kept) = ctx.data(|d| d.get_temp::<ClipboardKinds>(kinds_id())).filter(|kept| kept.revision == revision) {
@@ -111,10 +158,9 @@ fn os_clipboard_has_text(app: &PhotocraftApp) -> bool {
     clipboard_kinds(app).0
 }
 
-/// Whether the OS clipboard should enable image paste (#18253): the host's image hint (copied image files and SVG
-/// source beside text), else today's "getter installed" rule, except when the text probe says the clipboard holds text.
+/// Whether the OS clipboard should enable image paste (#18253).
 fn os_clipboard_has_image(app: &PhotocraftApp) -> bool {
-    clipboard_kinds(app).1 || (app.services.clipboard_get_image.is_some() && !os_clipboard_has_text(app))
+    clipboard_kinds(app).1
 }
 
 #[cfg(test)]
@@ -225,7 +271,7 @@ fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 /// The first rules of [`is_enabled`], ahead of the history and layer rules: a pending Perspective Crop, waiting Remove
 /// strokes, the shortcut-only and tool ids, and the items whose own state decides.
 fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    if crate::perspective_crop_ui::blocks_menu(app, id) || crate::retouch_ui::wait::blocks(app, id) {
+    if crate::perspective_crop_ui::blocks_menu(app, id) || crate::retouch_ui::wait::blocks(app, id) || crate::canvas::compare_split::blocks(app, id) {
         return Some(false);
     }
     if id == "type.convertTextShape" {
@@ -368,7 +414,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         return false;
     }
     // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
-    if crate::view_cmds::needs_document(id) {
+    if crate::view_cmds::needs_document(id) && id != crate::canvas::compare_split::COMMAND {
         return app.session.active().is_some();
     }
     // The full-window preview needs a readable source, which can be a mask on a layer without pixels.
@@ -456,9 +502,9 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
         // Path components selected or copied last (#7321): Copy, Cut and Paste act on them.
         "edit.copy" | "edit.cut" if crate::path_components::takes(app, id) => true,
-        "edit.paste" if crate::path_components::pastes(app) => true,
+        "edit.paste" | "edit.pasteSpecial.pasteInPlace" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
-        // on an explicit paste. The two Edit commands require an open document; New from Clipboard
+        // on an explicit paste or purge. The two Edit commands require an open document; New from Clipboard
         // does not. Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).
         "edit.paste" | "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (os_clipboard_has_image(app) && app.session.active().is_some()),
         "file.newFromClipboard" => app.session.is_enabled(id) || os_clipboard_has_image(app),
