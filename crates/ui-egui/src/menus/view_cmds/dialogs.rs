@@ -1688,8 +1688,10 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
             let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
             vec![
-                choice("channel", tl!("Channel"), channels(&load), &first),
-                Param::new("invert", tl!("Invert"), ParamKind::bool(false)),
+                // Nothing is remembered: every opening starts on the first channel with Invert off and New
+                // Selection, as in the reference application (#30739).
+                choice("channel", tl!("Channel"), channels(&load), &first).not_remembered(),
+                Param::new("invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
                 // Four radio buttons with the full names, as in the reference application (#30741); the values stay.
                 Param::new(
                     "operation",
@@ -1703,7 +1705,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
                         ]),
                         Some("new".to_owned()),
                     ),
-                ),
+                )
+                .not_remembered(),
             ]
         }
         "image.applyImage" => {
