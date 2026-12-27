@@ -151,6 +151,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(convert_layers_prompt::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::PendingDelete>().is_some() {
         Some(delete_layer_prompt::PREF)
+    } else if prompt.tag_as::<delete_layer_prompt::MenuDelete>().is_some() {
+        Some(delete_layer_prompt::MENU_PREF)
     } else if prompt.tag_as::<super::delete_character_styles_prompt::DeleteStyles>().is_some() {
         Some(super::delete_character_styles_prompt::PREF)
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {

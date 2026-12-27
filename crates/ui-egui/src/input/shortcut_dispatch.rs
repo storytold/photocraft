@@ -1571,6 +1571,11 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     if quick_mask && app.session.active().is_some_and(|st| st.channel_view.quick_mask_targeted(&st.doc)) {
         command.params = json!({ "targetColors": true });
     }
+    if f.source == FireSource::Menu
+        && let Some(params) = crate::delete_layer_prompt::picked_in_menu(&command.id)
+    {
+        command.params = params;
+    }
     if delete && command.id == "layer.delete" && deletes_group_at_once(app, ctx) {
         if command.params.is_null() {
             command.params = json!({});
