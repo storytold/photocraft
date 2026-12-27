@@ -49,7 +49,7 @@ fn a_targeted_mask_or_channel_and_the_whole_layer_need_no_selection() {
         ("channel.target", json!({"channel": "red"}), json!({}), [0.0, red[1], red[2], 1.0]),
         ("channel.new", json!({"fill": "white"}), json!({}), red),
         ("channel.new", json!({"fill": "white"}), json!({"target": {"color": 0}}), [0.0, red[1], red[2], 1.0]),
-        ("select.deselect", json!({}), json!({"wholeLayer": true}), [0.0; 4]),
+        ("channel.target", json!({"channel": "composite"}), json!({"wholeLayer": true}), [0.0; 4]),
     ];
     for (setup, setup_params, params, want) in cases {
         for command in ["edit.cut", "edit.clear"] {

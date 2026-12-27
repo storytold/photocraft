@@ -66,7 +66,7 @@ pub(crate) fn needs_selection_refusal(s: &Session, id: &str, p: &Value) -> Optio
     // layer's pixels. In Multichannel the composite is the first ink plus `all_inks`.
     let composite = p.get("target").is_some()
         || matches!(view.target, ChannelTarget::Composite | ChannelTarget::VectorMask)
-        || view.all_inks && st.doc.mode == ColorMode::Multichannel;
+        || view.all_inks && st.doc.mode == photocraft_color::ColorMode::Multichannel;
     let pixels = composite && target_of(p) == Target::Pixels && matches!(crate::color_channels::target(s, p), Ok(None));
     (pixels && st.doc.selection.is_none()).then_some("nothing is selected")
 }

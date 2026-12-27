@@ -180,14 +180,13 @@ fn paste_centers_clipboard_bounds_near_coordinate_limits() {
 #[test]
 fn injected_clear_buffer_failure_leaves_the_document_unchanged() {
     let mut s = session();
-    s.execute("select.all", json!({})).unwrap();
     let st = s.active().unwrap();
     let id = st.active_layer.unwrap();
     let before = st.doc.layer(id).unwrap().surface().unwrap().clone();
     let revision = st.revision;
 
     crate::allocation::fail_next_for_test();
-    let result = s.execute("edit.clear", json!({}));
+    let result = s.execute("edit.clear", json!({"wholeLayer": true}));
 
     assert!(result.as_ref().is_err_and(|e| e.to_string().contains("not enough memory for erasing pixels")));
     let st = s.active().unwrap();
