@@ -113,6 +113,8 @@ pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
                 _ => continue,
             }
         };
+        // A `?` that is no size belongs to the name, and not every system takes it in one (#29970).
+        let stem_part = stem_part.replace('?', "_");
         out.push(AssetSpec { file: format!("{stem_part}.{out_ext}"), format, quality, scale, width, height });
     }
     out
@@ -241,8 +243,8 @@ const MAX_ASSET_REQUESTS: usize = 16 * MAX_ASSET_FILES;
 
 /// Exports every asset named by `doc`'s layers into `dir`. Returns (files, errors).
 ///
-/// Each file is written once per run (#6614): when two layers (or two default variants) name the
-/// same file, the one higher in the Layers panel keeps it and the other is reported in `errors`.
+/// Each file is written once per run (#6614): when two layers name the same file, the one lower in the
+/// Layers panel keeps it (#29971), of two default variants the first one, and the other is reported in `errors`.
 /// Names are compared ignoring case, as `Logo.png` and `logo.png` are one file on Windows and
 /// macOS.
 ///
@@ -266,8 +268,8 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
         }
         by_layer.push(parse_asset_name(&l.name, dpi).into_iter().map(|spec| (l.id, spec)).collect());
     }
-    // Top layer first, as the Layers panel lists them (`walk` goes bottom to top).
-    let jobs: Vec<(LayerId, AssetSpec)> = by_layer.into_iter().rev().flatten().collect();
+    // Bottom layer first, as `walk` goes: the first one that asks for a file keeps it.
+    let jobs: Vec<(LayerId, AssetSpec)> = by_layer.into_iter().flatten().collect();
     let variants: Vec<AssetDefault> = match defaults {
         Some(d) if !d.is_empty() => d,
         _ => vec![AssetDefault::default()],
@@ -334,7 +336,8 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 };
                 one.metadata = Default::default();
                 let (w0, h0) = (f64::from(one.size.width), f64::from(one.size.height));
-                // The layer's own size spec wins; default variants scale on top of it.
+                // The layer's own size wins over the scale of a set (#29966). A set with a width or height was not
+                // measured and still sets that.
                 let mut k = spec.scale.unwrap_or(1.0);
                 let (mut tw, mut th) = (w0 * k, h0 * k);
                 match (spec.width, spec.height) {
@@ -343,7 +346,8 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                     (None, Some(h)) => (tw, th) = (w0 * h / h0, h),
                     _ => {}
                 }
-                k = v.scale.unwrap_or(1.0);
+                let own_size = spec.scale.is_some() || spec.width.is_some() || spec.height.is_some();
+                k = v.scale.filter(|_| !own_size).unwrap_or(1.0);
                 tw *= k;
                 th *= k;
                 match (v.width, v.height) {
