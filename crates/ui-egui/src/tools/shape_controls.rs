@@ -84,7 +84,18 @@ fn box_shows(app: &PhotocraftApp) -> bool {
         )
 }
 
-/// The shape layers the box or a corner widget is editing: the selected shape layers while one of them holds a press.
+/// Does a shape tool draw a new shape over the handles of layer `id`? On a hidden or fully locked layer it does, its
+/// groups' eyes and locks included. Path Selection and Move weren't measured and keep the handles.
+fn draws_over(app: &PhotocraftApp, id: LayerId) -> bool {
+    if matches!(app.ui.tool, Tool::PathSelection | Tool::Move) {
+        return false;
+    }
+    let Some(doc) = app.session.active().map(|st| &st.doc) else { return false };
+    doc.path_of(id).is_some_and(|path| !doc.shown_at(&path) || doc.locks_at(&path).all)
+}
+
+/// The shape layers the box or a corner widget is editing: the selected shape layers while one of them holds a press,
+/// without those a shape tool [`draws_over`]; one of those hides the box, which leaves only the shapes with widgets.
 /// They are not snap targets, so a handle does not snap to the starting edges and centres of the shapes it scales.
 pub(crate) fn pressed_layers(app: &PhotocraftApp) -> Vec<LayerId> {
     if !editing(app) {
@@ -107,8 +118,8 @@ pub(crate) fn pressed_layers(app: &PhotocraftApp) -> Vec<LayerId> {
 }
 
 /// The selected shape layers and the box round their paths `[x0, y0, x1, y1]`. `None` unless at least
-/// one layer is selected and all are shape layers. A box with no extent along one axis counts only
-/// when `flat_ok` (a level or upright live line).
+/// one layer is selected and all are shape layers whose handles the tool takes (not [`draws_over`]). A box
+/// with no extent along one axis counts only when `flat_ok` (a level or upright live line).
 fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])> {
     let st = app.session.active()?;
     let ids = st.selected_layers();
@@ -128,6 +139,9 @@ fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])>
     let mut layers = Vec::with_capacity(ids.len());
     let mut rect: Option<[f64; 4]> = None;
     for &id in ids {
+        if draws_over(app, id) {
+            return None;
+        }
         let l = st.doc.layer(id)?;
         let LayerContent::Shape(sh) = &l.content else { return None };
         let (x0, y0, x1, y1) = sh.path.control_bounds()?;
@@ -436,9 +450,17 @@ fn corner_target(layer: u64, live: &LiveShape) -> Option<CornerTarget> {
     }
 }
 
-/// The selected layers that are live shapes with corners, front first: the widget of the topmost shape wins a
-/// press where two reach it. Empty when the widgets do not show.
+/// The corner widgets that show and take a press: [`live_corners`] without the layers a shape tool [`draws_over`].
 pub(crate) fn corner_targets(app: &PhotocraftApp) -> Vec<CornerTarget> {
+    let mut out = live_corners(app);
+    out.retain(|t| !draws_over(app, LayerId(t.key)));
+    out
+}
+
+/// The selected layers that are live shapes with corners, front first: the widget of the topmost shape wins a
+/// press where two reach it. Empty when the tool shows no widgets. Hidden and locked layers are in it: the Rectangle's
+/// right-click menu wasn't measured on them and goes by where their widgets would be.
+pub(crate) fn live_corners(app: &PhotocraftApp) -> Vec<CornerTarget> {
     if !corners_show(app) {
         return Vec::new();
     }
@@ -497,8 +519,8 @@ fn sharp_outline(live: &LiveShape) -> Option<Vec<[f64; 2]>> {
     }
 }
 
-/// Is document point `p` inside the sharp outline (even-odd) of a selected live shape that shows corner widgets?
-/// Its widgets sit inside that outline, however many a shape has.
+/// Is document point `p` inside the sharp outline (even-odd) of a selected live shape that has corner widgets
+/// (as in [`live_corners`])? Its widgets sit inside that outline, however many a shape has.
 pub(crate) fn inside_widget_shape(app: &PhotocraftApp, p: [f64; 2]) -> bool {
     if !corners_show(app) {
         return false;
