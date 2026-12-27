@@ -489,6 +489,18 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
+/// The alert for Surface Blur on an empty pixel layer: the reference application names the command (#32146).
+pub const SURFACE_BLUR_EMPTY: &str = "Could not complete the Surface Blur command because the selected area is empty.";
+
+/// The alert an empty-layer refusal of `filter` sends: Surface Blur names the command, the rest of [`requires_pixels`]
+/// share the generic text.
+pub(crate) fn empty_area_message(filter: &str) -> &'static str {
+    match filter {
+        "filter.blur.surfaceBlur" => SURFACE_BLUR_EMPTY,
+        _ => SELECTED_AREA_EMPTY,
+    }
+}
+
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
     matches!(
@@ -521,7 +533,7 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
 
 /// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
-pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
+pub(crate) fn empty_layer_refusal(s: &Session, filter: &str, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -534,7 +546,7 @@ pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
         && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
         && !paint_beside_canvas(surface, d.doc.bounds())?
     {
-        return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
+        return Err(EngineError::Other(empty_area_message(filter).into()));
     }
     Ok(())
 }
@@ -615,7 +627,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         m.remove("__kind");
     }
     if requires_pixels(id) {
-        empty_layer_refusal(s, p)?;
+        empty_layer_refusal(s, id, p)?;
     }
     let id = id.to_string();
     let p = p.clone();

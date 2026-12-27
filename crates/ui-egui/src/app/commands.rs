@@ -1195,6 +1195,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
+    use photocraft_engine::filters::SURFACE_BLUR_EMPTY;
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
@@ -1222,6 +1223,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         COLOR_BALANCE_BITMAP_ALERT,
         HIDDEN,
         SELECTED_AREA_EMPTY,
+        SURFACE_BLUR_EMPTY,
     ]
     .into_iter()
     .find_map(|reason| {
@@ -1236,6 +1238,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
             HIDDEN => tl!("Could not complete your request because the target layer is hidden."),
             SELECTED_AREA_EMPTY => tl!("Could not complete the command because the selected area is empty."),
+            SURFACE_BLUR_EMPTY => tl!("Could not complete the Surface Blur command because the selected area is empty."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
             }

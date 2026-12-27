@@ -60,7 +60,8 @@ fn refused(s: &mut Session, id: &str, command: &str, params: Value) {
     let (doc, steps, floats) = (st.doc.clone(), st.history.past_len(), crate::float_cmds::floating(st).is_some());
     let (journal, last) = (s.journal.clone(), crate::filters::last_filter(s));
     let error = s.execute(command, params).expect_err(id).to_string();
-    assert!(error.ends_with(crate::filters::SELECTED_AREA_EMPTY), "{id}: {error}");
+    let message = if id == "filter.blur.surfaceBlur" { crate::filters::SURFACE_BLUR_EMPTY } else { crate::filters::SELECTED_AREA_EMPTY };
+    assert!(error.ends_with(message), "{id}: {error}");
     let st = s.active().unwrap();
     assert!(Arc::ptr_eq(&st.doc, &doc) && st.history.past_len() == steps, "{id}: no history state");
     assert_eq!(crate::float_cmds::floating(st).is_some(), floats, "{id}: the piece still floats");
