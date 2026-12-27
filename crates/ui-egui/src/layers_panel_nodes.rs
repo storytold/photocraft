@@ -17,7 +17,8 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// The real window in a kittest harness.
+/// The app in a kittest harness: its real window ([`harness`]) or the Layers panel alone ([`panel_harness`], where no
+/// frame settles the filter's selection).
 pub(crate) type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The real window at 1440 x 900 on `s`, with the Color, Properties, History and Navigator panels
@@ -31,6 +32,21 @@ pub(crate) fn harness(s: Session) -> H {
     let (r, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color", "properties", "history", "navigator"]}}));
     crate::control::handle(h.state_mut(), &ctx, &r);
     h.run_steps(8);
+    h
+}
+
+/// The Layers panel alone on `s`, 600 x 800, for tests that look only at its rows and controls: far cheaper than
+/// [`harness`], but no menu, dock, canvas or shortcut is there, and no frame settles the filter's selection.
+pub(crate) fn panel_harness(s: Session) -> H {
+    let app = PhotocraftApp::new(s, crate::Services::default());
+    PhotocraftApp::setup_context(app.ctx(), Default::default());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(600.0, 800.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(64)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::region_versions::show_panel(app, ui, "layers"), app);
+    h.run_steps(4);
     h
 }
 

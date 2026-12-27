@@ -5,7 +5,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::Session;
 use serde_json::json;
 
-use crate::layers_panel_nodes::{H, harness, layer_id, row_drawn};
+use crate::layers_panel_nodes::{H, layer_id, panel_harness, row_drawn};
 
 /// Whether the row of the group `name` draws a disclosure arrow, and the open state it reports.
 fn arrow(h: &H, name: &str) -> (bool, Option<bool>) {
@@ -23,7 +23,7 @@ fn groups_listed_by_name_keep_the_arrow_without_a_matching_layer() {
         s.execute("layer.groupLayers", json!({"name": group})).unwrap();
         s.execute("layer.select", json!({"name": "Background"})).unwrap();
     }
-    let mut h = harness(s);
+    let mut h = panel_harness(s);
     let (hidden, locked) = (layer_id(h.state(), "HidGroup"), layer_id(h.state(), "LockGroup"));
     h.state_mut().run("layer.setExpanded", json!({"all": true, "expanded": true})).unwrap();
     h.state_mut().run("layer.setProps", json!({"layer": hidden.0, "visible": false})).unwrap();
