@@ -32,6 +32,8 @@ fn the_slot_follows_the_filter_mask_and_a_new_mask_is_the_edit_target() {
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     assert_eq!(slot(&app), (DELETE.into(), false), "no smart filters");
     app.run("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    assert_eq!(slot(&app), (DELETE.into(), true), "the first filter brings a white mask");
+    choose(&mut app, DELETE);
     assert_eq!(slot(&app), (ADD.into(), true));
 
     let holds = holdings(&app);
@@ -45,13 +47,16 @@ fn the_slot_follows_the_filter_mask_and_a_new_mask_is_the_edit_target() {
     assert_eq!(slot(&app), (ADD.into(), true));
 }
 
-/// A 32 × 24 document whose active layer is a blurred smart object without a filter mask.
+/// A 32 × 24 document whose active layer is a blurred smart object without a filter mask: the white
+/// mask the first filter brings is deleted.
 fn unmasked() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
     app.run("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})).unwrap();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.run("filter.blur.gaussianBlur", json!({"radius": 2})).unwrap();
+    app.run(DELETE, json!({})).unwrap();
+    assert_eq!(slot(&app), (ADD.into(), true), "the smart object has no filter mask");
     app
 }
 

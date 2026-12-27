@@ -66,7 +66,11 @@ fn painting_the_filter_mask_hides_the_filters_there_in_one_undo_step() {
         assert_eq!(s.active().unwrap().history.past_len(), steps);
         s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
         let blurred = flat(&s);
+        // The first filter brings a white filter mask; delete it, so the stroke starts one.
+        assert!(active_smart(&s).filter_mask.is_some());
+        s.execute("layer.smartFilter.deleteFilterMask", json!({"ifPresent": true})).unwrap();
         assert!(active_smart(&s).filter_mask.is_none());
+        assert_eq!(flat(&s), blurred, "depth {depth}: deleting a white mask changes nothing");
         let steps = s.active().unwrap().history.past_len();
 
         stroke(&mut s, "filterMask").unwrap();

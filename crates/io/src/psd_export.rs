@@ -1132,8 +1132,12 @@ impl Ex<'_> {
             match item {
                 Some(i) => self.smart.new_fx.push(i),
                 // Without the unfiltered pixels Photoshop re-renders from the source itself; only
-                // the filter mask has nowhere to go.
-                None if sm.filter_mask.is_some() => self.warnings.push(format!("layer \"{}\": the smart filter mask was not written to PSD", l.name)),
+                // the filter mask has nowhere to go. An all-white mask with no tiles loses
+                // nothing: the reader makes it again from the stack's switches (enabled and
+                // unlinked, it reads as no mask, as a stored white one does).
+                None if sm.filter_mask.as_ref().is_some_and(|m| m.surface.tile_count() != 0 || m.surface.default_pixel().first() != Some(&1.0)) => {
+                    self.warnings.push(format!("layer \"{}\": the smart filter mask was not written to PSD", l.name));
+                }
                 None => {}
             }
         }
