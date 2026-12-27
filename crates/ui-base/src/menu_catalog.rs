@@ -829,6 +829,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View"], "---", None, "---"),
     (&["View"], "Pattern Preview", None, "view.patternPreview"),
     (&["View"], "Pixel Art Preview", None, "view.pixelArtPreview"),
+    (&["View"], "Show Active Layer Only", None, "view.showActiveLayerOnly"),
     (&["Plugins"], "Plugins Panel", None, "window.panel.plugins"),
     (&["Plugins"], "Manage Plugins…", None, "plugin.manage"),
     (&["Window", "Arrange"], "Tile All Vertically", None, "window.arrange.tileAllVertically"),
