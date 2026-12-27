@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
+use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextShape, TextWarp};
 use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer, TextStyles};
@@ -22,7 +22,7 @@ use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::preset_store::PresetStoreExt;
 use crate::type_cmds::{
     apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
-    style_range, typed_name, with_text_targets,
+    style_paragraphs, style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -178,13 +178,27 @@ pub fn point_text_targets(s: &Session, id: &str, p: &Value) -> Vec<LayerId> {
 }
 
 /// The precondition of a convert command that names its `"layer"`: that layer alone decides, also
-/// while it is one of several selected ones (#27881).
+/// while it is one of several selected ones (#27881). Warp Text on the layers or the range a call names isn't greyed by
+/// a lock on another selected layer (#32433): the run checks the locks of the layers it changes.
 pub(crate) fn named_convert_enabled(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    if id == "type.warpText" {
+        let named = ["layer", "layers", "range"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));
+        return named.then(|| has_format_target(s));
+    }
     p.get("layer").filter(|l| !l.is_null())?;
     match id {
         "type.createWorkPath" => Some(work_path_target(s, p).map(|_| ())),
         _ => convert_enabled(s, id, p),
     }
+}
+
+/// The precondition of Warp Text, which the menu reads: type layers are selected and none of them has Lock All of its own
+/// (#32433). A lock that comes from a group is left to the run, which refuses it.
+fn has_warp_target(s: &Session) -> std::result::Result<(), String> {
+    let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
+    let doc = &s.active().ok_or("no document open")?.doc;
+    let locked = ids.into_iter().find(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
+    locked.map_or(Ok(()), |id| check_text_unlocked(doc, id).map_err(|e| e.to_string()))
 }
 
 // ---------- helpers ----------
@@ -303,8 +317,8 @@ fn set_aa(s: &mut Session, p: &Value, aa: AntiAlias) -> Result<Value> {
         AntiAlias::Crisp => "Anti Alias Crisp",
         AntiAlias::Strong => "Anti Alias Strong",
         AntiAlias::Smooth => "Anti Alias Smooth",
-        AntiAlias::WindowsLcd => "Anti Alias Windows LCD",
-        AntiAlias::Windows => "Anti Alias Windows",
+        AntiAlias::WindowsLcd => "Anti Alias System",
+        AntiAlias::Windows => "Anti Alias System Gray",
     };
     with_text_targets(s, p, label, |t, _| {
         t.antialias = aa;
@@ -356,8 +370,106 @@ fn widest_indented_line(l: &photocraft_text::TextLayout, text: &str, paragraphs:
         .fold(0.0, f32::max)
 }
 
+/// A style's horizontal scale; unset (negative or not finite) is 100 %.
+fn horizontal_scale_of(style: &photocraft_doc::text::CharStyle) -> f32 {
+    if style.horizontal_scale.is_finite() && style.horizontal_scale >= 0.0 { style.horizontal_scale } else { 1.0 }
+}
+
+/// The room the widest left-aligned list item of `t` needs to stay on its lines in a box, where its
+/// text starts further from its marker than in point text (#31460): measured in a box too wide to
+/// wrap it, with its text at the largest horizontal scale of its runs, which is the scale a box
+/// breaks lines at. Only items whose lines hang there count, as layout decides them. 0 without
+/// such an item.
+fn widest_list_line(t: &TextLayer, paragraphs: &[ParagraphRun], dpi: f32) -> f32 {
+    const UNBOUNDED_PX: f32 = 1.0e5;
+    let run_ends: Vec<usize> = paragraphs
+        .iter()
+        .scan(0usize, |end, run| {
+            *end = end.saturating_add(run.len);
+            Some(*end)
+        })
+        .collect();
+    let Some(last_run) = paragraphs.len().checked_sub(1) else { return 0.0 };
+    let ranges = photocraft_text::layout::split_paragraphs(&t.text);
+    let styles: Vec<&ParagraphStyle> = ranges.iter().map(|r| &paragraphs[run_ends.partition_point(|&end| end <= r.start).min(last_run)].style).collect();
+    // The paragraphs of the layout, whose items number as they do there.
+    let numbers = photocraft_doc::text::list_numbers(&styles);
+    let hangs: Vec<bool> = ranges
+        .iter()
+        .zip(&styles)
+        .zip(&numbers)
+        .map(|((range, style), &number)| {
+            let text = t.text.get(range.clone()).unwrap_or("").trim_end_matches(['\r', '\n']);
+            style.list.as_ref().is_some_and(|list| photocraft_text::layout::list_item_hangs(style, &list.marker_text(number), text))
+        })
+        .collect();
+    if !hangs.contains(&true) {
+        return 0.0;
+    }
+    let mut wide = t.clone();
+    // A Block without its box is no Block yet: in this one it would scale up to fill it.
+    wide.dynamic = None;
+    wide.shape = TextShape::Box { x: 0.0, y: 0.0, width: UNBOUNDED_PX, height: UNBOUNDED_PX };
+    let l = layout_at(dpi, &wide);
+    // A run drawn at no width still takes its shaped width where the lines break: its text as shaped,
+    // from the same box with those runs at 100 %.
+    let mut shaped = wide.clone();
+    shaped.runs = shaped.char_runs();
+    let mut has_zero_scale = false;
+    for run in shaped.runs.iter_mut().filter(|run| horizontal_scale_of(&run.style) == 0.0) {
+        run.style.horizontal_scale = 1.0;
+        has_zero_scale = true;
+    }
+    let shaped = has_zero_scale.then(|| layout_at(dpi, &shaped));
+    // The clusters of each line, in one pass: not the marker's, which have no text.
+    fn by_line(layout: &photocraft_text::TextLayout) -> HashMap<usize, Vec<&photocraft_text::ClusterInfo>> {
+        let mut lines: HashMap<usize, Vec<&photocraft_text::ClusterInfo>> = HashMap::new();
+        for cluster in layout.clusters.iter().filter(|c| !c.range.is_empty()) {
+            lines.entry(cluster.line).or_default().push(cluster);
+        }
+        lines
+    }
+    let clusters = by_line(&l);
+    let shaped_clusters = shaped.as_ref().map(by_line);
+    let scale_of = |c: &photocraft_text::ClusterInfo| {
+        let run = l.run_starts.partition_point(|&start| start <= c.range.start).saturating_sub(1);
+        l.styles.get(run).map_or(1.0, horizontal_scale_of)
+    };
+    l.lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            if !hangs.get(line.paragraph).copied().unwrap_or(false) {
+                return None;
+            }
+            let style = styles.get(line.paragraph)?;
+            // The marker has no text of its own and keeps its width. The text is drawn at each run's
+            // scale but broken at the largest (100 % when none is above 0): measure it the way it breaks.
+            let text: &[&photocraft_text::ClusterInfo] = clusters.get(&index).map_or(&[], Vec::as_slice);
+            let scales: Vec<f32> = text.iter().map(|c| scale_of(c)).collect();
+            let widest = scales.iter().copied().fold(0.0, f32::max);
+            let broken_at = if widest > 0.0 { widest } else { 1.0 };
+            let shaped_line = shaped_clusters.as_ref().and_then(|lines| lines.get(&index));
+            let growth: f32 = text
+                .iter()
+                .zip(&scales)
+                .enumerate()
+                .map(|(i, (cluster, &scale))| {
+                    if scale > 0.0 {
+                        return cluster.advance * (broken_at / scale - 1.0);
+                    }
+                    // The same cluster as shaped, at the scale lines break at.
+                    shaped_line.and_then(|cs| cs.get(i)).filter(|c| c.range == cluster.range).map_or(0.0, |c| c.advance * broken_at)
+                })
+                .sum();
+            Some(line.x1 + growth + style.end_indent_pt * l.px_per_pt)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// Turns point text into paragraph text in a box that holds it as it stands; returns the box in the text space it had.
-pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
+/// With `hang_lists`, the box has room for the text of list items, which a box sets further in.
+pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32, hang_lists: bool) -> Value {
     let l = layout_at(dpi, t);
     let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
     let paragraphs = t.paragraph_runs();
@@ -388,7 +500,9 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
         0.0
     };
     // Keep the existing width floor and some slack for typing.
-    let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
+    let listed = if hang_lists { widest_list_line(t, &paragraphs, dpi) } else { 0.0 };
+    // A list item needs an em of room beside its marker to have its text there.
+    let width = (((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0)).max(if listed > 0.0 { listed + size_px } else { 0.0 });
     let text_height = (y1 - y0).max(1.0);
     let probe_height = text_height + size_px * 0.5;
     let x = match ps.align {
@@ -428,7 +542,7 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32) -> Value {
 
 fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = convert_targets(s, p, paragraph_refusal).map_err(EngineError::Other)?;
-    let boxes = with_texts(s, &ids, "Convert to Paragraph Text", |t, dpi| Ok(point_to_box(t, dpi)))?;
+    let boxes = with_texts(s, &ids, "Convert to Paragraph Text", |t, dpi| Ok(point_to_box(t, dpi, true)))?;
     Ok(json!({"box": boxes.get(lead_index(s, &ids)), "layers": id_list(&ids)}))
 }
 
@@ -1253,10 +1367,18 @@ fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<V
 }
 
 fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
-    // The toggle direction follows the style where the edit starts.
-    let (t, start_char) = representative_start(s, p)?;
-    let cur = t.is_some_and(|t| feature_on_at(t, start_char, tag));
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
+    let on = if let Some(on) = p.get("on").and_then(Value::as_bool) {
+        on
+    } else if matches!(tag, "liga" | "calt" | "dlig" | "swsh" | "onum" | "salt" | "titl" | "ornm" | "ordn" | "frac")
+        && (p.get("range").is_none() || (p.get("layers").is_some() && p.get("layer").is_none()))
+    {
+        // A mixed layer selection turns on. Each whole layer votes with its first character.
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        format_targets(s, p)?.into_iter().any(|id| matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(t)) if !feature_on_at(t, 0, tag)))
+    } else {
+        let (t, start_char) = representative_start(s, p)?;
+        !t.is_some_and(|t| feature_on_at(t, start_char, tag))
+    };
     with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| set_feature(st, tag, on));
         Ok(())
@@ -1965,6 +2087,29 @@ fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>(), "size": size, "antialias": aa_name(AntiAlias::Sharp)}))
 }
 
+// ---------- Reset Paragraph ----------
+
+/// Reset Paragraph (#31471): every paragraph setting of the targeted type layers back to its
+/// default, or of the paragraphs `range` touches. Character settings stay. The applied paragraph
+/// style and the auto leading percentage stay too: the reference application was not measured there.
+fn reset_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = with_text_targets(s, p, "Clear Paragraph Overrides", |t, (a, b)| {
+        style_paragraphs(t, a, b, &|st| {
+            *st = ParagraphStyle { auto_leading: st.auto_leading, style_sheet: st.style_sheet, ..Default::default() };
+        });
+        Ok(())
+    })?;
+    Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}))
+}
+
+/// The precondition of Reset Paragraph for a call that lists its `"layers"`: judged on those layers, which are the
+/// ones the command writes, not on the selection. A call naming one `"layer"` is judged with that layer active
+/// (`explicit_layer_enabled`). `None` for other commands and calls.
+pub(crate) fn reset_paragraph_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    (id == "type.resetParagraph" && p.get("layers").is_some_and(|l| !l.is_null()) && p.get("layer").is_none())
+        .then(|| format_targets(s, p).map(|_| ()).map_err(|e| e.to_string()))
+}
+
 // ---------- registry ----------
 
 /// Registers extra type commands including path attachment, detachment, rasterization, and path placement.
@@ -2106,7 +2251,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Warp Text…",
             &["Type"],
             r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (an inline edit's selection; the warp applies to the whole layer),"style":"none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist"="arc","orientation":"horizontal|vertical"="horizontal","bend":-100..100=50,"horizontalDistortion":-100..100=0,"verticalDistortion":-100..100=0}"##,
-            has_format_target,
+            has_warp_target,
             warp_text
         ),
         spec!(
@@ -2174,6 +2319,14 @@ pub fn specs() -> Vec<CommandSpec> {
             has_format_target,
             reset_character
         ),
+        spec!(
+            "type.resetParagraph",
+            "Reset Paragraph",
+            &[],
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; the paragraphs it touches, an empty range the caret's; default all)} (alignment, indents, spaces, direction, hyphenation and list back to their defaults; the paragraph style, the auto leading percentage and every character setting stay)"##,
+            has_format_target,
+            reset_paragraph
+        ),
     ];
     all.extend(sets);
     all
@@ -2204,6 +2357,10 @@ mod type_convert_point_wrap_tests;
 mod type_convert_point_overflow_tests;
 
 #[cfg(test)]
+#[path = "warp_text_locked_tests.rs"]
+mod warp_text_locked_tests;
+
+#[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
 
@@ -2218,6 +2375,10 @@ mod type_convert_decoration_tests;
 #[cfg(test)]
 #[path = "type_reset_character_tests.rs"]
 mod type_reset_character_tests;
+
+#[cfg(test)]
+#[path = "type_reset_paragraph_tests.rs"]
+mod type_reset_paragraph_tests;
 
 #[cfg(test)]
 #[path = "type_opentype_justification_alternates_tests.rs"]
@@ -2277,3 +2438,7 @@ mod font_download;
 #[cfg(test)]
 #[path = "type_missing_fonts_download_tests.rs"]
 mod missing_fonts_download_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_mixed_toggle_tests.rs"]
+mod type_opentype_mixed_toggle_tests;

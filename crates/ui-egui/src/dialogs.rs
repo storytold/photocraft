@@ -542,6 +542,14 @@ pub(crate) mod params {
                 let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
                 range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
             }
+            // These filters' alerts carry their name and plain limits, from the rows that were edited last.
+            if let Some(command) = key.as_deref().filter(|command| filter_dialog::words_range_alerts(command)) {
+                let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());
+                if range.is_some() {
+                    let env = craft::ui::runtime::env::Env::of_root(ctx);
+                    range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
+                }
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
@@ -711,9 +719,11 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_profile_adjustment_alert::answer,
     convert_layers_filters_prompt::answer,
     flatten_hidden_alert::answer,
+    purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
+    layer_style::pattern_field::answer_delete,
     crate::panels::preset_browser::answer_tool_preset_delete,
     crate::panels::preset_browser::answer_append_default_gradients,
     crate::panels::preset_panels::new_tool_preset::answer,
@@ -839,6 +849,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     adjust_dialog::feed_gradient_map_reset(app);
     adjust_dialog::feed_levels_depth(app);
     filter_preview_ui::feed(app, ui.ctx());
+    replace_color_preview::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
@@ -1119,6 +1130,10 @@ mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
 #[cfg(test)]
+mod extrude_radio_buttons_tests;
+#[cfg(test)]
+mod filter_range_alert_tests;
+#[cfg(test)]
 mod new_brush_include_color_row_tests;
 #[cfg(test)]
 mod new_brush_include_pattern_tests;
@@ -1205,7 +1220,11 @@ pub mod filter_dialog;
 pub(super) mod filter_preview_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod filter_preview_worker;
+#[cfg(test)]
+mod filter_reset_tests;
 pub(crate) mod find_replace_ui;
+#[cfg(test)]
+mod flame_type_order_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;
 pub mod gallery_ui;
@@ -1280,6 +1299,7 @@ mod rename_layers_tests;
 pub(crate) mod rename_layers_ui;
 #[cfg(test)]
 mod replace_color_layout_tests;
+pub(crate) mod replace_color_preview;
 pub(crate) mod replace_layer_mask_prompt;
 pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
@@ -1294,6 +1314,8 @@ mod scale_effects_layout_tests;
 #[cfg(test)]
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
+#[cfg(test)]
+mod mezzotint_type_list_tests;
 pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;
@@ -1359,3 +1381,6 @@ mod convert_profile_adjustment_alert_tests;
 pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
+#[cfg(test)]
+mod purge_confirmation_tests;
+pub(crate) mod purge_prompt;

@@ -50,6 +50,11 @@ impl PhotocraftApp {
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
+    /// Keep the recent files' pictures in `dir`, so the next start does not decode every photo on Home again.
+    pub fn keep_recent_thumbnails(&mut self, dir: std::path::PathBuf) {
+        self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keep_in(dir, &self.ui.recent_files);
+    }
+
     /// Take one file off the recent list (the Home screen's × or Remove from Recent, #2691). The
     /// file stays on disk, and opening it again lists it again.
     pub fn remove_recent(&mut self, path: &str) {
@@ -76,6 +81,10 @@ impl PhotocraftApp {
         let stored = &handling.recent_files;
         let want = stored.get(..cap.min(stored.len())).unwrap_or_default();
         if self.ui.recent_files.as_slice() != want {
+            let mut cache = self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for dropped in self.ui.recent_files.iter().filter(|path| !want.contains(path)) {
+                cache.invalidate(dropped);
+            }
             *self.ui.recent_files = want.to_vec();
         }
         if handling.recent_opened.keys().any(|path| !stored.contains(path)) {
@@ -195,6 +204,7 @@ impl PhotocraftApp {
                 question,
                 policy_applied: false,
                 smart_object: false,
+                smart_origins: Vec::new(),
             },
         );
         Ok(warnings)
@@ -691,7 +701,7 @@ impl PhotocraftApp {
             settings.jpeg_quality = e.jpeg_quality.map(|q| q.clamp(1, 100));
             settings.webp_lossless = e.webp_lossless.unwrap_or(settings.webp_lossless);
             settings.webp_quality = e.webp_quality.map(|q| q.min(100));
-            settings.document_path = st.path.as_deref().map(std::path::PathBuf::from);
+            settings.document_path = st.link_path().map(std::path::PathBuf::from);
             settings.pcraft_cache = self.session.pcraft_cache(st.doc.id).cloned();
         }
         settings
@@ -916,6 +926,13 @@ impl PhotocraftApp {
                     app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
+                } else if !arm {
+                    // A flat automation save is a copy of the document: over the document's own file, Revert goes back
+                    // to the canvas that was written, unless an edit came since (then none is known).
+                    if let Some(st) = app.session.active_mut().filter(|st| st.revision == revision) {
+                        let written = st.doc.canvas_state;
+                        st.copied_to(path, written);
+                    }
                 }
                 // "Save Document" script events and File › Generate › Image Assets.
                 if hooks && let Some(r) = photocraft_engine::automate_cmds::document_saved(&mut app.session, doc) {
@@ -949,6 +966,15 @@ impl PhotocraftApp {
             }
         } else {
             self.restamp_own_file(doc, path);
+            // Over the document's own file, Revert goes back to the canvas that was written. The job locked the document,
+            // so the live canvas is the written one unless an edit came since: then none is known.
+            let _ = self.with_document(doc, |app| {
+                if let Some(st) = app.session.active_mut().filter(|st| st.revision == revision) {
+                    let written = st.doc.canvas_state;
+                    st.copied_to(path, written);
+                }
+                Ok(())
+            });
         }
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;

@@ -38,7 +38,7 @@ use crate::commands::{CommandSpec, layer_param, parse_blend};
 use crate::jobs::JobCtx;
 use crate::{EngineError, Result, Session};
 
-pub use crate::state::SmartLink;
+pub use crate::state::{SmartLink, SmartOrigin};
 
 /// PSD placed-layer keys that describe the smart object's source; stale once we change it.
 const PLACED_KEYS: [&[u8; 4]; 3] = [b"SoLd", b"PlLd", b"SoLE"];
@@ -145,6 +145,11 @@ fn none_locked(s: &Session, ids: &[LayerId]) -> std::result::Result<(), String> 
 /// The run side of [`none_locked`] (#18460).
 pub(crate) fn lock_all(s: &Session, ids: &[LayerId]) -> Result<()> {
     none_locked(s, ids).map_err(other)
+}
+/// Edit Smart Filter's [`lock_all`] refusal, for the layer the call names or the active one: asked
+/// before a floating selection drops, so a refused edit leaves it floating (#31333).
+pub(crate) fn filter_edit_refusal(s: &Session, p: &Value) -> Result<()> {
+    lock_all(s, &[layer_param(s, p)?])
 }
 /// The enabled side of [`none_locked`], for the layers `targets` resolves without params; a
 /// target that does not resolve leaves the refusal to the selection check before it.
@@ -331,6 +336,14 @@ fn top_selected_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
 fn replaceable_smart(s: &Session) -> std::result::Result<(), String> {
     unmixed(s).and_then(|_| has_smart(s))?;
     targets_unlocked(s, contents::replace_targets)
+}
+/// Replace Contents without a `layer` acts on the active smart object and its instances, so
+/// several selected layers leave the target ambiguous. A group holding smart objects (no count) passes.
+fn one_selected_for_replace(s: &Session) -> std::result::Result<(), String> {
+    if selected_layers(s)?.is_some_and(|layers| layers.len() > 1) {
+        return Err("select one smart object to replace its contents".into());
+    }
+    Ok(())
 }
 fn one_relinkable_smart(s: &Session) -> std::result::Result<(), String> {
     replaceable_smart(s)?;
@@ -631,7 +644,10 @@ pub fn specs() -> Vec<CommandSpec> {
             "Replace Contents…",
             SO,
             r##"{"layer":id?,"path":str,"fit":"contents"|"cover"|"contain"|"none"?} → {layer,instances,warnings} — fit "contents" (the default) fills every instance’s existing frame: its position, rotation and size are kept (as Photoshop’s Replace Contents), so a file of another pixel size doesn’t change the object’s box, a repeated Replace Contents fills that same frame again, and a warp of the contents follows them into their new source space. "cover" and "contain" keep the new contents’ shape, scaled uniformly to cover the frame or to fit inside it and centred on it (what a cover extends past the frame is not cropped; a later Replace Contents fills the box these contents were placed in); "none" keeps each placement as it is, so the new contents show at their own pixel size from the old placement’s origin (a warp is kept as it is too, over the old contents’ box, so new contents of another size are warped by that box). Any other fit is refused with nothing changed. warnings report an instance whose frame couldn’t be measured or rescaled (its transform was kept), contents of another shape being stretched to fill the frame or extending past it, a warp "none" left on the old contents’ box, a smart filter that isn’t applied, and each instance (named with its id) whose warp from the PSD couldn’t be read, so it is drawn without that warp"##,
-            replaceable_smart,
+            |s| {
+                replaceable_smart(s)?;
+                one_selected_for_replace(s)
+            },
             replace_contents
         ),
         spec!(
@@ -834,6 +850,8 @@ mod document_wide_enabled_tests;
 mod edit_history_name_tests;
 #[cfg(test)]
 mod export_contents_enabled_tests;
+#[cfg(test)]
+mod filter_edit_lock_all_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]
