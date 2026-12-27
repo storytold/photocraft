@@ -7638,6 +7638,8 @@ dependencies = [
 name = "photocraft-vector"
 version = "0.24.6"
 dependencies = [
+ "craft-draw",
+ "kurbo 0.13.1",
  "photocraft-color",
  "photocraft-doc",
  "photocraft-geom",
