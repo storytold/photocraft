@@ -107,7 +107,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     // The copy's selection stays only when the copy was made. While the live-shape question is open its Yes still runs
     // the copy, so the selection stays then too. A running gesture stays as it is.
     if let Some((r, selection, subpaths)) = copy
-        && subpath_count(app, r).unwrap_or(0) <= subpaths.unwrap_or(0)
+        && subpath_count(app, r) <= subpaths
         && crate::dialogs::live_shape_prompt::open_question(app).is_none()
     {
         let ds = &app.ui.direct_selection;
@@ -464,11 +464,6 @@ fn side_name(side: HandleSide) -> &'static str {
 
 fn ids(anchors: &[KnotRef]) -> Vec<[usize; 2]> {
     anchors.iter().map(|k| [k.subpath, k.knot]).collect()
-}
-
-/// How many subpaths `r` has in the document; `None` when it has no path.
-fn subpath_count(app: &PhotocraftApp, r: PathRef) -> Option<usize> {
-    super::path_of(app, &r).map(|path| path.subpaths.len())
 }
 
 /// Did a drag move at all? A click moves nothing and commits nothing.
