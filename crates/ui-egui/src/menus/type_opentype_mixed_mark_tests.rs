@@ -29,7 +29,8 @@ fn an_item_on_in_some_selected_type_layers_shows_the_dash() {
             let (request, _reply) = crate::control::ControlRequest::new("ui.menu.list", json!({}));
             let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else { panic!("ui.menu.list replies at once") };
             let listed = reply["result"].as_array().unwrap().iter().find(|r| r["id"] == ID).unwrap();
-            assert_eq!(listed.get("mixed").is_some(), want == ItemKind::Mixed, "{listed}");
+            assert_eq!(listed["mixed"] == true, want == ItemKind::Mixed, "{listed}");
+            assert_eq!(listed["checked"] == true, want != ItemKind::Check(false), "{listed}");
         }
     }
 }
