@@ -143,11 +143,26 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, Stri
     Ok(json!({"transform": app.ui.transform}))
 }
 
-/// The box's right-click menu (#16733): the Free Transform entries, every one greyed. The shared
+/// The box's right-click menu (#16733): the Free Transform entries and the app's two rows, every one greyed. The shared
 /// session greys only the modes the content refuses; Free Transform, Scale and the rotate/flip
 /// presets stay enabled there, so this list turns them off for Content-Aware Scale.
 pub(crate) fn context_menu<W: TransformWarp>(session: &TransformSession<W>, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
-    session.menu(words).into_iter().map(|entry| if entry.is_item() { entry.enabled(false) } else { entry }).collect()
+    let mut entries: Vec<Entry<TransformChoice>> =
+        session.menu(words).into_iter().map(|entry| if entry.is_item() { entry.enabled(false) } else { entry }).collect();
+    // Content-Aware Scale and Puppet Warp, greyed, as their own group before Rotate Object like Free Transform's menu
+    // (#30939); the separator after Toggle Guides already stands before the spot.
+    let app_rows = crate::canvas_tool_menu::transform_app_rows()
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| Entry::new(TransformChoice::Row(i), row.label().clone()).enabled(false))
+        .collect::<Vec<_>>();
+    match entries.iter().position(|entry| entry.value() == Some(&TransformChoice::RotateObject)) {
+        Some(at) => {
+            entries.splice(at..at, app_rows.into_iter().chain(std::iter::once(Entry::separator())));
+        }
+        None => entries.extend(std::iter::once(Entry::separator()).chain(app_rows)),
+    }
+    entries
 }
 
 /// What [`show_overlay`] reported: the same fields Free Transform's overlay hands the canvas.
@@ -375,6 +390,9 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
 #[path = "cas_amount_field_tests.rs"]
 mod cas_amount_field_tests;
 
+#[cfg(test)]
+#[path = "cas_context_menu_rows_tests.rs"]
+mod cas_context_menu_rows_tests;
 #[cfg(test)]
 #[path = "cas_context_menu_tests.rs"]
 mod cas_context_menu_tests;
