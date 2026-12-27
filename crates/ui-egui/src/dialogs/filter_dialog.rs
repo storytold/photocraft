@@ -612,7 +612,8 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209), De-Interlace (#28012), Displace (#29517),
 /// Pinch (#31643), Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846),
-/// Lens Flare (#30718) and Wave (#32453). A dialog run remembers its values itself on OK.
+/// Lens Flare (#30718), Wave (#32453), Wind (#32465), Extrude (#29822), Pointillize (#31661), Tiles (#32176) and
+/// Mezzotint (#30880). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
     "filter.video.deInterlace",
@@ -626,19 +627,30 @@ const STICKY_RUNS: &[&str] = &[
     "filter.render.fibers",
     "filter.distort.zigZag",
     "filter.distort.shear",
+    "filter.stylize.wind",
+    "filter.stylize.extrude",
+    "filter.pixelate.pointillize",
+    "filter.stylize.tiles",
+    "filter.pixelate.mezzotint",
     super::stroke_ui::COMMAND,
 ];
+
+/// Commands of [`STICKY_RUNS`] whose dialog keeps its own seed after a run: only their settings follow (#32465,
+/// #29822, #31661, #32176, #30880). Pointillize's and Tiles' colours have no field in their dialogs.
+const SEED_NOT_REMEMBERED: &[&str] =
+    &["filter.stylize.wind", "filter.stylize.extrude", "filter.pixelate.pointillize", "filter.stylize.tiles", "filter.pixelate.mezzotint"];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
 /// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. The session tells
-/// of a new Crystallize or De-Interlace run itself, as the journal lacks one inside a Conditional (#27720, #28012).
+/// of a new run of Crystallize or of a filter in [`STICKY_RUNS`] itself, as the journal lacks one inside a Conditional
+/// (#27720, #28012); each is taken once, after the journal's runs.
 pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
     let runs: Vec<(String, Value)> =
         app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
-    let cells = app.session.take_filter_run("filter.pixelate.crystallize").map(|p| ("filter.pixelate.crystallize".to_owned(), p));
-    let fields = app.session.take_filter_run("filter.video.deInterlace").map(|p| ("filter.video.deInterlace".to_owned(), p));
-    for (command, passed) in runs.into_iter().chain(cells).chain(fields) {
+    let filters = std::iter::once("filter.pixelate.crystallize").chain(STICKY_RUNS.iter().copied().filter(|id| id.starts_with("filter.")));
+    let taken: Vec<(String, Value)> = filters.filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p))).collect();
+    for (command, passed) in runs.into_iter().chain(taken) {
         remember_run(app, &command, &passed);
     }
 }
@@ -671,10 +683,23 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
         }
         return;
     }
+    // Extrude draws with a size of 2 to 255 and a depth of 1 to 255 whatever a script passed: the dialog remembers what ran.
+    let mut passed = passed.clone();
+    if command == "filter.stylize.extrude"
+        && let Some(photocraft_algo::FilterParams::Extrude { size, depth, .. }) =
+            photocraft_engine::filters::params_for(command, &Value::Object(passed.clone()))
+    {
+        for (key, ran) in [("size", size), ("depth", depth)] {
+            if passed.get(key).is_some_and(Value::is_number) {
+                passed.insert(key.into(), json!(f64::from(ran)));
+            }
+        }
+    }
     // Shear draws the curve of `points` when a run passes one, and reads Amount only without it.
-    let shear_curve = command == "filter.distort.shear" && shear_points_used(passed);
+    let shear_curve = command == "filter.distort.shear" && shear_points_used(&passed);
     let mut changed = false;
-    for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered()) {
+    let keeps_seed = SEED_NOT_REMEMBERED.contains(&command);
+    for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered() && !(keeps_seed && p.key == "seed")) {
         if shear_curve && param.key == "amount" {
             continue;
         }
@@ -3155,6 +3180,8 @@ pub(super) fn finish(
     let held_batch_output = (cmd == BATCH_COMMAND).then(|| saved_batch_output(ctx));
     // Crystallize's size likewise: a cancelled or failed job must not change what the dialog opens with (#27720).
     let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
+    // So do the settings of the filters of [`SEED_NOT_REMEMBERED`] (#32465, #29822, #31661, #32176, #30880).
+    let held_settings = held_settings(app, ctx, &cmd);
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -3257,6 +3284,13 @@ pub(super) fn finish(
         {
             restore_field(ctx, &cmd, "cellSize", before);
         }
+        if let Ok(reply) = &outcome
+            && crate::jobs_ui::pending_job(reply).is_some()
+        {
+            for (field, before) in held_settings {
+                restore_field(ctx, &cmd, &field, before);
+            }
+        }
         if cmd == DIFFUSE
             && let Ok(reply) = &outcome
         {
@@ -3293,6 +3327,17 @@ const BATCH_COMMAND: &str = "file.automate.batch";
 /// The Output Folder the interactive Batch form remembered, if any.
 fn saved_batch_output(ctx: &egui::Context) -> Option<FieldValue> {
     saved_field(ctx, BATCH_COMMAND, "output")
+}
+
+/// What the dialog of `command` remembers for each setting a run of it takes over, before an OK stores the dialog's own:
+/// the fields of a filter of [`SEED_NOT_REMEMBERED`] but its seed. Empty for any other command.
+fn held_settings(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Vec<(String, Option<FieldValue>)> {
+    let Some(spec) = photocraft_engine::commands::find(command).filter(|_| SEED_NOT_REMEMBERED.contains(&command)) else { return Vec::new() };
+    params(app, command, spec.params)
+        .iter()
+        .filter(|p| p.is_remembered() && p.key != "seed")
+        .map(|p| (p.key.clone(), saved_field(ctx, command, &p.key)))
+        .collect()
 }
 
 /// What `command`'s dialog remembers for `field`, if anything.
