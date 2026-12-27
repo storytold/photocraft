@@ -6,6 +6,7 @@ use craft::ui::primitives::ToolIcon;
 use craft::ui::runtime::{cursor, windows::WindowHost};
 use egui::Modifiers;
 use egui_kittest::Harness;
+use photocraft_geom::Rect;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -92,15 +93,33 @@ fn with_an_outline_open_the_move_outline_cursor_never_shows() {
     assert!(magnetic(&shown).is_some(), "inside with an outline open: {shown:?}");
 }
 
+/// The selection's bounds and the newest History step.
+fn selection_and_step(h: &Harness<'static, Box<PhotocraftApp>>) -> (Option<Rect>, String) {
+    let st = h.state().session.active().unwrap();
+    let bounds = st.doc.selection.as_ref().map(|s| s.content_bounds()).filter(|b| !b.is_empty());
+    (bounds, st.history.entries().last().unwrap().to_string())
+}
+
+/// #33368: with no outline open, a New-mode drag inside the selection moves it and a click there deselects, as the
+/// cursor promises; neither starts an outline.
 #[test]
-fn a_press_inside_the_selection_still_starts_an_outline() {
-    // Not measured in the reference application, so the press keeps today's behaviour; only the cursor changed.
+fn a_press_inside_the_selection_moves_it_and_a_click_deselects() {
     let mut h = selected(false);
-    assert_eq!(shown_at(&mut h, INSIDE, Modifiers::NONE), moving());
-    let p = crate::guide_cursor_tests::screen(&h, INSIDE.0, INSIDE.1);
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-        h.run_steps(1);
-    }
-    assert!(h.state().canvas_tools.selection.outline_open());
+    let mut stroke = |to: (f32, f32)| {
+        let steps = h.state().session.active().unwrap().history.entries().len();
+        shown_at(&mut h, INSIDE, Modifiers::NONE);
+        for (at, pressed) in [(INSIDE, true), (to, false)] {
+            let pos = crate::guide_cursor_tests::screen(&h, at.0, at.1);
+            h.event(egui::Event::PointerMoved(pos));
+            h.run_steps(1);
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        assert!(!h.state().canvas_tools.selection.outline_open(), "to {to:?}: no outline");
+        assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps + 1, "to {to:?}: one step");
+        selection_and_step(&h)
+    };
+    // Clear of the guide, the canvas edges and its centre, so nothing snaps.
+    assert_eq!(stroke((120.0, 130.0)), (Some(Rect::new(70, 80, 170, 180)), "Move Selection".to_owned()));
+    assert_eq!(stroke(INSIDE), (None, "Deselect".to_owned()));
 }
