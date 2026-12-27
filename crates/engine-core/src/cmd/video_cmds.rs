@@ -149,15 +149,17 @@ impl Stack<'_> {
     }
 }
 
-/// Whether a frame shows nothing, also one that was painted and erased again.
+/// Whether a frame shows nothing, also one that was painted and erased again: the Eraser clears the alpha and leaves
+/// the colour, so a pixel counts by its alpha, not by its stored bytes.
 fn is_blank(frame: &Surface) -> bool {
-    frame.tile_count() == 0 || !kept_answer((frame.generation(), 0), || frame.has_content())
+    frame.tile_count() == 0 || !kept_answer((frame.generation(), 0), || !frame.covered_bounds().is_empty())
 }
 
-/// Whether two frames hold different pixels.
+/// Whether two frames show different pixels. Not whether their tiles differ: a stored tile that is clear shows what a
+/// missing one does.
 fn pixels_differ(a: &Surface, b: &Surface) -> bool {
     let key = (a.generation(), b.generation());
-    key.0 != key.1 && kept_answer(key, || a != b)
+    key.0 != key.1 && kept_answer(key, || !a.same_pixels(b))
 }
 
 /// The answer to a question about the pixel states `key` (0 for none). The menu asks often. Frames that share their
@@ -340,7 +342,9 @@ fn duplicate_frame(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn delete_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     edit_video(s, "Delete Frame", |v, cur| {
-        if v.frames.len() > 1 && cur < v.frames.len() {
+        // The frame shown, as for Duplicate Frame.
+        let cur = cur.min(v.frames.len().saturating_sub(1));
+        if v.frames.len() > 1 {
             v.frames.remove(cur);
             if let Some(original) = &mut v.original_frames
                 && cur < original.len()

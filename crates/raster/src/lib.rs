@@ -1022,6 +1022,42 @@ impl Surface {
         self.scan_bounds(|t| t.alpha_bounds(bpp, sample_bytes))
     }
 
+    /// Whether both surfaces show the same pixels. It is `==` for the tiles that are stored on both sides, except that a
+    /// stored tile counts as the default pixel where it is missing on the other side, and, when the default pixel is
+    /// clear (see [`Surface::default_is_clear`]), two clear pixels are the same whatever colour they still hold. A
+    /// tile that reads as zeros while its scratch copy is unreadable compares as those zeros.
+    pub fn same_pixels(&self, other: &Surface) -> bool {
+        if self.format != other.format || self.default_pixel != other.default_pixel {
+            return false;
+        }
+        if self.tiles == other.tiles {
+            return true;
+        }
+        let clear = self.default_is_clear();
+        let bpp = self.format.bytes_per_pixel();
+        let alpha_bytes = self.format.sample.bytes();
+        let is_clear = |px: &[u8]| px.get(bpp.saturating_sub(alpha_bytes)..).is_some_and(|a| a.iter().all(|&b| b == 0));
+        let same = |a: &[u8], b: &[u8]| {
+            a.len() == b.len()
+                && (a == b
+                    || (clear
+                        && bpp > 0
+                        && alpha_bytes > 0
+                        && alpha_bytes <= bpp
+                        && a.chunks_exact(bpp).zip(b.chunks_exact(bpp)).all(|(p, q)| p == q || (is_clear(p) && is_clear(q)))))
+        };
+        let mut blank: Option<Vec<u8>> = None;
+        let coords: std::collections::BTreeSet<&TileCoord> = self.tiles.keys().chain(other.tiles.keys()).collect();
+        coords.into_iter().all(|c| match (self.tiles.get(c), other.tiles.get(c)) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same(&a.bytes(), &b.bytes()),
+            (Some(t), None) | (None, Some(t)) => {
+                let blank = blank.get_or_insert_with(|| Tile::filled_bytes(&self.format, &self.default_pixel));
+                same(&t.bytes(), blank)
+            }
+            (None, None) => true,
+        })
+    }
+
     /// Whether the default pixel is clear: the surface has alpha and the default's alpha bytes are all zero.
     /// Then [`Surface::covered_bounds`] holds every pixel that is not clear; otherwise the default is content
     /// everywhere and it falls back to [`Surface::content_bounds`].

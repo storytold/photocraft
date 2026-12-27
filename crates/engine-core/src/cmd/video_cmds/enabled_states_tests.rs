@@ -129,6 +129,37 @@ fn an_erased_frame_is_no_longer_painted() {
     assert_eq!(enabled(&mut s, &COLUMNS), ["insertBlankFrame", "deleteFrame"]);
 }
 
+/// The Eraser clears the alpha and leaves the colour the frame was painted in.
+#[test]
+fn a_frame_erased_with_the_eraser_is_no_longer_painted() {
+    let mut s = blank();
+    paint(&mut s);
+    s.edit("Erase", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[0.0, 0.0, 1.0, 0.0]);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(enabled(&mut s, &COLUMNS), ["insertBlankFrame", "deleteFrame"]);
+}
+
+/// Past the end of a layer its last frame is the one shown, so Delete Frame removes that one, as Duplicate Frame
+/// copies it.
+#[test]
+fn delete_frame_past_the_last_frame_removes_the_one_shown() {
+    let mut s = session();
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    s.execute("timeline.setProps", json!({"duration": 5})).unwrap();
+    set_frame(&mut s, 4);
+    let count = |s: &Session| {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().video.as_ref().unwrap().frames.len()
+    };
+    let before = count(&s);
+    s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
+    assert_eq!((before, count(&s)), (2, 1));
+}
+
 /// Past the end of a layer its last frame is shown and painted, so that is the one the commands act on.
 #[test]
 fn past_the_last_frame_the_commands_act_on_the_one_shown() {
