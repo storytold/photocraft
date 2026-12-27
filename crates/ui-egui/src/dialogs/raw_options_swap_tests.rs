@@ -6,9 +6,9 @@ use super::*;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 
-/// Raw Options open on a file of `bytes`.
+/// Raw Options open on a file of `bytes`, in a temp folder of its own (`swap-` keeps it apart from other tests' cases).
 fn asked(case: &str, bytes: &[u8]) -> H {
-    let path = notes_file(case, bytes);
+    let path = notes_file(&format!("swap-{case}"), bytes);
     let mut h = harness();
     open_as_raw(&mut h, &path).unwrap();
     h
@@ -118,7 +118,7 @@ fn swap_with_a_blank_side_moves_the_blank() {
     assert!(only_raw_options(&h), "no alert");
 }
 
-/// Sides at the pixel limit swap without a range alert or a panic, and OK refuses them as before.
+/// Sides at the pixel limit swap without a range alert or a panic.
 #[test]
 fn swap_with_the_largest_values_raises_no_alert() {
     let bytes = vec![0; MAX_SIDE as usize + 1];
