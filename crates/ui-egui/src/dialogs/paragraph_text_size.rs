@@ -1,11 +1,12 @@
 //! Paragraph Text Size: Alt+drag with the Type tool sizes the new paragraph box in a hosted
 //! parameter dialog instead of committing the drag (#12044). Width and Height open in document
-//! pixels with the size that was dragged, decimals kept (a ~100 px drag prefills 99.5), and the box
+//! pixels with the size that was dragged, rounded to one decimal (a ~100 px drag prefills 99.5), and the box
 //! keeps its top-left where the drag started. OK runs the same `type.create` a plain drag does, so
 //! the placeholder text lands selected exactly as it does there; Cancel closes the dialog and
 //! creates nothing.
 //!
-//! Both fields take 0 to 300000 px and say so in an alert when a typed value is past that range or
+//! The arrow keys step a field by 100 from the value as it is, by 1000 with Shift, and stop at 0
+//! (#29457). Both fields take 0 to 300000 px and say so in an alert when a typed value is past that range or
 //! is not a number (#29450); [`size_row`] has the rule for each case. While a field still holds
 //! an entry that is not a number, `ui.dialog.confirm` is refused by [`check`] and names the field.
 //! There is no unit menu. The
@@ -103,7 +104,12 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     });
     // Under a decimal point the comma was not measured and keeps its reading as a group mark.
     let codec = if comma { codec.strict_decimal() } else { codec };
-    let mut field = NumberField::new(name.clone(), Bind::given(Some(stored)).reset(Some(opening))).codec(codec).range(SIZE_PX).step(1.0).invalid_entries();
+    let mut field = NumberField::new(name.clone(), Bind::given(Some(stored)).reset(Some(opening)))
+        .codec(codec)
+        .range(SIZE_PX)
+        .step(100.0)
+        .step_keeps_decimals()
+        .invalid_entries();
     if let Some(key) = cx.part_key(key) {
         field = field.automation_key(key);
     }
@@ -219,7 +225,8 @@ fn set_size(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), St
 }
 
 /// Open the dialog on the box an Alt+drag drew: top-left `(x, y)`, size `w` × `h`, in document
-/// pixels and exactly as dragged (the fields keep the decimals). The top-left, the document the drag
+/// pixels, rounded to the one decimal the fields show and held to their range of 0 to 300000.
+/// The top-left, the document the drag
 /// was made in and the settings the new layer is built from are captured for [`run`]: OK creates the
 /// text only while that document is still the active one, and with the tool and options that were
 /// active at the drag.
@@ -250,6 +257,9 @@ fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, centred: boo
         "document": app.session.active().map(|st| json!(st.doc.id)).unwrap_or(Value::Null),
         "settings": s,
     });
+    // The fields show one decimal, and OK makes the box with the numbers shown. They also hold
+    // 0 to 300000 px, and a stored value outside that range would show and be used as it is.
+    let [w, h] = [w, h].map(|px| ((px * 10.0).round() / 10.0).clamp(*SIZE_PX.start(), *SIZE_PX.end()));
     // An alert the last dialog closed on is not this one's.
     let _ = take_alert(app.ctx());
     let fields = DialogFields::from_pairs([(WIDTH, FieldValue::Number(w)), (HEIGHT, FieldValue::Number(h))]);
@@ -296,6 +306,9 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod arrow_step_tests;
 
 #[cfg(test)]
 mod entry_alerts_tests;
