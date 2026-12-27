@@ -960,82 +960,151 @@ fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
 
 /// `type.characterStyle.load`: adds the character styles of a PSD or PSB file to the active document.
 pub const LOAD_CHARACTER_STYLES: &str = "type.characterStyle.load";
+/// `type.paragraphStyle.load`: adds the paragraph styles of a PSD or PSB file to the active document.
+pub const LOAD_PARAGRAPH_STYLES: &str = "type.paragraphStyle.load";
 
-/// What `type.characterStyle.load` does with a style whose name the document already has.
+/// What a load does with a style whose name the document already has.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Duplicates {
     Replace,
     Skip,
 }
 
-/// The character styles of the file a load names: `data` (base64, the web's picker) or `path`. Any `data`, a
-/// null too, wins over `path`: the automation policy lets a call with `data` through as one that opens no file.
-fn file_character_styles(p: &Value) -> Result<Vec<CharacterStyleDef>> {
+/// The command that loads one kind of style, and the kind's name in its messages.
+fn load_command(paragraph: bool) -> (&'static str, &'static str) {
+    if paragraph { (LOAD_PARAGRAPH_STYLES, "paragraph") } else { (LOAD_CHARACTER_STYLES, "character") }
+}
+
+/// The styles of one kind in the file a load names, the other list left empty: `data` (base64, the web's picker) or
+/// `path`. Any `data`, a null too, wins over `path`: the automation policy lets a call with `data` through as one that
+/// opens no file.
+fn file_styles(p: &Value, paragraph: bool) -> Result<TextStyles> {
     use photocraft_io::text_styles_map as map;
+    let (cmd, kind) = load_command(paragraph);
     let (name, found) = match (p.get("data"), p.get("path").and_then(Value::as_str)) {
         (Some(data), _) => {
-            let bytes = data.as_str().and_then(photocraft_paint::tile::b64_decode).ok_or_else(|| bad(LOAD_CHARACTER_STYLES, "`data` is not base64"))?;
-            ("the file", map::character_styles_of_bytes(bytes))
+            let bytes = data.as_str().and_then(photocraft_paint::tile::b64_decode).ok_or_else(|| bad(cmd, "`data` is not base64"))?;
+            ("the file", map::styles_of_bytes(bytes))
         }
         #[cfg(any(unix, windows))]
-        (None, Some(path)) => (path, map::character_styles_of_file(std::path::Path::new(path))),
+        (None, Some(path)) => (path, map::styles_of_file(std::path::Path::new(path))),
         #[cfg(not(any(unix, windows)))]
         (None, Some(path)) => return Err(EngineError::Other(format!("cannot read {path}: no file system on the web"))),
-        (None, None) => return Err(bad(LOAD_CHARACTER_STYLES, "missing `path` (.psd or .psb file) or `data`")),
+        (None, None) => return Err(bad(cmd, "missing `path` (.psd or .psb file) or `data`")),
     };
-    let styles = found.map_err(|e| EngineError::Other(format!("no character styles were loaded, {name} could not be read as a PSD or PSB file: {e}")))?;
-    if styles.is_empty() {
-        return Err(EngineError::Other(format!("no character styles were loaded, {name} has none")));
+    let mut styles = found.map_err(|e| EngineError::Other(format!("no {kind} styles were loaded, {name} could not be read as a PSD or PSB file: {e}")))?;
+    if paragraph {
+        styles.character.clear();
+        // Every document has Basic Paragraph: a file's sheet of that name is neither counted nor loaded (#31490).
+        styles.paragraph.retain(|d| d.name != ts::BASIC_PARAGRAPH);
+    } else {
+        styles.paragraph.clear();
+    }
+    if style_count(&styles) == 0 {
+        return Err(EngineError::Other(format!("no {kind} styles were loaded, {name} has none")));
     }
     Ok(styles)
 }
 
-/// How many styles of the file in `p` have a name the active document lacks, and how many a name it has. Reads the
-/// file and changes nothing: the panel asks its question with these.
-pub fn character_styles_to_load(s: &Session, p: &Value) -> Result<(usize, usize)> {
-    let own = styles(s)?;
-    let file = file_character_styles(p)?;
-    let duplicates = file.iter().filter(|d| own.character.iter().any(|o| o.name == d.name)).count();
-    Ok((file.len() - duplicates, duplicates))
+fn style_count(styles: &TextStyles) -> usize {
+    styles.character.len() + styles.paragraph.len()
 }
 
-fn load_character_styles(s: &mut Session, p: &Value) -> Result<Value> {
+/// Splits the styles of a file into those whose names `own` has and the new ones.
+fn split_known(file: TextStyles, own: &TextStyles) -> (TextStyles, TextStyles) {
+    let (known_c, new_c) = file.character.into_iter().partition(|d| own.character.iter().any(|o| o.name == d.name));
+    let (known_p, new_p) = file.paragraph.into_iter().partition(|d| own.paragraph.iter().any(|o| o.name == d.name));
+    (TextStyles { character: known_c, paragraph: known_p, ..Default::default() }, TextStyles { character: new_c, paragraph: new_p, ..Default::default() })
+}
+
+/// The styles of a file that a load brings into the active document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StylesToLoad {
+    /// Those whose names the document has.
+    known: TextStyles,
+    new: TextStyles,
+}
+
+impl StylesToLoad {
+    pub fn unique(&self) -> usize {
+        style_count(&self.new)
+    }
+
+    pub fn duplicates(&self) -> usize {
+        style_count(&self.known)
+    }
+}
+
+/// The styles a load of the file in `p` finds. Reads the file and changes nothing: the panel asks its question with
+/// these, and asks again when they are others at the answer.
+pub fn styles_to_load(s: &Session, p: &Value, paragraph: bool) -> Result<StylesToLoad> {
+    let (known, new) = split_known(file_styles(p, paragraph)?, &styles(s)?);
+    Ok(StylesToLoad { known, new })
+}
+
+/// What a load does with the file in `p` for the active document: the answer for names it has, and the file's styles
+/// split into those it has and the new ones. Refuses what the load must refuse before it changes anything: an
+/// unusable `duplicates`, a file that is unreadable or holds no style of the kind, known names without an answer, and new
+/// names without a free style id.
+fn load_plan(s: &Session, p: &Value, paragraph: bool) -> Result<(Option<Duplicates>, StylesToLoad)> {
+    let (cmd, kind) = load_command(paragraph);
     let choice = match p.get("duplicates") {
         None | Some(Value::Null) => None,
         Some(v) => Some(match v.as_str() {
             Some("replace") => Duplicates::Replace,
             Some("skip") => Duplicates::Skip,
-            _ => return Err(bad(LOAD_CHARACTER_STYLES, format!("`duplicates` must be \"replace\" or \"skip\", got {v}"))),
+            _ => return Err(bad(cmd, format!("`duplicates` must be \"replace\" or \"skip\", got {v}"))),
         }),
     };
-    let own = styles(s)?;
-    let (known, new): (Vec<_>, Vec<_>) = file_character_styles(p)?.into_iter().partition(|d| own.character.iter().any(|o| o.name == d.name));
-    if !known.is_empty() && choice.is_none() {
+    let found = styles_to_load(s, p, paragraph)?;
+    let (added, duplicates) = (found.unique(), found.duplicates());
+    if duplicates > 0 && choice.is_none() {
         return Err(EngineError::Other(format!(
-            "no character styles were loaded: {} of the file are unique and {} are duplicates of names the document has; pass `duplicates`: \"replace\" or \"skip\"",
-            new.len(),
-            known.len()
+            "no {kind} styles were loaded: {added} of the file are unique and {duplicates} are duplicates of names the document has; pass `duplicates`: \"replace\" or \"skip\""
         )));
     }
-    const LABEL: &str = "Load Character Styles";
-    let (added, duplicates, mut layers) = (new.len(), known.len(), 0);
-    let replace = duplicates > 0 && choice == Some(Duplicates::Replace);
-    // The new names never belong to a step, whatever the answer: undoing Replace keeps them, as after Skip.
     if added > 0 {
-        crate::type_extra_cmds::add_styles_outside_history(s, LABEL, &TextStyles { character: new, ..Default::default() })?;
+        crate::type_extra_cmds::check_ids_free(s, &found.new)?;
     }
+    Ok((choice, found))
+}
+
+fn load_styles(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
+    let (choice, StylesToLoad { known, new }) = load_plan(s, p, paragraph)?;
+    // `float_cmds` leaves a floating selection floating for the loads, so that the file is read once and every refusal
+    // above comes before the piece drops. The Move is a step of its own, whatever key the caller gave the load.
+    if s.active().is_some_and(|st| photocraft_engine_core::float_cmds::floating(st).is_some()) {
+        let key = s.coalesce_request.take();
+        let dropped = photocraft_engine_core::float_cmds::drop_floating(s);
+        s.coalesce_request = key;
+        dropped?;
+    }
+    let (added, duplicates, mut layers) = (style_count(&new), style_count(&known), 0);
+    let label = if paragraph { "Load Paragraph Styles" } else { "Load Character Styles" };
+    let replace = duplicates > 0 && choice == Some(Duplicates::Replace);
     if replace {
         let before = styles(s)?;
         let mut st = before.clone();
         for own in &mut st.character {
-            if let Some(def) = known.iter().find(|d| d.name == own.name) {
+            if let Some(def) = known.character.iter().find(|d| d.name == own.name) {
                 own.attrs.clone_from(&def.attrs);
+            }
+        }
+        for own in &mut st.paragraph {
+            if let Some(def) = known.paragraph.iter().find(|d| d.name == own.name) {
+                own.para_attrs.clone_from(&def.para_attrs);
+                own.char_attrs.clone_from(&def.char_attrs);
             }
         }
         // A file whose settings the document already has takes no step.
         if st != before {
-            layers = commit(s, LABEL, st, &[], Op::default())?;
+            layers = commit(s, label, st, &[], Op::default())?;
         }
+    }
+    // The new names never belong to a step, whatever the answer: undoing Replace keeps them, as after Skip. They come
+    // last: Undo can't remove them, so a Replace that fails must not leave them behind.
+    if added > 0 {
+        crate::type_extra_cmds::add_styles_outside_history(s, label, &new)?;
     }
     let (replaced, skipped) = if replace { (duplicates, 0) } else { (0, duplicates) };
     Ok(json!({ "added": added, "replaced": replaced, "skipped": skipped, "layers": layers }))
@@ -1259,19 +1328,26 @@ macro_rules! style_specs {
     };
 }
 
+macro_rules! load_spec {
+    ($paragraph:expr, $id:expr, $label:literal) => {
+        CommandSpec {
+            id: $id,
+            label: $label,
+            menu: &[],
+            shortcut: None,
+            params: r#"{"path":".psd or .psb file"?,"data":base64 bytes? (instead of a path),"duplicates":"replace"|"skip"? (for names the document has; without it such a file is refused with both counts)} → {"added","replaced","skipped","layers"}"#,
+            enabled: has_doc,
+            journal: true,
+            run: |s, p| load_styles(s, p, $paragraph),
+        }
+    };
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     let mut v = style_specs!(false, "type.characterStyle", "Character");
-    v.push(CommandSpec {
-        id: LOAD_CHARACTER_STYLES,
-        label: "Load Character Styles",
-        menu: &[],
-        shortcut: None,
-        params: r#"{"path":".psd or .psb file"?,"data":base64 bytes? (instead of a path),"duplicates":"replace"|"skip"? (for names the document has; without it such a file is refused with both counts)} → {"added","replaced","skipped","layers"}"#,
-        enabled: has_doc,
-        journal: true,
-        run: load_character_styles,
-    });
+    v.push(load_spec!(false, LOAD_CHARACTER_STYLES, "Load Character Styles"));
     v.extend(style_specs!(true, "type.paragraphStyle", "Paragraph"));
+    v.push(load_spec!(true, LOAD_PARAGRAPH_STYLES, "Load Paragraph Styles"));
     v
 }
 
