@@ -512,16 +512,19 @@ fn filters_target<'a>(s: &'a Session, p: &Value) -> std::result::Result<(LayerId
         other => Err(format!("{which} is {} {} layer, not a smart object", other.article(), other.kind_name())),
     }
 }
-/// Disable / Enable Smart Filters, Delete Filter Mask and Clear Smart Filters naming their layer are judged on that
+/// Disable / Enable Smart Filters, Add / Delete Filter Mask and Clear Smart Filters naming their layer are judged on that
 /// layer, not on the active one, as the run does (it makes the named layer the target). Clear stays enabled under Lock All.
 /// `None` for other commands and calls that name no layer.
 pub(crate) fn explicit_filter_lock_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
-    if !matches!(id, "layer.smartFilter.disableSmartFilters" | "layer.smartFilter.deleteFilterMask" | CLEAR_ID) {
+    if !matches!(id, "layer.smartFilter.disableSmartFilters" | "layer.smartFilter.deleteFilterMask" | ADD_MASK_ID | CLEAR_ID) {
         return None;
     }
     let d = s.active()?;
     crate::commands::explicit_layer(s, p).ok().flatten().filter(|layer| d.doc.layer(*layer).is_some())?;
     Some(filters_target(s, p).and_then(|(layer, sm)| {
+        if id == ADD_MASK_ID {
+            return filter_mask_addable(s, layer, sm);
+        }
         if id == "layer.smartFilter.deleteFilterMask" {
             if sm.filter_mask.is_none() {
                 return Err("the smart object has no filter mask".into());
@@ -544,6 +547,24 @@ pub(crate) fn clear_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
 pub(crate) fn delete_mask_if_present_enabled(s: &Session, p: &Value) -> std::result::Result<(), String> {
     let (layer, sm) = filters_target(s, p)?;
     if sm.filter_mask.is_some() { filters_unlocked(s, layer) } else { Ok(()) }
+}
+/// Add Filter Mask, whose spec needs the id as a literal too (#30607).
+const ADD_MASK_ID: &str = "layer.smartFilter.addFilterMask";
+fn can_add_filter_mask(s: &Session) -> std::result::Result<(), String> {
+    let id = s.active().ok_or("no document open")?.active_layer.ok_or("no active layer")?;
+    filter_mask_addable(s, id, active_smart(s)?)
+}
+/// Whether smart object `id` can get a filter mask: it has filters, none of them would lose its effect in a new render,
+/// it has no mask yet, and no Lock All.
+fn filter_mask_addable(s: &Session, id: LayerId, sm: &SmartObject) -> std::result::Result<(), String> {
+    if sm.smart_filters.is_empty() {
+        return Err("the smart object has no smart filters".into());
+    }
+    if sm.filter_mask.is_some() {
+        return Err("the smart object already has a filter mask".into());
+    }
+    filters_unlocked(s, id)?;
+    filters::refuse_kept_filter(sm, None).map_err(|e| e.to_string())
 }
 fn convertible(s: &Session) -> std::result::Result<(), String> {
     let mode = s.active().ok_or("no document open")?.doc.mode;
@@ -852,6 +873,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
+        spec!("layer.smartFilter.addFilterMask", "Add Filter Mask", SF, r##"{"layer":id?}"##, can_add_filter_mask, filters::add_filter_mask),
         spec!(
             "layer.smartFilter.deleteFilterMask",
             "Delete Filter Mask",
@@ -982,6 +1004,10 @@ mod reset_transform_enabled_tests;
 mod tests;
 #[cfg(test)]
 mod update_modified_size_tests;
+
+#[cfg(test)]
+#[path = "smart_cmds/add_filter_mask_tests.rs"]
+mod add_filter_mask_tests;
 
 #[cfg(test)]
 mod convert_to_linked_history_tests;
