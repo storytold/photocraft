@@ -329,6 +329,26 @@ fn backspace_keeps_the_chosen_font_and_inherits_metrics_from_the_new_neighbor() 
 }
 
 #[test]
+fn caret_instance_change_resets_inherited_width_only_on_inserted_text() {
+    super::canvas_tests::register_ui_variable_font();
+    let (mut h, id) = fixture(0, "ab");
+    h.state_mut().run("type.setStyle", json!({"layer": id.0, "font": "UI Var Test", "fontStyle": "Light Condensed"})).unwrap();
+    select(&mut h, [1, 1]);
+    super::apply(h.state_mut(), json!({"fontStyle": "Heavy"}), None);
+    super::host::type_text(h.state_mut(), "X");
+    let t = layer(&h.state().session.active().unwrap().doc, id);
+    let runs = t.char_runs();
+    assert_eq!(runs.iter().map(|r| r.len).collect::<Vec<_>>(), [1, 1, 1]);
+    assert_eq!((runs[1].style.weight, runs[1].style.font_style.as_str()), (900, "Heavy"));
+    assert!(runs[1].style.variations.iter().all(|v| v.axis != "wdth" || v.value == 100.0));
+    assert!(runs[0].style.variations.iter().any(|v| v.axis == "wdth" && v.value == 75.0));
+    assert_eq!(runs[0].style, runs[2].style);
+    let tysh = photocraft_text::psd::build_tysh(t, 72.0, None).unwrap();
+    let exported = photocraft_text::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    assert_eq!(exported.char_runs()[1].style.postscript_name.as_deref(), Some("UIVarTest-Black"));
+}
+
+#[test]
 fn caret_font_insertion_preserves_variable_axes_and_style_changes_can_clear_weight_axis() {
     let (mut app, id) = caret_at("abcdef", 3);
     app.run("type.setStyle", json!({"layer": id.0, "variations": {"wght": 650, "wdth": 95}})).unwrap();

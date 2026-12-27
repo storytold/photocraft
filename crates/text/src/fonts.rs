@@ -9,13 +9,17 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
+mod variation_name;
+pub(crate) use variation_name::VariationName;
+pub use variation_name::variations_italic;
+
 use craft_font_catalog::{Catalog, FontEnv, Limits, Os, Source};
-use craft_font_manager::axes::{FontAxis, NamedInstance, read_axes, read_named_instances};
+use craft_font_manager::axes::{FontAxis, NamedInstance as MenuInstance, read_axes, read_named_instances};
 use parley::FontContext;
 use parley::fontique::{
     Blob, Collection, CollectionOptions, FamilyInfo, FontInfo, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache,
 };
-use photocraft_doc::text::Caps;
+use photocraft_doc::text::{Caps, FontVariation};
 use skrifa::raw::{FileRef, TableProvider, types::Tag};
 use skrifa::{MetadataProvider, charmap::MapVariant, string::StringId};
 
@@ -195,10 +199,12 @@ pub struct FaceInfo {
     pub italic: bool,
     /// Variation axes: (tag, min, default, max).
     pub axes: Vec<(String, f32, f32, f32)>,
+    /// Adobe TN 5902 prefix for this variable face (name ID 25 or the normalized family).
+    pub variation_prefix: Option<String>,
     /// The same axes as the Character controls take them (tag, name, range, hidden); empty for a static face.
     pub font_axes: Vec<FontAxis>,
     /// The named instances of a variable face, in font order.
-    pub instances: Vec<NamedInstance>,
+    pub instances: Vec<MenuInstance>,
     /// Each named instance's PostScript name, in the same order ([`instance_postscript_names`]); `None` for an
     /// instance that has none and whose subfamily name gives none to derive.
     pub instance_postscript_names: Vec<Option<String>>,
@@ -217,6 +223,25 @@ impl FaceInfo {
     }
 }
 
+/// One named variation instance (`fvar`) of a variable face in the database.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedInstance {
+    /// Index of the owning face in [`FontDb::faces`].
+    pub face_index: usize,
+    /// Instance subfamily name (`fvar` `subfamilyNameID`).
+    pub style: String,
+    /// Explicit (`fvar` `postScriptNameID`) or Adobe TN #5902 derived PostScript name.
+    pub postscript_name: Option<String>,
+    /// True when `postscript_name` comes from `fvar`'s `postScriptNameID`.
+    pub explicit_postscript: bool,
+    /// CSS weight (1–1000) from the instance's `wght` coordinate, else its owning face's weight.
+    pub weight: f32,
+    /// Italic/oblique flag from `ital`/`slnt`, owning face, or subfamily name.
+    pub italic: bool,
+    /// Axis user coordinates `(tag, value)`.
+    pub axes: Vec<(String, f32)>,
+}
+
 /// Result of a PostScript-name lookup.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedFont {
@@ -225,17 +250,6 @@ pub struct ResolvedFont {
     pub italic: bool,
     /// True when the exact face was found; false for a heuristic family guess.
     pub exact: bool,
-}
-
-/// A named instance of a variable face, as a style name finds it ([`FontDb::named_style_instance`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct StyleInstance {
-    pub weight: u16,
-    pub italic: bool,
-    /// The instance's value on a width axis, if the face has one.
-    pub width: Option<f32>,
-    /// The instance's value on a slant axis, unless it is upright.
-    pub slant: Option<f32>,
 }
 
 pub struct FontDb {
@@ -248,6 +262,7 @@ pub struct FontDb {
     /// [`Self::fallback_stack`] (#1909). Off, only the default family shapes the text.
     missing_glyph_protection: bool,
     face_cache: HashMap<String, Vec<FaceInfo>>,
+    instance_cache: HashMap<String, Vec<NamedInstance>>,
     /// Answers of [`Self::family_draws_face`] by (family, PostScript name, weight, italic): the
     /// type controls ask on every frame. Cleared with `face_cache`.
     draws_cache: HashMap<(String, String, u16, bool), bool>,
@@ -332,6 +347,7 @@ impl FontDb {
             fallbacks: Vec::new(),
             missing_glyph_protection: true,
             face_cache: HashMap::new(),
+            instance_cache: HashMap::new(),
             draws_cache: HashMap::new(),
             match_cache: None,
             traits_cache: HashMap::new(),
@@ -455,6 +471,7 @@ impl FontDb {
         self.register_unfiled(catalog, faces.iter().filter(|f| is_installed_face(f) && f.path.is_none()));
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.instance_cache.clear();
         self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
@@ -641,6 +658,7 @@ impl FontDb {
         self.register_unfiled(catalog, update.unfiled.iter());
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.instance_cache.clear();
         self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
@@ -708,6 +726,7 @@ impl FontDb {
         names.sort_by_key(|n| (is_hidden_family(n), n.to_lowercase()));
         self.ps_cache.clear();
         self.face_cache.clear();
+        self.instance_cache.clear();
         self.draws_cache.clear();
         self.traits_cache.clear();
         self.refresh_generics();
@@ -1000,6 +1019,7 @@ impl FontDb {
                     weight: f.weight().value(),
                     italic,
                     axes: f.axes().iter().map(|a| (a.tag.to_string(), a.min, a.default, a.max)).collect(),
+                    variation_prefix: font.as_ref().filter(|_| !f.axes().is_empty()).and_then(variation_name::prefix),
                     font_axes: blob.as_ref().map_or_else(Vec::new, |b| read_axes(b.as_ref(), f.index())),
                     instances: blob.as_ref().map_or_else(Vec::new, |b| read_named_instances(b.as_ref(), f.index())),
                     instance_postscript_names: font.as_ref().map_or_else(Vec::new, instance_postscript_names),
@@ -1054,6 +1074,113 @@ impl FontDb {
         if face.is_some() || !self.ask_font_service() { face } else { find(self.known_faces(family)) }
     }
 
+    /// Named variation instances (`fvar`) of every variable face in `family`.
+    ///
+    /// An instance without a `postScriptNameID` of its own receives the PostScript name Adobe
+    /// Technical Note #5902 specifies: the variations prefix (name 25, else typographic or legacy
+    /// family) and the instance subfamily name stripped of spaces/punctuation, joined by a hyphen.
+    pub fn named_instances(&mut self, family: &str) -> Vec<NamedInstance> {
+        self.ask_font_service();
+        self.known_named_instances(family)
+    }
+
+    fn known_named_instances(&mut self, family: &str) -> Vec<NamedInstance> {
+        if let Some(instances) = self.instance_cache.get(family) {
+            return instances.clone();
+        }
+        let faces = self.known_faces(family);
+        let Some(info) = self.family_info(family) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (index, font_info) in info.fonts().iter().enumerate() {
+            let Some(face) = faces.get(index).filter(|f| !f.axes.is_empty()) else {
+                continue;
+            };
+            let Some(blob) = font_info.load(Some(&mut self.fcx.source_cache)) else {
+                continue;
+            };
+            let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), font_info.index()) else {
+                continue;
+            };
+            let name = |id: StringId| font.localized_strings(id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty());
+            let ps_prefix = face.variation_prefix.as_deref().unwrap_or("");
+            let axis_tags: Vec<String> = font.axes().iter().map(|a| a.tag().to_string()).collect();
+            for instance in font.named_instances().iter() {
+                let subfamily = name(instance.subfamily_name_id()).unwrap_or_default();
+                let own = instance.postscript_name_id().and_then(name);
+                let explicit_postscript = own.is_some();
+                let postscript_name = own.or_else(|| {
+                    let ps_sub: String = subfamily.chars().filter(char::is_ascii_alphanumeric).collect();
+                    (!ps_prefix.is_empty() && !ps_sub.is_empty()).then(|| format!("{ps_prefix}-{ps_sub}"))
+                });
+                if subfamily.is_empty() && postscript_name.is_none() {
+                    continue;
+                }
+                let axes: Vec<(String, f32)> = axis_tags.iter().cloned().zip(instance.user_coords()).collect();
+                let weight = axes.iter().find(|(t, _)| t == "wght").map_or(face.weight, |(_, v)| v.clamp(1.0, 1000.0));
+                let ital = axes.iter().find(|(t, _)| t == "ital").map(|(_, v)| *v);
+                let slnt = axes.iter().find(|(t, _)| t == "slnt").map(|(_, v)| *v);
+                let axis_italic = variations_italic(ital, slnt);
+                let sub_lower = subfamily.to_ascii_lowercase();
+                let italic = axis_italic.unwrap_or(face.italic) || sub_lower.contains("italic") || sub_lower.contains("oblique");
+                let style = if subfamily.is_empty() { fallback_style(weight, italic) } else { subfamily };
+                out.push(NamedInstance { face_index: index, style, postscript_name, explicit_postscript, weight, italic, axes });
+            }
+        }
+        self.instance_cache.insert(family.to_string(), out.clone());
+        out
+    }
+
+    /// Resolve a menu style against `family`'s variable-font named instances (`fvar`),
+    /// preferring the slant `italic` (#27104).
+    pub fn named_style_instance(&mut self, family: &str, style: &str, italic: bool) -> Option<NamedInstance> {
+        if style.trim().is_empty() {
+            return None;
+        }
+        let find = |instances: Vec<NamedInstance>| instances.into_iter().filter(|i| i.style.eq_ignore_ascii_case(style)).min_by_key(|i| i.italic != italic);
+        let found = find(self.known_named_instances(family));
+        if found.as_ref().is_some_and(|i| i.italic == italic) || !self.ask_font_service() { found } else { find(self.known_named_instances(family)) }
+    }
+
+    /// Resolve a named or coordinate-based PostScript instance of a variable face in `family`.
+    ///
+    /// Literal PostScript names (exact, then case-insensitive keeping punctuation) win before
+    /// punctuation-stripped matching across all faces of `family`, so Roman/Italic files and names
+    /// like `Var-AB` vs `Var-A-B` stay distinct; otherwise an instance without an explicit
+    /// PostScript name matches the suffix of `ps` after `-` (#8797).
+    pub fn instance_by_postscript(&mut self, family: &str, ps: &str) -> Option<NamedInstance> {
+        let found = self.known_instance_by_postscript(family, ps);
+        if found.is_some() || !self.ask_font_service() { found } else { self.known_instance_by_postscript(family, ps) }
+    }
+
+    fn known_instance_by_postscript(&mut self, family: &str, ps: &str) -> Option<NamedInstance> {
+        let literal_key = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').map(|c| c.to_ascii_lowercase()).collect::<String>();
+        let loose_key = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
+        let wanted = loose_key(ps);
+        if wanted.is_empty() {
+            return None;
+        }
+        let wanted_literal = literal_key(ps);
+        let instances = self.known_named_instances(family);
+        if let Some(inst) = instances
+            .iter()
+            .find(|i| i.postscript_name.as_deref() == Some(ps))
+            .or_else(|| instances.iter().find(|i| i.postscript_name.as_deref().is_some_and(|n| literal_key(n) == wanted_literal)))
+            .or_else(|| instances.iter().find(|i| i.postscript_name.as_deref().is_some_and(|n| loose_key(n) == wanted)))
+        {
+            return Some(inst.clone());
+        }
+        if let Some(custom) = VariationName::parse(ps) {
+            let faces = self.known_faces(family);
+            if let Some((index, face)) = faces.iter().enumerate().find(|(_, face)| custom.matches(face)) {
+                return Some(custom.instance(face, index, ps));
+            }
+        }
+        let wanted_style = ps.split_once('-').map(|(_, s)| loose_key(s)).filter(|s| !s.is_empty())?;
+        instances.into_iter().find(|i| !i.explicit_postscript && loose_key(&i.style) == wanted_style)
+    }
+
     /// Whether `family` has a face that draws a style naming the PostScript face `ps` at `weight`
     /// and `italic` as stored: the face of that name, a variable face's named instance of that
     /// name, or a face of that weight and slant (a variable face whose weight axis spans it
@@ -1080,7 +1207,7 @@ impl FontDb {
             return true;
         }
         // The lookup rendering uses for a variable face's named instance.
-        self.named_instance(family, &faces, ps, NameMatch::LooseBySubfamily).is_some()
+        self.known_instance_by_postscript(family, ps).is_some()
     }
 
     /// Select an exact face for shaping. Private aliases are runtime-only: the document keeps
@@ -1110,17 +1237,17 @@ impl FontDb {
         // The named instance is tried before the style-and-weight fallback: a variable face's own
         // style ("Regular") can match a populated `font_style` and would drop the instance's axes.
         let instance = match (index, &style.postscript_name) {
-            (None, Some(ps)) => self.named_instance(&family, &faces, ps, NameMatch::LooseBySubfamily),
+            (None, Some(ps)) => self.known_instance_by_postscript(&family, ps),
             _ => None,
         };
-        if let Some((_, axes)) = &instance {
-            for (axis, value) in axes {
+        if let Some(inst) = &instance {
+            for (axis, value) in &inst.axes {
                 if !style.variations.iter().any(|v| &v.axis == axis) {
                     style.variations.push(photocraft_doc::text::FontVariation { axis: axis.clone(), value: *value });
                 }
             }
         }
-        let index = index.or(instance.map(|(i, _)| i)).or_else(|| {
+        let index = index.or(instance.map(|i| i.face_index)).or_else(|| {
             faces.iter().position(|f| {
                 !style.font_style.is_empty()
                     && f.style.eq_ignore_ascii_case(&style.font_style)
@@ -1235,6 +1362,20 @@ impl FontDb {
         (!at_weight || at_width(face)).then_some(index)
     }
 
+    /// [`Self::weight_axis_face`] along with the non-normal width of `named` to preserve when
+    /// switching from a condensed static face to a variable face (#27104).
+    pub fn weight_axis_face_for(
+        &mut self,
+        family: &str,
+        style: &photocraft_doc::text::CharStyle,
+        italic: bool,
+        named: Option<usize>,
+    ) -> Option<(usize, Option<f32>)> {
+        let var = self.weight_axis_face(family, style, italic, named)?;
+        let keep_width = named.and_then(|index| self.width_to_keep(family, index));
+        Some((var, keep_width))
+    }
+
     /// Whether only a variable face of the style's family has the weight and width `style` asks for,
     /// not the static face that matches it best. The style's PostScript name is not looked at.
     pub fn needs_variable_face(&mut self, style: &photocraft_doc::text::CharStyle) -> bool {
@@ -1261,81 +1402,96 @@ impl FontDb {
         if let Some(index) = faces.iter().position(|f| f.postscript_name.as_deref() == Some(ps)) {
             return self.width_to_keep(family, index).map(|width| ("wdth".to_string(), width)).into_iter().collect();
         }
-        let axes = self.named_instance(family, &faces, ps, NameMatch::LooseBySubfamily).map(|(_, axes)| axes).unwrap_or_default();
+        let axes = self.instance_by_postscript(family, ps).map(|inst| inst.axes).unwrap_or_default();
         axes.into_iter().filter(|(tag, value)| tag == "wdth" || (tag == "slnt" && *value != 0.0)).collect()
     }
 
-    /// The named instance `style` of a variable face of `family`, for a style name no face has
-    /// ("Bold" beside static faces up to SemiBold), preferring the slant `italic`.
-    pub fn named_style_instance(&mut self, family: &str, style: &str, italic: bool) -> Option<StyleInstance> {
-        // An instance whose name is missing reads as an empty one.
-        if style.trim().is_empty() {
+    /// PostScript name to write into a PSD `FontSet` when `s.postscript_name` is `None`.
+    /// Inspects only already-known faces so PSD export never triggers a slow font-service scan.
+    pub fn export_postscript(&mut self, s: &photocraft_doc::text::CharStyle) -> Option<String> {
+        if s.font_family.is_empty() {
             return None;
         }
-        let mut found: Vec<StyleInstance> = Vec::new();
-        for face in self.faces(family) {
-            for instance in &face.instances {
-                if !instance.name.eq_ignore_ascii_case(style) {
-                    continue;
-                }
-                let axis = |tag: &[u8; 4]| instance.coordinates.iter().find(|(t, _)| t == tag).map(|(_, v)| *v);
-                found.push(StyleInstance {
-                    weight: axis(b"wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16,
-                    italic: face.italic || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0),
-                    width: axis(b"wdth"),
-                    slant: axis(b"slnt").filter(|v| *v != 0.0),
-                });
-            }
+        let faces = self.known_faces(&s.font_family);
+        if faces.is_empty() {
+            return None;
         }
-        found.into_iter().min_by_key(|i| i.italic != italic)
-    }
-
-    /// The variable face of `family` (index into `faces`) with a named instance whose PostScript
-    /// name is `ps`, and that instance's axis values. An instance without a PostScript name of its
-    /// own is named as Adobe Technical Note #5902 derives it: the variations prefix (name 25, else
-    /// the family name) and the subfamily name without spaces, joined by a hyphen. Names compare
-    /// without punctuation or case, or, with [`NameMatch::Literal`], keeping the hyphen. With
-    /// [`NameMatch::LooseBySubfamily`], the subfamily alone also matches the part of `ps` after
-    /// the first hyphen, since the prefix a document stored can differ from the font's; that
-    /// holds only once the family is known, not in a search of every family.
-    fn named_instance(&mut self, family: &str, faces: &[FaceInfo], ps: &str, mode: NameMatch) -> Option<(usize, Vec<(String, f32)>)> {
-        let literal = mode == NameMatch::Literal;
-        let by_subfamily = mode == NameMatch::LooseBySubfamily;
-        let key = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || (literal && *c == '-')).map(|c| c.to_ascii_lowercase()).collect::<String>();
-        let wanted = key(ps);
-        let wanted_style = ps.split_once('-').map(|(_, s)| key(s));
-        let join = if literal { "-" } else { "" };
-        let info = self.family_info(family)?;
-        for (index, face) in info.fonts().iter().enumerate() {
-            if faces.get(index).is_none_or(|f| f.axes.is_empty()) {
+        let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
+        if !self.needs_variable_face(s)
+            && let Some(face) = faces
+                .iter()
+                .filter(|f| f.axes.is_empty() && f.italic == s.italic && f.weight.round() as u16 == s.weight)
+                .min_by_key(|f| (requested_style.is_some_and(|name| !f.style.eq_ignore_ascii_case(name)), !f.style.eq_ignore_ascii_case("Regular")))
+            && face.postscript_name.is_some()
+        {
+            return face.postscript_name.clone();
+        }
+        if faces.iter().all(|f| f.axes.is_empty()) {
+            return None;
+        }
+        let axis_matches = |a: f32, b: f32| (f64::from(a) * 65536.0).round() == (f64::from(b) * 65536.0).round();
+        let effective = |tag: &str, min: f32, default: f32, max: f32| {
+            if !min.is_finite() || !max.is_finite() || min > max {
+                return default;
+            }
+            let v = s.variations.iter().find(|v| v.axis == tag).map(|v| v.value).unwrap_or_else(|| match tag {
+                "wght" => f32::from(s.weight),
+                "ital" if s.italic => max,
+                _ => default,
+            });
+            let d = default.clamp(min, max);
+            if v.is_finite() { v.clamp(min, max) } else { d }
+        };
+        let weight_matches = |face: &FaceInfo| face.axes.iter().any(|(tag, ..)| tag == "wght") || face.weight.round() as u16 == s.weight;
+        if let Some(inst) = self
+            .known_named_instances(&s.font_family)
+            .into_iter()
+            .filter(|inst| {
+                if inst.italic != s.italic {
+                    return false;
+                }
+                let Some(face) = faces.get(inst.face_index) else { return false };
+                if !weight_matches(face) {
+                    return false;
+                }
+                face.axes.iter().all(|(tag, min, default, max)| {
+                    if tag == "opsz" && !s.variations.iter().any(|v| v.axis == "opsz") {
+                        return true;
+                    }
+                    let coord = inst.axes.iter().find(|(t, _)| t == tag).map_or(*default, |(_, v)| *v);
+                    axis_matches(effective(tag, *min, *default, *max), coord)
+                })
+            })
+            .min_by_key(|inst| (requested_style.is_some_and(|name| !inst.style.eq_ignore_ascii_case(name)), !inst.style.eq_ignore_ascii_case("Regular")))
+            && inst.postscript_name.is_some()
+        {
+            return inst.postscript_name;
+        }
+        for face in &faces {
+            if face.axes.is_empty() || !weight_matches(face) || face.italic != s.italic {
                 continue;
             }
-            let Some(blob) = face.load(Some(&mut self.fcx.source_cache)) else { continue };
-            let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), face.index()) else { continue };
-            let name = |id: StringId| font.localized_strings(id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty());
-            let prefix = name(StringId::VARIATIONS_POSTSCRIPT_NAME_PREFIX)
-                .or_else(|| name(StringId::TYPOGRAPHIC_FAMILY_NAME))
-                .or_else(|| name(StringId::FAMILY_NAME))
-                .unwrap_or_default();
-            for instance in font.named_instances().iter() {
-                let subfamily = name(instance.subfamily_name_id()).unwrap_or_default();
-                let own = instance.postscript_name_id().and_then(name);
-                let matches = match own {
-                    Some(own) => key(&own) == wanted,
-                    None => {
-                        format!("{}{join}{}", key(&prefix), key(&subfamily)) == wanted
-                            || (by_subfamily && !subfamily.is_empty() && wanted_style.as_deref() == Some(key(&subfamily).as_str()))
-                    }
+            let coords = || face.axes.iter().map(|(tag, min, default, max)| (tag.as_str(), effective(tag, *min, *default, *max), *default));
+            if coords().all(|(_, v, default)| axis_matches(v, default)) {
+                if face.postscript_name.is_some() {
+                    return face.postscript_name.clone();
+                }
+            } else {
+                let unique = faces.iter().filter(|f| f.variation_prefix == face.variation_prefix).count() == 1;
+                let custom = if unique {
+                    face.variation_postscript(
+                        coords().filter(|(tag, v, d)| !axis_matches(*v, *d) || s.variations.iter().any(|axis| axis.axis == *tag)).map(|(tag, v, _)| (tag, v)),
+                    )
+                } else {
+                    None
                 };
-                if matches {
-                    let axes = font.axes().iter().map(|a| a.tag().to_string()).zip(instance.user_coords()).collect();
-                    return Some((index, axes));
+                if let Some(ps) = custom.or_else(|| face.postscript_name.clone()) {
+                    return Some(ps);
                 }
             }
         }
         None
     }
-
     /// Finds a face by PostScript name (as stored in PSD files): exact match by reading the
     /// `name` table of candidate faces, else a heuristic split (`Arial-BoldMT` → Arial, 700).
     pub fn resolve_postscript(&mut self, ps: &str) -> ResolvedFont {
@@ -1358,11 +1514,28 @@ impl FontDb {
         r
     }
 
-    /// The installed face whose PostScript name is `ps`, else the named instance of an installed
-    /// variable face that `ps` names. A PSD stores an instance's name as the font derives it,
-    /// with the variations prefix (name 25) the font declares: Google Fonts' variable fonts with an
-    /// italic companion give "JosefinSansRoman-Bold" for the family "Josefin Sans", which no face
-    /// has and the guessed family "Josefin Sans Roman" misses (#11527, #10265).
+    /// [`Self::resolve_postscript`], applying only the `variations` axes supported by the resolved
+    /// exact face. Static faces and heuristic (non-exact) recoveries keep their own weight and slant.
+    pub fn resolve_postscript_with_variations(&mut self, ps: &str, variations: &[FontVariation]) -> ResolvedFont {
+        let resolved = self.resolve_postscript(ps);
+        if !resolved.exact || variations.is_empty() {
+            return resolved;
+        }
+        let faces = self.faces(&resolved.family);
+        let owner = faces
+            .iter()
+            .find(|f| f.postscript_name.as_deref() == Some(ps))
+            .or_else(|| self.instance_by_postscript(&resolved.family, ps).and_then(|inst| faces.get(inst.face_index)));
+        let Some(face) = owner.filter(|f| !f.axes.is_empty()) else {
+            return resolved;
+        };
+        let supported: Vec<FontVariation> = variations.iter().filter(|v| face.axes.iter().any(|(tag, ..)| tag == &v.axis)).cloned().collect();
+        resolved.with_variations(&supported)
+    }
+
+    /// The installed face whose PostScript name is `ps`, else the named or coordinate instance of
+    /// an installed variable face that `ps` names. Literal face names across every family always
+    /// take precedence over named instances, which take precedence over generated coordinate names.
     fn find_exact(&mut self, ps: &str, family_guess: &str) -> Option<ResolvedFont> {
         let first_word = family_guess.split(' ').next().unwrap_or(family_guess).to_lowercase();
         let mut candidates = self.families();
@@ -1380,38 +1553,50 @@ impl FontDb {
         // A static face named exactly wins over an instance, so instances are searched after. A
         // name that matches literally in any family wins over one that matches only once
         // punctuation is dropped, which another installed family can also satisfy.
-        for mode in [NameMatch::Literal, NameMatch::Loose] {
-            for fam in &candidates {
-                let faces = self.faces(fam);
-                if faces.iter().all(|f| f.axes.is_empty()) {
-                    continue;
+        let literal_key = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').map(|c| c.to_ascii_lowercase()).collect::<String>();
+        let loose_key = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
+        let wanted_literal = literal_key(ps);
+        let wanted_loose = loose_key(ps);
+        if !wanted_loose.is_empty() {
+            for literal in [true, false] {
+                for fam in &candidates {
+                    if self.faces(fam).iter().all(|f| f.axes.is_empty()) {
+                        continue;
+                    }
+                    let instances = self.named_instances(fam);
+                    let matched = if literal {
+                        instances
+                            .iter()
+                            .find(|i| i.postscript_name.as_deref() == Some(ps))
+                            .or_else(|| instances.iter().find(|i| i.postscript_name.as_deref().is_some_and(|n| literal_key(n) == wanted_literal)))
+                    } else {
+                        instances.iter().find(|i| i.postscript_name.as_deref().is_some_and(|n| loose_key(n) == wanted_loose))
+                    };
+                    if let Some(inst) = matched {
+                        return Some(ResolvedFont { family: fam.clone(), weight: inst.weight.round() as u16, italic: inst.italic, exact: true });
+                    }
                 }
-                let Some((index, axes)) = self.named_instance(fam, &faces, ps, mode) else { continue };
-                let Some(face) = faces.get(index) else { continue };
-                let axis = |tag: &str| axes.iter().find(|(a, _)| a == tag).map(|(_, v)| *v);
-                let weight = axis("wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16;
-                let italic = face.italic || axis("ital").is_some_and(|v| v >= 0.5) || axis("slnt").is_some_and(|v| v != 0.0);
-                return Some(ResolvedFont { family: face.family.clone(), weight, italic, exact: true });
+            }
+        }
+        // Coordinate-encoded TN #5902 names are resolved only after every family's literal face
+        // and named-instance PostScript names have been checked, matching the cache order.
+        if let Some(custom) = VariationName::parse(ps) {
+            for fam in &candidates {
+                if let Some(face) = self.faces(fam).into_iter().find(|f| custom.matches(f)) {
+                    return Some(
+                        ResolvedFont { family: fam.clone(), weight: face.weight.round() as u16, italic: face.italic, exact: true }
+                            .with_variations(&custom.axes),
+                    );
+                }
             }
         }
         None
     }
 }
 
-/// How [`FontDb::named_instance`] compares a PostScript name with an instance's.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NameMatch {
-    /// Ignoring case but keeping the hyphen.
-    Literal,
-    /// Ignoring case and punctuation.
-    Loose,
-    /// [`NameMatch::Loose`], and the subfamily alone matches the part after the first hyphen.
-    LooseBySubfamily,
-}
-
 /// Maximum faces and cumulative variation axes admitted from a single font blob.
 const MAX_COLLECTION_FACES: usize = 256;
-const MAX_COLLECTION_AXES: usize = 4096;
+pub(crate) const MAX_COLLECTION_AXES: usize = 4096;
 
 /// Validates `blob` before handing it to `fontique`, deduplicating repeated TTC table-directory
 /// offsets and rejecting collections with excessive faces or variation axes.
@@ -1599,6 +1784,9 @@ fn split_trailing_style(ps: &str) -> (&str, &str) {
 
 /// Heuristic PostScript-name split: `MyriadPro-BoldIt` → ("Myriad Pro", 700, italic).
 pub fn guess_from_postscript(ps: &str) -> ResolvedFont {
+    if let Some(name) = VariationName::parse(ps) {
+        return guess_from_postscript(name.prefix).with_variations(&name.axes);
+    }
     // A vendor or family name may contain hyphens; start with the final face suffix.
     let (mut pro, mut style) = ps.rsplit_once('-').unwrap_or_else(|| split_trailing_style(ps));
     // Keep compound style suffixes the old heuristic understood, such as Bold-It.

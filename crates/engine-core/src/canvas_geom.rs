@@ -78,9 +78,11 @@ fn retag_text(dpi: f32, t: &mut TextLayer) {
         return;
     }
     photocraft_text::psd::restore_dynamic_text(t);
-    let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let layout = eng.layout(t, dpi);
-    t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, layout.bounds()).map(Arc::new);
+    let bounds = {
+        let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        eng.layout(t, dpi).bounds()
+    };
+    t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, bounds).map(Arc::new);
 }
 
 /// Sets the document resolution keeping every type layer's size in pixels, as Photoshop does (its

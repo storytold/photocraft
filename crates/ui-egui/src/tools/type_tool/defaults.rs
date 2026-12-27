@@ -100,7 +100,14 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
         {
             continue;
         }
-        if photocraft_engine::type_cmds::apply_char_props(&mut c, &one) | photocraft_engine::type_cmds::apply_para_props(&mut para, &one) {
+        // Checking the shape of saved axes needs no installed face. Applying an axis edit
+        // would resolve the font on the UI thread while the system scan is still running.
+        let recognized = if key == "variations" {
+            value.is_object()
+        } else {
+            photocraft_engine::type_cmds::apply_char_props(&mut c, &one) | photocraft_engine::type_cmds::apply_para_props(&mut para, &one)
+        };
+        if recognized {
             p[key] = value.clone();
         }
     }
@@ -311,6 +318,7 @@ fn default_styles_with(app: &PhotocraftApp, find_font: bool) -> (photocraft_doc:
         if let Some(p) = p.as_object_mut() {
             p.remove("font");
             p.remove("fontStyle");
+            p.remove("variations");
         }
     }
     photocraft_engine::type_cmds::apply_char_props(&mut c, &p);
