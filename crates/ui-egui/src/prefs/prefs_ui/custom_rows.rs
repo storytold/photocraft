@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex};
 
 use super::fields::{
     AUTOSAVE, AUTOSAVE_MINUTES, HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS,
-    RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, SAVE_IN_BACKGROUND, choice_label,
+    RESET_WARNING_DIALOGS_ROW, RESTORE_DEFAULT_WORKSPACES_ROW, RICH_TOOLTIPS, SAVE_IN_BACKGROUND, choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
@@ -219,6 +219,14 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                     }
                     if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
                         ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+                    }
+                });
+            }
+            RESTORE_DEFAULT_WORKSPACES_ROW => {
+                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                    let tip = tl!("Lists the built-in workspaces you deleted again.");
+                    if Button::new(tl!("Restore Default Workspaces")).tooltip(tip).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(restore_default_workspaces_id(), true));
                     }
                 });
             }
@@ -487,6 +495,10 @@ fn rich_tooltips_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 
 pub(super) fn reset_warning_dialogs_id() -> egui::Id {
     egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
+}
+
+pub(super) fn restore_default_workspaces_id() -> egui::Id {
+    egui::Id::unique(RESTORE_DEFAULT_WORKSPACES_ROW)
 }
 
 pub(super) fn reset_preferences_on_quit_id() -> egui::Id {

@@ -80,6 +80,8 @@ fn adopt_merged(app: &mut PhotocraftApp, merged: photocraft_engine::prefs::Saved
     crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
     app.prefs_rt.saved_rev = app.session.prefs.rev();
     crate::workspace_ui::settle_merged_toolbar(app, previous_toolbar);
+    // What this drops of a deleted workspace is a change of this window too.
+    crate::workspace_ui::adopt_deleted(app);
 }
 
 /// Saves the preferences through the store: hands over a change, ticks the store (its debounce and

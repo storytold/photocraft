@@ -758,6 +758,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::perf_report::answer,
     crate::actions::library::answer,
     crate::workspace_ui::answer_reset_par,
+    crate::workspace_ui::answer_delete,
     crate::workspace_ui::answer_replace,
 ];
 
