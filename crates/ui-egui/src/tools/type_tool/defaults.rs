@@ -371,6 +371,17 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     }
 }
 
+/// Reset Character with no type to format (#32336): the character settings of new type go back to the tool's defaults,
+/// and no document changes. The tool's size, which a reset type layer gets too, stays, and so do the language, the
+/// colour and the paragraph settings.
+pub(super) fn reset_character_defaults(app: &mut PhotocraftApp) {
+    app.ui.type_insertion_style = None;
+    let fresh = crate::state::ToolOptions::default();
+    let o = &mut app.ui.tool_options;
+    (o.type_font, o.type_style, o.type_aa) = (fresh.type_font, fresh.type_style, fresh.type_aa);
+    o.type_style_defaults.retain(|key, value| key == "language" || is_paragraph_setting(key, value));
+}
+
 /// A toggle uses dedicated fields for ligatures and the feature map for the other tags.
 pub(super) fn opentype_props(tag: &str, on: bool) -> serde_json::Value {
     match tag {
@@ -405,7 +416,11 @@ pub(crate) fn remember_opentype_result(app: &mut PhotocraftApp, result: &serde_j
 fn kept_for_new_type(key: &str, value: &serde_json::Value) -> bool {
     !matches!(key, "color" | "metricsAsShown" | "leadingBy" | "baselineShiftBy" | "trackingBy")
         && !(key == "verticalScale" && value.as_f64() == Some(0.0))
-        && !photocraft_engine::type_cmds::apply_para_props(&mut photocraft_doc::text::ParagraphStyle::default(), &json!({ (key): value }))
+        && !is_paragraph_setting(key, value)
+}
+
+fn is_paragraph_setting(key: &str, value: &serde_json::Value) -> bool {
+    photocraft_engine::type_cmds::apply_para_props(&mut photocraft_doc::text::ParagraphStyle::default(), &json!({ (key): value }))
 }
 
 /// The character settings a change gave a type target also become the Type tool's, so the next
@@ -441,6 +456,23 @@ pub(super) fn apply_to_layers(app: &mut PhotocraftApp, props: serde_json::Value,
         remember_character_settings(app, &props);
         return;
     }
+    // So is a size (#34075).
+    if insertion_style::set_size(app, &props) {
+        // No command runs here to end an earlier refusal's status, as a `type.setStyle` that succeeds would.
+        if app.ui.status_error {
+            app.ui.status.clear();
+            app.ui.status_error = false;
+        }
+        // A size the layer cannot store, here the caret's own set back, is no size for new type either.
+        let size = props.get("size").and_then(serde_json::Value::as_f64);
+        if size.is_none_or(|size| photocraft_engine::type_cmds::check_size_tracking(&json!({ "size": size })).is_ok()) {
+            if let Some(size) = size {
+                super::options_bar::remember_size_choice(app, size as f32);
+            }
+            remember_character_settings(app, &props);
+        }
+        return;
+    }
     if formatting_params(app).is_none() {
         app.ui.type_insertion_style = None;
         apply_defaults(app, &props);
@@ -470,7 +502,10 @@ fn apply_to_layers_result(
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    app.run("type.setStyle", p)?;
+    if let Err(refused) = app.run("type.setStyle", p) {
+        app.ui.type_insertion_style = kept;
+        return Err(refused);
+    }
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
         super::options_bar::remember_size_choice(app, size as f32);
     }

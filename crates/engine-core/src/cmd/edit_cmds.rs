@@ -27,15 +27,24 @@ pub fn clip_from_svg(bytes: &[u8]) -> Result<Clip> {
 }
 
 /// Photoshop's layer-based copy (CC 2018 on): with no selection, Copy takes the active layer
-/// whole when it is a smart object (#2428), a type or shape layer, or a group (its whole subtree)
-/// (#2670), so Paste recreates it instead of its pixels. Fill and adjustment layers have no
-/// pixels of their own, so they are taken whole too rather than refused (#2344). Pixel layers
-/// still copy their pixels; several selected layers are [`multi_copy_ids`].
+/// whole, whatever its kind: a smart object (#2428), a type or shape layer, a group with its
+/// whole subtree (#2670), a fill or adjustment layer (#2344) or a pixel layer (#29629), so Paste
+/// recreates it instead of its pixels. Several selected layers are [`multi_copy_ids`].
 fn takes_whole(d: &crate::DocState, id: LayerId) -> bool {
-    d.doc.selection.is_none()
-        && d.selected_layers().len() <= 1
-        && crate::layer_copy_cmds::layered(d.doc.mode)
-        && d.doc.layer(id).is_some_and(|l| !matches!(l.content, LayerContent::Raster(_)))
+    d.doc.selection.is_none() && d.selected_layers().len() <= 1 && crate::layer_copy_cmds::layered(d.doc.mode) && d.doc.layer(id).is_some()
+}
+
+/// Whether `clip` is one pixel layer taken whole ([`takes_whole`]). The clip holds its pixels within
+/// the canvas too: it is placed by them, as copied pixels are, and Paste Into / Outside, masks and
+/// channels take them instead of the layer (#29629).
+pub(crate) fn whole_pixel_layer(clip: &Clip) -> bool {
+    matches!(clip.layers.as_deref().map(|copies| copies.layers.as_slice()), Some([only]) if matches!(only.content, LayerContent::Raster(_)))
+}
+
+/// Whether `clip` holds whole layers that are placed as layers, not as their pixels
+/// ([`whole_pixel_layer`]).
+pub(crate) fn placed_as_layers(clip: &Clip) -> bool {
+    clip.layers.is_some() && !whole_pixel_layer(clip)
 }
 
 /// A scratch document in the source's colour, to hold copied layers.
@@ -89,9 +98,12 @@ pub(crate) fn copy_linked_sources(source: &Document, copies: &mut Document) -> R
 }
 
 /// The layer Copy takes whole ([`takes_whole`]): a scratch document in the source's colour
-/// holding it.
+/// holding it. The Background becomes a normal, unlocked layer that keeps its name (#29629).
 fn whole_layer(d: &crate::DocState, id: LayerId) -> Option<Box<Document>> {
-    let l = copied_layer(&d.doc, id, &[id]).filter(|_| takes_whole(d, id))?;
+    let mut l = copied_layer(&d.doc, id, &[id]).filter(|_| takes_whole(d, id))?;
+    if d.doc.is_background(id) {
+        l.locks = Default::default();
+    }
     let mut copies = scratch_doc(&d.doc);
     copies.layers.push(l);
     // A group taken out of an artboard keeps the frame its effects have there (#26256).
@@ -244,7 +256,17 @@ fn lift_checked(src: &Surface, sel: Option<&Surface>, canvas: Rect, check: &dyn 
     };
     let mut out = Surface::new(with_alpha);
     if area.is_empty() {
-        return Ok(Clip { svg: None, components: None, surface: out, bounds: Rect::EMPTY, layers: None, resolution: None, source: None, board: None });
+        return Ok(Clip {
+            svg: None,
+            components: None,
+            surface: out,
+            bounds: Rect::EMPTY,
+            layers: None,
+            resolution: None,
+            source: None,
+            board: None,
+            canvas: None,
+        });
     }
     // Only the selected area is read: converting the whole layer (a 24 MP Background gaining
     // alpha) cost about a second per Layer via Copy (#668).
@@ -296,7 +318,7 @@ fn lift_checked(src: &Surface, sel: Option<&Surface>, canvas: Rect, check: &dyn 
     out.put_tiles(shared);
     out.prune();
     let bounds = out.content_bounds();
-    Ok(Clip { svg: None, components: None, surface: out, bounds, layers: None, resolution: None, source: None, board: None })
+    Ok(Clip { svg: None, components: None, surface: out, bounds, layers: None, resolution: None, source: None, board: None, canvas: None })
 }
 
 /// [`lift`] over one rectangle: `src`'s pixels with alpha (`n` channels), the selection
@@ -394,9 +416,13 @@ fn copy(s: &mut Session, merged: bool, what: &'static str) -> Result<Value> {
     )
 }
 
-/// [`copy`] on the calling thread, for Cut, which clears the pixels right after.
+/// [`copy`] on the calling thread, for Cut, which clears the pixels right after. Cut takes a pixel
+/// layer's pixels, not the layer, which stays.
 fn copy_now(s: &mut Session) -> Result<Value> {
-    let clip = plan_copy(s, false, "Cut")?.0(&|| Ok(()))?;
+    let mut clip = plan_copy(s, false, "Cut")?.0(&|| Ok(()))?;
+    if whole_pixel_layer(&clip) {
+        clip.layers = None;
+    }
     Ok(install_clip(s, clip))
 }
 
@@ -440,6 +466,80 @@ fn marquee_bounds(mask: &Surface, canvas: Rect, pixels: Rect, check: &dyn Fn() -
 trait CopyWork: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static {}
 impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWork for F {}
 
+/// Copy's and Cut's refusal of a selection that holds only transparent pixels of the active pixel
+/// layer (#29664). The shell shows it as an alert.
+pub const EMPTY_AREA_COPY: &str = "Copy found no pixels: the selected area is empty.";
+pub const EMPTY_AREA_CUT: &str = "Cut found no pixels: the selected area is empty.";
+
+/// Whether `mask` selects, however faintly, a pixel of `src` that is not fully transparent. A
+/// transparent pixel can still store a colour, so the copied clip's bounds don't tell. A layer
+/// without alpha has no transparent pixels. A Multichannel layer has an RGB surface, so its callers
+/// leave that document mode out.
+fn selects_visible_pixel(src: &Surface, mask: &Surface, canvas: Rect, check: &dyn Fn() -> Result<()>) -> Result<bool> {
+    let fmt = src.format();
+    if !fmt.alpha {
+        return Ok(true);
+    }
+    let area = mask.content_bounds().intersect(&canvas);
+    let (n, mask_n) = (fmt.channels().max(1), mask.format().channels().max(1));
+    for tc in area.tiles() {
+        check()?;
+        let tr = tc.rect().intersect(&area);
+        if src.default_is_clear() && !src.has_tiles_in(tr) {
+            continue;
+        }
+        let pixels = crate::allocation::read_region(src, tr, "copying pixels")?;
+        let cover = crate::allocation::read_region(mask, tr, "copying pixels")?;
+        let visible = |(pixel, cover): (&[f32], &[f32])| pixel.last().is_some_and(|a| *a > 0.0) && cover.first().is_some_and(|c| *c > 0.0);
+        if pixels.chunks_exact(n).zip(cover.chunks_exact(mask_n)).any(visible) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The refusal Copy or Cut `id` gives for an area that holds only transparent pixels of the active
+/// pixel layer, judged before dispatch drops a floating selection: the pixels and selection as they
+/// are once the piece is placed ([`crate::float_cmds::displayed`], [`crate::float_cmds::selection_after_drop`]).
+/// A refused command leaves the piece floating, with no History step and the selection where it was.
+/// Without a floating piece, or for a target other than the layer's pixels (a mask, channel or
+/// colour channel), the command's own check decides.
+pub(crate) fn empty_area_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let message = match id {
+        "edit.copy" => EMPTY_AREA_COPY,
+        "edit.cut" => EMPTY_AREA_CUT,
+        _ => return Ok(()),
+    };
+    let Some(st) = s.active() else { return Ok(()) };
+    // A Multichannel document's samples are inks: it keeps the command's own check.
+    if crate::float_cmds::floating(st).is_none()
+        || st.doc.mode == ColorMode::Multichannel
+        || crate::commands::is_mask_target(p)
+        || crate::channel_cmds::is_channel_target(p)
+    {
+        return Ok(());
+    }
+    // A call that names its target (`"pixels"` too) copies it whatever the Channels panel targets; only a
+    // call that names none follows the panel.
+    if p.get("target").is_none()
+        && !matches!(
+            st.channel_view.target,
+            crate::channel_cmds::ChannelTarget::Composite | crate::channel_cmds::ChannelTarget::LayerMask | crate::channel_cmds::ChannelTarget::VectorMask
+        )
+    {
+        return Ok(());
+    }
+    if !matches!(crate::color_channels::clip_colors(s, p), Ok(None)) {
+        return Ok(());
+    }
+    let Some(doc) = crate::float_cmds::displayed(st, (0, 0)) else { return Ok(()) };
+    let Some(mask) = crate::float_cmds::selection_after_drop(st) else { return Ok(()) };
+    let Some(layer) = st.active_layer.and_then(|l| doc.layer(l)) else { return Ok(()) };
+    let LayerContent::Raster(_) = &layer.content else { return Ok(()) };
+    let Some(surface) = layer.surface() else { return Ok(()) };
+    if selects_visible_pixel(surface, &mask, doc.bounds(), &|| Ok(()))? { Ok(()) } else { Err(EngineError::Other(message.into())) }
+}
+
 /// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
 /// and builds the clip, on any thread.
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
@@ -450,6 +550,13 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
     let canvas = d.doc.bounds();
     let selection = d.doc.selection.clone();
     let raster = merged || matches!(d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    // Copy Merged, a copy without a selection and other kinds of layers keep the general message.
+    // A Multichannel document's samples are inks: it keeps that message too.
+    let empty_area = (raster && !merged && selection.is_some() && d.doc.mode != ColorMode::Multichannel).then_some(if what == "Cut" {
+        EMPTY_AREA_CUT
+    } else {
+        EMPTY_AREA_COPY
+    });
     let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
     let (source, layers, pick) = if merged {
         let boards = d.doc.artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
@@ -483,6 +590,7 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
         (CopySource::Layer(_), Some(m)) => rect_pixels(coarse_extent(m, canvas)),
         (CopySource::Layer(surf), None) => rect_pixels(coarse_extent(surf, canvas)),
     };
+    let source_canvas = (!d.doc.has_artboards()).then_some(canvas);
     let work = move |check: &dyn Fn() -> Result<()>| {
         let clip = match source {
             CopySource::Merged(doc) => {
@@ -490,7 +598,14 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
                 check()?;
                 lift_checked(&flat, selection.as_ref(), canvas, check)?
             }
-            CopySource::Layer(surf) => Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? },
+            CopySource::Layer(surf) => {
+                if let (Some(refusal), Some(mask)) = (empty_area, &selection)
+                    && !selects_visible_pixel(&surf, mask, canvas, check)?
+                {
+                    return Err(EngineError::Other(refusal.into()));
+                }
+                Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? }
+            }
             CopySource::Shown(shown) => {
                 let flat = merged_surface(&shown, what)?;
                 check()?;
@@ -514,7 +629,7 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
             Some(mask) if raster => marquee_bounds(mask, canvas, clip.bounds, check)?,
             _ => clip.bounds,
         };
-        Ok(Clip { bounds, resolution: Some(resolution), source: Some(doc_id), board, ..clip })
+        Ok(Clip { bounds, resolution: Some(resolution), source: Some(doc_id), board, canvas: source_canvas, ..clip })
     };
     Ok((work, pixels))
 }
@@ -646,7 +761,7 @@ fn copy_mask(s: &mut Session, filter: bool) -> Result<Value> {
     }
     let b = bounds;
     let (resolution, source) = (Some(d.doc.resolution_dpi), Some(d.doc.id));
-    *s.clipboard = Some(Clip { svg: None, components: None, surface, bounds: b, layers: None, resolution, source, board: None });
+    *s.clipboard = Some(Clip { svg: None, components: None, surface, bounds: b, layers: None, resolution, source, board: None, canvas: None });
     Ok(json!({"bounds": [b.x0, b.y0, b.width(), b.height()], "target": if filter { "filterMask" } else { "mask" }}))
 }
 
@@ -714,7 +829,11 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
         super::vector_clipboard::layer_target(s)?;
     }
     crate::allocation::checkpoint("pasting pixels")?;
-    let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
+    let mut clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
+    // Paste Into / Outside take the pixels of one pixel layer copied whole (#29629); the clipboard itself stays as it is.
+    if s.paste_pixel_layer_as_pixels && whole_pixel_layer(&clip) {
+        clip.layers = None;
+    }
     let Some(d) = s.active() else {
         // Retain the existing Paste in Place path. Ordinary Paste requires a document.
         return new_from_clipboard(s);
@@ -737,15 +856,19 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let fmt = d.doc.pixel_format();
     let shift = board_shift(&clip, &d.doc, d.active_layer, p, true);
     let board = shift.map(|(_, _, b)| b);
-    let selection = if !in_place && mode.is_none() && clip.layers.is_none() && clip.svg.is_none() {
+    let selection = if !in_place && mode.is_none() && !placed_as_layers(&clip) && clip.svg.is_none() {
         d.doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
     } else {
         None
     };
-    let (dx, dy) = shift.map(|(dx, dy, _)| (dx, dy)).unwrap_or_else(|| {
-        let painted = clip.source == Some(d.doc.id);
-        paste_offset(&clip, d.doc.id, canvas, p, in_place, selection, painted)
-    });
+    let (dx, dy) = match shift {
+        Some((dx, dy, _)) => (dx, dy),
+        None if in_place => in_place_offset(&clip, &d.doc),
+        None => {
+            let painted = clip.source == Some(d.doc.id);
+            paste_offset(&clip, d.doc.id, canvas, p, false, selection, painted)
+        }
+    };
     if mode.is_none()
         && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
     {
@@ -797,13 +920,16 @@ pub(crate) fn linked_to_land(dest: &Document, copies: &Document, verb: &str) -> 
 /// Paste of a whole copied layer ([`whole_layer`]): fresh copies (a group's children too),
 /// converted to the document's colour, moved as the pixels would be, above the active layer. A pasted smart object gets its
 /// own contents, independent of the copied one (as across documents). Moved onto `board` (see
-/// [`board_shift`]), they join it.
+/// [`board_shift`]), they join it. Only the patterns they use come along, and they keep those tiles without changing
+/// what the document's own layers show ([`crate::layer_copy_cmds::bind_copied_patterns`]).
 fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Option<LayerId>) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut copies = layers.clone();
     for l in &mut copies.layers {
         *l = l.duplicate();
     }
+    // Before the shapes are rendered for this document, which paints them with the patterns bound here.
+    crate::layer_copy_cmds::bind_copied_patterns(&mut copies, &d.doc);
     crate::layer_copy_cmds::adapt_copies(s, &mut copies, &d.doc)?;
     crate::layer_copy_cmds::translate_copies(&mut copies, &d.doc, dx, dy);
     let patterns: Vec<_> = copies.patterns.iter().filter(|pat| !d.doc.patterns.iter().any(|q| q.id == pat.id)).cloned().collect();
@@ -817,7 +943,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         _ => "Paste",
     };
     let (id, pasted) = s.edit(label, |doc, active| {
-        doc.patterns.extend(patterns);
+        crate::layer_copy_cmds::add_landed_patterns(doc, patterns);
         crate::layer_copy_cmds::land_text_styles(doc, styles);
         doc.metadata.psd_global_blocks.extend(linked);
         // The first pasted layer goes where a new layer would; the rest stack above it.
@@ -849,9 +975,10 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
 
 /// [`paste_offset`] for a paste into a channel, a mask or the Quick Mask of `doc`: the painted
 /// pixels go onto the centre of the active selection, also when they come from another document
-/// (#29308). An explicit `center`, Paste in Place and a copied whole layer are placed without it.
+/// (#29308). An explicit `center`, Paste in Place and copied whole layers other than one pixel layer
+/// are placed without it.
 pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_place: bool) -> (i32, i32) {
-    let selection = if p.get("center").is_none() && clip.layers.is_none() && clip.svg.is_none() {
+    let selection = if p.get("center").is_none() && !placed_as_layers(clip) && clip.svg.is_none() {
         doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
     } else {
         None
@@ -859,8 +986,9 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
     paste_offset(clip, doc.id, doc.bounds(), p, in_place, selection, true)
 }
 
-/// How far a paste moves the clipboard pixels: not at all in place (or when they lie on the
-/// canvas and no `center` is given), else onto `center` (the view centre from the UI) or the
+/// How far a paste moves the clipboard pixels: not at all in place (a mask or channel; layers go
+/// through [`in_place_offset`]), or when they lie on the
+/// canvas and no `center` is given, else onto `center` (the view centre from the UI) or the
 /// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
 /// skips that, for Paste Into / Outside a selection with a mask or channel targeted, around an
@@ -883,7 +1011,7 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
     let mut b = clip.bounds;
     if painted && selection.is_some() {
         b = clip.surface.covered_bounds();
-    } else if clamp && clip.source.is_some() && clip.layers.is_none() && (b.width() > canvas.width() || b.height() > canvas.height()) {
+    } else if clamp && clip.source.is_some() && !placed_as_layers(clip) && (b.width() > canvas.width() || b.height() > canvas.height()) {
         // Aligning an oversized marquee to the canvas origin can hide all the ink.
         // Keep the cell alignment on each axis where the padding fits.
         let pixels = clip.surface.content_bounds();
@@ -901,6 +1029,130 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
         return (dx as i32, dy as i32);
     }
     (clamp_shift(dx, b.x0, b.x1, canvas.x0, canvas.x1), clamp_shift(dy, b.y0, b.y1, canvas.y0, canvas.y1))
+}
+
+/// How far Paste in Place moves copied pixels or a copied layer: into a document of another size,
+/// the middle keeps its fraction of the canvas width and height (#29679), without a move back onto
+/// the canvas. Not at all in the document they were copied in, where the documents also differ in
+/// resolution or have artboards, or for several layers.
+fn in_place_offset(clip: &Clip, doc: &Document) -> (i32, i32) {
+    let to = doc.bounds();
+    let elsewhere = clip.source.is_some_and(|source| source != doc.id);
+    // A PNG stores whole pixels per metre, so its 72 ppi reads as 72.009.
+    let same_scale = clip.resolution.is_some_and(|ppi| (ppi - doc.resolution_dpi).abs() < 0.05) && !doc.has_artboards();
+    let one = clip.layers.as_ref().is_none_or(|copied| copied.layers.len() == 1);
+    let Some(from) = clip.canvas.filter(|from| *from != to && elsewhere && same_scale && one) else { return (0, 0) };
+    // The painted pixels count, not the empty border of the selection they were copied with. Around
+    // them the copy keeps the colour of clear pixels, which does not count either. A layer copied
+    // whole (`takes_whole`) is pasted with what lies beyond the canvas, which `surface` leaves out,
+    // and for a shape its cache too; a group counts with the layers it holds, measured the same
+    // way, as its own surface is the composite cut at the canvas. Only modes with layers take it
+    // whole.
+    let whole = clip
+        .layers
+        .as_deref()
+        .filter(|_| crate::layer_copy_cmds::layered(doc.mode))
+        .and_then(|copied| copied.layers.first().map(|layer| whole_layer_bounds(layer, copied)));
+    let b = whole.filter(|b| !b.is_empty()).unwrap_or_else(|| clip.surface.covered_bounds());
+    if b.is_empty() {
+        return (0, 0);
+    }
+    (scaled_shift(b.x0, b.x1, from.width(), to.width()), scaled_shift(b.y0, b.y1, from.height(), to.height()))
+}
+
+/// The painted bounds of a layer copied whole, with what lies beyond the canvas: a shape from its
+/// path, stroke and feather ([`crate::damage::shape_pixel_bounds`]; its cache ends at the canvas),
+/// a group from what its visible layers show (see below), a frame from its own edges, any other
+/// layer from its surface, and one without pixels (a fill, an adjustment) from what its pixel or vector mask shows.
+/// Empty when nothing is found, and then the clipboard pixels are measured. A shape that shows
+/// everywhere has no extent of its own: alone it leaves the measure to the clipboard pixels, in a
+/// group it counts with its cache.
+///
+/// A group is measured by what it shows, as its own surface (the composite) would be, but with the
+/// parts beyond the canvas: each visible layer in it is limited to where its enabled layer mask
+/// and vector mask show anything ([`mask_limit`]), a clipped layer to its clipping base, and the
+/// union to the group's own masks. A fill layer in a group shows the canvas, so it counts by its
+/// mask within the canvas; an adjustment layer shows nothing of its own.
+fn whole_layer_bounds(layer: &Layer, copied: &Document) -> Rect {
+    fn bounds(layer: &Layer, copied: &Document, in_group: bool) -> Rect {
+        if let Some(frame) = &layer.frame {
+            return frame.bounds();
+        }
+        let canvas = copied.bounds();
+        let content = match &layer.content {
+            LayerContent::Shape(shape) => crate::damage::shape_pixel_bounds(shape, copied, copied.depth)
+                .or_else(|| in_group.then(|| layer.surface().map(Surface::covered_bounds)).flatten())
+                .unwrap_or(Rect::EMPTY),
+            LayerContent::Group(group) => {
+                // Bottom to top: a clipped layer shows only within the base below it, the nearest
+                // layer that is not clipped. Over a hidden base it shows nothing.
+                let mut base: Option<Rect> = None;
+                let mut all = Rect::EMPTY;
+                for child in &group.children {
+                    let own = if child.visible { bounds(child, copied, true) } else { Rect::EMPTY };
+                    let shown = match base.filter(|_| child.clipped) {
+                        Some(base) => own.intersect(&base),
+                        None => own,
+                    };
+                    if !child.clipped {
+                        // An adjustment layer shows nothing itself, but what clips to it shows
+                        // wherever its mask lets the adjustment through.
+                        base = Some(match (&child.content, child.visible) {
+                            (_, false) => Rect::EMPTY,
+                            (LayerContent::Adjustment(_), true) => limited(canvas, mask_limit(child)),
+                            _ => own,
+                        });
+                    }
+                    all = all.union(&shown);
+                }
+                all
+            }
+            // A fill shows the canvas; alone, only its mask tells where it went.
+            LayerContent::Fill(_) if in_group => canvas,
+            _ => layer.surface().map_or(Rect::EMPTY, Surface::covered_bounds),
+        };
+        if in_group || layer.is_group() {
+            return limited(content, mask_limit(layer));
+        }
+        // A layer without pixels (a fill, an adjustment) has the extent of its masks, a pixel mask
+        // or a vector mask; masks that show everywhere give it none.
+        if content.is_empty() { mask_limit(layer).unwrap_or(content) } else { content }
+    }
+    bounds(layer, copied, false)
+}
+
+/// `bounds` cut to `limit`, when there is one.
+fn limited(bounds: Rect, limit: Option<Rect>) -> Rect {
+    limit.map_or(bounds, |limit| bounds.intersect(&limit))
+}
+
+/// Where a layer's enabled masks can show anything, with their feather: the area of a pixel mask
+/// that hides what it was not painted on (at full density; below that it hides nothing completely)
+/// and of a vector mask that hides everything far from its path. None when neither limits the
+/// layer.
+fn mask_limit(layer: &Layer) -> Option<Rect> {
+    let pixel = layer
+        .mask
+        .as_ref()
+        .filter(|mask| mask.enabled && mask.density >= 1.0 && mask.surface.default_pixel().iter().all(|&v| v == 0.0))
+        .map(|mask| photocraft_vector::feather::grow(mask.surface.content_bounds(), photocraft_compose::masks::feather_sigma(mask.feather)));
+    let vector = layer.vector_mask.as_ref().filter(|mask| mask.enabled && mask.density >= 1.0).filter(|mask| {
+        let far = Rect::from_xywh(-1_000_000, -1_000_000, 1, 1);
+        photocraft_vector::CompiledVectorMask::new(mask).render_sequential(far).first().is_some_and(|&v| v <= 0.0)
+    });
+    let vector = vector.map(|mask| photocraft_vector::feather::path_area(&mask.path, photocraft_compose::masks::feather_sigma(mask.feather)));
+    match (pixel, vector) {
+        (Some(a), Some(b)) => Some(a.intersect(&b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// [`in_place_offset`] of the span `b0..b1` along one axis; the new edge's fraction is cut off
+/// towards zero, as the reference application does.
+fn scaled_shift(b0: i32, b1: i32, from: u32, to: u32) -> i32 {
+    let half = (f64::from(b1) - f64::from(b0)) / 2.0;
+    let edge = mid(b0, b1) * f64::from(to) / f64::from(from.max(1)) - half;
+    (edge as i32).saturating_sub(b0)
 }
 
 /// The midpoint of `a..b`, each edge converted before adding so extreme coordinates can't overflow.
@@ -2004,6 +2256,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "edit_copy_whole_pixel_layer_tests.rs"]
+mod edit_copy_whole_pixel_layer_tests;
+
+#[cfg(test)]
 #[path = "edit_paste_history_name_tests.rs"]
 mod edit_paste_history_name_tests;
 
@@ -2021,6 +2277,10 @@ mod edit_cut_channel_tests;
 #[cfg(test)]
 #[path = "flatten_history_match_tests.rs"]
 mod flatten_history_match_tests;
+
+#[cfg(test)]
+#[path = "edit_paste_in_place_canvas_size_tests.rs"]
+mod edit_paste_in_place_canvas_size_tests;
 
 #[cfg(test)]
 #[path = "layer_via_copy_locked_tests.rs"]

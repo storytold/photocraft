@@ -6,6 +6,8 @@ use craft::keymap::Mods;
 
 use super::options::draws_path;
 use super::{Color32, PhotocraftApp, Tool, Value, json, paint_param};
+use crate::direct_select::PathRef;
+use crate::shape_controls::AddedComponent;
 use crate::state::ToolOptions;
 
 pub fn is_shape_tool(t: Tool) -> bool {
@@ -308,8 +310,11 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         path.subpaths.extend(outline.subpaths);
         // The first component of a path always combines; the later ones take the drag's operation.
         // ⇧ or ⌥ at an Ellipse or Line press picks it ([`path_mode_press_op`]).
+        // A Custom Shape press with ⇧ or ⌥ picks it (#33423); ⇧⌥ and the other Shape tools' presses are
+        // not measured in Path mode and keep the options bar's operation (#13366).
+        let press_op = custom_press_path_op(press).filter(|_| kind == ShapeKind::Custom && press.shift != press.alt);
         if first_new > 0
-            && let Some(op) = drag_path_op(app, kind, press)
+            && let Some(op) = press_op.or_else(|| drag_path_op(app, kind, press))
             && let Some(sp) = path.subpaths.get_mut(first_new)
         {
             sp.op = path_op_of(op);
@@ -407,12 +412,14 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         Err(e) => return report(app, e),
     };
     p["historyName"] = json!(history);
+    let mut before = 0;
     // With an operation other than New Layer the drag joins the active shape layer. The modifiers held
     // at the press ask for that operation for Line, Rectangle, Polygon, Triangle and Ellipse in Shape mode: the other
     // Shape tools' rows in the same epic are open, and Pixels mode keeps the options bar's rule.
     if let Some(op) = drag_path_op(app, kind, press)
         && let Some(id) = super::options::selected_shape(&app.session)
     {
+        before = subpath_count(app, id);
         p["addTo"] = json!(id.0);
         p["op"] = json!(op);
         // `shape.create` gives every subpath of an arrow the operation, and the rasterizer applies
@@ -439,6 +446,7 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             && let Some(params) = p.as_object_mut()
         {
             params.remove("useAlignedRendering");
+            params.insert("addHistoryName".into(), json!("Rectangle Tool"));
         }
         // Press operations use the tool's own step (#26360 for Ellipse); options-bar additions keep
         // the Add Shape label.
@@ -450,14 +458,22 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             p["addHistoryName"] = json!("Ellipse Tool");
         }
     }
-    if let Err(e) = app.run("shape.create", p) {
-        report(app, e);
+    let target = p.get("addTo").and_then(Value::as_u64);
+    match app.run("shape.create", p) {
+        Ok(_) => app.ui.added_component = target.and_then(|layer| AddedComponent::last_in(app, layer, before)),
+        Err(e) => report(app, e),
     }
+}
+
+/// How many subpaths the shape layer `id` has.
+fn subpath_count(app: &PhotocraftApp, id: photocraft_doc::LayerId) -> usize {
+    crate::direct_select::path_of(app, &PathRef::Layer(id.0)).map_or(0, |path| path.subpaths.len())
 }
 
 /// In Shape mode, the shared route uses the Line, Rectangle, Polygon, Triangle or Ellipse press operation first,
 /// then the options bar. The Custom Shape press operation ([`custom_press_path_op`], gated by
-/// [`custom_shape_press_target`]) is handled in [`finish_drag_pressed`] before this fallback.
+/// [`custom_shape_press_target`] in Shape mode; Path mode takes it for ⇧ or ⌥ alone, #33423) is handled
+/// in [`finish_drag_pressed`] before this fallback.
 /// In Path mode an Ellipse or Line press uses [`path_mode_press_op`].
 fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
     press_path_op(app, kind, press)

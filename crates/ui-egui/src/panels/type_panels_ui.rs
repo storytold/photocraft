@@ -19,6 +19,8 @@ pub(crate) mod style_options;
 pub(crate) mod styles;
 
 #[cfg(test)]
+mod glyphs_first_open_tests;
+#[cfg(test)]
 pub(crate) use spelling::close_spelling;
 pub use spelling::{SPELLING, SpellDialog, open_spelling};
 
@@ -31,8 +33,13 @@ pub struct TypePanelsUi {
     /// The selected row of the Character Styles list (0) and of the Paragraph Styles list (1).
     #[serde(skip)]
     pub style_selection: [Selection<u64>; 2],
-    /// The Glyphs panel's own family and style; `None` follows the type selection.
-    pub glyph_face: Option<(String, String)>,
+    /// The tracked source of the document the Character Styles selection was made in. A file closed and opened again keeps
+    /// its document id, not its source.
+    #[serde(skip)]
+    pub(crate) style_selection_document: Option<u64>,
+    /// The family and style chosen in the Glyphs panel during a text edit, with that edit's session.
+    #[serde(skip)]
+    pub(crate) glyph_edit_face: Option<(String, (String, String))>,
     /// The Glyphs panel's category, zoom and recent glyphs. Saved with the UI state because PhotoCraft's runtime
     /// has no craft-host `Host` to hold a setting.
     pub glyph_settings: craft::font_manager::glyphs::GlyphsPanelSettings,

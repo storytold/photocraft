@@ -274,6 +274,13 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Whether Equalize with `p` would record a smart filter under a selection. Entire Image Based On Selected Area is
+/// refused there ([`equalize`]), so its dialog opens on the selected area (#30381).
+pub fn equalize_needs_selected_area_only(s: &Session, p: &Value) -> Result<bool> {
+    let p = crate::channel_cmds::inject_target(s, "image.adjustments.equalize", p.clone());
+    Ok(s.active().is_some_and(|d| d.doc.selection.is_some()) && crate::adjust_cmds::smart_pixel_target(s, &p)?.is_some())
+}
+
 /// Histogram equalization, like Photoshop's: one CDF over the R, G and B values of
 /// the selected pixels, applied to every channel. With a selection, `selectedAreaOnly: false`
 /// applies the selection's mapping to the layer within the canvas (Photoshop's Equalize Entire
@@ -286,7 +293,7 @@ fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A smart filter's selection is its output mask, so it cannot also stand for "histogram from
     // the selection, applied to everything": refuse instead of quietly leaving the rest unchanged.
-    if whole && s.active().is_some_and(|d| d.doc.selection.is_some()) && crate::adjust_cmds::smart_pixel_target(s, p)?.is_some() {
+    if whole && equalize_needs_selected_area_only(s, p)? {
         return Err(EngineError::BadParams {
             cmd: "image.adjustments.equalize".into(),
             msg: "Equalize Entire Image Based On Selected Area is not available on a smart object yet".into(),
@@ -533,9 +540,10 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     if let Some(g) = group {
         crate::commands::check_all_unlocked(&d.doc, g)?;
     }
-    // Whole copied layers are pasted by `paste_layers`, which names some of them "Duplicate Layer" (#29650).
+    // Other whole copied layers are pasted by `paste_layers`, which names some of them "Duplicate Layer" (#29650).
+    // One whole pixel layer goes in as its pixels (#29629).
     let whole_layers =
-        s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
+        s.clipboard.as_ref().is_some_and(crate::edit_cmds::placed_as_layers) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     // The new layer's pixels stay on the canvas, as a paste's do (#29682). Not around an explicit
     // `center` or in a document with artboards, where `edit.paste` would move them between boards.
     if p.get("center").is_none()
@@ -547,7 +555,12 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     let key = step_key(s, "pasteInto");
     params["coalesce"] = json!(key);
     params["target"] = json!("pixels");
-    let r = s.execute("edit.paste", params)?;
+    // The paste takes the pixels of that layer without the clipboard being written: its revision tells
+    // whether pixels were copied since the path components or the text.
+    s.paste_pixel_layer_as_pixels = true;
+    let r = s.execute("edit.paste", params);
+    s.paste_pixel_layer_as_pixels = false;
+    let r = r?;
     let id = layer_param(s, &Value::Null)?;
     s.execute("layer.layerMask.revealAll", json!({"layer": id.0, "coalesce": key}))?;
     s.coalesce_request = Some(key);

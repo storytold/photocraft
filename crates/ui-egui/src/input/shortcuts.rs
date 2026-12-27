@@ -511,8 +511,8 @@ fn escape_keys_on(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<cra
     handle_escape_and_view_keys(app, ctx, view);
 }
 
-/// Esc (reset a rotated view, else leave full screen, else deselect), the Freeform Pen, Add and Delete Anchor
-/// Point and Path Selection Esc stages, and the `+` / `−` path operations.
+/// Esc (reset a rotated view, else leave Full Screen Mode, else deselect unless the tool keeps the selection), the
+/// Freeform Pen, Add and Delete Anchor Point and Path Selection Esc stages, and the `+` / `−` path operations.
 /// Runs last, so every state that owns Esc has already had its chance.
 fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {
     // A Properties Levels/Curves eyedropper: Esc disarms it.
@@ -520,7 +520,8 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         crate::layer_picker::cancel(app);
         return;
     }
-    // Esc with no active operation leaves Full Screen Mode, else deselects (#2674), like ⌘D.
+    // Esc with no active operation resets a rotated view, else leaves Full Screen Mode, else deselects (#2674), like
+    // ⌘D, except with the tools that keep the selection (`keeps_selection` below).
     // The key is never taken from a state that handles Esc itself: a gesture on the canvas (a
     // marquee being drawn, a Direct Selection drag on an anchor, whose release is still to come,
     // #13072), inline type, the Search panel's field, the canvas menu, the brush picker, Rotate View, any dialog
@@ -551,8 +552,9 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush, the Pencil, the Selection Brush, the Move and Content-Aware Move tools and the marquees leave the
-    // selection alone on an idle Esc, as the reference application does (#17609, #33022, #20341, #28387, #33338, #33060).
+    // The Brush, the Pencil, the Selection Brush, the Move and the Content-Aware Move tool, the marquees and the
+    // Lasso leave the selection alone on an idle Esc, as the reference application does (#17609, #33022, #20341,
+    // #28387, #33338, #33060, #34073).
     let keeps_selection = matches!(
         app.ui.tool,
         Tool::Brush
@@ -564,6 +566,7 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             | Tool::EllipseMarquee
             | Tool::SingleRowMarquee
             | Tool::SingleColumnMarquee
+            | Tool::Lasso
     );
     if !esc_taken && !keeps_selection && app.session.active().is_some_and(|st| st.doc.selection.is_some()) && crate::window_keys::take_escape(ctx) {
         if let Err(e) = app.run("select.deselect", json!({})) {

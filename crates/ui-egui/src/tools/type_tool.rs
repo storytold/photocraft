@@ -33,6 +33,7 @@ mod options_bar;
 pub(crate) use defaults::{apply_defaults, follow_anti_alias, remember_opentype_result};
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
+pub(crate) mod paragraph_menu_ui;
 mod pointer;
 mod spell_underline;
 pub mod task_bar;
@@ -126,6 +127,9 @@ fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
     let at = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(i, _)| i);
     (at(a.min(b)), at(a.max(b)))
 }
+
+#[cfg(test)]
+mod alt_drag_all_type_tools_tests;
 
 #[cfg(test)]
 mod anti_alias_follows_layer_tests;
