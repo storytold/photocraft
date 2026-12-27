@@ -99,6 +99,15 @@ fn alt_drag_opens_the_dialog_prefilled_with_the_dragged_size() {
     assert!(app.ui.text_edit.is_none(), "and starts no edit session");
 }
 
+/// A drag past the fields' range opens the dialog on the range's end, not on the dragged size.
+#[test]
+fn a_drag_past_the_range_opens_held_to_it() {
+    let mut app = app();
+    drag(&mut app, [10.0, 10.0], [400_010.0, 50.0], Modifiers::ALT, Modifiers::ALT);
+    let (_id, f) = only_dialog(&app);
+    assert_eq!((f["width"].as_f64(), f["height"].as_f64()), (Some(300_000.0), Some(40.0)), "Width held to 300000");
+}
+
 /// OK creates the paragraph layer with the box the dialog holds, top-left at the drag's start, and
 /// the placeholder selected — as a plain drag of that box does.
 #[test]

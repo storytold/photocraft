@@ -1,6 +1,6 @@
 //! Paragraph Text Size: Alt+drag with the Type tool sizes the new paragraph box in a hosted
 //! parameter dialog instead of committing the drag (#12044). Width and Height open in document
-//! pixels with the size that was dragged, decimals kept (a ~100 px drag prefills 99.5), and the box
+//! pixels with the size that was dragged, rounded to one decimal (a ~100 px drag prefills 99.5), and the box
 //! keeps its top-left where the drag started. OK runs the same `type.create` a plain drag does, so
 //! the placeholder text lands selected exactly as it does there; Cancel closes the dialog and
 //! creates nothing.
@@ -35,6 +35,8 @@ use crate::dialogs::params;
 const KEY: &str = "type.paragraphTextSize";
 const WIDTH: &str = "width";
 const HEIGHT: &str = "height";
+/// The largest Width or Height the fields hold, in document pixels.
+const MAX_SIZE: f64 = 300_000.0;
 
 /// Whether `key` is the Paragraph Text Size dialog's.
 pub fn owns(key: &str) -> bool {
@@ -45,13 +47,14 @@ pub fn owns(key: &str) -> bool {
 /// decimal shows a dragged half pixel (99.5) as such.
 fn build(w: f64, h: f64) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     move |_fields: &mut DialogFields| {
-        let row = |key, label, px| Param::number(key, label, px, 100.0, 1).step_keeps_decimals().bounds(Some(0.0), Some(300_000.0));
+        let row = |key, label, px| Param::number(key, label, px, 100.0, 1).step_keeps_decimals().bounds(Some(0.0), Some(MAX_SIZE));
         ParamDialog::new(KEY, tl!("Paragraph Text Size"), vec![row(WIDTH, tl!("Width"), w), row(HEIGHT, tl!("Height"), h)])
     }
 }
 
 /// Open the dialog on the box an Alt+drag drew: top-left `(x, y)`, size `w` × `h`, in document
-/// pixels and exactly as dragged (the fields keep the decimals). The top-left, the document the drag
+/// pixels, rounded to the one decimal the fields show and held to their range of 0 to 300000.
+/// The top-left, the document the drag
 /// was made in and the settings the new layer is built from are captured for [`run`]: OK creates the
 /// text only while that document is still the active one, and with the tool and options that were
 /// active at the drag.
@@ -82,8 +85,9 @@ fn open_with(app: &mut PhotocraftApp, at: [f64; 2], w: f64, h: f64, centred: boo
         "document": app.session.active().map(|st| json!(st.doc.id)).unwrap_or(Value::Null),
         "settings": s,
     });
-    // The fields show one decimal, and OK makes the box with the numbers shown.
-    let [w, h] = [w, h].map(|px| (px * 10.0).round() / 10.0);
+    // The fields show one decimal, and OK makes the box with the numbers shown. They also hold
+    // 0 to 300000 px, and a stored value outside that range would show and be used as it is.
+    let [w, h] = [w, h].map(|px| ((px * 10.0).round() / 10.0).clamp(0.0, MAX_SIZE));
     let fields = DialogFields::from_pairs([(WIDTH, FieldValue::Number(w)), (HEIGHT, FieldValue::Number(h))]);
     params::open_param_unsaved(app, KEY, fields, captured, build(w, h))
 }
