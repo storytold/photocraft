@@ -630,7 +630,7 @@ fn notes_panel_empty_state_and_counter() {
     assert_eq!(h.state().ui.analysis.note_selected, None, "note 1 isn't selected by itself");
     assert!(h.query_by_label("1 / 2").is_none() && h.query_by_label("2 / 2").is_none(), "blank counter");
     assert!(disabled(&h, "Notes"), "the text field is inactive");
-    for label in ["Previous note", "Next note", "Delete note"] {
+    for label in ["Select previous note", "Select next note", "Delete note"] {
         assert!(disabled(&h, label), "{label} is greyed out");
     }
     assert!(h.query_by_label("first").is_none(), "no note's text is shown");
@@ -639,7 +639,7 @@ fn notes_panel_empty_state_and_counter() {
     h.run_steps(3);
     assert!(h.query_by_label("2 / 2").is_some());
     assert!(h.query_by_label("No author").is_none(), "an empty author stays empty");
-    assert!(!disabled(&h, "Next note") && !disabled(&h, "Delete note"));
+    assert!(!disabled(&h, "Select next note") && !disabled(&h, "Delete note"));
     h.state_mut().ui.analysis.note_selected = Some(0);
     h.run_steps(3);
     assert!(h.query_by_label("1 / 2").is_some());
