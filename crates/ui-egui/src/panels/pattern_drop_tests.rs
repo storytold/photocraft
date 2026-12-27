@@ -1,0 +1,137 @@
+//! #31572: a pattern dropped on the canvas goes to the topmost layer with content under the drop point, not to the active
+//! one. The results and History names are those measured in the reference application.
+
+use photocraft_doc::{BlendMode, Effect, Fill, Layer, LayerContent, LayerId};
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 160, "height": 120, "background": "white"})).unwrap();
+    app
+}
+
+fn made(reply: Value) -> LayerId {
+    LayerId(reply["layer"].as_u64().unwrap())
+}
+
+/// A pixel layer with content only in its lower left corner.
+fn corner(app: &mut PhotocraftApp) -> LayerId {
+    app.run("layer.new.layer", json!({})).unwrap();
+    let id = active(app);
+    app.session
+        .edit("paint", |doc, _| {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 90, 20, 20), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    id
+}
+
+fn active(app: &PhotocraftApp) -> LayerId {
+    app.session.active().unwrap().active_layer.unwrap()
+}
+
+fn layer(app: &PhotocraftApp, id: LayerId) -> &Layer {
+    app.session.active().unwrap().doc.layer(id).unwrap()
+}
+
+fn order(app: &PhotocraftApp) -> Vec<LayerId> {
+    app.session.active().unwrap().doc.layers.iter().map(|l| l.id).collect()
+}
+
+/// Drops the pattern `name` at `at`, as one History step called `history`.
+fn drop_pattern(app: &mut PhotocraftApp, name: &str, at: [i32; 2], history: &str) -> LayerId {
+    let steps = app.session.active().unwrap().history.past_len();
+    let id = made(app.run("pattern.presets.apply", json!({"pattern": name, "at": at})).unwrap());
+    let after = &app.session.active().unwrap().history;
+    assert_eq!((after.past_len(), after.undo_label()), (steps + 1, Some(history)));
+    id
+}
+
+fn pattern_name(fill: Option<&Fill>) -> Option<&str> {
+    match fill {
+        Some(Fill::Pattern { name, .. }) => Some(name),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_drop_on_pixels_adds_a_fill_layer_directly_above_the_layer_it_hits() {
+    for (at, locked) in [([5, 100], false), ([5, 100], true), ([100, 100], false)] {
+        let mut app = app();
+        let background = active(&app);
+        let pixels = corner(&mut app);
+        if locked {
+            app.run("layer.lockLayers", json!({"all": true})).unwrap();
+        }
+        let top = made(app.run("type.create", json!({"text": "Top", "x": 12, "y": 30})).unwrap());
+        assert_eq!(active(&app), top);
+        let fill = drop_pattern(&mut app, "Dots", at, "New Pattern Fill Layer");
+        let on_background = at[0] == 100;
+        assert_eq!(order(&app), if on_background { [background, fill, pixels, top] } else { [background, pixels, fill, top] });
+        let made = layer(&app, fill);
+        assert_eq!(made.clipped, !on_background && !locked, "{at:?}, locked {locked}");
+        let LayerContent::Fill(content) = &made.content else { panic!("a fill layer") };
+        assert_eq!(pattern_name(Some(content)), Some("Dots"));
+        assert_eq!(active(&app), fill);
+    }
+}
+
+#[test]
+fn a_drop_on_a_shape_a_pattern_fill_or_type_changes_that_layer() {
+    let mut app = app();
+    let shape = made(app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#ff0000"})).unwrap());
+    let text = made(app.run("type.create", json!({"text": "MMM", "x": 80, "y": 50, "size": 30})).unwrap());
+    let pixels = corner(&mut app);
+    let layers = order(&app);
+
+    let shape_of = |app: &PhotocraftApp| {
+        let LayerContent::Shape(shape) = &layer(app, shape).content else { panic!("a shape layer") };
+        shape.clone()
+    };
+    let path = shape_of(&app).path;
+    assert_eq!(drop_pattern(&mut app, "Dots", [30, 30], "Set Shape Layer Fill"), shape);
+    assert_eq!(pattern_name(shape_of(&app).fill.as_ref()), Some("Dots"));
+    assert_eq!(shape_of(&app).path, path);
+    // Drawn with the pattern's pixels, which the document holds now.
+    let cache = shape_of(&app).cache.unwrap();
+    let mut colors: Vec<_> = (15..45).map(|x| cache.rgba(x, 30).map(f32::to_bits)).collect();
+    colors.dedup();
+    assert!(colors.len() > 1, "one colour only");
+
+    assert_eq!(drop_pattern(&mut app, "Dots", [90, 40], "Pattern Overlay"), text);
+    drop_pattern(&mut app, "Grid", [90, 40], "Pattern Overlay");
+    let [Effect::PatternOverlay { common, name, scale, angle, link, phase, .. }] = layer(&app, text).effects.items.as_slice() else {
+        panic!("one Pattern Overlay: {:?}", layer(&app, text).effects.items)
+    };
+    assert_eq!((common.blend, common.opacity, name.as_str()), (BlendMode::Normal, 1.0, "Grid"));
+    assert_eq!((*scale, *angle, *link, *phase), (1.0, 0.0, true, (0.0, 0.0)));
+    assert_eq!((order(&app), active(&app)), (layers, pixels), "no layer is added, and the active one stays");
+
+    let fill = made(app.run("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard", "scale": 50})).unwrap());
+    app.run("layer.select", json!({"layer": pixels.0})).unwrap();
+    assert_eq!(drop_pattern(&mut app, "Bricks", [130, 110], "Modify Pattern Fill Layer"), fill);
+    let LayerContent::Fill(Fill::Pattern { name, scale, .. }) = &layer(&app, fill).content else { panic!("a pattern fill") };
+    assert_eq!((name.as_str(), *scale), ("Bricks", 0.5));
+}
+
+#[test]
+fn outside_the_canvas_nothing_changes_and_the_unmeasured_targets_keep_the_active_layer() {
+    let mut app = app();
+    let background = active(&app);
+    let before = app.session.active().unwrap().doc.clone();
+    assert_eq!(app.run("pattern.presets.apply", json!({"pattern": "Dots", "at": [160, 10]})).unwrap()["layer"], Value::Null);
+    assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
+    assert!(app.run("pattern.presets.apply", json!({"pattern": "Dots", "at": [1]})).is_err());
+
+    // A locked shape: as without a drop point, a new fill layer above the active layer.
+    let shape = made(app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#ff0000"})).unwrap());
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    let fill = drop_pattern(&mut app, "Dots", [30, 30], "New Pattern Fill Layer");
+    assert_eq!(order(&app), [background, fill, shape]);
+    assert!(!layer(&app, fill).clipped);
+}

@@ -1185,7 +1185,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             if !doc.bounds().contains(x, y) {
                 return Ok(json!({"layer": null}));
             }
-            gradient_drop_target(doc, x, y)
+            drop_target(doc, x, y)
         }
         (None, None) => None,
     };
@@ -1272,14 +1272,14 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// An unclipped insert must go past the clipped rows above its slot to preserve their base.
-fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
+pub(super) fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
     let (parent, slot) = crate::layer_place::insertion_point(doc, Some(target), layer, crate::layer_place::Place::Above);
     let siblings = if parent.is_empty() { doc.layers.as_slice() } else { doc.layer_at(&parent).and_then(Layer::children).unwrap_or_default() };
     siblings.iter().skip(slot).take_while(|above| above.clipped).last().map_or(target, |above| above.id)
 }
 
 /// Find the uppermost visible content at the drop point, including the interior of type bounds.
-fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
+pub(super) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
     let canvas = doc.bounds();
     let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
     let rendered_alpha = |layer: &Layer| photocraft_compose::render_layer_in(doc, layer, at).get(x, y)[3];

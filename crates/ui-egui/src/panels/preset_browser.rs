@@ -2300,6 +2300,13 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
     }
 }
 
+/// The document pixel under the drop at `at`, `None` outside the canvas, where a drop does nothing.
+fn canvas_pixel(app: &PhotocraftApp, at: Pos2) -> Option<[i32; 2]> {
+    let point = crate::canvas::document_display::doc_point_at(app, at)?;
+    let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
+    app.session.active()?.doc.bounds().contains(x, y).then_some([x, y])
+}
+
 /// `panel`'s own handling of the events that use a preset (and, for Tool Presets, of New): Patterns select and fill,
 /// Styles apply, Gradients select, rename on a double click and apply on a drop, Shapes pick and place, Tool Presets
 /// apply (a double click there renames, see `apply`).
@@ -2315,18 +2322,17 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     let select = matches!(event, PresetEvent::Select { .. });
     Some(match panel.id {
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
-        "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
+        "patterns" => {
+            let mut params = json!({"pattern": key});
+            if let Some(at) = at {
+                params["at"] = json!(canvas_pixel(app, at)?);
+            }
+            Act::Run("pattern.presets.apply".into(), params)
+        }
         "gradients" if select => Act::Run("gradient.presets.select".into(), gradient_ref(json!({}), key)),
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
         "gradients" if at.is_none() => Act::Rename(key.clone()),
-        "gradients" => {
-            let point = crate::canvas::document_display::doc_point_at(app, at?)?;
-            let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
-            if !app.session.active()?.doc.bounds().contains(x, y) {
-                return None;
-            }
-            Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": [x, y]}), key))
-        }
+        "gradients" => Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": canvas_pixel(app, at?)?}), key)),
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
         "toolPresets" if at.is_some() => return None,
@@ -3342,3 +3348,7 @@ mod tool_presets_inline_rename_empty_tests;
 #[cfg(test)]
 #[path = "tool_presets_double_click_tests.rs"]
 mod tool_presets_double_click_tests;
+
+#[cfg(test)]
+#[path = "pattern_drop_tests.rs"]
+mod pattern_drop_tests;
