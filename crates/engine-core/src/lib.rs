@@ -544,6 +544,8 @@ mod extrude_script_values_tests;
 #[cfg(test)]
 mod raw_develop_list_range_tests;
 #[cfg(test)]
+mod reduce_noise_modes_tests;
+#[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod sharpen_edges_32_bit_tests;
