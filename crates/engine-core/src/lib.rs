@@ -313,7 +313,8 @@ pub struct Session {
     /// The image the next `filter.vanishingPoint` pastes in place of [`Self::clipboard`] for a
     /// paste with no `layer` (a workspace given back after a cancelled commit keeps the image it
     /// showed, though the clipboard changed meanwhile). The command takes it; `None` reads the
-    /// clipboard.
+    /// clipboard. Whatever a call leaves is dropped when its dispatch ends, so a refused call
+    /// (including one refused before the command runs) leaves nothing for the next one.
     pub vanishing_paste: Option<photocraft_raster::Surface>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
     /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
@@ -463,6 +464,8 @@ mod blur_filter_kernel_tests;
 #[cfg(test)]
 mod box_blur_empty_layer_tests;
 #[cfg(test)]
+mod clear_guides_greyed_tests;
+#[cfg(test)]
 mod clone_source_closed_document_tests;
 #[cfg(test)]
 mod diffuse_lock_transparency_tests;
@@ -497,11 +500,17 @@ mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
+mod minimum_radius_limits_tests;
+#[cfg(test)]
 mod new_group_name_counter_tests;
 #[cfg(test)]
 mod new_group_open_group_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
+#[cfg(test)]
+mod offset_background_fill_tests;
+#[cfg(test)]
+mod offset_lock_transparency_tests;
 #[cfg(test)]
 mod path_blur_no_paths_tests;
 #[cfg(test)]
@@ -510,6 +519,8 @@ mod quick_mask_exit_all_white_tests;
 mod quick_mask_history_name_tests;
 #[cfg(test)]
 mod reduce_noise_empty_layer_tests;
+#[cfg(test)]
+mod save_selection_name_text_tests;
 #[cfg(test)]
 mod save_selection_soft_edge_tests;
 #[cfg(test)]
@@ -562,6 +573,8 @@ mod maximum_radius_clamp_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
+#[cfg(test)]
+mod vanishing_point_modes_tests;
 
 #[cfg(test)]
 mod place_menu_mode_tests;

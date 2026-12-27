@@ -29,6 +29,8 @@ mod blur2;
 pub mod camera_raw;
 pub mod channel_noise;
 #[cfg(test)]
+mod clouds_tiling_tests;
+#[cfg(test)]
 mod color_halftone_lab_tests;
 pub mod color_to_alpha;
 pub mod content_aware;
@@ -67,6 +69,8 @@ pub mod magnetic;
 pub mod matting;
 mod noise;
 pub mod nonlocal;
+#[cfg(test)]
+mod ntsc_colors_result_tests;
 mod oil;
 mod other;
 mod other2;
@@ -1923,6 +1927,13 @@ const RESULT_BUDGET: usize = 256 << 20;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod wave_wrap_seam_tests;
+
+#[cfg(test)]
+mod wave_triangle_square_tests;
+
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
@@ -2019,6 +2030,8 @@ mod extrude_grid_tests;
 #[cfg(test)]
 mod extrude_level_height_tests;
 #[cfg(test)]
+mod extrude_side_shade_tests;
+#[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
 mod filter_gallery_grain_sprinkles_tests;
@@ -2032,6 +2045,8 @@ mod filter_gallery_graphic_pen_tests;
 mod filter_gallery_photocopy_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod high_pass_small_radius_tests;
 #[cfg(test)]
 mod oil_edges_tests;
 #[cfg(test)]
