@@ -39,9 +39,9 @@ fn shown(h: &H, label: &str) -> String {
     field(h, label).accesskit_node().value().unwrap_or_default().replace(char::is_whitespace, "")
 }
 
-/// Types `text` over Bend, key by key, and leaves the field with Tab.
-fn type_bend(h: &mut H, text: &str) {
-    field(h, "Bend").click();
+/// Types `text` over the field named `label`, key by key, and leaves the field with Tab.
+fn type_into(h: &mut H, label: &str, text: &str) {
+    field(h, label).click();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     for c in text.chars() {
@@ -52,8 +52,9 @@ fn type_bend(h: &mut H, text: &str) {
     h.run_steps(4);
 }
 
-fn bend(h: &H, id: DialogId) -> f64 {
-    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().number("bend").unwrap()
+/// The number the dialog holds for the field `key`.
+fn number(h: &H, id: DialogId, key: &str) -> f64 {
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().number(key).unwrap()
 }
 
 fn warp(h: &H) -> TextWarp {
@@ -64,21 +65,31 @@ fn warp(h: &H) -> TextWarp {
     }
 }
 
-#[test]
-fn the_fields_show_a_signed_percent_and_hold_whole_numbers() {
+/// Types, sets through automation and overshoots the range of the field `label` (dialog key `key`).
+fn check_whole_percent_field(label: &str, key: &str) {
     let (mut h, id) = open();
-    assert_eq!((shown(&h, "Horizontal Distortion"), shown(&h, "Vertical Distortion")), ("-20%".into(), "0%".into()));
     for (typed, kept, text) in [("50", 50.0, "+50%"), ("+30", 30.0, "+30%"), ("1.5", 15.0, "+15%")] {
-        type_bend(&mut h, typed);
-        assert_eq!((bend(&h, id), shown(&h, "Bend")), (kept, text.into()), "typed {typed}");
+        type_into(&mut h, label, typed);
+        assert_eq!((number(&h, id, key), shown(&h, label)), (kept, text.into()), "{label}: typed {typed}");
     }
     let ctx = h.ctx.clone();
-    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "bend", json!(12.6)).unwrap();
-    assert_eq!(bend(&h, id), 13.0, "automation");
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, json!(12.6)).unwrap();
+    assert_eq!(number(&h, id, key), 13.0, "{label}: automation");
     let before = h.state().framework.dialogs.open_dialogs().len();
-    type_bend(&mut h, "150");
-    assert_eq!(bend(&h, id), 100.0);
-    assert_eq!(h.state().framework.dialogs.open_dialogs().len(), before + 1, "the range alert opens");
+    type_into(&mut h, label, "150");
+    assert_eq!(number(&h, id, key), 100.0, "{label}: clamped");
+    assert_eq!(h.state().framework.dialogs.open_dialogs().len(), before + 1, "{label}: the range alert opens");
+}
+
+#[test]
+fn the_fields_show_a_signed_percent_and_hold_whole_numbers() {
+    let (h, _) = open();
+    assert_eq!((shown(&h, "Horizontal Distortion"), shown(&h, "Vertical Distortion")), ("-20%".into(), "0%".into()));
+    drop(h);
+    // Each field in a fresh dialog: the range alert of one would block the next.
+    check_whole_percent_field("Bend", "bend");
+    check_whole_percent_field("Horizontal Distortion", "horizontalDistortion");
+    check_whole_percent_field("Vertical Distortion", "verticalDistortion");
 }
 
 #[test]
