@@ -1210,6 +1210,8 @@ pub(super) mod filter_preview_worker;
 mod filter_reset_tests;
 pub(crate) mod find_replace_ui;
 #[cfg(test)]
+mod flame_color_default_tests;
+#[cfg(test)]
 mod flame_type_order_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;

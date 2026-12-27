@@ -141,10 +141,17 @@ fn canvas(s: &Session) -> Result<Rect> {
     Ok(s.active().ok_or(EngineError::NoDocument)?.doc.bounds())
 }
 
+/// The swatch Flame's custom colour starts from: RGB 255, 110, 28 (`#ff6e1c`).
+const FLAME_ORANGE: [f32; 4] = [1.0, 110.0 / 255.0, 28.0 / 255.0, 1.0];
+
 fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
     let mut m = normalized(p, &["color"]);
-    if !m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color")) {
+    let custom = m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color"));
+    if !custom {
         m.remove("color");
+    } else if !p.as_object().is_some_and(|o| o.contains_key("color")) {
+        // Ticking the custom colour without picking one starts from the reference's orange (#30283).
+        m.insert("color".into(), json!(FLAME_ORANGE));
     }
     m.remove("useCustomColor");
     if let Some(Value::Number(q)) = m.get("quality").cloned() {
@@ -208,7 +215,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Flame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
+            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
             enabled: has_doc,
             run: run_flame,
             journal: true,
