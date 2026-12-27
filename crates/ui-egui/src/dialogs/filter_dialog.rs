@@ -582,7 +582,8 @@ fn document_derived(command: &str, key: &str) -> bool {
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
-/// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381).
+/// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
+/// step hides the recorded descriptor it is saved back from.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
         return ["layer", "target"]
@@ -593,6 +594,7 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
     let hidden: &[&str] = match command {
         "layer.new.artboardFromLayers" => &["background", "color"],
         "layer.frame.convert" => &["layer"],
+        "filter.render.flame" => &[photocraft_engine::atn_cmds::FLAME_SOURCE],
         _ => &[],
     };
     hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
