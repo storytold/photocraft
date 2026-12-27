@@ -145,6 +145,19 @@ fn swapping_a_square_ratio_does_not_start_a_crop() {
 }
 
 #[test]
+fn swapping_the_original_ratio_of_a_square_document_does_not_start_a_crop() {
+    let mut h = harness();
+    h.state_mut().run("file.new", json!({"width": 300, "height": 300, "resolution": 72, "background": "white"})).expect("a square document");
+    h.state_mut().ui.tool_options.crop.ratio = CropRatio::Original;
+    pick_tool(&mut h, "crop");
+    let swap = h.get_by_label("Swaps height and width").rect().center();
+    click_at(&mut h, swap);
+    assert!(!pending(h.state()), "both sides are the same, so the frame is the one it was");
+    pick_tool(&mut h, "move");
+    assert_eq!(size(&h), (300, 300));
+}
+
+#[test]
 fn a_drag_inside_the_frame_just_fitted_repositions_the_crop() {
     let mut h = harness();
     pick_tool(&mut h, "crop");

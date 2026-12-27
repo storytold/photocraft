@@ -234,13 +234,20 @@ pub(crate) fn shown_options(app: &PhotocraftApp) -> CropSettings {
 }
 
 /// Turns the frame, or fits it to the canvas anew, after the bar's swap button swapped the two sides of `before`'s ratio
-/// or size (#32929). Two equal sides stay as they are, and so does the frame.
+/// or size (#32929). Two equal sides stay as they are, and so does the frame: also when the options changed only in how
+/// they name the ratio (Original on a square document becomes the 1 : 1 sides), as long as both give the same number.
 fn swap_frame(app: &mut PhotocraftApp, before: &CropSettings) {
     if same_ratio(app, before) {
         return;
     }
     let Some(document) = document(app) else { return };
     let (settings, units) = (settings(app), units(app));
+    // A pair that gives no ratio (Free, half typed) reaches the tool.
+    if let (Some(was), Some(now)) = (before.ratio_value(&document, &units), settings.ratio_value(&document, &units))
+        && (was - now).abs() <= 1e-9 * was.abs().max(now.abs())
+    {
+        return;
+    }
     fit(app, |tool| tool.swap_frame(&settings, &document, &units));
 }
 
