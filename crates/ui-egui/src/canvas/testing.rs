@@ -330,13 +330,10 @@ pub(crate) fn key(app: &mut PhotocraftApp, key: egui::Key, mods: Modifiers) {
     run_frame(app);
 }
 
-/// `count` presses of `key` that reach the tool in one pass, as key repeat on a slow frame does.
-pub(crate) fn key_presses_in_one_pass(app: &mut PhotocraftApp, key: egui::Key, count: usize) {
-    let Some(key) = Key::from_egui(key) else { panic!("{key:?} has no key of the window host") };
-    for _ in 0..count {
-        WindowHost::of(&ctx(app)).inject_key(egui::ViewportId::ROOT, key, held(Modifiers::NONE), false);
-    }
-    settle(app);
+/// `count` presses of `key` in one frame, as they pile up during a slow one. Injected keys take a frame each.
+pub(crate) fn key_presses_in_one_frame(app: &mut PhotocraftApp, key: egui::Key, count: usize) {
+    let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    raw_frame(app, (0..count).flat_map(|_| [event(true), event(false)]).collect());
     run_frame(app);
 }
 

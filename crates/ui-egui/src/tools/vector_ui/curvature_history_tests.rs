@@ -180,24 +180,24 @@ fn backspace_on_every_anchor_leaves_no_anchor_in_the_document() {
             let LayerContent::Shape(shape) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("no shape layer") };
             shape.path.clone()
         };
-        path.subpaths.iter().map(|s| s.knots.len()).sum::<usize>()
+        path.subpaths.iter().flat_map(|s| &s.knots).map(|k| [k.anchor.x, k.anchor.y]).collect::<Vec<_>>()
     };
     let (path, shape) = (craft::draw::ui::VectorMode::Path, craft::draw::ui::VectorMode::Shape);
-    for (mode, one_pass) in [(path, false), (path, true), (shape, false), (shape, true)] {
+    for (mode, one_frame) in [(path, false), (path, true), (shape, false), (shape, true)] {
         let mut app = app(mode);
         draw(&mut app, &ANCHORS[..2]);
         let removed = added(&mut app, |a| {
-            if one_pass {
-                testing::key_presses_in_one_pass(a, Key::Backspace, 2);
+            if one_frame {
+                testing::key_presses_in_one_frame(a, Key::Backspace, 2);
             } else {
                 (0..2).for_each(|_| testing::key(a, Key::Backspace, Modifiers::NONE));
             }
         });
-        assert_eq!(removed, ["Delete Anchor Point"; 2], "{mode:?}, one pass {one_pass}");
+        assert_eq!(removed, ["Delete Anchor Point"; 2], "{mode:?}, one frame {one_frame}");
         assert!(app.ui.pen.is_none());
-        assert_eq!(left(&app, mode), 0, "{mode:?}");
+        assert_eq!(left(&app, mode), [[0.0; 2]; 0], "{mode:?}, one frame {one_frame}");
         menu(&mut app, "edit.undo");
-        assert_eq!(left(&app, mode), 1, "{mode:?}");
+        assert_eq!(left(&app, mode), [ANCHORS[0]], "{mode:?}, one frame {one_frame}");
     }
 }
 
