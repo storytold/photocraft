@@ -61,6 +61,38 @@ fn a_history_jump_over_the_step_moves_the_target_as_undo_and_redo_do() {
     }
 }
 
+/// A jump forward over the step also moves the tools' mask flag, as Redo does, and back again with Undo.
+#[test]
+fn a_history_jump_moves_the_tools_mask_flag_with_the_target() {
+    let mut s = channel_targeted("masked");
+    s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    let past = s.active().unwrap().history.past_len();
+    s.execute("history.selectState", json!({"state": past - 1})).unwrap();
+    assert!(!s.tools.mask_targeted, "back at the alpha channel");
+    s.execute("history.selectState", json!({"state": past})).unwrap();
+    assert!(s.tools.mask_targeted, "forward at the mask");
+}
+
+/// A jump forward over a later layer without a mask drops the mask target there, as each Redo does.
+#[test]
+fn a_history_jump_checks_the_mask_target_at_each_state() {
+    let mut s = channel_targeted("masked");
+    s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    let end = s.active().unwrap().history.past_len();
+    s.execute("history.selectState", json!({"state": 0})).unwrap();
+    for _ in 0..end {
+        s.execute("edit.redo", json!({})).unwrap();
+    }
+    let stepwise = view(&s).target;
+    assert_eq!(stepwise, ChannelTarget::Composite);
+    s.execute("history.selectState", json!({"state": 0})).unwrap();
+    s.execute("history.selectState", json!({"state": end})).unwrap();
+    assert_eq!(view(&s).target, stepwise);
+}
+
 /// A spot channel picked after the undo keeps its target and eye through the redo, as the step leaves a spot channel alone.
 #[test]
 fn a_redo_leaves_a_spot_channel_alone() {

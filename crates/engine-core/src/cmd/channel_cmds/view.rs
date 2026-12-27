@@ -766,6 +766,17 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
     }
 }
 
+/// A state of a history jump was reached with `active` as its active layer: a layer or vector mask target that layer
+/// lacks goes back to the composite, as `fix_view` does after each Undo or Redo.
+pub(crate) fn drop_missing_mask_target(st: &mut DocState, doc: &Document, active: Option<photocraft_doc::LayerId>) {
+    let layer = active.and_then(|id| doc.layer(id));
+    match st.channel_view.target {
+        ChannelTarget::LayerMask if layer.is_none_or(|l| l.mask.is_none()) => st.channel_view.target = ChannelTarget::Composite,
+        ChannelTarget::VectorMask if layer.is_none_or(|l| l.vector_mask.is_none()) => st.channel_view.target = ChannelTarget::Composite,
+        _ => {}
+    }
+}
+
 /// Redo just left the state `left` for the current one: when that redid a step that kept its change
 /// to the view, make that change again to the current view, so its channel indices match the
 /// redone channels and the rest of the view stays. Call before the view is checked against the
