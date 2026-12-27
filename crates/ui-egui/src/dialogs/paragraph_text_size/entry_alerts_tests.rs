@@ -184,6 +184,21 @@ fn a_value_set_over_an_open_entry_that_is_not_a_number_lifts_the_refusal() {
     crate::dialogs::confirm(&mut app.borrow_mut(), &ctx, id).expect("the set value confirms");
 }
 
+/// A set to the size the field already holds leaves its open text in place, so the refusal stays until the entry ends.
+#[test]
+fn a_set_to_the_size_the_field_holds_keeps_the_refusal_over_its_open_entry() {
+    let (mut f, app, id) = rig(COMMA);
+    confirm_open_entry(&mut f, &app, id, "abc").unwrap_err();
+    let ctx = app.borrow().ctx().clone();
+    let held = width(&app, id).expect("the dialog is open");
+    app.borrow_mut().framework.dialogs.set_json_field(&ctx, id, WIDTH, json!(held)).unwrap();
+    f.settle();
+    let error = crate::dialogs::confirm(&mut app.borrow_mut(), &ctx, id).unwrap_err();
+    assert!(error.contains("Width") && width(&app, id).is_some(), "{error}");
+    f.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(width(&app, id).is_some(), "leaving the field shows the alert and keeps the dialog");
+}
+
 /// The region's own mark is a number, so an open entry with it confirms; a point is no mark of a decimal-comma region.
 #[test]
 fn confirm_takes_an_open_entry_with_the_regions_own_mark() {

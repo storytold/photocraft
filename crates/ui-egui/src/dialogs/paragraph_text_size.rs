@@ -203,12 +203,15 @@ pub(crate) fn check(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<()
 }
 
 /// A size set from outside the row (`ui.dialog.set`): no alert can ask about it, so one the field cannot hold is refused.
-/// A size it accepts replaces an open entry that was no number.
+/// A size it accepts replaces an open entry that was no number, unless it is the size the field already holds: the field
+/// keeps its open text then, so the entry stays open and OK keeps waiting for it.
 fn set_size(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     let size = value.as_f64().filter(|v| SIZE_PX.contains(v));
     let size = size.ok_or_else(|| format!("{key} must be a number from {} to {}, got {value}", SIZE_PX.start(), SIZE_PX.end()))?;
+    if fields.number(key) != Some(size) {
+        fields.remove(&unreadable_key(key));
+    }
     fields.set(key, FieldValue::Number(size));
-    fields.remove(&unreadable_key(key));
     Ok(())
 }
 
