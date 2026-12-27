@@ -1401,6 +1401,37 @@ mod tests {
         assert_eq!(settle_one(&mut files), (DocId(1), None), "asked again: another file");
     }
 
+    /// A file found to be the same one still means that the document was written over, when its name was written again before the
+    /// answer came: the later write may have reached another file, but the earlier one did not.
+    #[test]
+    fn a_same_file_answer_holds_for_a_name_written_again_since() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        static RELEASED: AtomicBool = AtomicBool::new(false);
+        fn same_file(_: &str, _: &str) -> Option<bool> {
+            let first = LOOKS.fetch_add(1, SeqCst) == 0;
+            while !RELEASED.load(SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // The first look found the file written over, a later one, after the name was pointed elsewhere, another file.
+            Some(first)
+        }
+        let mut files = other_files::OtherFiles::default();
+        files.same_file = same_file;
+        let ctx = egui::Context::default();
+        files.written("b", DocId(0), vec![(DocId(1), "link to b".into())]);
+        assert!(files.poll(&ctx).is_empty());
+        files.written("b", DocId(0), Vec::new());
+        RELEASED.store(true, SeqCst);
+        let answer = loop {
+            if let Some(answer) = files.poll(&ctx).pop() {
+                break answer;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!((answer.doc, answer.written_over), (DocId(1), Some("b".into())));
+    }
+
     /// #32920: a document whose file answers after the save has stopped waiting is not closed without asking or saved over that
     /// file meanwhile, and is detached or given its file back by the answer.
     #[test]

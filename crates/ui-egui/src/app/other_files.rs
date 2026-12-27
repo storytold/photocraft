@@ -29,8 +29,11 @@ struct Waiting {
 
 struct Written {
     path: String,
-    /// The write it was last written by (see [`OtherFiles::written`]): a comparison started before that says nothing about it.
+    /// The write it was last written by (see [`OtherFiles::written`]): a comparison started before that does not clear it.
     write: u64,
+    /// The first write of it since its document waits: a comparison started after that and finding the same file proves the
+    /// document's file was written over, whatever came after.
+    first: u64,
     /// One of the two files could not be read the last time: when to ask again, in the time of [`egui::InputState::time`].
     unread: Option<f64>,
 }
@@ -46,8 +49,9 @@ impl Waiting {
 struct Check {
     own: String,
     path: String,
-    /// The writes made when it started: the answer holds for those of `path` up to this one, not for a later write, after
-    /// which the file or its names may be other than the thread read them.
+    /// The writes made when it started: that the files are another one holds for those of `path` up to this one, not for a later
+    /// write, after which the file or its names may be other than the thread read them. That they are the same holds for a
+    /// document written over by any write of `path` up to this one, also when `path` was written again since.
     write: u64,
 }
 
@@ -115,7 +119,7 @@ impl OtherFiles {
                     // Asked about again at once.
                     written.unread = written.unread.map(|_| 0.0);
                 }
-                None => waiting.written.push(Written { path: path.to_string(), write: self.writes, unread: None }),
+                None => waiting.written.push(Written { path: path.to_string(), write: self.writes, first: self.writes, unread: None }),
             }
         }
     }
@@ -214,13 +218,17 @@ impl OtherFiles {
 
     /// `same` is what the thread found out about `own` and the file it compared it with. A file that could not be read says
     /// neither, so its document goes on waiting and is asked about again later. A waiting document that came, or whose file
-    /// was written again, after the thread started has to be compared afresh: that is for [`Self::ask`] to start.
+    /// was written again, after the thread started has to be compared afresh when the answer is that they are another file:
+    /// that is for [`Self::ask`] to start. That they are the same file settles a document written over before the thread
+    /// started, also if the file was written again since.
     fn answer(&mut self, own: &str, same: Option<bool>, ctx: &egui::Context) {
         let Some(at) = self.running.iter().position(|c| c.own == own) else { return };
         let Check { path, write, .. } = self.running.swap_remove(at);
         let mut i = 0;
         while let Some(waiting) = self.waiting.get_mut(i) {
-            let at = waiting.written.iter().position(|w| w.path == path && w.write <= write);
+            // The same file stands for an earlier write too, which a later write of the name does not undo; another file
+            // says nothing about a write that came after the thread looked.
+            let at = waiting.written.iter().position(|w| w.path == path && if same == Some(true) { w.first } else { w.write } <= write);
             let Some(at) = at.filter(|_| waiting.own == own) else {
                 i += 1;
                 continue;
