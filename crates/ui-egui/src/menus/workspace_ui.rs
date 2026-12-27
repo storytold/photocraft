@@ -467,6 +467,8 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     panel_docking::keep_layers_name(app, before);
     match ask {
         Some(WorkspaceAsk::Name) => {
+            // The dialog copies the set, so the reserved names must be in it first: its hint then matches `judge_new_name`.
+            reserve_names(app);
             let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true)).held_ok();
             let id = app.framework.dialogs.open(dialog);
             return Ok(json!({"dialog": id.value().to_string()}));

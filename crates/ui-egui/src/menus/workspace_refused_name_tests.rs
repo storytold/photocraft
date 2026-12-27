@@ -86,6 +86,28 @@ fn ok_on_a_refused_name_says_why_and_returns_to_the_selected_name() {
 }
 
 #[test]
+fn the_dialog_does_not_offer_to_replace_an_older_save_under_a_reserved_name() {
+    let mut app = app();
+    let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
+    app.workspaces.set.reserved.clear();
+    app.workspaces.set.save("Select and Mask", live, WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    store(&mut app);
+    load(&mut app);
+    assert!(app.workspaces.set.reserved.is_empty(), "a loaded set has no reserved names yet");
+    invoke(&mut app, "workspace.new", json!({})).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(900.0, 640.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
+    h.run_steps(4);
+    h.event(egui::Event::Text("Select and Mask".into()));
+    h.run_steps(4);
+    assert_eq!(shown_name(&h), Some(json!("Select and Mask")), "the name is typed");
+    assert!(h.query_by_label_contains("OK replaces it").is_none(), "no hint offers to replace a name the app refuses");
+}
+
+#[test]
 fn the_command_refuses_the_names_in_words_and_an_older_save_under_one_still_works() {
     let mut app = app();
     for name in ["", "  ", "painting", "select and mask"] {
