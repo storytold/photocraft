@@ -10,9 +10,9 @@ use crate::panels::preset_browser;
 use crate::state::Tool;
 
 /// Options a tool preset neither stores nor applies. The Gradient / Classic gradient mode sits outside
-/// the reference application's tool presets (#17494), and so does Path Selection's Constrain Path
-/// Dragging (#13279); Reset Tool still resets these two. The internal stroke-group memory belongs to
-/// preferences, not to any one tool's preset. Content-Aware Scale's remembered options are listed under
+/// the reference application's tool presets (#17494), as does Constrain Path Dragging for Path Selection
+/// and Direct Selection (#13279, #13214). Reset Tool still resets these two options. The internal stroke-group
+/// memory belongs to preferences, not to any one tool's preset. Content-Aware Scale's remembered options are listed under
 /// Move but are not a Move preset's: a Protect channel name belongs to one document, and Reset Tool on
 /// Move keeps them (#30921).
 const NOT_IN_PRESETS: &[&str] =

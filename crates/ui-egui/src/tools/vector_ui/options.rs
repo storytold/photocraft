@@ -297,7 +297,8 @@ fn greyed_size_cells(ui: &mut egui::Ui, link: bool) {
 /// order after the path menus (#13279). Align Edges shows and edits the selected shape layer's
 /// flag; it is greyed with no shape layer selected, or while a saved path, the work path or a
 /// vector mask is the target. The gear edits the Pen's Path Options, the overlay's line thickness
-/// and colour. Constrain Path Dragging, on Path Selection's bar only, stores its value: its effect was not measured.
+/// and colour. Constrain Path Dragging changes how Direct Selection drags a curve (#13214).
+/// Its effect with Path Selection was not measured.
 fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
     let live = target.filter(|id| {
         matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Layer(t), _)) if t == id.0)
@@ -305,9 +306,10 @@ fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, 
     });
     super::alignment::option(app, ui, live, false, live.is_some());
     let _ = path_options_gear(app, ui, &mut open.path_options);
-    if tool == Tool::PathSelection {
-        Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
+    if tool == Tool::DirectSelection && target.is_some() {
+        Divider::vertical().show(ui);
     }
+    Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
 }
 
 /// The Path Options gear and its popover (the Pen's, Path Selection's and Direct Selection's), bound to the

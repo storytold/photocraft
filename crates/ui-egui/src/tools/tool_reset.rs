@@ -272,6 +272,11 @@ pub(crate) fn reset_options_except(o: &mut ToolOptions, tool: Tool, kept: &[&str
         reset_sample_all(o, tool);
         return;
     }
+    // Direct Selection's one flag goes back without the round trip below (#13214).
+    if tool == Tool::DirectSelection {
+        o.path_constrain_dragging = false;
+        return;
+    }
     let (Ok(Value::Object(mut cur)), Ok(Value::Object(d))) = (serde_json::to_value(&*o), serde_json::to_value(ToolOptions::default())) else {
         return;
     };
@@ -587,12 +592,12 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         }
         Tool::MixerBrush => reset!(mixer_combination),
         Tool::PathSelection => reset!(path_select_all_layers, path_constrain_dragging),
+        Tool::DirectSelection => reset!(path_constrain_dragging),
         Tool::ColorSampler
         | Tool::Ruler
         | Tool::Note
         | Tool::Count
         | Tool::HistoryBrush
-        | Tool::DirectSelection
         | Tool::SliceSelect
         | Tool::AddAnchorPoint
         | Tool::DeleteAnchorPoint

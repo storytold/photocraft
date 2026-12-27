@@ -111,7 +111,7 @@ fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
         assert!(!mode_list(h), "{case}: no mode list");
         let stroke = [WIDTH, STYLE].map(|l| bar_node(h, l));
         let size = [bar_field(h, W), bar_node(h, LINK), bar_field(h, HT)];
-        let menus = [PATH_OPS, "Path alignment", "Path arrangement", ALIGN, GEAR].map(|l| bar_node(h, l));
+        let menus = [PATH_OPS, "Path alignment", "Path arrangement", ALIGN, GEAR, "Constrain Path Dragging"].map(|l| bar_node(h, l));
         let cells: Vec<_> = stroke.iter().chain(&size).chain(&menus).collect();
         for pair in cells.windows(2) {
             let (a, b) = (pair[0].rect(), pair[1].rect());
@@ -137,7 +137,7 @@ fn direct_selection_keeps_every_cell_with_and_without_a_shape() {
             assert_eq!(node.accesskit_node().is_disabled(), !ops, "{case}: {:?}", node.accesskit_node().label());
         }
         assert!(!menus[4].accesskit_node().is_disabled(), "{case}: the gear always applies");
-        assert!(h.query_by_label("Constrain Path Dragging").is_none(), "{case}: not built for this tool (#13214)");
+        assert!(!menus[5].accesskit_node().is_disabled(), "{case}: Constrain Path Dragging is available (#13214)");
     };
     let mut h = harness(Tool::DirectSelection);
     check(&h, "no shape", false, false);
