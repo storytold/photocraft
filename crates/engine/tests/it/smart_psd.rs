@@ -1125,3 +1125,39 @@ fn embed_all_linked_reports_copies_with_an_unreadable_psd_warp() {
     assert_one_warp_line_per_copy(&out, &folds);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// #34371: updateSvg re-renders every instance and detaches the PSD placed-layer data, so copies
+/// whose PSD warp can't be read are drawn flat there; the reply's warnings say so per copy.
+#[test]
+fn update_svg_reports_copies_with_an_unreadable_psd_warp() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="72" height="52"><rect width="72" height="52" fill="red"/></svg>"#;
+    let blue = r#"<svg xmlns="http://www.w3.org/2000/svg" width="72" height="52"><rect width="72" height="52" fill="blue"/></svg>"#;
+    let (mut s, _, folds, design) = unreadable_warp_copies();
+    // Point every instance at an SVG source while keeping the PSD placed-layer data from import.
+    s.edit("svg source", |doc, _| {
+        let ids: Vec<_> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).collect();
+        for id in ids {
+            let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart") };
+            sm.source = SmartSource::Embedded { file_name: "Artwork.svg".into(), bytes: std::sync::Arc::new(svg.to_vec()) };
+            sm.vector_preview = None;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let handoff = s.execute("layer.smartObjects.exportSvg", json!({"layer": design})).unwrap();
+    assert_eq!(handoff["extension"], "svg", "{handoff}");
+    let out = s
+        .execute(
+            "layer.smartObjects.updateSvg",
+            json!({
+                "document": handoff["document"],
+                "layer": design,
+                "svg": blue,
+                "fingerprint": handoff["fingerprint"],
+                "contentsId": handoff["contentsId"],
+            }),
+        )
+        .unwrap();
+    assert_eq!(out["updated"], true, "{out}");
+    assert_one_warp_line_per_copy(&out, &folds);
+}

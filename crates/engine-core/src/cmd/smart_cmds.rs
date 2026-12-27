@@ -528,7 +528,7 @@ mod source;
 
 pub(crate) use contents::on_close;
 pub(crate) use contents::replace_placed_contents;
-pub(crate) use contents::unreadable_warp_note;
+pub use contents::unreadable_warp_note;
 pub use contents::{
     Fit, commit_child, contents_of, detach_psd_in_frame, detach_psd_in_pixels, replace_contents_bytes, replace_contents_fit, replace_contents_from_bytes,
 };

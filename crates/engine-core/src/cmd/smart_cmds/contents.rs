@@ -155,7 +155,7 @@ fn kept_warp_warning(doc: &Document, id: LayerId, frame: Option<[f64; 4]>) -> Re
 /// not be read (#10518): import kept the reference application's warped pixels, so the re-render after the source
 /// changes is the first time the copy is drawn without its warp. The note names the instance's id
 /// as well as its name: mockup copies often share one name, and each affected copy gets its own line.
-pub(crate) fn unreadable_warp_note(doc: &Document, id: LayerId) -> Result<Option<String>> {
+pub fn unreadable_warp_note(doc: &Document, id: LayerId) -> Result<Option<String>> {
     let sm = smart(doc, id)?;
     let unreadable = sm.warp.is_none() && sm.psd_raw.as_ref().is_some_and(|raw| photocraft_io::blocks::placed_warp_unreadable(b"SoLd", raw.as_slice()));
     Ok(unreadable.then(|| {

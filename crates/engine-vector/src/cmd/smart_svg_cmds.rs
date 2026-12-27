@@ -379,6 +379,10 @@ fn update_contents_with_frame_budget(s: &mut Session, p: &Value, native: bool, f
     let mut replacements: Vec<Layer> = Vec::with_capacity(ids.len());
     let mut pixels = 0u64;
     for (index, instance) in ids.into_iter().enumerate() {
+        // Read before detach_psd drops the placed-layer data this checks (#34371).
+        if let Some(note) = crate::smart_cmds::unreadable_warp_note(doc, instance)? {
+            warnings.push(note.clone());
+        }
         let mut replacement = doc.layer(instance).cloned().ok_or(EngineError::NoLayer(instance))?;
         // While it still has the contents its PSD record is about. A native save is drawn from a
         // preview of the frame checked above, not at the size the source itself decodes to.
