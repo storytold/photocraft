@@ -323,14 +323,19 @@ fn bitmap_from(options: Option<&Descriptor>) -> Mapped {
         },
     };
     // Bitmap resamples with nearest neighbour before quantising. A separate bicubic Image Size
-    // step would change the pixels and split one conversion into two edits. Keep the old fallback
-    // for numeric descriptors without the native pixels/inch unit.
+    // step would change the pixels and split one conversion into two edits.
     if let Some(D::UnitFloat { unit, value }) = o.get("Rslt")
         && unit == b"#Rsl"
-        && BITMAP_OUTPUT.contains(value)
     {
-        return step("image.mode.bitmap", json!({"method": method, "resolution": value}));
+        // get_num filters non-finite values out, which would turn an invalid Output into an omitted one.
+        if !value.is_finite() {
+            return Mapped::Unsupported { harmless: false };
+        }
+        if BITMAP_OUTPUT.contains(value) {
+            return step("image.mode.bitmap", json!({"method": method, "resolution": value}));
+        }
     }
+    // Keep the old resize for finite out-of-range resolutions and legacy numeric descriptors.
     let convert = ("image.mode.bitmap", json!({"method": method}));
     match get_num(o, "Rslt") {
         Some(r) => steps(vec![("image.imageSize", json!({"resolution": r, "resample": "bicubic", "keepPrintSize": true})), convert]),

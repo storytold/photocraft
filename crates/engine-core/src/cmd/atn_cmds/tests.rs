@@ -1082,6 +1082,36 @@ fn bitmap_output_defaults_only_when_omitted_or_null() {
 }
 
 #[test]
+fn bitmap_output_endpoints_round_trip_as_one_native_conversion() {
+    crate::install().unwrap();
+    for resolution in [1.0, 30_000.0] {
+        let params = json!({"method": "threshold", "resolution": resolution});
+        let item = export_item("image.mode.bitmap", &params, "S").unwrap();
+        let d = item.descriptor.as_ref().unwrap();
+        let options = get_obj(d, "T   ").unwrap();
+        assert_eq!(options.get("Rslt"), Some(&D::UnitFloat { unit: *b"#Rsl", value: resolution }));
+        let Mapped::Steps(steps) = steps_doc::convert_mode_from(d) else { panic!("unsupported Bitmap Output: {resolution}") };
+        assert_eq!(steps, [("image.mode.bitmap".to_string(), params)]);
+    }
+}
+
+#[test]
+fn bitmap_import_distinguishes_nonfinite_output_from_finite_values_outside_the_range() {
+    let import = |value| {
+        let options = desc("BtmM").with("Rslt", D::UnitFloat { unit: *b"#Rsl", value });
+        steps_doc::convert_mode_from(&desc("null").with("T   ", D::Descriptor(options)))
+    };
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(import(value), Mapped::Unsupported { harmless: false }), "invalid Output: {value}");
+    }
+    for value in [0.5, 30_001.0] {
+        let Mapped::Steps(steps) = import(value) else { panic!("missing legacy resize for {value}") };
+        let resize = ("image.imageSize".to_string(), json!({"resolution": value, "resample": "bicubic", "keepPrintSize": true}));
+        assert_eq!(steps, [resize, ("image.mode.bitmap".to_string(), json!({"method": "diffusion"}))]);
+    }
+}
+
+#[test]
 fn bitmap_import_keeps_the_default_method_and_legacy_resolution_forms() {
     let import = |options: Descriptor| {
         let d = desc("null").with("T   ", D::Descriptor(options));
