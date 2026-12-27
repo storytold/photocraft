@@ -321,7 +321,12 @@ impl Compositor {
                 lut: s.lut.clone(),
             });
         }
-        self.kit.run(device, queue, encoder, &draws)
+        self.kit.run(device, queue, encoder, &draws)?;
+        // Each draw is a render pass of its own: they count towards the submit limit like the
+        // cell's passes (#34376).
+        stats.fx_passes = stats.fx_passes.saturating_add(draws.len());
+        self.recorded = self.recorded.saturating_add(u32::try_from(draws.len()).unwrap_or(u32::MAX));
+        Ok(())
     }
 }
 

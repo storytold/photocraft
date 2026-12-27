@@ -188,9 +188,12 @@ impl Compositor {
         // regions larger than the limit are built per cell below.
         let paged: Vec<bool> = plan.fx.iter().map(|f| self.fx_paged(f)).collect();
         let aprons: Vec<i32> = plan.fx.iter().zip(&paged).map(|(f, &pg)| if pg { Self::fx_apron(doc, f) } else { 0 }).collect();
+        // The previous intermediate submit (see `submit_batch`).
+        let mut last_submit: Option<wgpu::SubmissionIndex> = None;
         for (f, &pg) in plan.fx.iter().zip(&paged) {
             if !pg {
                 self.sync_fx(device, queue, encoder, doc, f, f.key(None), f.region, &mut stats)?;
+                self.submit_if_full(device, queue, encoder, flush, &mut last_submit, &mut stats)?;
             }
         }
         let fr = self.frame_res(device, queue, canvas, &plan)?;
@@ -207,8 +210,6 @@ impl Compositor {
         }
         let flush_bytes = FLUSH_BYTES.min(self.memory_budget() / 8).max(16 << 20);
         stats.cells = cells.len();
-        // The previous intermediate submit (see `submit_batch`).
-        let mut last_submit: Option<wgpu::SubmissionIndex> = None;
         // Work recorded and bytes evicted since the last submit.
         let (mut work, mut freed) = (0u64, 0u64);
         for part in cells {
@@ -222,6 +223,7 @@ impl Compositor {
                 }
                 let window = pf.inflate(aprons.get(i).copied().unwrap_or(0)).intersect(&f.region);
                 self.sync_fx(device, queue, encoder, doc, f, f.key(Some(cell)), window, &mut stats)?;
+                self.submit_if_full(device, queue, encoder, flush, &mut last_submit, &mut stats)?;
             }
             let chunks = grid_rects(part, self.chunk);
             stats.chunks += chunks.len();
@@ -238,6 +240,7 @@ impl Compositor {
             // submit, so there the refresh goes to the CPU straight away.
             if flush && self.layer_alloc.as_deref() == Some(OVER_BUDGET) {
                 self.layer_alloc = None;
+                stats.peak_ops = stats.peak_ops.max(self.recorded);
                 submit_batch(device, queue, encoder, self.health.as_ref(), self.timer.as_mut(), &mut last_submit);
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -275,6 +278,7 @@ impl Compositor {
             stats.evicted += evicted;
             freed = freed.saturating_add(bytes.saturating_add(std::mem::take(&mut self.admit_freed)));
             if flush && (self.staged >= flush_bytes || work >= FLUSH_WORK || freed >= flush_bytes || self.recorded >= FLUSH_OPS) {
+                stats.peak_ops = stats.peak_ops.max(self.recorded);
                 submit_batch(device, queue, encoder, self.health.as_ref(), self.timer.as_mut(), &mut last_submit);
                 self.staged = 0;
                 self.recorded = 0;
@@ -297,7 +301,36 @@ impl Compositor {
         stats.evicted += self.evict().0;
         self.temps.retain(|(_, used)| frame.saturating_sub(*used) < 240);
         self.evict_patterns();
+        // What the caller submits (`render`) or receives (`encode`) last.
+        stats.peak_ops = stats.peak_ops.max(self.recorded);
         Ok(stats)
+    }
+
+    /// Submit the work recorded so far once it holds [`FLUSH_OPS`] copies and passes (`render`
+    /// only: `encode` can't submit). Effect maps are recorded layer by layer before a cell draws,
+    /// and a few hundred layers with effects put more than Metal's 4096 command buffers into one
+    /// encoder (#34376). An error when the device was lost in the submit: issue no more work.
+    fn submit_if_full(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        flush: bool,
+        last: &mut Option<wgpu::SubmissionIndex>,
+        stats: &mut Stats,
+    ) -> Result<(), Unsupported> {
+        if !flush || self.recorded < FLUSH_OPS {
+            return Ok(());
+        }
+        stats.peak_ops = stats.peak_ops.max(self.recorded);
+        submit_batch(device, queue, encoder, self.health.as_ref(), self.timer.as_mut(), last);
+        self.staged = 0;
+        self.recorded = 0;
+        stats.flushes += 1;
+        match self.fault() {
+            Some(f) => Err(Unsupported(f.to_string())),
+            None => Ok(()),
+        }
     }
 
     /// Drop the pattern textures no frame has painted with for [`PATTERN_IDLE_FRAMES`] frames,

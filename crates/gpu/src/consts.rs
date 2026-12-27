@@ -53,5 +53,6 @@ pub(crate) const FLUSH_WORK: u64 = 1 << 30;
 /// two backend command buffers for each (a render pass and its barrier pre-pass), and Metal
 /// treats more than 4096 outstanding ones as a lost device: a refresh of a document with a few
 /// hundred layers reached that inside a single page cell (P12, "pc_compose_uniforms is
-/// invalid"), where the work and byte limits above never trigger.
+/// invalid"), where the work and byte limits above never trigger. Effect-map passes count too:
+/// a PSD with ~700 layers with effects recorded them all before the first cell (#34376).
 pub(crate) const FLUSH_OPS: u32 = 1000;
