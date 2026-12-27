@@ -655,13 +655,14 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
-    // could silently become zero (negative/string), or expand into an excessive blur.
+    // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
         None => 0.0,
         Some(v) => v
             .as_f64()
-            .filter(|n| n.is_finite() && (0.0..=1000.0).contains(n))
-            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number within 0..1000"))? as f32,
+            .filter(|n| n.is_finite() && *n <= 1000.0)
+            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number, at most 1000"))?
+            .clamp(0.0, 250.0) as f32,
     };
     let aa = match p.get("antiAlias") {
         None => true,
@@ -684,6 +685,8 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         mask = sel::feather(&mask, area.width() as usize, area.height() as usize, feather);
     }
     let selected = s.edit("Make Selection", |doc, _| {
+        // With nothing selected there is nothing to combine with: every mode selects the path.
+        let mode = if doc.selection.is_none() { SelectionMode::Replace } else { mode };
         doc.selection = sel::combine(doc.selection.as_ref(), &mask, area, mode);
         Ok(doc.selection.is_some())
     })?;
