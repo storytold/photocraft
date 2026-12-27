@@ -972,7 +972,8 @@ pub(crate) enum PathSelectionEvent {
     /// `shift` is Shift as held at the press: an empty click then keeps the selected layers.
     /// `duplicate` for a press with ⌥ alone ([`duplicates`]).
     /// `locked`: ⇧ locked the move ([`path_selection_end`]); Align Edges then keeps a locked axis still.
-    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, locked: bool, owner: Option<super::VectorOwner>, duplicate: bool },
+    /// `dragged`: the pointer travelled a drag's distance at some point, even if it came back to the press.
+    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, locked: bool, owner: Option<super::VectorOwner>, duplicate: bool, dragged: bool },
 }
 
 /// A Path Selection drag in progress.
@@ -994,6 +995,9 @@ pub(crate) struct PathSelectionDrag {
     pub owner: Option<super::VectorOwner>,
     /// How far View › Snap To pulls the path at `last`, added to the pointer's travel (#19817).
     pub snap: [f64; 2],
+    /// Whether the pointer has been a drag's distance from the press ([`path_selection_offset`]) since it, so a release
+    /// back at the press is still no click.
+    pub dragged: bool,
 }
 
 impl PathSelectionDrag {
@@ -1146,6 +1150,7 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
             on_selected: false,
             owner: None,
             snap: [0.0; 2],
+            dragged: false,
         });
         self.tool.events.push(PathSelectionEvent::Press { at, shift: pointer.mods.shift });
         craft::ui::canvas::ToolAction::Claimed
@@ -1155,6 +1160,7 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
         if let (Some(d), Some(at)) = (&mut self.tool.drag, doc_point(pointer, cx)) {
             d.last = at;
             d.shift = pointer.mods.shift;
+            d.dragged |= path_selection_offset(d.start, at).is_some();
         }
         if let Some(d) = &self.tool.drag {
             // The snap follows where the drag ends, as the live outline and the release do (a ⇧ press on a selected
@@ -1175,6 +1181,7 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
         let end = path_selection_end(&d, doc_point(pointer, cx).unwrap_or(d.last));
         let snap = self.snap_at(&d, end, cx);
         let locked = d.locked();
+        let dragged = d.dragged || path_selection_offset(d.start, end).is_some();
         self.tool.events.push(PathSelectionEvent::Release {
             start: d.start,
             end,
@@ -1183,6 +1190,7 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
             locked,
             owner: d.owner,
             duplicate: duplicates(d.mods),
+            dragged,
         });
     }
 

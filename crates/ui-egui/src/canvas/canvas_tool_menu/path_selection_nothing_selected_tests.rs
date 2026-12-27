@@ -23,6 +23,12 @@ fn outline_shown(app: &PhotocraftApp, layer: u64) -> bool {
     crate::vector_ui::overlay::overlay_paths(app, doc).iter().any(|(path, ..)| *path == PathRef::Layer(layer))
 }
 
+/// The active layer's bounds, in whole pixels.
+fn bounds(app: &PhotocraftApp) -> photocraft_geom::Rect {
+    let st = app.session.active().unwrap();
+    photocraft_engine::transform_cmds::transform_bounds(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+}
+
 /// Whether the scale box and the corner widgets show round the active live shape.
 fn controls_shown(app: &PhotocraftApp) -> (bool, bool) {
     (crate::shape_controls::box_shows(app), !crate::shape_controls::corner_targets(app).is_empty())
@@ -89,10 +95,42 @@ fn a_click_on_another_layers_shape_deselects_the_active_shapes_path() {
     assert_eq!(rows(&mut app), want);
 
     // Not measured, so as before: a drag from another shape moves the active one, whose outline shows.
+    let bounds_before = bounds(&app);
     tool_event(&mut app, ToolEvent::Down { x: SHAPE_1[0], y: SHAPE_1[1], pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Move { x: 130.0, y: 100.0, pressure: 1.0 }, Modifiers::NONE);
     assert!(outline_shown(&app, shape_2), "the drag previews the path it moves");
     tool_event(&mut app, ToolEvent::Up { x: 130.0, y: 100.0 }, Modifiers::NONE);
     assert!(outline_shown(&app, shape_2), "and it stays shown");
     assert_ne!(state(&app), before, "the drag moved the shape");
+    let moved = bounds(&app);
+    assert_eq!(
+        (moved.x0 - bounds_before.x0, moved.x1 - bounds_before.x1, moved.y0 - bounds_before.y0, moved.y1 - bounds_before.y1),
+        (30, 30, 0, 0),
+        "by the drag's travel, from (100, 100) to (130, 100)"
+    );
+}
+
+#[test]
+fn a_drag_that_comes_back_to_the_press_is_no_click() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    for x in [50, 300] {
+        app.run("shape.create", json!({"kind": "rect", "rect": [x, 50, 100, 100], "fill": "#2050c0"})).unwrap();
+    }
+    app.ui.tool = Tool::PathSelection;
+    app.ui.tool_options.path_select_all_layers = false;
+    let shape_2 = app.session.active().unwrap().active_layer.unwrap().0;
+
+    click(&mut app, SHAPE_2);
+    let bounds_before = bounds(&app);
+    tool_event(&mut app, ToolEvent::Down { x: SHAPE_1[0], y: SHAPE_1[1], pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 130.0, y: 100.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: SHAPE_1[0], y: SHAPE_1[1], pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: SHAPE_1[0], y: SHAPE_1[1] }, Modifiers::NONE);
+    assert!(outline_shown(&app, shape_2), "a drag back to the press does not deselect the path, as before");
+    assert_eq!(controls_shown(&app), (true, true));
+    assert_eq!(bounds(&app), bounds_before, "and it moves nothing");
+
+    click(&mut app, SHAPE_1);
+    assert!(!outline_shown(&app, shape_2), "a plain click still does");
 }
