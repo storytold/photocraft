@@ -157,6 +157,8 @@ struct Ex<'c> {
     used_ids: std::collections::HashSet<u32>,
     /// PSD ids assigned to document layers (kept from `psd_id` when unique).
     layer_ids: std::collections::HashMap<photocraft_doc::LayerId, u32>,
+    /// Layers [`Self::emit`] adds that are not in the document (the parts of a frame).
+    export_only: std::collections::HashSet<photocraft_doc::LayerId>,
     /// The generated `Txt2` object number of each type layer (a preserved `TySh` keeps its own
     /// `TextIndex`, others get the next free number; see `photocraft_text::psd::build_txt2`),
     /// written into the `TySh` data this export re-serializes.
@@ -902,7 +904,8 @@ impl Ex<'_> {
         if let Some((comps, last)) = &self.comps {
             // Ids are assigned to every layer before emitting.
             let id = self.layer_ids.get(&l.id).copied().unwrap_or(0);
-            crate::comps_map::set_cmls(&mut raw, crate::comps_map::write_cmls(comps, last.as_ref(), l, id));
+            let in_document = !self.export_only.contains(&l.id);
+            crate::comps_map::set_cmls(&mut raw, crate::comps_map::write_cmls(comps, last.as_ref(), l, id, in_document));
         }
         if self.timeline_deleted {
             crate::timeline_map::strip_layer_timeline(&mut raw);
@@ -1386,6 +1389,7 @@ impl Ex<'_> {
                 clip.psd_blocks.push((*b"pcFc", std::sync::Arc::new(vec![1])));
                 let cid = self.fresh_id();
                 self.layer_ids.insert(clip.id, cid);
+                self.export_only.insert(clip.id);
                 let mut outer = l.clone();
                 outer.mask = None;
                 outer.vector_mask = None;
@@ -1397,6 +1401,7 @@ impl Ex<'_> {
                     border.psd_blocks.push((*b"pcFs", std::sync::Arc::new(vec![1])));
                     let bid = self.fresh_id();
                     self.layer_ids.insert(border.id, bid);
+                    self.export_only.insert(border.id);
                     parts.push(border);
                 }
                 if let Some(target) = outer.children_mut() {
