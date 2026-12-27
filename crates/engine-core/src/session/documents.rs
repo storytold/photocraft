@@ -333,10 +333,12 @@ impl Session {
         self.set_tools_mask_target(mask);
     }
 
-    /// Synchronize the swatches with the mask target supplied by the canvas and the active alpha channel.
+    /// Synchronize the swatches with the mask target supplied by the canvas and the active document's targeted channels.
     pub fn set_tools_mask_target(&mut self, mask: bool) {
         let alpha = self.active().is_some_and(|st| st.channel_view.targets_alpha_swatches(&st.doc));
+        let several = !mask && self.active().is_some_and(|st| st.channel_view.several_inks(&st.doc));
         self.tools.target_mask_with_alpha(mask, alpha);
+        self.tools.several_channels(several);
     }
 
     /// Refresh the underlying alpha-channel swatches, then show the independent Quick Mask pair
@@ -441,8 +443,19 @@ impl Session {
         // Its linked files that changed while it was closed make their layers out of date (#18180).
         crate::link_watch::note_opened(self, i);
         self.note_active_change();
-        // A new document opens outside Quick Mask (#17490).
+        // A new document opens outside Quick Mask (#17490), and its own target decides the pair (#28469).
+        self.sync_tools_mask_target();
         self.sync_tools_quick_mask();
+        i
+    }
+
+    /// [`Self::add_document`] for a document a command made (a merge, a stack, a copy): no file holds it, so it counts
+    /// as unsaved. Closing it asks, and crash recovery keeps it.
+    pub(crate) fn add_unsaved_document(&mut self, doc: Document) -> usize {
+        let i = self.add_document(doc, None);
+        if let Some(st) = self.docs.get_mut(i) {
+            st.saved_revision = 0;
+        }
         i
     }
 
@@ -507,6 +520,45 @@ impl Session {
         Some((doc, read_only))
     }
 
+    /// Records the file the embedded `bytes` of `contents` in `doc` came from
+    /// ([`Session::smart_origins`]). Entries whose bytes nothing holds any more can never match
+    /// again and are dropped.
+    pub(crate) fn note_smart_origin(
+        &mut self,
+        doc: photocraft_doc::DocId,
+        contents: photocraft_doc::SmartContentsId,
+        origin: String,
+        bytes: &std::sync::Arc<Vec<u8>>,
+    ) {
+        let bytes = std::sync::Arc::downgrade(bytes);
+        self.smart_origins.retain(|(d, c, _, b)| b.strong_count() > 0 && !((*d, *c) == (doc, contents) && b.ptr_eq(&bytes)));
+        self.smart_origins.push((doc, contents, origin, bytes));
+    }
+
+    /// The file `contents` in `doc` came from, while it still holds the `bytes` that was recorded for.
+    pub(crate) fn smart_origin(
+        &self,
+        doc: photocraft_doc::DocId,
+        contents: photocraft_doc::SmartContentsId,
+        bytes: &std::sync::Arc<Vec<u8>>,
+    ) -> Option<String> {
+        let held = std::sync::Arc::as_ptr(bytes);
+        self.smart_origins.iter().find(|(d, c, _, b)| (*d, *c) == (doc, contents) && std::ptr::eq(b.as_ptr(), held)).map(|(_, _, origin, _)| origin.clone())
+    }
+
+    /// Takes `doc`'s smart object origins ([`Session::smart_origins`]), for a shell that holds the document back from
+    /// opening: they are given back with [`Session::give_smart_origins`], or dropped with the document.
+    pub fn take_smart_origins(&mut self, doc: photocraft_doc::DocId) -> Vec<crate::state::SmartOrigin> {
+        let (taken, kept) = std::mem::take(&mut self.smart_origins).into_iter().partition(|(id, ..)| *id == doc);
+        self.smart_origins = kept;
+        taken
+    }
+
+    /// Gives origins taken with [`Session::take_smart_origins`] back to their document, admitted as `doc`.
+    pub fn give_smart_origins(&mut self, doc: photocraft_doc::DocId, origins: Vec<crate::state::SmartOrigin>) {
+        self.smart_origins.extend(origins.into_iter().map(|(_, contents, origin, bytes)| (doc, contents, origin, bytes)));
+    }
+
     pub fn close(&mut self, index: usize) -> Option<DocState> {
         if index >= self.docs.len() {
             return None;
@@ -523,6 +575,7 @@ impl Session {
                 self.link_out_of_date.retain(|(d, _)| *d != id.0);
             }
             self.link_scan = None;
+            self.smart_origins.retain(|(doc, _, _, _)| *doc != id);
         }
         let d = self.docs.remove(index).into_inner();
         self.pcraft_caches.remove(&d.doc.id);
@@ -547,7 +600,8 @@ impl Session {
         };
         self.note_active_change();
         self.provisional_use = order_before.zip(self.active().map(|st| st.doc.id)).map(|(order, picked)| (d.doc.id, picked, order));
-        // The swatches follow the document now active, in or out of Quick Mask (#17490).
+        // The swatches follow the document now active, in or out of Quick Mask (#17490), and by its own target (#28469).
+        self.sync_tools_mask_target();
         self.sync_tools_quick_mask();
         Some(d)
     }

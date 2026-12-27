@@ -1113,15 +1113,16 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
         return false;
     }
     // An icon entry's label is its tooltip and accessible name.
+    // The ids are literals so the source scan in `icons.rs` checks that each one resolves (#33939).
     let entries: Vec<Entry<String>> = [
-        ("square", "rectangle", tl!("Use the mouse to create a new rectangular Frame")),
-        ("circle", "ellipse", tl!("Use the mouse to create a new elliptical Frame")),
-        ("triangle", "triangle", tl!("Use the mouse to create a new triangular Frame")),
-        ("pentagon", "polygon", tl!("Use the mouse to create a new polygonal Frame")),
-        ("shapes", "custom", tl!("Use the mouse to create a new custom Frame")),
+        (IconId::new("square"), "rectangle", tl!("Use the mouse to create a new rectangular Frame")),
+        (IconId::new("circle"), "ellipse", tl!("Use the mouse to create a new elliptical Frame")),
+        (IconId::new("triangle"), "triangle", tl!("Use the mouse to create a new triangular Frame")),
+        (IconId::new("pentagon"), "polygon", tl!("Use the mouse to create a new polygonal Frame")),
+        (IconId::new("cloud"), "custom", tl!("Use the mouse to create a new custom Frame")),
     ]
     .into_iter()
-    .map(|(icon, shape, label)| Entry::new(shape.to_string(), label).icon(IconId::new(icon)))
+    .map(|(icon, shape, label)| Entry::new(shape.to_string(), label).icon(icon))
     .collect();
     let current = current_shape(&app.ui.frame_tool).to_string();
     let mut shape = current.clone();

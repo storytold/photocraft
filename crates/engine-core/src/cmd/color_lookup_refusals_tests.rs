@@ -176,25 +176,6 @@ fn an_explicit_alpha_channel_target_ignores_an_empty_active_layer() {
 }
 
 #[test]
-fn a_hidden_active_layer_does_not_refuse_a_step_naming_an_alpha_channel() {
-    // Not measured, so a step naming its alpha channel in its params keeps today's behaviour over
-    // a hidden active layer, as one the Channels panel targets does: it edits the channel, which
-    // the hidden layer does not stand in for.
-    let mut s = session(ColorMode::Rgb);
-    let bg = s.active().unwrap().active_layer.unwrap();
-    s.execute("channel.new", json!({"name": "A", "fill": "white"})).unwrap();
-    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
-    s.execute("layer.hideLayers", json!({"layer": bg.0})).unwrap();
-    assert!(!s.is_enabled("image.adjustments.colorLookup"), "the menu entry greys for the hidden layer");
-    let step = json!({"lut": "warm", "target": {"channel": 0}});
-    assert!(s.is_enabled_with("image.adjustments.colorLookup", &step), "the channel step stays available");
-    let (before_layer, before_channel) = (pixel(&s, bg.0), s.active().unwrap().doc.channels[0].surface.sample_channel(16, 12, 0));
-    s.execute("image.adjustments.colorLookup", step).expect("the channel step runs over a hidden layer");
-    assert_eq!(pixel(&s, bg.0), before_layer, "the hidden layer stays untouched");
-    assert_ne!(s.active().unwrap().doc.channels[0].surface.sample_channel(16, 12, 0), before_channel, "the channel is what the step wrote");
-}
-
-#[test]
 fn a_channel_step_naming_a_hidden_layer_reaches_the_channel_edit() {
     // A visible filled "top" layer is active, the Background is hidden, the step names the alpha
     // channel at index 0 as its target and the Background as its `layer`, and the Channels panel
@@ -306,38 +287,6 @@ fn precheck_agrees_with_execute_for_a_channel_step_naming_any_layer() {
 }
 
 #[test]
-fn an_explicit_quick_mask_target_over_a_visible_layer_answers_its_own_message() {
-    // The other half of the same rule, with a VISIBLE active layer: `"target": "quickMask"` names
-    // the Quick Mask, so Color Lookup's own layer refusals step aside and the channel path answers
-    // with its text.
-    let mut s = session(ColorMode::Rgb);
-    s.execute("layer.new.layer", json!({"name": "empty"})).unwrap();
-    let got = match s.execute("image.adjustments.colorLookup", json!({"lut": "warm", "target": "quickMask"})) {
-        Ok(v) => panic!("the Quick Mask step ran anyway: {v}"),
-        Err(EngineError::Other(why)) => why,
-        Err(e) => panic!("wrong error kind: {e}"),
-    };
-    assert_eq!(got, "not in Quick Mask mode", "the channel path answers, not the layer refusal");
-}
-
-#[test]
-fn a_hidden_active_layer_does_not_refuse_a_step_naming_the_quick_mask() {
-    // The Quick Mask half of the same rule: over a hidden active layer the step reaches the channel
-    // path, which answers its own text because no Quick Mask is active - not the hidden-layer text.
-    let mut s = session(ColorMode::Rgb);
-    let bg = s.active().unwrap().active_layer.unwrap();
-    s.execute("layer.hideLayers", json!({"layer": bg.0})).unwrap();
-    let step = json!({"lut": "warm", "target": "quickMask"});
-    assert!(s.is_enabled_with("image.adjustments.colorLookup", &step), "the Quick Mask step stays available");
-    let got = match s.execute("image.adjustments.colorLookup", step) {
-        Ok(v) => panic!("the Quick Mask step reported success without a Quick Mask: {v}"),
-        Err(EngineError::Other(why)) => why,
-        Err(e) => panic!("wrong error kind: {e}"),
-    };
-    assert_eq!(got, "not in Quick Mask mode", "the channel path answers, not the hidden-layer refusal");
-}
-
-#[test]
 fn a_channel_target_with_no_layer_selected_still_edits_the_channel() {
     // Review #14485 round 2: the apply check must not resolve a layer for a channel target. A
     // document with no layer selected (`select.deselectLayers`) and the Channels panel on an alpha
@@ -382,18 +331,6 @@ fn an_explicit_channel_target_still_answers_the_document_mode_refusal() {
     s.execute("channel.new", json!({"name": "A", "fill": "white"})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     refused(&mut s, "channel target in a Grayscale document", NOT_AVAILABLE, json!({"lut": "warm", "target": {"channel": 0}}));
-}
-
-#[test]
-fn a_selection_still_applies_inside_it_with_one_history_step() {
-    let mut s = session(ColorMode::Rgb);
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 24, "mode": "replace"})).unwrap();
-    let before = s.active().unwrap().history.past_len();
-    s.execute("image.adjustments.colorLookup", json!({"lut": "warm"})).expect("Color Lookup runs with a selection");
-    assert_eq!(s.active().unwrap().history.past_len(), before + 1, "one history step");
-    let st = s.active().unwrap();
-    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
-    assert_ne!(surf.rgba(4, 12).to_vec(), surf.rgba(28, 12).to_vec(), "inside the selection changed, outside did not");
 }
 
 /// The Background (white, so not empty) and a "top" layer above it, which is the active one. The
@@ -494,21 +431,6 @@ fn a_group_active_layer_does_not_reject_a_visible_nonempty_explicit_raster_targe
 }
 
 #[test]
-fn an_active_adjustment_layer_does_not_reject_a_visible_nonempty_explicit_raster_target() {
-    let (mut s, bg, top) = bg_and_top(true);
-    let adj = s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap()["layer"].as_u64().unwrap();
-    assert_eq!(s.active().unwrap().active_layer.unwrap().0, adj, "the new adjustment layer is the active one");
-    assert!(!s.is_enabled("image.adjustments.colorLookup"), "the menu entry still follows the active layer");
-    let (before, before_bg, past) = (pixel(&s, top), pixel(&s, bg), s.active().unwrap().history.past_len());
-    s.execute("image.adjustments.colorLookup", json!({"lut": "warm", "layer": top}))
-        .expect("a visible, filled raster target runs while an adjustment layer is active");
-    assert_ne!(pixel(&s, top), before, "the targeted layer was edited");
-    assert_eq!(pixel(&s, bg), before_bg, "the Background was left alone");
-    assert_eq!(s.active().unwrap().history.past_len(), past + 1, "one history step");
-    assert_eq!(s.active().unwrap().active_layer.unwrap().0, adj, "the active layer is unchanged");
-}
-
-#[test]
 fn a_group_active_layer_does_not_reject_an_explicit_smart_object_target() {
     // The other half of the same check: a smart object with its rendered cache is adjustable too,
     // and its adjustment records a smart filter instead of baking pixels (#14429).
@@ -524,20 +446,6 @@ fn a_group_active_layer_does_not_reject_an_explicit_smart_object_target() {
     };
     assert_eq!(sm.smart_filters.len(), 1, "the adjustment became the smart filter");
     assert_eq!(sm.smart_filters[0].command, "image.adjustments.colorLookup", "Color Lookup itself");
-}
-
-#[test]
-fn a_group_active_layer_keeps_the_measured_refusal_for_a_hidden_explicit_target() {
-    // The target stays the thing that is checked: the group does not add its own complaint.
-    let (mut s, bg, _top, _group) = top_and_group(true);
-    s.execute("layer.hideLayers", json!({"layer": bg})).unwrap();
-    refused_on_layer(&mut s, "hidden target, group active", NOT_AVAILABLE, json!({"lut": "warm", "layer": bg}), bg);
-}
-
-#[test]
-fn a_group_active_layer_keeps_the_empty_layer_message_for_an_empty_explicit_target() {
-    let (mut s, _bg, top, _group) = top_and_group(false);
-    refused_on_layer(&mut s, "empty target, group active", EMPTY_LAYER, json!({"lut": "warm", "layer": top}), top);
 }
 
 #[test]

@@ -47,12 +47,11 @@ fn left(w: &Window, name: &str) -> i32 {
 
 #[test]
 fn an_arrow_after_a_click_on_layer_rows_nudges_the_selected_layers() {
-    for picked in [&["A"][..], &["A", "B"]] {
-        let mut w = window();
-        for (at, name) in picked.iter().enumerate() {
-            let row = crate::layers_panel_nodes::name_point(&w, name);
-            crate::layers_panel_nodes::click(&mut w, row, if at == 0 { Modifiers::NONE } else { Modifiers::COMMAND });
-        }
+    let mut w = window();
+    // A click on A alone, then a Ctrl/Cmd+click that adds B.
+    for (clicked, mods, picked) in [("A", Modifiers::NONE, &["A"][..]), ("B", Modifiers::COMMAND, &["A", "B"])] {
+        let row = crate::layers_panel_nodes::name_point(&w, clicked);
+        crate::layers_panel_nodes::click(&mut w, row, mods);
         let selected = w.state().session.active().unwrap().selected_layers().to_vec();
         assert_eq!(selected.len(), picked.len(), "{picked:?}: the clicks select the rows");
         let before: Vec<i32> = ["A", "B"].iter().map(|n| left(&w, n)).collect();
