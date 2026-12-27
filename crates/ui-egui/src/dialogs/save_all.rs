@@ -32,6 +32,8 @@ pub struct Run {
     /// `active` when another run (an Opened Files Batch waiting on a question) was only visiting it as this one
     /// started: it stays uncounted at the end.
     active_visited: Option<DocId>,
+    /// Whether that tab is shown again already ([`show_first_tab`]).
+    returned: bool,
     /// The journal's length when the current save started: a save that wrote journals a step.
     journal: usize,
     /// The current document's revision when its save started, the one the save writes: the job
@@ -61,10 +63,10 @@ fn index_of(app: &PhotocraftApp, id: DocId) -> Option<usize> {
 /// Whether Save All has anything to do: no run going, a way to write documents, and a document
 /// with unsaved changes.
 pub(crate) fn enabled(app: &PhotocraftApp) -> bool {
-    app.save_all.is_none() && app.services.export.is_some() && app.session.documents().iter().any(|d| d.is_dirty())
+    app.save_all.is_none() && app.services.export.is_some() && app.session.documents().iter().any(|d| !d.at_saved_revision())
 }
 
-/// Starts saving every document with unsaved changes; the reply counts them. The saves themselves
+/// Starts saving every document with unsaved changes, so not one that is only held; the reply counts them. The saves themselves
 /// run from [`take`], the first one right away.
 pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, String> {
     if app.save_all.is_some() {
@@ -72,7 +74,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
     }
     // Each save writes a document back over its own file, so automation is judged as for File › Save.
     crate::discard_ui::authorize_save(app, false).map_err(|error| error.to_string())?;
-    let queue: Vec<DocId> = app.session.documents().iter().filter(|d| d.is_dirty()).map(|d| d.doc.id).collect();
+    let queue: Vec<DocId> = app.session.documents().iter().filter(|d| !d.at_saved_revision()).map(|d| d.doc.id).collect();
     let count = queue.len();
     if count > 0 {
         let active = app.session.active().map(|d| d.doc.id);
@@ -81,6 +83,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
             current: None,
             active,
             active_visited: app.session.visited_active(),
+            returned: false,
             journal: 0,
             revision: 0,
             wrote: false,
@@ -117,14 +120,41 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    ctx.request_repaint();
     if let Some(doc) = app.save_all.as_mut().and_then(|run| run.current.take()) {
         judge(app, doc);
     }
-    let next = app.save_all.as_mut().and_then(|run| (!run.queue.is_empty()).then(|| run.queue.remove(0)));
-    match next {
-        Some(doc) => save(app, ctx, doc),
-        None => finish(app),
+    // A document held until an earlier save hears whether it lives in the file written is saved once that is known, after
+    // the others; and only then is the report right. One whose file cannot be read is not waited for: its save asks for a name.
+    let Some(run) = app.save_all.as_mut() else { return };
+    match run.queue.iter().position(|&doc| !app.other_files.awaits(doc)) {
+        Some(next) => {
+            let doc = run.queue.remove(next);
+            // The tab the user turned to during a wait is the one to come back to after this save.
+            if std::mem::take(&mut run.returned) {
+                (run.active, run.active_visited) = (app.session.active().map(|d| d.doc.id), app.session.visited_active());
+            }
+            ctx.request_repaint();
+            save(app, ctx, doc);
+        }
+        None => {
+            let held = app.other_files.any_awaited();
+            // Before the wait, in which the user may turn to another tab.
+            show_first_tab(app);
+            // Esc ends the run, which reports the held documents with edits, and those it saved, as not saved.
+            if held.is_none_or(|held| app.wait_for_held(held)) {
+                ctx.request_repaint();
+                finish(app);
+            }
+        }
+    }
+}
+
+/// Shows the tab that was active before the run's saves again, once: a tab the user turns to after that stays.
+fn show_first_tab(app: &mut PhotocraftApp) {
+    if let Some(run) = app.save_all.as_mut().filter(|run| !run.returned) {
+        run.returned = true;
+        // Once that tab has closed, the one used most recently: the run's own visits don't count as use.
+        app.session.return_from_visits(run.active, run.active_visited);
     }
 }
 
@@ -139,7 +169,7 @@ fn judge(app: &mut PhotocraftApp, doc: DocId) {
     let st = &app.session.documents()[i];
     // The revision the save wrote, not the current one: "Save Document" script events run after
     // the write and may have edited the document since.
-    let (name, clean) = (st.doc.name.clone(), !st.is_dirty());
+    let (name, clean) = (st.doc.name.clone(), st.at_saved_revision());
     let unconfirmed = app.services.write_unconfirmed;
     let Some(run) = app.save_all.as_mut() else { return };
     if clean {
@@ -225,7 +255,7 @@ fn note_saves(app: &mut PhotocraftApp) {
 
 /// Starts File › Save on `doc`, unless it was closed or saved since the run started.
 fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
-    let Some(i) = index_of(app, doc).filter(|&i| app.session.documents()[i].is_dirty()) else { return };
+    let Some(i) = index_of(app, doc).filter(|&i| !app.session.documents()[i].at_saved_revision()) else { return };
     let (name, revision) = (app.session.documents()[i].doc.name.clone(), app.session.documents()[i].revision);
     app.session.visit(i);
     if let Some(run) = app.save_all.as_mut() {
@@ -257,23 +287,28 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
 /// Ends the run: shows the tab that was active before it (or, if that one closed, the last used one), and says what was saved and what not.
 /// The report is of the documents open now: any that has unsaved changes again is named, whether
 /// a later save took its file (#6597, also from a document that had nothing to save) or it was
-/// edited meanwhile; one saved since its own save in the run failed, and a closed one, are left
+/// edited meanwhile, or a document saved in the run is still held for the answer about its file (Esc
+/// ended the wait); one saved since its own save in the run failed, and a closed one, are left
 /// out. A download the platform couldn't confirm counts as saved while its document holds the
 /// revision it wrote.
 fn finish(app: &mut PhotocraftApp) {
+    show_first_tab(app);
     let Some(mut run) = app.save_all.take() else { return };
-    // Once that tab has closed, the one used most recently: the run's own visits don't count as use.
-    app.session.return_from_visits(run.active, run.active_visited);
     // A document closed since its save was written, so it counts.
+    // One still held, as Esc ended the wait for its file, may have been written over by a later save: not known to be saved.
     let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {
-        index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(!st.is_dirty(), |r| st.revision == r))
+        index_of(app, doc)
+            .map(|i| &app.session.documents()[i])
+            .is_none_or(|st| !st.file_in_question && revision.map_or(st.at_saved_revision(), |r| st.revision == r))
     };
     let saved = run.saved.iter().filter(|&&saved| kept(app, saved)).count();
-    run.unsaved.retain(|&(doc, _)| index_of(app, doc).is_some_and(|i| app.session.documents()[i].is_dirty()));
+    run.unsaved.retain(|&(doc, _)| index_of(app, doc).is_some_and(|i| !app.session.documents()[i].at_saved_revision()));
     for st in app.session.documents() {
         let id = st.doc.id;
         let downloaded = run.saved.contains(&(id, Some(st.revision)));
-        if st.is_dirty() && !downloaded && !run.unsaved.iter().any(|(doc, _)| *doc == id) {
+        // A document this run saved, whose file is in question since.
+        let unknown = st.file_in_question && run.saved.iter().any(|&(doc, _)| doc == id);
+        if (unknown || (!st.at_saved_revision() && !downloaded)) && !run.unsaved.iter().any(|(doc, _)| *doc == id) {
             run.unsaved.push((id, st.doc.name.clone()));
         }
     }

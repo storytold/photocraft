@@ -37,8 +37,9 @@ pub fn pen_commit(app: &mut PhotocraftApp, closed: bool) -> bool {
     try_pen_commit(app, closed).is_ok()
 }
 
-/// Deselect and hide the Work Path a finished path just went into. Callers check that it did: a
-/// draft drawn into a vector mask leaves the Work Path selected without changing it.
+/// Deselect and hide the Work Path a finished path just went into. Callers check that it did
+/// ([`try_pen_commit`] tells): a draft drawn into a vector mask leaves the Work Path selected without
+/// changing it.
 pub(super) fn deselect_finished_work_path(app: &mut PhotocraftApp) {
     if app.ui.selected_path.as_deref() == Some("work") {
         super::deselect_loaded_path(app, "work");
@@ -64,17 +65,42 @@ pub(super) fn freeform_enter(app: &mut PhotocraftApp) {
     }
 }
 
-/// Finish the draft as [`pen_commit`] does. On failure the draft stays as it was, marked
-/// `commit_failed`, and the error is shown and returned.
-pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<(), String> {
+/// Whether Esc with the Freeform Pen now acts on the Work Path (#33955): it is selected, drawn and what the next stroke
+/// joins, with no trace waiting. A saved path, a layer's path and a targeted vector mask were not measured.
+pub(crate) fn freeform_escapes_work_path(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::FreeformPen
+        && app.ui.pen.is_none()
+        && app.ui.selected_path.as_deref() == Some("work")
+        && app.session.active().is_some_and(|st| st.doc.work_path.is_some() && super::overlay::paths_shown(app, Some(st.doc.id)))
+        && super::path_ops::targeted_vector_mask_id(app).is_none()
+}
+
+/// Esc while [`freeform_escapes_work_path`]: the first hides the anchors and keeps the path selected, the next deselects
+/// it as ↩ after a stroke does. Neither adds a History step.
+pub(crate) fn freeform_escape(app: &mut PhotocraftApp) {
+    if crate::direct_select::work_anchors_hidden(app) {
+        app.ui.freeform_enter_ready = None;
+        app.ui.direct_selection = Default::default();
+        deselect_finished_work_path(app);
+    } else {
+        let escape_work = app.session.active().map(|st| (st.doc.id, st.revision));
+        app.ui.direct_selection = crate::direct_select::DirectSelection { escape_work, ..Default::default() };
+    }
+}
+
+/// Finish the draft as [`pen_commit`] does. `Some` says whether the path went into the active
+/// document's Work Path, even one the same as before; `None` when no draft was finished in this
+/// document: there was none, or a stale one was committed to another document or dropped. On failure
+/// the draft stays as it was, marked `commit_failed`, and the error is shown and returned.
+pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<Option<bool>, String> {
     // This is an explicit commit request; passive frame reconciliation never clears this flag.
     if let Some(pen) = app.ui.pen.as_mut() {
         pen.commit_failed = false;
     }
     if cancel_stale_pen(app) {
-        return if app.ui.pen.is_none() { Ok(()) } else { Err(app.ui.status.clone()) };
+        return if app.ui.pen.is_none() { Ok(None) } else { Err(app.ui.status.clone()) };
     }
-    let Some(mut pen) = app.ui.pen.take() else { return Ok(()) };
+    let Some(mut pen) = app.ui.pen.take() else { return Ok(None) };
     if app.ui.direct_selection.target == Some(crate::direct_select::PathRef::Pen) {
         // Its anchors are no longer the Pen's: the committed path is another path.
         app.ui.direct_selection = Default::default();
@@ -84,36 +110,41 @@ pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<()
     // The draft is the one source of `closed`: the request closes it for the commit only.
     pen.draft.closed |= closed;
     let before = super::pen_resume::current_doc(app);
-    if let Err(e) = commit_path(app, &pen, closed) {
-        app.ui.pen = Some(PenPath { commit_failed: true, ..original });
-        app.ui.status = e.clone();
-        app.ui.status_error = true;
-        return Err(e);
-    }
+    let into_work_path = match commit_path_named(app, &pen, closed, pen.freeform_origin) {
+        Ok(into_work_path) => into_work_path,
+        Err(e) => {
+            app.ui.pen = Some(PenPath { commit_failed: true, ..original });
+            app.ui.status = e.clone();
+            app.ui.status_error = true;
+            return Err(e);
+        }
+    };
     app.ui.pen_doc = None;
     super::host::release_draft(app);
     // Undo back to this finish gives the path back to the Pen (`pen_resume_on_undo`).
     super::pen_resume::remember_finish(app, draft, &before);
-    Ok(())
+    Ok(Some(into_work_path))
 }
 
 /// Commit a finished Pen, Freeform Pen or Curvature Pen path, as one History step: in Shape mode a
 /// new shape layer, or with a Path Operation other than New Layer a subpath of the selected shape
 /// layer; in Path mode a subpath of the targeted vector mask, else of the selected path or a new
-/// work path. An added subpath takes the options bar's Path Operation (#1397). `false` when the
-/// document refused it, with the reason in the status bar.
+/// work path. An added subpath takes the options bar's Path Operation (#1397). `Some` says whether
+/// the path went into the Work Path; `None` when the document refused it, with the reason in the
+/// status bar.
 ///
-/// The Freeform history override applies to document paths and new shape layers only.
-fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freeform: bool) -> bool {
+/// The Freeform history override applies to document paths and new or continued shape layers only.
+fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freeform: bool) -> Option<bool> {
     let shape_mode = app.ui.tool_options.vector_mode == VectorMode::Shape;
-    // One anchor is no path, in either mode.
-    if pen.draft.knots.len() < 2 {
-        return true;
+    // One anchor is no path, in either mode, unless it is what is left of a path a save put into the document.
+    if pen.draft.knots.len() < 2 && !pen.saved {
+        return Some(false);
     }
     let path = path_json(&pen_path(pen));
     let op = pen_path_op(&app.ui.tool_options);
     let into_shape = op.and_then(|_| selected_shape(&app.session)).map(|id| id.0);
-    let r = if let Some(r) = commit_resumed_on_layer(app, pen, &path, closed) {
+    let mut into_work_path = false;
+    let r = if let Some(r) = commit_resumed_on_layer(app, pen, &path, closed, freeform) {
         r
     } else if let (Some(op), Some(layer), true) = (op, into_shape, shape_mode) {
         // The selected shape layer keeps its fill and stroke; the new component cuts, intersects…
@@ -127,13 +158,14 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
         pen.resumes.as_ref().and_then(|r| app.session.active().and_then(|st| with_resumed_subpath(&st.doc, r, &path)).map(|p| (r.path.clone(), p)))
     {
         // The resumed subpath, carried on, takes its old place: one step, no second subpath.
+        into_work_path = name == "work";
         let label = match live_finish(app, pen) {
             // #12890: a live Work Path draft's clicks are History steps of their own, so ↩ and Esc add none; the finish
             // records only what the path does not hold yet.
             Some(LiveFinish::Skip) => {
                 app.ui.selected_path_saved = name == "layer";
                 app.ui.selected_path = Some(name);
-                return true;
+                return Some(into_work_path);
             }
             Some(LiveFinish::Close) => Some("Close Path"),
             Some(LiveFinish::Rest) => None,
@@ -167,6 +199,7 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
         // subpath, even with nothing selected in the Paths panel.
         let target = draft_target(app, pen);
         let name = target.clone().unwrap_or_else(|| "work".into());
+        into_work_path = name == "work";
         let mut params = json!({"name": name, "path": path, "historyName": freeform.then_some("Freeform Pen")});
         if target.is_some() {
             params["op"] = json!(op.unwrap_or("combine"));
@@ -183,9 +216,9 @@ fn commit_path_current(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, fre
     if let Err(e) = r {
         app.ui.status = e;
         app.ui.status_error = true;
-        return false;
+        return None;
     }
-    true
+    Some(into_work_path)
 }
 
 /// The document path a Path-mode draft joins when committed (not into a vector mask): the path it
@@ -280,7 +313,7 @@ fn resumed(doc: u64, name: String, layer: Option<u64>, index: usize, sub: &photo
             std::mem::swap(&mut k.in_ctrl, &mut k.out_ctrl);
         }
     }
-    let resumes = Resumed { doc, path: name, layer, index, was: sub.clone() };
+    let resumes = Resumed { doc, path: name, layer, index, was: sub.clone(), turn_back: false };
     PenPath { kept: knots.len(), draft: EditSubpath::new(knots, false), resumes: Some(resumes), ..Default::default() }
 }
 
@@ -345,8 +378,9 @@ pub(super) fn resume_key(app: &PhotocraftApp, key: u64, knot: KnotRef) -> Option
 }
 
 /// The resumed path with its subpath carried on: the one subpath of `drawn` takes the old one's
-/// anchors and closing, which keeps its other settings (its path operation). `None` when the
-/// subpath is no longer the one drawing resumed (another document, or the path changed).
+/// anchors and closing, which keeps its other settings (its path operation). The anchors go in
+/// backwards when `r.turn_back` says so. `None` when the subpath is no longer the one drawing
+/// resumed (another document, or the path changed).
 fn with_resumed_subpath(doc: &Document, r: &Resumed, drawn: &Value) -> Option<Value> {
     let path = resumed_path(doc, r)?;
     if path.subpaths.get(r.index) != Some(&r.was) {
@@ -355,9 +389,18 @@ fn with_resumed_subpath(doc: &Document, r: &Resumed, drawn: &Value) -> Option<Va
     let mut p = path_json(path);
     let slot = p.get_mut("subpaths")?.as_array_mut()?.get_mut(r.index)?.as_object_mut()?;
     let new = drawn.get("subpaths")?.get(0)?;
-    for key in ["closed", "knots"] {
-        slot.insert(key.into(), new.get(key)?.clone());
+    let mut knots = new.get("knots")?.as_array()?.clone();
+    if r.turn_back {
+        knots.reverse();
+        for k in knots.iter_mut().filter_map(Value::as_object_mut) {
+            if let (Some(before), Some(after)) = (k.remove("in"), k.remove("out")) {
+                k.insert("in".into(), after);
+                k.insert("out".into(), before);
+            }
+        }
     }
+    slot.insert("closed".into(), new.get("closed")?.clone());
+    slot.insert("knots".into(), Value::Array(knots));
     Some(p)
 }
 
@@ -379,7 +422,7 @@ fn resumed_path<'a>(doc: &'a Document, r: &Resumed) -> Option<&'a Path> {
 /// takes its old place, one step. Closing the open path a shape layer was made of gives it the
 /// options bar's fill and stroke, as drawing it closed would have. `None` when the draft resumes
 /// a document path, or its subpath changed meanwhile.
-fn commit_resumed_on_layer(app: &mut PhotocraftApp, pen: &PenPath, path: &Value, closed: bool) -> Option<Result<Value, String>> {
+fn commit_resumed_on_layer(app: &mut PhotocraftApp, pen: &PenPath, path: &Value, closed: bool, freeform: bool) -> Option<Result<Value, String>> {
     let r = pen.resumes.as_ref()?;
     let id = r.layer?;
     let st = app.session.active()?;
@@ -388,13 +431,14 @@ fn commit_resumed_on_layer(app: &mut PhotocraftApp, pen: &PenPath, path: &Value,
         return pen.live_layer.then(|| Err("Pen draft target is stale; no path was changed".to_string()));
     };
     let layer = st.doc.layer(photocraft_doc::LayerId(id))?;
+    // Finishing a live draft open leaves its layer as it is: no step when the anchors are in it (#12909), nor when a
+    // save put them there (#33131).
+    if (pen.live_layer || pen.saved) && !closed && in_document(app, pen) {
+        return Some(Ok(Value::Null));
+    }
     let LayerContent::Shape(sh) = &layer.content else {
         return Some(app.run("layer.vectorMask.edit", json!({"layer": id, "path": p})));
     };
-    // Finishing a live draft open leaves its layer as it is: no step when the anchors are in it (#12909).
-    if pen.live_layer && !closed && live_subpath(&st.doc, pen).zip(pen_path(pen).subpaths.first()).is_some_and(|(a, b)| same_subpath(a, b)) {
-        return Some(Ok(Value::Null));
-    }
     let mut params = json!({"layer": id, "path": p});
     // Closing a shape made of open paths gives it the options bar's fill and stroke, as drawing it closed would have.
     // A Pen shape has its fill from the first anchor (#12909), so besides one with no fill this counts one whose fill
@@ -404,7 +448,10 @@ fn commit_resumed_on_layer(app: &mut PhotocraftApp, pen: &PenPath, path: &Value,
         params["fill"] = fill_param(app);
         params["stroke"] = stroke_param(app);
     }
-    if app.ui.tool_options.vector_mode == craft::draw::ui::shape::VectorMode::Shape {
+    if freeform {
+        // The stroke's own step (#33954). The layer keeps its Align Edges: the option is the next new shape's.
+        params["stepName"] = json!("Freeform Pen");
+    } else if app.ui.tool_options.vector_mode == craft::draw::ui::shape::VectorMode::Shape {
         params["useAlignedRendering"] = json!(app.ui.tool_options.align_edges);
     }
     Some(app.run("shape.edit", params))
@@ -432,11 +479,16 @@ fn starts_live_shape(app: &PhotocraftApp, pen: &PenPath) -> bool {
 /// draft comes back as it was; callers rebind it. The anchors picked on the draft stay picked across the write: it is
 /// the live path's own, not an edit of the document that ends their selection.
 fn run_beside_draft(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
+    beside_draft(app, |app| app.run(id, params))
+}
+
+/// Run `f`, which writes the draft into the document, with the draft set aside ([`run_beside_draft`]).
+fn beside_draft<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
     let pen = app.ui.pen.take();
     let ds = &app.ui.direct_selection;
     let picked = (ds.target == Some(crate::direct_select::PathRef::Pen) && crate::direct_select::still_valid(app, ds))
         .then(|| std::mem::take(&mut app.ui.direct_selection));
-    let r = app.run(id, params);
+    let r = f(app);
     app.ui.pen = pen;
     if let Some(picked) = picked {
         crate::direct_select::keep_after_command(app, picked);
@@ -465,7 +517,7 @@ pub(super) fn start_live_shape(app: &mut PhotocraftApp) {
         Some((st.doc.id.0, id, sh.path.subpaths.first()?.clone()))
     });
     if let Some((doc, id, was)) = made {
-        pen.resumes = Some(Resumed { doc, path: "layer".into(), layer: Some(id), index: 0, was });
+        pen.resumes = Some(Resumed { doc, path: "layer".into(), layer: Some(id), index: 0, was, turn_back: false });
         pen.live_layer = true;
         pen.kept = 0;
     }
@@ -486,6 +538,86 @@ fn same_subpath(a: &photocraft_doc::vector::Subpath, b: &photocraft_doc::vector:
 fn live_subpath<'a>(doc: &'a Document, pen: &PenPath) -> Option<&'a photocraft_doc::vector::Subpath> {
     let r = pen.resumes.as_ref()?;
     resumed_path(doc, r)?.subpaths.get(r.index)
+}
+
+/// Does the path `pen` carries on have exactly the draft's anchors and closing?
+pub(super) fn in_document(app: &PhotocraftApp, pen: &PenPath) -> bool {
+    let sub = app.session.active().and_then(|st| live_subpath(&st.doc, pen));
+    sub.zip(pen_path(pen).subpaths.first()).is_some_and(|(a, b)| same_subpath(a, b))
+}
+
+/// Before a save: the path being drawn goes into the document as finishing it would put it there, one History step, so
+/// the file has it, and the Pen carries on drawing it from there (#33131). A live draft whose anchors are in the
+/// document already is skipped like any draft that is; one with anchors the document has not taken (a refused or unnamed
+/// edit) goes in like any other, and its refusal stops the save. One anchor is no path yet, and a refused draft whose
+/// document moved on waits for the user as before. When the document refuses the path the draft stays as it was and
+/// the save must not go ahead without it: the refusal is returned.
+pub(crate) fn save_draft(app: &mut PhotocraftApp) -> Result<(), String> {
+    // A deferred save (Save As) refocuses its own document while another tab's draft is open: that drawing is not the
+    // save's to commit or cancel.
+    let elsewhere = app.ui.pen.as_ref().and_then(|p| p.owner.as_ref()).is_some_and(|o| app.session.active().is_none_or(|st| st.doc.id != o.document));
+    if elsewhere {
+        return Ok(());
+    }
+    cancel_stale_pen(app);
+    let Some(pen) = app.ui.pen.clone() else { return Ok(()) };
+    let here = pen.owner.as_ref().is_some_and(|o| o.valid(app));
+    let too_short = pen.draft.knots.len() < if pen.saved { 1 } else { 2 };
+    if !here || too_short || in_document(app, &pen) {
+        return Ok(());
+    }
+    let before = super::pen_resume::current_doc(app);
+    let steps = app.session.active().map(|st| st.history.past_len());
+    beside_draft(app, |app| commit_path_named(app, &pen, pen.draft.closed, pen.freeform_origin))?;
+    let stepped = app.session.active().map(|st| st.history.past_len()) != steps;
+    super::pen_resume::remember_finish(app, super::pen_resume::draft_before_finish(&pen), &before);
+    let ended = pen.freeform_origin || (pen.commit_failed && pen.draft.closed);
+    let place = if ended { None } else { written_at(app, &pen) };
+    let Some(place) = place else {
+        // Nothing to carry on from: the path stays finished.
+        super::host::drop_draft(app);
+        return Ok(());
+    };
+    let layer = place.layer;
+    let mut pen = PenPath { resumes: Some(place), saved: true, commit_failed: false, ..pen };
+    super::pen_resume::rebind_owner(app, &mut pen);
+    if let (Some(owner), Some(id)) = (pen.owner.as_mut(), layer) {
+        // Finishing the path leaves the layer that has it active, not the one drawing began above.
+        owner.layer = Some(photocraft_doc::LayerId(id));
+    }
+    app.ui.pen = Some(pen);
+    if stepped && app.ui.pen.as_ref().is_some_and(|p| p.live_path) {
+        // The save's step is the live Work Path's own work too: Redo back to it must not read as another command's.
+        record_live_step(app);
+    }
+    Ok(())
+}
+
+/// Will [`save_draft`] add a shape layer to the document?
+pub(crate) fn draft_adds_layer(app: &PhotocraftApp) -> bool {
+    app.ui.pen.as_ref().is_some_and(|p| {
+        p.resumes.is_none() && p.draft.knots.len() >= 2 && p.owner.as_ref().is_some_and(|o| o.valid(app) && matches!(o.target, super::PenTarget::Shape { .. }))
+    })
+}
+
+/// Where the commit that just ran put `pen`'s draft: the last subpath with its anchors in the path it went into.
+fn written_at(app: &PhotocraftApp, pen: &PenPath) -> Option<Resumed> {
+    let st = app.session.active()?;
+    let (path, layer) = match &pen.owner.as_ref()?.target {
+        super::PenTarget::VectorMask(id) => ("layer".to_string(), Some(*id)),
+        super::PenTarget::Shape { .. } => ("layer".to_string(), Some(st.active_layer?.0)),
+        super::PenTarget::Path { .. } => (app.ui.selected_path.clone()?, None),
+    };
+    let drawn = pen_path(pen);
+    let mut place = Resumed { doc: st.doc.id.0, path, layer, index: 0, was: drawn.subpaths.first()?.clone(), turn_back: false };
+    let subpaths = &resumed_path(&st.doc, &place)?.subpaths;
+    // A commit that carried a subpath on wrote it where it was; one that added a subpath wrote the last one.
+    let carried = pen.resumes.as_ref().filter(|r| r.doc == place.doc && r.path == place.path && r.layer == place.layer).map(|r| r.index);
+    place.index = carried
+        .filter(|&i| subpaths.get(i).is_some_and(|s| same_subpath(s, &place.was)))
+        .or_else(|| subpaths.iter().rposition(|s| same_subpath(s, &place.was)))?;
+    place.was = subpaths.get(place.index)?.clone();
+    Some(place)
 }
 
 /// The live draft has taken in the document the last command made: the subpath it carries and its owner are that
@@ -673,7 +805,7 @@ pub(super) fn start_live_path(app: &mut PhotocraftApp) {
     let made: Option<(u64, photocraft_doc::vector::Subpath)> =
         app.session.active().and_then(|st| Some((st.doc.id.0, st.doc.work_path.as_ref()?.subpaths.get(index)?.clone())));
     if let Some((doc, was)) = made {
-        pen.resumes = Some(Resumed { doc, path: "work".into(), layer: None, index, was });
+        pen.resumes = Some(Resumed { doc, path: "work".into(), layer: None, index, was, turn_back: false });
         pen.live_path = true;
         pen.kept = 0;
     }
@@ -799,8 +931,12 @@ enum LiveFinish {
     Rest,
 }
 
-/// [`LiveFinish`] for `pen`'s draft, or `None` while it is not a live Work Path draft.
+/// [`LiveFinish`] for `pen`'s draft, or `None` while it is not a live Work Path draft. One whose anchors a save put into
+/// the document owes nothing either while they are unchanged (#33131).
 fn live_finish(app: &PhotocraftApp, pen: &PenPath) -> Option<LiveFinish> {
+    if pen.saved && in_document(app, pen) {
+        return Some(LiveFinish::Skip);
+    }
     if !pen.live_path {
         return None;
     }
@@ -948,8 +1084,16 @@ pub(crate) fn freeform_finish_owned(app: &mut PhotocraftApp, points: &[[f64; 3]]
     freeform_finish_continued(app, points, straight, owner, None);
 }
 
-/// Fits a trace started at the final anchor of a selected, open Work Path subpath.
-pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64; 3]], straight: &[usize], owner: PenOwner, continuation: Option<usize>) {
+/// Fits a trace started at an end of an open subpath of the Work Path or the selected shape: `continuation` is the
+/// subpath and its first or last knot. From the first knot the subpath is turned round, so the trace is always its new end;
+/// with other contours in its shape component the commit turns it back ([`Resumed::turn_back`]).
+pub(super) fn freeform_finish_continued(
+    app: &mut PhotocraftApp,
+    points: &[[f64; 3]],
+    straight: &[usize],
+    owner: PenOwner,
+    continuation: Option<(usize, usize)>,
+) {
     if !owner.valid(app) {
         return;
     }
@@ -970,19 +1114,23 @@ pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64;
     } else {
         fit_with_straight_segments(&trace, straight, fit, closed)
     };
-    if let Some(subpath) = continuation
+    if let Some((subpath, knot)) = continuation
         && !closed
-        && let Some((_, _, path)) = resume_target(app)
-        && let Some(sub) = path.subpaths.get(subpath)
-        && let Some(first) = sub.knots.first()
-        && !near_start(&[first.anchor.x, first.anchor.y], last, reach)
-        && let Some(mut joined) = resume_end(app, subpath, sub.knots.len() - 1)
+        // A trace back at the end it started from, however short, is not a continuation: it adds its own subpath.
+        && !near_start(first, last, reach)
+        && let Some(mut joined) = resume_end(app, subpath, knot)
+        && let Some(far) = joined.draft.knots.first()
+        && !near_start(&[far.anchor.x, far.anchor.y], last, reach)
         && let Some(join) = joined.draft.knots.last_mut()
     {
         // The recorded shared anchor is a corner; its incoming handle stays as it was.
         join.out_ctrl = join.anchor;
         join.smooth = false;
         joined.draft.knots.extend(pen.draft.knots.into_iter().skip(1));
+        // A lone contour fills the same either way round; beside a hole, reversing it would fill the hole.
+        if let Some(r) = joined.resumes.as_mut() {
+            r.turn_back = knot == 0 && resume_target(app).is_some_and(|(_, _, path)| path.components().iter().any(|c| c.len() > 1 && c.contains(&subpath)));
+        }
         pen = joined;
     }
     pen.owner = Some(owner);
@@ -990,7 +1138,7 @@ pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64;
     let into_work_path = pen.owner.as_ref().is_some_and(|o| !o.vector_mask && matches!(&o.target, super::PenTarget::Path { name, .. } if name == "work"));
     match commit_path_named(app, &pen, closed, true) {
         // Only a stroke into the Work Path arms ↩: a saved path or a new shape layer does not.
-        Ok(()) => {
+        Ok(_) => {
             app.ui.freeform_enter_ready = app.session.active().filter(|_| into_work_path).map(|st| (st.doc.id, st.revision));
         }
         Err(e) => {
@@ -1057,23 +1205,19 @@ fn fit_with_straight_segments(trace: &[[f64; 2]], straight: &[usize], fit: f64, 
 use super::capture_pen_owner;
 use super::{PenOwner, cancel_stale_pen};
 
-/// Commits a draft with the normal history labels used by Pen and Curvature Pen.
-fn commit_path(app: &mut PhotocraftApp, pen: &PenPath, closed: bool) -> Result<(), String> {
-    commit_path_named(app, pen, closed, false)
-}
-
-/// Commits a draft with its captured owner and returns the refusal message on failure.
-/// `freeform` changes history labels only for document paths and newly created shape layers.
-fn commit_path_named(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freeform: bool) -> Result<(), String> {
+/// Commits a draft with its captured owner: whether it went into the Work Path, or the refusal message on failure.
+/// `freeform`, a Freeform Pen stroke, names the step of a document path or a new or continued shape layer; a continued
+/// shape layer also keeps its Align Edges.
+fn commit_path_named(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freeform: bool) -> Result<bool, String> {
     let Some(owner) = pen.owner.clone().filter(|o| o.valid(app)) else { return Err("Pen draft target is stale; no path was changed".into()) };
     let result = as_owner(app, &owner, |app| {
         let result = commit_path_current(app, pen, closed, freeform);
-        if result && matches!(owner.target, super::PenTarget::Shape { .. } | super::PenTarget::VectorMask(_)) {
+        if result.is_some() && matches!(owner.target, super::PenTarget::Shape { .. } | super::PenTarget::VectorMask(_)) {
             app.ui.selected_path = Some("layer".into());
         }
         result
     });
-    if result { Ok(()) } else { Err(app.ui.status.clone()) }
+    result.ok_or_else(|| app.ui.status.clone())
 }
 
 /// Run `f` with the options, colours, active layer, Paths panel selection and vector mask target
@@ -1139,7 +1283,7 @@ pub(super) fn make_shape_from_draft(app: &mut PhotocraftApp, pen: &PenPath) -> R
         return Err("Pen draft target is stale; no path was changed".into());
     }
     if owner.as_ref().is_some_and(|o| matches!(o.target, super::PenTarget::Shape { .. })) {
-        return try_pen_commit(app, false).map(|()| Value::Null);
+        return try_pen_commit(app, false).map(|_| Value::Null);
     }
     let selected = app.ui.selected_path.clone();
     let selected_saved = app.ui.selected_path_saved;

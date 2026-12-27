@@ -300,7 +300,7 @@ impl<'a> Ctx<'a> {
             doc: Some(doc),
             proxy_group_stroke_frame: None,
             canvas: doc.bounds(),
-            transfer: adjust::Transfer::for_document(doc.mode, doc.depth),
+            transfer: adjust::Transfer::for_profile(doc.mode, doc.depth, doc.icc_profile.as_ref()),
             light: doc.global_light,
             patterns,
             mode: doc.mode,
