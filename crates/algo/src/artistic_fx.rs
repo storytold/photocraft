@@ -1598,6 +1598,45 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     true
 }
 
+/// Patchwork's relief, lit from the top: a dark groove along every horizontal grid line, a bright
+/// rim just below it and a faint fall-off down the rest of the square. `rel` is Relief in 0..=1.
+fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
+    if rel <= 0.0 {
+        return col;
+    }
+    // Half the groove's width; the rim below is as wide as the whole groove.
+    let half = (size * 0.11).max(0.6);
+    // The square and the row inside it come from the integer pixel, as the squares themselves do.
+    let v = y.rem_euclid(size as i32) as f32 + 0.5;
+    let strength = rel * (0.8 + 0.4 * hash01(x.div_euclid(size as i32), y.div_euclid(size as i32), 0, 231));
+    let (shading, lit) = if v.min(size - v) < half {
+        (-1.25 * strength, false)
+    } else if v < 3.0 * half {
+        (0.8 * strength, true)
+    } else {
+        (-0.15 * strength * v / size, false)
+    };
+    // Scaling cannot light up black, so dark rims also get a grainy lift. It fades out quickly
+    // with the brightest channel and the color's saturation (its channel spread relative to its
+    // brightest channel), which keeps colors' hue and saturation: black and greys get all of it,
+    // saturated colors, however dark, almost none.
+    // A non-finite channel (32-bit float) is brought into the finite range first, so that scaling
+    // it by exactly 0 in a groove gives 0 and not NaN.
+    let col = map(col, |ch| if ch.is_nan() { 0.0 } else { ch.clamp(f32::MIN, f32::MAX) });
+    let peak = col[0].max(col[1]).max(col[2]);
+    // The small constant keeps the fade continuous at black, where the saturation is 0 / 0.
+    let sat = clamp01((peak - col[0].min(col[1]).min(col[2])) / (peak.max(0.0) + 0.002));
+    let lift = if lit { 0.5 * rel * hash01(x, y, 1, 231) * (1.0 - clamp01(peak)).powi(3) * (1.0 - sat) } else { 0.0 };
+    // A color already over 1 (32-bit float) is never scaled up: its brightest channel stays within
+    // its own value, so huge values cannot overflow.
+    let scale = (1.0 + shading).clamp(0.0, if peak > 1.0 { 1.0 } else { f32::MAX });
+    let lit_col = map(col, |ch| ch * scale + lift);
+    // A bright rim can push a channel over 1: scale all channels down together instead of
+    // clipping them one by one, which would shift the hue.
+    let top = lit_col[0].max(lit_col[1]).max(lit_col[2]);
+    if peak <= 1.0 && top > 1.0 { map(lit_col, |ch| ch / top) } else { lit_col }
+}
+
 /// Per channel, the largest minus the smallest value of the window around each pixel that reaches
 /// `ceil(width / 2)` pixels left and up and `floor(width / 2)` right and down, cut off at the
 /// border. A straight step comes out as a line exactly `width` pixels wide.
@@ -1757,20 +1796,12 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             let (avg, bx0, by0, cols) = patch_averages(win, alpha, ctx.bounds, size as i32);
             // The line between squares gets wider and darker as they grow.
             let (line, depth) = (size / 6.0, size * 0.012);
-            let hv = |x: f32, y: f32| {
-                let (bx, by) = ((x / size).floor() as i32, (y / size).floor() as i32);
-                let (u, v) = (x.rem_euclid(size), y.rem_euclid(size));
-                let bevel = smoothstep(0.0, 1.5, u.min(size - u).min(v.min(size - v)));
-                hash01(bx, by, 0, 231) * bevel
-            };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
                 // The square comes from the integer pixel, as `patch_averages` cuts the window: a float
                 // centre cannot hold `x + 0.5` far from the origin and could land in the next square.
                 let (bx, by) = (x.div_euclid(size as i32), y.div_euclid(size as i32));
                 let c = avg[(by - by0) as usize * cols + (bx - bx0) as usize];
-                let s = (hv(fx - 1.0, fy - 1.0) - hv(fx + 1.0, fy + 1.0)) * rel * 1.5;
                 // The distance to the grid line comes from the integer pixel as well: its centre is
                 // half a pixel into it, however far the window lies from the origin.
                 let (u, v) = (x.rem_euclid(size as i32) as f32 + 0.5, y.rem_euclid(size as i32) as f32 + 0.5);
@@ -1778,7 +1809,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                 // Squares of one colour still differ by a few levels.
                 let jitter = (hash01(bx, by, 1, 231) - 0.5) * 0.02;
                 let k = (1.0 + jitter) * (1.0 - depth * (1.0 - near / line).max(0.0));
-                win.c[i] = map(patch_lift(c), |v| v * k * (1.0 + s));
+                win.c[i] = patch_relief(map(patch_lift(c), |v| v * k), (x, y), size, rel);
             }
         }
         F::StainedGlass => {
