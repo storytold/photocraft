@@ -51,10 +51,13 @@ fn the_shortcut_is_untouched_and_the_shortcuts_dialog_keeps_the_fixed_name() {
 }
 
 #[test]
-fn the_name_is_translated_with_the_filters_own_label() {
-    let de = crate::i18n::fixture_lang("de", "\tGaussian Blur…\tGaußscher Weichzeichner…\n");
+fn the_name_is_translated_by_the_filters_command_id() {
+    // Clouds has no ellipsis, Gaussian Blur does; Despeckle is translated only by its `@id` row.
+    let de = crate::i18n::fixture_lang("de", "\tClouds\tWolken\n\tGaussian Blur…\tGaußscher Weichzeichner…\n@id\tfilter.noise.despeckle\tStaub entfernen\n");
+    assert_eq!(translated_menu_label(de, "filter.lastFilter", "Clouds"), "Wolken");
     assert_eq!(translated_menu_label(de, "filter.lastFilter", "Gaussian Blur"), "Gaußscher Weichzeichner");
-    assert_eq!(translated_menu_label(crate::i18n::Lang::EN, "filter.lastFilter", "Gaussian Blur"), "Gaussian Blur");
+    assert_eq!(translated_menu_label(de, "filter.lastFilter", "Despeckle"), "Staub entfernen");
+    assert_eq!(translated_menu_label(crate::i18n::Lang::EN, "filter.lastFilter", "Clouds"), "Clouds");
 }
 
 #[test]

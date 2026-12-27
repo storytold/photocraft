@@ -694,9 +694,14 @@ pub(super) fn last_filter_name(app: &crate::PhotocraftApp) -> String {
         .map_or_else(|| LAST_FILTER.into(), |spec| spec.label.trim_end_matches('…').to_string())
 }
 
-/// The English filter `name` of the Last Filter entry in `lang`: the filter's own label, translated, without its ellipsis.
+/// The English filter `name` of the Last Filter entry in `lang`: the label of the filter's command, translated by the
+/// command id (so a name without an ellipsis, like Clouds, and an `@id`-only entry translate too), without its ellipsis.
 fn translated_last_filter_name(lang: crate::i18n::Lang, name: &str) -> String {
-    crate::i18n::tr(lang, &format!("{name}…")).trim_end_matches('…').to_string()
+    let spec = photocraft_engine::command_specs().iter().find(|spec| spec.id.starts_with("filter.") && spec.label.trim_end_matches('…') == name);
+    match spec {
+        Some(spec) => crate::i18n::tr_id(lang, spec.id, spec.label).trim_end_matches('…').to_string(),
+        None => crate::i18n::tr(lang, name).to_string(),
+    }
 }
 
 /// Filter › Last Filter's label as the menus show it, translated (#30205). The selection right-click menu shows the same.
