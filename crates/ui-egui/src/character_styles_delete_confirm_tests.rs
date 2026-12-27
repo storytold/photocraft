@@ -33,6 +33,9 @@ pub(crate) fn launch(files: &Arc<MemoryFiles>, panel: &str) -> (AppHarness, u64)
         app.run(&format!("type.{kind}.new"), json!({"name": name, "attrs": {"size": size}, "fromSelection": false})).unwrap();
     }
     let ctx = app.ctx().clone();
+    // An earlier launch over `files` may have left the other styles panel open, with a trash button of the same name.
+    let other = if panel == "characterStyles" { "paragraphStyles" } else { "characterStyles" };
+    crate::menus::invoke(&mut app, &ctx, &format!("window.panel.{other}"), json!({"show": false})).unwrap();
     crate::menus::invoke(&mut app, &ctx, &format!("window.panel.{panel}"), json!({"show": true})).unwrap();
     crate::menus::invoke(&mut app, &ctx, "window.panel.float", json!({"panel": panel})).unwrap();
     // It lies under the panel and comes to the front when a dialog closes, so it would take the next click on Delete.
