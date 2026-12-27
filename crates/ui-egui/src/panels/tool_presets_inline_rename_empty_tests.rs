@@ -118,12 +118,38 @@ fn committing_the_inline_field_empty_leaves_an_icon_row_that_still_applies() {
     assert_eq!(h.state().ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(""));
 }
 
+/// Of three presets named "Ink", the middle one is being renamed while the first may be deleted from outside.
+#[test]
+fn an_inline_rename_never_lands_on_the_preset_that_took_the_rows_place() {
+    use crate::panels::preset_panels::tool_presets::row_key;
+    for deleted in [false, true] {
+        let mut app = app();
+        app.session.presets_mut().tool_presets =
+            [10.0, 20.0, 30.0].map(|size| ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"brush": {"size": size}}) }).into();
+        let mut h = Harness::builder().with_size(egui::vec2(500.0, 600.0)).build_app(|ui, app| tool_presets_panel(app, ui), app);
+        h.run_steps(4);
+        PresetBrowser::request_rename(&h.ctx, browser_id(TOOL_PRESETS), &PresetKey::Item(row_key("Ink", 1)));
+        h.run_steps(4);
+        key(&mut h, Key::A, Modifiers::COMMAND);
+        h.input_mut().events.push(egui::Event::Text("Quill".into()));
+        h.run_steps(2);
+        if deleted {
+            h.state_mut().run("tool.presets.edit", json!({"action": "delete", "preset": "Ink", "occurrence": 0})).unwrap();
+            h.run_steps(1);
+        }
+        key(&mut h, Key::Enter, Modifiers::NONE);
+        let presets = &h.state().session.presets().tool_presets;
+        let renamed: Vec<_> = presets.iter().filter(|p| p.name == "Quill").map(|p| p.options["brush"]["size"].clone()).collect();
+        assert_eq!(renamed, if deleted { vec![] } else { vec![json!(20.0)] });
+    }
+}
+
 #[test]
 fn a_second_empty_inline_rename_quietly_keeps_the_name_and_selection() {
     let mut app = app();
     rename(&mut app, FIRST, "", true).unwrap();
     app.session.presets_mut().tool_presets[0].tool = "crop".into();
-    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), SECOND.into());
+    crate::panels::preset_panels::tool_presets::remember_selection(&mut app, SECOND);
     app.ui.status = "previous status".into();
     app.ui.status_error = false;
     let ctx = app.ctx().clone();

@@ -285,7 +285,9 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     }
     let rendered = if f.command == "image.adjustments.equalize" {
         ctx.check()?;
-        crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref())?
+        crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref(), None)?
+    } else if let Some(out) = adjusted(f, &params, cur, doc.and_then(crate::adjust_cmds::tone_profile)) {
+        out?
     } else {
         // Custom divides and rounds by the document's colour mode, which the surface's RGB format does not tell.
         photocraft_algo::paint::in_document_mode(doc.map(|d| d.mode), || {
@@ -301,6 +303,13 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
         super::mockup::shade(doc, &mut out, &f.params, ctx)?;
     }
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
+}
+
+/// An Image › Adjustments command recorded as a smart filter, run on `cur` with the document's profile `icc`, whose tone
+/// curve Exposure follows as the command does on a layer (#14633). `None` for any other filter.
+pub(super) fn adjusted(f: &SmartFilter, params: &Value, cur: &Surface, icc: Option<&Arc<Vec<u8>>>) -> Option<Result<Option<Surface>>> {
+    let kind = f.command.strip_prefix("image.adjustments.")?;
+    Some(crate::jobs::authorize_render_command(&f.command, params).and_then(|()| crate::adjust_cmds::adjust_as_filter(kind, params, cur, None, icc)))
 }
 
 fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
@@ -710,6 +719,8 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
     h.update(&[u8::from(is_svg)]);
     let profile = if is_svg { crate::color_cmds::document_profile(doc) } else { raster_profile(doc) };
     h.update(&profile.to_bytes());
+    // Grayscale and Duotone documents share the pixel format and the profile, but not Exposure's curve.
+    h.update(&[u8::from(crate::adjust_cmds::tone_profile(doc).is_some())]);
     let placed_key: StageKey = *h.finalize().as_bytes();
     let placed = || -> Result<Stage> {
         if let Some(stage) = stack_cache::get(&placed_key) {
