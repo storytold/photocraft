@@ -194,7 +194,7 @@ pub fn register(install: &mut Install) {
     hooks.run_params.push(crate::print_cmds::journal_params);
     hooks.start_params.push(crate::layer_copy_cmds::journal_names);
     hooks.run_params.push(crate::presets::tools::journal_params);
-    hooks.run_params.push(crate::filters_ext::supply_cell_size);
+    hooks.run_params.push(crate::filters_ext::supply_last_values);
     hooks.after_edit.push(crate::edit_menu_cmds::after_command);
     hooks.prefs_applied.push(|s| crate::plugin_cmds::sync_prefs(s));
     hooks.document_closing.push(|s, index| {
