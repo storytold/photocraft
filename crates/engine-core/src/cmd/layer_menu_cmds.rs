@@ -1030,7 +1030,10 @@ fn effect_common_mut(e: &mut Effect) -> Option<&mut photocraft_doc::FxCommon> {
 /// Opacity dims its effects but its Fill does not, so a layer below the source carries the source's
 /// Opacity as its own Fill (the effect's own opacity stays its Opacity), and when the source has a
 /// Fill below 100 % its clipped layers blend one by one (Blend Clipped Layers as Group off), which
-/// takes the source's Opacity but not its Fill, as the effects did.
+/// takes the source's Opacity but not its Fill, as the effects did. For the modes where Fill changes
+/// the blend (`fill_is_special`), a layer below takes the source's Opacity in its Opacity instead.
+/// The grouping is left on when layers were already clipped to the source or it has a Blend If
+/// range.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
@@ -1088,7 +1091,13 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             nl.blend = blend;
             nl.opacity = opacity;
             if is_below(&e) {
-                nl.fill_opacity = l.opacity;
+                // For the modes where Fill changes the blend rather than coverage, the source's
+                // Opacity goes into the layer's Opacity instead.
+                if photocraft_color::blend::fill_is_special(blend) {
+                    nl.opacity = opacity * l.opacity;
+                } else {
+                    nl.fill_opacity = l.opacity;
+                }
                 below.push(nl);
             } else {
                 nl.clipped = true;
@@ -1104,11 +1113,15 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let (&at, parent) = path.split_last().ok_or_else(|| other("bad layer path"))?;
         let sib =
             if parent.is_empty() { &mut doc.layers } else { doc.layer_at_mut(parent).and_then(|t| t.children_mut()).ok_or_else(|| other("bad layer path"))? };
-        let src = &mut sib[at];
+        // Layers the user already clipped to the source keep their grouped look.
+        let user_clipped = sib.get(at + 1).is_some_and(|c| c.clipped);
+        let src = sib.get_mut(at).ok_or_else(|| other("bad layer path"))?;
         src.effects.items.clear();
         src.effects.psd_raw = None;
         // Grouped, the source's Fill would dim its clipped layers too; effects are not dimmed by it.
-        if !above.is_empty() && src.fill_opacity < 1.0 {
+        // Left on when the user already clipped layers to the source, or when the source has a
+        // Blend If range: ungrouped, the effect layers would escape that range's decision.
+        if !above.is_empty() && src.fill_opacity < 1.0 && !user_clipped && src.blend_if.is_default() {
             src.advanced.blend_clipped = false;
         }
         for nl in above {
