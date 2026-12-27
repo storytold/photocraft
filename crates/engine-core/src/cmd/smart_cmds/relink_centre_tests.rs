@@ -110,3 +110,17 @@ fn a_warped_layer_keeps_its_placement() {
     s.execute(RELINK, json!({"layer": id.0, "path": new})).unwrap();
     assert_eq!(smart(&s, id).transform, before);
 }
+
+#[test]
+fn a_redraw_after_the_file_changed_size_counts_as_the_size_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = write_png(dir.path(), "old.png", 80, 80);
+    let new = write_png(dir.path(), "new.png", 100, 60);
+    let transform = [1.0, 0.0, 0.0, 1.0, 160.0, 110.0];
+    let (mut s, id) = linked(&old, transform);
+    // The file is saved at another size and the layer drawn again from it, without an update.
+    std::fs::copy(&new, &old).unwrap();
+    s.execute("layer.smartObjects.setInterpolation", json!({"layer": id.0, "interpolation": "nearest"})).unwrap();
+    s.execute(RELINK, json!({"layer": id.0, "path": new})).unwrap();
+    assert_eq!(smart(&s, id).transform.m, transform, "a file of the size shown changes nothing in the placement");
+}

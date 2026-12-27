@@ -658,7 +658,7 @@ pub struct SmartObject {
     pub contents_id: SmartContentsId,
     /// Embedded source file bytes (PSD, PNG, …) or linked path.
     pub source: SmartSource,
-    /// Canvas size recorded when a linked source was placed or updated.
+    /// Canvas size recorded when a linked source was placed, updated or redrawn.
     pub source_size: Option<Size>,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
