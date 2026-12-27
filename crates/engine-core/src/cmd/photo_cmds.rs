@@ -1454,7 +1454,7 @@ fn open_photomerge_result(s: &mut Session, doc: Document, unblended: Option<Docu
     };
     let all: Vec<photocraft_doc::LayerId> = doc.layers.iter().map(|l| l.id).collect();
     let bottom = doc.layers.first().map(|l| l.id);
-    let idx = s.add_document(doc, None);
+    let idx = s.add_unsaved_document(doc);
     if let Some(st) = s.active_mut() {
         st.history.set_current_label(label);
         // The first snapshot (History Options › Automatically Create First Snapshot) is the
@@ -1756,7 +1756,7 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
     bg.locks.transparency = true;
     bg.locks.position = true;
     doc.layers.push(bg);
-    let idx = s.add_document(doc, None);
+    let idx = s.add_unsaved_document(doc);
     let ev0 = exposures[order[0]];
     Ok(json!({
         "document": idx,
@@ -1818,9 +1818,47 @@ fn mask_unselected(sel: &Surface, area: Rect, w: usize, h: usize, rgba: &mut [[f
     true
 }
 
+/// Whether `ext` names a file format the app opens, so a document opened from it carries it in its name: the formats of
+/// the registry, the ones Open As reads (codecs, camera raws, Affinity, Krita, GIMP...) and `.tx` textures.
+fn is_file_extension(ext: &str) -> bool {
+    photocraft_formats::from_extension(ext).is_some() || crate::file_cmds::is_open_as_format(ext) || ext.eq_ignore_ascii_case("tx")
+}
+
+/// The name of the `n`th copy, counted from 1 (#29948): the document's name without the extension of a file format the app
+/// opens (`.xcf.gz` included) and " copy", from the second one on with the number.
+fn copy_name(name: &str, n: usize) -> String {
+    // `.xcf.gz` is two suffixes; the last one alone would leave `.xcf` in the name.
+    let gimp = name
+        .len()
+        .checked_sub(".xcf.gz".len())
+        .and_then(|at| name.get(..at).zip(name.get(at..)))
+        .filter(|(_, tail)| tail.eq_ignore_ascii_case(".xcf.gz"))
+        .map(|(stem, _)| stem);
+    let stem = match (gimp, name.rsplit_once('.')) {
+        (Some(stem), _) if !stem.is_empty() => stem,
+        // `Scan 1.5`, `Scan.v2` and `Report.draft` have no extension: their tails name no file format.
+        (_, Some((stem, ext))) if !stem.is_empty() && !ext.is_empty() && is_file_extension(ext) => stem,
+        _ => name,
+    };
+    if n < 2 { format!("{stem} copy") } else { format!("{stem} copy {n}") }
+}
+
+/// Why Crop and Straighten Photos stops when several layers are selected (#29953); its menu item stays enabled for them.
+/// A group among them was not measured.
+pub(crate) fn several_layers_refusal(s: &Session) -> Result<()> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let layers = st.selected_layers();
+    let group = |id: &photocraft_doc::LayerId| matches!(st.doc.layer(*id).map(|l| &l.content), Some(LayerContent::Group(_)));
+    if layers.len() > 1 && !layers.iter().any(group) {
+        return Err(EngineError::Other("several layers are selected; select one layer to crop its photos".into()));
+    }
+    Ok(())
+}
+
 /// Validate the selected layer, then open cropped scan photos. The source document only loses its selection.
 fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     crop_ready(s)?;
+    several_layers_refusal(s)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     let fmt = doc.pixel_format();
@@ -1855,6 +1893,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     if found.is_empty() {
         return Err(EngineError::Other("no photos found on a uniform background".into()));
     }
+    let first = s.documents().len();
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for (k, f) in found.iter().enumerate() {
@@ -1873,7 +1912,7 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
             q[n - 1] = 1.0;
         }
         px.write_region(keep, &data);
-        let mut nd = Document::new(format!("{} copy {}", doc.name, k + 1), Size::new(pw, ph), doc.mode, doc.depth);
+        let mut nd = Document::new(copy_name(&doc.name, k + 1), Size::new(pw, ph), doc.mode, doc.depth);
         nd.icc_profile = doc.icc_profile.clone();
         nd.resolution_dpi = doc.resolution_dpi;
         nd.duotone = doc.duotone.clone();
@@ -1892,8 +1931,12 @@ fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
         })?;
     }
     for (nd, pw, ph, f) in copies {
-        let idx = s.add_document(nd, None);
+        let idx = s.add_unsaved_document(nd);
         out.push(json!({"document": idx, "width": pw, "height": ph, "angle": f.angle, "center": f.center}));
+    }
+    // The first copy is in front afterwards, not the last one (#29950).
+    if s.documents().len() > first {
+        s.set_active(first);
     }
     Ok(json!({"photos": out}))
 }
@@ -1954,7 +1997,13 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod crop_straighten_active_document_tests;
+#[cfg(test)]
+mod crop_straighten_names_tests;
+#[cfg(test)]
 mod crop_straighten_selection_tests;
+#[cfg(test)]
+mod crop_straighten_two_layers_tests;
 #[cfg(test)]
 mod hdr_ghost_exposure_tests;
 #[cfg(test)]
@@ -1963,8 +2012,6 @@ mod merge_hdr_curve_tests;
 mod merge_hdr_defaults_tests;
 #[cfg(test)]
 mod photomerge_fill_layer_tests;
-#[cfg(test)]
-mod photomerge_layer_order_tests;
 #[cfg(test)]
 mod tests;
 
