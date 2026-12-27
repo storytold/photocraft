@@ -13,7 +13,7 @@ const PREFIX: &str = "plugin.filter.";
 pub(crate) const MANAGE: &str = "plugin.manage";
 
 /// Plugins › Plugins Panel.
-const PANEL_COMMAND: &str = "window.panel.plugins";
+pub(super) const PANEL_COMMAND: &str = "window.panel.plugins";
 
 /// The menu id of the installed plug-in `id`.
 pub(crate) fn command_id(id: &str) -> String {
