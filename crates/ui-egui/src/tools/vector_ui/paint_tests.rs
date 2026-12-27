@@ -19,6 +19,9 @@ fn app(mode: &str, depth: u32) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 120, "height": 100, "mode": mode, "depth": depth})).unwrap();
     app.ui.tool = Tool::Rectangle;
     app.sync_views();
+    // Paint-editing trials start with dormant white paint; fresh Rectangle defaults are covered by #13228's own tests.
+    app.ui.tool_options.stroke_width = 0.0;
+    app.ui.tool_options.shape_stroke_color = [1.0; 4];
     app
 }
 

@@ -131,6 +131,8 @@ fn captured_path_and_shape_mode_do_not_follow_later_ui_selection() {
 fn captured_pen_paint_preserves_float_colour_and_alpha_after_toolbar_changes() {
     for closed in [false, true] {
         let mut app = app(Tool::Pen);
+        // The fixture writes the tool directly: bring in the Pen's own stroke before setting it.
+        app.sync_views();
         app.ui.tool_options.vector_mode = VectorMode::Shape;
         app.ui.tool_options.shape_fill = true;
         app.ui.tool_options.stroke_width = 3.0;
