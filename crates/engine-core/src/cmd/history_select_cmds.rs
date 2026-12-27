@@ -65,9 +65,9 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         layers = Some(l);
         // Each step passed takes its Color Sampler edit back or makes it again, as Undo / Redo do.
         if let Some(change) = left_samplers {
-            st.color_samplers = change.before().to_vec();
-        } else if !undoing && let Some(change) = st.history.current_color_sampler_change() {
-            st.color_samplers = change.after().to_vec();
+            st.step_samplers(&change, false);
+        } else if !undoing && let Some(change) = st.history.current_color_sampler_change().cloned() {
+            st.step_samplers(&change, true);
         }
         // Each state passed brings back the painting symmetry it keeps, as Undo / Redo do.
         crate::symmetry_cmds::restore_state_symmetry(st);

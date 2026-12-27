@@ -32,6 +32,9 @@ mod menu_enabled_no_doc_tests;
 mod tests;
 
 #[cfg(test)]
+mod log_select_new_row_tests;
+
+#[cfg(test)]
 mod sampler_menu_tests;
 
 #[cfg(test)]
@@ -185,15 +188,15 @@ pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
         "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
         // The Ruler and Count tools record their own data: with none stored there is nothing to record (#16543).
-        // With the Rectangular Marquee active it measures the selection and nothing else: greyed without one (#16542).
+        // Every other tool measures the selection and nothing else: greyed without one, whatever ruler line or
+        // Count markers the document retains (#16542, #30790). The panel button asks the same question.
         RECORD => {
             let doc = &app.session.active()?.doc;
             let measurement = &doc.measurement;
             let empty = match app.ui.tool {
                 Tool::Ruler => measurement.ruler.is_none(),
                 Tool::Count => measurement.count_total() == 0,
-                Tool::RectMarquee => doc.selection.is_none(),
-                _ => return None,
+                _ => doc.selection.is_none(),
             };
             empty.then_some(false)
         }
@@ -279,10 +282,16 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 Tool::RectMarquee => "selection",
                 _ => "auto",
             };
+            let before: std::collections::HashSet<u64> = app.session.analysis.log.iter().map(|row| row.id).collect();
             let r = app.run(id, json!({"source": source}));
             match &r {
                 Ok(_) => {
                     let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                    // The rows this recording added become the selection, so Export and Delete act on them.
+                    let added: Vec<u64> = app.session.analysis.log.iter().map(|row| row.id).filter(|id| !before.contains(id)).collect();
+                    if !added.is_empty() {
+                        app.ui.analysis.log_selected = craft::behavior::Selection::new(added.clone(), added.last().copied(), added.first().copied());
+                    }
                 }
                 Err(e) if e.starts_with(analysis_cmds::NO_DATA_POINTS) => no_data_points_alert(app, e),
                 Err(_) => {}
@@ -443,6 +452,8 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
 
 #[cfg(test)]
 mod record_empty_source_tests;
+#[cfg(test)]
+mod record_enabled_rule_tests;
 #[cfg(test)]
 mod record_marquee_source_tests;
 #[cfg(test)]
