@@ -531,9 +531,9 @@ fn defer_opentype() {
 /// languages keeps a row that any of its runs has the feature for, as the command formats all of them. A face that
 /// offers no feature any row sets for those runs greys every row, and with them the submenu
 /// (`opentype_submenu_availability` in the menu model); Numerals › Default stays available otherwise. `None` leaves the
-/// row to the engine: other ids, Kana and Roman Italics, no type layer, a missing font, while the font scan still runs,
-/// or while a background job holds the font engine (the menu is built again once it is free, see
-/// [`opentype_deferral`]).
+/// row to the engine: other ids, Kana and Roman Italics, no type layer, a missing font, text a fallback font draws,
+/// while the font scan still runs, or while a background job holds the font engine (the menu is built again once it is
+/// free, see [`opentype_deferral`]).
 fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
     let key = id.strip_prefix("type.openType.")?;

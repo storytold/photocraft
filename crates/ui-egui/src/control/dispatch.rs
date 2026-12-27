@@ -232,7 +232,8 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
     }
     // A Type › OpenType row the menu greys because the run's face does not offer its feature for the run's script
-    // and language refuses a control-channel click too, as the menus and shortcuts do (#18314). Only a click bound
+    // and language, or at all for a run with no language (#32343), refuses a control-channel click too, as the menus
+    // and shortcuts do (#18314). Only a click bound
     // to the selection, which the menu's state describes: a request that names its `layer`, `layers` or `range` is a
     // formatting request for that target and, like `engine.execute`, goes to the engine (a JSON null names nothing, as
     // the engine reads it). An unregistered id takes the unknown-command path.

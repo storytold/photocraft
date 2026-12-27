@@ -53,10 +53,9 @@ impl AvailableFeatures {
 
 /// [`features_for`] for text drawn with `font`, or `None` when `font` does not draw the character that decides the
 /// script: the shaper then takes a fallback face for it, which this does not read, so what `font` offers does not
-/// describe that text. A run with no language is not checked (it keeps the font-only result).
+/// describe that text, with a language or without.
 pub(crate) fn features_if_covered(font: &FontRef<'_>, text: &str, at: usize, language: Option<&str>) -> Option<AvailableFeatures> {
-    if language.is_some_and(|l| !l.trim().is_empty())
-        && let Some((c, _)) = script_char_at(text, at)
+    if let Some((c, _)) = script_char_at(text, at)
         && font.charmap().map(c).is_none()
     {
         return None;

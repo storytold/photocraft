@@ -704,7 +704,7 @@ fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
 /// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
 /// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
 /// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
-/// for a font that offers none of its features to the text's language.
+/// for a font that offers none of its features to the text.
 fn opentype_submenu_availability(bar: &mut MenuBar) {
     let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type") else { return };
     for node in &mut menu.children {

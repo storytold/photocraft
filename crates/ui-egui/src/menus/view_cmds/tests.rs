@@ -434,7 +434,7 @@ fn opentype_rows_follow_the_runs_language() {
         for id in rows {
             assert!(enabled(app, id), "{id} without a language");
         }
-        for id in ["type.openType.swash", "type.openType.standardLigatures"] {
+        for id in ["type.openType.swash", "type.openType.standardLigatures", "type.openType.numerals.tabular", "type.openType.stylisticSets.set18"] {
             assert!(!enabled(app, id), "{id}: the face does not list it");
         }
         assert_eq!(checked(app, "type.openType.standardLigatures"), Some(true), "a greyed row keeps its check");
@@ -700,7 +700,7 @@ fn numerals_checkmark_follows_the_selection() {
     assert!(!crate::menus::is_enabled(&app, id));
     assert_eq!(checked(&app, id), None, "no type layer");
     app.run("type.create", json!({"x": 10, "y": 50, "text": "Type", "size": 24})).unwrap();
-    assert!(crate::menus::is_enabled(&app, id));
+    assert!(settled(|| crate::menus::is_enabled(&app, id)));
     assert_eq!(checked(&app, "type.openType.numerals.default"), Some(true));
     assert_eq!(checked(&app, id), Some(false));
     menu(&mut app, &ctx, id, json!({})).unwrap();
