@@ -49,6 +49,27 @@ fn preserve(p: &Value) -> Preserve {
     if s(p, "preserve", "squareness") == "roundness" { Preserve::Roundness } else { Preserve::Squareness }
 }
 
+/// The radius Minimum runs with: up to 500 (#30894), and at least 0.2, or 1 for Squareness, which counts whole pixels (#30889).
+fn minimum_radius(p: &Value) -> f64 {
+    let smallest = if preserve(p) == Preserve::Squareness { 1.0 } else { 0.2 };
+    p.get("radius").and_then(Value::as_f64).unwrap_or(1.0).clamp(smallest, 500.0)
+}
+
+/// Puts the radius that Minimum runs with in `params`, the stored settings of a smart filter or a filter layer, in place of one
+/// out of range (#30894).
+/// Any other filter, and a radius that is not a number, is left as it is.
+pub(crate) fn store_run_radius(id: &str, params: &mut Value) {
+    if id != "filter.other.minimum" {
+        return;
+    }
+    let used = minimum_radius(params);
+    if let Value::Object(m) = params
+        && m.get("radius").and_then(Value::as_f64).is_some_and(|asked| asked != used)
+    {
+        m.insert("radius".into(), json!(used));
+    }
+}
+
 /// Maximum with Squareness works on whole pixels, so a new radius below 1 is taken as 1 rather than
 /// doing nothing (#30774). This is for params about to run or be stored, not for [`params_for`]: a
 /// stored record (`old`) that keeps its radius and Squareness renders as it did.
@@ -165,7 +186,7 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.noise.dustAndScratches" => {
             FilterParams::DustAndScratches { radius: f(p, "radius", 1.0).clamp(1.0, 500.0), threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0) }
         }
-        "filter.other.minimum" => FilterParams::Minimum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
+        "filter.other.minimum" => FilterParams::Minimum { radius: minimum_radius(p) as f32, preserve: preserve(p) },
         "filter.other.maximum" => FilterParams::Maximum { radius: f(p, "radius", 1.0).clamp(0.2, 500.0), preserve: preserve(p) },
         "filter.other.offset" => FilterParams::Offset { horizontal: i(p, "horizontal", 0), vertical: i(p, "vertical", 0), undefined: undefined(p) },
         "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0) },
@@ -260,7 +281,7 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     // Image › Adjustments recorded as smart filters (Levels, Curves, Shadows/Highlights… from PSD).
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
-        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None);
+        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None, None);
     }
     // Levels saved with Auto (from a PSD): measured again on what the filter gets, with the clip of the Image menu's
     // commands. A channel whose clipped range is empty stays as it is; those commands stretch at least one level.
@@ -613,12 +634,16 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
     }
+    // A new smart filter holds the radius that runs, not one out of range (#30894).
+    store_run_radius(id, &mut params);
     if requires_pixels(id) {
         empty_layer_refusal(s, p)?;
     }
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
+    // The colour of the moment, also when an action or Last Filter runs the filter again.
+    let background = s.tools.background;
     // A background job when started with `Session::start` (#210): the filter runs on a worker,
     // checking for cancellation before every tile.
     crate::jobs::edit_job(
@@ -658,7 +683,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             if changes_alpha {
                 crate::extra_cmds::background_to_layer_for_mask(doc, layer);
             }
-            let locks = doc.effective_locks(layer);
+            let (locks, is_background) = (doc.effective_locks(layer), doc.is_background(layer));
             let l = doc.layer_mut(layer).ok_or(EngineError::NoLayer(layer))?;
             if locks.pixels || locks.all {
                 return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
@@ -738,10 +763,14 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 return Ok(fp);
             }
-            let before = locks.transparency.then(|| surf.clone());
             let content = surf.content_bounds();
             let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
             let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
+            // A lock of the transparency does not keep a layer from the clear pixels Offset leaves (#31292).
+            let uncovered = uncovered_by_offset(&fp, frame);
+            let before = (locks.transparency && (uncovered.is_empty() || is_background)).then(|| surf.clone());
+            let mixes = selection.is_some() || background[3] < 1.0;
+            let old = (is_background && mixes && !uncovered.is_empty()).then(|| surf.clone());
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer
             // pixel far off the canvas widens the frame but not what it reads.
@@ -749,10 +778,46 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             if let Some(before) = &before {
                 keep_alpha(before, surf, &|| ctx.cancelled())?;
             }
+            if is_background {
+                // A Background can't hold clear pixels: they take the background colour (#31290), mixed with the old pixels
+                // where the selection is soft or the colour is translucent. A selection can go past the canvas, where the
+                // filter changes nothing.
+                let extent = algo::separable::edge_extent(doc_bounds, content);
+                for area in uncovered.into_iter().map(|area| area.intersect(&extent)).flat_map(tiles_of) {
+                    ctx.check()?;
+                    if let Some(old) = &old {
+                        surf.try_write_region(area, &old.try_read_region(area)?)?;
+                    }
+                    crate::pixels::try_fill_surface(surf, area, background, selection.as_ref(), true)?;
+                }
+            }
             Ok(fp)
         },
         move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
     )
+}
+
+/// The parts of `frame` that Offset moves no pixel onto and leaves clear: a column at one side, and what is left of a row
+/// at the top or bottom. None for the other kinds of undefined areas and for other filters.
+fn uncovered_by_offset(filter: &FilterParams, frame: Rect) -> Vec<Rect> {
+    let FilterParams::Offset { horizontal, vertical, undefined: UndefinedAreas::Transparent } = *filter else { return Vec::new() };
+    let split = |by: i32, (start, end): (i32, i32)| {
+        let by = by.clamp(start.saturating_sub(end), end.saturating_sub(start));
+        if by < 0 { ((end + by, end), (start, end + by)) } else { ((start, start + by), (start + by, end)) }
+    };
+    let (column, rest) = split(horizontal, (frame.x0, frame.x1));
+    let (row, _) = split(vertical, (frame.y0, frame.y1));
+    let areas = [Rect::new(column.0, frame.y0, column.1, frame.y1), Rect::new(rest.0, row.0, rest.1, row.1)];
+    areas.into_iter().filter(|area| !area.is_empty()).collect()
+}
+
+/// `area` cut at the borders of the tiles, so that a cancelled job can stop between two of them and none needs much memory.
+fn tiles_of(area: Rect) -> impl Iterator<Item = Rect> {
+    use photocraft_geom::TILE_SIZE;
+    let cuts = |start: i32, end: i32| {
+        (start.div_euclid(TILE_SIZE)..=(end - 1).div_euclid(TILE_SIZE)).map(move |i| (start.max(i * TILE_SIZE), end.min((i + 1) * TILE_SIZE)))
+    };
+    cuts(area.y0, area.y1).flat_map(move |(y0, y1)| cuts(area.x0, area.x1).map(move |(x0, x1)| Rect::new(x0, y0, x1, y1)))
 }
 
 /// The samples of `surf` as they are, under another colour mode with as many channels. Nothing is
@@ -906,6 +971,10 @@ pub fn specs() -> Vec<CommandSpec> {
             params: "{}",
             enabled: |s| {
                 let last = last_filter(s);
+                if let Some((id, _)) = last.as_ref().filter(|(id, _)| id == crate::lens_cmds::LENS) {
+                    let lens = crate::commands::find(id).ok_or("unknown saved filter")?;
+                    return (lens.enabled)(s);
+                }
                 // RAW Develop refuses more document modes than the other filters do. The mode comes first:
                 // a Type layer's reason offers to rasterize it, for a filter that would then refuse.
                 if last.as_ref().is_some_and(|(id, _)| id == crate::lens_cmds::RAW) {
@@ -918,16 +987,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 last.map(drop).ok_or_else(|| "no filter applied yet".into())
             },
             run: |s, p| {
-                let (id, mut params) = last_filter(s).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
-                if let Some(target) = p.get("target") {
-                    if params.is_null() {
-                        params = json!({});
+                let (id, params) = repeat_last_filter(s, "filter.lastFilter", p).ok_or_else(|| EngineError::Other("no filter applied yet".into()))?;
+                let spec = crate::commands::find(&id).ok_or_else(|| EngineError::Other("unknown saved filter".into()))?;
+                crate::param_check::check(spec, &params)?;
+                if id == crate::lens_cmds::LENS {
+                    (spec.enabled)(s).map_err(|why| EngineError::Disabled(id.clone(), why))?;
+                    if crate::channel_cmds::target_of(&params) != crate::channel_cmds::Target::Pixels {
+                        return Err(EngineError::Disabled(id, "not available while a mask or channel is targeted".into()));
                     }
-                    if let Some(object) = params.as_object_mut() {
-                        object.insert("target".into(), target.clone());
-                    }
+                    return (spec.run)(s, &params);
                 }
-                crate::param_check::check(crate::commands::find(&id).ok_or_else(|| EngineError::Other("unknown saved filter".into()))?, &params)?;
                 run_filter(s, &id, &params)
             },
             journal: true,
@@ -941,6 +1010,9 @@ pub fn specs() -> Vec<CommandSpec> {
 pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     // RAW Develop has no `FilterParams`; Last Filter runs its own command (see `repeat_last_filter`).
     let repeats = |id: &str, p: &Value| {
+        if id == crate::lens_cmds::LENS {
+            return true;
+        }
         if id == crate::lens_cmds::RAW {
             return p.get(crate::lens_cmds::OPEN_DEVELOP).is_none();
         }
