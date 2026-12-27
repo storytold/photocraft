@@ -83,6 +83,34 @@ fn taper_fades_every_streak_as_measured() {
     }
 }
 
+/// A streak that does not reach the next pixel leaves soft pixels and hidden colours alone too; a longer one starts gently.
+#[test]
+fn the_shortest_streaks_change_nothing_and_then_a_little() {
+    let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    layer.fill_rect(AREA, &[0.8, 0.3, 0.1, 0.1]);
+    layer.fill_rect(pixel(40, 40), &[0.8, 0.3, 0.1, 0.0]);
+    let run = |points: [[f32; 2]; 2], speed: f32| {
+        let paths = vec![BlurPath { points: points.to_vec(), speed, taper: 0.0 }];
+        apply(&layer, &FilterParams::PathBlur { paths }, AREA, AREA, None)
+    };
+    for (points, still, short) in [(ACROSS, 0.5, 0.6), (DOWN, 0.5, 0.6), (DIAGONAL, 0.7, 0.8)] {
+        assert_eq!(run(points, still).read_region(AREA), layer.read_region(AREA), "{still} px along {points:?}");
+        let alpha = run(points, short).pixel(40, 40)[3];
+        assert!(alpha > 0.0 && alpha < 0.02, "{short} px along {points:?}: {alpha}");
+    }
+}
+
+/// Beyond the edge of the picture the edge pixel repeats, also where no coordinate is left.
+#[test]
+fn a_streak_past_the_last_coordinate_reads_the_edge() {
+    for (x0, edge) in [(i32::MIN, i32::MIN), (i32::MAX - 1024, i32::MAX - 1)] {
+        let area = Rect::new(x0, 0, x0 + 1024, 8);
+        let layer = blurred(area, Rect::new(edge, 0, edge + 1, 8), ACROSS, 100.0, 0.0);
+        let level = layer.pixel(edge, 4)[0];
+        assert!(level > 0.5 && level < 0.55, "half the streak and the pixel itself are white: {level}");
+    }
+}
+
 #[test]
 fn an_even_area_does_not_change() {
     let mut layer = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
