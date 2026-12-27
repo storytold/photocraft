@@ -16,6 +16,9 @@ use crate::input::shortcut_dispatch::tests::app_harness;
 use crate::panels::panel_docking;
 use crate::{PhotocraftApp, Services};
 
+#[path = "panels/icon_grip_menu_tests.rs"]
+mod icon_grip_menu_tests;
+
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 const AUTO_SHOW: &str = "Auto-Show Hidden Panels";
