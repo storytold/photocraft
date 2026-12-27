@@ -42,8 +42,8 @@ enum OneRow {
     To(photocraft_doc::LayerPath, usize),
     /// It is at an end already: of the document, right above the Background or of a frame.
     AtEnd,
-    /// Send Backward can't take it out of its group: a filter layer would land in a clip group whose base is the
-    /// Background, and there is no place below that.
+    /// Send Backward can't take it further: a filter layer would land in a clip group whose base is the Background,
+    /// and there is no place below that.
     Refused,
 }
 
@@ -59,10 +59,12 @@ fn lead(block: &[LayerId], dir: i32) -> Option<LayerId> {
 /// would nest too deep in. [`OneRow::AtEnd`] at the ends of the document, above the Background and at the ends of a
 /// frame.
 ///
-/// Send Backward out of a group with a filter layer in the block: when the layer right above the landing place (the
-/// group left) is clipped, the filter would land in that clip group, and [`crate::clip_group::settle`] would lift it
-/// above the group again (#11408). It lands below the clip group's base instead, so it passes the whole clip group as
-/// Bring Forward does, and is [`OneRow::Refused`] when that base is the Background.
+/// Send Backward with a filter layer: when the layer right above the landing place is clipped, the filter would land
+/// in that clip group, and [`crate::clip_group::settle`] would lift it above the group again (#11408). It lands below
+/// the clip group's base instead, so it passes the whole clip group as Bring Forward does, and is [`OneRow::Refused`]
+/// when that base is the Background. This is so on leaving a clipped group with a filter layer in the block, and on
+/// passing a clipped layer with a filter layer leading a block that is already together (with layers still to gather,
+/// the others come to it where it is).
 fn one_row_slot(doc: &Document, block: &[LayerId], dir: i32) -> OneRow {
     lead(block, dir).and_then(|id| lead_slot(doc, block, id, dir > 0)).unwrap_or(OneRow::AtEnd)
 }
@@ -75,13 +77,13 @@ fn lead_slot(doc: &Document, block: &[LayerId], id: LayerId, up: bool) -> Option
     let next = if up { idx.checked_add(1)? } else { idx.wrapping_sub(1) };
     let mut beside = parent.to_vec();
     beside.push(next);
+    let is_filter = |id: &LayerId| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Filter(_)));
     let Some(row) = doc.layer_at(&beside) else {
         let (&group, out) = parent.split_last()?;
         let in_frame = (1..path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).any(|g| g.frame.is_some());
         if in_frame {
             return None;
         }
-        let is_filter = |id: &LayerId| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Filter(_)));
         if !up
             && block.iter().any(is_filter)
             && let Some(below) = below_clip_group(doc, out, group)
@@ -102,21 +104,29 @@ fn lead_slot(doc: &Document, block: &[LayerId], id: LayerId, up: bool) -> Option
             beside.push(if up { idx } else { next });
             OneRow::To(beside, if up { 0 } else { g.children.len() })
         }
-        _ => OneRow::To(parent.to_vec(), next),
+        _ => (!up && is_filter(&id) && is_together(doc, block))
+            .then(|| below_clip_group(doc, parent, next))
+            .flatten()
+            .unwrap_or_else(|| OneRow::To(parent.to_vec(), next)),
     })
 }
 
-/// Send Backward out of the group at index `group` of the list at path `out`, with a filter layer: below the base of
-/// the clip group that group is clipped in, or refused when that base is the Background or there is none. `None` when
-/// the group isn't clipped, so the filter lands right below it.
-fn below_clip_group(doc: &Document, out: &[usize], group: usize) -> Option<OneRow> {
-    let mut left = out.to_vec();
-    left.push(group);
-    let left = doc.layer_at(&left).filter(|l| l.clipped)?;
-    let base = crate::clip_group::base_of(doc, left.id).filter(|&base| !doc.is_background(base));
-    // The layer is taken out of the group, above the base: the base keeps its index.
+/// Whether the layers of `block` (bottom to top) sit directly on each other, so there is nothing to gather.
+fn is_together(doc: &Document, block: &[LayerId]) -> bool {
+    block.windows(2).all(|pair| crate::clip_group::place(doc, pair[0], 1).is_some_and(|(_, above)| above == Some(pair[1])))
+}
+
+/// Send Backward of a filter layer to right below the layer at index `above` of the list at path `list`: below the base
+/// of the clip group that layer is clipped in, or refused when that base is the Background or there is none. `None` when
+/// that layer isn't clipped, so the filter lands right below it.
+fn below_clip_group(doc: &Document, list: &[usize], above: usize) -> Option<OneRow> {
+    let mut path = list.to_vec();
+    path.push(above);
+    let row = doc.layer_at(&path).filter(|l| l.clipped)?;
+    let base = crate::clip_group::base_of(doc, row.id).filter(|&base| !doc.is_background(base));
+    // The layer is taken from above the base (in this list or a group above it): the base keeps its index.
     let at = base.and_then(|base| doc.path_of(base)).and_then(|path| path.last().copied());
-    Some(at.map_or(OneRow::Refused, |at| OneRow::To(out.to_vec(), at)))
+    Some(at.map_or(OneRow::Refused, |at| OneRow::To(list.to_vec(), at)))
 }
 
 /// Bring Forward (`dir` positive) or Send Backward of the leading layer of `block`: see [`one_row_slot`].

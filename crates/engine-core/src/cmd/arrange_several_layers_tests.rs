@@ -465,3 +465,48 @@ fn an_action_plays_the_step_when_the_block_can_move() {
     assert!(played.get("failed").is_none(), "{played}");
     assert_eq!(rows(&s), "E D Grp{ G1 G2 } B C A Background");
 }
+
+/// Send Backward takes a filter layer past a whole clip group in its own list: landing inside it, the filter would be
+/// lifted back above it and could never get below.
+#[test]
+fn a_filter_layer_passes_a_clip_group_in_its_own_list() {
+    for (layers, select, want) in [
+        // The filter layer alone.
+        ("A B C* F", &["F"][..], "C* B F A Background"),
+        // Leading a block that is already together.
+        ("A B C* F Z", &["F", "Z"][..], "C* B Z F A Background"),
+    ] {
+        let mut s = flat_stack(layers);
+        choose(&mut s, select);
+        let (stack, before) = (rows(&s), states(&s));
+        assert!(!crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})), "{layers}");
+        arrange(&mut s, "sendBackward");
+        assert_eq!(rows(&s), want, "{layers}");
+        assert_eq!(states(&s), before + 1, "{layers}: one history state");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(rows(&s), stack, "{layers}: undo");
+    }
+
+    // There is no place below the Background.
+    let mut s = flat_stack("C* F");
+    choose(&mut s, &["F"]);
+    let (stack, before) = (rows(&s), states(&s));
+    assert!(crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})));
+    assert!(s.execute("layer.arrange.sendBackward", json!({})).is_err());
+    assert_eq!((rows(&s), states(&s)), (stack, before), "nothing moves, no history state");
+
+    // Into an open group with a clip group at its top, past that and out below.
+    let mut s = flat_stack("A B C* F");
+    choose(&mut s, &["B", "C"]);
+    run(&mut s, "layer.groupLayers", json!({}));
+    rename_active(&mut s, "G");
+    let (filter, group) = (id(&s, "F"), id(&s, "G"));
+    run(&mut s, "layer.moveTo", json!({"layer": filter.0, "target": group.0, "position": "above"}));
+    run(&mut s, "layer.setExpanded", json!({"layer": group.0, "expanded": true}));
+    choose(&mut s, &["F"]);
+    assert_eq!(rows(&s), "F G{ C* B } A Background");
+    for want in ["G{ F C* B } A Background", "G{ C* B F } A Background", "G{ C* B } F A Background"] {
+        arrange(&mut s, "sendBackward");
+        assert_eq!(rows(&s), want);
+    }
+}
