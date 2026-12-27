@@ -155,6 +155,7 @@ fn the_first_page_places_the_four_controls_and_shows_them_whole() {
     assert!(others.into_iter().all(|n| n.rect().bottom() <= include(ROMAN).top()), "Roman alignment is the last row");
     let dialog = h.query_all_by_role(Role::Dialog).next().expect("the dialog").rect();
     assert!(dialog.contains_rect(rect(Role::CheckBox, ROMAN)), "the page fits its dialog: {dialog}");
+    assert!(rect(Role::CheckBox, ROMAN).bottom() <= rect(Role::CheckBox, "Preview").top(), "the page fits above Preview");
 }
 
 #[test]
