@@ -191,6 +191,9 @@ fn can_layer_via_cut(s: &Session) -> std::result::Result<(), String> {
     layer_new_mode_enabled(s)?;
     has_pixels(s)?;
     let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Err("select a single layer to use Layer Via Cut".into());
+    }
     let path = d.active_layer.and_then(|id| d.doc.path_of(id)).unwrap_or_default();
     let groups = path.split_last().map_or(&[][..], |(_, groups)| groups);
     if d.doc.locks_at(groups).all { Err("the layer is in a locked group".into()) } else { Ok(()) }
@@ -544,8 +547,8 @@ fn source_board(d: &crate::DocState, merged: bool, bounds: Rect) -> Option<(Laye
 /// dragged between boards does. Copying a design from one board and pasting it with another
 /// board's layer selected puts it at the same spot there, instead of where it was on the first
 /// board (outside the second, which hid it) or in the middle of the view. Only within one
-/// document, and not for Paste Into / Outside (`"clampToCanvas": false`), which centre on the
-/// selection. `active` is the layer the paste lands beside; the board is its board. Returns the
+/// document, and not for Paste Into / Outside (`"clampToCanvas": false` in a document with
+/// artboards), which centre on the selection. `active` is the layer the paste lands beside; the board is its board. Returns the
 /// shift and that board, which the pasted layer then joins ([`join_board`]).
 pub(crate) fn board_shift(clip: &Clip, doc: &Document, active: Option<LayerId>, p: &Value, new_layer: bool) -> Option<(i32, i32, LayerId)> {
     if p.get("clampToCanvas").and_then(Value::as_bool) == Some(false) || clip.source != Some(doc.id) {
@@ -860,7 +863,8 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
 /// canvas and no `center` is given), else onto `center` (the view centre from the UI) or the
 /// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
-/// skips that, for Paste Into / Outside, which centre on the selection.
+/// skips that, for Paste Into / Outside a selection with a mask or channel targeted, around an
+/// explicit `center` or in a document with artboards.
 ///
 /// With a `selection` the paste is centred on it; `painted` then measures the clip by its painted
 /// pixels instead of the whole copied area.
@@ -991,15 +995,22 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = active_id(s)?;
     let has_sel = d.doc.selection.is_some();
-    let multi = !cut && crate::layer_multi_cmds::multi(s, &Value::Null);
-    if !has_sel && multi {
+    let several = !cut && crate::layer_multi_cmds::multi(s, &Value::Null);
+    let label = if cut {
+        "Layer Via Cut"
+    } else if several || d.doc.layer(id).is_some_and(|l| l.is_group() && l.artboard().is_none() && l.frame.is_none()) {
+        "Duplicate Layer"
+    } else {
+        "Layer Via Copy"
+    };
+    if !has_sel && several {
         // No selection, several layers selected: copy every one of them (Photoshop, #2777).
-        return crate::layer_multi_cmds::duplicate_selected(s, true, "Layer Via Copy");
+        return crate::layer_multi_cmds::duplicate_selected(s, true, label);
     }
     // One shape layer with a selection: the whole shape is copied, still editable, and the selection stays.
-    let whole_shape = has_sel && !cut && !multi && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
+    let whole_shape = has_sel && !cut && !several && !pixels && d.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
     if !cut && (!has_sel || whole_shape) {
-        let label = if whole_shape { "Shape Layer Via Copy" } else { "Layer Via Copy" };
+        let label = if whole_shape { "Shape Layer Via Copy" } else { label };
         let nid = s.edit(label, |doc, active| {
             let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let mut dup = src.duplicate();
@@ -1013,13 +1024,16 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
         })?;
         return Ok(json!({"layer": nid.0}));
     }
+    // Copying a selection checks only the layer's own Lock All, not a parent group's lock.
+    if !cut && d.doc.layer(id).is_some_and(|layer| layer.locks.all) {
+        crate::commands::check_all_unlocked(&d.doc, id)?;
+    }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     let clip = lift(surf, d.doc.selection.as_ref(), d.doc.bounds())?;
     if clip.bounds.is_empty() {
         return Err(EngineError::Other("Could not complete the command: the selected area is empty".into()));
     }
     let bg = s.tools.background;
-    let label = if cut { "Layer Via Cut" } else { "Layer Via Copy" };
     let nid = s.edit(label, |doc, active| {
         if cut {
             clear_selected(doc, id, bg)?;
@@ -1232,6 +1246,7 @@ fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value) -> Result<Value> {
 fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, colors: crate::color_channels::ColorChannels) -> Result<Value> {
     s.edit(label, |doc, _| {
         let (bounds, area, sel) = (doc.bounds(), auto_area(doc), doc.selection.clone());
+        let icc = crate::adjust_cmds::tone_profile(doc).cloned();
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let mut planes = Vec::new();
         let mut all = [0u64; 256];
@@ -1244,7 +1259,7 @@ fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, col
         for (k, own) in &planes {
             let ends = clip_points(if kind == "contrast" { &all } else { own }, AUTO_CLIP);
             let one = crate::color_channels::ColorChannels::from_indices([*k], k + 1)?;
-            crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent)?;
+            crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent, icc.as_ref())?;
         }
         Ok(Value::Null)
     })
@@ -1390,7 +1405,22 @@ fn transform_again(s: &mut Session) -> Result<Value> {
     let mut p = transform_again_params(s, &ids, true)?;
     p["withBackground"] = json!(true);
     p["stepName"] = json!(crate::transform_cmds::TRANSFORM_AGAIN);
-    s.execute("edit.transform", p)
+    repeat_transform(s, p)
+}
+
+/// Runs the `edit.transform` with `p` for Again. After a Rotate or Flip it is noted as one too, so it
+/// keeps to the same documents.
+fn repeat_transform(s: &mut Session, p: Value) -> Result<Value> {
+    // The canvas the point belongs to, even when the document was resized since.
+    let canvas = last_transform(s)?.preset.map(|preset| preset.canvas);
+    let place = next_transform_place(s);
+    let r = s.execute("edit.transform", p)?;
+    if let Some(canvas) = canvas
+        && let Some((command, params)) = s.journal.last().filter(|(id, _)| id == "edit.transform").cloned()
+    {
+        note_preset_transform(s, place, command, params, canvas);
+    }
+    Ok(r)
 }
 
 /// Transform Again on a copy (⌥⇧⌘T, no menu item): duplicates the active layer and repeats the
@@ -1404,7 +1434,7 @@ fn transform_again_copy(s: &mut Session) -> Result<Value> {
     // "duplicate the current layer" plays back on any document, a layer id only on this one.
     let dup = if crate::layer_multi_cmds::multi(s, &Value::Null) { json!({"layer": id.0}) } else { json!({}) };
     s.execute("layer.duplicate", dup)?;
-    match s.execute("edit.transform", p) {
+    match repeat_transform(s, p) {
         Ok(r) => {
             let st = s.active_mut().ok_or(EngineError::NoDocument)?;
             st.history.purge_last();
@@ -1421,40 +1451,88 @@ fn transform_again_copy(s: &mut Session) -> Result<Value> {
     }
 }
 
-fn last_transform(s: &Session) -> Result<&Value> {
-    s.journal
-        .iter()
-        .rev()
-        .find(|(id, _)| id == "edit.transform")
-        .map(|(_, params)| params)
-        .ok_or_else(|| EngineError::Other("there is no transform to repeat".into()))
+/// The `edit.transform` that each Rotate or Flip of layers ran (#29730), and each Again after one, the
+/// oldest first. The commands journal their own id alone, so Again finds the matrix here.
+#[derive(Default)]
+struct PresetTransforms(Vec<Preset>);
+
+struct Preset {
+    /// Which of the transforms in the journal it is, counted from the first. Other entries can leave
+    /// the journal from before it, as Undo Typing takes one out.
+    place: usize,
+    command: String,
+    params: Value,
+    /// The opening of the document it ran in (a stored id can be shared by other files), and the canvas
+    /// its point was worked out on.
+    doc: crate::DocInstance,
+    canvas: Rect,
 }
 
-/// How many transforms the journal holds. Undoing a typed edit takes that entry out of the journal,
-/// which moves the positions after it but not this count.
-fn journaled_transforms(s: &Session) -> usize {
-    s.journal.iter().filter(|(id, _)| id == "edit.transform").count()
+/// The entries of the journal that Free Transform, its presets and the like left.
+fn transforms(s: &Session) -> impl DoubleEndedIterator<Item = &(String, Value)> {
+    s.journal.iter().filter(|(id, _)| id.starts_with("edit.transform"))
+}
+
+/// Which of the transforms in the journal the one that starts now will be. What was noted for entries
+/// taken back out of the journal, as a batch does with its steps, is dropped, so it can't pass for
+/// this one.
+pub(crate) fn next_transform_place(s: &mut Session) -> usize {
+    let place = transforms(s).count();
+    s.edit_state.percent_scales.retain(|(at, _)| *at < place);
+    s.slot_or_default_mut::<PresetTransforms>().0.retain(|preset| preset.place < place);
+    place
+}
+
+/// Remembers the `edit.transform` with `params` that the Rotate or Flip `command` ran on layers of the
+/// active document, for Again. `place` is its [`next_transform_place`], from before it ran anything.
+pub(crate) fn remember_preset_transform(s: &mut Session, place: usize, command: String, params: Value) {
+    let Some(canvas) = s.active().map(|d| d.doc.bounds()) else { return };
+    note_preset_transform(s, place, command, params, canvas);
+}
+
+fn note_preset_transform(s: &mut Session, place: usize, command: String, params: Value, canvas: Rect) {
+    let Some(doc) = s.active().and_then(|d| s.instance_of(d.doc.id)) else { return };
+    s.slot_or_default_mut::<PresetTransforms>().0.push(Preset { place, command, params, doc, canvas });
 }
 
 /// Every `edit.transform` calls this just before it is journaled, with its matrix when it is a scale
 /// given in percent, for Transform Again (#28319).
 pub(crate) fn remember_percent_scale(s: &mut Session, matrix: Option<[f64; 6]>) {
-    let at = journaled_transforms(s);
-    // Entries from here on belong to transforms the journal has dropped since. Any transform clears
-    // them, or a rotation journaled in such a place would repeat the dropped scale.
-    s.edit_state.percent_scales.retain(|(i, _)| *i < at);
-    s.edit_state.percent_scales.extend(matrix.map(|matrix| (at, matrix)));
+    let place = next_transform_place(s);
+    s.edit_state.percent_scales.extend(matrix.map(|matrix| (place, matrix)));
 }
 
-/// The matrix of the last transform when that was a scale given in percent.
-fn last_percent_scale(s: &Session) -> Option<[f64; 6]> {
-    let at = journaled_transforms(s).checked_sub(1)?;
-    s.edit_state.percent_scales.iter().find(|(i, _)| *i == at).map(|(_, matrix)| *matrix)
+/// The transform that Again repeats.
+struct LastTransform<'a> {
+    params: &'a Value,
+    /// Its place among the [`transforms`].
+    place: usize,
+    /// Set for a Rotate or Flip, and for an Again after one.
+    preset: Option<&'a Preset>,
+}
+
+/// The newest transform of the session, a box's or a Rotate's or Flip's. A document of another size
+/// than the one of the Rotate or Flip was not measured and does not take that one's point.
+fn last_transform(s: &Session) -> Result<LastTransform<'_>> {
+    let here = |preset: &Preset| s.active().is_some_and(|d| s.instance_of(d.doc.id) == Some(preset.doc) || d.doc.bounds() == preset.canvas);
+    let mut presets = s.slot_or_default::<PresetTransforms>().0.iter().rev().peekable();
+    let mut place = transforms(s).count();
+    for (id, params) in transforms(s).rev() {
+        place -= 1;
+        while presets.next_if(|preset| preset.place > place).is_some() {}
+        let plain = id == "edit.transform";
+        match presets.next_if(|preset| preset.place == place && preset.command == *id && (!plain || preset.params == *params)) {
+            Some(preset) if here(preset) => return Ok(LastTransform { params: &preset.params, place, preset: Some(preset) }),
+            None if plain => return Ok(LastTransform { params, place, preset: None }),
+            _ => {}
+        }
+    }
+    Err(EngineError::Other("there is no transform to repeat".into()))
 }
 
 fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    let last = last_transform(s).map_err(|error| error.to_string())?;
+    let last = last_transform(s).map_err(|error| error.to_string())?.params;
     if let (Some(rect), Some(quad)) = (last.get("rect"), last.get("quad"))
         && crate::channel_cmds::targeted_channel(s).is_none()
         && let Ok(h) = transform_again_homography(rect, quad)
@@ -1489,7 +1567,7 @@ fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_a
 /// together is the box it starts from). `with_background`: the Background may come along
 /// ([`crate::transform_cmds::again_with_background`]), and the frame is then of whole layers.
 fn transform_again_params(s: &Session, ids: &[LayerId], with_background: bool) -> Result<Value> {
-    let last = last_transform(s)?;
+    let LastTransform { params: last, place, .. } = last_transform(s)?;
     let (rect, quad) = (last.get("rect"), last.get("quad"));
     let mut p = json!({});
     // A transform that named no method repeats without one, so it finds the same default.
@@ -1518,7 +1596,8 @@ fn transform_again_params(s: &Session, ids: &[LayerId], with_background: bool) -
         }
         (_, _, Some(m)) => p["matrix"] = m,
         _ => {
-            let matrix = last_percent_scale(s).ok_or_else(|| EngineError::Other("the last transform can't be repeated".into()))?;
+            let scale = s.edit_state.percent_scales.iter().find(|(at, _)| *at == place);
+            let (_, matrix) = scale.ok_or_else(|| EngineError::Other("the last transform can't be repeated".into()))?;
             p["matrix"] = json!(matrix);
         }
     }
@@ -1889,7 +1968,7 @@ pub fn specs() -> Vec<CommandSpec> {
             edit_guide
         ),
         spec!("view.deleteGuide", "Delete Guide", &[], None, r##"{"orientation":"horizontal|vertical","index":n}"##, has_doc, |s, p| guide_cmd(s, p, "delete")),
-        spec!("view.clearGuides", "Clear Guides", &["View"], None, "{}", has_doc, |s, p| guide_cmd(s, p, "clear")),
+        spec!("view.clearGuides", "Clear Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, p| guide_cmd(s, p, "clear")),
         spec!(
             "view.setRulerOrigin",
             "Set Ruler Origin",
@@ -1925,6 +2004,10 @@ mod edit_cut_channel_tests;
 mod flatten_history_match_tests;
 
 #[cfg(test)]
+#[path = "layer_via_copy_locked_tests.rs"]
+mod layer_via_copy_locked_tests;
+
+#[cfg(test)]
 #[path = "shape_layer_via_copy_tests.rs"]
 mod shape_layer_via_copy_tests;
 
@@ -1943,6 +2026,10 @@ mod transform_again_background_among_tests;
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
 mod transform_again_needs_prior_tests;
+
+#[cfg(test)]
+#[path = "transform_again_after_presets_tests.rs"]
+mod transform_again_after_presets_tests;
 
 #[cfg(test)]
 #[path = "merge_visible_single_tests.rs"]
@@ -1965,5 +2052,13 @@ mod layer_new_special_modes_tests;
 mod edit_paste_special_history_tests;
 
 #[cfg(test)]
+#[path = "layer_via_copy_history_tests.rs"]
+mod layer_via_copy_history_tests;
+
+#[cfg(test)]
 #[path = "layer_via_appearance_tests.rs"]
 mod layer_via_appearance_tests;
+
+#[cfg(test)]
+#[path = "layer_via_cut_multi_tests.rs"]
+mod layer_via_cut_multi_tests;

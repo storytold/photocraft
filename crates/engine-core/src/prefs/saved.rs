@@ -342,6 +342,7 @@ impl SavedPrefsExt for Session {
         }
         invalid.extend(settle_tool_keys(&mut prefs));
         self.color_mut().settings = color_settings;
+        self.color().release_unnamed_holds();
         // A number outside 0..MAX reads, but `validate_settings` would then refuse every later
         // Color Settings edit: reset it like an unreadable value.
         let gain = self.color().settings.spot_dot_gain;
@@ -427,6 +428,7 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     let color_changed = stage_pref(s, &mut candidate, path, value, validate_color)?;
     if color_changed {
         s.color_mut().settings = candidate.color;
+        s.color().release_unnamed_holds();
     }
     s.prefs.edit(|p| *p = candidate.prefs);
     Ok(color_changed)

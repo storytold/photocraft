@@ -1018,6 +1018,8 @@ mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
 #[cfg(test)]
+mod custom_pixel_aspect_list_tests;
+#[cfg(test)]
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
@@ -1036,7 +1038,17 @@ mod exposure_refusal_translation_tests;
 #[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
+mod filter_dialogs_follow_scripts_tests;
+#[cfg(test)]
+mod filter_other_menu_order_tests;
+#[cfg(test)]
+mod filter_slider_scales_tests;
+#[cfg(test)]
+mod gaussian_blur_radius_rounding_tests;
+#[cfg(test)]
 mod global_light_refusal_translation_tests;
+#[cfg(test)]
+mod guide_color_picker_title_tests;
 #[cfg(test)]
 mod layer_content_options_enable_tests;
 #[cfg(test)]
@@ -1044,11 +1056,15 @@ mod layer_harmonize_enable_tests;
 #[cfg(test)]
 mod layer_style_submenu_separator_tests;
 #[cfg(test)]
+mod load_selection_operation_labels_tests;
+#[cfg(test)]
 mod magic_eraser_options_fields_tests;
 #[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod menu_new_adjustment_layer_tests;
+#[cfg(test)]
+mod motion_blur_angle_fold_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
@@ -1363,6 +1379,8 @@ mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
 mod smart_object_transform_preview_method_tests;
 #[cfg(test)]
+mod trace_contour_range_alert_tests;
+#[cfg(test)]
 mod transform_blend_tests;
 #[cfg(test)]
 mod transform_clip_tests;
@@ -1398,6 +1416,8 @@ mod free_transform_smart_object_unchanged_commit_tests;
 mod free_transform_video_layer_tests;
 #[cfg(test)]
 mod layer_props_ui_tests;
+#[cfg(test)]
+mod notice_auto_hide_tests;
 #[cfg(test)]
 mod notice_text_tests;
 #[cfg(test)]
@@ -1555,6 +1575,9 @@ mod hidden_layer_tests;
 mod layer_content_options_multi_select_tests;
 
 #[cfg(test)]
+mod lock_layers_initial_state_tests;
+
+#[cfg(test)]
 mod warp_text_dialog_tests;
 
 #[cfg(test)]
@@ -1574,6 +1597,8 @@ mod options_bar_strict_field_invalid_entry_tests;
 #[cfg(test)]
 mod options_fields_apply_on_commit_tests;
 
+#[cfg(test)]
+mod options_bar_edit_greyed_tests;
 #[cfg(test)]
 mod options_bar_lead_centred_tests;
 
@@ -1650,6 +1675,9 @@ mod single_line_marquee_move_tests;
 
 #[cfg(test)]
 mod guide_cursor_tests;
+
+#[cfg(test)]
+mod guide_flip_selection_tests;
 
 #[cfg(test)]
 mod guide_lock_deselect_tests;
@@ -1905,7 +1933,13 @@ mod view_pixel_aspect_correction_state_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod lens_blur_shape_menu_tests;
+
+#[cfg(test)]
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
 mod view_pixel_aspect_label_tests;
+
+#[cfg(test)]
+mod guide_layout_preset_memory_tests;
