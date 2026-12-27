@@ -193,7 +193,7 @@ fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
     let spec: FrameSpec = spec_from(m)?;
     let prims = render2::picture_frame(&spec, canvas(s)?);
     let name = render2::FRAME_STYLES[(spec.frame.clamp(1, render2::FRAME_STYLES.len() as u32) - 1) as usize];
-    draw(s, "Picture Frame…", p, prims, json!({ "frame": name }))
+    draw(s, "Picture Frame", p, prims, json!({ "frame": name }))
 }
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -208,7 +208,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Flame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight|multipleFlamesOneDirection","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
+            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
             enabled: has_doc,
             run: run_flame,
             journal: true,

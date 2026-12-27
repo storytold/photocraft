@@ -32,6 +32,9 @@ mod menu_enabled_no_doc_tests;
 mod tests;
 
 #[cfg(test)]
+mod log_select_new_row_tests;
+
+#[cfg(test)]
 mod sampler_menu_tests;
 
 #[cfg(test)]
@@ -279,10 +282,16 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 Tool::RectMarquee => "selection",
                 _ => "auto",
             };
+            let before: std::collections::HashSet<u64> = app.session.analysis.log.iter().map(|row| row.id).collect();
             let r = app.run(id, json!({"source": source}));
             match &r {
                 Ok(_) => {
                     let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                    // The rows this recording added become the selection, so Export and Delete act on them.
+                    let added: Vec<u64> = app.session.analysis.log.iter().map(|row| row.id).filter(|id| !before.contains(id)).collect();
+                    if !added.is_empty() {
+                        app.ui.analysis.log_selected = craft::behavior::Selection::new(added.clone(), added.last().copied(), added.first().copied());
+                    }
                 }
                 Err(e) if e.starts_with(analysis_cmds::NO_DATA_POINTS) => no_data_points_alert(app, e),
                 Err(_) => {}
