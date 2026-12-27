@@ -253,7 +253,13 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
-    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id)
+    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id) && !image_menu_greyed_by_type_edit(app, id)
+}
+
+/// While a type layer is being edited the Image menu is greyed, all but Canvas Size, as in the reference (#30411). Only
+/// the menu's rows: a shortcut and a direct call still run as before, as [`can_run`] says (not measured).
+fn image_menu_greyed_by_type_edit(app: &PhotocraftApp, id: &str) -> bool {
+    id != "image.canvasSize" && app.ui.text_edit.is_some() && crate::menu_catalog::CATALOG.iter().any(|row| row.3 == id && row.0.first() == Some(&"Image"))
 }
 
 /// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and Pixel Aspect Ratio Correction also while its

@@ -1,0 +1,77 @@
+//! #30411: while a type layer is being edited, the Image menu is greyed, all but Canvas Size, as in the reference
+//! application, and its rows run nothing from the menu. After the edit, the entries are enabled as before. A shortcut and
+//! an automation call keep today's behaviour (not measured).
+#![cfg(not(target_arch = "wasm32"))]
+
+use serde_json::json;
+
+use super::*;
+
+/// An app with one point type layer, the Type tool picked, and no editing session open.
+fn app_with_point_type() -> (Box<PhotocraftApp>, u64) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    let layer =
+        app.run("type.create", json!({"text": "Hello", "size": 24, "x": 10, "y": 60})).unwrap()["layer"].as_u64().expect("type.create returns the new layer");
+    app.ui.tool = crate::state::Tool::Type;
+    (app, layer)
+}
+
+/// The editing session the Type tool holds while the caret is in `layer`.
+fn editing(layer: u64) -> crate::state::TextEdit {
+    crate::state::TextEdit {
+        layer,
+        document: None,
+        caret: 3,
+        anchor: 3,
+        session: "image-menu-greyed".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    }
+}
+
+/// Image menu entries the reference greys while type is edited, all enabled on this document otherwise.
+const GREYED: [&str; 6] = ["image.imageSize", "image.imageRotation.90cw", "image.duplicate", "image.revealAll", "image.mode.grayscale", "image.trim"];
+
+#[test]
+fn the_image_menu_is_greyed_but_canvas_size_while_type_is_edited() {
+    let (mut app, layer) = app_with_point_type();
+    let before: Vec<(&str, bool)> = GREYED.iter().map(|id| (*id, is_enabled(&app, id))).collect();
+    assert!(before.iter().all(|(_, on)| *on), "all enabled before the edit: {before:?}");
+    assert!(is_enabled(&app, "image.canvasSize"));
+
+    app.ui.text_edit = Some(editing(layer));
+    for id in GREYED {
+        assert!(!is_enabled(&app, id), "{id} is greyed while type is edited");
+    }
+    assert!(is_enabled(&app, "image.canvasSize"), "Canvas Size stays enabled");
+    // Every Image row the menu lists, Analysis and the submenus included, but Canvas Size.
+    let rows = menu_rows(&app);
+    let live: Vec<&str> = crate::menu_catalog::CATALOG
+        .iter()
+        .filter(|r| r.0.first() == Some(&"Image"))
+        .map(|r| r.3)
+        .filter(|id| row(&rows, id).is_some_and(|r| r.enabled))
+        .collect();
+    assert_eq!(live, ["image.canvasSize"], "only Canvas Size is live in the Image menu");
+
+    app.ui.text_edit = None;
+    let after: Vec<(&str, bool)> = GREYED.iter().map(|id| (*id, is_enabled(&app, id))).collect();
+    assert_eq!(after, before, "enabled again after the edit");
+}
+
+#[test]
+fn a_greyed_image_row_runs_nothing_from_the_menu_and_automation_keeps_running() {
+    let (mut app, layer) = app_with_point_type();
+    app.ui.text_edit = Some(editing(layer));
+    let ctx = app.ctx().clone();
+    let size = app.session.active().unwrap().doc.size;
+    let (request, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"command": "image.imageRotation.90cw"}));
+    let reply = crate::control::handle(&mut app, &ctx, &request);
+    assert!(matches!(reply, crate::control::Reply::Done(ref r) if r["ok"] == false), "the greyed row refuses");
+    assert_eq!(app.session.active().unwrap().doc.size, size, "the canvas did not turn");
+    // An automation call to the engine command keeps today's behaviour.
+    app.run("image.imageRotation.90cw", json!({})).expect("the engine command still runs");
+    assert_ne!(app.session.active().unwrap().doc.size, size);
+}
