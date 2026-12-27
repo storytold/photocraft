@@ -2143,3 +2143,6 @@ mod reduce_noise_sharpen_tests;
 mod ripple_pattern_tests;
 #[cfg(test)]
 mod spherize_edge_tests;
+
+#[cfg(test)]
+mod clouds_cmyk_tests;
