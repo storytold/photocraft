@@ -2143,7 +2143,6 @@ mod view_compare_color_mode_tests;
 
 #[cfg(test)]
 mod character_style_options_dialog_tests;
-
 #[cfg(test)]
 mod character_style_options_preview_tests;
 
