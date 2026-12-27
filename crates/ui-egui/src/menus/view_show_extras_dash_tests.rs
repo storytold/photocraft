@@ -90,10 +90,10 @@ fn the_menu_draws_the_dash_for_an_on_item_extras_hides() {
     assert_ne!(drawn_mark(false, false), Some(Toggled::Mixed), "extras off, item off: no dash");
 }
 
-/// #18536: Guides, which Show Extras Options does not list, keeps its check with Extras off,
-/// while Canvas Guides, which it lists, draws the dash.
+/// #18536: in a document without guides, Guides keeps its check with Extras off, while Canvas
+/// Guides draws the dash. With a guide both draw it: `view_show_guides_dash_tests` (#31972).
 #[test]
-fn guides_keeps_its_check_while_canvas_guides_draws_the_dash() {
+fn without_a_guide_guides_keeps_its_check_while_canvas_guides_draws_the_dash() {
     let mut app = app_with(false, false);
     app.set_show_guide_kinds(true, false);
     let rows = menu_rows(&app);
