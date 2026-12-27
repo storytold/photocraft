@@ -45,7 +45,8 @@ fn warning_open(h: &H) -> bool {
 
 #[test]
 fn ticking_warns_over_the_window_until_dont_show_again_and_a_reset_brings_it_back() -> Result<(), String> {
-    let mut h = harness(&Arc::new(MemoryFiles::new()));
+    let files = Arc::new(MemoryFiles::new());
+    let mut h = harness(&files);
     assert!(!row_ticked(&h));
     h.state_mut().run("prefs.set", json!({"path": "fileHandling.doNotAppendCopy", "value": true}))?;
     h.run_steps(4);
@@ -82,6 +83,16 @@ fn ticking_warns_over_the_window_until_dont_show_again_and_a_reset_brings_it_bac
     click_row(&mut h);
     assert!(row_ticked(&h));
     assert!(!warning_open(&h), "a dismissed warning stays away");
+
+    // The answer saved it: a new session starts with the warning dismissed, and ticking the box stays quiet.
+    drop(h);
+    let mut h = harness(&files);
+    if row_ticked(&h) {
+        click_row(&mut h);
+    }
+    click_row(&mut h);
+    assert!(row_ticked(&h));
+    assert!(!warning_open(&h), "the dismissal is kept after a restart");
 
     click_row(&mut h);
     h.state_mut().run(RESET_WARNING_DIALOGS, json!({}))?;

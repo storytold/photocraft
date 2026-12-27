@@ -223,6 +223,9 @@ fn the_intro_line_follows_the_interface_language() {
 fn a_file_with_either_old_key_off_loads_off() {
     for section in ["interface", "tools"] {
         let (mut app, _) = app_with_json(&json!({section: {"showTooltips": false}}));
+        let prefs = app.session.prefs();
+        let old_key = if section == "interface" { prefs.interface.show_tooltips } else { prefs.tools.show_tooltips };
+        assert!(!old_key, "{section}: the old key still loads");
         open_preferences(&mut app, "notifications");
         assert_eq!(draft(&app, "notifications.showTooltips"), Some(json!(false)), "{section}: the one row shows the user's off");
         assert_eq!(app.run("prefs.get", json!({"path": "notifications.showTooltips"})).unwrap(), json!(false), "{section}: agents read the same value");
@@ -325,5 +328,7 @@ fn resetting_the_tooltips_key_or_its_section_turns_the_readers_back_on() {
         assert_eq!(prefs.get("notifications.showTooltips"), Some(json!(true)), "{path}: the reset key reads its default");
         assert!(prefs.tooltips_on(), "{path}: the merged value follows the reset");
         assert!(prefs.interface.show_tooltips && prefs.tools.show_tooltips, "{path}: the shell's two readers follow the reset");
+        open_preferences(&mut app, "notifications");
+        assert_eq!(draft(&app, "notifications.showTooltips"), Some(json!(true)), "{path}: the page paints on");
     }
 }

@@ -117,6 +117,9 @@ fn confirmation_resets_only_known_warnings_and_persists_even_if_preferences_is_c
 #[test]
 fn automation_can_reset_warnings_without_opening_a_dialog_or_recording_an_action_step() -> Result<(), String> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for key in ["objectSelection.notFound", "quickMask.noPixelsSelected", "contentAwareFill.customSampling"] {
+        assert!(WARNING_DIALOG_KEYS.contains(&key), "{key} is one of the warnings a reset restores");
+    }
     seed(&mut app);
     assert!(app.run(RESET_WARNING_DIALOGS, json!({"allPreferences": true})).is_err());
     assert!(WARNING_DIALOG_KEYS.iter().all(|key| alerts::dismissed(&app, key)));
