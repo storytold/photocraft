@@ -96,7 +96,15 @@ pub fn register(install: &mut Install) {
             },
             "paint.gradient" => return crate::paint_cmds::gradient_mode_refusal(s, params),
             "paint.spotHealing" => return crate::retouch_cmds::spot_healing_admit(s, params),
-            "paint.outlineFill" => return crate::paint_cmds::outline_fill_mode_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
+            "paint.outlineFill" => {
+                let params = crate::channel_cmds::inject_target(s, id, params.clone());
+                // The `path` form refuses all it can without painting here, the points form its modes only.
+                return if params.get("path").is_some_and(|v| !v.is_null()) {
+                    crate::paint_cmds::path_shape_refusal(s, &params)
+                } else {
+                    crate::paint_cmds::outline_fill_mode_refusal(s, &params)
+                };
+            }
             // The Patch tool's refusals that need no geometry, before a floating selection drops (CodeRabbit on #16178).
             "paint.patch" => crate::retouch_cmds::patch_admit_refusal(s, &crate::channel_cmds::inject_target(s, id, params.clone())),
             _ => None,

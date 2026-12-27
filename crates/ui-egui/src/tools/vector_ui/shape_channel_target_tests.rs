@@ -77,7 +77,6 @@ fn every_shape_tool_and_the_dialog_paint_one_named_step() {
     use craft::draw::geometry::shape::ShapeGeometry;
     let mut app = app();
     app.run("select.editInQuickMaskMode", json!({})).unwrap();
-    let layers = state(&app).doc.layers.len();
     let tools = [
         (Tool::Rectangle, "Rectangle Tool"),
         (Tool::EllipseShape, "Ellipse Tool"),
@@ -92,7 +91,15 @@ fn every_shape_tool_and_the_dialog_paint_one_named_step() {
         drag(&mut app);
         assert_eq!((state(&app).history.past_len(), state(&app).history.undo_label()), (steps + 1, Some(name)));
     }
+    // The dialog's OK on a fresh mask, so no drag above can stand for its painting.
+    let mut app = self::app();
+    app.run("select.editInQuickMaskMode", json!({})).unwrap();
+    app.run("tools.setColors", json!({"foreground": [0, 0, 0], "background": [1, 1, 1]})).unwrap();
+    let (layers, steps) = (state(&app).doc.layers.len(), state(&app).history.past_len());
     let ellipse = ShapeGeometry::Ellipse { rect: craft::behavior::kurbo::Rect::new(20.0, 20.0, 60.0, 60.0) };
     crate::vector_ui::create_geometry(&mut app, &ellipse, crate::vector_ui::kind_of(Tool::EllipseShape), None).unwrap();
-    assert_eq!(state(&app).doc.layers.len(), layers);
+    let level = |app: &PhotocraftApp, [x, y]: [i32; 2]| state(app).doc.quick_mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+    assert_eq!([level(&app, [40, 40]), level(&app, [100, 100])], [0.0, 1.0], "the ellipse is painted, nothing else");
+    assert_eq!((state(&app).doc.layers.len(), state(&app).history.past_len()), (layers, steps + 1));
+    assert_eq!(state(&app).history.undo_label(), Some("Ellipse Tool"));
 }

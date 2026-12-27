@@ -569,6 +569,29 @@ fn a_path_refuses_what_it_does_not_take_and_adds_no_state_for_nothing() {
     assert!(red(&px(&s, 4, 4)) && white_px(&px(&s, 16, 16)));
 }
 
+/// A `path` the fill refuses is refused as the command is admitted, before a moved floating selection drops: the piece
+/// still floats and no Move step is added.
+#[test]
+fn a_refused_path_fill_leaves_a_floating_selection_floating() {
+    let mut s = white();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 4, "dy": 0})).unwrap();
+    let steps = past(&s);
+    let path = json!({"subpaths": [{"knots": TRIANGLE}]});
+    let refused = [
+        json!({"path": path, "historyName": "Brush Tool"}),
+        json!({"path": path, "erase": true}),
+        json!({"path": {"subpaths": [{"knots": [[1e9, 0], [5, 5], [0, 5]]}]}}),
+    ];
+    for p in refused {
+        assert!(s.execute("paint.outlineFill", p.clone()).is_err(), "{p}");
+        assert!(s.active().unwrap().floating.is_some(), "the piece still floats: {p}");
+        assert_eq!(past(&s), steps, "no Move step: {p}");
+    }
+    s.execute("paint.outlineFill", json!({"path": path, "color": "#ff0000"})).unwrap();
+    assert_eq!(past(&s), steps + 2, "the Move, then the fill");
+}
+
 fn white() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 20, "height": 20, "background": "white"})).unwrap();

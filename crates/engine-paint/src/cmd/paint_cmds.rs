@@ -459,42 +459,15 @@ const SHAPE_TOOL_STEPS: [&str; 7] = ["Rectangle Tool", "Ellipse Tool", "Triangle
 /// edited (#33437): fills the area of a vector path, its holes left out, on the target as one History step named
 /// `historyName`. The selection clips the fill. On a mask or channel the colour paints as the grey the Pencil gives it.
 fn path_shape_fill(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "paint.outlineFill";
-    // `coalesce` is every command's: the dispatcher reads it.
-    const TAKES: [&str; 7] = ["path", "antiAlias", "color", "historyName", "layer", "target", "coalesce"];
-    let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
-    let set = |(k, v): (&String, &Value)| (!v.is_null() && !k.starts_with("__") && !TAKES.contains(&k.as_str())).then(|| k.clone());
-    if let Some(key) = p.as_object().and_then(|o| o.iter().find_map(set)) {
-        return Err(bad(format!("`{key}` does not go with `path`")));
-    }
-    let step = match p.get("historyName") {
-        None | Some(Value::Null) => "Outline Fill",
-        Some(v) => SHAPE_TOOL_STEPS
-            .into_iter()
-            .find(|name| v.as_str() == Some(name))
-            .ok_or_else(|| bad(format!("`historyName` must be one of \"{}\"", SHAPE_TOOL_STEPS.join("\", \""))))?,
-    };
-    let path = crate::vector_cmds::parse_path(p.get("path").unwrap_or(&Value::Null)).map_err(&bad)?;
-    photocraft_vector::flatten::validate_shape(&path, None).map_err(|e| bad(e.into()))?;
-    outline_fill_mode_refusal(s, p)?;
+    let PathShape { step, shape, window, layer } = path_shape_plan(s, p)?;
+    // The plan checked the colour is finite.
     let c = color(p.get("color"), s.tools.foreground);
-    if c.iter().any(|v| !v.is_finite()) {
-        return Err(bad("`color` must be finite".into()));
-    }
     // A mask or channel holds the colour's grey, so inks matter on a layer's pixels only.
     let on_pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
     let inks = if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([c[0], c[1], c[2]]) };
     let inks = inks.filter(|_| on_pixels && c[3] >= 1.0);
     let c = crate::brush_cmds::pencil_gray_on_target(s, p).map_or(c, |gray| gray.apply(c));
-    let layer =
-        if p.get("layer").is_some_and(|v| !v.is_null()) { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let shape = photocraft_vector::fill_rasterizer(&path, photocraft_vector::DEFAULT_TOLERANCE);
-    // An inverted path has no bounds of its own: it covers the canvas around its outline.
-    let canvas = doc.bounds();
-    let window = if shape.is_inverted() { canvas } else { shape.pixel_bounds().unwrap_or(Rect::EMPTY).intersect(&canvas) };
-    // The float coverage and the mask made of it.
-    crate::allocation::check_dense(window, 5, step)?;
     let hard = !b(p, "antiAlias", true);
     let level = |v: f32| if hard { if v >= 0.5 { 255 } else { 0 } } else { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
     let mask: Vec<u8> = if window.is_empty() { Vec::new() } else { shape.render(window).into_iter().map(level).collect() };
@@ -516,6 +489,58 @@ fn path_shape_fill(s: &mut Session, p: &Value) -> Result<Value> {
         })
     })?;
     Ok(json!({ "filled": true }))
+}
+
+/// What the `path` form of `paint.outlineFill` fills: the History step, the path's rasterizer, the window it covers
+/// on the canvas and the layer it works on.
+struct PathShape {
+    step: &'static str,
+    shape: photocraft_vector::Rasterizer,
+    window: Rect,
+    layer: Option<photocraft_doc::LayerId>,
+}
+
+/// Everything the `path` form refuses without painting, in the order the fill reaches it, short of rendering. The
+/// dispatcher runs it as the command is admitted ([`path_shape_refusal`]) so a refused fill leaves a floating selection
+/// floating, and the fill runs it again before it paints.
+fn path_shape_plan(s: &Session, p: &Value) -> Result<PathShape> {
+    const CMD: &str = "paint.outlineFill";
+    // `coalesce` is every command's: the dispatcher reads it.
+    const TAKES: [&str; 7] = ["path", "antiAlias", "color", "historyName", "layer", "target", "coalesce"];
+    let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
+    let set = |(k, v): (&String, &Value)| (!v.is_null() && !k.starts_with("__") && !TAKES.contains(&k.as_str())).then(|| k.clone());
+    if let Some(key) = p.as_object().and_then(|o| o.iter().find_map(set)) {
+        return Err(bad(format!("`{key}` does not go with `path`")));
+    }
+    let step = match p.get("historyName") {
+        None | Some(Value::Null) => "Outline Fill",
+        Some(v) => SHAPE_TOOL_STEPS
+            .into_iter()
+            .find(|name| v.as_str() == Some(name))
+            .ok_or_else(|| bad(format!("`historyName` must be one of \"{}\"", SHAPE_TOOL_STEPS.join("\", \""))))?,
+    };
+    let path = crate::vector_cmds::parse_path(p.get("path").unwrap_or(&Value::Null)).map_err(&bad)?;
+    photocraft_vector::flatten::validate_shape(&path, None).map_err(|e| bad(e.into()))?;
+    outline_fill_mode_refusal(s, p)?;
+    if color(p.get("color"), s.tools.foreground).iter().any(|v| !v.is_finite()) {
+        return Err(bad("`color` must be finite".into()));
+    }
+    let layer =
+        if p.get("layer").is_some_and(|v| !v.is_null()) { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let shape = photocraft_vector::fill_rasterizer(&path, photocraft_vector::DEFAULT_TOLERANCE);
+    // An inverted path has no bounds of its own: it covers the canvas around its outline.
+    let canvas = doc.bounds();
+    let window = if shape.is_inverted() { canvas } else { shape.pixel_bounds().unwrap_or(Rect::EMPTY).intersect(&canvas) };
+    // The float coverage and the mask made of it.
+    crate::allocation::check_dense(window, 5, step)?;
+    Ok(PathShape { step, shape, window, layer })
+}
+
+/// [`path_shape_plan`] for the `path` form of `paint.outlineFill`, as the command is admitted, before a floating
+/// selection drops. Only for params that have a `path`.
+pub(crate) fn path_shape_refusal(s: &Session, p: &Value) -> Result<()> {
+    path_shape_plan(s, p).map(drop)
 }
 
 /// Where the outline's stroke lies, as Edit › Stroke's Location.
