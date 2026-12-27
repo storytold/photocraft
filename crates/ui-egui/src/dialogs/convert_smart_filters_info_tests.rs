@@ -17,7 +17,13 @@ fn app() -> Box<PhotocraftApp> {
 
 fn add_document(app: &mut PhotocraftApp) {
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    add_layer(app);
+}
+
+/// A new layer with pixels: the engine refuses to convert an empty one.
+fn add_layer(app: &mut PhotocraftApp) {
     app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#806040"})).unwrap();
 }
 
 fn menu(app: &mut PhotocraftApp) {
@@ -69,7 +75,7 @@ fn enter_and_escape_both_convert_in_one_state() {
 #[test]
 fn several_selected_layers_become_one_smart_object() {
     let mut app = app();
-    app.run("layer.new.layer", json!({})).unwrap();
+    add_layer(&mut app);
     app.run("select.allLayers", json!({})).unwrap();
     assert!(app.session.active().unwrap().selected_layers().len() > 1);
     let before = steps(&app);
@@ -113,7 +119,7 @@ fn nothing_changes_when_the_document_or_layer_is_another() {
         if change == "document" {
             add_document(&mut app);
         } else {
-            app.run("layer.new.layer", json!({})).unwrap();
+            add_layer(&mut app);
         }
         press(&mut app, egui::Key::Enter, true);
         assert_eq!(smart_layers(&app), 0, "{change}");
