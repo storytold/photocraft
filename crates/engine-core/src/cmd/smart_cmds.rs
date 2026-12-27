@@ -476,23 +476,26 @@ fn filters_target<'a>(s: &'a Session, p: &Value) -> std::result::Result<(LayerId
         other => Err(format!("{which} is {} {} layer, not a smart object", other.article(), other.kind_name())),
     }
 }
-/// Disable / Enable Smart Filters and Delete Filter Mask naming their layer are judged on that layer, not on the active
-/// one, as the run does (it makes the named layer the target). `None` for other commands and calls that name no layer.
+/// Disable / Enable Smart Filters, Delete Filter Mask and Clear Smart Filters naming their layer are judged on that
+/// layer, not on the active one, as the run does (it makes the named layer the target). Clear stays enabled under Lock All.
+/// `None` for other commands and calls that name no layer.
 pub(crate) fn explicit_filter_lock_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
-    if !matches!(id, "layer.smartFilter.disableSmartFilters" | "layer.smartFilter.deleteFilterMask") {
+    if !matches!(id, "layer.smartFilter.disableSmartFilters" | "layer.smartFilter.deleteFilterMask" | CLEAR_ID) {
         return None;
     }
     let d = s.active()?;
     crate::commands::explicit_layer(s, p).ok().flatten().filter(|layer| d.doc.layer(*layer).is_some())?;
     Some(filters_target(s, p).and_then(|(layer, sm)| {
-        if id == "layer.smartFilter.disableSmartFilters" {
-            if sm.smart_filters.is_empty() {
-                return Err("the smart object has no smart filters".into());
+        if id == "layer.smartFilter.deleteFilterMask" {
+            if sm.filter_mask.is_none() {
+                return Err("the smart object has no filter mask".into());
             }
-        } else if sm.filter_mask.is_none() {
-            return Err("the smart object has no filter mask".into());
+            return filters_unlocked(s, layer);
         }
-        filters_unlocked(s, layer)
+        if sm.smart_filters.is_empty() {
+            return Err("the smart object has no smart filters".into());
+        }
+        if id == CLEAR_ID { Ok(()) } else { filters_unlocked(s, layer) }
     }))
 }
 /// Is `id` with `p` a Clear Smart Filters that leaves a smart object with filters alone because of Lock All? It adds no

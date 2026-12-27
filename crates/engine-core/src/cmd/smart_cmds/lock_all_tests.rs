@@ -78,6 +78,9 @@ fn a_call_naming_the_layer_is_judged_on_that_layers_lock() {
     lock_all_on(&mut s, id);
     // The active layer is a plain, unlocked one: only the named smart object's lock counts.
     s.execute("layer.new.layer", json!({})).unwrap();
+    // Clear stays enabled under Lock All, judged on the named layer's filters and not on the active plain layer.
+    assert!(s.is_enabled_with(CLEAR, &json!({"layer": id.0})));
+    assert!(!s.is_enabled(CLEAR));
     let if_present = json!({"layer": id.0, "ifPresent": true});
     for (cmd, params) in [(DISABLE, json!({"layer": id.0})), (DELETE_MASK, json!({"layer": id.0})), (DELETE_MASK, if_present.clone())] {
         assert!(!s.is_enabled_with(cmd, &params), "{cmd} {params}");
