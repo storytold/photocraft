@@ -432,7 +432,7 @@ pub enum FilterParams {
         #[serde(skip)]
         map_8bit: bool,
     },
-    /// Curve points `[t, offset]`: t 0–1 top→bottom, offset −1…1 of half the width.
+    /// Curve points `[t, offset]`: t 0–1 top→bottom, offset −1…1 of half the height.
     Shear {
         points: Vec<[f32; 2]>,
         undefined: UndefinedAreas,
