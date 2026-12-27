@@ -105,6 +105,7 @@ fn other_gray_working_spaces_keep_the_plain_luma_for_fill() {
     // The Eraser follows the Working Gray, as the document has no profile of its own.
     for (space, erased) in [("sgray", 172), ("gray-gamma-2.2", 171)] {
         let mut s = session("grayscale");
+        s.execute("edit.assignProfile", json!({"profile": "none"})).unwrap();
         s.execute("edit.colorSettings", json!({"workingGray": space})).unwrap();
         assert_erase_and_luma_fill(s, erased, &format!("workingGray {space}"));
     }
