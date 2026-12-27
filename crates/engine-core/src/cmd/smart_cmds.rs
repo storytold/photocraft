@@ -38,7 +38,7 @@ use crate::commands::{CommandSpec, layer_param, parse_blend};
 use crate::jobs::JobCtx;
 use crate::{EngineError, Result, Session};
 
-pub use crate::state::SmartLink;
+pub use crate::state::{SmartLink, SmartOrigin};
 
 /// PSD placed-layer keys that describe the smart object's source; stale once we change it.
 const PLACED_KEYS: [&[u8; 4]; 3] = [b"SoLd", b"PlLd", b"SoLE"];

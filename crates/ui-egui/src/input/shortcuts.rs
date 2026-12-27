@@ -181,12 +181,13 @@ pub const NAV_COMMANDS: [&str; 6] = ["view.zoomIn", "view.zoomOut", "view.fitOnS
 
 /// The key press a clipboard event stands for outside text fields, with `mods` held: Copy, Cut
 /// and Paste are ⌘C, ⌘X and ⌘V (with ⇧/⌥ as held). On Windows egui-winit also sends Cut for
-/// Shift+Delete, which is Edit › Fill here (#530): a Cut with ⇧ and without Ctrl is that key.
+/// Shift+Delete, with or without Ctrl, which are fill shortcuts here (#530, #32807), and none for
+/// Ctrl+Shift+X: a Cut with ⇧ is the Delete key.
 fn clipboard_press(e: &egui::Event, mods: Modifiers, is_windows: bool) -> Option<(Key, Modifiers)> {
     let held = if mods.command { mods } else { Modifiers::COMMAND };
     match e {
         egui::Event::Copy => Some((Key::C, held)),
-        egui::Event::Cut if is_windows && mods.shift && !mods.command => Some((Key::Delete, mods)),
+        egui::Event::Cut if is_windows && mods.shift => Some((Key::Delete, mods)),
         egui::Event::Cut => Some((Key::X, held)),
         egui::Event::Paste(_) => Some((Key::V, held)),
         // egui 0.37 emits this when the clipboard holds an image and no text. Treat it as the
@@ -550,13 +551,21 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush, the Selection Brush, the Move and the Content-Aware Move tool leave the selection alone on an
-    // idle Esc, as the reference application does (#17609, #20341, #28387, #33338).
-    if !esc_taken
-        && !matches!(app.ui.tool, Tool::Brush | Tool::SelectionBrush | Tool::Move | Tool::ContentAwareMove)
-        && app.session.active().is_some_and(|st| st.doc.selection.is_some())
-        && crate::window_keys::take_escape(ctx)
-    {
+    // The Brush, the Pencil, the Selection Brush, the Move and Content-Aware Move tools and the marquees leave the
+    // selection alone on an idle Esc, as the reference application does (#17609, #33022, #20341, #28387, #33338, #33060).
+    let keeps_selection = matches!(
+        app.ui.tool,
+        Tool::Brush
+            | Tool::Pencil
+            | Tool::SelectionBrush
+            | Tool::Move
+            | Tool::ContentAwareMove
+            | Tool::RectMarquee
+            | Tool::EllipseMarquee
+            | Tool::SingleRowMarquee
+            | Tool::SingleColumnMarquee
+    );
+    if !esc_taken && !keeps_selection && app.session.active().is_some_and(|st| st.doc.selection.is_some()) && crate::window_keys::take_escape(ctx) {
         if let Err(e) = app.run("select.deselect", json!({})) {
             app.ui.status = e;
             app.ui.status_error = true;

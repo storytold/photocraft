@@ -15,6 +15,7 @@ struct BeforeDocument {
     saved: SavedHistory,
     layers: LayerTarget,
     color_samplers: Vec<[f64; 2]>,
+    sampler_ids: Vec<u32>,
     coalesce: Option<String>,
     saved_revision: u64,
     clean: bool,
@@ -36,6 +37,7 @@ impl BeforeDocument {
             saved: SavedHistory::of(st),
             layers: st.layer_target(),
             color_samplers: st.color_samplers.clone(),
+            sampler_ids: st.sampler_ids_held(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
             clean: !st.is_dirty(),
@@ -208,8 +210,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
         // setting made no state, and the action makes none for it.
         let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
-        let samplers_changed =
-            st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision() && st.color_samplers != before.color_samplers;
+        // A sampler replaced by a new one at the same place is a change too.
+        let samplers_changed = st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision()
+            && (st.color_samplers != before.color_samplers || st.sampler_ids_held() != before.sampler_ids);
         if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
             *st.doc_mut() = before.doc.clone();
             st.coalesce = before.coalesce.clone();
@@ -219,7 +222,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         } else {
             let visibility = st.history.captured_visibility().unwrap_or(st.history.current_visibility()).to_vec();
             history.set_current_layers(before.layers.clone());
-            let change = samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers));
+            let sampler_ids = st.sampler_ids();
+            let change =
+                samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers).with_ids(&before.sampler_ids, &sampler_ids));
             history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
             history.add_current_visibility(&visibility);
             st.coalesce = None;
