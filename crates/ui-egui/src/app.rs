@@ -12,11 +12,12 @@ pub(crate) use commands::{empty_area_refusal, refusal_status, translated_refusal
 #[cfg(not(target_arch = "wasm32"))]
 mod control;
 pub(crate) mod doc_queries;
-mod files;
+pub(crate) mod files;
 pub(crate) use files::ensure_memory_to_save;
 mod frame;
 pub(crate) mod framework;
 mod gpu;
+pub(crate) mod other_files;
 mod prefs;
 mod targets;
 pub(crate) mod thumbs;
@@ -284,6 +285,7 @@ impl PhotocraftApp {
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
+            other_files: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             doc_watch: Default::default(),
             held_opens: Default::default(),

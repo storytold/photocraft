@@ -655,18 +655,21 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                     // drawn adds a layer, which its own file can't hold if it doesn't hold the document now: the Save
                     // dialog then comes first, as with no file, and the shape goes in once a file is chosen.
                     let mut defer = false;
-                    if app.session.active().is_some_and(|d| d.path.is_some()) {
+                    if app.session.active().is_some_and(|d| d.file_to_save().is_some()) {
                         // Another save waiting on its format options refuses this one: before the drawing goes in.
                         if app.save_options_open() {
                             return Err(crate::SAVE_OPTIONS_OPEN.into());
                         }
                         defer = crate::vector_ui::draft_adds_layer(app)
-                            && app.session.active().is_some_and(|d| d.path.as_deref().is_some_and(|p| !photocraft_engine::file_cmds::holds_at(&d.doc, p)));
+                            && app.session.active().is_some_and(|d| d.file_to_save().is_some_and(|p| !photocraft_engine::file_cmds::holds_at(&d.doc, p)));
                         if !defer {
                             crate::vector_ui::save_draft(app)?;
                         }
                     }
-                    let own = app.session.active().and_then(|d| d.path.clone().map(|p| (photocraft_engine::file_cmds::holds_at(&d.doc, &p), p, d)));
+                    let own = app
+                        .session
+                        .active()
+                        .and_then(|d| d.file_to_save().map(str::to_owned).map(|p| (photocraft_engine::file_cmds::holds_at(&d.doc, &p), p, d)));
                     // Before a prompt asks about its own file: a print standard can't go there.
                     if let (Some(pdf), Some((holds, path, d))) = (&choices.pdf, &own)
                         && (*holds || crate::saves_flat_in_place(&d.doc, path))
