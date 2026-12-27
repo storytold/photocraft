@@ -74,7 +74,7 @@ pub struct SaveOpts {
     pub pdf: Option<std::result::Result<PdfRequest, String>>,
     /// The working RGB and gray an untagged file is opened in by the session, set from Color
     /// Settings by [`Self::from_params`] ([`photocraft_io::ExportOptions::untagged_rgb`]); unset,
-    /// the built-in defaults.
+    /// the built-in defaults, as for a working space that is a profile file in an automated save.
     pub untagged: (Option<Arc<craft_cms::Profile>>, Option<Arc<craft_cms::Profile>>),
 }
 
@@ -140,7 +140,13 @@ impl SaveOpts {
                 Some(pdf) => PdfRequest::resolve(s.color(), &pdf).map_err(|e| e.to_string()).transpose(),
                 None => None,
             },
-            untagged: (Some(s.color().working(ColorMode::Rgb)), Some(s.color().working(ColorMode::Grayscale))),
+            untagged: {
+                // An automated save may not read a working space that is a profile file: it is outside the
+                // granted paths. It then takes the built-in default, which converts as before.
+                let automated = s.authorize.is_some() || crate::jobs::authorization_installed();
+                let space = |mode| (!(automated && s.color().working_reads_file(None, mode))).then(|| s.color().working(mode));
+                (space(ColorMode::Rgb), space(ColorMode::Grayscale))
+            },
         })
     }
 

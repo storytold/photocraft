@@ -429,9 +429,9 @@ fn a_new_document_saves_in_place_in_a_format_without_profiles() {
 }
 
 /// #27810: PhotoCraft takes an untagged file in the working space of Color Settings, so a document whose
-/// profile is not that space goes through Save As. So does one tagged with a working space the writer converts to
-/// sRGB (Display P3): the file would reopen with those sRGB samples taken as P3. One tagged sRGB under an sRGB working
-/// space is written back in place.
+/// profile is not that space goes through Save As: a document tagged sRGB under a Display P3 working space would be
+/// converted, or its samples taken as P3. One tagged with the working space itself is written back in place, as the
+/// writer leaves its profile out and the file reopens in that space; so is one tagged sRGB under an sRGB working space.
 #[test]
 fn a_profile_other_than_the_working_space_does_not_save_in_place_without_profiles() {
     use photocraft_engine::color_cmds::ColorExt;
@@ -445,15 +445,14 @@ fn a_profile_other_than_the_working_space_does_not_save_in_place_without_profile
     assert_eq!(written.borrow().len(), 0);
     app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
     app.session.active_mut().unwrap().path = Some("/pics/p3.qoi".into());
-    assert_eq!(menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap(), json!({"fileDialog": "save"}));
-    answer(&mut app);
-    assert_eq!(written.borrow().len(), 0);
+    assert_eq!(menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap()["path"], "/pics/p3.qoi");
+    assert_eq!(written.borrow().len(), 1);
     // Under an sRGB working space an sRGB document is written back in place.
     app.session.color_mut().settings.working_rgb = "srgb".into();
     app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
     app.session.active_mut().unwrap().path = Some("/pics/srgb2.qoi".into());
     assert_eq!(menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap()["path"], "/pics/srgb2.qoi");
-    assert_eq!(written.borrow().len(), 1);
+    assert_eq!(written.borrow().len(), 2);
 }
 
 /// An icon file whose `entries` directory entries all point at one 4×3 PNG image.
