@@ -1043,7 +1043,11 @@ impl CanvasTool for PaintTool<'_> {
                 }
             }
             // This tool owns the paint state while the canvas host runs.
-            crate::brush_cursor::cursor(app, cx, stroke, self.state.stroke.as_ref().map(|stroke| stroke.view_angle))
+            // The pass's events may have started or ended the stroke since `each_pass` held the tip for its angle, so the tip
+            // is held again for the angle the pose below takes (a no-op while they agree).
+            let held = self.state.stroke.as_ref().map(|stroke| stroke.view_angle);
+            crate::brush_cursor::sync_tip(app, held);
+            crate::brush_cursor::cursor(app, cx, stroke, held)
         })
     }
 

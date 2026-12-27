@@ -115,7 +115,7 @@ pub(crate) fn caps_lock_swaps_precise(app: &PhotocraftApp, tool: Tool) -> bool {
 }
 
 /// Builds the held tip for the active brush when its outline changed; a size change alone only updates the
-/// diameter. Runs once per pass before the tool host, so [`cursor`] only reads. `held` is the angle from the press of
+/// diameter. Runs at the start of a pass and again just before [`cursor`], once the pass's events have started or ended a stroke, so [`cursor`] only reads. `held` is the angle from the press of
 /// the stroke in progress (`PaintStroke::view_angle`), if any.
 pub(crate) fn sync_tip(app: &mut PhotocraftApp, held: Option<f64>) {
     if aliased(app, app.ui.tool).is_some() {
