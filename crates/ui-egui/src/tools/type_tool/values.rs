@@ -434,8 +434,10 @@ pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
 /// Free Transform box's sharpened type, #25135), the answer last read for the same styles and fonts stands. A preview's
 /// answer is kept beside the document's: both are read in one frame.
 fn fonts_missing(app: &PhotocraftApp, preview: Option<&Document>, chars: &[CharStyle]) -> bool {
+    /// The font generation, the styles asked about and the answer.
+    type Answer = (u64, Vec<CharStyle>, bool);
     thread_local! {
-        static LAST: std::cell::RefCell<[Option<(u64, Vec<CharStyle>, bool)>; 2]> = const { std::cell::RefCell::new([None, None]) };
+        static LAST: std::cell::RefCell<[Option<Answer>; 2]> = const { std::cell::RefCell::new([None, None]) };
     }
     if target(app).is_none() || in_force_in(app, preview) {
         return false;

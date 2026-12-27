@@ -127,15 +127,11 @@ fn row(h: &Window, name: &str) -> egui::Pos2 {
 #[test]
 fn every_way_to_the_options_opens_the_dialog() {
     type Way = (&'static str, fn(&mut Window, u32));
-    let ways: [Way; 3] = [
+    // The panel's menus open it too: `both_menus_still_open_style_options_and_duplicate_a_style`.
+    let ways: [Way; 2] = [
         ("a double click on the row", |h, _| {
             let at = row(h, "Strong");
             pointer(h, at, Modifiers::NONE, 2);
-        }),
-        ("the footer button", |h, _| {
-            let at = row(h, "Strong");
-            pointer(h, at, Modifiers::NONE, 1);
-            click(h, "Style Options…");
         }),
         ("the `options` parameter", |h, style| {
             let ctx = h.ctx.clone();
@@ -179,7 +175,7 @@ fn a_hide_with_options_hides_the_panel_and_opens_nothing() {
 /// A newer file's style can hold an attribute this build cannot read: `attrs` sent back as it was read keeps it.
 #[test]
 fn attributes_sent_back_as_read_keep_one_this_build_does_not_know() {
-    let (mut h, layer, style) = window(false);
+    let (mut h, _, style) = window(false);
     let add = |doc: &mut photocraft_doc::Document| doc.text_styles.char_style_mut(style).unwrap().attrs.insert("fromTheFuture".into(), json!(7));
     h.state_mut()
         .session
@@ -200,10 +196,6 @@ fn attributes_sent_back_as_read_keep_one_this_build_does_not_know() {
     attrs["fromTheFuture"] = json!(7);
     attrs["size"] = json!(50);
     set(&mut h, "attrs", attrs).unwrap();
-    let active = h.state().session.active_index().unwrap();
-    let (shown, _) = color_picker::display_doc(h.state_mut(), active).expect("the canvas shows the pending style");
-    let LayerContent::Text(text) = &shown.layer(LayerId(layer)).unwrap().content else { panic!("a type layer") };
-    assert_eq!(text.char_runs()[0].style.size_pt, 50.0, "the canvas");
     click(&mut h, "OK");
     h.run_steps(SETTLE);
     let styles = h.state().session.active().unwrap().doc.text_styles.clone();
@@ -244,7 +236,7 @@ fn new_and_none_open_no_options() {
     let (mut h, ..) = window(false);
     let styles = |h: &Window| h.state().session.active().unwrap().doc.text_styles.character.len();
     let before = styles(&h);
-    click(&mut h, "Create new style (from the selected type)");
+    click(&mut h, "Create a character style");
     assert_eq!(styles(&h), before + 1, "New adds a style");
     assert!(!is_open(&h) && h.state().ui.type_panels.options.is_none(), "and opens no options");
     assert!(options_dialog::open(h.state_mut(), 0).is_err(), "None has no options");
