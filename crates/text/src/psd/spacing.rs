@@ -84,7 +84,8 @@ pub(super) fn set_older(model: &mut E, layer: &TextLayer) -> Written {
 /// Sets the paragraph runs of `model` to the ranges of `layer`'s paragraphs, leaving a run that already says them as it
 /// is. A run whose paragraphs differ is split; where that would copy too much, or leave more runs than the import reads
 /// (counting the runs still to come), the run loses the ranges, so that no paragraph shows another's. A numbered object
-/// with no paragraph runs, or a run with no settings, is given them when a paragraph's ranges are not the defaults.
+/// with no paragraph runs, or a run with no settings, is given them when a paragraph's ranges are not the defaults; an
+/// older object's are left as they are.
 fn set(model: &mut E, layer: &TextLayer, shape: &Shape) -> Written {
     let paragraphs = layer.paragraph_runs();
     let plain = paragraphs.iter().all(|p| ranges(&p.style) == DEFAULTS);
@@ -96,7 +97,11 @@ fn set(model: &mut E, layer: &TextLayer, shape: &Shape) -> Written {
     if shape.create && !plain {
         written.changed |= give_runs(model);
     }
-    let Some(E::Array(runs)) = model.get_mut(outer).and_then(|r| r.get_mut(inner)) else { return written };
+    let Some(E::Array(runs)) = model.get_mut(outer).and_then(|r| r.get_mut(inner)) else {
+        // An older object without paragraph runs says nothing about the ranges: the layer's EngineData holds them.
+        written.complete |= !shape.create;
+        return written;
+    };
     written.complete = true;
     // Each paragraph run's end in UTF-16 units (the text's last break belongs to the last one).
     let (mut byte, mut at) = (0usize, 0i64);
@@ -135,6 +140,12 @@ fn set(model: &mut E, layer: &TextLayer, shape: &Shape) -> Written {
             if to >= end {
                 break;
             }
+        }
+        // An older object's run without settings is no evidence of an edit: it is left as it is, not split.
+        if !shape.create && properties(&mut run, shape).is_none() {
+            out.push(run);
+            start = end;
+            continue;
         }
         // The runs after this one are kept, one each at least.
         let to_come = total - n - 1;
