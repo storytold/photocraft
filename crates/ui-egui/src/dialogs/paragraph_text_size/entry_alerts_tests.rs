@@ -85,6 +85,7 @@ fn an_entry_the_field_cannot_take_shows_one_alert_and_leaves_the_dialog_open() {
         ("300001", RANGE, 300_000.0),
         ("", RANGE, 99.5),
         ("abc", INVALID, 99.5),
+        ("12abc", INVALID, 99.5),
         ("0.5", INVALID, 99.5),
         ("12.5", INVALID, 99.5),
         ("50%", INVALID, 50.0),

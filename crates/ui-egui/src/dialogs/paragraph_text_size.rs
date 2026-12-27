@@ -45,6 +45,9 @@ const WIDTH: &str = "width";
 const HEIGHT: &str = "height";
 /// What Width and Height take, in document pixels (#29450).
 const SIZE_PX: RangeInclusive<f64> = 0.0..=300_000.0;
+/// What a size field reads text that is no number as. It is past [`SIZE_PX`], so leaving the field reports it, and OK
+/// can be pressed over such text: the form disables OK while a field's text has no reading at all.
+const NOT_A_NUMBER: f64 = f64::MIN;
 
 /// Whether `key` is the Paragraph Text Size dialog's.
 pub fn owns(key: &str) -> bool {
@@ -85,7 +88,8 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
         let number = text.strip_suffix('%').filter(|number| !(comma && number.contains('.')));
         let number = number.and_then(|number| plain.read(number.trim_end(), None).ok());
         noted.store(number.is_some(), Ordering::Relaxed);
-        None
+        // `None` leaves the percentage to `keeps_leading_number`.
+        number.is_none().then_some(NOT_A_NUMBER)
     });
     // Under a decimal point the comma was not measured and keeps its reading as a group mark.
     let codec = if comma { codec.strict_decimal() } else { codec };
@@ -100,7 +104,8 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
         _ => None,
     });
     let mut next = shown.edit.events.landed().copied().flatten();
-    let alert = if let Some(entry) = shown.invalid_entry.clone() {
+    let unreadable = shown.out_of_range.clone().filter(|range| range.typed == NOT_A_NUMBER);
+    let alert = if let Some(entry) = shown.invalid_entry.clone().or(unreadable) {
         if !percent.load(Ordering::Relaxed) {
             next = before.or(next);
         }
