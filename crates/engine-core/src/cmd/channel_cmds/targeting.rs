@@ -517,7 +517,7 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 _ => None,
             }
         }
-        // Shape Blur and Displace are not in that table.
+        // The INK_FILTERS outside that table (Shape Blur, Displace, Shear, ZigZag).
         Target::Alpha(i) if INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
         _ => None,
     }
@@ -715,8 +715,9 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
     PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params) || filters_every_ink(s, id, params)
 }
 
-/// The filters measured to run in a Multichannel document without a channel picked first (#27246).
-pub const INK_FILTERS: [&str; 8] = [
+/// The filters that run on every ink of a Multichannel document without a channel picked first (#27246, and for the
+/// distort filters #32320 #31824 #31940 #32058 #32489 #32488).
+pub const INK_FILTERS: [&str; 14] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -725,6 +726,12 @@ pub const INK_FILTERS: [&str; 8] = [
     "filter.blur.surfaceBlur",
     "filter.distort.displace",
     "filter.distort.pinch",
+    "filter.distort.ripple",
+    "filter.distort.shear",
+    "filter.distort.spherize",
+    "filter.distort.twirl",
+    "filter.distort.wave",
+    "filter.distort.zigZag",
 ];
 
 /// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every

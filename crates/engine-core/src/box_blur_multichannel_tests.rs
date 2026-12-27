@@ -27,7 +27,7 @@ fn filters() -> [(&'static str, Value); 8] {
 
 /// A picture whose red, green and blue have edges in different places, with an alpha channel,
 /// converted to Multichannel: three inks, and the alpha channel behind them.
-fn converted(depth: u32) -> Session {
+pub(super) fn converted(depth: u32) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 24, "depth": depth, "background": "white"})).unwrap();
     s.execute("channel.new", json!({"name": "Alpha", "fill": "black"})).unwrap();
@@ -57,16 +57,16 @@ fn converted(depth: u32) -> Session {
     s
 }
 
-fn doc(s: &Session) -> &Document {
+pub(super) fn doc(s: &Session) -> &Document {
     &s.active().unwrap().doc
 }
 
 /// Every channel's samples: the three inks, then the alpha channel.
-fn channels(s: &Session) -> Vec<Vec<f32>> {
+pub(super) fn channels(s: &Session) -> Vec<Vec<f32>> {
     doc(s).channels.iter().map(|c| c.surface.read_region(CANVAS)).collect()
 }
 
-fn steps_of(s: &Session) -> usize {
+pub(super) fn steps_of(s: &Session) -> usize {
     s.active().unwrap().history.past_len()
 }
 
