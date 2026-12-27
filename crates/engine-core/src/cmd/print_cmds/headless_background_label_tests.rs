@@ -59,6 +59,49 @@ fn a_lone_background_is_not_named() {
     assert!(content.contains(&format!("{} Tj", pdf_string("oracle (RGB/8)"))), "{content}");
 }
 
+/// The Background stays the active layer and the document counts as saved, so the label has no unsaved mark.
+fn settle_on_background(s: &mut Session) {
+    let st = s.active_mut().unwrap();
+    assert!(st.active_layer.is_some_and(|id| st.doc.is_background(id)));
+    assert!(st.doc.layers.len() > 1);
+    st.saved_revision = st.revision;
+}
+
+#[test]
+fn the_background_is_not_named_with_quick_mask_targeted() {
+    let mut s = session(true);
+    select_background(&mut s);
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    settle_on_background(&mut s);
+    let st = s.active().unwrap();
+    assert!(st.channel_view.quick_mask_targeted(&st.doc));
+    let content = printed(&mut s, "quickmask");
+    assert!(content.contains(&format!("{} Tj", pdf_string("oracle (RGB/8)"))), "{content}");
+}
+
+#[test]
+fn the_background_is_not_named_with_a_colour_channel_targeted() {
+    let mut s = session(true);
+    select_background(&mut s);
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    settle_on_background(&mut s);
+    assert!(matches!(s.active().unwrap().channel_view.target, crate::channel_cmds::ChannelTarget::Color(_)));
+    let content = printed(&mut s, "colour");
+    assert!(content.contains(&format!("{} Tj", pdf_string("oracle (RGB/8)"))), "{content}");
+}
+
+#[test]
+fn the_background_is_not_named_with_an_alpha_channel_targeted() {
+    let mut s = session(true);
+    select_background(&mut s);
+    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    settle_on_background(&mut s);
+    assert!(matches!(s.active().unwrap().channel_view.target, crate::channel_cmds::ChannelTarget::Alpha(_)));
+    let content = printed(&mut s, "alpha");
+    assert!(content.contains(&format!("{} Tj", pdf_string("oracle (RGB/8)"))), "{content}");
+}
+
 #[test]
 fn another_active_layer_is_still_named() {
     let mut s = session(true);
