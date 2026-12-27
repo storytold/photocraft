@@ -20,8 +20,10 @@ pub(super) const MENU: &str = "Plugins";
 pub(crate) struct Development {
     /// The developer mode this run of the app started with: a change of the preference shows after a restart.
     mode: Option<bool>,
-    /// Whether the pass that ended last had an automation client's input. Its commands run in the next one.
-    last_pass_client: bool,
+    /// Whether a pass of this frame had an automation client's input. A frame can run its passes again for the layout.
+    frame_client: bool,
+    /// [`Self::frame_client`] of the frame before, whose commands run in this one.
+    last_frame_client: bool,
     /// The alerts whose opening a recording has, until their closing is reported.
     alerts: Vec<OpenAlert>,
 }
@@ -49,12 +51,12 @@ pub(crate) fn frame_starts(app: &mut PhotocraftApp) {
 
 /// A pass ended.
 pub(crate) fn pass_ends(app: &mut PhotocraftApp) {
-    app.development.last_pass_client = std::mem::take(&mut app.session.development.client);
+    app.development.frame_client |= std::mem::take(&mut app.session.development.client);
 }
 
-/// Runs what the input of the pass before asked for, under that input's origin.
-pub(crate) fn for_last_pass(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp)) {
-    let client = std::mem::replace(&mut app.session.development.client, app.development.last_pass_client);
+/// Runs what the input of the frame before asked for, under that input's origin.
+pub(crate) fn for_last_frame(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp)) {
+    let client = std::mem::replace(&mut app.session.development.client, app.development.last_frame_client);
     run(app);
     app.session.development.client = client;
 }
@@ -91,9 +93,14 @@ pub(crate) fn alert_opened(app: &mut PhotocraftApp, once: bool, title: Option<&s
 }
 
 impl Development {
-    /// The session, to report what a person's input did in the pass before.
+    /// A frame's input arrives, and with it what the frame before asked for.
+    pub(crate) fn input_arrives(&mut self) {
+        self.last_frame_client = std::mem::take(&mut self.frame_client);
+    }
+
+    /// The session, to report what a person's input did in the frame before.
     pub(crate) fn of_person<'a>(&self, session: &'a mut Session) -> Option<&'a mut Session> {
-        (!self.last_pass_client).then_some(session)
+        (!self.last_frame_client).then_some(session)
     }
 }
 

@@ -175,6 +175,23 @@ fn a_paused_action_is_recorded_as_its_play() {
     assert_eq!(kinds, ["history", "replayable", "history", "replayable"], "{events:?}");
 }
 
+/// A client's key stays the client's when its frame lays out a second time, without the key in that pass's input.
+#[test]
+fn a_clients_key_is_left_out_when_its_frame_ran_two_passes() {
+    let mut app = app(ScriptedFiles::answering([]));
+    for client in [true, false] {
+        app.development.input_arrives();
+        for injected in [client, false] {
+            app.automation_input = injected;
+            development::frame_starts(&mut app);
+            development::pass_ends(&mut app);
+        }
+        app.development.input_arrives();
+        assert_eq!(app.development.of_person(&mut app.session).is_none(), client);
+        development::for_last_frame(&mut app, |app| assert_eq!(app.session.development.client, client));
+    }
+}
+
 /// Keys that a tool or the options bar takes are reported by PhotoCraft's command, before what it does.
 #[test]
 fn keys_of_a_tool_and_a_bar_are_recorded() {

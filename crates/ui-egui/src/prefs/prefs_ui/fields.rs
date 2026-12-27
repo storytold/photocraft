@@ -841,8 +841,8 @@ fn general_page(rules: &mut BTreeMap<String, SettingRule>) {
     }
 }
 
-/// Preferences › Plugins: Enable Generator in its own group, the plug-in folder rows in a group after it (#25976), then
-/// Enable Developer Mode (#30807).
+/// Preferences › Plugins: Enable Generator and Enable Developer Mode (#30807) in groups of their own, the plug-in folder
+/// rows in a group after them (#25976).
 fn plugins_page(rules: &mut BTreeMap<String, SettingRule>) {
     tweak(rules, "plugIns.generatorEnabled", |r| r.help("Enable Generator Plug-Ins.").group(PLUGINS_GENERATOR_GROUP));
     for key in ["plugIns.useAdditionalPluginsFolder", "plugIns.additionalPluginsFolder"] {
@@ -1231,7 +1231,7 @@ fn interface_group(key: &str) -> &'static str {
 const PLUGINS_GENERATOR_GROUP: &str = "Generator";
 /// Preferences › Plugins: the group of the two plug-in folder rows, after the Generator group.
 const PLUGINS_FOLDERS_GROUP: &str = "Additional Plug-ins";
-/// Preferences › Plugins: the group of Enable Developer Mode, the last one.
+/// Preferences › Plugins: the group of Enable Developer Mode.
 const PLUGINS_DEVELOPER_GROUP: &str = "Development";
 
 /// Changes the rule of `key`, starting one when it has none.

@@ -141,7 +141,7 @@ impl PhotocraftApp {
             crate::dialogs::filter_preview_worker::discard_closed(self);
             // `fired` and `delivered` come only from the runtime's last pass, so a hidden logic
             // tick finds them taken.
-            crate::menus::development::for_last_pass(self, |app| {
+            crate::menus::development::for_last_frame(self, |app| {
                 crate::shortcut_dispatch::record_view_commands(app);
                 shortcuts::handle(app, ctx);
             });
