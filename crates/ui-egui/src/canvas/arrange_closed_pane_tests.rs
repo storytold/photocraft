@@ -82,7 +82,7 @@ fn three_up_vertical_keeps_a_pane_with_another_tab_and_shares_the_width_of_one_t
     assert_eq!(after.len(), 3, "{after:?}");
     assert!(before.iter().zip(&after).all(|((_, was), (_, is))| near(was.left(), is.left()) && near(was.width(), is.width())), "{before:?} to {after:?}");
 
-    close(&mut h, &after[1].0);
+    close(&mut h, &after[0].0);
     let (after, area) = panes(&h);
     assert_eq!(after.len(), 2);
     assert!(after.iter().all(|(_, pane)| near(pane.width(), area.width() / 2.0)), "{after:?} in {area:?}");

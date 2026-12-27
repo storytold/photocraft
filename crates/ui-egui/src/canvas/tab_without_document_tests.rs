@@ -71,7 +71,6 @@ fn drop_focus(h: &mut H) {
 fn tab_hides_the_chrome_of_the_empty_workspace_and_moves_on_from_controls() {
     let mut h = window(false);
     assert_eq!(chrome(&h), SHOWN);
-    crate::layers_panel_nodes::click(&mut h, egui::pos2(500.0, 500.0), Modifiers::NONE);
     tab(&mut h);
     assert_eq!(chrome(&h), HIDDEN, "Tab hides the options bar, the toolbar and the panels");
     assert!(menu_bar_shown(&h), "the menu bar stays");
@@ -79,8 +78,9 @@ fn tab_hides_the_chrome_of_the_empty_workspace_and_moves_on_from_controls() {
     assert_eq!(chrome(&h), SHOWN, "Tab again brings them back");
     assert!(!craft::ui::runtime::focus::has_any(&h.ctx), "neither press moved the focus");
 
+    crate::layers_panel_nodes::click(&mut h, egui::pos2(500.0, 500.0), Modifiers::NONE);
     tab(&mut h);
-    assert_eq!(chrome(&h), HIDDEN);
+    assert_eq!(chrome(&h), HIDDEN, "also after a click on the empty workspace");
     press(&mut h, Key::F10, Modifiers::NONE);
     assert!(h.get_by_label("File").is_focused(), "F10 goes to the menu bar");
     press(&mut h, Key::Escape, Modifiers::NONE);

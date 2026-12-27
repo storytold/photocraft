@@ -49,11 +49,12 @@ fn two_views(changed: bool) -> (App, ViewKey, ViewKey) {
     (h, first, second)
 }
 
-/// As tabs, as panes and with the active view in a floating window, by the shortcut and by the menu command.
+/// As tabs and with the active view in a floating window by the shortcut, as panes by the menu command; the last view by
+/// both.
 #[test]
 fn close_takes_only_the_active_view_and_the_last_view_asks() {
     let (mut h, first, _) = two_views(true);
-    for (layout, close) in [("tabs", ctrl_w as fn(&mut App)), ("window.arrange.twoUpVertical", file_close), ("window.arrange.floatInWindow", ctrl_w)] {
+    for (layout, close) in [("tabs", ctrl_w as fn(&mut App)), ("window.arrange.floatInWindow", ctrl_w), ("window.arrange.twoUpVertical", file_close)] {
         if layout != "tabs" {
             invoke(&mut h, "window.arrange.newWindowForDocument");
             invoke(&mut h, layout);
@@ -72,9 +73,13 @@ fn close_takes_only_the_active_view_and_the_last_view_asks() {
         assert!(app.ui.document_windows.floating.is_empty(), "{layout}: the closed view leaves no window");
     }
 
-    ctrl_w(&mut h);
-    assert!(h.state().discard.is_some(), "the last view's close asks about the changes");
-    assert_eq!(h.state().session.documents().len(), 1);
+    for (close, what) in [(ctrl_w as fn(&mut App), "Ctrl+W"), (file_close, "File > Close")] {
+        close(&mut h);
+        assert!(h.state().discard.is_some(), "{what} on the last view asks about the changes");
+        assert_eq!(h.state().session.documents().len(), 1, "{what}");
+        h.state_mut().discard = None;
+        h.run_steps(2);
+    }
 }
 
 /// A pending Perspective Crop keeps both views against the command and the tab menu's Close (review of #17781), and
@@ -129,8 +134,8 @@ fn a_close_that_names_the_document_closes_every_view() {
     }
 }
 
-/// W1 in two views and W2, all three in one floating window with W1's second view active and a red rectangle on its
-/// layer, and Free Transform open with its box moved 50 px right.
+/// W1 with one view in the main window and its second one, active, in a floating window with W2; a red rectangle on
+/// W1's layer, and Free Transform open with its box moved 50 px right and 40 px down.
 fn window_with_open_transform() -> (App, ViewKey, ViewKey, ViewKey) {
     let (mut h, first, second) = two_views(true);
     invoke(&mut h, "window.arrange.floatInWindow");
@@ -185,19 +190,26 @@ fn a_close_that_hands_over_to_another_document_applies_the_transform_first() {
     assert_eq!(top.surface().unwrap().content_bounds(), photocraft_geom::Rect::new(150, 140, 250, 200), "the move was applied");
 }
 
+/// File > Close as a control client's command.
+fn control_close(h: &mut App) -> Result<serde_json::Value, String> {
+    let ctx = h.ctx.clone();
+    h.state_mut().control_invoked = true;
+    let out = crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({}));
+    h.state_mut().control_invoked = false;
+    h.run_steps(4);
+    out
+}
+
 /// A control client's Close did not authorize applying the transform: it is refused with the box untouched. An
 /// unchanged box on a smart object counts too, as applying it adds a history step. Without a box the Close goes through.
 #[test]
 fn a_control_close_does_not_apply_the_transform_itself() {
     let (mut h, first, second, w2) = window_with_open_transform();
     let refused = |h: &mut App, what: &str| {
-        let ctx = h.ctx.clone();
-        h.state_mut().control_invoked = true;
-        let refused = crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({}));
-        h.state_mut().control_invoked = false;
+        let quad = h.state().ui.transform.as_ref().unwrap().quad_array();
+        let refused = control_close(h);
         assert!(refused.is_err(), "{what}: {refused:?}");
-        h.run_steps(4);
-        assert!(h.state().ui.transform.is_some(), "{what}: the box stays open");
+        assert_eq!(h.state().ui.transform.as_ref().map(|t| t.quad_array()), Some(quad), "{what}: the box stays as it was");
         assert_eq!(views_of(h.state(), first.doc), [first, second], "{what}: both views stay");
     };
     refused(&mut h, "a moved box");
@@ -210,7 +222,7 @@ fn a_control_close_does_not_apply_the_transform_itself() {
 
     crate::transform_tool::cancel(h.state_mut());
     h.run_steps(4);
-    file_close(&mut h);
+    control_close(&mut h).expect("without a box the Close goes through");
     let app = h.state();
     assert_eq!(views_of(app, first.doc), [first]);
     assert_eq!(app.session.active().unwrap().doc.id, w2.doc);

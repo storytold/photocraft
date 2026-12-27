@@ -140,6 +140,7 @@ fn modifier_presses_and_unmeasured_lower_zoom_keep_pane_activation() {
     let mut app = scene(false, 1.0);
     for (zoom, mods) in [
         (1.0, Mods { shift: true, ..Mods::NONE }),
+        (1.0, Mods { shift: true, alt: true, ..Mods::NONE }),
         // Ctrl on Windows and Linux (Command on macOS); `Mods::ctrl` folds into it off macOS.
         (1.0, Mods::CMD),
         (0.5, Mods::NONE),
@@ -166,6 +167,8 @@ fn lower_zoom_in_the_single_main_canvas_keeps_its_activation_route() {
     let floating = app.session.documents()[0].doc.id;
     crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": floating.0})).unwrap();
     for (zoom, active) in [(1.0, 0), (0.5, 1)] {
+        // Neither step's sample is the color the other one left.
+        app.run("tools.setColors", json!({"foreground": "#112233", "background": "#334455"})).unwrap();
         app.ui.views[1].zoom = zoom;
         app.ui.views[1].pending.clear();
         testing::shown(&mut app);

@@ -262,6 +262,9 @@ fn scroll_all_skips_the_dragged_view_and_moves_the_documents_other_view(h: &mut 
     assert_eq!(visited.len(), 6, "the six other panes: {visited:?}");
     assert_eq!(visited.iter().filter(|(doc, _)| *doc == Some(0)).count(), 1, "W1's second view, once: {visited:?}");
     assert!(visited.iter().any(|(doc, zoom)| *doc == Some(0) && near(*zoom, 1.0)), "at its own zoom: {visited:?}");
+
+    super::super::document_windows::activate_view(h.state_mut(), second);
+    h.run_steps(3);
 }
 
 /// #28420: New Window for a floating document adds the second view as a tab of the same window, active at 100 %. The
@@ -368,8 +371,10 @@ fn arrange_entries_count_views_with_one_document() {
 /// one of the two with the contextual task bar.
 fn only_the_front_views_pane_is_the_active_tile(h: &mut App, first: ViewKey, second: ViewKey) {
     h.run_steps(3);
-    assert_eq!(h.query_all_by_label("Remove background").count(), 1, "one task bar for the two W1 panes");
+    let bars: Vec<egui::Rect> = h.query_all_by_label("Remove background").map(|n| n.rect()).collect();
     let app = h.state();
+    let front = pane_views(app, app.last_canvas_rect).unwrap().into_iter().find(|(key, ..)| *key == second).unwrap().2;
+    assert!(bars.len() == 1 && front.contains_rect(bars[0]), "one task bar, in the front view's pane {front:?}: {bars:?}");
     assert_eq!(front_key(app, 0), Some(second));
     let canvas = |key: ViewKey| CanvasHost { view: key.view, ..CanvasHost::main(0) }.canvas_id();
     assert_eq!(super::inactive_tiled_document(app, canvas(first)), Some(0), "the original's pane is an inactive tile");
