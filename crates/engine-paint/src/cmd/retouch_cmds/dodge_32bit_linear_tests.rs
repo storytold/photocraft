@@ -197,7 +197,7 @@ fn dodge_keeps_light_above_white_when_luma_is_not_positive_in_32_bit() {
             assert_eq!(rgb(&s, SIDE / 2, SIDE / 2), o);
             let c = dodge_each(&mut s, json!({"exposure": exposure}))[0];
             assert_eq!([c[0], c[1]], [o[0], o[1]], "{exposure} % Dodge of {o:?} moved a value outside 0..1: {c:?}");
-            assert!(c[2] >= o[2], "{exposure} % Dodge of {o:?} darkened the channel in range: {c:?}");
+            assert!(c[2] > o[2], "{exposure} % Dodge of {o:?} did not lighten the channel in range: {c:?}");
         }
     }
 }
