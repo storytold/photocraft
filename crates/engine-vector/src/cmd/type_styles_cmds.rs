@@ -134,6 +134,12 @@ fn perturbed_para() -> ParagraphStyle {
         auto_leading: -1.0,
         direction: TextDirection::Rtl,
         hyphenate: true,
+        hyphenate_word_size: 0,
+        hyphenate_after_first: 0,
+        hyphenate_before_last: 0,
+        hyphenate_limit: u32::MAX,
+        hyphenation_zone: -1.0,
+        hyphenate_capitalized: false,
         style_sheet: None,
         list: Some(photocraft_doc::text::ListStyle {
             tier: 7,
@@ -277,6 +283,19 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     let (mut c, mut pa, mut friendly) = (Map::new(), Map::new(), Map::new());
     check_ranges(cmd, obj)?;
     check_style_values(obj).map_err(|m| bad(cmd, m))?;
+    // The hyphenation limits under their model names get the range check `type.setStyle` gives the panel
+    // spelling: a negative or huge zone or word size would reach layout and the saved document.
+    for (model, panel) in [
+        ("hyphenate_word_size", "hyphenateWordSize"),
+        ("hyphenate_after_first", "hyphenateAfterFirst"),
+        ("hyphenate_before_last", "hyphenateBeforeLast"),
+        ("hyphenate_limit", "hyphenateLimit"),
+        ("hyphenation_zone", "hyphenationZone"),
+    ] {
+        if let Some(x) = obj.get(model) {
+            check_size_tracking(&serde_json::json!({ panel: x })).map_err(|m| bad(cmd, m))?;
+        }
+    }
     for (k, x) in obj {
         // Names shared by the model and the panels (`color`, `align`, `caps`, …) are read as
         // model values when they parse as such, else as panel values ("#ff0000", "center").

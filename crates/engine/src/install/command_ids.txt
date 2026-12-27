@@ -324,6 +324,7 @@ path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
 path.copyComponents
+path.cutAnchors
 path.pasteComponents
 select.quick
 select.object
@@ -750,6 +751,7 @@ view.colorSamplers.move
 view.colorSamplers.delete
 view.colorSamplers.clear
 view.colorSamplers.list
+view.colorSamplers.setReadout
 tools.decreaseBrushSize
 tools.increaseBrushSize
 tools.decreaseBrushHardness
