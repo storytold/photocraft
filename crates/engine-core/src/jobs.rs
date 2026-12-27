@@ -93,6 +93,9 @@ pub struct JobId(pub u64);
 pub struct JobCtx {
     shared: Arc<Shared>,
     fast_filter_preview: bool,
+    /// Until when a render with this context waits for a plug-in its folder is still loading
+    /// ([`JobCtx::for_interface_thread`]); `None`: as long as the load runs.
+    plugin_deadline: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -180,7 +183,28 @@ impl JobCtx {
     /// A context for an interactive filter's first frame. It shares cancellation with
     /// the caller. Normal command jobs and the full preview use the default context.
     pub fn for_fast_filter_preview(&self) -> Self {
-        Self { shared: self.shared.clone(), fast_filter_preview: true }
+        Self { shared: self.shared.clone(), fast_filter_preview: true, plugin_deadline: self.plugin_deadline }
+    }
+
+    /// A context for a render that runs on the interface thread with nothing to cancel it (a dialog reading the
+    /// pixels below a smart filter): it waits for a plug-in whose folder is still loading at most
+    /// [`crate::silent_path::WAIT`] in all, then treats it as missing. Commands that write the result keep the
+    /// default context, which waits for the folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn for_interface_thread() -> Self {
+        Self { plugin_deadline: Some(std::time::Instant::now() + crate::silent_path::WAIT), ..Self::default() }
+    }
+
+    /// The web build loads no folder in the background, so there is nothing to wait for.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn for_interface_thread() -> Self {
+        Self::default()
+    }
+
+    /// See [`Self::for_interface_thread`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn plugin_deadline(&self) -> Option<std::time::Instant> {
+        self.plugin_deadline
     }
 
     pub(crate) fn fast_filter_preview(&self) -> bool {
@@ -896,7 +920,7 @@ pub fn run<T: Send + 'static>(
     let authorization = s.authorize.or_else(|| RENDER_AUTHORIZATION.with(std::cell::Cell::get));
     let _authorization = AuthorizationScope::enter(authorization);
     // The job's document: stored paths it follows are resolved against it on any thread.
-    let document = s.active().and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
+    let document = s.active().and_then(|d| d.link_path()).map(std::path::PathBuf::from);
     let _document = crate::doc_path::scope(document.as_deref());
     if !s.jobs.threaded() {
         let t = work(&s.jobs.inline.clone().unwrap_or_default())?;
@@ -955,7 +979,7 @@ pub fn run_stepped<T: Send + 'static>(
         return run(s, label, lock_document, move |ctx| drive(work, ctx), apply);
     }
     let authorization = s.authorize.or_else(|| RENDER_AUTHORIZATION.with(std::cell::Cell::get));
-    let document = s.active().and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
+    let document = s.active().and_then(|d| d.link_path()).map(std::path::PathBuf::from);
     let mut job = new_job(s, label, lock_document, authorization, document.clone(), apply)?;
     let (label_w, mut work) = (label.to_string(), work);
     // The slices run under the requesting session's authority and document, as a worker would.
@@ -1261,6 +1285,9 @@ pub struct PendingPsdPreflight {
     /// command's job on the held source, so it still opens as a smart object, not as File › Open's
     /// document.
     pub smart_object: bool,
+    /// The absolute path of the file Open as Smart Object read: Edit Contents resolves the contents'
+    /// relative links against it (#12239).
+    pub origin: Option<String>,
 }
 
 impl Session {
@@ -1623,6 +1650,7 @@ impl Session {
                         available_ram,
                         confirm_damage,
                         smart_object: false,
+                        origin: None,
                     })?;
                     Ok(json!({
                         "pendingPreflight": id,
@@ -2027,22 +2055,27 @@ impl Session {
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
         self.sync_mask_overlays();
-        // A refused Exact conversion, Fill or Fill Path must also undo its automatic floating-selection drop:
-        // their refusals (a palette that doesn't fit, a pattern too large to render, memory) say the
-        // document was not changed. The fill keys run Fill, so its refusals are theirs too (#27910).
-        // Crystallize and Reduce Noise too, for their empty-layer refusal (#27719, #31760): `admit`
+        // A refused Exact conversion, Fill, Fill Path or Replace Color must also undo its automatic
+        // floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large
+        // to render, an empty target layer, memory) say the document was not changed. The fill keys
+        // run Fill, so its refusals are theirs too (#27910).
+        // The filters that need pixels too, for their empty-layer refusal (#27719, #30223, #31760): `admit`
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
         // the canvas, which Trim then refuses (#26687).
         let requires_pixels = crate::filters::requires_pixels(id);
         // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
         let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
+        // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
+        // leaves the document as it was.
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
             || requires_pixels
             || posterize
+            || id == "filter.distort.displace"
         {
             self.active.and_then(|index| {
                 self.docs
@@ -2107,7 +2140,7 @@ impl Session {
         // job is applied, marks the recording that owns it as automation's.
         let automation = self.authorize.is_some();
         let _authorization = AuthorizationScope::enter(self.authorize);
-        let _document = crate::doc_path::scope(self.active().and_then(|d| d.path.as_deref()).map(std::path::Path::new));
+        let _document = crate::doc_path::scope(self.active().and_then(|d| d.link_path()).map(std::path::Path::new));
         if let Some(started) = crate::filters::rasterize_then_filter(self, id, &params, background) {
             return started;
         }
@@ -2214,6 +2247,9 @@ impl Session {
         // error instead of taking the app down. `edit` only commits a document after its closure
         // returns, so the documents are unchanged.
         self.live_commit = live_commit.filter(|live| live.cmd == id);
+        // Resolved now: the command can change what these names mean, as a copy that activates its destination.
+        let started =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks.start_params.iter().find_map(|resolve| resolve(self, id, &params)))).ok().flatten();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &run_params)))
             .unwrap_or_else(|_| Err(EngineError::Other(format!("`{id}` failed with an internal error (logged); the document is unchanged"))));
         self.live_commit = None;
@@ -2245,6 +2281,9 @@ impl Session {
             self.note_pixel_change(doc.id, *revision);
         }
         if r.is_ok() {
+            if let Some(started) = started {
+                params = started;
+            }
             // The hooks rewrite a copy, kept once all of them have run: one that panics part way
             // leaves the params as the command ran with, never half rewritten, for the journal.
             let mut rewritten = params.clone();
@@ -2332,6 +2371,10 @@ impl Session {
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
         let journal_mark = self.journal.len();
+        let fade = self.edit_state.fade.clone();
+        // A plate's step can mark a recording automation's (`note_step_origin`); a rollback drops that step.
+        let provenance =
+            self.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(self).list.action(idx).map(|a| (idx, a.automation)));
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
@@ -2346,6 +2389,12 @@ impl Session {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
+                if crate::channel_cmds::INK_FILTERS.contains(&id) {
+                    let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
+                    self.journal_inks_as_one_step(journal_mark, own_key);
+                    // Fade holds the last ink alone: fading it would shift the colours (#27246).
+                    self.edit_state.fade = None;
+                }
                 Ok(Started::Done(last))
             }
             Err(e) => {
@@ -2353,12 +2402,34 @@ impl Session {
                     // In place: the document keeps its identity (`Tracked::source`), as in `dispatch`'s rollback.
                     **slot = checkpoint.into_inner();
                     self.action_history = action_history;
+                    // The inks that ran left a Fade of their own; the one from before fits the document again.
+                    self.edit_state.fade = fade;
                 }
                 // A plate that was kept before another failed is not a step of the recording.
                 self.journal.truncate(journal_mark);
+                if let Some((idx, automation)) = provenance {
+                    let _ = crate::actions_cmds::ActionsExt::actions_mut(self).list.set_automation(idx, automation);
+                }
                 Err(e)
             }
         }
+    }
+
+    /// A filter that ran on every ink is one step without a channel: played in another document it
+    /// finds the inks there, which may be fewer (#27246). `own_key`: the caller gave no history key.
+    fn journal_inks_as_one_step(&mut self, mark: usize, own_key: bool) {
+        if self.journal.len() <= mark {
+            return;
+        }
+        let Some((id, mut params)) = self.journal.pop() else { return };
+        if let Some(object) = params.as_object_mut() {
+            object.remove("target");
+            if own_key {
+                object.remove("coalesce");
+            }
+        }
+        self.journal.truncate(mark);
+        self.journal.push((id, params));
     }
 
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
@@ -2782,6 +2853,10 @@ fn panic_at(step: &str) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "box_blur_multichannel_tests.rs"]
+mod box_blur_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]

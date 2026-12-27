@@ -33,6 +33,8 @@ pub const COMMAND: &str = "channel.options";
 pub const NEW_CHANNEL: &str = "channel.new";
 pub const NEW_SPOT: &str = "channel.newSpot";
 const SAVE_SELECTION: &str = "select.saveSelection";
+/// The most characters the Name field takes (#31188); `channel.new` / `channel.options` params are not limited by it.
+const NAME_MAX_CHARS: usize = 255;
 
 /// Which of the five dialogs a key and captured channel name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -135,7 +137,9 @@ fn title(kind: Kind) -> &'static str {
 fn rows(kind: Kind, spot: bool) -> Vec<Param> {
     let mut rows = Vec::new();
     if matches!(kind, Kind::Channel | Kind::New | Kind::Spot) {
-        rows.push(Param::new("name", tl!("Name:"), ParamKind::text("")));
+        let name = Param::new("name", tl!("Name:"), ParamKind::text(""));
+        // New Spot Channel's length was not measured (#31188), so it keeps taking any length.
+        rows.push(if kind == Kind::Spot { name } else { name.max_chars(NAME_MAX_CHARS) });
     }
     if !matches!(kind, Kind::LayerMask | Kind::Spot) {
         let mut options = vec![("masked".to_string(), tl!("Masked Areas").into()), ("selected".to_string(), tl!("Selected Areas").into())];
@@ -237,10 +241,13 @@ pub fn params(f: &DialogFields, channel: &Value) -> Value {
     if !channel.is_null() {
         p.insert("channel".into(), channel.clone());
     }
-    for key in ["name", "indicates"] {
-        if let Some(v) = f.text(key) {
-            p.insert(key.into(), json!(v));
-        }
+    // A new channel with an "Alpha N" name takes the automatic one, whatever the number (#31187).
+    let automatic = |name: &str| channel.is_null() && name.strip_prefix("Alpha ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if let Some(name) = f.text("name").filter(|name| !automatic(name)) {
+        p.insert("name".into(), json!(name));
+    }
+    if let Some(v) = f.text("indicates") {
+        p.insert("indicates".into(), json!(v));
     }
     if let Some(c) = f.color("color") {
         p.insert("color".into(), json!(hex(c)));
@@ -330,3 +337,11 @@ mod layer_mask_display_options_open_values_tests;
 #[cfg(test)]
 #[path = "channel_options_open_values_tests.rs"]
 mod channel_options_open_values_tests;
+
+#[cfg(test)]
+#[path = "spot_channel_picker_title_tests.rs"]
+mod spot_channel_picker_title_tests;
+
+#[cfg(test)]
+#[path = "channel_name_length_tests.rs"]
+mod channel_name_length_tests;
