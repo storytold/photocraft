@@ -123,9 +123,15 @@ impl CutParts {
         } else {
             l.surface_mut().ok_or_else(|| EngineError::Other("the layer has no pixels to move".into()))?
         };
+        *surf = self.placed(dx, dy)?;
+        Ok(())
+    }
+
+    /// The cut-out layer's surface (or mask) with the piece moved by (dx, dy) over it: what [`CutParts::place`] writes,
+    /// without a document to put it in.
+    pub(crate) fn placed(&self, dx: i32, dy: i32) -> Result<Surface> {
         if self.piece_bounds.is_empty() {
-            *surf = self.rest.clone();
-            return Ok(());
+            return Ok(self.rest.clone());
         }
         let mut out = self.rest.clone();
         let piece = self.piece.translated(dx, dy, self.piece_bounds);
@@ -134,8 +140,7 @@ impl CutParts {
         } else {
             crate::transform_cmds::composite_over(&mut out, &piece);
         }
-        *surf = out;
-        Ok(())
+        Ok(out)
     }
 }
 
