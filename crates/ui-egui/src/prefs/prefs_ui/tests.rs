@@ -1622,7 +1622,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     let ctx = egui::Context::default();
     tick(&mut app, &ctx);
     app.ui.tool_options.set_feather(crate::state::Tool::RectMarquee, 12.0);
-    app.ui.tool_options.strength = 80.0;
+    app.ui.tool_options.smudge_strength = 80.0;
     app.session.tools.brush.size = 77.0;
     app.session.tools.brush_changed();
     for tool in [Tool::Eraser, Tool::Smudge, Tool::Brush] {
@@ -1635,7 +1635,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     let saved = stored(&store);
-    assert_eq!(saved["toolOptions"]["strength"], json!(80.0));
+    assert_eq!(saved["toolOptions"]["smudge_strength"], json!(80.0));
     assert!(saved["toolBrushes"]["brushes"].get("Eraser").is_some() && saved["toolBrushes"]["brushes"].get("Brush").is_some());
 
     crate::menus::invoke(&mut app, &ctx, crate::tool_reset::RESET, json!({})).unwrap();
@@ -1643,7 +1643,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     let saved = stored(&store);
-    assert!(saved["toolOptions"].get("strength").is_none(), "the Smudge's Strength is forgotten");
+    assert!(saved["toolOptions"].get("smudge_strength").is_none(), "the Smudge's Strength is forgotten");
     assert_eq!(saved["toolOptions"]["selection_feather"]["rectMarquee"], json!(12.0), "the marquee's Feather is not the Smudge's");
     assert!(saved["toolBrushes"]["brushes"].get("Eraser").is_some());
 

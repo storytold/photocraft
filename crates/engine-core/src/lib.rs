@@ -77,6 +77,8 @@ use serde_json::Value;
 
 pub use commands::{CommandSpec, command_specs};
 pub use photocraft_doc as doc;
+/// What a frontend that goes over the undone states ([`History::rework_undone`]) does with each.
+pub use photocraft_ops::UndoneState;
 pub use photocraft_paint as paint;
 pub use photocraft_paint::BrushSettings;
 #[cfg(not(target_arch = "wasm32"))]
@@ -529,6 +531,8 @@ mod save_selection_soft_edge_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
 #[cfg(test)]
+mod surface_blur_script_values_tests;
+#[cfg(test)]
 mod vanishing_point_selection_tests;
 
 #[cfg(test)]
@@ -544,7 +548,7 @@ mod sharpen_edges_32_bit_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod trace_contour_selection_tests;
+mod wave_script_clamp_tests;
 
 #[cfg(test)]
 mod box_blur_script_radius_tests;
@@ -556,6 +560,8 @@ mod despeckle_32_bit_tests;
 mod new_layer_cmyk_neutral_tests;
 #[cfg(test)]
 mod offset_selection_tests;
+#[cfg(test)]
+mod trace_contour_selection_tests;
 
 #[cfg(test)]
 mod clone_source_link_tests;
@@ -569,6 +575,8 @@ mod menu_sets_tests;
 mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
+#[cfg(test)]
+mod color_halftone_script_radius_tests;
 #[cfg(test)]
 mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
