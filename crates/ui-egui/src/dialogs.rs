@@ -1112,6 +1112,7 @@ mod assign_profile_layers_alert_tests;
 mod auto_align_dialog_tests;
 pub(crate) mod auto_align_ui;
 pub(crate) mod auto_blend_ui;
+pub(crate) mod auto_color_options;
 pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;

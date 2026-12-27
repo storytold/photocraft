@@ -201,6 +201,12 @@ pub enum AdjustAsk {
     /// The Vibrance Properties' White balance button was toggled (#18838): the host arms (`true`) or disarms its
     /// canvas eyedropper.
     WhiteBalance(bool),
+    /// The Levels dialog's Options… (#25743): the host opens Auto Color Correction Options and runs Auto with what
+    /// it answers.
+    AutoOptions,
+    /// The Levels dialog's Auto button set its rows: the host takes the error of an earlier Auto that could not run
+    /// out of the status bar (#25743).
+    AutoRan,
 }
 
 /// Which row of the Curves dialog's gear menu was picked (#14379).
@@ -508,10 +514,13 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events.map(|value| reset_legacy_toggle(value, legacy, reset)), |value| AdjustValue::BrightnessContrast { value })
         }
         ("levels", AdjustValue::Levels { levels }) => {
+            let in_dialog = context.is_dialog();
             let mut panel = LevelsPanel::new("Levels", Bind::bound(&mut *levels), setup.channels.clone())
                 .histograms(&setup.histograms)
                 .pickers(Bind::bound(&mut *cx.picker))
                 .channel(Bind::bound(&mut *cx.channel))
+                // Options… stands after Auto in the dialog (#25743); a Levels layer has it in the Properties menu.
+                .auto_options(in_dialog)
                 .context(context);
             if let Some(canvas) = cx.canvas {
                 panel = panel.canvas(canvas);
@@ -523,6 +532,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 panel = panel.picker_enabled(craft::imaging::ui::adjust::TonePicker::Gray, false);
             }
             let out = panel.show(ui);
+            let options = out.auto_options;
             // The panel reports `Some` only while Alt-dragging an input end and `None` as
             // soon as that gesture ends. Keep the previous report in shared setup state:
             // setup is cloned for each pass, and a per-clone Cell loses the release edge.
@@ -547,7 +557,8 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 Some(row) => levels_auto_events(out.edit, out.channel, row),
                 None => out.edit,
             };
-            lifted(edit, |levels| AdjustValue::Levels { levels })
+            let ask = if options { Some(AdjustAsk::AutoOptions) } else { (auto && in_dialog).then_some(AdjustAsk::AutoRan) };
+            AdjustOut { ask, ..lifted(edit, |levels| AdjustValue::Levels { levels }) }
         }
         ("curves", AdjustValue::Curves { curves }) => {
             // The Preset gear at the top of the dialog, where the reference puts it right of the
