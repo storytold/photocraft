@@ -1,7 +1,7 @@
 //! The Character Style Options dialog (#28050) and the Paragraph Style Options dialog (#29166): the options of one
 //! style on pages. The dialog edits a copy of the style; OK runs the whole edit as one `type.characterStyle.set` or
-//! `type.paragraphStyle.set`, Cancel leaves the document as it was. While Preview is on, the canvas and the Properties
-//! panel show the copy (#28051, #29167).
+//! `type.paragraphStyle.set`, Cancel leaves the document as it was. While Preview is on, the canvas and the
+//! Character section of Properties show the copy (#28051, #29167); its Paragraph section shows the stored values.
 
 use std::borrow::Cow;
 

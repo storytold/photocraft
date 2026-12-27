@@ -81,6 +81,13 @@ fn preview_stands_at_the_bottom_left_of_every_page() {
         for name in ["Basic Character Formats", "Advanced Character Formats", "Indents and Spacing", "Hyphenation"] {
             for listed in h.query_all_by_label(name) {
                 assert!(preview.top() >= listed.rect().bottom(), "{page}: below {name}");
+                assert!(preview.left() <= listed.rect().left() + 1.0, "{page}: at the left edge, not under the fields");
+            }
+        }
+        for role in [Role::SpinButton, Role::TextInput, Role::ComboBox] {
+            // Properties' own fields are no part of the dialog; the dialog's are right of its page list.
+            for field in h.query_all_by_role(role).filter(|n| n.rect().left() > preview.right() && n.rect().right() < ok.left()) {
+                assert!(preview.top() >= field.rect().bottom(), "{page}: below the fields");
             }
         }
     }
