@@ -45,9 +45,44 @@ fn revert_is_greyed_until_there_is_a_change_and_again_after_it() {
     // A recorded or scripted step still runs without a change.
     app.run("file.revert", json!({})).unwrap();
     assert!(!enabled(&app), "reverted");
+    assert_eq!(press(&mut app), (0, String::new()), "the key is quiet after a Revert");
+    let steps = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+    let before = steps(&app);
     app.run("file.revert", json!({})).expect("a scripted Revert of an unchanged document");
+    assert_eq!(steps(&app), before + 1);
     app.run("layer.new.layer", json!({})).unwrap();
     assert!(enabled(&app), "changed again");
+}
+
+#[test]
+fn a_control_client_that_clicks_the_greyed_entry_is_told_why() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = app(&folder);
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "file.revert"}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else { panic!("expected an immediate reply") };
+    assert_eq!(reply["errorCode"], "command_disabled", "{reply}");
+    assert!(reply["reason"].as_str().unwrap().contains("no changes"), "{reply}");
+}
+
+#[test]
+fn a_changed_transform_box_can_be_reverted() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = app(&folder);
+    let ctx = app.ctx().clone();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, layer| {
+            doc.layer_mut(layer.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(2, 2, 6, 6), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let st = app.session.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    super::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(!enabled(&app), "an untouched box is no change");
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved((1.0, 0.0).into()));
+    assert!(enabled(&app), "a moved box is one");
 }
 
 #[test]

@@ -243,9 +243,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && app.session.active().is_some()
         && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
         && !available(app, id)
-        && !crate::menus::revert_names_missing_file(app, id)
     {
-        let reason = crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
+        let reason = crate::enable_rules::refusal(app, id, &Value::Null)
+            .or_else(|| crate::menus::missing_file_refusal(app, id))
+            .unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: reason });
     }
     // A Snap To row the menu greys, or any of them while the submenu is greyed with no document open, refuses a

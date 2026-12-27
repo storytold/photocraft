@@ -249,11 +249,11 @@ pub(crate) fn revert_changes_nothing(app: &PhotocraftApp) -> bool {
     st.path.is_some() && !st.is_dirty() && crate::transform_tool::unsaved_transform(app) != Some(st.doc.id)
 }
 
-/// Whether `id` is a Revert greyed only for want of a change while the document's file is gone. A key press or a control
-/// client's click then goes on to [`super::invoke`], which refuses it and names the file (#30124). It reads the disk, so
-/// never call it while something draws.
-pub(crate) fn revert_names_missing_file(app: &PhotocraftApp, id: &str) -> bool {
-    id == "file.revert" && app.session.is_enabled(id) && revert_changes_nothing(app) && photocraft_engine::file_cmds::revert_refusal(&app.session).is_some()
+/// The reason for a Revert greyed only for want of a change while the document's file is gone: it names the file, as the
+/// refusal of an enabled Revert does (#30124). It reads the disk, so never call it while something draws.
+pub(crate) fn missing_file_refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
+    let greyed = id == "file.revert" && !crate::crop_ui::blocks(app, id) && app.session.is_enabled(id) && revert_changes_nothing(app);
+    greyed.then(|| photocraft_engine::file_cmds::revert_refusal(&app.session)).flatten()
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {

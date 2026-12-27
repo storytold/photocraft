@@ -1603,8 +1603,10 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     // A key saved for an action that was since deleted or renamed names no action.
     let missing = action.is_some_and(|row| row.is_none());
     let action = action.flatten();
-    let outcome = if missing || !(crate::menus::can_run(app, command_id) || crate::menus::revert_names_missing_file(app, command_id)) {
-        let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
+    let outcome = if missing || !crate::menus::can_run(app, command_id) {
+        let file_gone = crate::menus::missing_file_refusal(app, command_id);
+        let names_file = file_gone.is_some();
+        let why = if missing { "The Action no longer exists".into() } else { file_gone.unwrap_or_else(|| disabled_reason(app, command_id)) };
         // With no document, Paste is quiet. A focused text editor handles its own Paste. With one document, Close
         // Others has nothing to close and is quiet too (#29985). So is Revert without a change to take back (#29981).
         let quiet = match command_id {
@@ -1613,7 +1615,10 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
             "file.revert" => why == REVERT_NOTHING,
             _ => false,
         };
-        if !quiet {
+        if names_file {
+            app.ui.status = why.clone();
+            app.ui.status_error = true;
+        } else if !quiet {
             let template = "{label} is not available: {reason}";
             app.ui.status = crate::i18n::fmt(
                 tl!(template),
