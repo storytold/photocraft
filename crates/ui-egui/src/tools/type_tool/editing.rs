@@ -249,6 +249,9 @@ pub(super) fn kern_pair(app: &mut PhotocraftApp, id: LayerId, caret: usize, by: 
 fn char_on(which: CharToggle, st: &photocraft_doc::text::CharStyle) -> bool {
     match which {
         CharToggle::AllCaps => st.caps == photocraft_doc::text::Caps::AllCaps,
+        CharToggle::SmallCaps => st.caps == photocraft_doc::text::Caps::SmallCaps,
+        CharToggle::Superscript => st.baseline == photocraft_doc::text::FontBaseline::Superscript,
+        CharToggle::Subscript => st.baseline == photocraft_doc::text::FontBaseline::Subscript,
         CharToggle::Underline => st.underline,
         CharToggle::FauxBold => st.faux_bold,
         CharToggle::FauxItalic => st.faux_italic,
@@ -258,9 +261,12 @@ fn char_on(which: CharToggle, st: &photocraft_doc::text::CharStyle) -> bool {
 }
 
 /// The `type.setStyle` parameter that sets the toggle on or off; `None` for a toggle the engine has no parameter for.
-fn char_param(which: CharToggle, on: bool) -> Option<(&'static str, serde_json::Value)> {
+pub(super) fn char_param(which: CharToggle, on: bool) -> Option<(&'static str, serde_json::Value)> {
     Some(match which {
         CharToggle::AllCaps => ("caps", json!(if on { "all" } else { "normal" })),
+        CharToggle::SmallCaps => ("caps", json!(if on { "small" } else { "normal" })),
+        CharToggle::Superscript => ("baseline", json!(if on { "superscript" } else { "normal" })),
+        CharToggle::Subscript => ("baseline", json!(if on { "subscript" } else { "normal" })),
         CharToggle::Underline => ("underline", json!(on)),
         CharToggle::FauxBold => ("fauxBold", json!(on)),
         CharToggle::FauxItalic => ("fauxItalic", json!(on)),
@@ -369,8 +375,9 @@ fn real_style(which: CharToggle, styles: &[photocraft_doc::text::CharStyle]) -> 
     text.fonts.named_face(&current.family, &wanted).filter(|f| f.axes.is_empty()).map(|f| f.style)
 }
 
-/// ⇧⌘K/U/B/I/: flips a character style over the selection: off when every selected character
-/// already has it, else on. ⇧⌘B and ⇧⌘I switch to the family's real style where it has one and
+/// ⇧⌘K/H/U/B/I/, ⇧⌘+ and ⌥⇧⌘+: flips a character style over the selection: off when every selected
+/// character already has it, else on. All Caps and Small Caps replace each other, and so do Superscript
+/// and Subscript. ⇧⌘B and ⇧⌘I switch to the family's real style where it has one and
 /// then leave the faux flags alone ([`real_style`]).
 pub(crate) fn toggle_char_style(app: &mut PhotocraftApp, which: CharToggle) {
     let Some(ed) = app.ui.text_edit.clone() else { return };
@@ -1038,6 +1045,12 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     }
 }
 
+/// Tells the engine which layer of the active document has its text open for editing.
+pub(crate) fn tell_edited_layer(app: &mut PhotocraftApp) {
+    let edit = app.ui.text_edit.as_ref().filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home)));
+    app.session.edited_text_layer = edit.map(|ed| LayerId(ed.layer));
+}
+
 /// End an empty Type Mask session before engine command `id` runs (#12089). Its hidden working
 /// layer is undone only while the session's step is the latest, so a command that records a step
 /// of its own would leave the layer and its "New Type Layer" state behind. The reference
@@ -1049,6 +1062,7 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// them that replaces nothing, which record no step (#27923, #28285). A mask with text keeps today's behaviour. The command also learns
 /// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
+    tell_edited_layer(app);
     note_mask_layer(app);
     let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
     let own = format!("{}-", ed.session);
@@ -1738,6 +1752,10 @@ mod indexed_commit_tests {
         include!("indexed_commit_anti_alias_tests.rs");
     }
 }
+
+#[cfg(test)]
+#[path = "edit_caps_script_keys_tests.rs"]
+mod edit_caps_script_keys_tests;
 
 #[cfg(test)]
 #[path = "edit_session_one_state_tests.rs"]

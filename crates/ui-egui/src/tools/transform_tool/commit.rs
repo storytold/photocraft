@@ -1135,7 +1135,7 @@ pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
 /// Flip turn the box itself, as in Photoshop, instead of the layer under it; committing stays
 /// with ↩ and the options bar.
 /// The commands the open box answers itself ([`is_enabled`], [`intercept`]).
-fn box_command(id: &str) -> bool {
+pub(super) fn box_command(id: &str) -> bool {
     matches!(
         id,
         "edit.undo"
@@ -1150,6 +1150,12 @@ fn box_command(id: &str) -> bool {
             | SHARE_MENU
             | SHARE
     ) || preset_for_command(id).is_some()
+        || is_image_rotation(id)
+}
+
+/// Image > Image Rotation: the canvas turns and flips.
+fn is_image_rotation(id: &str) -> bool {
+    id.starts_with("image.imageRotation.")
 }
 
 /// `None` for other commands or when not transforming.
@@ -1174,6 +1180,9 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
         | COPY_SVG
         | SHARE_MENU
         | SHARE => Some(Err("Commit or cancel the transform first".into())),
+        // Image Rotation would turn the canvas under the box, which would stay where it was (#30410). The items stay
+        // enabled, as in the reference application, and a click changes nothing.
+        _ if is_image_rotation(id) && transform_document(app) == app.active_doc_id().ok() => Some(Err("Commit or cancel the transform first".into())),
         _ => {
             let preset = preset_for_command(id)?;
             if warping {

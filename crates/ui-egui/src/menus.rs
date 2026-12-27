@@ -48,7 +48,7 @@ pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_pat
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
-pub(crate) use state::{can_run, is_enabled_after_transform};
+pub(crate) use state::{can_run, is_enabled_after_transform, nothing_to_save, own_file_moved_on};
 pub use state::{fade_label, is_enabled};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
@@ -178,8 +178,8 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
 }
 
 pub(crate) use state::{
-    clipboard_kinds, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, type_edit_paste_enabled, zoom_in_at_maximum,
-    zoom_out_at_minimum,
+    clipboard_kinds, clipboard_purged, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, note_clipboard_exported,
+    note_clipboard_purged, os_clipboard_may_be_newer, type_edit_paste_enabled, zoom_in_at_maximum, zoom_out_at_minimum,
 };
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
@@ -235,6 +235,9 @@ mod altered_video_label_tests;
 
 #[cfg(test)]
 mod equalize_label_tests;
+
+#[cfg(test)]
+mod language_options_text_entries_tests;
 
 #[cfg(test)]
 mod layer_style_check_marks_tests;
