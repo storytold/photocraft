@@ -139,6 +139,15 @@ pub(crate) fn before_menu_delete(app: &mut PhotocraftApp, command: &str, params:
     })
 }
 
+/// The command that Yes on dialog `id` runs, when that is the menu's question: automation confirming it is judged as
+/// that command, as a direct request for it is, whoever opened the question.
+pub(crate) fn held_command(app: &PhotocraftApp, id: craft::ui::dialog::DialogId) -> Option<(String, Value)> {
+    if alerts::prompt_tagged::<MenuDelete>(app) != Some(id) {
+        return None;
+    }
+    alerts::prompt_tag::<MenuDelete>(app).map(|asked| (asked.command.to_owned(), json!({})))
+}
+
 /// The `PROMPTS` entry of the menu's question: Yes deletes what it asked about and then keeps a ticked "Don't show
 /// again". `false` for another family's answer.
 pub(crate) fn answer_menu(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {

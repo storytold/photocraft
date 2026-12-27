@@ -385,6 +385,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
+    // Yes on the menu's Delete Layer / Delete Hidden Layers question is judged as the delete command it runs.
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::delete_layer_prompt::held_command(app, id)
+    {
+        return Some(command);
+    }
     // Scratch Disk Preferences has no dialog key, so it is judged here, before the key is read, as the preference
     // change its OK runs.
     if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
