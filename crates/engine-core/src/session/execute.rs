@@ -213,6 +213,10 @@ impl Session {
         {
             return Err(EngineError::Other(reason.into()));
         }
+        // Apply Vector Mask on a layer it refuses likewise.
+        if id == "layer.vectorMask.apply" && crate::float_cmds::drops_for(self, id) {
+            crate::vector_cmds::vector_mask_apply_refusal(self, &run_params)?;
+        }
         // A style on fully locked layers likewise (#32107).
         if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
             crate::presets::styles::locked_refusal(self, &run_params)?;
