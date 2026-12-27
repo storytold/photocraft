@@ -1153,7 +1153,9 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let (stroke, id) = parse_brush_timed(s, p, cmd, timed)?;
     reject_huge_stroke(cmd, &stroke)?;
     let (tool, label) = DabTool::parse(s, cmd, p, &stroke)?;
-    super::reject_huge_extent(cmd, &stroke, tool.neighborhood().halo(), super::MAX_STROKE_PIXELS)?;
+    let neighborhood = tool.neighborhood();
+    let area = photocraft_paint::retouch::dab_stroke_area(&stroke, neighborhood.halo());
+    super::reject_huge_area(cmd, area, super::MAX_STROKE_PIXELS)?;
     let all = matches!(tool, DabTool::Focus { .. } | DabTool::Smudge { .. }) && sample_all_layers(p);
     // The live stroke the canvas already drew for exactly this commit (`LiveDab::into_commit`):
     // take its pixels instead of running every dab again (the hitch on release).
@@ -1166,8 +1168,12 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         }
         let fmt = surf.format();
         let mut effect = on_target_tone(&tool, pre, p, tool.effect(fmt, stroke.brush.spacing, airbrush));
+        // AllLayers keeps a composite over the whole working rectangle across dabs.
+        if !all && let Some(bounds) = neighborhood.try_tiled(surf, &stroke, sel, lock, area, &mut effect) {
+            return Ok(bounds);
+        }
         let mut sampler = all.then(|| AllLayers::new(pre, fmt));
-        apply_dab_stroke(surf, &stroke, sel, lock, tool.neighborhood().halo(), |work, fp| match &mut sampler {
+        apply_dab_stroke(surf, &stroke, sel, lock, neighborhood.halo(), |work, fp| match &mut sampler {
             Some(all) => all.dab(work, fp, |w, f| effect(w, f)),
             None => effect(work, fp),
         })
@@ -1180,8 +1186,64 @@ pub(super) fn dab_cmd(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     Ok(r)
 }
 
-/// Side of the tiles a live sequential-dab stroke keeps its working pixels in ([`WorkTiles`]).
+/// Side of the tiles a sequential-dab stroke keeps its working pixels in ([`WorkTiles`]).
 const WORK_TILE: i32 = 128;
+
+impl DabNeighborhood {
+    /// Replay a thin stroke in the live preview's full-precision tiles (#11135). For a compact
+    /// stroke the dense plane is cheaper. Decide before running even one (possibly stateful) dab.
+    fn try_tiled(self, target: &mut Surface, stroke: &Stroke, selection: Option<&Surface>, lock: bool, area: u64, effect: &mut DabEffect) -> Option<Rect> {
+        const TILE_PIXELS: u64 = WORK_TILE as u64 * WORK_TILE as u64;
+        if area <= 4 * TILE_PIXELS {
+            return None;
+        }
+        let ctx = photocraft_paint::BrushContext::new(&stroke.brush);
+        let dabs = photocraft_paint::dabs(stroke);
+        let mut bounds = Rect::EMPTY;
+        let mut tiles = std::collections::HashSet::new();
+        let mut reads = 0;
+        for d in &dabs {
+            let r = ctx.dab_rect(d, false);
+            if r.is_empty() {
+                continue;
+            }
+            bounds = bounds.union(&r);
+            reads += self.read_rect(r, d).size().area();
+            // Count even overlapping windows: repeated copies can cost more than one dense read.
+            if reads >= area {
+                return None;
+            }
+            tiles.extend(WorkTiles::coords(r));
+            // Two tiles of scratch for the original and the output at mix-back, and at
+            // most a read window plus a footprint copy while the dabs are running.
+            if (tiles.len() as u64 + 2) * TILE_PIXELS + 2 * reads >= area {
+                return None;
+            }
+        }
+        let outer = bounds.inflate(self.halo());
+        if !photocraft_paint::retouch::fits_dab_stroke_budget(outer, target.channels()) {
+            return None;
+        }
+        let mut work = WorkTiles::new(target.channels());
+        for (i, d) in dabs.iter().enumerate() {
+            let r = ctx.dab_rect(d, false);
+            if r.is_empty() {
+                continue;
+            }
+            let mut region = work.read(target, self.read_rect(r, d).intersect(&outer));
+            effect(&mut region, &ctx.footprint(d, i));
+            work.write(target, &region, r);
+        }
+        // Disjoint tiles: until its own mix each tile still holds its pre-stroke pixels.
+        for (coord, data) in work.tiles {
+            let tile = Region { rect: WorkTiles::tile_rect(coord), ch: work.ch, data };
+            let r = tile.rect.intersect(&bounds);
+            let orig = Region::read(target, r);
+            photocraft_paint::retouch::mix_back(target, &orig, &tile, r, stroke.brush.opacity, selection, lock);
+        }
+        Some(bounds)
+    }
+}
 
 /// The working copy of a live sequential-dab stroke: the target's native channels as `f32`, in
 /// tiles copied from the pre-stroke surface the first time a dab writes to them. Unlike a
@@ -1236,9 +1298,10 @@ impl WorkTiles {
         out
     }
 
-    /// Store `region` as the working pixels of its rectangle.
-    fn write(&mut self, pre: &Surface, region: &Region) {
-        let (r, n) = (region.rect, self.ch);
+    /// Store only the dab's pixels, leaving the surrounding read halo alone.
+    fn write(&mut self, pre: &Surface, region: &Region, r: Rect) {
+        let r = r.intersect(&region.rect);
+        let n = self.ch;
         for c in Self::coords(r) {
             let tr = Self::tile_rect(c);
             let tile = self.tiles.entry(c).or_insert_with(|| pre.read_region(tr));
@@ -1522,7 +1585,7 @@ impl LiveDab {
             let mut region = self.work.read(&self.pre_surf, self.neighborhood.read_rect(r, d));
             let fp = if self.footprint_mods { ctx.footprint_with_mods(d, self.done.saturating_add(k)) } else { ctx.footprint(d, self.done.saturating_add(k)) };
             (self.effect)(&mut region, &fp);
-            self.work.write(&self.pre_surf, &region.crop(r));
+            self.work.write(&self.pre_surf, &region, r);
             dmg = dmg.union(&r);
         }
         self.done = self.done.saturating_add(new.len());
@@ -1763,3 +1826,7 @@ mod sharpen_mode_tests;
 #[cfg(test)]
 #[path = "large_dab_rows_tests.rs"]
 mod large_dab_rows_tests;
+
+#[cfg(test)]
+#[path = "tiled_replay_tests.rs"]
+mod tiled_replay_tests;
