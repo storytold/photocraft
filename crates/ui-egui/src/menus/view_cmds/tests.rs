@@ -161,6 +161,23 @@ fn place_embedded_enablement_does_not_require_native_doc() {
     }
 }
 
+/// #30968: with a picker at hand the menu greys both place entries by colour mode.
+#[test]
+fn place_entries_are_greyed_in_indexed_and_bitmap_documents() {
+    for (steps, enabled) in
+        [(&["image.mode.grayscale"][..], true), (&["image.mode.indexedColor"][..], false), (&["image.mode.grayscale", "image.mode.bitmap"][..], false)]
+    {
+        let (mut app, _) = app_with(1);
+        app.services.files = Some(std::sync::Arc::new(craft::host::ScriptedFiles::new()));
+        for step in steps {
+            app.session.execute(step, json!({})).unwrap();
+        }
+        for id in ["file.placeEmbedded", "file.placeLinked"] {
+            assert_eq!(super::super::is_enabled(&app, id), enabled, "{id} after {steps:?}");
+        }
+    }
+}
+
 /// Menu ids that open a form: the hosted form's key is the command, a refusal says why, and nothing edits the
 /// document before OK.
 #[test]
@@ -1659,7 +1676,8 @@ fn esc_leaves_full_screen_mode_unless_something_else_owns_it() {
 #[test]
 fn esc_in_full_screen_with_menu_bar_deselects_and_keeps_the_mode() {
     let (mut app, ctx) = app_with(1);
-    app.ui.tool = crate::Tool::RectMarquee;
+    // A marquee keeps the selection on an idle Esc (#33060); the Lasso still deselects.
+    app.ui.tool = crate::Tool::Lasso;
     app.run("select.all", json!({})).unwrap();
     screen_mode(&mut app, &ctx, "view.screenMode.fullScreenWithMenuBar");
     press_esc(&mut app, &ctx);

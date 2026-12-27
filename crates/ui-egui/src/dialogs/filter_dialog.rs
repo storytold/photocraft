@@ -38,7 +38,7 @@ pub(crate) use color_settings_presets::{
     COMMAND as COLOR_SETTINGS_COMMAND, gamma_alert_id as color_settings_alert_id, reconcile as reconcile_color_settings, row as color_settings_preset_row,
     text_gamma_rows as color_settings_text_gamma_rows,
 };
-pub(crate) use rows::{REPLACE_COLOR, installed_choices as installed_profile_choices, replace_color_sample};
+pub(crate) use rows::{REPLACE_COLOR, SAMPLE_TOOL, installed_choices as installed_profile_choices, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const MATCH_COLOR_SELECTIONS: &str = "__matchColorSelections";
@@ -46,8 +46,11 @@ const MATCH_COLOR_TARGET_SELECTED: &str = "__matchColorTargetSelected";
 const MATCH_COLOR_SELECTION_FLAGS: [&str; 2] = ["useSelectionInSource", "useSelectionInTarget"];
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
+const MOTION_BLUR: &str = "filter.blur.motionBlur";
 /// The Radius Round Corners' dialog opens at, in px.
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
+pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
+const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -81,6 +84,18 @@ fn dust_and_scratches_scale(command: &str, p: &mut Param) {
             "threshold" => *scale = SliderScale::Table(DUST_THRESHOLD_TRACK),
             _ => {}
         }
+    }
+}
+
+/// Narrows Color Halftone's four screen-angle rows to -360..=360 degrees in the dialog; the
+/// command keeps -10000..10000 for scripts and recorded actions (#27322).
+fn color_halftone_angle_range(command: &str, p: &mut Param) {
+    if command == COLOR_HALFTONE
+        && COLOR_HALFTONE_CHANNELS.contains(&p.key.as_str())
+        && let ParamKind::Range { min, max, .. } = &mut p.kind
+    {
+        *min = -360.0;
+        *max = 360.0;
     }
 }
 
@@ -129,7 +144,8 @@ fn is_pixel_param(key: &str) -> bool {
 fn range_unit(command: &str, p: Param) -> Param {
     let ParamKind::Range { max, .. } = p.kind else { return p };
     if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
-        p.decimals(1).unit_label(Label::from(tl!("px")))
+        // A typed value rounds to tenths. Snapped to the step instead, 2.55 went down to 2.5 (#32361).
+        p.decimals(1).typed_decimals(1).unit_label(Label::from(tl!("px")))
     } else if command == SHADOWS_HIGHLIGHTS && matches!(p.key.as_str(), "blackClip" | "whiteClip") {
         // Black Clip and White Clip keep thousandths of a percent; Up and Down step 0.001, Shift ten times that (#26556).
         p.decimals(SHADOWS_HIGHLIGHTS_CLIP_DECIMALS).arrow_step(SHADOWS_HIGHLIGHTS_CLIP_STEP).unit(UnitKind::Percent)
@@ -242,6 +258,13 @@ fn filter_of(command: &str) -> std::borrow::Cow<'_, str> {
 /// would change the feature size: Pointillize's 5 px cells at k = 4 became the 3 px minimum, i.e.
 /// 12 px cells in the preview (#2063).
 pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
+    planned_factor(command, params, k, true)
+}
+
+/// [`preview_factor`], where `exact_cells` is false on a path that cannot afford a full-size preview: Crystallize
+/// then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
+/// they scale, instead of falling back to the full-size copy (#27718).
+fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
     // the document's other filter layers in document pixels: full resolution.
     if command == photocraft_engine::filter_layer::SET {
@@ -277,15 +300,31 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
         return rounded_radius_factor(r, k, whole);
     }
-    // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
-    // Divide the cell size evenly instead.
+    // Mosaic and Crystallize (#27718) round their cells to whole pixels: 10 px cells at k = 4 became
+    // 3 proxy px = 12 px. Divide the cell size evenly instead.
+    // Crystallize runs a stored size out of 3 to 300 as the closest one: divide that size, not the stored one.
     match params.get("cellSize").and_then(Value::as_f64) {
+        Some(v) if command == "filter.pixelate.crystallize" && !v.is_nan() => {
+            let cell = crystallize_cell(v) as u32;
+            // The reduced copy has cells of at least 3 px too, also for a stored size out of range.
+            let k = k.min(cell / 3);
+            match (1..=k).rev().find(|d| cell.is_multiple_of(*d)) {
+                Some(d) if d > 1 || exact_cells => d,
+                // No divisor above 1 (a prime size): an approximate reduced preview, not the full-size one.
+                _ => k,
+            }
+        }
         Some(v) if command == "filter.pixelate.mosaic" && v.is_finite() && v >= 1.0 => {
             let cell = v.round().min(f64::from(u32::MAX)) as u32;
             (1..=k).rev().find(|d| cell.is_multiple_of(*d)).unwrap_or(1)
         }
         _ => k,
     }
+}
+
+/// The whole size Crystallize runs a cell size of `v` as: the nearest, from 3 to 300 (#27718).
+fn crystallize_cell(v: f64) -> f64 {
+    v.round().clamp(3.0, 300.0)
 }
 
 fn rounded_radius_factor(radius: f64, k: u32, whole: fn(f64) -> f64) -> u32 {
@@ -441,12 +480,14 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard.
+/// background still makes that artboard. A Convert to Frame step can name the layer it converts.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
-    if command != "layer.new.artboardFromLayers" {
-        return Map::new();
-    }
-    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+    let hidden: &[&str] = match command {
+        "layer.new.artboardFromLayers" => &["background", "color"],
+        "layer.frame.convert" => &["layer"],
+        _ => &[],
+    };
+    hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
@@ -459,9 +500,17 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 }
 
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
-/// or the control channel (Auto-Blend Layers, #14209; Displace, #29517). A dialog run remembers its values itself on
-/// OK.
-const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers", "filter.distort.displace", super::stroke_ui::COMMAND];
+/// or the control channel, as the reference does for Auto-Blend Layers (#14209), Displace (#29517), Pinch (#31643),
+/// Ripple (#31800), Spherize (#32056) and Twirl (#32310). A dialog run remembers its values itself on OK.
+const STICKY_RUNS: &[&str] = &[
+    "edit.autoBlendLayers",
+    "filter.distort.displace",
+    "filter.distort.pinch",
+    "filter.distort.ripple",
+    "filter.distort.spherize",
+    "filter.distort.twirl",
+    super::stroke_ui::COMMAND,
+];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
@@ -582,8 +631,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
-            // Add Frame to Layer's Width and Height, from action playback and Record Again too: the
-            // menu dialog's 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
+            // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
+            // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"
                 && let Some(row) = crate::menus::frame_convert_row(app, None, &p.key)
             {
@@ -617,6 +666,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
             dust_and_scratches_scale(command, &mut p);
+            color_halftone_angle_range(command, &mut p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
@@ -664,7 +714,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = crystallize_size_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
-                p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
+                // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
+                p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS).typed_decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS as usize);
             }
             p = feather_radius_row(command, p);
             if command == "image.rotation.arbitrary" && p.key == "angle" {
@@ -986,6 +1037,26 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     reset
 }
 
+/// The filters whose Reset goes back to the values the dialog opened with, as in the reference application (#30274): the
+/// last confirmed ones, or those of the smart filter.
+const RESETS_TO_OPENING: &[&str] = &[
+    "filter.blur.gaussianBlur",
+    "filter.distort.polarCoordinates",
+    "filter.distort.ripple",
+    "filter.distort.shear",
+    "filter.distort.spherize",
+    "filter.distort.twirl",
+    "filter.noise.median",
+    "filter.noise.reduceNoise",
+    "filter.other.highPass",
+    "filter.other.hsbHsl",
+    "filter.other.maximum",
+    "filter.other.minimum",
+    "filter.other.offset",
+    "filter.pixelate.mezzotint",
+    "filter.stylize.traceContour",
+];
+
 /// Fade's Opacity and Mode, what its Reset decides on.
 type FadeKey = (Option<f64>, Option<FieldValue>);
 
@@ -1013,6 +1084,32 @@ fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
     let key = SaveKey::named(super::params::memory_scope(super::fade_modes::COMMAND));
     let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
     saved.set("opacity", opacity);
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
+/// The angle between -90 and 90 degrees of the same line. A blur direction has no front or back, so half a turn changes
+/// nothing. Both ends stay as they are (#31150).
+fn line_angle(degrees: f64) -> f64 {
+    let half_turns = if degrees.abs() > 90.0 { ((degrees.abs() - 90.0) / 180.0).ceil().copysign(degrees) } else { 0.0 };
+    degrees - half_turns * 180.0
+}
+
+/// Motion Blur runs with the folded angle.
+fn fold_line_angle(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if filter_of(command) == MOTION_BLUR
+        && let Some(angle) = fields.number("angle")
+    {
+        params.insert("angle".into(), json!(line_angle(angle)));
+    }
+}
+
+/// Keeps Motion Blur's Angle for the next opening as OK ran it, not as it was typed (#31150).
+fn remember_line_angle(ctx: &egui::Context, command: &str) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let Some(mut saved) = saved_value::<Option<DialogFields>>(ctx, &key) else { return };
+    let Some(angle) = saved.number("angle") else { return };
+    saved.set("angle", line_angle(angle));
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
@@ -1047,6 +1144,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
+    }
+    if filter_of(command) == MOTION_BLUR {
+        remember_line_angle(ctx, command);
     }
     if command == CUSTOM_FILTER {
         remember_custom_kernel(ctx, &result.fields);
@@ -1170,6 +1270,9 @@ fn fade_reset(reset: &DialogFields, fields: &mut DialogFields, opening: &FadeKey
 #[cfg(test)]
 #[path = "fade_reset_tests.rs"]
 mod fade_reset_tests;
+#[cfg(test)]
+#[path = "fibers_reset_tests.rs"]
+mod fibers_reset_tests;
 
 /// The dialog's title: the command's label without its ellipsis.
 pub(crate) fn title_of(label: &str) -> Label {
@@ -1214,8 +1317,13 @@ fn builder(
     preview: bool,
     smart_edit: bool,
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
+    // The form's Reset goes back to the values it opened with, also those of a smart filter, except for the ones given
+    // here: Fibers gives none, so its pattern comes back too (#29844).
+    let reset = if command == "filter.render.fibers" { DialogFields::new() } else { reset };
     let key = command.to_owned();
     let preview = preview && !global_light_without_document(app, command);
+    // A key that Reset has no value for goes back to its opening value.
+    let reset = if RESETS_TO_OPENING.contains(&command) { DialogFields::new() } else { reset };
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
@@ -1240,7 +1348,10 @@ fn builder(
             }
             listed.1.clone()
         };
-        let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
+        let mut params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
+        if key == MATCH_COLOR {
+            rows::refresh_source_layer(&mut params, fields);
+        }
         // A smart-filter edit stores seed 0 as it is and re-renders the fixed seed-0 clouds, so its preview stays.
         let previewing = preview && (smart_edit || !draws_new_clouds(&key, || command_params(&key, fields)));
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
@@ -1250,7 +1361,8 @@ fn builder(
             .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(!matches!(key.as_str(), super::rotate_canvas_ui::COMMAND | super::auto_align_ui::COMMAND | "image.trim"))
-            .alert_title(tl!("PhotoCraft"));
+            // Trace Contour's range alert goes under the filter's name, as in the reference application (#32272).
+            .alert_title(if key == "filter.stylize.traceContour" { tl!("Trace Contour") } else { tl!("PhotoCraft") });
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
         }
@@ -1761,6 +1873,25 @@ pub(crate) fn radial_center_percent(recorded: &Map<String, Value>) -> Option<[f6
     (x.is_some() || y.is_some()).then(|| [x.unwrap_or(0.5) * 100.0, y.unwrap_or(0.5) * 100.0])
 }
 
+/// The Color Halftone screen angles (`channel1`–`channel4`) among `values` that fit the command's own range
+/// (`-10000..=10000`). Callers pass the recorded values the narrower dialog rows refused (#27322).
+pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Vec<(String, FieldValue)> {
+    let mut values = values.into_iter().filter(|(key, _)| COLOR_HALFTONE_CHANNELS.contains(key)).peekable();
+    if values.peek().is_none() {
+        return Vec::new();
+    }
+    let Some(spec) = photocraft_engine::commands::find(COLOR_HALFTONE) else {
+        return Vec::new();
+    };
+    let raw = Param::parse_list(spec.params);
+    values
+        .filter_map(|(key, value)| {
+            let param = raw.iter().find(|p| p.key == key)?;
+            Some((param.key.clone(), field_for(param, value)?))
+        })
+        .collect()
+}
+
 /// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
 /// parameters (a key the filter never recorded keeps its default), with the smart-filter `target`
 /// `{layer, index, guard}` as the dialog's captured value. It remembers nothing.
@@ -1780,6 +1911,12 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         recorded
     };
     overlay(&params, recorded, &mut opening);
+    if command == COLOR_HALFTONE {
+        // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
+        for (key, field) in color_halftone_raw_angles(recorded.iter().filter(|(k, _)| !opening.contains(k)).map(|(k, v)| (k.as_str(), v))) {
+            opening.set(key, field);
+        }
+    }
     // The rows show Color and Midtone as whole numbers, so OK sends what they show.
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::whole_signed(&mut opening);
@@ -1884,6 +2021,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     apply_whole_expand_radius(command, fields, &mut map);
     apply_match_color_selection_params(command, fields, &mut map);
+    // Replace Color's Selection / Image choice is the thumbnail's view, not a command param (#6281); no other
+    // dialog has the key.
+    map.remove(crate::dialogs::replace_color_preview::VIEW);
     if let Some(spec) = photocraft_engine::commands::find(command) {
         for key in document_keys(spec.params) {
             if let Some(index) = map.get(&key).and_then(Value::as_str).and_then(|text| text.parse::<i64>().ok()) {
@@ -1902,6 +2042,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.remove("set");
     }
     export_to_files_params(command, &mut map);
+    crate::dialogs::file_forms::nest_script_event(command, &mut map);
     if command == crate::menus::view_cmds::DATA_SETS {
         crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
     }
@@ -1940,6 +2081,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("centerX".into(), json!(x / 100.0));
         map.insert("centerY".into(), json!(y / 100.0));
     }
+    fold_line_angle(command, fields, &mut map);
     // A preset picked after Load… replaces the loaded table: its colours and transparent entry are not sent with
     // the preset, in the preview or at OK (#24019).
     if command == "image.mode.colorTable"
@@ -2338,7 +2480,7 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 /// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
 /// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
 const ANGLE_DIAL: &[&str] = &[
-    "filter.blur.motionBlur",
+    MOTION_BLUR,
     "filter.stylize.emboss",
     "filter.stylize.oilPaint",
     "filter.render.lightingEffects",
@@ -2994,22 +3136,46 @@ fn is_smart_edit(command: &str) -> bool {
     matches!(command, "layer.smartFilter.setParams" | "layer.smartFilter.blendingOptions")
 }
 
-/// Each stage constrains the proxy factor; an unscalable filter keeps full-resolution preview.
-pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value, k: u32) -> u32 {
+/// Each stage constrains the proxy factor; an unscalable filter keeps full-resolution preview. `exact_cells` is
+/// false where a full-size preview freezes the page (the web build): see [`planned_factor`].
+pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     if !is_smart_edit(command) {
-        return preview_factor(command, params, k);
+        return planned_factor(command, params, k, exact_cells);
     }
     let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(photocraft_doc::LayerId(id))) else { return 1 };
     let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { return 1 };
-    let mut factor = sm.smart_filters.iter().fold(k, |k, f| preview_factor(&f.command, &f.params, k));
-    if command == "layer.smartFilter.setParams"
-        && let Some(index) = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())
-        && let Some(f) = sm.smart_filters.get(index)
-        && let Some(p) = params.get("params")
-    {
-        factor = preview_factor(&f.command, p, factor);
+    // The edited filter runs with the parameters the edit leaves it (merged into the stored ones, or replacing
+    // them), not with its stored ones: its old settings no longer constrain the factor.
+    let edited = (command == "layer.smartFilter.setParams")
+        .then(|| params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()))
+        .flatten()
+        .and_then(|index| sm.smart_filters.get(index).map(|f| (index, f)))
+        .zip(params.get("params"))
+        .map(|((index, f), new)| {
+            let merged = match (&f.params, new) {
+                (Value::Object(old), Value::Object(n)) if params.get("replace").and_then(Value::as_bool) != Some(true) => {
+                    let mut all = old.clone();
+                    all.extend(n.clone());
+                    Value::Object(all)
+                }
+                _ => new.clone(),
+            };
+            (index, merged)
+        });
+    // A later stage can lower the factor to one an earlier stage does not accept (Crystallize 20 px, then
+    // Pointillize 9 px: 4, then 3, which does not divide 20): go through the stack again until every stage
+    // returns the factor it was given (#27718). Each pass only lowers it, so this ends at 1 at the latest.
+    let mut factor = k;
+    loop {
+        let next = sm.smart_filters.iter().enumerate().fold(factor, |k, (i, f)| match &edited {
+            Some((index, merged)) if *index == i => planned_factor(&f.command, merged, k, exact_cells),
+            _ => planned_factor(&f.command, &f.params, k, exact_cells),
+        });
+        if next >= factor {
+            return factor;
+        }
+        factor = next;
     }
-    factor
 }
 
 /// Scale the pixel-sized parameters of `command` down by the preview proxy factor `k`, keeping each above its minimum and negative lengths negative.
@@ -3036,6 +3202,8 @@ fn scale_preview_params(command: &str, params: &mut Value, k: u32) {
                 let floor = minimum.unwrap_or(0.0).max(if key == "cellSize" { 1.0 } else { 0.1 });
                 // Negative lengths (Offset's left/up shift, Displace's inverted scale) keep their
                 // sign: the floor that keeps a radius positive turned them into +0.1 (#2063).
+                // Crystallize divides the size it runs, not the stored one (#27718).
+                let x = if command == "filter.pixelate.crystallize" && key == "cellSize" && !x.is_nan() { crystallize_cell(x) } else { x };
                 let x = x / k as f64;
                 *v = json!(if x > 0.0 { x.max(floor) } else { minimum.map_or(x, |m| x.max(m)) });
             }
@@ -3157,6 +3325,9 @@ pub struct FilterPreviewKey {
 mod artboard_from_layers_fields_tests;
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
+#[cfg(test)]
+#[path = "color_halftone_angle_range_tests.rs"]
+mod color_halftone_angle_range_tests;
 #[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;

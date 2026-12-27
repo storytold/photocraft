@@ -1,4 +1,4 @@
-//! The measured Freeform Pen Work Path gestures in #12836.
+//! The measured Freeform Pen Work Path gestures in #12836 and #33227.
 
 use super::*;
 use crate::canvas::testing;
@@ -76,17 +76,55 @@ fn selected_work_path_endpoint_continues_as_one_named_undo_step() {
 }
 
 #[test]
-fn unselected_work_path_endpoint_consumes_no_history_and_empty_space_draws() {
+fn either_unselected_end_continues_the_work_path() {
+    let near = |a: photocraft_geom::Point, b: [f64; 2]| (a.x - b[0]).abs() < 1.0 && (a.y - b[1]).abs() < 1.0;
+    // The last anchor, then the first, which turns the subpath round (#33227).
+    for (from, far, to) in [([500.0, 400.0], [100.0, 400.0], [600.0, 300.0]), ([100.0, 400.0], [500.0, 400.0], [100.0, 250.0])] {
+        let mut app = with_open_work_path();
+        let before = work_path(&app).clone();
+        let history = app.session.active().unwrap().history.past_len();
+        assert!(!shows_continue(&mut app, from), "the badge is for a selected end");
+        drag(&mut app, from, to);
+        assert_eq!(work_path(&app).subpaths.len(), 1, "from {from:?}");
+        let sub = &work_path(&app).subpaths[0];
+        assert!(!sub.closed && sub.knots.len() == 3, "from {from:?}: {sub:?}");
+        assert!(near(sub.knots[0].anchor, far) && near(sub.knots[1].anchor, from) && near(sub.knots[2].anchor, to), "{sub:?}");
+        // The join keeps its handle into the old segment and gets none into the new one.
+        let old = before.subpaths[0].knots.iter().find(|k| near(k.anchor, from)).unwrap();
+        let handle = if from[0] < far[0] { old.out_ctrl } else { old.in_ctrl };
+        assert_ne!(handle, old.anchor);
+        assert_eq!((sub.knots[1].in_ctrl, sub.knots[1].out_ctrl), (handle, old.anchor));
+        assert_eq!(app.session.active().unwrap().history.past_len(), history + 1);
+        assert!(app.session.undo());
+        assert_eq!(work_path(&app), &before);
+    }
+}
+
+#[test]
+fn a_trace_away_from_the_ends_draws_a_new_subpath() {
     let mut app = with_open_work_path();
     let before = work_path(&app).clone();
     let history = app.session.active().unwrap().history.past_len();
-    drag(&mut app, [500.0, 400.0], [700.0, 300.0]);
-    assert_eq!(work_path(&app), &before, "an unselected endpoint does not begin a trace");
-    assert_eq!(app.session.active().unwrap().history.past_len(), history);
     drag(&mut app, [530.0, 390.0], [700.0, 300.0]);
     assert_eq!(work_path(&app).subpaths.len(), 2);
     assert_eq!(work_path(&app).subpaths[0], before.subpaths[0]);
     assert_eq!(app.session.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
+fn a_short_trace_back_to_the_end_it_started_from_draws_a_new_subpath() {
+    for end in [[500.0, 400.0], [100.0, 400.0]] {
+        let mut app = with_open_work_path();
+        let before = work_path(&app).clone();
+        let history = app.session.active().unwrap().history.past_len();
+        let out = [end[0], end[1] - 10.0];
+        testing::press(&mut app, end, Modifiers::NONE);
+        testing::move_to(&mut app, out, Modifiers::NONE);
+        testing::release(&mut app, end, Modifiers::NONE);
+        assert_eq!(work_path(&app).subpaths.len(), 2, "from {end:?}");
+        assert_eq!(work_path(&app).subpaths[0], before.subpaths[0], "from {end:?}");
+        assert_eq!(app.session.active().unwrap().history.past_len(), history + 1);
+    }
 }
 
 #[test]
@@ -106,16 +144,13 @@ fn selecting_an_earlier_anchor_or_segment_leaves_the_end_unselected() {
     let mut app = with_open_work_path();
     app.run("path.set", json!({"name":"work","path":{"subpaths":[{"closed":false,"knots":[[100,400],[300,400],[500,400]]}]}})).unwrap();
     assert!(!work_path(&app).subpaths[0].closed);
-    let before = work_path(&app).clone();
     let history = app.session.active().unwrap().history.past_len();
     for point in [[100.0, 400.0], [200.0, 400.0]] {
         testing::click(&mut app, point, Modifiers::COMMAND);
         assert_eq!(app.ui.direct_selection.target, Some(PathRef::Work));
         assert!(!shows_continue(&mut app, [500.0, 400.0]));
-        drag(&mut app, [500.0, 400.0], [700.0, 300.0]);
-        assert_eq!(work_path(&app), &before);
-        assert_eq!(app.session.active().unwrap().history.past_len(), history);
     }
+    assert!(shows_continue(&mut app, [100.0, 400.0]), "the first segment is the first anchor's");
     testing::click(&mut app, [400.0, 400.0], Modifiers::COMMAND);
     assert_eq!(app.ui.direct_selection.segment, Some([0, 1]));
     assert!(shows_continue(&mut app, [500.0, 400.0]));

@@ -273,6 +273,7 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     };
     let quote_style = smart_quotes.then(|| smart_quote_style(app));
     let mask = app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask);
+    super::edit_steps::note_pass(ui.ctx());
     let out = {
         let mut host = LayerHost::for_editor(app, id);
         let mut editor = TextEditor::new(Label::from(&*tl!("Type editor")), &mut host, Bind::bound(&mut selection))
@@ -295,6 +296,7 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (selection.anchor, selection.caret);
     }
+    super::edit_steps::end_moved_run(app, selection);
     super::glyph_alternates::after_editor(app, ui, view, id, &out.response);
     // A caret move that edits no text (arrows, Home/End, a click) drops the pending font, even when the caret comes
     // back to where the font was chosen. Typing keeps it (`insertion_style::replace` moves it with the caret).

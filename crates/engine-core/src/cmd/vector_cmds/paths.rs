@@ -131,8 +131,9 @@ pub(super) fn paths_list(s: &Session) -> Result<Value> {
 
 /// The tools that override these shared commands' normal History labels with their own name:
 /// Freeform Pen (#12829), Line (#13244), Triangle (#13354), Ellipse (#13223), Polygon (#13300), and Custom Shape
-/// (#13461).
-const TOOL_HISTORY_NAMES: [&str; 6] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool", "Custom Shape Tool"];
+/// (#13461); and a shape dropped from the Shapes panel, which the reference records as Make Shape from Path (#31961).
+const TOOL_HISTORY_NAMES: [&str; 7] =
+    ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool", "Custom Shape Tool", "Make Shape from Path"];
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
@@ -161,7 +162,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
         Some(v) => TOOL_HISTORY_NAMES.into_iter().chain(PEN_STEP_NAMES).find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
             bad(
                 cmd,
-                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\" or a Pen step name: \
+                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\", \"Make Shape from Path\" or a Pen step name: \
                      \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
                      \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
             )
@@ -655,13 +656,14 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
-    // could silently become zero (negative/string), or expand into an excessive blur.
+    // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
         None => 0.0,
         Some(v) => v
             .as_f64()
-            .filter(|n| n.is_finite() && (0.0..=1000.0).contains(n))
-            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number within 0..1000"))? as f32,
+            .filter(|n| n.is_finite() && *n <= 1000.0)
+            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number, at most 1000"))?
+            .clamp(0.0, 250.0) as f32,
     };
     let aa = match p.get("antiAlias") {
         None => true,
@@ -684,6 +686,8 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         mask = sel::feather(&mask, area.width() as usize, area.height() as usize, feather);
     }
     let selected = s.edit("Make Selection", |doc, _| {
+        // With nothing selected there is nothing to combine with: every mode selects the path.
+        let mode = if doc.selection.is_none() { SelectionMode::Replace } else { mode };
         doc.selection = sel::combine(doc.selection.as_ref(), &mask, area, mode);
         Ok(doc.selection.is_some())
     })?;
