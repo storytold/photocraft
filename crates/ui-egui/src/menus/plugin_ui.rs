@@ -29,8 +29,10 @@ pub(crate) fn engine_id(id: &str) -> &str {
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Listed {
     pub(crate) id: String,
-    /// Its name, with the id after it when another plug-in has the same name.
+    /// Its name, with the id after it when another plug-in has the same name, ignoring case.
     pub(crate) name: String,
+    /// Whether it asks for parameters before it runs.
+    pub(crate) asks: bool,
 }
 
 /// The installed plug-ins by name.
@@ -39,8 +41,9 @@ pub(crate) fn by_name() -> Vec<Listed> {
     plugins.sort_by_cached_key(|plugin| plugin.manifest().name.to_lowercase());
     let listed = plugins.iter().map(|plugin| {
         let (id, name) = (plugin.id(), &plugin.manifest().name);
-        let shared = plugins.iter().filter(|other| other.manifest().name == *name).count() > 1;
-        Listed { id: id.to_owned(), name: if shared { format!("{name} ({id})") } else { name.clone() } }
+        let shared = plugins.iter().filter(|other| other.manifest().name.to_lowercase() == name.to_lowercase()).count() > 1;
+        let name = if shared { format!("{name} ({id})") } else { name.clone() };
+        Listed { id: id.to_owned(), name, asks: !plugin.manifest().params.is_empty() }
     });
     listed.collect()
 }

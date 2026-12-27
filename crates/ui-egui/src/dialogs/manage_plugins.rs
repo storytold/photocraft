@@ -75,6 +75,7 @@ impl StackDialog for ManagePlugins {
         let close = FooterButton::new(tl!("Close"), DialogRole::Accept);
         let shown = Dialog::new(tl!("Manage Plugins")).buttons([close]).opened(Bind::bound(open)).show(ui, |ui, _| {
             if entries.is_empty() {
+                *focus_list = false;
                 Text::new(tl!("No plug-ins are installed.")).show(ui);
                 return;
             }
@@ -103,7 +104,7 @@ impl StackDialog for ManagePlugins {
                 });
             });
             Text::new(tl!(
-                "Remove deletes the plug-in's file from PhotoCraft's own plug-in folder. A file in the Additional Plug-ins Folder stays and loads again the next time PhotoCraft starts."
+                "Remove unloads the plug-in and deletes its file if it is in PhotoCraft's own plug-in folder. A file in another folder, such as the Additional Plug-ins Folder, stays and can load again the next time PhotoCraft starts."
             ))
             .show(ui);
         });

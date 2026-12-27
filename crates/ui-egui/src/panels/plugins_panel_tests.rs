@@ -36,6 +36,8 @@ fn the_plugins_panel_entry_toggles_the_panel_and_a_plugin_chosen_there_runs() {
     let group = layout.place(&"plugins".to_owned()).and_then(|place| layout.group(&place).map(|group| group.panels.clone())).expect("a docked group");
     assert_eq!(group[..3], ["history", "actions", "plugins"]);
 
+    // Without a document the Home screen covers the panels.
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     let mut h = app_harness(app);
     h.get_by_role_and_label(Role::TabPanel, "Plugins").get_by_label("Plug-ins you install are listed here, ready to run.");
     h.get_by_role_and_label(Role::TabPanel, "Plugins").get_by_role_and_label(Role::Button, "Panel Menu").click();
@@ -44,12 +46,11 @@ fn the_plugins_panel_entry_toggles_the_panel_and_a_plugin_chosen_there_runs() {
     h.run_steps(12);
     let window = h.state_mut().framework.dialogs.is_open::<ManagePlugins>();
     assert!(window, "the panel menu opens the window");
-    h.get_by_label("Close").click();
+    h.key_press(egui::Key::Escape);
     h.run_steps(8);
 
     let app = h.state_mut();
     app.run("plugin.install", json!({"path": invert_wasm_path()})).unwrap();
-    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     h.run_steps(8);
     let pixel = |app: &PhotocraftApp| app.session.active().unwrap().doc.layers[0].surface().unwrap().pixel(1, 1)[0];
     let before = pixel(h.state());

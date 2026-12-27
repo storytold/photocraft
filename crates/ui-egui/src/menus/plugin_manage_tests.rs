@@ -1,6 +1,6 @@
 //! #30806: Plugins › Manage Plugins… lists the installed plug-ins and removes the selected one.
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use super::PhotocraftApp;
@@ -32,6 +32,8 @@ fn remove_uninstalls_the_selected_plugin_and_its_filter_entry_goes_away() {
     h.run_steps(8);
     assert!(!listed(h.state()), "Filter › Plug-ins no longer has it");
     assert!(h.query_by_label("Invert (WebAssembly)").is_none(), "nor has the window");
+    assert!(h.get_by_label("Remove").accesskit_node().is_disabled(), "nothing is selected, so no second press removes the next one");
+    assert!(h.ctx.memory(|memory| memory.focused()).is_some(), "the list took the focus from Remove");
     for label in ["Amount (test.ui.manage.a)", "Amount"] {
         h.get_by_label(label).click();
         h.run_steps(4);

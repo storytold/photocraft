@@ -40,7 +40,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         for plugin in &plugins {
             let command = plugin_ui::command_id(&plugin.id);
             let enabled = crate::menus::can_run(app, &command);
-            let mut button = Button::new(plugin.name.clone()).enabled(enabled).sizing(Sizing::FillWidth).id_salt(plugin.id.as_str());
+            let dots = if plugin.asks && !plugin.name.ends_with('…') { "…" } else { "" };
+            let mut button = Button::new(format!("{}{dots}", plugin.name)).enabled(enabled).sizing(Sizing::FillWidth).id_salt(plugin.id.as_str());
             if !enabled {
                 button = button.tooltip(crate::shortcut_dispatch::disabled_reason(app, &command));
             }
