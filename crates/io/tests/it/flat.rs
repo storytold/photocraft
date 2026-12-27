@@ -598,6 +598,66 @@ fn non_srgb_rgb_is_converted_to_srgb_for_formats_without_a_profile() {
         assert!(!r.warnings.iter().any(|w| w.contains("converted to sRGB")), "{:?}", r.warnings);
         let back = import("a.bmp", &r.bytes).unwrap().document;
         assert_colors(&column_pixels(&back, cols.len()), &column_pixels(&d, cols.len()), 0.0, "sRGB bmp");
+        assert!(!r.warnings.iter().any(|w| w.contains("ICC profile")), "an untagged file means sRGB: {:?}", r.warnings);
+    }
+}
+
+/// A new Grayscale document is tagged with the default working gray, which an untagged gray file is
+/// opened in: a format that stores gray without a profile gets its own samples (#27810).
+#[test]
+fn working_gray_is_written_unchanged_where_the_untagged_file_is_opened_in_it() {
+    let mut d = columns(ColorMode::Grayscale, SampleType::U8, &[&[0.5, 1.0], &[0.25, 1.0]]);
+    d.icc_profile = Some(craft_cms::Builtin::DotGain20Compat.profile().to_bytes());
+    let r = export(&d, "tga", &ExportOptions::default()).unwrap();
+    assert!(!r.warnings.iter().any(|w| w.contains("profile")), "{:?}", r.warnings);
+    let back = import("a.tga", &r.bytes).unwrap().document;
+    assert_eq!(back.mode, ColorMode::Grayscale);
+    let gray = |d: &photocraft_doc::Document| column_pixels(d, 2).iter().map(|p| p[..1].to_vec()).collect::<Vec<_>>();
+    assert_colors(&gray(&back), &gray(&d), 0.0, "tga");
+    // A format that stores only colour is read as sRGB, so there the gray is converted.
+    let r = export(&d, "bmp", &ExportOptions::default()).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("converted to sGray")), "{:?}", r.warnings);
+}
+
+/// A session whose working space is not the default opens an untagged file in it, so a document
+/// carrying that space is written without a profile and unconverted; any other profile is still
+/// converted, and without the session's space the document is converted as before (#27810).
+#[test]
+fn the_sessions_untagged_space_is_written_unchanged_for_formats_without_a_profile() {
+    use craft_cms::Builtin;
+    use std::sync::Arc;
+    let rgb: [&[f32]; 2] = [&[0.2, 0.5, 0.8, 1.0], &[1.0, 0.25, 0.0, 1.0]];
+    let gray: [&[f32]; 2] = [&[0.25, 1.0], &[0.5, 1.0]];
+    for (mode, cols, space, other, ext) in [
+        (ColorMode::Rgb, &rgb[..], Builtin::DisplayP3, Builtin::LinearSrgb, "bmp"),
+        (ColorMode::Rgb, &rgb[..], Builtin::DisplayP3, Builtin::LinearSrgb, "qoi"),
+        (ColorMode::Grayscale, &gray[..], Builtin::GrayGamma22, Builtin::DotGain20Compat, "tga"),
+    ] {
+        let what = format!("{mode:?} {ext}");
+        let mut d = columns(mode, SampleType::U8, cols);
+        d.icc_profile = Some(space.profile().to_bytes());
+        let session = |profile: Builtin| {
+            let profile = Some(Arc::new(profile.profile().clone()));
+            match mode {
+                ColorMode::Rgb => ExportOptions { untagged_rgb: profile, ..Default::default() },
+                _ => ExportOptions { untagged_gray: profile, ..Default::default() },
+            }
+        };
+        // Opened in this space: the samples stay as they are, with nothing to warn about.
+        let r = export(&d, ext, &session(space)).unwrap();
+        assert!(!r.warnings.iter().any(|w| w.contains("converted")), "{what}: {:?}", r.warnings);
+        let back = import(&format!("a.{ext}"), &r.bytes).unwrap().document;
+        let first = |d: &photocraft_doc::Document| column_pixels(d, cols.len()).iter().map(|p| p[..cols[0].len() - 1].to_vec()).collect::<Vec<_>>();
+        assert_colors(&first(&back), &first(&d), 0.0, &what);
+        // Opened in another space, or in the defaults: converted, with the warning.
+        for options in [session(other), ExportOptions::default()] {
+            let r = export(&d, ext, &options).unwrap();
+            assert!(r.warnings.iter().any(|w| w.contains("colours converted")), "{what}: {:?}", r.warnings);
+        }
+        // A document of another profile is converted even under this session.
+        d.icc_profile = Some(other.profile().to_bytes());
+        let r = export(&d, ext, &session(space)).unwrap();
+        assert!(r.warnings.iter().any(|w| w.contains("colours converted")), "{what}: {:?}", r.warnings);
     }
 }
 

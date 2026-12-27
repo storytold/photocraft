@@ -356,7 +356,15 @@ fn convert_copies(copies: &mut Document, dest: &Document, color: &CopyColor) -> 
     // different grays; a destination without a record, or copies without one, read as they did.
     let (held, wanted) = (crate::color_cmds::widened_gray_record(copies), crate::color_cmds::widened_gray_record(dest));
     let other_gray = held.is_some() && wanted.is_some() && held != wanted;
-    if (copies.mode, &copies.icc_profile) != (dest.mode, &dest.icc_profile) || other_gray {
+    // Compared by the profiles the two are really shown in: an untagged document and one tagged with
+    // the space it is taken in hold the same colours, and CMYK converted through one profile and
+    // back doesn't keep its inks (#27810).
+    let same_space = copies.mode == dest.mode
+        && (copies.icc_profile == dest.icc_profile
+            || crate::color_cmds::embedded_profile(copies).as_deref().unwrap_or(&color.untagged).same_bytes(&color.dest));
+    if same_space && !other_gray {
+        copies.icc_profile = dest.icc_profile.clone();
+    } else {
         crate::color_cmds::convert_document_landing(copies, &color.untagged, &color.dest, color.dest_gray.as_deref(), color.intent, color.bpc)?;
     }
     if copies.depth != dest.depth {

@@ -110,6 +110,7 @@ pub use flat::{
     DDS_COMPRESSIONS, DEFAULT_LOSSY_WEBP_QUALITY, FramesImport, apply_file_encoding, dds_compression, document_to_image, document_to_image_with_renderer,
     export_flat, export_flat_with_renderer, export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames,
     import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
+    untagged_file_keeps_colors,
 };
 pub use pdf::{PdfOptions, PdfX, PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_takes_output, pdf_x_takes_source, pdf_x_trim_box};
 pub use png_steps::PngImport;
@@ -542,6 +543,16 @@ pub struct ExportOptions {
     /// a whole-document export drops the alpha of an opaque composite, which is what File › Export As
     /// keeps doing, and formats without an alpha channel are unaffected.
     pub layer_alpha: bool,
+    /// The RGB space an untagged file is opened in by the session that writes this one (Color
+    /// Settings' working RGB). A flat format that can't hold a profile leaves out an RGB document's
+    /// profile, with its samples unchanged and no warning, when it gives the same colours as this
+    /// space: the file then reopens as the document was. `None`: sRGB, what other readers take an
+    /// untagged file for. Read for RGB documents only.
+    pub untagged_rgb: Option<std::sync::Arc<craft_cms::Profile>>,
+    /// The gray space an untagged file is opened in by the session that writes this one (Color
+    /// Settings' working gray), as [`Self::untagged_rgb`] for a Grayscale document. `None`: the
+    /// default working gray, Dot Gain 20 %-compatible.
+    pub untagged_gray: Option<std::sync::Arc<craft_cms::Profile>>,
 }
 
 impl Default for ExportOptions {
@@ -566,6 +577,8 @@ impl Default for ExportOptions {
             pcraft_full_composite: false,
             document_save: false,
             layer_alpha: false,
+            untagged_rgb: None,
+            untagged_gray: None,
         }
     }
 }

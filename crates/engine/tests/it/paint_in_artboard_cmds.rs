@@ -5,11 +5,11 @@ mod pdf_include_background_tests {
     use photocraft_engine::Session;
     use serde_json::{Value, json};
 
-    /// The issue's document at `depth` bits. Returns the session and the ids of Red, Blue and Empty
+    /// The issue's document at `depth` bits, untagged, so the PDF holds no ICC object. Returns the session and the ids of Red, Blue and Empty
     /// Board.
     fn session(depth: u32) -> (Session, [u64; 3]) {
         let mut s = Session::new();
-        s.execute("file.new", json!({"name": "abpdf-test", "width": 800, "height": 400, "depth": depth, "background": "transparent"})).unwrap();
+        s.execute("file.new", json!({"name": "abpdf-test", "width": 800, "height": 400, "depth": depth, "background": "transparent", "profile": "none"})).unwrap();
         let mut board = |name: &str, rect: [u32; 4], layer: Option<(&str, [u32; 4], &str)>| {
             let id = s.execute("layer.new.artboard", json!({"name": name, "rect": rect, "background": "white"})).unwrap()["layer"].as_u64().unwrap();
             if let Some((layer, [x, y, width, height], color)) = layer {

@@ -532,6 +532,17 @@ impl Headless {
     /// saves to the document's own path.
     pub fn save(&mut self, index: Option<usize>, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<Value, AutomationError> {
         let i = self.doc_index(index)?;
+        // A flat file that can't hold the document's profile reopens in this session's working
+        // spaces, so a profile with their colours is left out instead of converted (#27810).
+        // Outside a trusted local session a working space that is a profile file is not read: it is outside the
+        // granted paths, so such a save takes the built-in default and converts as before.
+        let granted = matches!(self.filesystem, Filesystem::TrustedLocal) && self.session.authorize.is_none();
+        let space = |mode| (granted || !self.session.color().working_reads_file(None, mode)).then(|| self.session.color().working(mode));
+        let opts = &ExportOptions {
+            untagged_rgb: opts.untagged_rgb.clone().or_else(|| space(photocraft_doc::ColorMode::Rgb)),
+            untagged_gray: opts.untagged_gray.clone().or_else(|| space(photocraft_doc::ColorMode::Grayscale)),
+            ..opts.clone()
+        };
         // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
         self.session.own_mask_overlay(i);
         let (stored_path, doc) = {

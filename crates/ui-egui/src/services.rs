@@ -188,6 +188,9 @@ pub struct ExportSettings {
     /// never painted as white with a zero alpha, from the layer's own geometry (#14990). Off for
     /// whole-document exports, which keep their RGB file for an opaque composite.
     pub layer_alpha: bool,
+    /// The working RGB and gray an untagged file is opened in here, from Color Settings
+    /// ([`photocraft_io::ExportOptions::untagged_rgb`]); the built-in defaults when unset.
+    pub untagged: (Option<std::sync::Arc<craft::cms::Profile>>, Option<std::sync::Arc<craft::cms::Profile>>),
 }
 
 impl Default for ExportSettings {
@@ -219,6 +222,7 @@ impl Default for ExportSettings {
             read_linked_files: true,
             document_save: false,
             layer_alpha: false,
+            untagged: (None, None),
         }
     }
 }
@@ -261,6 +265,8 @@ impl ExportSettings {
         opts.read_linked_files = self.read_linked_files;
         opts.document_save = self.document_save;
         opts.layer_alpha = self.layer_alpha;
+        opts.untagged_rgb = self.untagged.0.clone();
+        opts.untagged_gray = self.untagged.1.clone();
         opts
     }
 }
@@ -274,9 +280,13 @@ impl ExportSettings {
 /// flat file stores the setting (#16838). The file itself must have held only
 /// this one image (not an animation, a multi-page TIFF or a multi-size icon), and its encoder
 /// must not quantise (GIF's palette and on/off transparency); a JPEG is rewritten at its own
-/// quality (#4032). An embedded colour profile needs a format that keeps one. Anything else still
-/// goes through Save As, so the original is never overwritten with less than the document has.
-pub(crate) fn saves_flat_in_place(doc: &Document, path: &str) -> bool {
+/// quality (#4032). An embedded colour profile needs a format that keeps one, unless the file, read back without it, is
+/// taken in the same colours: PhotoCraft takes an untagged file in the working space of Color Settings (`color`), and
+/// the writer leaves out a profile with the colours of that space and stores the samples unconverted
+/// ([`PhotocraftApp::save_settings`] gives it that space), so the document's profile must be that space. It converts
+/// any other profile to sRGB or sGray. Anything else still goes through Save As, so the original is never overwritten
+/// with less than the document has.
+pub(crate) fn saves_flat_in_place(doc: &Document, path: &str, color: &photocraft_engine::color_cmds::ColorState) -> bool {
     let Some(layer) = plain_raster(doc) else { return false };
     let Some(format) = photocraft_engine::file_cmds::extension(path).and_then(|e| photocraft_formats::from_extension(&e)) else {
         return false;
@@ -299,9 +309,9 @@ pub(crate) fn saves_flat_in_place(doc: &Document, path: &str) -> bool {
             photocraft_color::SampleType::U16 => photocraft_codecs::SampleType::U16,
             photocraft_color::SampleType::F32 => photocraft_codecs::SampleType::F32,
         })
-        && (doc.icc_profile.is_none() || caps.icc)
         && doc.channels.is_empty()
         && matches!(doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale)
+        && (caps.icc || color.untagged_file_keeps_colors(doc))
         // Last: it may read every tile.
         && (keeps_alpha || doc.is_background(layer.id) || opaque_layer(doc, layer))
 }

@@ -3,6 +3,7 @@ use craft::menu::{LANGUAGE_COMMAND, LanguageChoice, THEME_COMMAND, ThemeChoice};
 use craft::theme::ModeChoice;
 // PLAN: assumed facade paths `craft::keymap::CommandRef` and `craft::ui::dialog::DialogId`.
 use craft::ui::dialog::DialogId;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::error::AutomationErrorCode;
 use photocraft_engine::{EngineError, Result as EngineResult};
 
@@ -673,7 +674,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         .and_then(|d| d.file_to_save().map(str::to_owned).map(|p| (photocraft_engine::file_cmds::holds_at(&d.doc, &p), p, d)));
                     // Before a prompt asks about its own file: a print standard can't go there.
                     if let (Some(pdf), Some((holds, path, d))) = (&choices.pdf, &own)
-                        && (*holds || crate::saves_flat_in_place(&d.doc, path))
+                        && (*holds || crate::saves_flat_in_place(&d.doc, path, app.session.color()))
                     {
                         pdf.check_own_file(path)?;
                     }
@@ -699,7 +700,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         // asking first if another app changed it (#6596), then JPEG Options for a
                         // JPEG (#2223), or TIFF, Targa or DDS Options for those. Cancel in either writes
                         // nothing.
-                        Some((false, path, d)) if !defer && crate::saves_flat_in_place(&d.doc, &path) => {
+                        Some((false, path, d)) if !defer && crate::saves_flat_in_place(&d.doc, &path, app.session.color()) => {
                             let doc = d.doc.id;
                             if app.save_options_open() {
                                 return Err(crate::SAVE_OPTIONS_OPEN.into());

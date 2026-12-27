@@ -5657,6 +5657,26 @@ fn an_automated_pdf_x_reads_no_working_profile_file() {
     assert!(trusted.options_for(&untagged).is_ok(), "the user's own save reads both");
 }
 
+/// A save writes a flat file in the working spaces of Color Settings, but an automated one reads no working space
+/// that is a profile file: it takes the built-in default, which converts as before (#27810).
+#[test]
+fn an_automated_save_reads_no_working_space_file_for_flat_files() {
+    fn allow(_: &str, _: &serde_json::Value) -> Result<()> {
+        Ok(())
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("screen.icc");
+    std::fs::write(&path, craft_cms::Builtin::DisplayP3.profile().to_bytes().as_slice()).unwrap();
+    let mut s = session(4, 4, 8);
+    s.execute("edit.colorSettings", json!({"workingRgb": path.to_string_lossy()})).unwrap();
+    let trusted = SaveOpts::from_params(&s, &json!({}), "file.saveACopy").unwrap();
+    assert!(trusted.untagged.0.is_some(), "the user's own save reads the file");
+    s.authorize = Some(allow);
+    let automated = SaveOpts::from_params(&s, &json!({}), "file.saveACopy").unwrap();
+    assert!(automated.untagged.0.is_none(), "an automated save does not");
+    assert!(automated.untagged.1.is_some(), "the built-in working gray is still known");
+}
+
 #[test]
 fn profile_files_are_told_from_profile_ids() {
     for file in ["C:/x/ISOcoated.icc", "/usr/share/color/icc/a.icm", r"C:\Windows\a.ICC", "printer.icc", "D:x"] {

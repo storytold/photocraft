@@ -7,8 +7,13 @@ const W: i32 = 256;
 
 /// The gray ramp, painted at `depth` with the values the document stores.
 fn ramp(depth: u32) -> Session {
+    ramp_in(depth, "working")
+}
+
+/// [`ramp`] in a document created with `profile`.
+fn ramp_in(depth: u32, profile: &str) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": W, "height": 2, "depth": depth})).unwrap();
+    s.execute("file.new", json!({"width": W, "height": 2, "depth": depth, "profile": profile})).unwrap();
     s.edit("paint", |doc, _| {
         let bg = doc.layers[0].surface_mut().unwrap();
         for x in 0..W {
@@ -80,10 +85,12 @@ fn a_hex_colour_keeps_its_match_in_8_and_16_bits() {
 }
 
 #[test]
-fn a_32_bit_document_without_a_profile_takes_the_hex_value_as_stored() {
-    let mut s = ramp(32);
-    assert!(s.active().unwrap().doc.icc_profile.is_none(), "the fixture has no profile");
-    assert_as_in_8_bits(&mask(&mut s, json!({"color": "#808080", "fuzziness": 40})), "no profile");
+fn a_new_32_bit_document_with_or_without_a_profile_takes_the_hex_value_as_stored() {
+    for profile in ["none", "working"] {
+        let mut s = ramp_in(32, profile);
+        assert_eq!(s.active().unwrap().doc.icc_profile.is_none(), profile == "none");
+        assert_as_in_8_bits(&mask(&mut s, json!({"color": "#808080", "fuzziness": 40})), profile);
+    }
 }
 
 #[test]

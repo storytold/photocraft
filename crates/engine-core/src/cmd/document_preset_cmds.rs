@@ -62,6 +62,28 @@ pub(crate) fn background_color(p: &Value, fallback: [f32; 4], cmd: &str) -> Resu
     Ok([c[0], c[1], c[2], 1.0])
 }
 
+/// Whether a new document of `mode` is tagged with its working space. Lab and Bitmap have none to capture.
+pub(crate) fn captures_working(mode: ColorMode) -> bool {
+    matches!(mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale)
+}
+
+/// Everything that refuses `file.new`, checked before dispatch drops a floating selection:
+/// [`validate_new_params`], and under an automation gate a working profile that is a file outside
+/// the caller's directory capabilities. Built-in working spaces stay available there.
+pub(crate) fn check_new(s: &Session, p: &Value) -> Result<()> {
+    use crate::color_cmds::ColorExt;
+    validate_new_params(s, p)?;
+    if s.authorize.is_none() && !crate::jobs::authorization_installed() {
+        return Ok(());
+    }
+    let mode = p.get("mode").and_then(Value::as_str).and_then(color_mode).unwrap_or(ColorMode::Rgb);
+    let spec = p.get("profile").and_then(Value::as_str).unwrap_or("working");
+    if (spec != "working" || captures_working(mode)) && s.color().working_reads_file(Some(spec), mode) {
+        return Err(bad("file.new", "the working profile uses ambient filesystem paths; pass an explicit built-in `profile` or `none`"));
+    }
+    Ok(())
+}
+
 /// Validate creation before dispatch can commit a floating selection or add a document.
 /// Missing fields (including a null params object) keep the command's documented defaults.
 pub(crate) fn validate_new_params(s: &Session, p: &Value) -> Result<()> {

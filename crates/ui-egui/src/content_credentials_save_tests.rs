@@ -2,7 +2,7 @@
 //! `.pcraft` say they could not be attached; Save a Copy and exports stay as they were.
 
 use crate::{PhotocraftApp, Services};
-use photocraft_engine::Session;
+use photocraft_engine::{Session, color_cmds::ColorExt};
 use serde_json::{Value, json};
 
 /// The app over the desktop exporter, which takes the save's options (`ExportSettings::io_options`).
@@ -191,8 +191,8 @@ fn a_parked_save_is_a_copy_by_what_the_credentials_are_when_it_is_answered() {
 fn credentials_end_saving_a_flat_file_in_place() {
     let mut app = app();
     let doc = app.session.active().unwrap().doc.clone();
-    assert!(!crate::saves_flat_in_place(&doc, "a.png"));
+    assert!(!crate::saves_flat_in_place(&doc, "a.png", app.session.color()));
     app.run("file.setContentCredentials", json!({"enabled": false})).unwrap();
     let doc = app.session.active().unwrap().doc.clone();
-    assert!(crate::saves_flat_in_place(&doc, "a.png"));
+    assert!(crate::saves_flat_in_place(&doc, "a.png", app.session.color()));
 }

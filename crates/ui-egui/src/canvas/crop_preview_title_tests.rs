@@ -41,7 +41,9 @@ fn draw_crop(app: &mut PhotocraftApp) {
 fn a_pending_crop_names_crop_preview_at_depth_8_for_every_depth() {
     for depth in [8, 16, 32] {
         let mut app = app(depth);
-        assert_eq!(title(&app), format!("oracle @ 100% (Quads, RGB/{depth})"), "the untouched default frame keeps the title");
+        // A 32-bit RGB document carries the profile mark (#27810).
+        let mark = if depth == 32 { "*" } else { "" };
+        assert_eq!(title(&app), format!("oracle @ 100% (Quads, RGB/{depth}{mark})"), "the untouched default frame keeps the title");
 
         draw_crop(&mut app);
         assert_eq!(title(&app), "oracle @ 100% (Crop Preview, RGB/8)", "{depth}-bit document");

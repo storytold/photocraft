@@ -263,6 +263,8 @@ pub fn canvas_view(
 mod pattern_drag_tests;
 
 #[cfg(test)]
+mod document_tab_profile_marks_tests;
+#[cfg(test)]
 mod gamut_warning_linear_mix_tests;
 
 #[cfg(test)]
