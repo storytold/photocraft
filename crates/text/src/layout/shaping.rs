@@ -668,6 +668,8 @@ impl<'a> Para<'a> {
         let (mut width, mut text, mut hang) = (0.0f32, 0.0f32, 0.0f32);
         let mut before = None;
         let mut previous: Option<char> = None;
+        // The mark that starts the line hangs there (see `leading_hang`), not at its end too.
+        let mut starts = true;
         for (range, advance, space, is_rtl) in clusters {
             if self.map_offset(range.start) >= at {
                 break;
@@ -683,14 +685,14 @@ impl<'a> Para<'a> {
             // A hyphenation point is no other place to break.
             previous = drawn.chars().next_back().filter(|_| !self.is_soft_hyphen(&range));
             width += advance;
+            let stands = super::hanging::stands(drawn, advance);
             if !space {
-                // A mark that starts the line hangs there, not at its end too.
-                let starts = text == 0.0;
                 text = width;
-                if self.hangs_punctuation() && super::hanging::stands(drawn, advance) {
+                if self.hangs_punctuation() && stands {
                     hang = if is_rtl == rtl && !starts { (advance * self.hang_share(range)).max(0.0) } else { 0.0 };
                 }
             }
+            starts &= !stands;
         }
         before.filter(|b| b.text > 0.0)
     }

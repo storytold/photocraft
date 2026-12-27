@@ -185,7 +185,7 @@ fn spacing_around_a_hanging_mark_keeps_its_letter_on_the_edge() {
     let l = lay(&mut e, "\u{200B}\u{201C}nn", SIDE, TextAlign::Left, true);
     assert!(near(l.clusters.iter().find(|c| c.range.start == 6).unwrap().x, 0.0), "{:?}", l.clusters);
     // Nor does one that tracking gives an advance, behind the mark or in its cluster.
-    for text in ["nn.\u{2069}", "nn.\u{200D}", "nn.\u{34F}", "nn.\u{E0100}"] {
+    for text in ["nn.\u{2069}", "nn.\u{200D}", "nn.\u{34F}", "nn.\u{E0100}", "nn.\u{E007F}"] {
         let mut t = layer(text, SIDE, TextAlign::Left, true);
         let style = CharStyle { font_family: "Inter".into(), size_pt: 40.0, tracking: 50.0, ..Default::default() };
         t.runs = vec![TextRun { len: text.len(), style }];
@@ -205,6 +205,20 @@ fn spacing_around_a_hanging_mark_keeps_its_letter_on_the_edge() {
     // With only the mark behind the tab, the text before it stays where it is.
     let l = lay(&mut e, "nn\t.", SIDE, TextAlign::JustifyAll, true);
     assert!(near(end(&l.clusters[1]), natural), "{:?}", l.clusters);
+    let mut hebrew = |text: &str, hanging: bool| {
+        let mut t = layer(text, SIDE, TextAlign::JustifyAll, hanging);
+        t.paragraphs[0].style.direction = TextDirection::Rtl;
+        let l = e.layout(&t, 72.0);
+        let letters = l.clusters.iter().filter(|c| text[c.range.clone()].starts_with(char::is_alphabetic));
+        letters.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), c| (a.min(c.x), b.max(end(c))))
+    };
+    let (x0, x1) = hebrew("\u{5E9}\u{5DC}\t.", true);
+    assert!(near(x1, SIDE) && x0 > SIDE / 2.0, "{x0} to {x1}");
+    // Text behind a tab that starts the line still spreads to the other edge.
+    for hanging in [false, true] {
+        let (x0, _) = hebrew("\t\u{5E9}\u{5DC} \u{5D5}\u{5DD}", hanging);
+        assert!(near(x0, 0.0), "{x0} hanging {hanging}");
+    }
 }
 
 #[test]

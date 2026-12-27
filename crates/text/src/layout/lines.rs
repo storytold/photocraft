@@ -459,6 +459,19 @@ fn shift_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), vertica
     }
 }
 
+/// Whether the field behind the line's last tab holds nothing but the mark that hangs off the line's
+/// end (`lead`, `trail`: see [`justify_last`]): there is nothing to spread then, and the text before
+/// the tab stays. `ids` are the slots in visual order; `rtl`: the line runs right to left.
+fn only_a_mark_behind_tab(ids: &[usize], slots: &[KernSlot], hangs: &[bool], (lead, trail): (usize, usize), rtl: bool) -> bool {
+    let tab = |i: &&usize| slots[**i].tab && !hangs[**i];
+    let shown = |i: &&usize| tab(i) || slots[**i].ink;
+    if rtl {
+        lead > 0 && ids.iter().skip(lead).find(shown).as_ref().is_some_and(tab)
+    } else {
+        trail > 0 && ids.iter().rev().skip(trail).find(shown).as_ref().is_some_and(tab)
+    }
+}
+
 /// Justify All on the final line. Only the field after the last non-hanging tab can
 /// expand. Use the same hanging whitespace as the line measure, even on an RTL line.
 /// A field with no space and at most one visible letter or ligature has nothing to spread:
@@ -482,8 +495,7 @@ fn justify_last(
     // which follows its owner in visual order in both directions, and a zero-width one (a
     // zero-width space) is no letter of its own, so it follows the cluster before it. None
     // follows across the start of the final field: that would make it part of the tab.
-    // The field can hold nothing but the mark in `trail`; the text before its tab stays then.
-    let start = ids[..ids.len().saturating_sub(trail)].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
+    let start = ids[..last_ink].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
     let zero_width = |i: usize| slots[i].advance <= 0.0;
     let mut head: Vec<usize> = Vec::with_capacity(ids.len());
     for (j, &i) in ids.iter().enumerate() {
@@ -1076,7 +1088,9 @@ impl Para<'_> {
                 if f.hang.0 > 0.0 { placed.iter().position(mark).map_or(0, |i| i + 1) } else { 0 },
                 if f.hang.1 > 0.0 { placed.iter().rposition(mark).map_or(0, |i| placed.len() - i) } else { 0 },
             );
-            state.extra += justify_last(out, at, &state.owners, env.vertical, slack, env.whole_pixel, (&slots, &hangs, held));
+            if !only_a_mark_behind_tab(&state.owners.clusters, &slots, &hangs, held, f.rtl) {
+                state.extra += justify_last(out, at, &state.owners, env.vertical, slack, env.whole_pixel, (&slots, &hangs, held));
+            }
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
         // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.
