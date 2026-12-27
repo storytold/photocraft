@@ -20,7 +20,8 @@ pub struct ParkedSave {
     pub doc: DocId,
     /// Where the document goes.
     pub path: String,
-    /// Save a Copy: the document keeps its path and unsaved changes.
+    /// The document keeps its path and unsaved changes: Save a Copy, or a format that can't hold its
+    /// layers. Content Credentials aren't counted here; the write asks about them itself.
     pub copy: bool,
     /// The step the answered save is recorded as, so an action being recorded keeps it:
     /// `file.saveAs` for Save As (#2032), `file.saveACopy` for Save a Copy (#4373), and
@@ -47,9 +48,23 @@ pub enum ParkedFormat {
 impl ParkedSave {
     /// The save settings of the waiting document (its path resolves linked smart objects), even
     /// if another tab is active now. Closed meanwhile, the active tab's, and the write reports
-    /// the closed document.
+    /// the closed document. Save a Copy is not a document save, so it gets no Content Credentials
+    /// warning (#16838).
     pub fn settings(&self, app: &mut PhotocraftApp) -> ExportSettings {
-        app.with_document(self.doc, |app| Ok(app.save_settings())).unwrap_or_else(|_| app.save_settings())
+        let settings = app.with_document(self.doc, |app| Ok(app.save_settings())).unwrap_or_else(|_| app.save_settings());
+        ExportSettings { document_save: self.record != "file.saveACopy", ..settings }
+    }
+
+    /// Whether the answered save is a copy, decided again now: a save that was a copy only because its
+    /// file couldn't hold the document adopts the file once that has changed meanwhile, however
+    /// the change was made (a script step, an action, the control channel). Only Save a Copy is a copy by choice, which
+    /// stays; a save parked as not a copy stays not a copy here (`write_document` adds what the Content Credentials setting makes of it).
+    /// A document closed meanwhile keeps the parked answer: the write reports it.
+    pub fn copy_now(&self, app: &mut PhotocraftApp) -> bool {
+        if !self.copy || self.record == "file.saveACopy" {
+            return self.copy;
+        }
+        app.with_document(self.doc, |app| app.saves_copy(&self.path, None)).unwrap_or(self.copy)
     }
 
     /// The params the answered save is recorded with before the format adds its own: the path,
