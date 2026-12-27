@@ -630,7 +630,7 @@ fn notes_panel_empty_state_and_counter() {
     assert_eq!(h.state().ui.analysis.note_selected, None, "note 1 isn't selected by itself");
     assert!(h.query_by_label("1 / 2").is_none() && h.query_by_label("2 / 2").is_none(), "blank counter");
     assert!(disabled(&h, "Notes"), "the text field is inactive");
-    for label in ["Previous note", "Next note", "Delete note"] {
+    for label in ["Select previous note", "Select next note", "Delete note"] {
         assert!(disabled(&h, label), "{label} is greyed out");
     }
     assert!(h.query_by_label("first").is_none(), "no note's text is shown");
@@ -639,7 +639,7 @@ fn notes_panel_empty_state_and_counter() {
     h.run_steps(3);
     assert!(h.query_by_label("2 / 2").is_some());
     assert!(h.query_by_label("No author").is_none(), "an empty author stays empty");
-    assert!(!disabled(&h, "Next note") && !disabled(&h, "Delete note"));
+    assert!(!disabled(&h, "Select next note") && !disabled(&h, "Delete note"));
     h.state_mut().ui.analysis.note_selected = Some(0);
     h.run_steps(3);
     assert!(h.query_by_label("1 / 2").is_some());
@@ -658,6 +658,32 @@ fn a_note_made_with_a_click_takes_the_keyboard() {
     h.event(egui::Event::Text("hello".into()));
     h.run_steps(3);
     assert_eq!(h.state().session.active().unwrap().doc.notes[2].text, "hello", "typing goes into the new note");
+}
+
+/// Escape in a note's text keeps what was typed and leaves the box; the typing is one step that undo and redo carry (#33478).
+#[test]
+fn escape_in_a_note_keeps_the_typed_text() {
+    let mut h = notes_harness();
+    let text = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.notes[0].text.clone();
+    h.state_mut().ui.analysis.note_selected = Some(0);
+    h.state_mut().ui.analysis.focus_note_text = true;
+    h.run_steps(3);
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "the caret is in the note's text");
+    for typed in [" and", " more"] {
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+    }
+    let edited = text(&h);
+    assert!(edited.contains(" and more"), "the typing is in the note: {edited}");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(text(&h), edited, "Escape keeps the typed text");
+    assert!(h.ctx.memory(|m| m.focused()).is_none(), "Escape leaves the text box");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(text(&h), "first", "one undo takes back the whole edit");
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(text(&h), edited, "redo brings the text back");
 }
 
 #[test]

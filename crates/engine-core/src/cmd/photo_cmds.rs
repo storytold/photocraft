@@ -1818,9 +1818,22 @@ fn mask_unselected(sel: &Surface, area: Rect, w: usize, h: usize, rgba: &mut [[f
     true
 }
 
+/// Why Crop and Straighten Photos stops when several layers are selected (#29953); its menu item stays enabled for them.
+/// A group among them was not measured.
+pub(crate) fn several_layers_refusal(s: &Session) -> Result<()> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let layers = st.selected_layers();
+    let group = |id: &photocraft_doc::LayerId| matches!(st.doc.layer(*id).map(|l| &l.content), Some(LayerContent::Group(_)));
+    if layers.len() > 1 && !layers.iter().any(group) {
+        return Err(EngineError::Other("several layers are selected; select one layer to crop its photos".into()));
+    }
+    Ok(())
+}
+
 /// Validate the selected layer, then open cropped scan photos. The source document only loses its selection.
 fn crop_and_straighten(s: &mut Session, _p: &Value) -> Result<Value> {
     crop_ready(s)?;
+    several_layers_refusal(s)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     let fmt = doc.pixel_format();
@@ -1962,6 +1975,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod crop_straighten_active_document_tests;
 #[cfg(test)]
 mod crop_straighten_selection_tests;
+#[cfg(test)]
+mod crop_straighten_two_layers_tests;
 #[cfg(test)]
 mod hdr_ghost_exposure_tests;
 #[cfg(test)]
