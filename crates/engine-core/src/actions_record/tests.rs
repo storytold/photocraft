@@ -97,6 +97,38 @@ fn legacy_numeric_batch_rename_fails_in_an_action_and_still_works_as_a_direct_co
 }
 
 #[test]
+fn recorded_explicit_layer_properties_find_the_same_names_in_another_document() {
+    let mut s = session();
+    new_layer(&mut s, "Copy");
+    let second = new_layer(&mut s, "Copy");
+    let end = new_layer(&mut s, "End");
+    new_layer(&mut s, "Unrelated");
+    s.execute("actions.record", json!({"name": "Dim two"})).unwrap();
+    s.execute("layer.setProps", json!({"layers": [end, second], "opacity": 0.5})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let end = new_layer(&mut s, "End");
+    let first = new_layer(&mut s, "Copy");
+    let spare = new_layer(&mut s, "Spare");
+    let second = new_layer(&mut s, "Copy");
+    let opacity = |s: &Session| [end, second, first, spare].map(|id| s.active().unwrap().doc.layer(LayerId(id)).unwrap().opacity);
+    let before = s.active().unwrap().history.past_len();
+    let played = s.execute("actions.play", json!({"action": "Dim two"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(opacity(&s), [0.5, 0.5, 1.0, 1.0]);
+    assert_eq!(s.active().unwrap().history.past_len(), before + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(opacity(&s), [1.0; 4]);
+
+    // Losing the second occurrence must not redirect the change to the first one or partially edit End.
+    s.execute("layer.renameLayer", json!({"layer": second, "name": "Other"})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Dim two"})).unwrap();
+    assert_eq!(played["failed"]["id"], "layer.setProps", "{played}");
+    assert_eq!(opacity(&s), [1.0; 4]);
+}
+
+#[test]
 fn the_active_layer_is_implicit() {
     let mut s = session();
     let shade = new_layer(&mut s, "Shade");

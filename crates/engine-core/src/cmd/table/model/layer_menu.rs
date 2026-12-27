@@ -270,7 +270,7 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Layer Properties",
             [],
             None,
-            r##"{"layer":id?,"layers":[id,…]|"selectedNonBackground"? (the current selection except the Background, or the listed ids; the same change to each, one step: the Layers panel's controls with several layers selected),"name":str? (one layer only),"visible":bool?,"opacity":0..1?,"fill":0..1?,"blend":"Multiply|…"?,"clipped":bool?,"locked":bool?,"locks":{"transparency","pixels","position","artboard","all":bool}?,"channels":[bool,…]? (Advanced Blending: which colour channels blend, R G B / C M Y K / L a b)}"##,
+            r##"{"layer":id?,"layers":[id|name|{"name":str,"occurrence":n},…]|"selectedNonBackground"? (the current selection except the Background, or the listed layers by id, unique name or zero-based occurrence; the same change to each, one step: the Layers panel's controls with several layers selected),"name":str? (one layer only),"visible":bool?,"opacity":0..1?,"fill":0..1?,"blend":"Multiply|…"?,"clipped":bool?,"locked":bool?,"locks":{"transparency","pixels","position","artboard","all":bool}?,"channels":[bool,…]? (Advanced Blending: which colour channels blend, R G B / C M Y K / L a b)}"##,
             has_layer,
             set_props
         ),
@@ -640,20 +640,22 @@ fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
             if a.len() > limit {
                 return Err(bad("layer.setProps", format!("`layers` allows up to {limit} entries, got {}", a.len())));
             }
+            let names = if a.iter().all(Value::is_u64) { Default::default() } else { crate::layer_multi_cmds::layer_name_index(doc) };
             let mut ids = Vec::with_capacity(a.len());
             let mut seen = HashSet::with_capacity(a.len());
             for v in a {
-                let id = v.as_u64().map(LayerId).ok_or_else(|| bad("layer.setProps", format!("`layers` holds layer ids, got {v}")))?;
-                if doc.layer(id).is_none() {
-                    return Err(EngineError::NoLayer(id));
-                }
+                let id = if let Some(id) = v.as_u64().map(LayerId) {
+                    doc.layer(id).ok_or(EngineError::NoLayer(id))?.id
+                } else {
+                    crate::layer_multi_cmds::named_layer_target("layer.setProps", &names, v)?
+                };
                 if seen.insert(id) {
                     ids.push(id);
                 }
             }
             Ok(ids)
         }
-        Some(v) => Err(bad("layer.setProps", format!("`layers` must be selectedNonBackground or a non-empty list of layer ids, got {v}"))),
+        Some(v) => Err(bad("layer.setProps", format!("`layers` must be selectedNonBackground or a non-empty list of layer ids or names, got {v}"))),
     }
 }
 

@@ -101,7 +101,7 @@ pub fn layers_top_down(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> {
     rows.into_iter().map(|(_, _, layer)| layer.id).collect()
 }
 
-pub(crate) fn rename_name_index(doc: &Document) -> HashMap<&str, Vec<LayerId>> {
+pub(crate) fn layer_name_index(doc: &Document) -> HashMap<&str, Vec<LayerId>> {
     let mut names: HashMap<_, Vec<_>> = HashMap::new();
     for (_, _, layer) in doc.walk() {
         names.entry(layer.name.as_str()).or_default().push(layer.id);
@@ -117,23 +117,27 @@ fn rename_target(doc: &Document, names: &HashMap<&str, Vec<LayerId>>, value: &Va
         }
         return doc.layer(id).map(|layer| layer.id).ok_or(EngineError::NoLayer(id));
     }
+    named_layer_target(ID, names, value)
+}
+
+pub(crate) fn named_layer_target(cmd: &str, names: &HashMap<&str, Vec<LayerId>>, value: &Value) -> Result<LayerId> {
     let (name, occurrence) = match value {
         Value::String(name) => (name.as_str(), None),
         Value::Object(reference) if reference.len() == 2 => {
-            let name = reference.get("name").and_then(Value::as_str).ok_or_else(|| bad(ID, "a layer reference needs a name"))?;
+            let name = reference.get("name").and_then(Value::as_str).ok_or_else(|| bad(cmd, "a layer reference needs a name"))?;
             let occurrence = reference
                 .get("occurrence")
                 .and_then(Value::as_u64)
                 .and_then(|index| usize::try_from(index).ok())
-                .ok_or_else(|| bad(ID, "a layer reference needs a non-negative occurrence"))?;
+                .ok_or_else(|| bad(cmd, "a layer reference needs a non-negative occurrence"))?;
             (name, Some(occurrence))
         }
-        _ => return Err(bad(ID, "`layers` lists layer ids, unique names, or names with occurrences")),
+        _ => return Err(bad(cmd, "`layers` lists layer ids, unique names, or names with occurrences")),
     };
     let matching = names.get(name).map_or(&[][..], Vec::as_slice);
-    let &id = matching.get(occurrence.unwrap_or(0)).ok_or_else(|| bad(ID, format!("no matching layer named {name:?}")))?;
+    let &id = matching.get(occurrence.unwrap_or(0)).ok_or_else(|| bad(cmd, format!("no matching layer named {name:?}")))?;
     if occurrence.is_none() && matching.len() > 1 {
-        return Err(bad(ID, format!("layer name {name:?} is ambiguous")));
+        return Err(bad(cmd, format!("layer name {name:?} is ambiguous")));
     }
     Ok(id)
 }
@@ -151,7 +155,7 @@ pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(Value::Array(list)) => {
             let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-            let names = if list.iter().all(Value::is_u64) { HashMap::new() } else { rename_name_index(doc) };
+            let names = if list.iter().all(Value::is_u64) { HashMap::new() } else { layer_name_index(doc) };
             let mut ids = Vec::with_capacity(list.len());
             let mut seen = HashSet::with_capacity(list.len());
             for v in list {

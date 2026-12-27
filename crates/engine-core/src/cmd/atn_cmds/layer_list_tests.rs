@@ -69,6 +69,25 @@ fn the_layers_list_survives_a_strict_roundtrip() {
     assert_eq!(opacities(&s), [0.5, 0.5]);
 }
 
+#[test]
+fn recorded_explicit_layer_properties_export_as_named_sets() {
+    let (mut s, first, second) = two_layers();
+    // A numeric-looking name is a string, even when it exceeds the Idnt range.
+    s.execute("layer.setProps", json!({"layer": first, "name": "4294967296"})).unwrap();
+    s.execute("actions.record", json!({"name": "Dim two"})).unwrap();
+    s.execute("layer.setProps", json!({"layers": [second, first], "opacity": 0.5})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = &s.actions().list.actions()[0];
+    let (bytes, skipped) = export("S", &[action], &[], false).unwrap();
+    assert_eq!(skipped, []);
+    let imported = import(&bytes).unwrap();
+    assert_eq!(imported.unsupported, []);
+    let steps = &imported.actions[0].steps;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].params["layer"], "Second");
+    assert_eq!(steps[1].params["layer"], "4294967296");
+}
+
 /// Import: a Set on a Photoshop layer id (`Idnt`) becomes the id the `layer` param takes.
 #[test]
 fn a_layer_id_reference_imports_as_the_layer_id() {
