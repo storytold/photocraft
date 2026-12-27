@@ -12,12 +12,12 @@ use std::f32::consts::PI;
 
 use crate::photo_util::{par_rows, par_rows2};
 
+use craft::cutout;
 use photocraft_geom::Rect;
 
 use crate::Ctx;
 use crate::artistic::GalleryEffect;
 use crate::artistic::GalleryFilter as F;
-use crate::cutout;
 use crate::fxutil::{box_blur_n, cell_point, gauss_blur_n, gauss_box_radii, rgba, set_rgba};
 use crate::image::Image;
 use crate::noise::hash01;
@@ -495,7 +495,12 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
 }
 
 fn cutout_settings(e: &GalleryEffect) -> cutout::Settings {
-    cutout::Settings { levels: e.get("numberOfLevels").round().clamp(2.0, 8.0) as usize, simplicity: e.get("edgeSimplicity"), fidelity: e.get("edgeFidelity") }
+    cutout::Settings::new(e.get("numberOfLevels").round() as usize, e.get("edgeSimplicity"), e.get("edgeFidelity"))
+}
+
+/// `r` as the Cutout's own rectangle.
+fn cutout_rect(r: Rect) -> cutout::Rect {
+    cutout::Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 /// Halftone Pattern's screen spacing in pixels (about 3.5 at Size 1, 25.5 at 12).
 fn halftone_cell(e: &GalleryEffect) -> f32 {
@@ -663,7 +668,7 @@ impl Prepared {
         for e in effects.get(..last).unwrap_or_default() {
             apply(e, &mut win, ctx);
         }
-        let traced = cutout::trace(&win.c, r, &cutout_settings(effects.get(last)?));
+        let traced = cutout::trace(&win.c, cutout_rect(r), &cutout_settings(effects.get(last)?));
         Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
     }
 
@@ -674,7 +679,7 @@ impl Prepared {
         if w == 0 || h == 0 {
             return src.crop(out);
         }
-        let mut win = Win { r, w, h, c: self.traced.render(r) };
+        let mut win = Win { r, w, h, c: self.traced.render(cutout_rect(r)) };
         for e in &self.rest {
             apply(e, &mut win, ctx);
         }
@@ -729,7 +734,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                 win.c[i] = mix(paper, map(win.c[i], |v| v * 0.88), cov);
             }
         }
-        F::Cutout => win.c = cutout::trace(&win.c, win.r, &cutout_settings(e)).render(win.r),
+        F::Cutout => win.c = cutout::trace(&win.c, cutout_rect(win.r), &cutout_settings(e)).render(cutout_rect(win.r)),
         F::DryBrush | F::Fresco => {
             let fresco = e.filter == F::Fresco;
             kuwahara(win, 1 + g("brushSize") as usize);
