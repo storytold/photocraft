@@ -164,6 +164,19 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
     rows.iter_mut().find(|r| r.command.id == id)
 }
 
+/// Layer › Layer Mask's last two entries say in one word what a pick does to the active layer's mask; without one they
+/// read Enable and Unlink, greyed (#30526). The Layers panel's menus keep their longer labels.
+fn name_layer_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
+    let mask = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.mask.as_ref());
+    let enable = if mask.is_some_and(|m| m.enabled) { tl_en!("Disable") } else { tl_en!("Enable") };
+    let link = if mask.is_none_or(|m| m.linked) { tl_en!("Unlink") } else { tl_en!("Link") };
+    for (id, label) in [("layer.layerMask.enabled", enable), ("layer.layerMask.linked", link)] {
+        if let Some(item) = find(rows, id) {
+            item.label = label.into();
+        }
+    }
+}
+
 /// Layer › Vector Mask names what a pick does to the active layer's mask; without one it reads Enable and Unlink,
 /// greyed (#27091).
 fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
@@ -175,6 +188,17 @@ fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
             item.label = label.into();
             item.enabled = item.enabled && vector_mask.is_some();
         }
+    }
+}
+
+/// Layer › Video Layers › Hide Altered Video reads Show Altered Video while the active video layer hides its altered
+/// frames (#30676).
+fn name_altered_video_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)));
+    if layer.and_then(|l| l.video.as_ref()).is_some_and(|video| !video.show_altered)
+        && let Some(item) = find(rows, "layer.videoLayers.showAlteredVideo")
+    {
+        item.label = tl_en!("Show Altered Video").into();
     }
 }
 
@@ -213,8 +237,9 @@ fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option
 }
 
 pub(super) fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
-    // A View › Show item that is on while Extras hides it draws the dash in place of its check (#18536).
-    if crate::view_cmds::show_dashed(app, id) {
+    // A View › Show item that is on while Extras hides it draws the dash in place of its check (#18536), and so does a
+    // Type › OpenType item that is on in only some of the selected type layers (#32341).
+    if crate::view_cmds::show_dashed(app, id) || crate::view_cmds::opentype_dashed(app, id) {
         row = row.kind(ItemKind::Mixed);
     } else if let Some(on) = checked(app, id) {
         // While View › Snap is off, a checked Snap To target shows the mixed dash instead of a check (#19608).
@@ -314,12 +339,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         }
     }
     crate::plugin_ui::rows(app, &mut rows);
-    if let Some(mask) = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.mask.as_ref())
-        && let Some(item) = find(&mut rows, "layer.layerMask.enabled")
-    {
-        item.label = crate::layer_menu_ui::mask_toggle_label(mask.enabled).into();
-    }
+    name_layer_mask_rows(app, &mut rows);
     name_vector_mask_rows(app, &mut rows);
+    name_altered_video_row(app, &mut rows);
     // Layer › Merge Layers reads Merge Group with just a group selected, as in Photoshop (#3832).
     if let Some(st) = app.session.active()
         && st.selected_layers().len() <= 1
@@ -397,7 +419,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Window › Workspace: saved workspaces form a block above the presets, by name, checked while current.
     let set = &app.workspaces.set;
     if !set.saved.is_empty()
-        && let Some(first) = rows.iter().position(|i| i.command.id == "window.workspace.essentials")
+        && let Some(first) = rows.iter().position(|i| i.path == ["Window", "Workspace"])
     {
         let wp = ["Window", "Workspace"];
         let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
@@ -741,7 +763,7 @@ fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
 /// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
 /// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
 /// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
-/// for a font that offers none of its features to the text's language.
+/// for a font that offers none of its features to the text.
 fn opentype_submenu_availability(bar: &mut MenuBar) {
     let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type") else { return };
     for node in &mut menu.children {
@@ -785,6 +807,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     app.ui.recent_files.len().hash(&mut hasher);
     for workspace in &app.workspaces.set.saved {
         workspace.id.hash(&mut hasher);
+        // Replacing a workspace can change the case of its name and keeps its id.
+        workspace.name.hash(&mut hasher);
     }
     photocraft_plugins::registry::revision().hash(&mut hasher);
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
@@ -913,6 +937,10 @@ mod quick_mask_shortcut_text_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "show_all_menu_items_tests.rs"]
 mod show_all_menu_items_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_labels_tests.rs"]
+mod layer_mask_labels_tests;
 
 /// The format Quick Export's menu item names. The web downloads a PNG whatever the format preference is
 /// and, through the Export As path it takes, never a palette PNG, so its label is always PNG; desktop

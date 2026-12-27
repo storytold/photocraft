@@ -432,8 +432,12 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if let Some(r) = crate::tool_reset::invoke(app, id, params) {
         return Some(r);
     }
-    // A filter on a type layer asks to rasterize it first (#4303).
+    // A filter on a type layer asks to rasterize it first (#4303); Last Filter mostly does it without asking (#30213).
     if let Some(r) = crate::rasterize_prompt::intercept_filter(app, id, params) {
+        return Some(r);
+    }
+    // So does the pin warp (#29675).
+    if let Some(r) = crate::rasterize_prompt::intercept_pin_warp(app, id, params) {
         return Some(r);
     }
     // A pending Pen anchor is gesture state; Edit › Undo must match the keyboard. Undo back to
@@ -1102,6 +1106,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         // Photoshop's "Select and Mask…" is the engine's select.refineEdge.
         // Select › Color Range… from the menu: the dialog (with params: the engine directly).
         "select.colorRange" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            if let Some(why) = app.session.disabled_reason(id) {
+                return Err(disabled(why));
+            }
             crate::color_range_ui::open(app).map(dialog_reply).map_err(EngineError::Other)
         }
         // Layer › New Fill Layer › Pattern… from the menu: the Pattern Fill dialog (with params:
@@ -1420,7 +1427,14 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                     target[key] = value.clone();
                 }
             }
-            let reply = app.run(id, target)?;
+            let locked = (id.starts_with("type.antiAlias.") || id.starts_with("type.openType."))
+                && params.as_object().is_none_or(|object| object.is_empty())
+                && only_locked_type_layer_selected(app);
+            let result = app.run(id, target);
+            if locked && result.is_err() {
+                crate::dialogs::alerts::alert(app, tl!("Could not use the type tool because the layer is locked."));
+            }
+            let reply = result?;
             // As the first change of an edit it opens the edit's one history state (#32317, #32352).
             if id.starts_with("type.antiAlias.") || id.starts_with("type.orientation.") {
                 crate::type_tool::name_edit_history(app);
@@ -1475,6 +1489,15 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => Some(paste_into_type_edit(app, ctx)),
         _ => None,
     }
+}
+
+/// Whether a type layer under its own Lock All is the whole layer selection, which Type › Anti-Alias and Type › OpenType
+/// answer with an alert (#32315, #32345). Several selected layers, a lock held by a group and a running text edit are
+/// not measured and keep the status text alone.
+fn only_locked_type_layer_selected(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active().filter(|_| app.ui.text_edit.is_none()) else { return false };
+    let [id] = st.selected_layers() else { return false };
+    st.doc.layer(*id).is_some_and(|layer| layer.locks.all && matches!(layer.content, photocraft_doc::LayerContent::Text(_)))
 }
 
 /// Commands already dispatched to the edited text or selected Type layers, rather than the
@@ -1675,6 +1698,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         // Flatten Image with a hidden layer asks before it discards it (#30584).
         flatten if crate::dialogs::flatten_hidden_alert::asks(app, flatten, params) => {
             crate::dialogs::flatten_hidden_alert::open(app).map(|id| Ok(dialog_reply(id)))
+        }
+        // Convert for Smart Filters first says what it does to the layer (#30216).
+        convert if crate::dialogs::convert_smart_filters_info::asks(app, convert, params) => {
+            crate::dialogs::convert_smart_filters_info::open(app).map(|id| Ok(dialog_reply(id)))
         }
         // Edit › Purge asks before it deletes the clipboard or the histories (#29699).
         "edit.purge.clipboard" | "edit.purge.histories" | "edit.purge.all" => {

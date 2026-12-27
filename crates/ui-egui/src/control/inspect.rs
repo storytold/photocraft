@@ -2,6 +2,7 @@ use super::{PhotocraftApp, Tool, Value, json};
 use crate::app::framework::SourceStates;
 use crate::canvas_tool_menu::{CanvasToolMenu, MenuKind};
 use craft::ui::contract::Entry;
+use craft::ui::dialog::{StackDialog as _, StandardPrompt};
 use craft::ui::menu::PanelRow;
 
 /// One row of a menu as `ui.inspect` lists it: a separator, a heading, or an item with its id.
@@ -158,6 +159,17 @@ fn notices(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     Value::Array(all)
 }
 
+/// Adds the open prompt's `title`, `message` and `paragraphs`, as it shows them, to its entry in `dialogs`.
+fn describe_prompt(app: &PhotocraftApp, dialogs: &mut Value) {
+    let Some(prompt) = app.framework.dialogs.get::<StandardPrompt>() else { return };
+    let id = prompt.id().value().to_string();
+    let Some(entry) = dialogs.as_array_mut().and_then(|list| list.iter_mut().find(|dialog| dialog["id"] == id.as_str())) else { return };
+    let host = app.framework.host();
+    entry["title"] = json!(prompt.shown_title(host));
+    entry["message"] = json!(prompt.shown_message(host));
+    entry["paragraphs"] = json!(prompt.shown_paragraphs(host));
+}
+
 /// Snapshot of everything on screen, addressable by id.
 pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     let screen = ctx.content_rect();
@@ -168,6 +180,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // The framework host's dialogs in their one stack order (top last).
     let mut dialogs = craft::automation::dialogs::inspect(&app.framework.dialogs);
     crate::layer_style::describe_params(app, &mut dialogs);
+    describe_prompt(app, &mut dialogs);
     crate::discard_ui::describe(app, &mut dialogs);
     if let (Some(find), Some(dialogs)) = (crate::dialogs::find_replace_ui::inspect(app), dialogs.as_array_mut()) {
         dialogs.insert(0, find);
