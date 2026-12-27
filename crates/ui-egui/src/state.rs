@@ -629,6 +629,12 @@ pub struct UiState {
     /// Whether `selected_path` "layer" is a saved path called that and not the active layer's own path (#23869).
     #[serde(default)]
     pub selected_path_saved: bool,
+    /// Per open document (by its source, so a document closed and opened again under its id takes
+    /// nothing), its Work Path right after a shape tool drew into it, and the index of that shape's
+    /// first subpath (#33967): while the path is still that one, Fill Subpath… and Stroke Subpath… act
+    /// on that shape.
+    #[serde(skip)]
+    pub(crate) drawn_work_paths: HashMap<u64, (photocraft_doc::vector::Path, usize)>,
     /// The document and Work Path deselected by making a selection from it with the Pen or Path
     /// Selection tool (#6079): the canvas hides that path until a path is selected again or the
     /// Work Path changes.
@@ -963,6 +969,7 @@ impl Default for UiState {
             type_path_geometry_cache: Default::default(),
             selected_path: None,
             selected_path_saved: false,
+            drawn_work_paths: HashMap::new(),
             hidden_work_path: None,
             drawn_work_path: None,
             put_away_shape: None,
