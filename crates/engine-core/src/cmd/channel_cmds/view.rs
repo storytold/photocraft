@@ -616,10 +616,11 @@ pub(crate) fn activate_colors_after_delete(s: &mut Session, before: Option<(u64,
 /// the step brings `before`'s view back, redoing it targets the mask again. Quick Mask stays on, as measured; a colour or
 /// spot channel stays the target, which is not measured.
 pub(crate) fn target_new_mask_over_alpha(s: &mut Session, before: Option<(u64, ChannelView)>) {
-    if !s.active().is_some_and(|st| st.doc.quick_mask.is_none() && st.channel_view.targets_alpha_swatches(&st.doc)) {
+    let Some(st) = s.active_mut() else { return };
+    let alpha = matches!(st.channel_view.target, ChannelTarget::Alpha(i) if st.doc.channels.get(i).is_some_and(|c| c.spot.is_none()));
+    if !alpha || st.doc.quick_mask.is_some() {
         return;
     }
-    let Some(st) = s.active_mut() else { return };
     let mask = match st.active_layer.and_then(|id| st.doc.layer(id)) {
         Some(layer) if layer.mask.is_some() => ChannelTarget::LayerMask,
         Some(layer) if layer.vector_mask.is_some() => ChannelTarget::VectorMask,
