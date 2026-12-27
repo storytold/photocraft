@@ -2074,7 +2074,7 @@ exports above that budget are refused before point conversion. No renderer perfo
 The budget covers adapter mapping and playback; input parsing and generic export copies remain outside it.
 Malformed settings, unknown keys, nonfinite values, and curves whose order or points the native
 renderer would change remain complete kept steps. Export refuses unrepresentable native options
-and mask targets. The native Shear renderer and its ordinary command behavior are unchanged.
+and mask targets. A recorded curve is drawn like the same `points` of the command.
 
 | Key | String ID | Type | Unit | Default | Allowed |
 |---|---|---|---|---|---|
