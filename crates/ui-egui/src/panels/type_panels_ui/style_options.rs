@@ -313,6 +313,28 @@ pub(super) fn switch_boxes_back(pending: &mut Value, before: &Value, opening: &V
     }
 }
 
+/// The `features` list an edit of `style`, an entry of the style list, starts from: its own as stored, or else what a
+/// paragraph style inherits.
+pub(super) fn feature_source(style: &Value, paragraph: bool) -> Value {
+    let own = &style[if paragraph { "characterAttrs" } else { "attrs" }]["features"];
+    if paragraph && own.is_null() { style["resolved"]["character"]["features"].clone() } else { own.clone() }
+}
+
+/// The list `now` with the changes that lead from the list `before` to `pending`.
+pub(super) fn merged_features(pending: &Value, before: &Value, now: &Value) -> Value {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let (pending, before, mut merged) = (list(pending), list(before), list(now));
+    let of = |list: &[Value], tag: &Value| list.iter().position(|feature| feature["tag"] == *tag);
+    merged.retain(|feature| of(&before, &feature["tag"]).is_none() || of(&pending, &feature["tag"]).is_some());
+    for feature in pending.iter().filter(|feature| !before.contains(feature)) {
+        match of(&merged, &feature["tag"]) {
+            Some(at) => merged[at].clone_from(feature),
+            None => merged.push(feature.clone()),
+        }
+    }
+    json!(merged)
+}
+
 /// The attributes that switch the OpenType feature `tag` in a style whose features are those of `attrs`: a character
 /// style's own attributes, or what a paragraph style results in. The command replaces `features` as a whole, so the
 /// list keeps its other entries as they are, also one this build can't read; off is stored as 0. The first entry of a tag is the switch ([`feature_on`]).
@@ -382,8 +404,7 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
             }))
         }
         StyleOptionsChange::Character(CharacterChange::OpenType { tag, on, .. }) => {
-            let attrs = if paragraph { &style["resolved"]["character"] } else { &style["attrs"] };
-            Some(Edit::Set(json!({ "attrs": feature_attrs(attrs, tag, *on) })))
+            Some(Edit::Set(json!({ "attrs": feature_attrs(&json!({ "features": feature_source(style, paragraph) }), tag, *on) })))
         }
         // The command stores a number as `kerning` and `kern`. Metrics and Optical add `kern` to the pairs, so they store
         // 0: without it the number of a paragraph style below would still space the text.

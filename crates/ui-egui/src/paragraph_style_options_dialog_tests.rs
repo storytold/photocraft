@@ -92,7 +92,6 @@ fn ok_is_one_step_and_stores_only_what_changed() {
     assert_eq!(state(&h, layer), before);
 }
 
-/// Basic Paragraph sets no colour itself: the picker starts from the one it results in, and keeps its name.
 /// A command that changes the style or Basic Paragraph while the dialog is open: OK keeps what it did, and a value typed
 /// then is compared with what the style inherits now.
 #[test]
@@ -117,6 +116,7 @@ fn an_edit_from_outside_stays_and_new_values_are_compared_with_it() {
     assert_eq!((&own["underline"], own["tracking"].as_f64()), (&json!(true), Some(0.0)));
 }
 
+/// Basic Paragraph sets no colour itself: the picker starts from the one it results in, and keeps its name.
 #[test]
 fn the_colour_of_basic_paragraph_is_pending_until_ok() {
     let (mut h, layer, _) = window(true);

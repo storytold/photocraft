@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::color_picker::{self, Kind};
-use super::style_options::{Edit, edit_of, option_values, switch_boxes_back};
+use super::style_options::{Edit, edit_of, feature_source, merged_features, option_values, switch_boxes_back};
 use crate::PhotocraftApp;
 use crate::type_tool::FontSourceState;
 
@@ -175,15 +175,13 @@ impl StackDialog for NameAlert {
 pub(crate) struct TextStyleOptionsDialog {
     kind: Kind,
     document: DocId,
-    /// The document's styles, which the pending style is resolved against: those of `revision`, the edited style as the
-    /// dialog opened.
+    /// The document's styles as of `revision`, which the pending style is resolved against.
     styles: TextStyles,
     /// The document's revision `styles` is from.
     revision: u64,
-    /// The history state the dialog opened on, and the ids of the states there were then ([`replaced`]).
-    opened_at: u64,
-    opened_rows: Vec<u64>,
-    /// The style as the dialog opened: what Reset brings back. A character style is held as one without paragraph
+    /// The history state `styles` is from ([`replaced`]).
+    state: u64,
+    /// The style as the document has it: what Reset brings back. A character style is held as one without paragraph
     /// attributes.
     opening: ParagraphStyleDef,
     /// The style as edited so far.
@@ -251,9 +249,15 @@ fn edited(styles: &TextStyles, kind: Kind, pending: &ParagraphStyleDef, mut para
     Ok(style_of(&edited, kind, pending.id).unwrap_or_else(|| pending.clone()))
 }
 
+/// The keys that make up one value with `key`: the kerning and its number, the parts of a font.
+fn one_value(key: &str) -> &'static [&'static str] {
+    const VALUES: [&[&str]; 2] = [&["kerning", "kern"], &["font_family", "font_style", "postscript_name", "weight", "italic"]];
+    VALUES.into_iter().find(|keys| keys.contains(&key)).unwrap_or_default()
+}
+
 /// Applies one edit of a field to `pending`. A paragraph style's fields have no include check, so an attribute the style
-/// did not set at the opening is one only while it differs from the value the dialog opened with (`styles`). The two
-/// keys of the kerning count as one.
+/// did not set at the opening is one only while it differs from the value the dialog opened with (`styles`). Keys that
+/// are [`one_value`] count together: half of them would mix with a later change of Basic Paragraph.
 fn edit(styles: &TextStyles, kind: Kind, pending: &mut ParagraphStyleDef, params: Value) -> Result<(), String> {
     let mut next = edited(styles, kind, pending, params)?;
     // A character style's own list: a box switched off and on again gets its alternate back as well.
@@ -270,13 +274,9 @@ fn edit(styles: &TextStyles, kind: Kind, pending: &mut ParagraphStyleDef, params
         if let Some(features) = next.char_attrs.get_mut("features") {
             switch_boxes_back(features, &entry(styles, kind, pending)["resolved"]["character"], before, true);
         }
-        // `kerning` and `kern` are one value: half of it would mix with a later change of Basic Paragraph.
-        let kerning = ["kerning", "kern"];
-        let new_kerning = kerning.iter().any(|key| next.char_attrs.get(*key).is_some_and(|value| !same(before.get(key), value)));
-        next.char_attrs.retain(|key, value| {
-            let changed = if kerning.contains(&key.as_str()) { new_kerning } else { !same(before.get(key), value) };
-            opening.char_attrs.contains_key(key) || changed
-        });
+        let own = next.char_attrs.clone();
+        let changed = |key: &str| own.get(key).is_some_and(|value| !same(before.get(key), value));
+        next.char_attrs.retain(|key, _| opening.char_attrs.contains_key(key) || changed(key) || one_value(key).iter().any(|key| changed(key)));
         next.para_attrs.retain(|key, value| opening.para_attrs.contains_key(key) || !same(resolved["paragraph"].get(key), value));
     }
     *pending = next;
@@ -576,8 +576,7 @@ pub(crate) fn open_kind(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<
     let opening = style_of(&styles, kind, id).ok_or("the style is gone")?;
     let dialog = TextStyleOptionsDialog {
         kind,
-        opened_at: st.history.current_id(),
-        opened_rows: st.history.row_ids().collect(),
+        state: st.history.current_id(),
         revision: st.revision,
         document,
         styles,
@@ -604,22 +603,53 @@ pub(super) fn holds(app: &PhotocraftApp, kind: Kind, document: DocId, style: u32
 }
 
 /// Whether another style took over the id of the style `open` edits: a deleted style's id is given out again. The style
-/// is another one when a history state made since the opening does not have it. Without the state the dialog opened on
-/// (undone and overwritten, or dropped from the history) nothing tells an edited style from another one, so any
-/// difference counts.
+/// is another one when a history state between the one it was read from and the current one does not have it. Without
+/// that state (undone and overwritten, or dropped from the history) nothing tells an edited style from another one, so
+/// any difference counts. Basic Paragraph is always itself.
 fn replaced(st: &DocState, open: &TextStyleOptionsDialog) -> bool {
-    let missing = |styles: &TextStyles| style_of(styles, open.kind, open.style()).is_none();
-    let (mut opening_kept, mut gone) = (false, false);
-    for (row, id) in st.history.row_ids().enumerate() {
-        opening_kept |= id == open.opened_at;
-        gone |= !open.opened_rows.contains(&id) && st.history.row_doc(row, &st.doc).is_some_and(|doc| missing(&doc.text_styles));
+    if open.kind.paragraph() && open.style() == 0 {
+        return false;
     }
-    gone || (!opening_kept && style_of(&st.doc.text_styles, open.kind, open.style()).as_ref() != Some(&open.opening))
+    let of = |styles: &TextStyles| style_of(styles, open.kind, open.style());
+    let (Some(then), Some(now)) = (st.history.row_of(open.state), st.history.row_of(st.history.current_id())) else {
+        return of(&st.doc.text_styles).as_ref() != Some(&open.opening);
+    };
+    (then.min(now)..=then.max(now)).any(|row| st.history.row_doc(row, &st.doc).is_some_and(|doc| of(&doc.text_styles).is_none()))
+}
+
+/// The edits of a draft, from `opening` to `pending` in `before`, on the style as `now` has it.
+fn rebased(kind: Kind, before: &TextStyles, opening: &ParagraphStyleDef, pending: &ParagraphStyleDef, now: &TextStyles) -> Option<ParagraphStyleDef> {
+    let current = style_of(now, kind, pending.id)?;
+    let mut next = current.clone();
+    if pending.name != opening.name {
+        next.name.clone_from(&pending.name);
+    }
+    for (own, from, to) in [(&mut next.char_attrs, &opening.char_attrs, &pending.char_attrs), (&mut next.para_attrs, &opening.para_attrs, &pending.para_attrs)]
+    {
+        let keys: std::collections::BTreeSet<&String> = from.keys().chain(to.keys()).collect();
+        for key in keys.into_iter().filter(|key| one_value(key).iter().any(|key| from.get(*key) != to.get(*key)) || from.get(*key) != to.get(*key)) {
+            match to.get(key) {
+                Some(value) => own.insert(key.clone(), value.clone()),
+                None => own.remove(key),
+            };
+        }
+    }
+    if pending.char_attrs.get("features") != opening.char_attrs.get("features")
+        && let Some(features) = pending.char_attrs.get("features")
+    {
+        let merged = merged_features(
+            features,
+            &feature_source(&entry(before, kind, opening), kind.paragraph()),
+            &feature_source(&entry(now, kind, &current), kind.paragraph()),
+        );
+        next.char_attrs.insert("features".into(), merged);
+    }
+    Some(next)
 }
 
 /// Once per pass before the host runs: hands the dialog the font picker's settings and the type unit, or cancels it
 /// when its document is no longer the active one or its style is gone or another one has its id. After a change from
-/// outside the edits stay, over the document's styles as they are now.
+/// outside the edits stay, on the document's styles as they are now.
 pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some((kind, document, style)) = current(app).map(|open| (open.kind, open.document, open.style())) else { return };
     if !holds(app, kind, document, style) {
@@ -632,9 +662,10 @@ pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
             app.framework.dialogs.cancel_by_id(ctx, dialog_id(key(kind)));
             return;
         }
-        let (styles, revision) = (with_style(&without_records(&st.doc.text_styles), kind, &open.opening), st.revision);
-        if let Some(open) = app.framework.dialogs.get_mut::<TextStyleOptionsDialog>() {
-            (open.styles, open.revision) = (styles, revision);
+        let (revision, state, styles) = (st.revision, st.history.current_id(), without_records(&st.doc.text_styles));
+        let draft = rebased(kind, &open.styles, &open.opening, &open.pending, &styles).zip(style_of(&styles, kind, style));
+        if let (Some((pending, opening)), Some(open)) = (draft, app.framework.dialogs.get_mut::<TextStyleOptionsDialog>()) {
+            (open.revision, open.state, open.styles, open.pending, open.opening) = (revision, state, styles, pending, opening);
         }
     }
     let (fonts, unit) = (crate::type_tool::font_state(app), crate::type_tool::doc_unit(app));

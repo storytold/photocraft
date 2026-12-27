@@ -170,7 +170,7 @@ fn shown(app: &PhotocraftApp) -> Option<(DocId, bool, Value)> {
         let color = app.framework.dialogs.get_by_id::<ColorPickerDialog>(t.dialog)?.current()?.color;
         // With Preview off the canvas has the document's colour, not the pending one the picker opened on.
         let hidden = options_dialog::current(app).is_some_and(|open| !open.previews());
-        let under = if hidden { app.session.active().and_then(|st| self::color(&st.doc, t.kind, t.id).ok()) } else { None };
+        let under = if hidden { app.session.active().and_then(|st| self::color(&st.doc.text_styles, t.kind, t.id).ok()) } else { None };
         let same = if hidden { under.is_some_and(|c| t.domain.same_rgb(color, Srgba::from_rgb_array(c.to_rgb()))) } else { t.domain.same_rgb(color, t.color) };
         (!same).then(|| (t, t.color_params(color)))
     });

@@ -138,3 +138,28 @@ fn boxes_switched_back_store_nothing_and_kerning_is_stored_with_its_number() {
     assert_eq!((&stored["kerning"], &stored["kern"]), (&json!("Off"), &json!(60.0)));
     assert_eq!(stored["features"], set["features"]);
 }
+
+/// A command sets features while the options are open, on the style itself or on Basic Paragraph: a box switched before
+/// or after it changes its own feature only.
+#[test]
+fn a_box_keeps_the_features_a_command_set_meanwhile() {
+    for on_basic in [false, true] {
+        for box_first in [false, true] {
+            let (mut h, _, style) = window(true, json!({"size": 20}));
+            open(&mut h, style);
+            page(&mut h, PAGES[2]);
+            if box_first {
+                click(&mut h, Role::CheckBox, "Fractions");
+            }
+            let id = if on_basic { 0 } else { style };
+            h.state_mut().run("type.paragraphStyle.set", json!({"id": id, "attrs": {"features": [{"tag": "ss01", "value": 1}]}})).unwrap();
+            h.run_steps(4);
+            if !box_first {
+                click(&mut h, Role::CheckBox, "Fractions");
+            }
+            click(&mut h, Role::Button, "OK");
+            let expected = json!([{"tag": "ss01", "value": 1}, {"tag": "frac", "value": 1}]);
+            assert_eq!(stored(&h)["features"], expected, "on Basic Paragraph: {on_basic}, box first: {box_first}");
+        }
+    }
+}

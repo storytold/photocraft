@@ -179,6 +179,29 @@ fn a_style_that_takes_over_the_id_gets_no_draft() {
     }
 }
 
+/// History can jump from a style to one that had its id before, in one step and in both directions.
+#[test]
+fn a_jump_in_the_history_to_another_style_of_the_id_closes_the_options() {
+    let ctx = egui::Context::default();
+    for kind in [Kind::Character, Kind::Paragraph] {
+        let (mut app, id) = fixture(kind, 8);
+        let past = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+        let first = past(&app);
+        app.run(&format!("type.{}Style.delete", kind.name()), json!({"id": id})).unwrap();
+        let new = app.run(&format!("type.{}Style.new", kind.name()), json!({"fromSelection": false})).unwrap();
+        assert_eq!(new["id"], id, "the id is given out again");
+        let second = past(&app);
+        for target in [first, second] {
+            options_dialog::open_kind(&mut app, kind, id).unwrap();
+            app.run("history.selectState", json!({"state": target})).unwrap();
+            assert_eq!(past(&app), target, "the jump");
+            options_dialog::check(&mut app, &ctx);
+            crate::dialogs::take_results(&mut app, &ctx);
+            assert!(options_dialog::current(&app).is_none(), "{} to {target}", kind.name());
+        }
+    }
+}
+
 #[test]
 fn inherited_colors_and_invalid_open_requests_are_atomic() {
     let (mut app, _) = fixture(Kind::Character, 8);
