@@ -34,6 +34,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for (name, old, new) in
                 [("expand", old_expand as Op, expand as Op), ("contract", old_contract as Op, contract as Op), ("border", old_border as Op, border as Op)]
             {
+                // Whole Border widths up to 20 px no longer follow the old formula (#26935).
+                let r = if name == "border" && r <= 20.0 { r + 0.5 } else { r };
                 let mut timings = [0.0; 2];
                 let expected = old(&m, w, h, r);
                 if new(&m, w, h, r) != expected {

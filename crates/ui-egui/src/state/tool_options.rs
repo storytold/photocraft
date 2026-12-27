@@ -307,11 +307,32 @@ pub struct WarpGuideOptions {
     pub density: f32,
     /// Auto / Always / Never Show Guides.
     pub show: WarpGuideShow,
+    /// The last mode used other than Always: Toggle Guides swaps between it and Always (#28970).
+    pub other: WarpGuideShow,
+}
+
+impl WarpGuideOptions {
+    /// Picks a Show Guides mode, remembering the one it leaves for [`Self::toggle`].
+    pub fn set_show(&mut self, show: WarpGuideShow) {
+        if self.show != WarpGuideShow::Always {
+            self.other = self.show;
+        }
+        self.show = show;
+    }
+
+    /// Toggle Guides: Always becomes the last other mode, any other mode becomes Always.
+    pub fn toggle(&mut self) {
+        self.set_show(match (self.show, self.other) {
+            (WarpGuideShow::Always, WarpGuideShow::Never) => WarpGuideShow::Never,
+            (WarpGuideShow::Always, _) => WarpGuideShow::Auto,
+            _ => WarpGuideShow::Always,
+        });
+    }
 }
 
 impl Default for WarpGuideOptions {
     fn default() -> Self {
-        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always }
+        WarpGuideOptions { color: WarpGuideColor::Default, opacity: 70.0, density: 2.0, show: WarpGuideShow::Always, other: WarpGuideShow::Auto }
     }
 }
 /// The Remove tool's overlay colour on a fresh start, whatever the theme: pink, #EC5AAA (measured, #17078).
@@ -320,12 +341,37 @@ pub const REMOVE_OVERLAY_COLOR: [f32; 3] = [236.0 / 255.0, 90.0 / 255.0, 170.0 /
 /// The Remove tool's overlay opacity on a fresh start, in percent (measured, #17078).
 pub const REMOVE_OVERLAY_OPACITY: f32 = 50.0;
 
+/// A colour of new type set by a tool preset (#31825). It holds while the foreground colour is the one it was set
+/// over: a new foreground colour is the colour of new type again.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, PlainData)]
+pub struct TypeColor {
+    pub color: [f32; 4],
+    pub foreground: [f32; 4],
+}
+
 /// Options-bar state for tools (Photoshop keeps these per tool).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
 #[serde(default)]
 pub struct ToolOptions {
-    pub tolerance: f32,
-    pub contiguous: bool,
+    /// Magic Wand: its own Tolerance, Contiguous and Anti-alias (#27099). The Paint Bucket and the
+    /// Magic Eraser have theirs below. Older settings shared one `tolerance`, `contiguous` and
+    /// `anti_alias`; `tool_memory::upgrade` hands those to every tool that used them.
+    pub magic_wand_tolerance: f32,
+    pub magic_wand_contiguous: bool,
+    pub magic_wand_anti_alias: bool,
+    /// Paint Bucket: its own Tolerance, Contiguous and Anti-alias (#27099).
+    pub bucket_tolerance: f32,
+    pub bucket_contiguous: bool,
+    pub bucket_anti_alias: bool,
+    /// Magic Eraser: its own Tolerance, Contiguous and Anti-alias (#27099).
+    pub magic_eraser_tolerance: f32,
+    pub magic_eraser_contiguous: bool,
+    pub magic_eraser_anti_alias: bool,
+    /// Anti-alias of Outline Fill, and of the selections of the tools whose bars don't offer it (Patch,
+    /// Content-Aware Move). The marquees and lassos have their own ([`Self::selection_anti_alias`]).
+    /// Stored under a new key, so the `anti_alias` or `selection_anti_alias` of an older file is known
+    /// to be from when the marquees and lassos shared it.
+    #[serde(rename = "shared_anti_alias")]
     pub anti_alias: bool,
     /// Sample All Layers, kept per tool as in Photoshop (#5524). Stored under a new key, so the
     /// single shared `sample_all_layers` of older preferences is ignored on load.
@@ -333,6 +379,12 @@ pub struct ToolOptions {
     /// Non-default selection operations by stable tool ID. Missing entries start in New mode.
     #[plain_data(assume = "a map of owned tool names and integers has no interior mutability")]
     pub(crate) selection_modes: BTreeMap<String, u8>,
+    /// The marquees' and lassos' own Feather by stable tool ID. Missing entries are 0 px.
+    #[plain_data(assume = "a map of owned tool names and numbers has no interior mutability")]
+    pub(crate) selection_feather: BTreeMap<String, f32>,
+    /// The marquees' and lassos' own Anti-alias by stable tool ID. Missing entries are on.
+    #[plain_data(assume = "a map of owned tool names and booleans has no interior mutability")]
+    pub(crate) selection_anti_aliases: BTreeMap<String, bool>,
     /// Object Selection › Object Finder: hovering highlights the object a click selects (#4087).
     pub object_finder: bool,
     /// Object Selection › gear › Object Subtract; stored only, today's subtract behaviour is unchanged (#12857).
@@ -395,7 +447,6 @@ pub struct ToolOptions {
     /// adjustment layer sets it once and a pick in the dropdown sticks.
     #[serde(skip)]
     pub adjustment_brush_followed: Option<u64>,
-    pub feather: f32,
     /// linear | radial | angle | reflected | diamond
     pub gradient_style: String,
     pub gradient_reverse: bool,
@@ -467,6 +518,8 @@ pub struct ToolOptions {
     #[serde(default)]
     #[plain_data(assume = "a JSON map of owned values: no interior mutability")]
     pub type_style_defaults: serde_json::Map<String, serde_json::Value>,
+    /// Type tool: the colour of new type a tool preset set; `None`: the foreground colour.
+    pub type_color: Option<TypeColor>,
     /// Type tool: paragraph direction of new type, "auto" (from the first strong character),
     /// "ltr" or "rtl" (TYPE-218-2).
     pub type_direction: String,
@@ -503,6 +556,8 @@ pub struct ToolOptions {
     pub healing_pattern: String,
     /// Spot Healing: contentAware | createTexture | proximityMatch
     pub spot_type: String,
+    /// Spot Healing blend mode, including Replace. Passed to the stroke as a tool option.
+    pub spot_mode: String,
     /// Patch: source (repair the selection) | destination (repair where it is dragged).
     pub patch_mode: String,
     /// Normal Patch option; the pixel operation is unchanged until its effect is measured.
@@ -640,6 +695,10 @@ pub struct ToolOptions {
     /// path colour and the line thickness.
     #[serde(default)]
     pub path_options: PathOptionsSettings,
+    /// Path Selection › Constrain Path Dragging, off by default (#13279). Reset Tool clears it. It
+    /// only stores its value: what it changes while dragging was not measured.
+    #[serde(default)]
+    pub path_constrain_dragging: bool,
     /// Marquee options bar: "normal" | "fixedRatio" | "fixedSize", with the ratio or size.
     #[serde(default = "default_marquee_style")]
     pub marquee_style: String,
@@ -710,8 +769,8 @@ pub struct ToolOptions {
     /// Perspective Crop's Show Grid.
     #[serde(default = "yes")]
     pub perspective_crop_grid: bool,
-    /// Magic Eraser opacity % (tolerance, anti-alias and contiguous are shared with the Magic Wand
-    /// and Paint Bucket).
+    /// Magic Eraser opacity %. Its Tolerance, Contiguous and Anti-alias are the `magic_eraser_*`
+    /// fields above.
     pub magic_eraser_opacity: f32,
     /// Background Eraser: sampling (continuous | once | backgroundSwatch), limits (discontiguous |
     /// contiguous | findEdges), tolerance % and Protect Foreground Color.
@@ -1001,6 +1060,44 @@ impl ToolOptions {
         }
     }
 
+    /// Tools whose options bars offer Feather.
+    pub(crate) fn has_feather(tool: Tool) -> bool {
+        matches!(tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee) || Self::has_selection_anti_alias(tool)
+    }
+
+    /// Tools that keep an Anti-alias of their own. The single-line marquees are never anti-aliased.
+    pub(crate) fn has_selection_anti_alias(tool: Tool) -> bool {
+        matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso)
+    }
+
+    /// The tool's Feather in px; 0 for a tool without the field.
+    pub(crate) fn feather(&self, tool: Tool) -> f32 {
+        if Self::has_feather(tool) { self.selection_feather.get(tool.id()).copied().unwrap_or_default() } else { 0.0 }
+    }
+
+    pub(crate) fn set_feather(&mut self, tool: Tool, feather: f32) {
+        if feather == 0.0 || !Self::has_feather(tool) {
+            self.selection_feather.remove(tool.id());
+        } else {
+            self.selection_feather.insert(tool.id().into(), feather);
+        }
+    }
+
+    /// The tool's Anti-alias: its own for the marquees and lassos, else the shared one.
+    pub(crate) fn selection_anti_alias(&self, tool: Tool) -> bool {
+        if Self::has_selection_anti_alias(tool) { self.selection_anti_aliases.get(tool.id()).copied().unwrap_or(true) } else { self.anti_alias }
+    }
+
+    pub(crate) fn set_selection_anti_alias(&mut self, tool: Tool, on: bool) {
+        if !Self::has_selection_anti_alias(tool) {
+            self.anti_alias = on;
+        } else if on {
+            self.selection_anti_aliases.remove(tool.id());
+        } else {
+            self.selection_anti_aliases.insert(tool.id().into(), false);
+        }
+    }
+
     /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
     pub fn marquee_height_unit(&self) -> &str {
         self.marquee_height_unit.as_deref().unwrap_or(&self.marquee_unit)
@@ -1010,11 +1107,20 @@ impl ToolOptions {
 impl Default for ToolOptions {
     fn default() -> Self {
         Self {
-            tolerance: 32.0,
-            contiguous: true,
+            magic_wand_tolerance: 32.0,
+            magic_wand_contiguous: true,
+            magic_wand_anti_alias: true,
+            bucket_tolerance: 32.0,
+            bucket_contiguous: true,
+            bucket_anti_alias: true,
+            magic_eraser_tolerance: 32.0,
+            magic_eraser_contiguous: true,
+            magic_eraser_anti_alias: true,
             anti_alias: true,
             sample_all: SampleAllLayers::default(),
             selection_modes: BTreeMap::new(),
+            selection_feather: BTreeMap::new(),
+            selection_anti_aliases: BTreeMap::new(),
             object_finder: true,
             object_subtract: true,
             object_finder_mode: ObjectFinderMode::Auto,
@@ -1037,7 +1143,6 @@ impl Default for ToolOptions {
             adjustment_brush_overlay: false,
             adjustment_brush_choose_object: false,
             adjustment_brush_followed: None,
-            feather: 0.0,
             gradient_style: "linear".into(),
             gradient_reverse: false,
             gradient_dither: true,
@@ -1069,6 +1174,7 @@ impl Default for ToolOptions {
             type_aa: "sharp".into(),
             type_align: "left".into(),
             type_style_defaults: serde_json::Map::new(),
+            type_color: None,
             type_direction: "auto".into(),
             clone_aligned: true,
             healing_aligned: false,
@@ -1083,6 +1189,7 @@ impl Default for ToolOptions {
             healing_source: "sampled".into(),
             healing_pattern: String::new(),
             spot_type: "contentAware".into(),
+            spot_mode: "normal".into(),
             patch_mode: "source".into(),
             patch_transparent: false,
             patch_diffusion: 5.0,
@@ -1144,6 +1251,7 @@ impl Default for ToolOptions {
             curve_fit: default_curve_fit(),
             pen_auto_add_delete: true,
             path_options: PathOptionsSettings::default(),
+            path_constrain_dragging: false,
             marquee_style: default_marquee_style(),
             marquee_width: 1.0,
             marquee_height: 1.0,
