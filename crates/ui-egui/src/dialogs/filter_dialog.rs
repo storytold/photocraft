@@ -1386,7 +1386,7 @@ fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)
     }
 }
 
-/// Whether `command`'s dialog words its range alerts with [`range_alert`].
+/// Whether `command`'s dialog words its range alerts with [`rows_range_alert`].
 pub(crate) fn words_range_alerts(command: &str) -> bool {
     !range_rows(command).is_empty()
 }
@@ -1420,7 +1420,7 @@ pub(crate) fn rows_in_hand(ctx: &egui::Context, dialog: DialogId, edited: Vec<St
 /// The range alert of a dialog of [`range_rows`] about one of the rows `edited` ([`rows_in_hand`]). When the closest value
 /// was there already no row changed, and the one at a limit is meant. `None` keeps the form's alert, also when two rows
 /// could be meant.
-pub(crate) fn range_alert(env: &Env, command: &str, fields: &DialogFields, edited: &[String]) -> Option<craft::ui::dialog::Alert<'static>> {
+pub(crate) fn rows_range_alert(env: &Env, command: &str, fields: &DialogFields, edited: &[String]) -> Option<craft::ui::dialog::Alert<'static>> {
     let number = |key: &str| fields.number(key).or_else(|| fields.int(key).map(|n| n as f64));
     let meant = |key: &str, [low, high]: [f64; 2]| {
         if edited.is_empty() { number(key).is_some_and(|n| n <= low || n >= high) } else { edited.iter().any(|row| row == key) }
