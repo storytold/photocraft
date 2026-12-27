@@ -95,3 +95,29 @@ fn on_macos_the_greyed_rows_keep_no_key_equivalent_while_type_is_edited() {
     h.state_mut().ui.text_edit = None;
     assert_eq!(keys(h.state_mut()), (true, true), "the shortcut is back after the edit");
 }
+
+#[test]
+fn the_image_submenus_are_greyed_with_their_rows_while_type_is_edited() {
+    let (mut app, layer) = app_with_point_type();
+    let submenus = |app: &PhotocraftApp| -> Vec<(String, bool)> {
+        let bar = crate::menus::fresh_bar(app);
+        let image = bar.menus.iter().find(|menu| menu.title == "Image").expect("the Image menu");
+        image
+            .children
+            .iter()
+            .filter_map(|node| match node {
+                craft::menu::Node::Submenu { label, english, enabled, .. } => Some((english.clone().unwrap_or_else(|| label.clone()), *enabled)),
+                _ => None,
+            })
+            .collect()
+    };
+    let before = submenus(&app);
+    for name in ["Mode", "Adjustments", "Image Rotation"] {
+        assert!(before.iter().any(|(n, on)| n == name && *on), "{name} is open before the edit: {before:?}");
+    }
+    app.ui.text_edit = Some(editing(layer));
+    let during = submenus(&app);
+    assert!(during.iter().all(|(_, on)| !on), "every Image submenu is greyed: {during:?}");
+    app.ui.text_edit = None;
+    assert_eq!(submenus(&app), before, "the submenus come back after the edit");
+}
