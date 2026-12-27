@@ -22,3 +22,15 @@ fn a_linked_width_typed_on_a_distorted_box_keeps_its_shape_about_any_reference_p
         assert_eq!(shown(&h), [x, y, typed, typed, angle]);
     }
 }
+
+#[test]
+fn physical_size_with_pixel_rulers_uses_document_resolution() {
+    let mut h = super::distorted_box_position_tests::opened_at([100, 100, 300, 150], "edit.freeTransform", 300);
+    h.state_mut().ui.tool_options.transform.size_unit = Some(craft::ui::runtime::env::UnitKind::Inches);
+    h.run_steps(4);
+    let [x, y, w, height, _] = shown(&h);
+    assert_eq!([x, y, w, height], [250.0, 175.0, 1.0, 0.5]);
+    type_and_measure(&mut h, "Width", "2");
+    let quad = h.state().ui.transform.as_ref().unwrap().session.state().quad;
+    assert!((quad[1].distance(quad[0]) - 600.0).abs() < 0.01);
+}
