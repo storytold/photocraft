@@ -59,7 +59,7 @@ fn merge_character_sheets(
     warnings: &mut Vec<String>,
 ) -> HashMap<usize, u32> {
     let mut map = HashMap::new();
-    for (ix, name, st) in &sh.char_sheets {
+    for ((ix, name, st), set) in sh.char_sheets.iter().zip(&sh.char_attrs) {
         let id = if let Some(id) = ids.get(name).copied() {
             id
         } else {
@@ -67,7 +67,7 @@ fn merge_character_sheets(
                 warnings.push(format!("character style {name:?} was not imported: style id space exhausted"));
                 continue;
             };
-            let mut attrs = diff_attrs(st, &sh.normal_char);
+            let mut attrs = set.clone().unwrap_or_else(|| diff_attrs(st, &sh.normal_char));
             attrs.remove("postscript_name");
             styles.character.push(CharacterStyleDef { id, name: name.clone(), attrs });
             ids.insert(name.clone(), id);

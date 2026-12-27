@@ -19,11 +19,15 @@ pub(crate) mod bar;
 #[cfg(test)]
 mod bitmap_straighten_tests;
 
-/// The crop host kept at `app.canvas_tools.crop`: the framework tool and the hand-over of the key focus.
+/// The crop host kept at `app.canvas_tools.crop`: the framework tool, the hand-over of the key focus and the frames the
+/// options made.
 #[derive(Default)]
 pub(crate) struct CropHost {
     /// The Crop tool, with the pending frame and its history.
     pub(crate) tool: CropTool,
+    /// The frames a ratio, size or preset made from an unedited one, for [`edited`]: all that the box's Undo and Redo
+    /// can bring back.
+    chosen: Vec<CropBox>,
     /// A ratio or size was chosen with the pointer: the canvas takes the key focus from the control it left it on, so
     /// the next Enter applies the crop instead of opening the list again (#27078).
     pub(crate) canvas_focus_pending: bool,
@@ -134,6 +138,10 @@ pub(crate) fn finish(app: &mut PhotocraftApp, tool: &mut CropTool, output: CropO
 /// Runs once per pass: while another tool is current, a drawn frame is cropped as leaving the tool does, and the view
 /// is upright after it.
 pub(crate) fn each_pass(app: &mut PhotocraftApp) {
+    // Without box history nothing can bring an earlier frame back.
+    if !app.canvas_tools.crop.tool.session().owns_undo() {
+        app.canvas_tools.crop.chosen.clear();
+    }
     if app.ui.tool == Tool::Crop {
         return;
     }
@@ -184,7 +192,16 @@ pub(crate) fn refit(app: &mut PhotocraftApp, before: &CropSettings, editing: boo
     }
     let Some(document) = document(app) else { return };
     let (settings, units) = (settings(app), units(app));
-    let event = app.canvas_tools.crop.tool.refit(&settings, &document, &units, editing);
+    let edited = edited(app);
+    let host = &mut app.canvas_tools.crop;
+    let event = host.tool.refit(&settings, &document, &units, editing);
+    if !edited
+        && event.is_some()
+        && let Some(frame) = host.tool.frame()
+        && !host.chosen.contains(&frame)
+    {
+        host.chosen.push(frame);
+    }
     handle_event(app, event);
 }
 
@@ -280,6 +297,13 @@ fn upright_view(app: &mut PhotocraftApp, key: CropDocKey) {
 /// A crop is pending: a frame was drawn, moved, resized, turned or keyed, not just the untouched default one.
 pub fn pending(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && app.canvas_tools.crop.tool.session().pending()
+}
+
+/// A crop is pending and its frame was drawn or changed, not only fitted by a ratio, a size or a tool preset. Picking
+/// those starts the crop too, but the tool preset picker stays usable through it (#19790, #31225).
+pub(crate) fn edited(app: &PhotocraftApp) -> bool {
+    let host = &app.canvas_tools.crop;
+    pending(app) && host.tool.frame().is_some_and(|frame| !host.chosen.contains(&frame))
 }
 
 /// A pending crop in default mode: the document shows the Crop Preview layer in place of its layers, as Photoshop
