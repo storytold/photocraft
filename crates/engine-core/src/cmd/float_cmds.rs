@@ -561,6 +561,10 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
     if crate::slice_cmds::arrange_does_nothing(s, id, params) {
         return Ok(None);
     }
+    // Clear Smart Filters on a smart object with Lock All changes nothing and adds no History step, so the piece stays.
+    if crate::smart_cmds::clear_does_nothing(s, id, params) {
+        return Ok(None);
+    }
     if drops_for(s, id) {
         s.admit(id, spec, params)?;
     }
