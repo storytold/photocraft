@@ -632,7 +632,7 @@ impl<'a> PcEyedropper<'a> {
                 match app.run("view.colorSamplers.add", json!({"x": x, "y": y})) {
                     // As the Color Sampler tool's click: a new point with no marker or Info row
                     // would look like nothing happened (#24864).
-                    Ok(_) => app.ui.analysis.hide_color_samplers = false,
+                    Ok(_) => crate::analysis::canvas::reveal_samplers(app),
                     Err(e) => {
                         // Only the limit is a plain report; any other refusal (a failed Pen draft left in
                         // another document) stays an error, also when the document is full.
