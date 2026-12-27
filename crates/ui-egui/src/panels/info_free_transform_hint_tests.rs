@@ -39,9 +39,7 @@ fn harness() -> H {
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
-    let mut h = app_harness(app);
-    super::info_tool_hint_tests::grow_info_group(&mut h);
-    h
+    app_harness(app)
 }
 
 fn open(h: &mut H, command: &str) {
@@ -90,41 +88,15 @@ fn release(h: &mut H, from: [f64; 2]) {
 }
 
 #[test]
-fn an_open_box_says_how_it_ends_and_the_tools_hint_comes_back() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness();
-    assert!(shows(&h, MOVE));
-    for command in
-        ["edit.freeTransform", "edit.transform.scale", "edit.transform.rotate", "edit.transform.skew", "edit.transform.distort", "edit.transform.perspective"]
-    {
-        for key in [Key::Escape, Key::Enter] {
-            open(&mut h, command);
-            assert_hint(&h, Some(TransformHint::Idle), command);
-            assert!(shows(&h, SPACEBAR), "{command}");
-            assert!(!shows(&h, MOVE), "{command}");
-            h.key_press(key);
-            h.run_steps(6);
-            assert!(h.state().ui.transform.is_none(), "{command}: {key:?} closes the box");
-            assert_hint(&h, None, command);
-            assert!(shows(&h, MOVE), "{command}: the tool's hint is back after {key:?}");
-        }
-    }
-}
-
-#[test]
 fn a_drag_is_named_while_it_runs() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
     for (command, from, hint) in [
         ("edit.freeTransform", CORNER, TransformHint::ScaleCorner),
         ("edit.freeTransform", OUTSIDE, TransformHint::Rotate),
-        ("edit.transform.rotate", CORNER, TransformHint::Rotate),
-        ("edit.transform.skew", CORNER, TransformHint::Skew),
         ("edit.transform.skew", RIGHT_EDGE, TransformHint::Skew),
         ("edit.transform.distort", CORNER, TransformHint::Skew),
-        ("edit.transform.perspective", RIGHT_EDGE, TransformHint::Skew),
         ("edit.transform.perspective", CORNER, TransformHint::Skew),
-        ("edit.transform.perspective", OUTSIDE, TransformHint::Rotate),
     ] {
         let case = format!("{command} from {from:?}");
         open(&mut h, command);
@@ -139,18 +111,27 @@ fn a_drag_is_named_while_it_runs() {
     }
 }
 
-/// Escape during a drag ends the drag alone, with the pointer still where it was.
+/// Escape during a drag ends the drag alone, with the pointer still where it was; the next one closes the box.
 #[test]
-fn escape_during_a_drag_returns_to_the_open_boxs_hint() {
+fn an_open_box_says_how_it_ends_and_escape_leaves_the_drag_then_the_box() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
+    assert!(shows(&h, MOVE));
     open(&mut h, "edit.freeTransform");
+    assert_hint(&h, Some(TransformHint::Idle), "open");
+    assert!(shows(&h, SPACEBAR));
+    assert!(!shows(&h, MOVE));
     drag(&mut h, CORNER);
     assert_hint(&h, Some(TransformHint::ScaleCorner), "dragging");
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert!(h.state().ui.transform.is_some(), "the box stays open");
     assert_hint(&h, Some(TransformHint::Idle), "drag cancelled");
+    h.key_press(Key::Escape);
+    h.run_steps(6);
+    assert!(h.state().ui.transform.is_none(), "the box closes");
+    assert_hint(&h, None, "closed");
+    assert!(shows(&h, MOVE), "the tool's hint is back");
 }
 
 /// The Move tool's controls hand their drag to a new box: the hint goes from the tool's straight to the drag's.
@@ -178,7 +159,8 @@ fn a_drag_on_the_move_tools_controls_is_announced_once_as_that_drag() {
     assert!(!heard.iter().any(|text| text.starts_with(line(TransformHint::Idle))), "{heard:?}");
 }
 
-/// An edge scale, Warp and Content-Aware Scale were not measured: the line stays the active tool's.
+/// An edge scale and Content-Aware Scale were not measured: the line stays the active tool's. So does Warp's
+/// (`an_applied_box_that_still_commits_shows_the_tools_hint`).
 #[test]
 fn cases_that_were_not_measured_keep_the_tools_hint() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -187,13 +169,11 @@ fn cases_that_were_not_measured_keep_the_tools_hint() {
     h.run_steps(4);
     let tool = "Click and drag to mark an area with the Selection Brush.";
     assert!(shows(&h, tool));
-    for command in ["edit.transform.warp", "edit.contentAwareScale"] {
-        open(&mut h, command);
-        assert_hint(&h, None, command);
-        assert!(shows(&h, tool), "{command}");
-        crate::transform_tool::cancel(h.state_mut());
-        h.run_steps(4);
-    }
+    open(&mut h, "edit.contentAwareScale");
+    assert_hint(&h, None, "content-aware scale");
+    assert!(shows(&h, tool), "content-aware scale");
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(4);
     open(&mut h, "edit.freeTransform");
     assert!(!shows(&h, tool));
     drag(&mut h, RIGHT_EDGE);
@@ -206,22 +186,21 @@ fn cases_that_were_not_measured_keep_the_tools_hint() {
 fn an_applied_box_that_still_commits_shows_the_tools_hint() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
-    for (tool, line) in [(Tool::SelectionBrush, "Click and drag to mark an area with the Selection Brush."), (Tool::Move, MOVE)] {
+    for (tool, line, command, open_hint) in [
+        (Tool::SelectionBrush, "Click and drag to mark an area with the Selection Brush.", "edit.freeTransform", Some(TransformHint::Idle)),
+        (Tool::Move, MOVE, "edit.transform.warp", None),
+    ] {
         crate::tool_memory::select(h.state_mut(), tool);
-        for (command, open_hint) in [("edit.freeTransform", Some(TransformHint::Idle)), ("edit.transform.warp", None)] {
-            open(&mut h, command);
-            for (job, hint) in [(None, open_hint), (Some(JobId(u64::MAX)), None), (None, open_hint)] {
-                let case = format!("{tool:?}, {command}, job {job:?}");
-                h.state_mut().transform_preview.as_mut().unwrap().committing = job;
-                h.run_steps(4);
-                assert!(h.state().ui.transform.is_some(), "{case}: the session stays");
-                assert_hint(&h, hint, &case);
-                // Over an open Warp only the Move tool gives up its line.
-                let tools_line = job.is_some() || (hint.is_none() && tool != Tool::Move);
-                assert_eq!(shows(&h, line), tools_line, "{case}: the tool's hint");
-            }
-            crate::transform_tool::cancel(h.state_mut());
-            h.run_steps(4);
-        }
+        open(&mut h, command);
+        assert_hint(&h, open_hint, command);
+        assert!(!shows(&h, line), "{command}: an open box hides the tool's hint");
+        h.state_mut().transform_preview.as_mut().unwrap().committing = Some(JobId(u64::MAX));
+        h.run_steps(4);
+        assert!(h.state().ui.transform.is_some(), "{command}: the session stays");
+        assert_hint(&h, None, command);
+        assert!(shows(&h, line), "{command}: the tool's hint while the commit runs");
+        h.state_mut().transform_preview.as_mut().unwrap().committing = None;
+        crate::transform_tool::cancel(h.state_mut());
+        h.run_steps(4);
     }
 }

@@ -325,6 +325,25 @@ fn batch_save_and_close_keeps_tiff_layers() {
     assert_eq!(result["files"], json!([flat]));
 }
 
+/// #27779: Save and Close is a document save, so it says when a file could not keep Content Credentials, whether Batch
+/// writes the open result or the action saved and closed it. A Folder output is an export and says nothing.
+#[test]
+fn batch_save_and_close_says_when_content_credentials_were_left_out() {
+    let dir = tmp("batch-save-close-credentials");
+    let input = png(&dir, "a.png", 3, 2, "#ff0000");
+    let on = json!(["file.setContentCredentials", {"enabled": true}]);
+    let says = |params: Value| {
+        let result = crate::session().execute("file.automate.batch", params).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+        result.to_string().contains(photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED)
+    };
+    assert!(says(json!({"input": [input], "destination": "saveAndClose", "steps": [on]})), "Batch writes the open result");
+    let closed = json!([on, ["file.saveAs", {}], ["file.close", {}]]);
+    assert!(says(json!({"input": [input], "destination": "saveAndClose", "steps": closed})), "the action saved and closed it");
+    assert!(!says(json!({"input": [input], "destination": "saveAndClose", "steps": []})), "nothing was left out");
+    assert!(!says(json!({"input": [input], "output": join(&dir, "copies"), "steps": [on]})), "a Folder output is an export");
+}
+
 /// Read a small saved Batch result with the same import/compositor oracle as the existing fixtures.
 fn batch_open_pixel(path: &str) -> [f32; 4] {
     let loaded = photocraft_io::import("result.png", &std::fs::read(path).unwrap()).unwrap().document;
@@ -4047,6 +4066,19 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(losses_at(&adjusted, "a.psd").is_empty());
 }
 
+/// #16838: only .pcraft stores the Content Credentials setting, so with it on no other format holds the document.
+#[test]
+fn only_the_native_format_holds_content_credentials() {
+    let s = session(16, 16, 8);
+    let mut on = doc(&s).clone();
+    on.content_credentials = true;
+    for p in ["a.psd", "a.psb", "a.ora", "a.tif", "a.png"] {
+        assert!(!holds_at(&on, p) && losses_at(&on, p).iter().any(|l| l.contains("Content Credentials")), "{p}");
+    }
+    assert!(holds_at(&on, "a.pcraft") && losses_at(&on, "a.pcraft").is_empty());
+    assert!(holds_layers(&on, "psd"), "the layers fit, the setting doesn't");
+}
+
 /// #22746: PSD has no known block for the layer, so a save to one is a copy and the edit stays unsaved.
 #[test]
 fn only_the_native_format_holds_a_clarity_and_dehaze_layer() {
@@ -4816,6 +4848,7 @@ fn approve_memory_cancels_and_removes_pending_preflight() {
             available_ram: Some(4000),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .unwrap();
     let res = s.execute("file.approveMemory", json!({"id": id, "approve": false})).unwrap();
@@ -4845,6 +4878,7 @@ fn approve_memory_refuses_when_source_changes_before_confirmation() {
             available_ram: Some(4000),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .unwrap();
 
@@ -4873,6 +4907,7 @@ fn approve_memory_refuses_when_available_ram_decreases() {
             available_ram: Some(12 * gb),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .unwrap();
 
@@ -4902,6 +4937,7 @@ fn pending_preflights_cap_fails_closed() {
                 available_ram: Some(4000),
                 confirm_damage: true,
                 smart_object: false,
+                origin: None,
             })
             .is_ok()
         );
@@ -4918,6 +4954,7 @@ fn pending_preflights_cap_fails_closed() {
             available_ram: Some(4000),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .is_err()
     );
@@ -4937,6 +4974,7 @@ fn memory_preflight(name: &str, source: crate::jobs::OpenSource) -> crate::jobs:
         available_ram: Some(4000),
         confirm_damage: true,
         smart_object: false,
+        origin: None,
     }
 }
 

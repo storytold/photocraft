@@ -1,13 +1,13 @@
 //! #31492: Ctrl+click selects several rows of the Paragraph Styles panel, and Delete removes them together. The character
 //! styles' tests cover the gestures the two panels share.
 
-use egui::Modifiers;
 use egui::accesskit::Role;
+use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use photocraft_doc::text::ParagraphStyle;
 use serde_json::json;
 
-use crate::character_styles_multi_select_tests::{AppHarness, TRASH, agree, click_row, delete, enabled, harness, panel, picked, text};
+use crate::character_styles_multi_select_tests::{AppHarness, PARAGRAPH_TRASH as TRASH, agree, click_row, delete, enabled, harness, panel, picked, text};
 
 fn names(h: &AppHarness) -> Vec<String> {
     h.state().session.active().unwrap().doc.text_styles.paragraph.iter().map(|d| d.name.clone()).collect()
@@ -37,7 +37,7 @@ fn ctrl_click_selects_paragraph_styles_that_only_delete_acts_on() {
     assert!(enabled(&h, Role::Button, TRASH));
     panel(&h).get_by_role_and_label(Role::Button, "Panel Menu").click();
     h.run_steps(12);
-    for name in ["New Style", "Redefine Style", "Duplicate Style", "Style Options…", "Clear Override"] {
+    for name in ["New Paragraph Style", "Redefine Style", "Duplicate Style", "Style Options…", "Clear Override"] {
         assert!(!enabled(&h, Role::MenuItem, name), "menu {name}");
     }
     h.get_by_role_and_label(Role::MenuItem, "Delete Style").click();
@@ -88,6 +88,24 @@ fn a_second_delete_key_takes_no_style_that_is_not_selected() {
             assert!(panel(&h).query_by_role_and_label(Role::ListItem, name).is_some(), "{panel_id}: {name}");
         }
         assert!(panel(&h).query_by_role_and_label(Role::ListItem, "Loud").is_none(), "{panel_id}");
+    }
+}
+
+#[test]
+fn delete_in_a_row_menu_opened_by_keyboard_takes_a_row_that_is_not_selected() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    for panel_id in ["characterStyles", "paragraphStyles"] {
+        let (mut h, _) = harness(panel_id);
+        let count = |h: &AppHarness| panel(h).get_all_by_role(Role::ListItem).count();
+        let rows = count(&h);
+        click_row(&mut h, "Loud", Modifiers::NONE);
+        delete(&mut h, true);
+        h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+        h.run_steps(12);
+        h.get_by_role_and_label(Role::MenuItem, "Delete Style").click();
+        h.run_steps(12);
+        agree(&mut h);
+        assert_eq!(count(&h), rows - 2, "{panel_id}: the menu's row goes too");
     }
 }
 
