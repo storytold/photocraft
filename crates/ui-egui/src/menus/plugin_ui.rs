@@ -33,6 +33,10 @@ pub(crate) struct Listed {
     pub(crate) name: String,
     /// Whether it asks for parameters before it runs.
     pub(crate) asks: bool,
+    /// Whether its entry takes an ellipsis after the name: it asks for parameters and its own manifest name does not
+    /// already end in '…'.
+    #[serde(skip)]
+    pub(crate) dots: bool,
 }
 
 /// The installed plug-ins by name.
@@ -42,8 +46,10 @@ pub(crate) fn by_name() -> Vec<Listed> {
     let listed = plugins.iter().map(|plugin| {
         let (id, name) = (plugin.id(), &plugin.manifest().name);
         let shared = plugins.iter().filter(|other| other.manifest().name.to_lowercase() == name.to_lowercase()).count() > 1;
+        let asks = !plugin.manifest().params.is_empty();
+        let dots = asks && !name.ends_with('…');
         let name = if shared { format!("{name} ({id})") } else { name.clone() };
-        Listed { id: id.to_owned(), name, asks: !plugin.manifest().params.is_empty() }
+        Listed { id: id.to_owned(), name, asks, dots }
     });
     listed.collect()
 }
@@ -171,8 +177,13 @@ pub(crate) mod tests {
     /// Installs a plug-in with one number parameter `param` (default 50) that sets every sample from the length of
     /// the parameters it is given, so amounts written with different digit counts render differently.
     pub(crate) fn install_amount_plugin(app: &mut PhotocraftApp, id: &str, param: &str) {
+        install_named_amount_plugin(app, id, param, "Amount");
+    }
+
+    /// [`install_amount_plugin`] under the manifest name `name`.
+    fn install_named_amount_plugin(app: &mut PhotocraftApp, id: &str, param: &str, name: &str) {
         let manifest = format!(
-            r#"{{"id":"{id}","name":"Amount","version":"1","kind":"filter","params":{{"{param}":{{"type":"number","min":0,"max":100,"default":50}}}}}}"#
+            r#"{{"id":"{id}","name":"{name}","version":"1","kind":"filter","params":{{"{param}":{{"type":"number","min":0,"max":100,"default":50}}}}}}"#
         );
         let src = format!(
             r#"(module
@@ -199,6 +210,19 @@ pub(crate) mod tests {
         let path = dir.path().join("amount.wasm");
         std::fs::write(&path, wat::parse_str(src).unwrap()).unwrap();
         app.run("plugin.install", json!({"path": path.to_str().unwrap()})).unwrap();
+    }
+
+    /// The ellipsis follows the plug-in's own name: a shared name that gets its id after it, and a name that already ends
+    /// in '…', take none of their own.
+    #[test]
+    fn the_ellipsis_follows_the_manifest_name_not_the_one_shown() {
+        let _registry = empty_registry_guard();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        install_named_amount_plugin(&mut app, "test.ui.dots.a", "amount", "Foo…");
+        install_named_amount_plugin(&mut app, "test.ui.dots.b", "amount", "Foo…");
+        install_named_amount_plugin(&mut app, "test.ui.dots.c", "amount", "Bar");
+        let shown: Vec<(String, bool)> = by_name().into_iter().map(|plugin| (plugin.name, plugin.dots)).collect();
+        assert_eq!(shown, [("Bar".to_owned(), true), ("Foo… (test.ui.dots.a)".to_owned(), false), ("Foo… (test.ui.dots.b)".to_owned(), false)]);
     }
 
     /// #17074: double-clicking a plug-in's smart filter reopens the plug-in's dialog on the recorded values. Cancel
