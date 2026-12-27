@@ -220,6 +220,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
 /// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground, unless a tool preset set it).
+/// The Plugins panel shows the installed plug-ins and what greys them.
 /// Character and Paragraph show the type defaults, and they and Properties the values at the caret or selection of the
 /// type being edited, which Glyphs inserts at; Character, Properties and Glyphs list the font families
 /// ([`families_key`](crate::type_tool::families_key)). Properties also shows whether a transform box is open: its
@@ -342,6 +343,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         // Its buttons grey with their commands.
         "adjustments" => version(app, refusals(app)),
+        // Its rows are the installed plug-ins, which grey with their command.
+        super::plugins_panel::PANEL => version(app, (photocraft_plugins::registry::revision(), refusals(app))),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
         "character" => version(
             app,
@@ -359,11 +362,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
     }
 }
 
-/// What greys the new-adjustment commands (the Adjustments panel's buttons, the Layers panel's menu) and can start or
-/// end without a command or a document edit: an open transform box, a pending crop, a job on the active document.
+/// What greys the new-adjustment commands (the Adjustments panel's buttons, the Layers panel's menu) and the plug-ins of the Plugins panel, and can start or
+/// end without a command or a document edit: an open transform box, a pending crop, a job on the active document, Remove strokes
+/// waiting for their answer (#33029).
 /// Which job: the reason names it, and a failed queued place starts the next one in the same frame.
-fn refusals(app: &PhotocraftApp) -> (bool, bool, Option<JobId>) {
-    (app.ui.transform.is_some(), crate::crop_ui::pending(app), app.session.active_job().map(|job| job.id))
+fn refusals(app: &PhotocraftApp) -> (bool, bool, Option<JobId>, bool) {
+    (app.ui.transform.is_some(), crate::crop_ui::pending(app), app.session.active_job().map(|job| job.id), crate::retouch_ui::bar::strokes_wait(app))
 }
 
 /// The version of a panel in the dock whose body does not show: its title, in the UI language, and its icon.
@@ -1052,6 +1056,25 @@ mod tests {
         assert!(app.remove_pending.is_empty(), "the answer cleared the strokes");
         assert_ne!(panel(&app, "layers"), waiting_layers, "the Layers version moves back when nothing waits");
         assert_ne!(options_bar(&app), waiting_bar, "and the options bar's");
+    }
+
+    /// Waiting Remove strokes grey the Adjustments panel's buttons and every plug-in of the Plugins panel without a
+    /// command, so both versions move when a stroke starts waiting and when the answer clears it (#33029).
+    #[test]
+    fn a_waiting_remove_stroke_moves_the_adjustments_and_plugins_version() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.session.execute("file.new", serde_json::json!({"width": 100, "height": 100})).unwrap();
+        app.ui.tool = Tool::Remove;
+        app.ui.tool_options.remove_after_each_stroke = false;
+        let free = (panel(&app, "adjustments"), panel(&app, "plugins"));
+        crate::retouch_ui::remove_pending_add(&mut app, &[[30.0, 30.0, 1.0], [60.0, 60.0, 1.0]]);
+        assert!(!app.remove_pending.is_empty(), "the stroke waits");
+        let waiting = (panel(&app, "adjustments"), panel(&app, "plugins"));
+        assert_ne!(waiting.0, free.0, "a stroke waiting moves the Adjustments version");
+        assert_ne!(waiting.1, free.1, "and the Plugins version");
+        crate::retouch_ui::remove_pending_cancel(&mut app);
+        assert_ne!(panel(&app, "adjustments"), waiting.0, "the Adjustments version moves back when nothing waits");
+        assert_ne!(panel(&app, "plugins"), waiting.1, "and the Plugins version");
     }
 
     /// The tool, a targeted layer mask or a selected path (panels and the canvas set them without a command) move the
