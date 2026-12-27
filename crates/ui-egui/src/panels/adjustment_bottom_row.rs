@@ -19,7 +19,7 @@ use crate::PhotocraftApp;
 const BASE: u64 = 1 << 38;
 
 /// What the row keeps for the adjustment layer the panel shows; started anew when another layer, document or a pass
-/// that showed no adjustment layer comes between.
+/// that showed no adjustment layer comes between, or the layer's adjustment changes kind.
 pub(crate) struct PreviousState {
     doc: DocId,
     layer: LayerId,
@@ -29,14 +29,25 @@ pub(crate) struct PreviousState {
     found: Adjustment,
     /// The document revision the settings were last compared at.
     seen: u64,
-    /// Whether the settings changed since the record started or Threshold was reset.
+    /// Whether the settings changed since the record started or a Posterize or Threshold layer was reset.
     changed: bool,
-    /// The level to compare after Reset. Holding View previous still uses `found`.
-    threshold_reset: Option<f32>,
+    /// Posterize and Threshold: the settings to compare with after Reset. Holding View previous still uses `found`.
+    reset_to: Option<Adjustment>,
     /// The frame View previous state was last held in; `None` while it is not held.
     held: Option<u64>,
     /// The document shown while held, with its key.
     shown: Option<(u64, Arc<Document>)>,
+}
+
+/// The settings layer `layer` of document `doc` had when the panel started showing it, while that record is current;
+/// the Properties menu's Reset Photo Filters restores them (#25851).
+pub(crate) fn found(app: &PhotocraftApp, doc: DocId, layer: LayerId) -> Option<&Adjustment> {
+    app.adjust_previous.as_ref().filter(|p| p.doc == doc && p.layer == layer && p.hidden == app.properties_hidden).map(|p| &p.found)
+}
+
+/// Whether `a` and `b` are one kind of adjustment: `layer.replaceAdjustment` changes a layer's kind and keeps its id.
+fn same_kind(a: &Adjustment, b: &Adjustment) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
 /// Follows the layer the panel shows and remembers the first change from its starting settings.
@@ -45,21 +56,18 @@ fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
     let Some(st) = app.session.active() else { return false };
     let (doc, revision) = (st.doc.id, st.revision);
     let Some(LayerContent::Adjustment(adj)) = st.doc.layer(id).map(|l| &l.content) else { return false };
-    match app.adjust_previous.as_mut().filter(|p| p.doc == doc && p.layer == id && p.hidden == hidden) {
+    match app.adjust_previous.as_mut().filter(|p| p.doc == doc && p.layer == id && p.hidden == hidden && same_kind(&p.found, adj)) {
         Some(p) => {
             if p.seen != revision {
                 p.seen = revision;
-                p.changed |= match (p.threshold_reset, adj) {
-                    (Some(reset), Adjustment::Threshold { level }) => *level != reset,
-                    _ => p.found != *adj,
-                };
+                p.changed |= p.reset_to.as_ref().unwrap_or(&p.found) != adj;
             }
             p.changed
         }
         None => {
             let found = adj.clone();
             app.adjust_previous =
-                Some(PreviousState { doc, layer: id, hidden, found, seen: revision, changed: false, threshold_reset: None, held: None, shown: None });
+                Some(PreviousState { doc, layer: id, hidden, found, seen: revision, changed: false, reset_to: None, held: None, shown: None });
             false
         }
     }
@@ -130,10 +138,10 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         }
         if reset_result.is_ok()
             && let Some(layer) = app.session.active().and_then(|s| s.doc.layer(id))
-            && let LayerContent::Adjustment(Adjustment::Threshold { level }) = &layer.content
+            && let LayerContent::Adjustment(now @ (Adjustment::Posterize { .. } | Adjustment::Threshold { .. })) = &layer.content
             && let Some(p) = app.adjust_previous.as_mut()
         {
-            p.threshold_reset = Some(*level);
+            p.reset_to = Some(now.clone());
             p.changed = false;
         }
     }
@@ -175,7 +183,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     let mut doc = (*st.doc).clone();
     match doc.layer_mut(p.layer).map(|l| &mut l.content) {
-        Some(LayerContent::Adjustment(adj)) if *adj != p.found => *adj = p.found.clone(),
+        Some(LayerContent::Adjustment(adj)) if *adj != p.found && same_kind(adj, &p.found) => *adj = p.found.clone(),
         _ => return None,
     }
     // Duotone documents display through their inks.
@@ -192,3 +200,7 @@ fn preview_key(revision: u64, layer: LayerId) -> u64 {
 #[cfg(test)]
 #[path = "threshold_layer_reset_buttons_tests.rs"]
 mod threshold_layer_reset_buttons_tests;
+
+#[cfg(test)]
+#[path = "posterize_layer_reset_buttons_tests.rs"]
+mod posterize_layer_reset_buttons_tests;

@@ -57,7 +57,7 @@ const OPACITY_ALERT: &str = "An integer between 1% and 100% is required. Closest
 #[test]
 fn tolerance_and_opacity_keep_the_closest_whole_value_with_one_alert() {
     type Read = fn(&PhotocraftApp) -> f32;
-    let tolerance: Read = |a| a.ui.tool_options.tolerance;
+    let tolerance: Read = |a| a.ui.tool_options.magic_eraser_tolerance;
     let opacity: Read = |a| a.ui.tool_options.magic_eraser_opacity;
     // (field, typed, kept, the alert's message or none)
     let rows: [(&str, &str, f32, Option<&str>, Read); 6] = [
@@ -93,7 +93,7 @@ fn a_typed_fraction_stores_a_whole_number() {
         let mut h = bar(Tool::MagicEraser);
         let read = |h: &H| {
             let o = &h.state().ui.tool_options;
-            if field == "Tolerance" { o.tolerance } else { o.magic_eraser_opacity }
+            if field == "Tolerance" { o.magic_eraser_tolerance } else { o.magic_eraser_opacity }
         };
         let default = read(&h);
         type_into(&mut h, field, typed);

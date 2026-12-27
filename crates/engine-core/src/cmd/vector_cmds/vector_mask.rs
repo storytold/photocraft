@@ -64,7 +64,15 @@ pub(super) fn vector_mask_add(s: &mut Session, p: &Value, from_path: bool) -> Re
 }
 
 pub(super) fn vector_mask_edit(s: &mut Session, p: &Value) -> Result<Value> {
-    edit_vector_mask(s, p, "Edit Vector Mask")
+    // The reference application names a change of only the density or only the feather after it (#31389); any
+    // other edit, or both at once, keeps the command's name.
+    let keys: Vec<&str> = p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce")).collect()).unwrap_or_default();
+    let label = match keys.as_slice() {
+        ["density"] => "Vector Mask Density Change",
+        ["feather"] => "Vector Mask Feather Change",
+        _ => "Edit Vector Mask",
+    };
+    edit_vector_mask(s, p, label)
 }
 
 /// `layer.vectorMask.edit` with `p`, its history step named `label`.
@@ -100,7 +108,7 @@ fn edit_vector_mask(s: &mut Session, p: &Value, label: &str) -> Result<Value> {
         if density.is_none() && feather.is_none() {
             return vector_mask_info(s, id);
         }
-        with_shape(s, id, "Edit Vector Mask", |sh, _| {
+        with_shape(s, id, label, |sh, _| {
             if let Some(d) = density {
                 sh.density = d;
             }
@@ -268,15 +276,20 @@ pub(super) fn toggle_vector_mask(s: &mut Session, p: &Value, key: &str) -> Resul
         let vm = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?.vector_mask.as_ref().ok_or_else(|| EngineError::Other("layer has no vector mask".into()))?;
         if key == "enabled" { vm.enabled } else { vm.linked }
     };
-    // A call that says the direction (the Layers panel's ⇧-click and chain) is named by it, as in Photoshop
-    // (#16786); a plain toggle (Layer › Vector Mask) keeps its name.
-    let label = match (key, p.get(key).and_then(Value::as_bool)) {
-        ("enabled", Some(true)) => "Enable Vector Mask",
-        ("enabled", Some(false)) => "Disable Vector Mask",
-        (_, Some(true)) => "Link Vector Mask",
-        (_, Some(false)) => "Unlink Vector Mask",
-        (_, None) => "Edit Vector Mask",
-    };
     let v = p.get(key).and_then(Value::as_bool).unwrap_or(!cur);
+    let label = match (key, v) {
+        ("enabled", true) => "Enable Vector Mask",
+        ("enabled", false) => "Disable Vector Mask",
+        (_, true) => "Link Vector Mask",
+        (_, false) => "Unlink Vector Mask",
+    };
     edit_vector_mask(s, &json!({ "layer": id.0, key: v }), label)
 }
+
+#[cfg(test)]
+#[path = "../../vector_mask_toggle_history_tests.rs"]
+mod vector_mask_toggle_history_tests;
+
+#[cfg(test)]
+#[path = "../../vector_mask_density_history_tests.rs"]
+mod vector_mask_density_history_tests;

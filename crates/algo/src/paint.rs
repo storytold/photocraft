@@ -97,10 +97,11 @@ pub fn sample_stops(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
 }
 
 thread_local! {
-    /// Whether the surface painted on this thread belongs to an RGB document ([`in_document_mode`]).
-    /// Indexed and Multichannel documents keep their layers in RGB surfaces, but only an RGB
-    /// document's 8-bit pixels compare Darker / Lighter Color by whole levels, as the document
-    /// render does (#17533). Unset, an RGB surface counts as an RGB document.
+    /// Whether the surface painted or filtered on this thread belongs to an RGB document
+    /// ([`in_document_mode`]). Indexed and Multichannel documents keep their layers in RGB
+    /// surfaces, but only an RGB document's 8-bit pixels compare Darker / Lighter Color by whole
+    /// levels, as the document render does (#17533), and divide and round Filter > Other > Custom
+    /// as the reference application does (#27886). Unset, an RGB surface counts as an RGB document.
     static RGB_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
@@ -118,6 +119,12 @@ pub fn in_document_mode<R>(mode: Option<photocraft_color::ColorMode>, f: impl Fn
     f()
 }
 
+/// Whether the surface worked on by this thread belongs to an RGB document, or to no document
+/// ([`in_document_mode`]). Tiles may run on other threads, so read it on the calling thread.
+pub(crate) fn in_rgb_document() -> bool {
+    RGB_DOCUMENT.with(std::cell::Cell::get)
+}
+
 /// Composites `color(i)` over `area` of the surface with per-pixel coverage. Where the coverage is
 /// zero, `rim(x, y)` (when given) is the strength of a bucket's transparent-seed fringe there: the
 /// pixel takes the fill at coverage `rim × (1 − α)`, its own transparency (#11354 review; see
@@ -133,7 +140,7 @@ fn composite_area(
     color: impl Fn(i32, i32) -> [f32; 4] + Sync,
     blend_pixel: impl Fn(BlendMode, [f32; 4], [f32; 4], f32, bool) -> [f32; 4] + Sync,
     lock_transparency: bool,
-    inks: Option<[f32; 4]>,
+    inks: Option<&(dyn Fn(i32, i32) -> [f32; 4] + Sync)>,
     rim: Option<&(dyn Fn(i32, i32) -> f32 + Sync)>,
     on_inks: bool,
 ) {
@@ -147,11 +154,12 @@ fn composite_area(
         _ => None,
     };
     // Read here, on the calling thread: the tiles below may run on other threads.
-    let eight_bit_rgb =
-        fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb && RGB_DOCUMENT.with(std::cell::Cell::get);
+    let eight_bit_rgb = fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb && in_rgb_document();
     let tiles: Vec<Rect> = area.tiles().map(|tc| tc.rect().intersect(&area)).filter(|r| !r.is_empty()).collect();
     let src: &Surface = s;
-    let work = |r: &Rect| -> Option<(Rect, Vec<f32>)> {
+    // The document's CMYK profile is active per thread, so each tile enters it again (#28529).
+    let cmyk = photocraft_color::convert::active_cmyk_space();
+    let work_tile = |r: &Rect| -> Option<(Rect, Vec<f32>)> {
         let w = r.width() as usize;
         let mut any = false;
         let mut region: Vec<f32> = Vec::new();
@@ -216,19 +224,22 @@ fn composite_area(
                     FillMode::Behind => behind(d, color(x, y), k),
                 };
                 from_rgba_into(&fmt, o, &mut enc);
-                // A colour picked as CMYK inks replaces fully covered pixels of a CMYK target as it is.
-                if let Some(i) = inks
+                // A colour picked as CMYK inks replaces fully covered pixels of a CMYK target as it is. A
+                // gradient's inks also land unchanged on an empty pixel, at any coverage, except under Lock
+                // Transparent Pixels, which keeps that pixel empty.
+                if let Some(inks) = inks
                     && fmt.mode == photocraft_color::ColorMode::Cmyk
                     && (mode == FillMode::Blend(BlendMode::Normal) || (mode == FillMode::Behind && d[3] <= 0.0))
-                    && k >= 1.0
+                    && if on_inks && d[3] <= 0.0 { !lock_transparency } else { k >= 1.0 }
                 {
-                    enc[..4].copy_from_slice(&i);
+                    enc[..4].copy_from_slice(&inks(x, y));
                 }
                 px.copy_from_slice(&enc[..n]);
             }
         }
         any.then_some((*r, region))
     };
+    let work = |r: &Rect| photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || work_tile(r));
     #[cfg(not(target_arch = "wasm32"))]
     let done: Vec<(Rect, Vec<f32>)> = {
         use rayon::prelude::*;
@@ -295,6 +306,28 @@ pub fn paint_gradient(
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) {
+    paint_gradient_inks(s, area, from, to, shape, stops, None, reverse, opacity, mode, dither, selection, lock_transparency);
+}
+
+/// [`paint_gradient`] whose ramp also has CMYK inks (#28532): in Normal mode on a CMYK surface the
+/// pixels it covers fully, or that were empty, take `ink_stops` as they are (not the empty ones
+/// under Lock Transparent Pixels, which stay empty). `stops` is the same ramp in RGB, for the rest.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_gradient_inks(
+    s: &mut Surface,
+    area: Rect,
+    from: (f32, f32),
+    to: (f32, f32),
+    shape: GradientShape,
+    stops: &[(f32, [f32; 4])],
+    ink_stops: Option<&[(f32, [f32; 4])]>,
+    reverse: bool,
+    opacity: f32,
+    mode: FillMode,
+    dither: impl Into<GradientDither>,
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+) {
     // 16-bit RGB and Grayscale get no dither noise: the reference's dither on and off give the
     // same smooth ramp there (#17544). Other 16-bit models (CMYK, Lab) weren't measured and keep
     // the noise, as do 8 and 32 bit.
@@ -312,10 +345,14 @@ pub fn paint_gradient(
     // the reference application's row whichever way the drag goes (#13061). The other shapes
     // were not measured for it and keep the points as given.
     let (from, to) = if shape == GradientShape::Angle { (pixel_centre(from), pixel_centre(to)) } else { (from, to) };
-    let color = |x: i32, y: i32| {
+    let position = |x: i32, y: i32| {
         // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
         let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
-        let t = if reverse { 1.0 - t } else { t };
+        if reverse { 1.0 - t } else { t }
+    };
+    let inks = ink_stops.map(|stops| move |x: i32, y: i32| sample_stops(stops, position(x, y)));
+    let color = |x: i32, y: i32| {
+        let t = position(x, y);
         let mut c = sample_stops(stops, t);
         let dither_here = match dither {
             GradientDither::Off => false,
@@ -367,7 +404,7 @@ pub fn paint_gradient(
             }
         },
         lock_transparency,
-        None,
+        inks.as_ref().map(|inks| inks as &(dyn Fn(i32, i32) -> [f32; 4] + Sync)),
         None,
         fmt.mode == photocraft_color::ColorMode::Cmyk,
     );
@@ -625,6 +662,8 @@ fn fill_region(
         if hit == Some(&true) { strength(x, y) } else { 0.0 }
     };
     let rim: Option<&(dyn Fn(i32, i32) -> f32 + Sync)> = if use_rim { Some(&on_ring) } else { None };
+    let picked = inks.map(|inks| move |_: i32, _: i32| inks);
+    let inks = picked.as_ref().map(|inks| inks as &(dyn Fn(i32, i32) -> [f32; 4] + Sync));
     composite_area(s, b, mode, |x, y| region.at(x, y) * strength(x, y), src, composite_blend, lock_transparency, inks, rim, false);
 }
 
