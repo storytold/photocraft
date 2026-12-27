@@ -110,7 +110,7 @@ fn control_row(ui: &mut egui::Ui, id: &str, d: &mut Dynamic, angle: bool) {
             ui.add_enabled_ui(false, |ui| widgets::text_field(ui, ui.id().with((id, "fade-steps")), &mut empty, "", count_width, true)).inner
         };
         ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(tl!("Fade steps")));
-        response.on_hover_text(tl!("Fade steps"));
+        response.on_hover_text(tl!("Fade steps")).on_disabled_hover_text(tl!("Fade steps"));
         if takes_curve(d.control, angle) {
             if crate::icons::button(ui, "spline", toggle_width, open || !d.curve.is_linear(), tl!("Response curve")).clicked() {
                 open = !open;
