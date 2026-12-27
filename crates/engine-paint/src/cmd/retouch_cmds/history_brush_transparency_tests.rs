@@ -189,7 +189,8 @@ fn special_blend_modes_match_the_reference(depth: u64) {
         ("multiply", [140, 70, 35], [99, 78, 27]),
     ] {
         for strength in ["opacity", "flow"] {
-            let mut p = json!({"points": [[W / 2, 8]], "size": 40, "hardness": 100, "state": 2, "mode": mode});
+            // History row 1: the grey and green fill, under the orange one.
+            let mut p = json!({"points": [[W / 2, 8]], "size": 40, "hardness": 100, "state": 1, "mode": mode});
             p[strength] = json!(60);
             let live = super::super::LiveRetouch::begin(&s, "paint.historyBrush", &p).unwrap();
             let shown = [14, 34].map(|x| layer_rgba(&live.doc, &s, x, 8));
