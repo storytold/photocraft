@@ -261,6 +261,13 @@ fn name_rasterize_layer_row(app: &PhotocraftApp, rows: &mut [Row]) {
     }
 }
 
+/// Filter › Last Filter names the filter a click repeats (#30205), as the selection menu's row does.
+fn name_last_filter_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    if let Some(item) = find(rows, "filter.lastFilter") {
+        item.label = super::state::last_filter_name(app);
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -584,6 +591,7 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
             name_transform_points(&mut row.path);
         }
     }
+    name_last_filter_row(app, &mut rows);
     rows
 }
 

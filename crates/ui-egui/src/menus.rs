@@ -20,6 +20,8 @@ mod fade_label_tests;
 mod image_assets_location_tests;
 pub(crate) mod invoke;
 mod items;
+#[cfg(test)]
+mod last_filter_name_tests;
 pub mod native_menu;
 pub mod parity;
 pub mod plugin_ui;
@@ -45,7 +47,7 @@ pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
 pub(crate) use state::{can_run, is_enabled_after_transform};
-pub use state::{fade_label, is_enabled};
+pub use state::{fade_label, is_enabled, last_filter_label};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
