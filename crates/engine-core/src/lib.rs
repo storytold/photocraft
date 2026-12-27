@@ -661,6 +661,8 @@ mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod blur_gallery_history_name_tests;
+#[cfg(test)]
 mod color_halftone_last_values_tests;
 #[cfg(test)]
 mod color_halftone_script_radius_tests;
