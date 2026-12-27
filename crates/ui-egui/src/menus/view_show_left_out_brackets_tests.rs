@@ -25,14 +25,28 @@ fn menu(app: &mut PhotocraftApp, id: &str, params: Value) {
 #[test]
 fn an_item_left_out_of_extras_stands_in_brackets_until_it_is_included_again() {
     const OPTIONS: &str = "view.show.showExtrasOptions";
-    let _english = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    let german = || crate::i18n::language_scope(crate::i18n::Lang::from_code("de").expect("German is a language"));
+    let plain_german = {
+        let _german = german();
+        labels(&mut app)
+    };
+    let _english = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let plain = labels(&mut app);
     let left_out = [format!("<{}>", plain[0]), plain[1].clone()];
 
     // Greyed, with no document open. Layer Edges was not measured and keeps its plain label.
     menu(&mut app, OPTIONS, json!({"selection_edges": false, "layer_edges": false}));
     assert_eq!(labels(&mut app), left_out, "no document");
+    {
+        let _german = german();
+        assert_eq!(labels(&mut app), [format!("<{}>", plain_german[0]), plain_german[1].clone()], "around the translated name");
+    }
+    // The menu bar's own entry, which the command search reads too: it is still found by its plain name.
+    let ctx = app.ctx().clone();
+    let entries = super::help_entries(&mut app, &ctx);
+    let entry = entries.iter().find(|e| e.command().id == "view.show.selectionEdges").expect("a searched item");
+    assert_eq!((entry.label().as_str(), entry.english().map(|name| name.as_str())), (left_out[0].as_str(), Some(plain[0].as_str())));
 
     app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
     app.run("select.all", json!({})).unwrap();

@@ -406,7 +406,7 @@ pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
     let in_extras = app.ui.view.in_extras;
     match id {
         TILE_BOUNDS => false,
-        "view.show.selectionEdges" => in_extras.selection_edges && !app.active_show().selection_over_extras,
+        "view.show.selectionEdges" => !left_out_of_extras(app, id) && !app.active_show().selection_over_extras,
         "view.show.guides" => {
             let held = super::held_guide_kinds(app);
             (held.canvas && in_extras.canvas_guides) || (held.artboard && in_extras.artboard_guides)
