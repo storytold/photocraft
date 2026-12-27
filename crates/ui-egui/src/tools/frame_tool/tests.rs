@@ -256,12 +256,13 @@ fn a_view_scrolled_under_the_held_pointer_draws_a_frame() {
     crate::canvas::testing::shown(&mut app);
     let m = egui::Modifiers::NONE;
     tool_event(&mut app, ToolEvent::Down { x: 200., y: 150., pressure: 1. }, m);
-    tool_event(&mut app, ToolEvent::Move { x: 202., y: 152., pressure: 1. }, m);
+    tool_event(&mut app, ToolEvent::Move { x: 203., y: 153., pressure: 1. }, m);
     let v = &mut app.ui.views[0];
     v.center = [v.center[0] + 40., v.center[1] + 30.];
     v.clear_pending();
     crate::canvas::testing::shown(&mut app);
-    crate::canvas::testing::key(&mut app, egui::Key::Escape, m);
+    // The document point now under the pointer, which has not moved on screen.
+    tool_event(&mut app, ToolEvent::Up { x: 243., y: 183. }, m);
     let size = selected(&app).map(|l| l.frame.as_ref().unwrap().transform.m[0]);
     assert!(size.is_some_and(|w| w > 20.), "{size:?}");
 }
