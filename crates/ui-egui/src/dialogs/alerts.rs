@@ -173,6 +173,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(super::purge_prompt::PREF)
     } else if matches!(prompt.tag_as::<NoteQuestion>(), Some(NoteQuestion::Delete { .. })) {
         Some(DELETE_NOTE_PREF)
+    } else if prompt.tag_as::<crate::analysis::DeleteMeasurements>().is_some() {
+        Some(crate::analysis::DELETE_MEASUREMENTS_PREF)
     } else if prompt.tag_as::<replace_layer_mask_prompt::ReplaceMask>().is_some() {
         Some(replace_layer_mask_prompt::PREF)
     } else if let Some(replace) = prompt.tag_as::<super::replace_vector_mask_prompt::ReplaceVectorMask>() {

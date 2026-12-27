@@ -703,6 +703,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::tool_reset::answer,
     crate::analysis::note_alerts::answer,
     crate::analysis::no_data_points_answer,
+    crate::analysis::delete_measurements_answer,
     convert_layers_prompt::answer,
     type_styles_clash_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
