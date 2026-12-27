@@ -101,6 +101,25 @@ fn switching_to_another_document_and_back_keeps_adjustment_composite() {
 }
 
 #[test]
+fn reopening_a_closed_document_with_the_same_id_is_not_a_layer_change() {
+    let (mut app, invert, _pixel) = app_with_invert();
+    select(&mut app, invert);
+    app.ui.histogram.settings.source = HistSourceChoice::AdjustmentComposite.key().into();
+    frame(&mut app);
+    let reopened = (*app.session.active().unwrap().doc).clone();
+    assert!(app.session.close_and_release(0));
+    frame(&mut app); // no document open
+    app.session.add_document(reopened, None);
+    assert_eq!(app.session.active().unwrap().active_layer, app.session.active().unwrap().doc.top_layer());
+    assert_ne!(app.session.active().unwrap().active_layer.unwrap().0, invert);
+    frame(&mut app);
+    assert_eq!(stored(&app), "adjustmentComposite", "the reopened document's first frame isn't a layer change");
+    assert_eq!(shown(&app), "entireImage");
+    select(&mut app, invert);
+    assert_eq!(shown(&app), "adjustmentComposite");
+}
+
+#[test]
 fn a_stored_adjustment_composite_at_first_start_is_kept_until_an_adjustment_layer_is_selected() {
     let (mut app, invert, _pixel) = app_with_invert();
     app.ui.histogram.settings.source = HistSourceChoice::AdjustmentComposite.key().into();
