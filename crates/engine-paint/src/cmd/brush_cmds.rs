@@ -16,7 +16,7 @@ use photocraft_paint::mixer::MixerSettings;
 use photocraft_paint::replace::{Limits, ReplaceMode, ReplaceSettings, Sampling, ToleranceControl, apply_color_replacement, color_replacement_effect};
 use photocraft_paint::tile::PREVIEW_SIDE;
 use photocraft_paint::{
-    BrushPreset, BrushSettings, Pattern, PresetCaptures, StoredTile, Stroke, StrokePoint, StrokeRenderer, TargetColor, TipShape,
+    BrushPreset, BrushSettings, Pattern, PresetCaptures, PresetEraserMode, StoredTile, Stroke, StrokePoint, StrokeRenderer, TargetColor, TipShape,
     render_brush_clear_stroke_clipped, render_stroke_clipped,
 };
 // The sampled-tip tile type, which the tests build tips from.
@@ -655,7 +655,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 // Not in #11940: Pencil Auto Erase keeps the plain background colour.
                 auto_erase_background = Some(apply_auto_erase(
                     &mut brush,
-                    surf,
+                    (surf, sel.is_some()),
                     pts.first(),
                     fg,
                     AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(auto_erase_bg), inks: bg_inks, lab: bg_lab },
@@ -838,16 +838,19 @@ struct AutoEraseBackground {
 /// off paints the foreground. In a CMYK layer a foreground picked as CMYK is probed as the inks
 /// the stroke paints (#13060), not as its RGB stand-in converted back. In a Lab layer one picked
 /// as Lab matches a pixel holding either the picked values, as the Pencil writes them (#28551), or
-/// those of its RGB stand-in, as Fill and the Brush write it.
+/// those of its RGB stand-in, as Fill and the Brush write it. An 8- or 16-bit Lab layer compares
+/// 8-bit levels (#28550, #32220); in 16 bit only for the strokes #32220 measured, so one with a
+/// selection (`selected`), in Behind or Clear mode, or started with a pen below full pressure keeps
+/// the exact match.
 fn apply_auto_erase(
     brush: &mut BrushSettings,
-    surf: &Surface,
+    (surf, selected): (&Surface, bool),
     start: Option<&StrokePoint>,
     fg: [f32; 4],
     bg: AutoEraseBackground,
     background: Option<bool>,
 ) -> bool {
-    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, point, fg)));
+    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, selected, point, fg)));
     if background {
         let rgb = [bg.color[0], bg.color[1], bg.color[2]];
         brush.color = bg.color;
@@ -857,7 +860,7 @@ fn apply_auto_erase(
     background
 }
 
-fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &StrokePoint, fg: [f32; 4]) -> bool {
+fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, selected: bool, p0: &StrokePoint, fg: [f32; 4]) -> bool {
     let c = surf.rgba(p0.x.floor() as i32, p0.y.floor() as i32);
     let format = surf.format();
     let mut px = photocraft_raster::from_rgba(&format, [fg[0], fg[1], fg[2], 1.0]);
@@ -869,20 +872,36 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
     {
         channels.copy_from_slice(&inks);
     }
-    // In an 8-bit Lab layer one exact level matches, the nearest to the foreground. The Pencil may store another one
-    // (`photocraft_color::lab8`), and then its own pixel does not match (#28550). Compared as stored: outside sRGB
-    // two levels can read as the same RGB.
-    if (format.mode, format.sample) == (photocraft_color::ColorMode::Lab, photocraft_color::SampleType::U8)
+    // An 8- or 16-bit Lab layer compares 8-bit levels, with the one nearest to the foreground. In 8 bit the Pencil may
+    // store another level (`photocraft_color::lab8`), and then its own pixel does not match (#28550). In 16 bit about
+    // 128 of the 32768 steps share a level; the pixel's a and b are scaled a little differently from the foreground's
+    // (255 / 256), so there too the Pencil's own pixel misses for some colours (#32220). Compared as stored: outside
+    // sRGB two Lab colours can read as the same RGB.
+    // 16-bit strokes outside what was measured keep the exact match below (#32220). A mouse has full pressure.
+    let measured_16 = !selected && !brush.behind && !brush.erase && !(p0.pressure_present && p0.pressure < 1.0);
+    let levelled = match format.sample {
+        photocraft_color::SampleType::U8 => true,
+        photocraft_color::SampleType::U16 => measured_16,
+        photocraft_color::SampleType::F32 => false,
+    };
+    if format.mode == photocraft_color::ColorMode::Lab
+        && levelled
         && let [l, a, b, ..] = px[..]
     {
+        // The 15-bit steps of a full sample: L x 327.68, (a + 128) x 128.
+        const STEPS: [f32; 3] = [32768.0, 32640.0, 32640.0];
+        let level = |v: f32, steps: f32| match format.sample {
+            photocraft_color::SampleType::U16 => ((v * steps).round() * 255.0 / 32768.0).round(),
+            _ => (v * 255.0).round(),
+        };
         let pixel = surf.pixel(p0.x.floor() as i32, p0.y.floor() as i32);
         // A foreground picked as Lab is also the picked samples themselves, as the Pencil writes them (#28551), and
-        // the Lab of its RGB stand-in as Fill and the Brush store it, which can be a level off the nearest.
+        // in 8 bit the Lab of its RGB stand-in as Fill and the Brush store it, which can be a level off the nearest.
         let picked = brush.picked_lab_samples([fg[0], fg[1], fg[2]]);
-        let stored_too = picked.is_some();
+        let stored_too = picked.is_some() && format.sample == photocraft_color::SampleType::U8;
         return c[3] > 0.0
             && std::iter::once([l, a, b]).chain(picked).any(|lab| {
-                let matches = |levels: [u8; 3]| pixel.iter().zip(levels).all(|(v, level)| (v * 255.0).round() == f32::from(level));
+                let matches = |levels: [u8; 3]| pixel.iter().zip(STEPS).zip(levels).all(|((v, steps), want)| level(*v, steps) == f32::from(want));
                 matches(photocraft_color::lab8::compared_levels(lab)) || (stored_too && matches(photocraft_color::lab8::stored_levels(lab)))
             });
     }
@@ -1617,7 +1636,7 @@ impl LiveStroke {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
             Some(apply_auto_erase(
                 &mut brush,
-                surf,
+                (surf, sel.is_some()),
                 pts.first(),
                 fg,
                 AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(auto_erase_bg), inks: bg_inks, lab: bg_lab },
@@ -2040,6 +2059,7 @@ fn color_replacement(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn live_color_replacement(s: &Session, p: &Value) -> Result<crate::retouch_cmds::LiveDab> {
     let (mut stroke, rs, id) = color_replacement_setup(s, p)?;
     let cmyk = doc_cmyk_space(s);
+    let selection = s.active().and_then(|st| st.doc.selection.clone());
     // The same Anti-alias gate as the commit: only the Anti-alias-off branch of the effect reads a
     // footprint's modulation map (#13160), so only that preview pays the second rasterising pass.
     let keep_mods = !rs.anti_alias;
@@ -2050,7 +2070,7 @@ pub fn live_color_replacement(s: &Session, p: &Value) -> Result<crate::retouch_c
     // The same CMYK space as the commit, so the preview's dabs recolour the same device colours.
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         let live = crate::retouch_cmds::LiveDab::with_effect(s, "paint.colorReplacement", p, stroke, Some(id), 0, |pre| {
-            Box::new(color_replacement_effect(pre.clone(), rs))
+            Box::new(color_replacement_effect(pre.clone(), rs, selection))
         })?;
         let live = if keep_mods {
             let mut live = live.with_footprint_mods();
@@ -2088,6 +2108,9 @@ fn presets_list(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(pattern) = &pr.captures.pattern {
                 v["pattern"] = json!(pattern);
             }
+            if let Some(mode) = pr.captures.eraser_mode.filter(|_| pr.captures.tool_settings) {
+                v["eraserMode"] = json!(mode.name());
+            }
             if full {
                 // Full settings embed the bitmaps: load stored tips (a tip that can't be loaded
                 // stays a reference to the store).
@@ -2123,6 +2146,13 @@ fn library_pattern_param(s: &Session, p: &Value, cmd: &str) -> Result<Option<Str
     found.map(|pattern| Some(pattern.id.clone())).ok_or_else(|| bad(cmd, format!("no pattern \"{key}\" in the library (see pattern.list)")))
 }
 
+/// The Eraser mode a preset is to keep. Block is refused: that mode has no brush to make a preset of.
+fn eraser_mode_param(p: &Value, cmd: &str) -> Result<Option<PresetEraserMode>> {
+    let Some(value) = p.get("eraserMode").filter(|v| !v.is_null()) else { return Ok(None) };
+    let mode = value.as_str().and_then(PresetEraserMode::from_name);
+    mode.map(Some).ok_or_else(|| bad(cmd, "`eraserMode` must be \"brush\" or \"pencil\""))
+}
+
 fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.save";
     let name = name_param(p, cmd)?.to_string();
@@ -2138,11 +2168,14 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     // A preset is a brush that `tools.setBrush` will load later: refuse what it would refuse, before anything is stored.
     validate_brush(&brush, cmd)?;
     // The New Brush Preset dialog's boxes; without them the preset captures what it always did.
+    let tool_settings = flag(p, "toolSettings", true);
     let captures = PresetCaptures {
         size: flag(p, "captureSize", true),
-        tool_settings: flag(p, "toolSettings", true),
+        tool_settings,
         color: flag(p, "color", false),
         pattern: library_pattern_param(s, p, cmd)?,
+        // The mode is one of the tool settings: without them the preset leaves it alone.
+        eraser_mode: eraser_mode_param(p, cmd)?.filter(|_| tool_settings),
     };
     if captures.color {
         brush.color = s.tools.foreground;
@@ -2695,6 +2728,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let mut picked = None;
     let mut picked_color = None;
     let mut picked_pattern = None;
+    let mut picked_eraser_mode = None;
     // Which of the presets sharing `preset`'s name: 0 the first (#25070, the picker's Escape puts back the one it had).
     let occurrence = occurrence_param(p, "presetOccurrence", cmd)?;
     if let Some(name) = p.get("preset").and_then(Value::as_str) {
@@ -2708,6 +2742,8 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         b = preset.picked_over(&s.tools.brush);
         picked_color = preset.captures.color.then_some(preset.brush.color);
         picked_pattern = preset.captures.pattern.clone();
+        // An update can take the tool settings out of a preset that has a mode.
+        picked_eraser_mode = preset.captures.eraser_mode.filter(|_| preset.captures.tool_settings);
         picked = Some(name.to_string());
     }
     let reset = flag(p, "reset", false);
@@ -2768,10 +2804,15 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(c) = picked_color {
             s.tools.foreground = c;
         }
-        // A pick without a pattern leaves the pending one alone: a script picks several presets before the shell
-        // takes it, and the last one with a pattern wins, as separate commands would.
-        if picked_pattern.is_some() {
-            s.tools.picked_pattern = picked_pattern;
+        // A pick without a pattern, or with one the library no longer has, leaves the pending one alone: a script
+        // picks several presets before the shell takes it, and the last one with a usable pattern wins, as separate
+        // commands would.
+        if let Some(pattern) = picked_pattern.filter(|id| s.patterns.items.iter().any(|p| &p.id == id)) {
+            s.tools.picked_pattern = Some(pattern);
+        }
+        if let Some(mode) = picked_eraser_mode {
+            s.tools.picked_eraser_mode_switched |= s.tools.picked_eraser_mode.is_some_and(|pending| pending != mode);
+            s.tools.picked_eraser_mode = Some(mode);
         }
     }
     let mut before = std::mem::replace(&mut *s.tools.brush, b);
@@ -3110,7 +3151,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.list",
             "List Brush Presets",
-            r##"{"full":bool=false} → {presets:[{name,occurrence (which of the presets of that name, 0 the first),group,builtin,size,hardness,tip,pattern (only with Include Pattern: its library id)}]}"##,
+            r##"{"full":bool=false} → {presets:[{name,occurrence (which of the presets of that name, 0 the first),group,builtin,size,hardness,tip,pattern (only with Include Pattern: its library id),eraserMode (only when the preset keeps one)}]}"##,
             always,
             presets_list,
             false
@@ -3118,7 +3159,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.save",
             "Save Brush Preset",
-            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"pattern":string? (id or name of a library pattern; picking it with the Pattern Stamp makes that the tool's pattern; default: the tool keeps its own),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one)}"##,
+            r##"{"name":string,"brush":{…BrushSettings}?=current brush,"captureSize":bool=true (false: picking it keeps the tool's size),"toolSettings":bool=true (false: picking it keeps the tool's mode, opacity, flow and pressure buttons),"color":bool=false (picking it sets the foreground to the current foreground),"pattern":string? (id or name of a library pattern; picking it with the Pattern Stamp makes that the tool's pattern; default: the tool keeps its own),"eraserMode":"brush"|"pencil"? (only with toolSettings; picking it with the Eraser sets that mode; default: the tool keeps its own),"newPreset":bool=false (a name in use: false replaces the first preset of that name, true adds another one)}"##,
             always,
             presets_save,
             true

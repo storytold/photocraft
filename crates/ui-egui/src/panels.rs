@@ -322,6 +322,9 @@ mod properties_transform_session_edit_tests;
 mod history_panel_select_tests;
 
 #[cfg(test)]
+mod histogram_readout_clear_tests;
+
+#[cfg(test)]
 mod layers_alt_drag_only_layer_tests;
 #[cfg(test)]
 mod layers_drop_above_background_tests;

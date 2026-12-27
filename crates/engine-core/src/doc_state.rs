@@ -113,6 +113,8 @@ pub struct DocState {
     /// pixel coordinates. Per-document view state, discarded when the document closes.
     /// Sampler commands record changes to this list in History.
     pub color_samplers: Vec<[f64; 2]>,
+    /// How each of them reads in the Info panel ([`Self::sampler_readout`]). View state, not history.
+    pub(crate) sampler_readouts: crate::sampler_readout::SamplerReadouts,
     /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
     /// colour and opacity, for all its layer masks. Not history: undo leaves it.
     pub mask_overlay: photocraft_doc::MaskOverlay,
@@ -303,6 +305,7 @@ impl DocState {
             undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
+            sampler_readouts: Default::default(),
             mask_overlay,
             mask_overlay_own,
             snapshots: vec![first],
@@ -558,8 +561,14 @@ pub struct ToolState {
     pub followed_presets: Vec<FollowedPreset>,
     /// The pattern of the preset picked last, when it was saved with Include Pattern: the shell takes it after the
     /// command and gives it to the Pattern Stamp if that is the active tool (#28230). A later pick of a preset without
-    /// a pattern keeps it pending, so a script that picks several presets in one command ends with the last pattern.
+    /// a pattern, or whose pattern the library no longer has, keeps it pending, so a script that picks several presets
+    /// in one command ends with the last pattern the library has.
     pub picked_pattern: Option<String>,
+    /// The Eraser mode of the preset picked last that has one, for the shell to take as `picked_pattern` (#28241).
+    pub picked_eraser_mode: Option<photocraft_paint::PresetEraserMode>,
+    /// Picks still pending named both Eraser modes, so the mode changed on the way to `picked_eraser_mode`, even when
+    /// that is the mode the Eraser already has (#28241).
+    pub picked_eraser_mode_switched: bool,
     /// Which case-insensitive name match was picked. Commands given only a name pick the first.
     pub current_preset_occurrence: usize,
     /// The remembered group (None for a factory brush) and occurrence within it,
@@ -857,6 +866,8 @@ impl Default for ToolState {
             tool_presets: Vec::new(),
             followed_presets: Vec::new(),
             picked_pattern: None,
+            picked_eraser_mode: None,
+            picked_eraser_mode_switched: false,
             current_preset_occurrence: 0,
             pending_preset_entry: None,
             brush_rev: 0,

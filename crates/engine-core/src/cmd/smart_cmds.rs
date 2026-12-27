@@ -755,7 +755,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 edit_filters(s, p, "Delete Filter Mask", |sm| {
-                    sm.filter_mask = None;
+                    sm.drop_filter_mask();
                     Ok(())
                 })
             }
@@ -786,7 +786,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartFilter.clearSmartFilters", "Clear Smart Filters", SF, r##"{"layer":id?}"##, has_smart_filters, |s, p| {
             edit_filters(s, p, "Clear Smart Filters", |sm| {
                 sm.smart_filters.clear();
-                sm.filter_mask = None;
+                sm.drop_filter_mask();
                 Ok(())
             })
         }),
@@ -830,6 +830,8 @@ mod convert_opacity_tests;
 mod convert_to_linked_copies_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
+#[cfg(test)]
+mod edit_history_name_tests;
 #[cfg(test)]
 mod export_contents_enabled_tests;
 #[cfg(test)]

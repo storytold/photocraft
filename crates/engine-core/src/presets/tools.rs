@@ -898,6 +898,7 @@ fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) 
         tool_settings: sets(&["mode", "opacity", "flow", "pressureSize", "pressureOpacity"]),
         color,
         pattern: None,
+        eraser_mode: None,
     };
     Ok(photocraft_paint::BrushPreset { name, brush, builtin: false, group: group.to_string(), folder: Vec::new(), captures })
 }
