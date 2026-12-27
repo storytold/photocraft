@@ -905,8 +905,8 @@ pub struct PhotocraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// Close, Revert or Exit parked behind the unsaved-changes prompt (see `discard_ui`).
     pub(crate) discard: Option<discard_ui::Prompt>,
-    /// Original active document while an answered close resumes; outer None means no override.
-    pub(crate) close_request_active: Option<Option<photocraft_doc::DocId>>,
+    /// The active document and tool the request found, while an answered or saved close resumes; None means no override.
+    pub(crate) close_request_active: Option<discard_ui::CloseOrigin>,
     /// Set while the document tab's menu runs Close All or Close Others, which go through the documents in another
     /// order than the File menu's (see `discard_ui`).
     pub(crate) close_from_tab_menu: bool,
@@ -1042,9 +1042,13 @@ mod filter_dialogs_follow_scripts_tests;
 #[cfg(test)]
 mod filter_other_menu_order_tests;
 #[cfg(test)]
+mod filter_slider_scales_tests;
+#[cfg(test)]
 mod gaussian_blur_radius_rounding_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
+#[cfg(test)]
+mod guide_color_picker_title_tests;
 #[cfg(test)]
 mod layer_content_options_enable_tests;
 #[cfg(test)]
@@ -1070,11 +1074,15 @@ mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
 mod panel_tab_menu_tests;
 #[cfg(test)]
+mod paragraph_styles_flyout_tests;
+#[cfg(test)]
 mod patch_click_deselects_tests;
 #[cfg(test)]
 mod patch_rasterize_prompt_tests;
 #[cfg(test)]
 mod patch_shift_constrain_tests;
+#[cfg(test)]
+mod path_blur_row_name_tests;
 #[cfg(test)]
 mod paths_scroll_tests;
 #[cfg(test)]
@@ -1089,6 +1097,10 @@ mod pencil_pressure_toggles_tests;
 mod per_tool_fill_options_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
+#[cfg(test)]
+mod shape_blur_dialog_ok_tests;
+#[cfg(test)]
+mod shape_blur_reset_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
@@ -1275,6 +1287,8 @@ mod navigator_gpu_tests;
 
 #[cfg(test)]
 mod character_styles_modifier_click_tests;
+#[cfg(test)]
+mod character_styles_new_in_edit_tests;
 #[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
@@ -1673,6 +1687,9 @@ mod single_line_marquee_move_tests;
 mod guide_cursor_tests;
 
 #[cfg(test)]
+mod guide_flip_selection_tests;
+
+#[cfg(test)]
 mod guide_lock_deselect_tests;
 
 #[cfg(test)]
@@ -1926,7 +1943,13 @@ mod view_pixel_aspect_correction_state_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod lens_blur_shape_menu_tests;
+
+#[cfg(test)]
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
 mod view_pixel_aspect_label_tests;
+
+#[cfg(test)]
+mod guide_layout_preset_memory_tests;

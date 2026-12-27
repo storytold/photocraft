@@ -512,7 +512,7 @@ fn escape_keys_on(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<cra
 }
 
 /// Esc (reset a rotated view, else leave Full Screen Mode, else deselect unless the tool keeps the selection), the
-/// Add and Delete Anchor Point and Path Selection Esc stages, and the `+` / `−` path operations.
+/// Freeform Pen, Add and Delete Anchor Point and Path Selection Esc stages, and the `+` / `−` path operations.
 /// Runs last, so every state that owns Esc has already had its chance.
 fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {
     // A Properties Levels/Curves eyedropper: Esc disarms it.
@@ -573,6 +573,11 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             app.ui.status = e;
             app.ui.status_error = true;
         }
+        return;
+    }
+    // Freeform Pen on the Work Path (#33955): Esc hides its anchors, then deselects it. Only a bare Esc was measured.
+    if !esc_taken && ctx.input(|i| i.modifiers.is_none()) && crate::vector_ui::freeform_escapes_work_path(app) && crate::window_keys::take_escape(ctx) {
+        crate::vector_ui::freeform_escape(app);
         return;
     }
     // Add (#12728), Delete (#12773) and Convert Point (#12745): Esc first hides the targeted saved

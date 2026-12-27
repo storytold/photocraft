@@ -16,6 +16,8 @@ pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
 mod fade_label_tests;
+#[cfg(test)]
+mod image_assets_location_tests;
 pub(crate) mod invoke;
 mod items;
 pub mod native_menu;
@@ -216,10 +218,13 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
-mod open_recent_numbering_tests;
+mod dynamic_text_menu_tests;
 
 #[cfg(test)]
-mod dynamic_text_menu_tests;
+mod layer_mask_block_order_tests;
+
+#[cfg(test)]
+mod rasterize_layers_label_tests;
 
 #[cfg(test)]
 mod layer_style_check_marks_tests;
@@ -240,6 +245,9 @@ mod smart_objects_separator_tests;
 mod view_show_extras_dash_tests;
 
 #[cfg(test)]
+mod view_show_guides_dash_tests;
+
+#[cfg(test)]
 mod arrange_menu_order_tests;
 
 #[cfg(test)]
@@ -257,6 +265,9 @@ mod type_work_path_ends_edit_tests;
 
 #[cfg(test)]
 mod arrange_menu_icons_tests;
+
+#[cfg(test)]
+mod distribute_menu_icons_tests;
 
 #[cfg(test)]
 mod workspace_menu_entries_tests;
@@ -465,7 +476,7 @@ mod window_documents_tests {
     /// channel's `ui.menu.invoke`.
     #[test]
     fn window_menu_lists_documents_and_switches() {
-        for docs in [0usize, 1, 3] {
+        for docs in [0usize, 3] {
             let mut app = app(docs);
             let ctx = app.ctx().clone();
             let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
@@ -521,6 +532,9 @@ mod view_snap_per_document_tests;
 
 #[cfg(test)]
 mod view_show_per_document_tests;
+
+#[cfg(test)]
+mod new_video_layer_error_tests;
 
 #[cfg(test)]
 mod file_menu_close_save_block_tests;

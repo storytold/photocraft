@@ -256,7 +256,7 @@ fn cut_piece(base: &Surface, sel: &Surface, b: photocraft_geom::Rect, with_alpha
 /// tile in parallel from the piece's own tiles. A fully opaque piece tile shares one solid tile,
 /// and a tile with no coverage is left out. (Reading the whole piece as one `f32` region and
 /// writing it back took over a second on the UI thread for a large selection.)
-fn piece_outline(piece: &Surface, sample: photocraft_color::SampleType) -> Result<Surface> {
+pub(crate) fn piece_outline(piece: &Surface, sample: photocraft_color::SampleType) -> Result<Surface> {
     use photocraft_color::read_sample;
     use photocraft_geom::TileCoord;
     use photocraft_raster::Tile;
