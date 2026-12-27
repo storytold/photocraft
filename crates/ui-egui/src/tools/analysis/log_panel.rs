@@ -5,8 +5,6 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, ColumnSpec, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::list::ListRow;
-use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::table::Table;
 use photocraft_engine::analysis_cmds;
@@ -15,6 +13,8 @@ use serde_json::{Value, json};
 use super::{DEFAULT_SCALE, SET_SCALE, export_log};
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
+use craft::ui::menu::PanelRow;
+use craft::ui::runtime::commands::{CommandRef, CommandState};
 
 const RECORD: &str = "image.analysis.recordMeasurements";
 const SELECT_DATA_POINTS: &str = "image.analysis.selectDataPoints";
