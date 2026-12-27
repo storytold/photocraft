@@ -627,13 +627,14 @@ const SEED_NOT_REMEMBERED: &[&str] =
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
 /// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. The session tells
-/// of a new Crystallize or De-Interlace run itself, as the journal lacks one inside a Conditional (#27720, #28012).
+/// of a new run of Crystallize or of a filter in [`STICKY_RUNS`] itself, as the journal lacks one inside a Conditional
+/// (#27720, #28012); each is taken once, after the journal's runs.
 pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
     let runs: Vec<(String, Value)> =
         app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
-    let cells = app.session.take_filter_run("filter.pixelate.crystallize").map(|p| ("filter.pixelate.crystallize".to_owned(), p));
-    let fields = app.session.take_filter_run("filter.video.deInterlace").map(|p| ("filter.video.deInterlace".to_owned(), p));
-    for (command, passed) in runs.into_iter().chain(cells).chain(fields) {
+    let filters = std::iter::once("filter.pixelate.crystallize").chain(STICKY_RUNS.iter().copied().filter(|id| id.starts_with("filter.")));
+    let taken: Vec<(String, Value)> = filters.filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p))).collect();
+    for (command, passed) in runs.into_iter().chain(taken) {
         remember_run(app, &command, &passed);
     }
 }
