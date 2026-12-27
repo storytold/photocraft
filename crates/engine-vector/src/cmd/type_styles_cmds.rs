@@ -1110,7 +1110,8 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
                 apply_styles(doc, &old, &cleared, drop);
             }
             // The paragraphs keep their styles until the second state: the run can go on into one of another style.
-            Ok(apply_styles(doc, &old, &target, Op { set_char: op.set_char, ..drop }))
+            // Their overrides were dropped above, for the requested paragraphs only: the run's span can reach others.
+            Ok(apply_styles(doc, &old, &target, Op { set_char: op.set_char, clear_para: false, ..drop }))
         })?;
         let modified = s.edit(modify, |doc, _| {
             // From the text as it was before the first state: a run over paragraphs of different styles can have more

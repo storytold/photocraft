@@ -93,6 +93,25 @@ fn clearing_for_redefine_leaves_the_other_paragraphs_style() {
     assert_eq!(styles(&s), [style, twin]);
 }
 
+/// The sampled run goes past the requested range into the second paragraph: its alignment override is not the request's
+/// to clear, in the first state or in the last.
+#[test]
+fn clearing_for_redefine_keeps_the_overrides_outside_the_range() {
+    let (mut s, layer, style) = styled();
+    s.execute("type.setStyle", json!({"layer": layer, "range": [0, 3], "align": "right"})).unwrap();
+    s.execute("type.setStyle", json!({"layer": layer, "range": [8, 13], "align": "left"})).unwrap();
+    let aligns = |s: &Session| look(s, layer).0.paragraph_runs().iter().map(|run| run.style.align).collect::<Vec<_>>();
+    assert_eq!(aligns(&s), [TextAlign::Right, TextAlign::Left]);
+    let redefine = json!({"id": style, "layer": layer, "range": [0, 3]});
+    assert_eq!(names(&mut s, "type.paragraphStyle.redefine", redefine), ["Clear Paragraph Overrides", "Modify named Paragraph Style"]);
+    let last = look(&s, layer);
+    assert_eq!(aligns(&s)[1], TextAlign::Left);
+    assert!(s.undo());
+    assert_eq!(aligns(&s)[1], TextAlign::Left, "the second paragraph keeps its override in the state between");
+    assert!(s.redo());
+    assert_eq!(look(&s, layer), last);
+}
+
 /// Not measured, so Redefine stays the one state it was, also with an override that the style takes.
 #[test]
 fn redefine_keeps_its_name_where_it_was_not_measured() {
