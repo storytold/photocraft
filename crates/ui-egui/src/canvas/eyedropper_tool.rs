@@ -1,7 +1,7 @@
 //! The Eyedropper tool and the Alt stand-in that samples with a painting tool: PhotoCraft's two
 //! uses of the framework's `EyedropperTool`.
 //!
-//! As the Eyedropper tool, a press and each drag sample the foreground (Alt: the background), and a
+//! As the Eyedropper tool, a press and each drag sample the foreground (Alt at the press: the background), and a
 //! Shift press places a colour sampler instead, or grabs the one it is on, and the drag moves it
 //! (Shift+Alt on a sampler deletes it, #11748). As
 //! the Alt stand-in, every sample goes to the foreground, because Alt is the key that called the
@@ -253,12 +253,12 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut EyedropperState, _respo
 struct Previous {
     foreground: Srgba,
     background: Srgba,
-    /// Whether the newest sample replaces the background.
+    /// Whether the press, and so its whole drag, picks the background.
     on_background: bool,
 }
 
 impl Previous {
-    /// The colour the newest sample replaces, for the lower half of the ring.
+    /// The colour the samples replace, for the lower half of the ring.
     fn shown(self) -> Srgba {
         if self.on_background { self.background } else { self.foreground }
     }
@@ -470,23 +470,26 @@ impl<'a> PcEyedropper<'a> {
         self.state.ring = self.inner.ring().map(|ring| (self.canvas, ring));
     }
 
-    /// Keeps the colours from before a sampling press with `mods` for the lower half of the ring (#27098).
+    /// Keeps the colours from before a sampling press with `mods` for the lower half of the ring (#27098), and the swatch
+    /// the press picks: the foreground, or the background for the Eyedropper tool with Alt.
     fn keep_previous(&mut self, mods: Mods) {
         let (foreground, background) = self.scope.with_app(|app| (app.session.tools.foreground, app.session.tools.background));
         let rgb = |[r, g, b, _]: [f32; 4]| Srgba::rgb(r, g, b);
-        self.state.previous = Some((self.canvas, Previous { foreground: rgb(foreground), background: rgb(background), on_background: false }));
-        self.show_previous(mods);
+        let previous = Previous { foreground: rgb(foreground), background: rgb(background), on_background: !self.stand_in && mods.alt };
+        self.state.previous = Some((self.canvas, previous));
+        // The tool was built before the press told which swatch it replaces.
+        let unset = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| None);
+        self.inner = std::mem::replace(&mut self.inner, unset).foreground(previous.shown());
     }
 
-    /// Shows the kept colour of the swatch a sample with `mods` replaces: the foreground, or the background for the
-    /// Eyedropper tool with Alt. Each sample picks its own swatch, so Alt can change it during a drag.
-    fn show_previous(&mut self, mods: Mods) {
-        let Some((_, previous)) = self.state.previous.as_mut() else { return };
-        previous.on_background = !self.stand_in && mods.alt;
-        let shown = previous.shown();
-        // The tool was built before the pointer call told which swatch it replaces.
-        let unset = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| None);
-        self.inner = std::mem::replace(&mut self.inner, unset).foreground(shown);
+    /// `pointer` with Alt as it was at the press: a sampling drag keeps to the swatch its press picked, whatever Alt does
+    /// meanwhile (#32940).
+    fn with_press_alt(&self, pointer: &ToolPointer) -> ToolPointer {
+        let mut pointer = *pointer;
+        if let Some((_, previous)) = self.state.previous {
+            pointer.mods.alt = previous.on_background;
+        }
+        pointer
     }
 
     /// Writes the newest pick to its swatch; as a shape tool's stand-in, also makes the tool's Fill
@@ -752,6 +755,7 @@ impl CanvasTool for PcEyedropper<'_> {
         if self.state.sampler_added || (self.shift_adds_samplers() && pointer.mods.shift) {
             return;
         }
+        let pointer = &self.with_press_alt(pointer);
         let outside = self.arm_pasteboard(pointer, cx);
         self.native.set(None);
         // The sample function decides whether it is taken: the drag scrolls a step first, which can move the pointer
@@ -760,7 +764,6 @@ impl CanvasTool for PcEyedropper<'_> {
         let own = outside.then(|| (WindowHost::of(self.scope.ctx()).current(), pointer.pos));
         let shown = other.or(own).map(|(viewport, at)| WindowSample { color: self.window_pixel(viewport, at, cx), other: other.is_some() });
         self.window_color.set(shown);
-        self.show_previous(pointer.mods);
         self.inner.drag(pointer, cx);
         self.window_color.set(None);
         self.keep_ring();
@@ -776,6 +779,7 @@ impl CanvasTool for PcEyedropper<'_> {
             return;
         }
         if !std::mem::take(&mut self.state.sampler_added) {
+            let pointer = &self.with_press_alt(pointer);
             let outside = self.arm_pasteboard(pointer, cx);
             self.native.set(None);
             if let Some((viewport, at)) = self.other_window(pointer) {

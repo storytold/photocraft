@@ -36,6 +36,10 @@ impl<'a> LayerHost<'a> {
         Self { draws_marks: true, ..Self::new(app, layer) }
     }
 
+    pub(super) fn app(&mut self) -> &mut PhotocraftApp {
+        self.app
+    }
+
     /// The shared editor queues plain text for egui after calling copy_html. Publish that
     /// copy once, with ownership tracking, or leave egui's plain copy intact on failure.
     pub(super) fn finish_copy(&mut self, ctx: &egui::Context) {
@@ -491,16 +495,20 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn delete_word(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        if !forward {
+            super::edit_steps::take_press(self.app.ctx());
+        }
         // Off the Mac, Ctrl+Backspace at a bare caret deletes the next character and Ctrl+Delete does nothing.
         let at = selection.caret;
-        if !selection.range().is_empty() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
+        let selected = selection.range();
+        if self.app.ctx().os() == egui::os::OperatingSystem::Mac || (forward && !selected.is_empty()) {
             return None;
         }
-        if forward || at >= self.text().chars().count() {
+        if selected.is_empty() && (forward || at >= self.text().chars().count()) {
             return Some(selection);
         }
-        // A refused edit keeps the caret where it was.
-        Some(self.replace(at..at + 1, "", EditKind::Deleted).map_or(selection, |done| done.selection))
+        let range = if selected.is_empty() { at..at + 1 } else { selected };
+        Some(super::edit_steps::delete_in_run(self, selection, range))
     }
 
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
