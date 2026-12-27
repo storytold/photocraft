@@ -5,10 +5,11 @@
 //! choice for the whole app, not one per layer. Single-line and Every-line Composer set every paragraph of the selected
 //! type layers and show theirs (#31541); during a text edit, for a locked layer and without a type layer they are greyed.
 //! The other rows have no command yet: they are greyed, and of each either-or pair the one that PhotoCraft's text layout
-//! follows is checked. A row becomes live by leaving [`GREYED`] and getting its state and its case in [`run_fired`].
+//! follows is checked. A row becomes live by leaving [`GREYED`] and getting its state and its case in [`invoke`].
 
 use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
+use craft::ui::runtime::commands::{CommandRef, CommandState};
+use serde_json::Value;
 
 use super::PhotocraftApp;
 
@@ -107,17 +108,26 @@ fn composer(app: &PhotocraftApp) -> (bool, Option<bool>) {
 
 /// Runs a fired composer row; false for the rows without a command and for another set's command.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    let every = match P::from_ref(command) {
-        Some(P::SingleLineComposer) => false,
-        Some(P::EveryLineComposer) => true,
-        _ => return false,
+    invoke(app, command.id.as_str()).is_some()
+}
+
+/// Runs the composer row `id`, clicked or by `ui.menu.invoke`; an error while the rows are greyed. `None` for every other
+/// id.
+pub(crate) fn invoke(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
+    let every = match id {
+        "paragraphMenu.singleLineComposer" => false,
+        "paragraphMenu.everyLineComposer" => true,
+        _ => return None,
     };
     let (enabled, shown) = composer(app);
-    // The checked row again changes nothing, so it adds no history state.
-    if enabled && shown != Some(every) {
-        super::defaults::apply(app, serde_json::json!({ "everyLineComposer": every }), None);
+    if !enabled {
+        return Some(Err("select type layers that are not locked, and end the text edit first".into()));
     }
-    true
+    // The checked row again changes nothing, so it adds no history state.
+    if shown != Some(every) {
+        return Some(super::defaults::apply_to_target(app, serde_json::json!({ "everyLineComposer": every })).map(|()| Value::Null));
+    }
+    Some(Ok(Value::Null))
 }
 
 /// The state of each command of the menu, derived from the feature set in use and the targeted paragraphs' composer.

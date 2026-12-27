@@ -186,4 +186,6 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
     h.run_steps(2);
     assert_eq!(rows(&h), [(false, false), (false, true)], "a text edit");
+    let greyed = crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.singleLineComposer", json!({}));
+    assert!(greyed.is_err(), "a greyed row does not report success");
 }

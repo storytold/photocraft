@@ -1298,6 +1298,9 @@ pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Contex
 }
 
 fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if let Some(result) = crate::type_tool::paragraph_menu_ui::invoke(app, id) {
+        return Some(result);
+    }
     match id {
         // The toggle's paragraph branch converts to point text too, so it asks the same overflow question first; on
         // point text `ask_point_overflow` has nothing to ask.
