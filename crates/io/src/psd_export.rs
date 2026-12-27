@@ -8,6 +8,7 @@ use craft_psd::{
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerMask, SmartContentsId};
+use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
 use crate::adjust_map;
@@ -322,6 +323,28 @@ impl Ex<'_> {
         }
     }
 
+    /// Raster pixels and regenerated fills share the same cropping and stored-margin rules.
+    fn layer_rect(&self, content: Rect, stored: Option<Rect>, name: &str, warnings: &mut Vec<String>) -> Option<Rect> {
+        if content.is_empty() {
+            return None;
+        }
+        // A stored rect is only reused while it holds the content and stays gatherable: a
+        // hostile record rect (import keeps it even when it refused to decode the layer) would
+        // otherwise make the save gather a huge empty area.
+        let fits = |k: &Rect| {
+            let bytes = u64::from(k.width()).saturating_mul(u64::from(k.height())).saturating_mul(self.fmt.bytes_per_pixel() as u64);
+            k.contains_rect(&content) && bytes <= banded::MAX_LAYER_GATHER_BYTES
+        };
+        let r = stored.filter(fits).unwrap_or(content);
+        // Wider or taller than a PSD layer may be: the reader refuses such a rect, so the layer
+        // would reopen empty. Said once here, before either path tries to write it (#8612).
+        if !within_psd_limit(r) {
+            warnings.push(format!("layer \"{name}\" spans {}×{} px, too large to write: saved without its pixels", r.width(), r.height()));
+            return None;
+        }
+        Some(r)
+    }
+
     /// A layer's pixels as PSD channels: the rect its content spans, one encoded plane per
     /// channel, and the warnings to show the user (a rect past what a PSD layer may span, or a
     /// plane that would not encode, writes an empty layer and says why — #8612).
@@ -335,28 +358,10 @@ impl Ex<'_> {
         } else {
             s.clone()
         };
-        let content = s.content_bounds();
-        if content.is_empty() {
+        let Some(r) = self.layer_rect(s.content_bounds(), stored, name, &mut warnings) else {
             return (PsdRect::default(), self.empty_channels(), warnings);
-        }
-        // A layer record is one dense rectangle, so a few pixels far apart make a box of mostly
-        // nothing, gathered and then copied again. Past `banded_from` the layer is gathered and
-        // encoded a band of rows at a time instead (#5333).
-        // A stored rect is only reused while it holds the content and stays gatherable: a
-        // hostile record rect (import keeps it even when it refused to decode the layer) would
-        // otherwise make the save gather a huge empty area.
-        let fits = |k: &photocraft_geom::Rect| {
-            let bytes = u64::from(k.width()).saturating_mul(u64::from(k.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
-            k.contains_rect(&content) && bytes <= banded::MAX_LAYER_GATHER_BYTES
         };
-        let r = stored.filter(fits).unwrap_or(content);
-        let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
-        // Wider or taller than a PSD layer may be: the reader refuses such a rect, so the layer
-        // would reopen empty. Said once here, before either path tries to write it (#8612).
-        if !within_psd_limit(r) {
-            warnings.push(format!("layer \"{name}\" spans {}×{} px, too large to write: saved without its pixels", r.width(), r.height()));
-            return (PsdRect::default(), self.empty_channels(), warnings);
-        }
+        let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(self.fmt.bytes_per_pixel() as u64);
         if dense > banded::banded_from() {
             return (to_psd_rect(r), self.banded_channels(&s, r), warnings);
         }
@@ -453,9 +458,10 @@ impl Ex<'_> {
 
     fn record(&mut self, l: &Layer, extra: Vec<TaggedBlock>, pixels: Option<&Surface>) -> LayerRecord {
         let id = self.layer_id(l);
-        let (rect, mut channels, warnings) = match pixels {
-            Some(s) => self.pixel_channels(s, l.psd_rect, &l.name),
-            None => (PsdRect::default(), self.empty_channels(), Vec::new()),
+        let (rect, mut channels, warnings) = match (pixels, &l.content) {
+            (Some(s), _) => self.pixel_channels(s, l.psd_rect, &l.name),
+            (None, LayerContent::Fill(f)) => self.fill_channels(l, f),
+            (None, _) => (PsdRect::default(), self.empty_channels(), Vec::new()),
         };
         self.warnings.extend(warnings);
         let mut mask = MaskData::None;
@@ -1318,29 +1324,38 @@ impl Ex<'_> {
         Ok(Source { uuid, size, dpi })
     }
 
-    /// Pixels for a fill layer: Photoshop's cached rendering while valid,
-    /// otherwise our own rendering of the fill over the canvas.
-    fn fill_pixels(&self, l: &Layer, f: &photocraft_doc::Fill) -> Surface {
-        if let Some(c) = &l.fill_cache
-            && c.fill == *f
+    /// Reuse a valid imported rendering. Otherwise render the unmasked fill in document
+    /// coordinates: PSD stores the masks separately but they still set the fill's frame.
+    fn fill_channels(&self, layer: &Layer, fill: &photocraft_doc::Fill) -> (PsdRect, Vec<ChannelData>, Vec<String>) {
+        if let Some(cache) = &layer.fill_cache
+            && cache.fill == *fill
         {
-            return c.surface.clone();
+            return self.pixel_channels(&cache.surface, layer.psd_rect, &layer.name);
         }
-        if self.cmyk
-            && let Some(s) =
-                photocraft_compose::gradient_fill::render_cmyk_fill(f, self.canvas, photocraft_compose::fill_frame(l, self.canvas), self.fmt.sample)
-        {
-            return s;
+        let frame = photocraft_compose::fill_frame(layer, self.canvas);
+        let rgba = photocraft_compose::fill_content_renderer(fill, frame, &self.patterns, self.pattern_space);
+        let render = |rect: Rect| {
+            if self.cmyk
+                && let Some(surface) = photocraft_compose::gradient_fill::render_cmyk_fill(fill, rect, frame, self.fmt.sample)
+            {
+                return surface;
+            }
+            let buf = rgba(rect);
+            let mut surface = Surface::new(self.fmt);
+            let n = self.fmt.channels();
+            let mut vals = vec![0.0; buf.px.len() * n];
+            for (pixel, out) in buf.px.iter().zip(vals.chunks_exact_mut(n)) {
+                photocraft_raster::from_rgba_into(&self.fmt, *pixel, out);
+            }
+            drop(buf);
+            surface.write_region(rect, &vals);
+            surface.prune();
+            surface
+        };
+        if banded::fits_fill(self.canvas) {
+            return self.pixel_channels(&render(self.canvas), layer.psd_rect, &layer.name);
         }
-        // In the frame the layer's masks give it, like the compositor (masks are stored apart).
-        // Readers composite these pixels (ours keeps them as the fill's rendering), so a pattern
-        // fill must be rendered from the document's patterns, not left transparent (#1907).
-        let buf = photocraft_compose::render_fill_content_in(l, f, self.canvas, &self.patterns, self.pattern_space);
-        let mut s = Surface::new(self.fmt);
-        let vals: Vec<f32> = buf.px.iter().flat_map(|p| photocraft_raster::from_rgba(&self.fmt, *p)).collect();
-        s.write_region(self.canvas, &vals);
-        s.prune();
-        s
+        self.banded_fill(layer, render)
     }
 
     /// Write the records of `layers` (and their groups' children). `tick` runs after each one:
@@ -1434,17 +1449,12 @@ impl Ex<'_> {
                     let r = self.record(l, extra, Some(written.as_ref().unwrap_or(s)));
                     self.records.push(r);
                 }
-                LayerContent::Adjustment(_) => {
+                LayerContent::Adjustment(_) | LayerContent::Fill(_) => {
                     let r = self.record(l, extra, None);
                     self.records.push(r);
                 }
                 // Left out above.
                 LayerContent::Filter(_) => {}
-                LayerContent::Fill(f) => {
-                    let px = self.fill_pixels(l, f);
-                    let r = self.record(l, extra, Some(&px));
-                    self.records.push(r);
-                }
                 LayerContent::Text(t) => {
                     let r = self.record(l, extra, t.cache.as_ref());
                     self.records.push(r);

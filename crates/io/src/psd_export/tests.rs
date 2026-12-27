@@ -1091,6 +1091,64 @@ fn export_banded(doc: &Document, options: &PsdExportOptions, banded: Option<usiz
     out
 }
 
+/// #34353: once a move invalidates a small imported cache the fill itself must be rendered
+/// in pieces. Leave stored layers (including the mask) below their own banding threshold.
+#[test]
+fn regenerated_fill_bands_match_the_whole_layer_and_its_separate_mask() {
+    use photocraft_doc::{Color, Fill, FillCache, GradientStyle, Pattern, Size};
+
+    let options = PsdExportOptions { maximize_compatibility: false, ..Default::default() };
+    let gradient = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 37.0, 0.83, GradientStyle::Linear, false);
+    let mut tile = Surface::new(PixelFormat::RGBA8);
+    tile.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 1.0, 1.0]);
+    let pattern = Pattern::new("Dots", tile, 3, 2);
+    let dots = Fill::Pattern { name: pattern.name.clone(), id: pattern.id.clone(), scale: 1.0, angle: 0.0, link: true, phase: (1.0, -1.0) };
+    for (mode, depth, fill) in [
+        (ColorMode::Rgb, SampleType::F32, gradient.clone()),
+        (ColorMode::Cmyk, SampleType::U16, gradient.clone().in_mode(ColorMode::Cmyk)),
+        (ColorMode::Lab, SampleType::U16, gradient.in_mode(ColorMode::Lab)),
+        (ColorMode::Grayscale, SampleType::U8, dots),
+    ] {
+        let mut doc = Document::new("Fill", Size::new(13, 9), mode, depth);
+        doc.patterns.push(pattern.clone());
+        let mut layer = Layer::new("Moved", LayerContent::Fill(fill));
+        let mut mask = LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(2, 1, 10, 6), &[1.0]);
+        layer.mask = Some(mask);
+        // A stale rendering at the old origin must not substitute for the current fill.
+        layer.fill_cache = Some(FillCache { fill: Fill::Solid(Color::WHITE), surface: Surface::new(doc.pixel_format()) });
+        layer.psd_rect = Some(Rect::new(-2, -1, 14, 11));
+        doc.layers.push(layer);
+        let (whole, warnings) = export_banded(&doc, &options, None);
+        let row = doc.size.width as usize * doc.pixel_format().bytes_per_pixel();
+        banded::BANDS_DONE.set(0);
+        banded::BANDS_FOR_TESTS.set(Some((u64::MAX, 3 * row)));
+        let result = document_to_psd_with(&doc, &options);
+        banded::BANDS_FOR_TESTS.set(None);
+        let (file, got) = result.unwrap();
+        assert!(banded::BANDS_DONE.get() > 1, "{mode:?}: the generated layer itself was banded");
+        assert_eq!(got, warnings);
+        let (actual, expected) = (&file.layers()[0], &whole.layers()[0]);
+        assert_eq!(actual.rect, to_psd_rect(doc.layers[0].psd_rect.unwrap()));
+        assert_eq!(actual.rect, expected.rect);
+        assert_eq!(actual.channels.len(), expected.channels.len());
+        let MaskData::Mask(mask) = &actual.mask else { panic!("missing user mask") };
+        assert_eq!(mask.rect, to_psd_rect(Rect::new(2, 1, 10, 6)));
+        assert_eq!(actual.channels.len(), doc.pixel_format().channels() + 1);
+        for (channel, reference) in actual.channels.iter().zip(&expected.channels) {
+            assert_eq!(channel.id, reference.id);
+            let r = if channel.id == -2 { mask.rect } else { actual.rect };
+            let (w, h) = (r.width() as usize, r.height() as usize);
+            let samples = channel.decode(w, h, file.header.depth, file.header.version).unwrap();
+            let want = reference.decode(w, h, whole.header.depth, whole.header.version).unwrap();
+            assert_eq!(samples, want, "{mode:?} channel {}", channel.id);
+            if channel.id == -1 {
+                assert!(samples.iter().any(|&v| v != 0), "the fill has visible samples");
+            }
+        }
+    }
+}
+
 /// #5333: a layer saved band by band (here every layer, in bands of a few rows) writes the bytes
 /// of one gathered whole (ZIP with prediction, 32-bit, the same pixels); RGB, CMYK and Lab; PSD, PSB and a PSD
 /// promoted to PSB; in memory and staged on the scratch disk (then also streamed).
