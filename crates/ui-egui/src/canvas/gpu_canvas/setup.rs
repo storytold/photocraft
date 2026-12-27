@@ -88,7 +88,19 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
         label: Some("photocraft wgpu device"),
         required_limits: device_limits(adapter),
         required_features: timing_features(adapter),
+        memory_hints: memory_hints(adapter.get_info().device_type),
         ..Default::default()
+    }
+}
+
+/// Allocator blocks of 8 MB on an integrated GPU: larger textures, such as a layer page, then get
+/// memory of their own, which goes back to the system when they are freed. In the default blocks
+/// (up to 256 MB) one small neighbour keeps the whole block, in the memory the document needs.
+fn memory_hints(device: wgpu::DeviceType) -> wgpu::MemoryHints {
+    const BLOCK: u64 = 8 << 20;
+    match device {
+        wgpu::DeviceType::IntegratedGpu => wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: BLOCK..BLOCK },
+        _ => wgpu::MemoryHints::Performance,
     }
 }
 

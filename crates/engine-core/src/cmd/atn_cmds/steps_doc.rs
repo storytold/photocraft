@@ -254,10 +254,13 @@ pub(super) fn export_to(_: &str, p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("Usng", D::Descriptor(u)).with("In  ", path_value(path)))
 }
 
-/// Import layer-retaining conversions and Grayscale's Flatten; keep other destructive choices verbatim.
+/// The modes whose Image › Mode command flattens first when asked.
+const FLATTENS: &[&str] = &["grayscale", "cmyk", "lab"];
+
+/// Import layer-retaining conversions and the Flatten of Grayscale, CMYK and Lab; keep other destructive choices verbatim.
 pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
     let layer_options = d.get("Fltt").is_some() || d.get("Rstr").is_some();
-    // Flatten on is checked once the mode is known: only Grayscale's command takes `flatten`.
+    // Flatten on is checked once the mode is known: only the commands of [`FLATTENS`] take `flatten`.
     let flatten = matches!(d.get("Fltt"), Some(D::Boolean(true)));
     for key in ["Fltt", "Rstr"] {
         if !(matches!(d.get(key), None | Some(D::Boolean(false))) || (key == "Fltt" && flatten)) {
@@ -297,7 +300,7 @@ pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
         return Mapped::Unsupported { harmless: false };
     }
     match lookup(MODES, &mode) {
-        Some("grayscale") if flatten => step("image.mode.grayscale", json!({"flatten": true})),
+        Some(m) if flatten && FLATTENS.contains(&m) => step(&format!("image.mode.{m}"), json!({"flatten": true})),
         Some(_) if flatten => Mapped::Unsupported { harmless: false },
         Some(m) => none(&format!("image.mode.{m}")),
         None => Mapped::Unsupported { harmless: false },
@@ -331,18 +334,22 @@ fn bitmap_to(p: &Value) -> Option<Descriptor> {
 }
 
 /// Write mode classes and the native CMS conversion's layer policy: Flatten for a flattening
-/// Grayscale step, layers kept otherwise.
+/// step, layers kept otherwise.
 pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "image.mode.bits8" => desc("null").with("Dpth", long(8.0)),
         "image.mode.bits16" => desc("null").with("Dpth", long(16.0)),
+        // The event has no field for an explicit 32 Bits/Channel layer choice: neither "discard the layers it
+        // cannot keep" (`"flatten": false`, which OK in the mode prompt sends) nor Flatten (`true`). `Dpth` alone
+        // replays as the merge, so a step with either choice is refused.
+        "image.mode.bits32" if p.get("flatten").is_some() => return None,
         "image.mode.bits32" => desc("null").with("Dpth", long(32.0)),
         "image.mode.bitmap" => bitmap_to(p)?,
         _ => {
             let mode = id.strip_prefix("image.mode.")?;
             let mut d = desc("null").with("T   ", D::Class(class(lookup_back(MODES, mode)?)));
             if mode != "multichannel" {
-                let flatten = mode == "grayscale" && p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
+                let flatten = FLATTENS.contains(&mode) && p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
                 d = d.with("Fltt", D::Boolean(flatten)).with("Rstr", D::Boolean(false));
             }
             d
@@ -540,6 +547,17 @@ pub(super) fn image_size_from(d: &Descriptor) -> Mapped {
     if p.is_empty() {
         return Mapped::Unsupported { harmless: false };
     }
+    if let Some(noise) = d.get("Nose") {
+        // The command accepts only whole percentages. Keep an unsupported step
+        // intact instead of rounding it or silently playing it without smoothing.
+        let D::UnitFloat { unit: PCT, value } = noise else {
+            return Mapped::Unsupported { harmless: false };
+        };
+        if !(0.0..=100.0).contains(value) || value.fract() != 0.0 {
+            return Mapped::Unsupported { harmless: false };
+        }
+        p.insert("noise".into(), (*value as u8).into());
+    }
     // An omitted recorded flag preserves style sizes; native calls still default to scaling.
     let scale_styles = match d.get("scaleStyles") {
         None => false,
@@ -631,6 +649,11 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     let resample = jstr(p, "resample").or_else(|| (unit == PT || keep_print_size).then_some("bicubic"));
     if let Some(i) = resample.filter(|r| *r != "none") {
         d = d.with("Intr", enm("Intp", lookup_back(INTERPOLATION, i)?));
+    }
+    // The playback document determines whether the resize enlarges pixels.
+    if let Some(noise) = p.get("noise") {
+        let amount = noise.as_u64().filter(|&amount| amount <= 100)?;
+        d = d.with("Nose", pct(amount as f64));
     }
     // A recorded step without the key keeps style sizes, so only scaling needs the key: an
     // Image Size step recorded without it saves back unchanged.

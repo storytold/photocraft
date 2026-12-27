@@ -59,6 +59,10 @@ pub struct Clip {
 // ---------------------------------------------------------------------------------------------
 // Smart objects (`smart_cmds`)
 
+/// One entry of [`Session::smart_origins`]: the document, the contents, the file they came from and the bytes it holds
+/// for.
+pub type SmartOrigin = (DocId, SmartContentsId, String, std::sync::Weak<Vec<u8>>);
+
 /// An open Edit Contents document and the shared contents it updates when saved or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmartLink {
@@ -177,6 +181,12 @@ pub struct EditState {
     pub find_start: Option<LayerId>,
     /// Multi-selection a Find Next narrowed to its match layer, put back when the search ends.
     pub find_selection: Option<FindSelection>,
+    /// Color Balance Preserve Luminosity last changed in layer Properties or a confirmed image adjustment.
+    pub color_balance_preserve_luminosity: Option<bool>,
+    /// The matrices `edit.transform` scales given in percent resolved to, for Transform Again
+    /// (#28319): the journal keeps only the percentages, which name no fixed centre. Each with how
+    /// many transforms the journal held before its own.
+    pub(crate) percent_scales: Vec<(usize, [f64; 6])>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -434,6 +444,11 @@ fn procedural(name: &str, w: u32, h: u32, f: impl Fn(u32, u32) -> [f32; 3]) -> P
 
 /// Built-in patterns: generated procedurally here (our own, CC0), so the library is never empty.
 pub fn builtin() -> Vec<Pattern> {
+    static BUILTIN: std::sync::OnceLock<Vec<Pattern>> = std::sync::OnceLock::new();
+    BUILTIN.get_or_init(build_builtin).clone()
+}
+
+fn build_builtin() -> Vec<Pattern> {
     let g = |v: f32| [v, v, v];
     vec![
         procedural("Checkerboard", 16, 16, |x, y| g(if (x / 8 + y / 8) % 2 == 0 { 0.8 } else { 1.0 })),
