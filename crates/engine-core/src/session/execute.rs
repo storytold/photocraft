@@ -101,8 +101,8 @@ impl Session {
     /// refused command leaves it floating) and again after: a hidden layer the Edit commands and
     /// filters would change, the precondition (on a named layer for commands that take one), a job
     /// running on the document, a hidden target of the painting tools and Move, a refusal
-    /// that would otherwise come after the drop (Black & White, Shadows/Highlights, a Levels
-    /// pick in CMYK or Lab), then the
+    /// that would otherwise come after the drop (such as Black & White, a Levels pick in CMYK
+    /// or Lab, or Warp Text on a locked position), then the
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
@@ -185,6 +185,13 @@ impl Session {
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
+        // Warp Text on a layer with a locked position likewise (#32434).
+        if id == "type.warpText"
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::type_extra_cmds::warp_text_refusal(self, &run_params)
+        {
+            return Err(EngineError::Other(why.into()));
         }
         // Type › Orientation on a locked type layer, named or selected, likewise (#32350).
         if crate::float_cmds::drops_for(self, id) {
@@ -594,6 +601,15 @@ impl Session {
     /// Apply an undoable edit to the active document.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
         self.edit_with(label, true, f)
+    }
+
+    /// Lets a playing action that makes one history state take the active document as the one its state starts from,
+    /// before a change that adds no history state of its own (such an edit through [`Self::edit_with`] with `record`
+    /// off does not). Without one, the action's state would start from the document after that change and its Undo
+    /// would leave the change in place. Nothing outside an action; a change that then fails leaves the document as
+    /// it was, and the action adds no state for it.
+    pub fn begin_unrecorded_action_edit(&mut self) {
+        crate::actions_cmds::before_action_edit(self);
     }
 
     /// Apply a change of layer visibility (and nothing else): a history state when History
