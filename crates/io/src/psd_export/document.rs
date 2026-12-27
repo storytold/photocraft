@@ -14,6 +14,21 @@ use super::{
     version_info_resource,
 };
 
+/// The merged-transparency marker key a save at `sample` writes when the kept marker `key` was
+/// for another depth: `Mtrn` at 8 bits, `Mt16` at 16 bits, `Mt32` at 32 bits (#34267). `None`
+/// when the kept marker already fits the depth or is not depth-specific.
+fn marker_key_for_depth(key: [u8; 4], sample: SampleType) -> Option<[u8; 4]> {
+    let wrong_depth = (key == *b"Mt16" && sample != SampleType::U16) || (key == *b"Mt32" && sample != SampleType::F32);
+    if !wrong_depth {
+        return None;
+    }
+    Some(match sample {
+        SampleType::U8 => *b"Mtrn",
+        SampleType::U16 => *b"Mt16",
+        SampleType::F32 => *b"Mt32",
+    })
+}
+
 /// Converts a document to a PSD file model (see [`document_to_psd_with`]).
 /// Pattern export failures return an error because this API cannot report omissions as warnings.
 /// Other representation warnings retain the convenience API's existing policy of being omitted.
@@ -277,11 +292,19 @@ fn export_supported_document(
         if !ex.records.is_empty() && matches!(&key, b"Lr16" | b"Lr32" | b"Layr") {
             continue;
         }
-        let block = global_block(sig, key, &data);
         // A kept merged-transparency marker describes the opened file's composite. Over an opaque
         // one it would make the first alpha channel read back as the transparency, and vanish.
-        if !has_alpha && block.is_merged_transparency_marker() {
-            continue;
+        // A depth-specific marker (`Mt16`, `Mt32`) kept from a file whose document was converted
+        // to another depth is wrong for the composite being written and Photoshop rejects the
+        // file (#34267): write the marker for the depth saved (`Mtrn` at 8 bits) instead.
+        let mut block = global_block(sig, key, &data);
+        if block.is_merged_transparency_marker() {
+            if !has_alpha {
+                continue;
+            }
+            if let Some(saved) = marker_key_for_depth(key, sample) {
+                block = global_block(sig, saved, &data);
+            }
         }
         global_blocks.push(block);
     }

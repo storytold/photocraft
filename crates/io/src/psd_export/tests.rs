@@ -1290,3 +1290,51 @@ fn embed_icc_off_writes_no_profile_resource_for_an_indexed_document() {
         assert!(!off.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: off");
     }
 }
+
+/// #34267: converting the depth of a file whose merged transparency is marked by a
+/// depth-specific block (`Mt16`, `Mt32`) writes the marker for the depth being saved. An 8-bit
+/// save no longer keeps a 16-bit `Mt16`, which Photoshop rejects; a transparent 8-bit save gets
+/// `Mtrn` (or `MTrn` if the kept marker used TIFF's spelling).
+#[test]
+fn a_saved_file_rewrites_a_kept_depth_specific_merged_transparency_marker() {
+    for (from, marker, to) in [
+        (SampleType::U16, *b"Mt16", SampleType::U8),
+        (SampleType::F32, *b"Mt32", SampleType::U8),
+        (SampleType::F32, *b"Mt32", SampleType::U16),
+        (SampleType::U16, *b"Mt16", SampleType::F32),
+    ] {
+        let case = format!("{from:?} {marker:?} -> {to:?}");
+        let mut doc = Document::new("t", photocraft_geom::Size::new(8, 6), ColorMode::Rgb, to);
+        // One small opaque pixel leaves the composite transparent.
+        let mut layer = Layer::raster("Layer 1", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(1, 1, &[1.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        // The marker names the depth the file was at before the conversion; the data is empty as
+        // Photoshop writes it.
+        doc.metadata.psd_global_blocks = vec![(*b"8BIM", marker, std::sync::Arc::new(Vec::new()))];
+        let file = document_to_psd(&doc).unwrap();
+        let markers: Vec<[u8; 4]> = file.global_blocks.iter().filter(|b| b.is_merged_transparency_marker()).map(|b| b.key).collect();
+        let expected: [u8; 4] = match to {
+            SampleType::U8 => *b"Mtrn",
+            SampleType::U16 => *b"Mt16",
+            SampleType::F32 => *b"Mt32",
+        };
+        assert_eq!(markers, [expected], "{case}");
+        assert!(file.merged_has_alpha(), "{case}");
+        let back = crate::import("a.psd", &file.to_bytes().unwrap()).unwrap().document;
+        assert_eq!(back.channels.iter().filter(|c| c.spot.is_none()).count(), 0, "{case}: no alpha from merged transparency");
+    }
+    // The opaque save still drops it; a matching depth marker stays.
+    let mut doc = Document::new("t", photocraft_geom::Size::new(8, 6), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Layer 1", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 6), &[0.5, 0.2, 0.9, 1.0]);
+    doc.layers.push(layer);
+    doc.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", Surface::new(PixelFormat::GRAY8)));
+    doc.metadata.psd_global_blocks = vec![(*b"8BIM", *b"Mt16", std::sync::Arc::new(Vec::new()))];
+    let file = document_to_psd(&doc).unwrap();
+    assert!(!file.global_blocks.iter().any(TaggedBlock::is_merged_transparency_marker), "opaque save drops it");
+    assert!(!file.merged_has_alpha());
+    doc.metadata.psd_global_blocks = vec![(*b"8BIM", *b"Mtrn", std::sync::Arc::new(Vec::new()))];
+    let file = document_to_psd(&doc).unwrap();
+    assert!(!file.global_blocks.iter().any(TaggedBlock::is_merged_transparency_marker), "opaque save drops the matching marker too");
+}
