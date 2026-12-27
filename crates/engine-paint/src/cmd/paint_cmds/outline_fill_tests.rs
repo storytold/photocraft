@@ -582,6 +582,12 @@ fn a_refused_path_fill_leaves_a_floating_selection_floating() {
         json!({"path": path, "historyName": "Brush Tool"}),
         json!({"path": path, "erase": true}),
         json!({"path": {"subpaths": [{"knots": [[1e9, 0], [5, 5], [0, 5]]}]}}),
+        // A target that does not exist: no Quick Mask is made, and the document has no alpha channel.
+        json!({"path": path, "target": "quickMask"}),
+        json!({"path": path, "target": {"channel": 3}}),
+        // The points form takes no `historyName`, with `path` absent or null.
+        json!({"points": TRIANGLE, "historyName": "Ellipse Tool"}),
+        json!({"points": TRIANGLE, "historyName": "Ellipse Tool", "path": null}),
     ];
     for p in refused {
         assert!(s.execute("paint.outlineFill", p.clone()).is_err(), "{p}");

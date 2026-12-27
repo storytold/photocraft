@@ -85,24 +85,33 @@ fn a_drag_with_an_alpha_channel_targeted_paints_the_grey_of_the_foreground() {
 #[test]
 fn every_shape_tool_and_the_dialog_paint_one_named_step() {
     use craft::draw::geometry::shape::ShapeGeometry;
-    let mut app = app();
-    app.run("select.editInQuickMaskMode", json!({})).unwrap();
+    // The drag's middle is on every shape and on the Line's stroke (its pixel only partly covered); its corner is on none.
+    let (middle, corner) = ([100, 100], [20, 20]);
     let tools = [
-        (Tool::Rectangle, "Rectangle Tool"),
-        (Tool::EllipseShape, "Ellipse Tool"),
-        (Tool::Triangle, "Triangle Tool"),
-        (Tool::Polygon, "Polygon Tool"),
-        (Tool::Star, "Star Tool"),
-        (Tool::Line, "Line Tool"),
+        (Tool::Rectangle, "Rectangle Tool", true),
+        (Tool::EllipseShape, "Ellipse Tool", true),
+        (Tool::Triangle, "Triangle Tool", true),
+        (Tool::Polygon, "Polygon Tool", true),
+        (Tool::Star, "Star Tool", true),
+        (Tool::Line, "Line Tool", false),
     ];
-    for (tool, name) in tools {
-        let steps = state(&app).history.past_len();
+    for (tool, name, solid) in tools {
+        // A fresh mask for each, so one tool's painting cannot stand for another's.
+        let mut app = app();
+        app.run("select.editInQuickMaskMode", json!({})).unwrap();
+        app.run("tools.setColors", json!({"foreground": [0, 0, 0], "background": [1, 1, 1]})).unwrap();
+        let (layers, steps) = (state(&app).doc.layers.len(), state(&app).history.past_len());
         app.ui.tool = tool;
         drag(&mut app);
+        let level = |[x, y]: [i32; 2]| state(&app).doc.quick_mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+        let (inside, outside) = (level(middle), level(corner));
+        assert!(if solid { inside == 0.0 } else { inside < 1.0 }, "{name} paints the mask where it is drawn: {inside}");
+        assert_eq!(outside, 1.0, "{name} paints nothing outside its shape");
+        assert_eq!(state(&app).doc.layers.len(), layers, "{name} makes no layer");
         assert_eq!((state(&app).history.past_len(), state(&app).history.undo_label()), (steps + 1, Some(name)));
     }
     // The dialog's OK on a fresh mask, so no drag above can stand for its painting.
-    let mut app = self::app();
+    let mut app = app();
     app.run("select.editInQuickMaskMode", json!({})).unwrap();
     app.run("tools.setColors", json!({"foreground": [0, 0, 0], "background": [1, 1, 1]})).unwrap();
     let (layers, steps) = (state(&app).doc.layers.len(), state(&app).history.past_len());

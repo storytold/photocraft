@@ -255,6 +255,15 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "filled": filled }))
 }
 
+/// The points form takes no `historyName`: only the `path` form names its step. Checked as the command is admitted too,
+/// so a refused request leaves a floating selection floating.
+pub(crate) fn points_history_name_refusal(p: &Value) -> Result<()> {
+    if p.get("historyName").is_some_and(|v| !v.is_null()) {
+        return Err(EngineError::BadParams { cmd: "paint.outlineFill".into(), msg: "`historyName` goes only with `path`".into() });
+    }
+    Ok(())
+}
+
 /// Outline Fill (#13506): fills the polygon `points` (document pixels, even-odd, as the Lasso
 /// selects it) with the foreground colour on the target, as one history step, without making
 /// or changing a selection. The active selection still clips the fill, as it clips the Paint
@@ -268,9 +277,7 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("path").is_some_and(|v| !v.is_null()) {
         return path_shape_fill(s, p);
     }
-    if p.get("historyName").is_some_and(|v| !v.is_null()) {
-        return Err(EngineError::BadParams { cmd: CMD.into(), msg: "`historyName` goes only with `path`".into() });
-    }
+    points_history_name_refusal(p)?;
     let bad = |msg: &str| EngineError::BadParams { cmd: CMD.into(), msg: msg.into() };
     // A malformed entry refuses the outline rather than dropping out of it.
     let pair = |q: &Value| match q.as_array().map(Vec::as_slice) {
@@ -528,6 +535,18 @@ fn path_shape_plan(s: &Session, p: &Value) -> Result<PathShape> {
     let layer =
         if p.get("layer").is_some_and(|v| !v.is_null()) { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    // The target must exist before a floating selection drops, as `target_surface` will find it when the fill paints.
+    match crate::channel_cmds::target_of(p) {
+        crate::channel_cmds::Target::Alpha(i) if i >= doc.channels.len() => {
+            return Err(EngineError::Other(format!("no alpha channel {i} (document has {})", doc.channels.len())));
+        }
+        crate::channel_cmds::Target::QuickMask if doc.quick_mask.is_none() => return Err(EngineError::Other("not in Quick Mask mode".into())),
+        crate::channel_cmds::Target::Alpha(_) | crate::channel_cmds::Target::QuickMask => {}
+        _ => {
+            let id = layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
+            doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        }
+    }
     let shape = photocraft_vector::fill_rasterizer(&path, photocraft_vector::DEFAULT_TOLERANCE);
     // An inverted path has no bounds of its own: it covers the canvas around its outline.
     let canvas = doc.bounds();
