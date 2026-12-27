@@ -2285,7 +2285,8 @@ fn lock_layers_rejects_unknown_params_without_changing_locks_or_history() {
     assert!(toggled[0].all && toggled[1].all);
     assert_eq!(toggled[2], original[2]);
     s.execute("layer.lockLayers", json!({})).unwrap();
-    assert_eq!(locks(&s), partial);
+    // The second press clears every lock, the earlier Position lock included (#30765).
+    assert_eq!(locks(&s), original);
 }
 
 /// #4892: Lock Image Pixels includes Lock Transparent Pixels, so the two are never both on:
