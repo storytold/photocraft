@@ -405,6 +405,8 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     if want {
         let mut before = super::view_before_step(s);
         let mask = mask_targeted_before_quick_mask(s);
+        // Entering takes the target off any mask, also of a layer that is not a pixel layer.
+        let off_mask = s.active().is_some_and(|st| matches!(st.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask));
         if mask && let Some((_, view)) = before.as_mut() {
             view.target = ChannelTarget::LayerMask;
         }
@@ -433,6 +435,12 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // (#19872). Neither adds a history state.
         if multichannel || mask {
             super::keep_view_for_undo_and_redo(s, before, super::RedoView::EnterQuickMask);
+        } else if off_mask
+            && let Some((from, _)) = before
+            && let Some(st) = s.active_mut()
+        {
+            // Redoing the step targets the Quick Mask again; undoing it leaves the view alone, as before.
+            super::keep_step_view(st, from, None, Some(super::RedoView::EnterQuickMask));
         }
     } else {
         // A channel that selects nothing, after entering with a selection, leaves "no pixels

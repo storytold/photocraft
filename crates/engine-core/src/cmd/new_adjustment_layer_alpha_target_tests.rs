@@ -151,6 +151,49 @@ fn a_history_jump_to_quick_mask_gives_the_view_redo_gives() {
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     s.execute("history.selectState", json!({"state": end})).unwrap();
     assert_eq!(*view(&s), redone);
+    // Quick Mask takes the target off the adjustment layer's mask, so an edit goes to the Quick Mask.
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+}
+
+/// A jump back and forward over Delete Channel keeps the target the deletion left, and does not shift it again.
+#[test]
+fn a_history_jump_back_and_forward_over_delete_channel_keeps_the_target() {
+    let mut s = channel_targeted("masked");
+    s.execute("channel.new", json!({"name": "Alpha 2", "fill": "black"})).unwrap();
+    s.execute("channel.target", json!({"channel": "Alpha 2"})).unwrap();
+    let start = s.active().unwrap().history.past_len();
+    s.execute("channel.delete", json!({"channel": "Alpha 1"})).unwrap();
+    let end = s.active().unwrap().history.past_len();
+    let deleted = view(&s).clone();
+    assert_eq!(deleted.target, ChannelTarget::Alpha(0));
+    s.execute("history.selectState", json!({"state": start})).unwrap();
+    s.execute("history.selectState", json!({"state": end})).unwrap();
+    assert_eq!(*view(&s), deleted);
+}
+
+/// A jump forward over a Multichannel document's Quick Mask session gives the view stepwise Redo gives: the ink
+/// targeted before it is targeted after it.
+#[test]
+fn a_history_jump_over_a_multichannel_quick_mask_session_keeps_the_ink_targeted() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 4})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("channel.new", json!({"name": "Saved"})).unwrap();
+    s.execute("channel.target", json!({"channel": "Saved"})).unwrap();
+    let start = s.active().unwrap().history.past_len();
+    let ink = view(&s).target;
+    assert!(matches!(ink, ChannelTarget::Alpha(_)));
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    let end = s.active().unwrap().history.past_len();
+    assert_eq!(view(&s).target, ink);
+    step_to(&mut s, start);
+    step_to(&mut s, end);
+    let redone = view(&s).clone();
+    step_to(&mut s, start);
+    s.execute("history.selectState", json!({"state": end})).unwrap();
+    assert_eq!(*view(&s), redone);
+    assert_eq!(view(&s).target, ink);
 }
 
 /// A spot channel picked after the undo keeps its target and eye through the redo, as the step leaves a spot channel alone.

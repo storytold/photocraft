@@ -723,7 +723,8 @@ fn keeps_quick_mask_view(view: &ChannelView) -> bool {
 
 /// `history.selectState` just passed from the state `left` to the next one: a deletion in Quick Mask, or the end of Quick
 /// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363), and a channel
-/// move or the layer mask a new layer took the target over to is taken back or made again as they do. Reads the view
+/// move, the layer mask a new layer took the target over to, and the entry into and end of Quick Mask are taken back or
+/// made again as they do. Reads the view
 /// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
 /// session the inactive row belonged to, and the eye a targeted alpha channel turned off in it (#28367), as `fix_view`
 /// releases both on each Undo or Redo (a jump installs only its last document, so `fix_view` never sees the states in
@@ -760,11 +761,18 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
             RedoView::ActivateColors => v.activate_colors_in_quick_mask(),
             // Redoing a step that set the whole view brings that view back, as `restore_view_after_redo` does.
             RedoView::Whole(view) if was_inactive => v.clone_from(view),
-            RedoView::ExitQuickMask if was_inactive => v.activate_quick_mask(),
-            RedoView::Whole(_) | RedoView::ExitQuickMask => {}
-            // Every other change is made again as Redo makes it, in the order the steps made them: a channel move
-            // before the new mask reads the target's index, and Quick Mask takes the target from a mask.
-            other => other.apply(v, doc),
+            // The end of Quick Mask gives a saved ink back as Redo does, which pairs with the entry replayed below.
+            RedoView::ExitQuickMask => {
+                if was_inactive {
+                    v.activate_quick_mask();
+                }
+                change.apply(v, doc);
+            }
+            // Made again as Redo makes it, in the order the steps made them: a channel move before the new mask reads
+            // the target's index, and entering Quick Mask takes the target from a mask. The other changes (a deleted
+            // or new channel, a mode change) stay with the document, as their undo does not give the view back.
+            RedoView::MoveAlpha { .. } | RedoView::TargetNewMask(_) | RedoView::EnterQuickMask => change.apply(v, doc),
+            RedoView::Whole(_) | RedoView::DeleteAlpha(_) | RedoView::TargetAlpha(_) | RedoView::TargetLayerMask | RedoView::ChangeMode { .. } => {}
         }
     }
 }
