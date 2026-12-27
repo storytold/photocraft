@@ -238,9 +238,9 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         let view = &app.ui.view;
         let snap = &view.snap_to;
         return Some(match target {
-            "guides" => view.extras,
+            "guides" => view.extras || GuideKinds::shown(app, Some(active.doc.id)).any(),
             "grid" => view.extras && app.ui.extras.grid,
-            "slices" => view.extras && view.show.slices,
+            "slices" => view.shows_item(view.show.slices, |s| s.slices),
             "all" => !(snap.guides && snap.grid && snap.layers && snap.slices && snap.document_bounds),
             _ => true,
         });
@@ -394,22 +394,25 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
-/// Extras being off hides it. Pattern Preview Tile Bounds keeps its check, as the reference does,
-/// and so does Selection Edges while a selection made with Extras off shows. Guides draws the dash
-/// while the document has a guide to hide (#31972); without one the reference is not measured, and
-/// it keeps its check.
+/// Extras being off hides it, which it doesn't do to an item left out in Show Extras Options (#31966).
+/// Pattern Preview Tile Bounds keeps its check, as the reference does, and so does Selection Edges
+/// while a selection made with Extras off shows. Guides draws the dash while the document has a guide
+/// to hide (#31972), so not for a kind left out; without one the reference is not measured, and it
+/// keeps its check.
 pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
-    if app.ui.view.extras || !id.starts_with("view.show.") || checked(app, id) != Some(true) {
+    let Some(key) = id.strip_prefix("view.show.") else { return false };
+    if app.ui.view.extras || checked(app, id) != Some(true) {
         return false;
     }
+    let mut in_extras = app.ui.view.in_extras;
     match id {
         TILE_BOUNDS => false,
-        "view.show.selectionEdges" => !app.active_show().selection_over_extras,
+        "view.show.selectionEdges" => in_extras.selection_edges && !app.active_show().selection_over_extras,
         "view.show.guides" => {
             let held = super::held_guide_kinds(app);
-            held.canvas || held.artboard
+            (held.canvas && in_extras.canvas_guides) || (held.artboard && in_extras.artboard_guides)
         }
-        _ => true,
+        _ => show_slot(&mut in_extras, key).is_none_or(|included| *included),
     }
 }
 
@@ -773,21 +776,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             {
                 app.ui.view.tile_bounds_hidden.push(doc);
             }
-            app.ui.view.show = Show {
-                layer_edges: false,
-                selection_edges: false,
-                target_path: false,
-                pixel_grid: false,
-                smart_guides: false,
-                brush_preview: false,
-                slices: false,
-                notes: false,
-                mesh: false,
-                edit_pins: false,
-                count: false,
-                canvas_guides: false,
-                artboard_guides: false,
-            };
+            app.ui.view.show = Show::every(false);
             app.ui.extras.grid = false;
             app.ui.extras.guides = false;
             app.ui.document_show.defaults.grid = false;

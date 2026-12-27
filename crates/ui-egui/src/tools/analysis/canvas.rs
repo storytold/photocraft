@@ -617,7 +617,7 @@ fn pixel_centre(at: [f64; 2]) -> [f64; 2] {
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host: CanvasHost) {
     let scale = scale_ruler_on(app, host);
     let view = &app.ui.view;
-    let (show_count, show_notes, extras) = (view.shows(view.show.count), view.shows(view.show.notes), view.extras);
+    let (show_count, show_notes, extras) = (view.shows_item(view.show.count, |s| s.count), view.shows_item(view.show.notes, |s| s.notes), view.extras);
     let line =
         if app.ui.tool == Tool::Ruler { app.canvas_tools.analysis.ruler_draft.unwrap_or_else(|| ruler_line(app)) } else { ruler_line(app) }.filter(|_| extras);
     // The marks are the active document's: a canvas showing another document draws none.

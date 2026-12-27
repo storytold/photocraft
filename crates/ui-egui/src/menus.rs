@@ -242,6 +242,9 @@ mod smart_objects_separator_tests;
 mod view_show_extras_dash_tests;
 
 #[cfg(test)]
+mod show_extras_options_scope_tests;
+
+#[cfg(test)]
 mod view_show_guides_dash_tests;
 
 #[cfg(test)]
