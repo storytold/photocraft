@@ -120,25 +120,39 @@ fn an_emptied_or_passed_leading_is_automatic() {
     }
 }
 
-#[test]
-fn a_picked_family_is_all_that_is_set_and_makes_its_styles_available() {
-    let (mut h, _) = opened(json!({}));
+/// Types `text` over what the Font family field holds and takes it with Enter.
+fn pick_family(h: &mut Window, text: &str) {
     h.query_all_by_label("Font family").next().expect("the family field").click();
     h.run_steps(8);
-    h.query_all_by_label("Font family").next().expect("the family field").type_text("JetBrains");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.query_all_by_label("Font family").next().expect("the family field").type_text(text);
     h.run_steps(8);
     h.key_press(Key::Enter);
     h.run_steps(8);
-    assert_eq!((pending(&h), family(&h)), (json!({"font_family": "JetBrains Mono"}), "JetBrains Mono".to_owned()));
+}
+
+#[test]
+fn a_picked_family_brings_nothing_inherited_and_makes_its_styles_available() {
+    // Part of a name takes the first result, a face of the family: its style comes along.
+    let (mut h, _) = opened(json!({}));
+    pick_family(&mut h, "JetBrains");
+    let (set, face) = (pending(&h), read(&h, Role::ComboBox, "Style"));
+    assert_eq!((&set["font_family"], &set["font_style"]), (&json!("JetBrains Mono"), &json!(face)));
+    assert!(crate::type_tool::styles("JetBrains Mono").contains(&face), "{face}");
+    assert!(["size_pt", "leading_pt", "tracking", "color"].iter().all(|key| set.get(key).is_none()), "{set}");
+
+    // The whole name sets the family alone.
+    let (mut h, _) = opened(json!({}));
+    pick_family(&mut h, "Inter");
+    assert_eq!((pending(&h), family(&h)), (json!({"font_family": "Inter"}), "Inter".to_owned()));
     assert!(!style_is_greyed(&h));
     let shown = read(&h, Role::ComboBox, "Style");
-    let styles = crate::type_tool::styles("JetBrains Mono");
+    let styles = crate::type_tool::styles("Inter");
     assert!(styles.contains(&shown), "{shown}");
     let other = styles.iter().find(|style| **style != shown).expect("another style of the family");
-    let before = pending(&h);
     choose(&mut h, "Style", other);
-    assert_ne!(pending(&h), before);
-    assert_eq!(read(&h, Role::ComboBox, "Style"), *other);
+    assert_eq!((&pending(&h)["font_style"], read(&h, Role::ComboBox, "Style")), (&json!(other), other.clone()));
 }
 
 #[test]
