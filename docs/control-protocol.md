@@ -550,7 +550,7 @@ A program that queues a choice itself (`ui.menu.invoke` or `engine.execute` with
 and loses the reply does not send it again at once. It keeps the `last` that
 `host.events {"after": 0}` replied before the call (an `after` of 0 drops nothing) and asks the
 same again: a `last` that has grown means a choice was queued since, its own unless a person
-chose a row in the meantime. PhotoCraft only queues a choice; whether the host carried it out,
+chose a row or another control client or the agent queued one in the meantime. PhotoCraft only queues a choice; whether the host carried it out,
 and whether a second one for the same row is a repeat, only the host can say.
 
 PhotoCraft keeps the 64 newest choices nobody acknowledged; one more drops the oldest, which
