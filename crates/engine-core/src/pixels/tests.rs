@@ -11,7 +11,7 @@ fn one_pass(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: Co
     let mut s = s.clone();
     let r = s.content_bounds();
     if !r.is_empty() {
-        let out = adjusted(&s, r, adj, selection, mode, None);
+        let out = adjusted(&s, r, adj, selection, mode);
         s.write_region(r, &out);
         photocraft_raster::scratch::give(out);
     }
@@ -664,7 +664,7 @@ fn legacy_pivot_over_budget_uses_the_stored_tiles_it_adjusts() {
     let pivot = legacy_contrast_pivot(&s, &adj, None, ColorMode::Rgb).expect("pivot over the stored tiles");
     assert!((pivot * 255.0 - 170.0).abs() < 1.0, "{pivot}");
     let mut out = s.clone();
-    adjust_surface_pivoted(&mut out, &adj, None, ColorMode::Rgb, Some(pivot)).unwrap();
+    adjust_surface_pivoted(&mut out, &adj, None, ColorMode::Rgb, None, Some(pivot)).unwrap();
     assert!((out.rgba(0, 0)[0] - pivot).abs() < 0.01, "{:?}", out.rgba(0, 0));
 }
 

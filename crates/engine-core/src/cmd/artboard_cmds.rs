@@ -69,7 +69,7 @@ fn active_artboard(s: &Session) -> Option<LayerId> {
     d.doc.artboard_of(d.active_layer?)
 }
 
-fn has_active_artboard(s: &Session) -> std::result::Result<(), String> {
+pub(crate) fn has_active_artboard(s: &Session) -> std::result::Result<(), String> {
     active_artboard(s).map(|_| ()).ok_or_else(|| "select an artboard (or a layer inside one)".into())
 }
 
@@ -2105,7 +2105,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Clear Selected Artboard Guides",
             &["View"],
             "{} (guides inside the active artboard)",
-            has_active_artboard,
+            |s| has_active_artboard(s).and_then(|()| crate::guide_layout::has_guide(s)),
             |s, _| clear_artboard_guides(s)
         ),
         spec!(

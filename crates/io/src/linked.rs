@@ -154,6 +154,17 @@ pub fn library_uuids(meta: &Metadata) -> std::collections::HashSet<String> {
     library_items(meta).map(|(uuid, _)| uuid).collect()
 }
 
+/// The uuids of every item in the document's PSD linked-layer blocks, embedded or not: the `Linked`
+/// paths that name such an item and not a file by its path.
+pub fn item_uuids(meta: &Metadata) -> std::collections::HashSet<String> {
+    meta.psd_global_blocks
+        .iter()
+        .filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE"))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter_map(|record| record.uuid.filter(|u| !u.is_empty()).map(|u| String::from_utf8_lossy(u).into_owned()))
+        .collect()
+}
+
 /// One external (`liFE`, version 7) linked-layer record that links `uuid` to a library graphic,
 /// with its length field and padding, ready to append to a linked layer block's data. Test data:
 /// the layout of [`library_link_in_item`], with no cached file data.

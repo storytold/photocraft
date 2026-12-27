@@ -192,7 +192,7 @@ fn smart_filter_keeps_the_fixed_pivot() {
     let st = s.active().unwrap();
     let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone();
     let p = json!({"brightness": 0, "contrast": -100, "legacy": true});
-    let out = crate::adjust_cmds::adjust_as_filter("brightnessContrast", &p, &surf, None).unwrap().unwrap();
+    let out = crate::adjust_cmds::adjust_as_filter("brightnessContrast", &p, &surf, None, None).unwrap().unwrap();
     near([0, 1, 2].map(|c| (out.rgba(2, 2)[c] * 255.0).round() as i32), 128);
     // The destructive command uses the mean luma of an equal-area red and black pair.
     bc(&mut s, 0, -100);

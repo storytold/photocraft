@@ -292,7 +292,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     let target = crate::canvas::paint_target(app);
     let st = app.session.active().ok_or("no document")?;
-    let (mut doc, document_path) = (st.doc.clone(), st.path.clone());
+    let (mut doc, document_path) = (st.doc.clone(), st.link_path().map(str::to_string));
     let target_params = json!({ "target": target });
     let lone = lone_surface(st, &target_params)?.cloned();
     if let Some(surf) = lone {
@@ -661,7 +661,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         return Err(LOCKED.into());
     }
     let b = several_box(&doc, &ids);
-    let path = app.session.active().and_then(|state| state.path.clone());
+    let path = app.session.active().and_then(|state| state.link_path().map(str::to_string));
     let authorize = super::preview_authorization(app);
     let filtered = rendered_filters_among(&doc, &ids);
     let top = *ids.last().ok_or("no layer")?;
@@ -1486,7 +1486,7 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let (id, session) = (LayerId(t.layer), t.id);
     let doc = st.doc.clone();
     let authorize = app.transform_preview.as_ref().and_then(|pv| pv.source_authorize).or_else(|| super::preview_authorization(app));
-    let Some(plain) = without_smart_warp(&doc, id, st.path.as_deref(), authorize) else { return false };
+    let Some(plain) = without_smart_warp(&doc, id, st.link_path(), authorize) else { return false };
     let b = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
     if b.is_empty() {
         return false;

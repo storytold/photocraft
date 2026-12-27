@@ -1,5 +1,7 @@
 //! Destructive pixel operations on layers (Image → Adjustments, flips, fills).
 
+use std::sync::Arc;
+
 use photocraft_compose::{Buffer, adjust};
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
 use photocraft_geom::{Rect, TILE_SIZE};
@@ -138,7 +140,7 @@ pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &p
 /// Works tile by tile in parallel, so a large layer needs one tile's buffers per thread rather
 /// than four full-layer copies, and the result is the same as one pass over the whole region.
 pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Result<(), String> {
-    adjust_surface_pivoted(s, adj, selection, mode, None)
+    adjust_surface_with_profile(s, adj, selection, mode, None)
 }
 
 /// Whether `adj` on `s` in a `mode` document is legacy Brightness/Contrast on an 8-bit RGB layer of
@@ -226,13 +228,25 @@ pub(crate) fn mean_luma_pivot(s: &Surface, selection: Option<&Surface>, cancelle
     Some(level.min(255) as f32 / 255.0)
 }
 
-/// [`adjust_surface`] with legacy Brightness/Contrast's contrast about `pivot` (see
-/// [`legacy_contrast_pivot`]) instead of the fixed one when it is `Some`.
-pub fn adjust_surface_pivoted(
+/// [`adjust_surface`] with the tone curve of the document's profile `icc`.
+pub(crate) fn adjust_surface_with_profile(
     s: &mut Surface,
     adj: &Adjustment,
     selection: Option<&Surface>,
     mode: photocraft_color::ColorMode,
+    icc: Option<&Arc<Vec<u8>>>,
+) -> Result<(), String> {
+    adjust_surface_pivoted(s, adj, selection, mode, icc, None)
+}
+
+/// [`adjust_surface_with_profile`] with legacy Brightness/Contrast's contrast about `pivot` (see
+/// [`legacy_contrast_pivot`]) instead of the fixed one when it is `Some`.
+pub(crate) fn adjust_surface_pivoted(
+    s: &mut Surface,
+    adj: &Adjustment,
+    selection: Option<&Surface>,
+    mode: photocraft_color::ColorMode,
+    icc: Option<&Arc<Vec<u8>>>,
     pivot: Option<f32>,
 ) -> Result<(), String> {
     use rayon::prelude::*;
@@ -241,6 +255,7 @@ pub fn adjust_surface_pivoted(
         return Ok(());
     }
     let fmt = s.format();
+    let transfer = adjust::Transfer::for_profile(mode, fmt.sample, icc);
     // Two distant tiles make the content bounds a grid of millions of tiles that hold nothing.
     // Past a budget a transparent default needs only the stored tiles adjusted (the gaps stay
     // transparent); an opaque default would change under the adjustment everywhere in that grid,
@@ -272,11 +287,11 @@ pub fn adjust_surface_pivoted(
     let done: Vec<_> = taken
         .into_par_iter()
         .flat_map_iter(|(tc, tile)| {
-            // A one-tile surface, so `adjusted` reads and writes this tile only.
+            // A one-tile surface, so the adjustment reads and writes this tile only.
             let mut one = Surface::new(fmt);
             one.put_tiles([(tc, tile)]);
             let tr = tc.rect().intersect(&r);
-            let out = adjusted(&one, tr, adj, selection, mode, pivot);
+            let out = adjusted_pivoted(&one, tr, adj, selection, mode, transfer, pivot);
             one.write_region(tr, &out);
             photocraft_raster::scratch::give(out);
             one.take_tiles(tc.rect())
@@ -377,7 +392,15 @@ pub(crate) fn adjust_mask_with_transfer(
 }
 
 /// `s`'s pixels over `r` (untouched ones included) with `adj` applied through the selection, encoded.
-fn adjusted(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode, pivot: Option<f32>) -> Vec<f32> {
+fn adjusted_pivoted(
+    s: &Surface,
+    r: Rect,
+    adj: &Adjustment,
+    selection: Option<&Surface>,
+    mode: photocraft_color::ColorMode,
+    transfer: adjust::Transfer,
+    pivot: Option<f32>,
+) -> Vec<f32> {
     if let (Some(pivot), Adjustment::BrightnessContrast { brightness, contrast, legacy: true }) = (pivot, adj) {
         let fmt = s.format();
         let n = fmt.channels();
@@ -390,6 +413,12 @@ fn adjusted(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surface>,
         adjust::apply_legacy_brightness_contrast_pivoted(&mut buf, *brightness, *contrast, pivot);
         return mix_through_selection(&fmt, r, &orig.px, &buf.px, selection);
     }
+    adjusted_with_transfer(s, r, adj, selection, mode, transfer)
+}
+
+/// `s`'s pixels over `r` with `adj` applied and the tone transfer of an untagged document.
+#[cfg(test)]
+fn adjusted(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Vec<f32> {
     adjusted_with_transfer(s, r, adj, selection, mode, adjust::Transfer::for_document(mode, s.format().sample))
 }
 
@@ -439,7 +468,7 @@ fn adjusted_with_transfer(
     mix_through_selection(&fmt, r, &orig.px, &buf.px, selection)
 }
 
-/// [`adjusted`] for an adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
+/// An adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
 /// changes one pixel's colour channels, exact on the stored values with no trip through RGB, and
 /// the selection mixes those values (alpha untouched).
 fn adjusted_channels(s: &Surface, r: Rect, selection: Option<&Surface>, op: impl Fn(&mut [f32])) -> Vec<f32> {
