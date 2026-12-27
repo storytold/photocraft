@@ -125,6 +125,10 @@ pub struct DirectSelection {
     /// the pointer's own move, which the Convert Point ⇧ handle lock reads (#12739).
     #[serde(skip)]
     pub(crate) press_at: Option<craft::behavior::kurbo::Point>,
+    /// The overlay that took the Curvature Pen's press on an anchor of a finished path, until it drags or is released:
+    /// a click there is a History step of its own (#12752). Tiled panes each run one, and all see the release.
+    #[serde(skip)]
+    pub(crate) pressed_anchor: Option<egui::Id>,
     /// The path the primary press still down landed on, until a drag begins: its release is a click on that path (#33489).
     #[serde(skip)]
     pub(crate) pressed: Option<PathRef>,

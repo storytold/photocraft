@@ -107,25 +107,21 @@ fn pen_and_curvature_keep_default_history_names_even_with_freeform_selected_at_c
             }
             app.ui.tool = Tool::FreeformPen;
             assert!(pen_commit(&mut app, false));
-            if mode == VectorMode::Shape && !curvature {
+            if mode == VectorMode::Shape {
                 // The Pen's shape layer came with its first anchor and took each further one as a step (#12909); the
                 // commit adds none, and no step takes the Freeform name.
                 let h = &app.session.active().unwrap().history;
                 assert_eq!(h.past_len(), n + 3);
-                assert_eq!(h.undo_label(), Some("Edit Shape"));
+                assert_eq!(h.undo_label(), Some(if curvature { "New Anchor Point" } else { "Edit Shape" }));
                 assert!(!app.ui.status_error, "{}", app.ui.status);
                 continue;
             }
-            if mode == VectorMode::Path && !curvature {
-                // #12890: the Pen draws live into the Work Path, one step per click, and the commit adds none; none of
-                // those steps takes the Freeform name either.
-                let h = &app.session.active().unwrap().history;
-                assert_eq!(h.past_len(), n + 3);
-                assert_eq!(h.undo_label(), Some("New Anchor Point"));
-                assert!(!app.ui.status_error, "{}", app.ui.status);
-                continue;
-            }
-            assert_step(&app, n, if mode == VectorMode::Path { "Work Path" } else { "New Shape Layer" });
+            // #12890, #12752: both pens draw live into the Work Path, one step per click, and the commit adds none; none
+            // of those steps takes the Freeform name either.
+            let h = &app.session.active().unwrap().history;
+            assert_eq!(h.past_len(), n + 3);
+            assert_eq!(h.undo_label(), Some("New Anchor Point"));
+            assert!(!app.ui.status_error, "{}", app.ui.status);
         }
     }
 }
