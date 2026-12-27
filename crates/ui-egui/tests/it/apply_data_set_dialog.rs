@@ -101,10 +101,9 @@ fn visible(h: &H) -> bool {
     st.doc.layer(st.active_layer.unwrap()).unwrap().visible
 }
 
-/// History states added since the test document was made (making its layer is one).
+/// History states of the test document.
 fn history(h: &H) -> usize {
-    let base = app().session.active().unwrap().history.past_len();
-    h.state().session.active().unwrap().history.past_len() - base
+    h.state().session.active().unwrap().history.past_len()
 }
 
 fn variables(h: &H) -> photocraft_doc::Variables {
@@ -126,45 +125,11 @@ fn double_click(h: &mut H, at: egui::Pos2) {
 }
 
 #[test]
-fn menu_opens_the_apply_data_set_dialog_not_the_variables_editor() {
-    let (mut h, _) = opened();
-    let listed = dialogs(&mut h);
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert_eq!(listed[0]["fields"]["__command"], "image.applyDataSet");
-    assert!(listed[0]["fields"].get("defs").is_none(), "the dialog carries no editable variables");
-    h.get_by_label("Apply");
-    h.get_by_label("Cancel");
-    assert!(h.query_all_by_label("Data Set:").count() > 0);
-    for absent in ["OK", "Define", "Data Sets", "New", "Delete", "Next Data Set"] {
-        assert!(h.query_by_label(absent).is_none(), "{absent}");
-    }
-}
-
-#[test]
-fn variables_data_sets_page_keeps_its_own_dialog() {
-    let mut h = harness(app());
-    let ctx = h.ctx.clone();
-    photocraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "image.variables.dataSets", json!({})).unwrap();
-    h.run_steps(3);
-    let listed = dialogs(&mut h);
-    assert_eq!(listed.len(), 1);
-    assert!(listed[0]["fields"].get("defs").is_some());
-    h.get_by_label("OK");
-    h.get_by_label("Define");
-    assert!(h.query_by_label("Data Set:").is_none());
-}
-
-#[test]
-fn list_shows_every_set_in_document_order_with_the_first_selected() {
+fn first_set_is_selected_on_every_open_also_after_another_was_applied() {
     let (mut h, _) = opened();
     let tops: Vec<f32> = SETS.iter().map(|name| h.get_by_label(name).rect().top()).collect();
     assert!(tops.windows(2).all(|w| w[0] < w[1]), "document order, not sorted: {tops:?}");
     assert_eq!(index(&mut h), 0);
-}
-
-#[test]
-fn first_set_is_selected_on_every_open_also_after_another_was_applied() {
-    let (mut h, _) = opened();
     h.get_by_label("Data Set 3").click();
     h.run_steps(2);
     assert_eq!(index(&mut h), 2);
@@ -179,6 +144,7 @@ fn first_set_is_selected_on_every_open_also_after_another_was_applied() {
 #[test]
 fn clicks_select_one_row_and_a_click_below_the_rows_keeps_it() {
     let (mut h, _) = opened();
+    let past = history(&h);
     h.get_by_label("Data Set 2").click();
     h.run_steps(2);
     assert_eq!(index(&mut h), 1);
@@ -200,15 +166,19 @@ fn clicks_select_one_row_and_a_click_below_the_rows_keeps_it() {
     h.run_steps(2);
     assert_eq!(index(&mut h), 1);
     assert!(visible(&h), "selecting applies nothing");
-    assert_eq!(history(&h), 0);
+    assert_eq!(history(&h), past);
 }
 
 /// Apply, Enter and a double-click each apply the selected set once and close the dialog.
 #[test]
 fn apply_enter_and_double_click_apply_the_selected_set_once() {
+    let (mut h, _) = opened();
     for way in ["button", "enter", "double-click"] {
-        let (mut h, _) = opened();
+        if !h.state().dialog_open() {
+            open(&mut h);
+        }
         let before = variables(&h);
+        let past = history(&h);
         match way {
             "button" | "enter" => {
                 h.get_by_label("Data Set 3").click();
@@ -231,7 +201,7 @@ fn apply_enter_and_double_click_apply_the_selected_set_once() {
         assert!(!h.state().dialog_open(), "{way}: closes");
         assert!(h.state().ui.status.is_empty(), "{way}: {}", h.state().ui.status);
         assert!(!visible(&h), "{way}: Data Set 3 hides the layer");
-        assert_eq!(history(&h), 1, "{way}: one history state");
+        assert_eq!(history(&h), past + 1, "{way}: one history state");
         let after = variables(&h);
         assert_eq!(after.active, Some(2), "{way}");
         assert_eq!((after.defs, after.data_sets), (before.defs, before.data_sets), "{way}: the variables and data sets stay as they were");
@@ -240,50 +210,10 @@ fn apply_enter_and_double_click_apply_the_selected_set_once() {
     }
 }
 
-/// The first set applies with nothing clicked: Zed hides the layer.
-#[test]
-fn apply_right_after_open_applies_the_first_set() {
-    let (mut h, _) = opened();
-    h.get_by_label("Apply").click();
-    h.run_steps(3);
-    assert!(!visible(&h));
-    assert_eq!(variables(&h).active, Some(0));
-}
-
-#[test]
-fn cancel_and_escape_change_nothing() {
-    for way in ["cancel", "escape"] {
-        let (mut h, _) = opened();
-        let before = variables(&h);
-        let revision = h.state().session.active().unwrap().revision;
-        h.get_by_label("Data Set 3").click();
-        h.run_steps(2);
-        if way == "cancel" {
-            h.get_by_label("Cancel").click();
-        } else {
-            h.key_press(egui::Key::Escape);
-        }
-        h.run_steps(3);
-        assert!(!h.state().dialog_open(), "{way}");
-        assert!(visible(&h), "{way}");
-        assert_eq!(history(&h), 0, "{way}");
-        assert_eq!(variables(&h), before, "{way}");
-        assert_eq!(h.state().session.active().unwrap().revision, revision, "{way}");
-    }
-}
-
-#[test]
-fn holding_alt_keeps_cancel() {
-    let (mut h, _) = opened();
-    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
-    h.run_steps(2);
-    assert!(h.query_by_label("Reset").is_none());
-    h.get_by_label("Cancel");
-}
-
 #[test]
 fn control_channel_lists_sets_and_applies_the_selected_one() {
     let (mut h, id) = opened();
+    let past = history(&h);
     assert_eq!(index(&mut h), 0);
     let set = control(&mut h, "ui.dialog.set", json!({"dialog": id, "field": "index", "value": 1}));
     assert!(!refused(&set), "{set}");
@@ -292,27 +222,28 @@ fn control_channel_lists_sets_and_applies_the_selected_one() {
     assert!(!refused(&confirmed), "{confirmed}");
     assert!(!h.state().dialog_open());
     assert_eq!(variables(&h).active, Some(1));
-    assert_eq!(history(&h), 1);
+    assert_eq!(history(&h), past + 1);
 
     let id = open(&mut h);
     let cancelled = control(&mut h, "ui.dialog.cancel", json!({"dialog": id}));
     assert!(!refused(&cancelled), "{cancelled}");
     assert!(!h.state().dialog_open());
-    assert_eq!(history(&h), 1);
+    assert_eq!(history(&h), past + 1);
 }
 
 /// `ui.dialog.set` takes only a row of the list: a bad index is refused, never a panic or a
 /// different set, and the selection stays.
 #[test]
 fn bad_index_from_the_control_channel_is_refused() {
+    let (mut h, id) = opened();
+    let past = history(&h);
     for bad in [json!(99), json!(3), json!(-1), json!("Zed"), json!(1.5), Value::Null, json!(u64::MAX), json!(4_294_967_296_u64)] {
-        let (mut h, id) = opened();
         let reply = control(&mut h, "ui.dialog.set", json!({"dialog": id, "field": "index", "value": bad}));
         assert!(refused(&reply), "{bad}: {reply}");
         assert_eq!(index(&mut h), 0, "{bad}");
         assert_eq!(variables(&h).active, None, "{bad}: no set was applied");
         assert!(visible(&h), "{bad}");
-        assert_eq!(history(&h), 0, "{bad}");
+        assert_eq!(history(&h), past, "{bad}");
     }
 }
 

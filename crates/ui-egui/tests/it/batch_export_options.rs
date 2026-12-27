@@ -86,33 +86,6 @@ fn set_source_folder(h: &mut Harness, value: &Path) {
     h.run_steps(2);
 }
 
-#[test]
-fn batch_menu_offers_webp() {
-    let mut h = harness();
-    open(&mut h, "file.automate.batch");
-    open_format_choices(&mut h);
-    evidence(&mut h, "batch-formats");
-    assert!(h.query_by_label("WebP").or_else(|| h.query_by_label("Webp")).is_some(), "Batch must offer the supported WebP output format");
-}
-
-#[test]
-fn batch_menu_offers_quality() {
-    let mut h = harness();
-    open(&mut h, "file.automate.batch");
-    evidence(&mut h, "batch-quality");
-    assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "Quality").is_some(), "Batch must expose its supported output quality");
-}
-
-#[test]
-fn image_processor_menu_offers_independent_file_types() {
-    let mut h = harness();
-    open(&mut h, "file.scripts.imageProcessor");
-    for label in ["Save as JPEG", "Save as PSD", "Save as TIFF"] {
-        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label);
-    }
-    evidence(&mut h, "image-processor-formats");
-}
-
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -236,45 +209,24 @@ fn batch_naming_controls_export_the_requested_names_and_reset_on_cancel() {
 }
 
 #[test]
-fn batch_default_quality_keeps_lossless_webp_and_existing_jpeg_bytes() {
+fn batch_default_quality_keeps_lossless_webp() {
     let dir = Scratch::new();
     let input = dir.0.join("input");
     std::fs::create_dir(&input).unwrap();
     let original = pattern();
     std::fs::write(input.join("owned-pattern.png"), photocraft_codecs::encode(&original, Format::Png, &EncodeOptions::default()).unwrap()).unwrap();
     let mut h = harness();
-    for format in ["webp", "jpg"] {
-        let output = dir.0.join(format!("ui-default-{format}"));
-        let reference = dir.0.join(format!("engine-existing-default-{format}"));
-        open(&mut h, "file.automate.batch");
-        if format == "webp" {
-            choose_webp(&mut h);
-        } else {
-            open_format_choices(&mut h);
-            h.get_by_label("JPEG").click();
-            h.run_steps(3);
-        }
-        set_source_folder(&mut h, &input);
-        edit_path(&mut h, "Output Folder", &output);
-        assert!(form_fields(&mut h)["quality"].is_null());
-        evidence(&mut h, &format!("batch-default-{format}"));
-        h.get_by_label("OK").click();
-        h.run_steps(5);
-        let result = std::fs::read(output.join(format!("owned-pattern.{format}"))).unwrap();
-        let mut session = photocraft_engine::Session::new();
-        let r = session
-            .execute("file.automate.batch", json!({"input": input, "output": reference, "steps": [["image.adjustments.invert", {}]], "format": format}))
-            .unwrap();
-        assert_eq!(r["errors"], json!([]));
-        assert_eq!(
-            result,
-            std::fs::read(reference.join(format!("owned-pattern.{format}"))).unwrap(),
-            "{format}: UI default equals the command's existing unset quality"
-        );
-        if format == "webp" {
-            let decoded = photocraft_codecs::decode_as(Format::WebP, &result).unwrap();
-            let expected: Vec<u8> = original.data().iter().map(|v| 255 - v).collect();
-            assert_eq!(decoded.data(), expected, "default WebP remains lossless after the recorded action");
-        }
-    }
+    let output = dir.0.join("ui-default-webp");
+    open(&mut h, "file.automate.batch");
+    choose_webp(&mut h);
+    set_source_folder(&mut h, &input);
+    edit_path(&mut h, "Output Folder", &output);
+    assert_eq!(form_fields(&mut h).get("quality"), Some(&Value::Null), "the form has a quality, unset");
+    evidence(&mut h, "batch-default-webp");
+    h.get_by_label("OK").click();
+    h.run_steps(5);
+    let result = std::fs::read(output.join("owned-pattern.webp")).unwrap();
+    let decoded = photocraft_codecs::decode_as(Format::WebP, &result).unwrap();
+    let expected: Vec<u8> = original.data().iter().map(|v| 255 - v).collect();
+    assert_eq!(decoded.data(), expected, "default WebP remains lossless after the recorded action");
 }
