@@ -252,3 +252,70 @@ fn an_unrelated_dialog_returns_the_focus_to_the_button() {
     key(&mut h, Key::Escape);
     assert!(!h.state().dialog_open() && button_focused(&h, SWITCHER));
 }
+
+/// A dock column collapsed to icons shows its panel in a flyout, which is a popup to the overlay runtime and stays open
+/// on presses outside it. It is no popup of the bar: the keys still go back to the canvas when the bar's own popup
+/// closes.
+#[test]
+fn enter_commits_the_crop_after_a_popup_closes_while_a_panel_flyout_stays_open() {
+    for popup in [Popup::Picker, Popup::Switcher] {
+        let mut h = cropping();
+        let before = width(&h);
+        let rail = h.query_by_label("Navigator").expect("the icon rail shows the Navigator icon").rect().center();
+        click(&mut h, rail, PointerButton::Primary);
+        assert_eq!(h.state().ui.flyout.as_deref(), Some("navigator"), "the icon opens its panel's flyout");
+        assert!(!overlay::open_popups(&h.ctx).is_empty(), "the flyout is a popup to the overlay runtime");
+        assert!(crop_live(&h), "the flyout leaves the crop live");
+        for close in [Close::Escape, Close::Button] {
+            press_opener(&mut h, popup, Tool::Crop);
+            assert!(popup_shown(&h, popup), "{popup:?} opens");
+            match close {
+                Close::Escape => key(&mut h, Key::Escape),
+                _ => press_opener(&mut h, popup, Tool::Crop),
+            }
+            assert!(!popup_shown(&h, popup), "{popup:?} closes by {close:?}");
+            assert_eq!(h.state().ui.flyout.as_deref(), Some("navigator"), "{popup:?} {close:?}: the flyout stays open");
+            assert!(crop_live(&h), "{popup:?} {close:?} leaves the crop live");
+        }
+        key(&mut h, Key::Enter);
+        assert!(!popup_shown(&h, popup) && !crop_live(&h), "{popup:?}: Enter ends the crop");
+        assert!(width(&h) < before, "{popup:?}: and commits it");
+        assert_eq!(h.state().ui.flyout.as_deref(), Some("navigator"), "{popup:?}: the flyout is still open");
+    }
+}
+
+/// The pen's barrel button right-clicked in the air has no press event of its own before the app turns it into one: the
+/// click still counts as the pointer's, so the menu's close hands the keys back.
+#[test]
+fn enter_commits_the_crop_after_the_tool_menu_a_pens_air_click_opened_closes() {
+    let click = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut h = cropping();
+    let before = width(&h);
+    let read = click.clone();
+    h.state_mut().services.pen_barrel = Some(Box::new(move || {
+        let now = read.replace(false);
+        crate::pen_barrel::BarrelInput { held: false, pressed: now, clicked: now, tipless: false }
+    }));
+    let icon = tool_icon(&h, Tool::Crop);
+    h.event(Event::PointerMoved(icon));
+    h.run_steps(2);
+    click.set(true);
+    h.run_steps(4);
+    assert!(!overlay::open_popups(&h.ctx).is_empty(), "the pen's right click opens the tool icon's menu");
+    key(&mut h, Key::Escape);
+    assert!(overlay::open_popups(&h.ctx).is_empty(), "Escape closes it");
+    assert!(crop_live(&h), "and leaves the crop live");
+    key(&mut h, Key::Enter);
+    assert!(overlay::open_popups(&h.ctx).is_empty() && !crop_live(&h), "Enter ends the crop");
+    assert!(width(&h) < before, "and commits it");
+}
+
+/// Whether the picker or the switcher is shown, not any popup: a panel flyout is one too. The tool menu is not told
+/// apart here (the flyout test opens neither it nor anything else).
+fn popup_shown(h: &H, popup: Popup) -> bool {
+    match popup {
+        Popup::Picker => h.state().ui.tool_preset_picker,
+        Popup::Switcher => h.query_by_label("New Workspace…").is_some(),
+        Popup::ToolMenu => false,
+    }
+}

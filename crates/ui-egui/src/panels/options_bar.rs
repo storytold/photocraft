@@ -31,6 +31,7 @@ pub(crate) mod fill;
 mod navigate;
 mod paint;
 mod popup_focus;
+pub(crate) use popup_focus::editor_asked as popup_focus_editor_asked;
 pub(crate) use popup_focus::hand_back as hand_back_popup_focus;
 pub(crate) mod selection;
 mod tool_preset_picker;

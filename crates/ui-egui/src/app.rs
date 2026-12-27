@@ -397,8 +397,6 @@ impl eframe::App for PhotocraftApp {
         native_menu::poll(self, ctx);
         // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
-        // The options bar's buttons give the keys back once their popups close, before this frame's keys (#31209).
-        crate::panels::options_bar::hand_back_popup_focus(self, ctx, raw_input);
         // The open tool preset picker's keys, before its list's key focus takes them (#19790).
         crate::panels::options_bar::tool_preset_picker_keys(self, ctx, raw_input);
         // The press that may close a list of the Warp bar, before the list takes it (#27757).
@@ -415,8 +413,6 @@ impl eframe::App for PhotocraftApp {
         if !shortcuts::measuring(self) {
             shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         }
-        // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
-        crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
         // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).
@@ -428,6 +424,12 @@ impl eframe::App for PhotocraftApp {
             stylus::StylusFeed::of(ctx).source().set_barrel(input.held || input.pressed);
             self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
         }
+        // The options bar's buttons give the keys back once their popups close, before this frame's keys (#31209). After
+        // the pen's barrel button became a right press: a right click made in the air has no other press event.
+        crate::panels::options_bar::hand_back_popup_focus(self, ctx, raw_input);
+        // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084). After the hand
+        // back, which may have just moved the keys to the editor.
+        crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
         let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
         stylus::pen_hold_is_no_right_click(ctx, pen_down);

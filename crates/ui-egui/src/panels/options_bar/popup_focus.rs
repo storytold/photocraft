@@ -47,33 +47,44 @@ impl Opener {
     }
 }
 
-/// What is kept between frames to tell whose popup closed and whether the pointer was in use.
+/// What is kept between frames to tell whether a popup of the bar closed and whether the pointer was in use.
 #[derive(Clone, Copy, Debug, Default)]
 struct Watch {
     /// The last press was the pointer's, not a key's or assistive technology's.
     pointer: bool,
-    /// A popup or dialog was open in the last frame.
+    /// A popup of an [`Opener`] was open in the last frame, or the dialog one of its rows opened.
     open: bool,
-    /// Since it opened, a popup of an [`Opener`] was shown.
-    ours: bool,
     /// The pointer opened it, or was pressed while it was open.
     by_pointer: bool,
+    /// The last [`hand_back`] asked for the focus to go to the text being edited, which it takes at the next pass.
+    editor_asked: bool,
+}
+
+/// Whether the last [`hand_back`] asked for the key focus to go to the text being edited, which has it only from the
+/// next pass: the keypad Enter of this frame is still the editor's (`keypad_enter_commits`).
+pub(crate) fn editor_asked(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<Watch>(watch_id())).is_some_and(|watch| watch.editor_asked)
+}
+
+fn watch_id() -> egui::Id {
+    egui::Id::unique("photocraft.options-bar.popup-focus")
 }
 
 /// Gives the keys back once the popup of one of the [`Opener`]s has closed, before the frame's own keys are routed. A
 /// dialog a row of the popup opened counts as the popup still being open: it returns the focus to the button as well.
+/// A popup, flyout or dialog that is not the bar's neither starts nor prolongs the wait.
 pub(crate) fn hand_back(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::RawInput) {
-    let id = egui::Id::unique("photocraft.options-bar.popup-focus");
+    let id = watch_id();
     let mut watch: Watch = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
-    let popups = overlay::open_popups(ctx);
-    if app.ui.tool_preset_picker || app.dialog_open() || !popups.is_empty() {
+    watch.editor_asked = false;
+    let ours = app.ui.tool_preset_picker || overlay::open_popups(ctx).iter().any(|(_, anchor, _)| Opener::ALL.iter().any(|opener| opener.opened(ctx, *anchor)));
+    if ours || (watch.open && app.dialog_open()) {
         if !watch.open {
-            watch = Watch { open: true, ours: false, by_pointer: watch.pointer, ..watch };
+            watch = Watch { open: true, by_pointer: watch.pointer, ..watch };
         }
-        watch.ours |= app.ui.tool_preset_picker || popups.iter().any(|(_, anchor, _)| Opener::ALL.iter().any(|opener| opener.opened(ctx, *anchor)));
         watch.by_pointer |= raw.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
-    } else if std::mem::take(&mut watch.open) && watch.ours && watch.by_pointer && Opener::ALL.iter().any(|opener| opener.focused(ctx)) {
-        release(app, ctx);
+    } else if std::mem::take(&mut watch.open) && watch.by_pointer && Opener::ALL.iter().any(|opener| opener.focused(ctx)) {
+        watch.editor_asked = release(app, ctx);
     }
     let last = raw.events.iter().rev().find_map(|event| match event {
         egui::Event::PointerButton { pressed: true, .. } => Some(true),
@@ -85,12 +96,17 @@ pub(crate) fn hand_back(app: &PhotocraftApp, ctx: &egui::Context, raw: &egui::Ra
 }
 
 /// Moves the key focus from the button to the text being edited in the shown document, else to nothing, where the keys are the canvas's.
-fn release(app: &PhotocraftApp, ctx: &egui::Context) {
+/// Whether it asked for the text being edited.
+fn release(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
     if type_tool::active_edit(app).is_some()
         && let Some(editor) = app.canvas_tools.type_tool.editor()
     {
         focus::request(ctx, FocusTarget::Id(editor));
-    } else if let Some(button) = ctx.memory(|m| m.focused()) {
-        ctx.memory_mut(|m| m.surrender_focus(button));
+        true
+    } else {
+        if let Some(button) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(button));
+        }
+        false
     }
 }
