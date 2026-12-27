@@ -1311,7 +1311,7 @@ fn warp_bends_rendered_text_and_outlines() {
     assert!(arced.rect.height() > flat.rect.height() + 10, "{:?} vs {:?}", arced.rect, flat.rect);
     assert!(alpha_sum(&arced.surface, arced.rect) > 0.0);
     // Outlines follow the same warp: the first glyph's outline sits lower than the middle one's.
-    let warp = crate::render::layout_warp(&layout, t.warp.as_ref());
+    let warp = crate::render::layout_warp(&layout, &t);
     let outs = crate::render::outlines(&layout, &t.transform, warp.as_ref());
     assert_eq!(outs.len(), layout.glyphs.iter().filter(|g| g.id != 0).count() - 1, "space has no outline");
     let low_y = |els: &Vec<crate::render::PathEl>| {
