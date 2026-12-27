@@ -142,6 +142,9 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let fresh = import_opened(s, &file_name(&path), bytes)?;
+    // Always a step of its own, whatever `coalesce` key the caller gave: folded into the edit before it, Undo could not
+    // bring back the document as it was when Revert ran.
+    s.coalesce_request = None;
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
         *doc = fresh;
