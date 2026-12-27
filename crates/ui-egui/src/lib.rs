@@ -1109,6 +1109,8 @@ mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
+mod smart_sharpen_noise_unit_tests;
+#[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
 mod sponge_bar_angle_pressure_tests;
@@ -1289,9 +1291,14 @@ pub(crate) mod testing {
 mod navigator_gpu_tests;
 
 #[cfg(test)]
+mod character_styles_buttons_tests;
+#[cfg(test)]
 mod character_styles_modifier_click_tests;
 #[cfg(test)]
 mod character_styles_new_in_edit_tests;
+#[cfg(test)]
+mod paragraph_styles_new_in_edit_tests;
+
 #[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
@@ -1388,6 +1395,8 @@ mod pixel_aspect_tests;
 #[cfg(test)]
 mod edit_clear_targeted_path_tests;
 #[cfg(test)]
+mod edit_copy_empty_area_tests;
+#[cfg(test)]
 mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
@@ -1466,6 +1475,8 @@ mod transform_several_tests;
 #[cfg(test)]
 mod transform_selection_rules_tests;
 
+#[cfg(test)]
+mod content_credentials_save_tests;
 #[cfg(test)]
 mod psd_open_tests;
 #[cfg(test)]
@@ -1626,6 +1637,9 @@ mod options_bar_preset_gear_menu_tests;
 mod options_bar_preset_picker_row_tooltip_tests;
 #[cfg(test)]
 mod options_bar_preset_picker_tests;
+
+#[cfg(test)]
+mod options_bar_popup_focus_tests;
 
 #[cfg(test)]
 mod character_styles_redefine_tests;

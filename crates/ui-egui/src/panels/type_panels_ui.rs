@@ -19,6 +19,8 @@ pub(crate) mod style_options;
 pub(crate) mod styles;
 
 #[cfg(test)]
+mod glyphs_first_open_tests;
+#[cfg(test)]
 pub(crate) use spelling::close_spelling;
 pub use spelling::{SPELLING, SpellDialog, open_spelling};
 

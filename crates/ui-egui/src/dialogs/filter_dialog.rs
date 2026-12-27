@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Show as _};
-use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, DialogId, HostedAlert, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
@@ -213,11 +213,32 @@ fn range_unit(command: &str, p: Param) -> Param {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
         p.unit(UnitKind::Degrees)
-    } else if p.key == "amount" && max <= 500.0 {
+    } else if (p.key == "amount" && max <= 500.0) || (command == "filter.sharpen.smartSharpen" && p.key == "reduceNoise") {
         p.unit(UnitKind::Percent)
     } else {
         p
     }
+}
+
+/// The range alert `command`'s dialog raised, as the user reads it: Smart Sharpen's Reduce Noise names its limits as
+/// plain numbers (0 and 100) while its field shows the percent sign (#32036). No other row of that dialog runs from 0% to
+/// 100%, so the message tells which field raised it, also when the value already stood at the limit and nothing changed.
+pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Alert<'static>) -> Alert<'static> {
+    if filter_of(command) != "filter.sharpen.smartSharpen" {
+        return alert;
+    }
+    let env = Env::of_root(ctx);
+    let mut plain = craft::ui::text::RangeAlert::new(0.0, 0.0, 0.0..=100.0);
+    plain.whole = true;
+    let mut percent = plain.clone();
+    percent.unit_kind = Some(UnitKind::Percent);
+    let message = |alert: Alert<'static>| {
+        let fields = HostedAlert::new(alert).json_fields();
+        fields.as_ref().and_then(|fields| fields.get("message")).and_then(Value::as_str).unwrap_or_default().to_owned()
+    };
+    let worded = |range| message(Alert::range(tl!("PhotoCraft"), range, &env));
+    let raised = message(alert);
+    Alert::new(tl!("PhotoCraft"), if raised == worded(&percent) { worded(&plain) } else { raised })
 }
 
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
@@ -318,7 +339,7 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
 }
 
 /// [`preview_factor`], where `exact_cells` is false on a path that cannot afford a full-size preview: Crystallize
-/// then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
+/// (and Color Halftone, for its radius) then keeps the factor it was given when its cell size has no divisor above 1, and the cells are rounded as
 /// they scale, instead of falling back to the full-size copy (#27718).
 fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     // A filter layer's parameters are nested (`params`), and the proxy would keep the radii of
@@ -358,14 +379,13 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
     }
     // A new Color Halftone call rounds its radius to a whole number (a fraction of exactly one half is left as given), so
     // 13 px at k = 3 (4.333) would run as 4 proxy px = 12 px. Take the largest factor that divides the rounded radius into
-    // a whole proxy radius of at least 4, which the engine leaves alone; a half keeps full size.
+    // a whole proxy radius of at least 4, which the engine leaves alone; a half keeps full size. Where full size is too
+    // slow (`exact_cells` false), a half or a radius with no such factor keeps an approximate reduced preview.
     if command == "filter.pixelate.colorHalftone" {
         let Some(r) = params.get("maxRadius").and_then(Value::as_f64).filter(|r| r.is_finite()) else { return k };
-        if r.fract().abs() == 0.5 {
-            return 1;
-        }
         let radius = r.round().clamp(4.0, 127.0) as u32;
-        return (1..=k).rev().find(|d| radius.is_multiple_of(*d) && radius / d >= 4).unwrap_or(1);
+        let exact = if r.fract().abs() == 0.5 { 1 } else { (1..=k).rev().find(|d| radius.is_multiple_of(*d) && radius / d >= 4).unwrap_or(1) };
+        return if exact > 1 || exact_cells { exact } else { k };
     }
     // Mosaic and Crystallize (#27718) round their cells to whole pixels: 10 px cells at k = 4 became
     // 3 proxy px = 12 px. Divide the cell size evenly instead.
@@ -547,8 +567,15 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard. A Convert to Frame step can name the layer it converts.
+/// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
+/// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381).
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
+    if command == crate::equalize_ui::COMMAND {
+        return ["layer", "target"]
+            .into_iter()
+            .filter_map(|key| recorded.get(key).filter(|value| !value.is_null()).map(|value| (key.to_owned(), value.clone())))
+            .collect();
+    }
     let hidden: &[&str] = match command {
         "layer.new.artboardFromLayers" => &["background", "color"],
         "layer.frame.convert" => &["layer"],

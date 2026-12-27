@@ -432,8 +432,12 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if let Some(r) = crate::tool_reset::invoke(app, id, params) {
         return Some(r);
     }
-    // A filter on a type layer asks to rasterize it first (#4303).
+    // A filter on a type layer asks to rasterize it first (#4303); Last Filter mostly does it without asking (#30213).
     if let Some(r) = crate::rasterize_prompt::intercept_filter(app, id, params) {
+        return Some(r);
+    }
+    // So does the pin warp (#29675).
+    if let Some(r) = crate::rasterize_prompt::intercept_pin_warp(app, id, params) {
         return Some(r);
     }
     // A pending Pen anchor is gesture state; Edit › Undo must match the keyboard. Undo back to

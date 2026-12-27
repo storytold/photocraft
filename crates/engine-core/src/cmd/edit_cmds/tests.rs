@@ -8,6 +8,10 @@ mod legacy_undo_state_change_tests;
 #[path = "../toggle_last_state_enabled_tests.rs"]
 mod toggle_last_state_enabled_tests;
 
+// Copy and Cut of transparent pixels under a floating selection refuse before it drops (#29664).
+#[path = "../edit_copy_floating_empty_tests.rs"]
+mod edit_copy_floating_empty_tests;
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
