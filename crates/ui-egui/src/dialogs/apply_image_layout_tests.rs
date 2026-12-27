@@ -30,9 +30,12 @@ fn document(layer: &str) -> Box<PhotocraftApp> {
 
 /// The Apply Image dialog open over `app`.
 fn dialog(app: Box<PhotocraftApp>) -> (H, DialogId) {
-    let ctx = app.ctx().clone();
-    let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |_| app);
-    h.run_steps(3);
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_max_steps(64)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
     let id = open(&mut h);
     (h, id)
 }
@@ -60,13 +63,6 @@ fn set(h: &mut H, id: DialogId, key: &str, value: Value) {
 fn sent(h: &H, id: DialogId) -> serde_json::Map<String, Value> {
     let Value::Object(map) = fields(h, id) else { panic!("the fields are an object") };
     map.into_iter().filter(|(k, _)| !k.starts_with("__")).collect()
-}
-
-/// The dialog's number field `label`: the Layers panel to the right has an Opacity field of its own.
-fn spin<'a>(h: &'a H, label: &'a str) -> egui_kittest::Node<'a> {
-    h.get_all_by_role_and_label(Role::SpinButton, label)
-        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-        .unwrap_or_else(|| panic!("no {label} field"))
 }
 
 fn shown(h: &H, label: &str) -> bool {
@@ -109,7 +105,7 @@ fn rows_keep_the_measured_order_and_opacity_is_a_whole_percent_with_a_slider_arr
         top(Role::ComboBox, "Channel"),
         top(Role::CheckBox, "Invert"),
         top(Role::ComboBox, "Blending"),
-        spin(&h, "Opacity").rect().top(),
+        top(Role::SpinButton, "Opacity"),
         top(Role::SpinButton, "Scale"),
         top(Role::SpinButton, "Offset"),
         top(Role::CheckBox, "Preserve Transparency"),
@@ -117,19 +113,17 @@ fn rows_keep_the_measured_order_and_opacity_is_a_whole_percent_with_a_slider_arr
     ];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "rows top to bottom: {order:?}");
 
-    let field = spin(&h, "Opacity");
+    let field = h.get_by_role_and_label(Role::SpinButton, "Opacity");
     assert_eq!(field.accesskit_node().numeric_value(), Some(100.0));
     let field_y = field.rect().center().y;
     assert!(h.query_all_by_label("%").any(|n| (n.rect().center().y - field_y).abs() < 4.0), "a % after the Opacity field");
-    // The panels have sliders of their own: the arrow adds one, from 0 to 100.
-    let before = h.query_all_by_role(Role::Slider).count();
-    let arrow = h.get_all_by_role_and_label(Role::Button, "Slider").min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).expect("the Opacity arrow");
-    assert!((arrow.rect().center().y - field_y).abs() < 4.0, "the arrow sits beside the Opacity field");
+    let arrow =
+        h.query_all_by_role_and_label(Role::Button, "Slider").find(|n| (n.rect().center().y - field_y).abs() < 4.0).expect("an arrow beside the Opacity field");
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "no slider before the click");
     arrow.click();
     h.run_steps(4);
-    assert_eq!(h.query_all_by_role(Role::Slider).count(), before + 1, "the arrow opens a slider");
-    let percent = |n: &egui_kittest::Node<'_>| n.accesskit_node().min_numeric_value() == Some(0.0) && n.accesskit_node().max_numeric_value() == Some(100.0);
-    assert!(h.query_all_by_role(Role::Slider).any(|n| percent(&n)), "a 0-100 slider");
+    let slider = h.get_by_role(Role::Slider).accesskit_node();
+    assert_eq!((slider.min_numeric_value(), slider.max_numeric_value()), (Some(0.0), Some(100.0)), "a 0-100 slider");
     assert_eq!(fields(&h, d)["opacity"], json!(100), "a whole percent");
     set(&mut h, d, "opacity", json!(50));
     assert_eq!(sent(&h, d)["opacity"].as_f64(), Some(50.0), "OK sends the changed value");

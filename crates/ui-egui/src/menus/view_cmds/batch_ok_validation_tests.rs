@@ -28,12 +28,7 @@ fn batch(input: &str, output: &str) -> (Box<PhotocraftApp>, egui::Context, Dialo
     let reply = crate::menus::invoke(&mut app, &ctx, BATCH, json!({})).expect("the Batch dialog opens");
     let want = reply["dialog"].as_str().expect("the reply names a dialog").to_owned();
     let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).expect("the dialog is open");
-    let mut output_frame = ctx.run_ui(Default::default(), |ui| {
-        let mut frame = eframe::Frame::_new_kittest();
-        app.logic_frame(ui.ctx(), &mut frame);
-        app.ui_frame(ui, &mut frame);
-    });
-    output_frame.textures_delta.clear();
+    crate::dialogs::testing::show(&mut app);
     set(&mut app, &ctx, id, "input", json!(input));
     set(&mut app, &ctx, id, "output", json!(output));
     (app, ctx, id)
