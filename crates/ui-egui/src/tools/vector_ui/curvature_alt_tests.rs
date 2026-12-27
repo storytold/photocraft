@@ -32,7 +32,12 @@ fn alt_on_an_anchor_of_a_finished_path_makes_it_a_corner() {
     assert!(!smooth, "the click made the anchor a corner");
     assert_eq!(steps[before.len()..], ["Toggle Corner Point"]);
 
-    assert!(app.session.undo());
+    testing::click(&mut app, at, Modifiers::ALT);
+    let (_, smooth, steps) = seen(&app);
+    assert!(smooth, "the second click made the anchor smooth again");
+    assert_eq!(steps[before.len()..], ["Toggle Corner Point", "Toggle Corner Point"]);
+
+    assert!(app.session.undo() && app.session.undo());
     let to = [460.0, 440.0];
     testing::press(&mut app, at, Modifiers::ALT);
     testing::move_to(&mut app, [430.0, 420.0], Modifiers::ALT);
@@ -41,4 +46,15 @@ fn alt_on_an_anchor_of_a_finished_path_makes_it_a_corner() {
     let (moved, smooth, steps) = seen(&app);
     assert_eq!((moved, smooth), (to, false), "the drag moved the anchor and made it a corner");
     assert_eq!(steps[before.len()..], ["Toggle Corner Point"]);
+
+    // A drag that passes the click slop and comes back to the press point changes nothing and records no step.
+    assert!(app.session.undo());
+    let (_, smooth_before, steps_before) = seen(&app);
+    assert!(smooth_before, "the undo made the anchor smooth again");
+    testing::press(&mut app, at, Modifiers::ALT);
+    testing::move_to(&mut app, [430.0, 420.0], Modifiers::ALT);
+    testing::move_to(&mut app, at, Modifiers::ALT);
+    testing::release(&mut app, at, Modifiers::ALT);
+    let (back, smooth, steps) = seen(&app);
+    assert_eq!((back, smooth, steps), (at, true, steps_before), "the drag given back left the anchor smooth and added no step");
 }

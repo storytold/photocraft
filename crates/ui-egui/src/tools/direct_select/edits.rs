@@ -571,7 +571,7 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             command_ask_selecting(app, r, tool, "path.moveAnchors", params, release.copy);
         }
         // The Curvature Pen's ⌥ drag, of one anchor (#12700).
-        PathEdit::MoveCurvature { anchors, by, corner: true, .. } => {
+        PathEdit::MoveCurvature { anchors, by, corner: true, .. } if moved(by.x, by.y) => {
             if let [knot] = anchors.as_slice() {
                 command(app, r, "path.convertPoint", json!({"subpath": knot.subpath, "knot": knot.knot, "curvature": true, "move": [by.x, by.y]}));
             }
