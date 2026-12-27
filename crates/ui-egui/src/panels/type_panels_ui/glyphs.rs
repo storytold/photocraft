@@ -80,9 +80,11 @@ impl GlyphSource for PhotoGlyphs {
     }
 }
 
-/// What the panel shows of the app: the font ([`face`]), and whether a glyph has somewhere to go.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
-    (face(app), can_insert(app))
+/// What the panel shows of the app: the font ([`face`]), whether a glyph has somewhere to go, and its settings. The
+/// footer writes the zoom after the grid is drawn, so the settings are part of the key: a replayed body would keep the
+/// grid at the size before a press until input reached the panel (#34481).
+pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool, u64) {
+    (face(app), can_insert(app), crate::panels::region_versions::serialized(&app.ui.type_panels.glyph_settings))
 }
 
 /// Font family and style the panel shows: a choice made during the running text edit, else the font of the type
@@ -243,3 +245,7 @@ mod tests {
 #[cfg(test)]
 #[path = "glyphs_history_tests.rs"]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "glyphs_zoom_tests.rs"]
+mod zoom_tests;
