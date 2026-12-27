@@ -340,6 +340,7 @@ pub fn preview(app: &PhotocraftApp, doc: &Document) -> Option<(Guides, Color32)>
     }
     let dialog = app.framework.dialogs.get_by_id::<HostedGuideLayoutDialog>(id)?;
     let mut guides = Guides::default();
+    let unstored_rgb = crate::canvas::rulers::unstored_guide_rgb(app, doc);
     for line in dialog.preview()? {
         let vertical = line.along == Axis::Y;
         if vertical { &mut guides.vertical } else { &mut guides.horizontal }.push(line.position);
@@ -348,7 +349,7 @@ pub fn preview(app: &PhotocraftApp, doc: &Document) -> Option<(Guides, Color32)>
         // colour is for the layout's own guides only.
         let rgb = match line.color {
             Some(Rgba([r, g, b, _])) => [r, g, b],
-            None => crate::canvas::rulers::unstored_guide_rgb(app, doc, vertical, line.position),
+            None => unstored_rgb(vertical, line.position),
         };
         guides.colors.push(photocraft_doc::GuideColor { vertical, position: line.position, rgb });
     }
