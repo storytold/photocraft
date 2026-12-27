@@ -183,7 +183,6 @@ fn each_panel_uses_a_preset_its_own_way() {
     let cases: Vec<(PresetPanel, PresetEvent<PresetKey>, Option<Act>)> = vec![
         (PATTERNS, PresetEvent::select(item("p"), none), run("pattern.presets.select", json!({"pattern": "p"}))),
         (PATTERNS, PresetEvent::activate(item("p"), none), run("pattern.presets.apply", json!({"pattern": "p"}))),
-        (PATTERNS, PresetEvent::drop_at(item("p"), at, none), run("pattern.presets.apply", json!({"pattern": "p"}))),
         (STYLES, PresetEvent::select(item("s"), none), run("style.presets.apply", json!({"preset": "s", "add": false}))),
         (STYLES, PresetEvent::select(item("s"), shift), run("style.presets.apply", json!({"preset": "s", "add": true}))),
         (STYLES, PresetEvent::drop_at(item("s"), at, shift), run("style.presets.apply", json!({"preset": "s"}))),
@@ -209,6 +208,10 @@ fn each_panel_uses_a_preset_its_own_way() {
         panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), gradient_drop, none)),
         run("gradient.presets.apply", json!({"preset": "g", "presetPath": ["g"], "at": [point.x.floor() as i32, point.y.floor() as i32]}))
     );
+    assert_eq!(
+        panel_act(&app, PATTERNS, &PresetEvent::drop_at(item("p"), gradient_drop, none)),
+        run("pattern.presets.apply", json!({"pattern": "p", "at": [point.x.floor() as i32, point.y.floor() as i32]}))
+    );
     let canvas = canvas_drop_rect(&app).shrink(2.0);
     let bounds = app.session.active().unwrap().doc.bounds();
     let pasteboard = [canvas.left_top(), canvas.right_top(), canvas.left_bottom(), canvas.right_bottom()]
@@ -216,6 +219,7 @@ fn each_panel_uses_a_preset_its_own_way() {
         .find(|p| crate::canvas::document_display::doc_point_at(&app, *p).is_some_and(|doc| !bounds.contains(doc.x.floor() as i32, doc.y.floor() as i32)))
         .expect("the canvas shows pasteboard around the small document");
     assert_eq!(panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), pasteboard, none)), None);
+    assert_eq!(panel_act(&app, PATTERNS, &PresetEvent::drop_at(item("p"), pasteboard, none)), None);
     // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side, as one
     // "Make Shape from Path" step (#31961).
     let drop = canvas_drop_rect(&app).center();
