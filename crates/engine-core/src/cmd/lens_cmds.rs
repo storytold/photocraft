@@ -1,8 +1,8 @@
 //! Filter › Lens Correction, Filter › Adaptive Wide Angle, Filter › Camera Raw Filter and
 //! File › Automate › Lens Correction (the batch twin).
 //!
-//! The three filters act on the active pixel layer (inside the selection, which Adaptive Wide
-//! Angle ignores) or, on a smart object, record a smart filter whose params are fully resolved (EXIF-derived values are
+//! Lens Correction and Adaptive Wide Angle process the whole pixel layer. RAW Develop and targeted
+//! colour channels respect the selection. On a smart object the filters record a smart filter whose params are fully resolved (EXIF-derived values are
 //! written into them), so re-rendering is deterministic. Algorithms: [`photocraft_algo::lens`],
 //! [`photocraft_algo::wideangle`], [`photocraft_algo::camera_raw`].
 
@@ -633,8 +633,8 @@ fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
     }
 }
 
-/// Runs `f` on the target layer (pixel layer edited in place inside the selection, or whatever is
-/// selected with `whole_layer`; smart object gets a smart filter with `stored` params). A background job when started with
+/// Runs `f` on the target layer (pixel layer edited in place inside the selection, or across the
+/// whole layer with `whole_layer`; smart object gets a smart filter with `stored` params). A background job when started with
 /// `Session::start` (#210): `f` runs on a worker against a copy of the document, with progress,
 /// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
 /// from the target and the milliseconds the filter itself took (on the worker for a job).
@@ -666,6 +666,15 @@ fn run_filter(
     // change before the job runs.
     if !channel {
         check_target(&s.active().ok_or(EngineError::NoDocument)?.doc, id, label)?;
+    }
+    // What Fade needs to know about this run when it commits, which a job does later (`edit_menu_cmds::after_command`). Kept
+    // per document, after the refusals above: a run of another document, or a refused one, leaves this document's alone.
+    if matches!(cmd, LENS | WIDE)
+        && let Some(doc) = s.active().map(|st| st.doc.id)
+    {
+        let hints = &mut s.edit_state.whole_layer_hints;
+        hints.retain(|(d, _)| *d != doc);
+        hints.push((doc, !colors));
     }
     let (cmd, name) = (cmd.to_string(), label.to_string());
     crate::jobs::edit_job(
@@ -746,7 +755,7 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
         p,
         stored.clone(),
         true,
-        false,
+        true,
         move |surf, canvas| lens::correct(surf, canvas, &lc),
         move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
     )
@@ -1621,6 +1630,10 @@ mod lens_batch_overlap_tests;
 #[cfg(test)]
 #[path = "wide_angle_selection_tests.rs"]
 mod wide_angle_selection_tests;
+
+#[cfg(test)]
+#[path = "lens_selection_tests.rs"]
+mod lens_selection_tests;
 
 #[cfg(test)]
 #[path = "lens_last_filter_tests.rs"]
