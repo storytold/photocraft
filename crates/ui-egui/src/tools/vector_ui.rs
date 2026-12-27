@@ -35,14 +35,16 @@ pub use options::{options_bar, shape_properties};
 #[cfg(test)]
 pub(crate) use overlay::selected_saved_path;
 pub(crate) use overlay::selected_saved_path_index;
+pub(crate) use path_ops::{CurvatureDelete, curvature_delete_of, delete_key_curvature_anchors};
 pub use path_ops::{
     active_path_is_saved, active_path_name, make_shape, path_selection_finish, path_to_selection, pick_shape_at, selected_document_path, takes_path_mask,
     with_active_path,
 };
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path,
-    free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer, path_selection_skips_locked,
-    saved_path_components_selected, targeted_vector_mask, task_bar_free_transform_path, work_path_shown,
+    free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer, path_selection_pick,
+    path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path, targeted_vector_mask, task_bar_free_transform_path,
+    work_path_shown,
 };
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
@@ -50,7 +52,7 @@ pub(crate) use paths_panel::has_layer_row;
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 #[cfg(test)]
 use pen::pen_path_op;
-pub(crate) use pen::{PATH_OPS, pen_path, pen_path_mode_op, set_path_op};
+pub(crate) use pen::{PATH_OPS, freeform_escape, freeform_escapes_work_path, pen_path, pen_path_mode_op, set_path_op};
 pub use pen::{cancel_stale, pen_commit};
 pub use shapes::is_shape_tool;
 pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};
@@ -64,6 +66,8 @@ pub(crate) use host::{VectorTools, replace_draft, replace_draft_as_moved};
 pub(crate) use path_ops::delete_key_deletes_work_path;
 #[cfg(test)]
 pub(crate) use pen::freeform_finish_owned;
+pub(crate) use pen::{draft_adds_layer, save_draft};
+pub(crate) use pen_resume::keeping_draft;
 
 /// Copy only the selected arrow's live parameters into new-arrow defaults.
 /// Existing shapes and geometry are not modified.
@@ -130,6 +134,8 @@ pub struct PenPath {
     /// The draft's Work Path was made on its first anchor (#12890) and takes each click as its own History step;
     /// `resumes` names that path and its subpath.
     pub(crate) live_path: bool,
+    /// A save put the anchors drawn so far into the document (#33131); `resumes` names the path that took them.
+    pub(crate) saved: bool,
     /// The ids of the History states this draft's own live writes minted (#16686 review), oldest first.
     /// A step's name is not proof of who wrote it - `path.set` takes a Pen step name from any caller - while a
     /// History state id (`History::row_id`) is minted by History, never reused, and no parameter can carry one.
@@ -195,6 +201,9 @@ mod paths_stroke_subpath_tests;
 mod saved_layer_path_keyboard_tests;
 
 #[cfg(test)]
+mod paths_load_alt_click_tests;
+
+#[cfg(test)]
 mod paths_symmetry_menu_tests;
 
 #[cfg(test)]
@@ -219,6 +228,9 @@ mod path_selection_smart_guides_tests;
 mod pen_draw_tests;
 #[cfg(test)]
 mod pen_path_align_arrange_tests;
+
+#[cfg(test)]
+mod shapes_path_delete_key_tests;
 
 #[cfg(test)]
 mod pen_path_ops_tests;
@@ -263,6 +275,9 @@ mod ellipse_path_menus_tests;
 
 #[cfg(test)]
 mod curvature_delete_key_tests;
+
+#[cfg(test)]
+mod curvature_save_tests;
 
 #[cfg(test)]
 mod curvature_ctrl_drag_tests;

@@ -24,7 +24,7 @@ use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::magnetic_lasso_ui::{self, PcEdges};
-use crate::state::Tool;
+use crate::state::{MarqueeOptions, Tool};
 
 /// The snap targets of the selection tools, as in the reference application: a drawn rectangle or ellipse marquee's
 /// corners snap to guides, the grid and the document's centre, but not to other layers' edges and centres or the canvas
@@ -547,17 +547,6 @@ fn marquee_tool(kind: MarqueeKind) -> Tool {
     }
 }
 
-/// The options bar's Style, Width and Height as the marquee's constraint.
-fn constraint(app: &PhotocraftApp) -> Constraint {
-    let o = &app.ui.tool_options;
-    let (w, h) = (f64::from(o.marquee_width), f64::from(o.marquee_height));
-    match o.marquee_style.as_str() {
-        "fixedRatio" => Constraint::Ratio(w, h),
-        "fixedSize" => Constraint::Size(w, h),
-        _ => Constraint::Free,
-    }
-}
-
 /// The selection family's tool for this pass. Before each run the options bar's operation and style are set on the
 /// tools.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, host: CanvasHost) -> FamilyTool<'a> {
@@ -571,7 +560,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
             PcSelection::of(app),
             tool,
             crate::tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true),
-            constraint(app),
+            app.ui.tool_options.marquee(tool).map_or(Constraint::Free, MarqueeOptions::constraint),
             app.current_zoom(),
             app.session.documents().get(host.idx).map(|state| (state.doc.id, host.window)),
         )
@@ -939,7 +928,7 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
     let r = |v: f64| v.round() as i64;
     match shape {
         SelectionShape::Rectangle(rect) | SelectionShape::Ellipse(rect) => {
-            let rect = if tool == Tool::RectMarquee && app.ui.tool_options.marquee_style == "fixedSize" {
+            let rect = if tool == Tool::RectMarquee && app.ui.tool_options.rect_marquee.style == "fixedSize" {
                 app.session.active().map_or(rect, |st| inside_canvas(rect, st.doc.size.width, st.doc.size.height))
             } else {
                 rect
@@ -952,18 +941,27 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 Tool::SingleColumnMarquee => (params["line"], params["antiAlias"]) = (json!("column"), json!(false)),
                 _ => {}
             }
-            // A Rectangular Marquee intersect drag that leaves nothing of a selection warns (#18125); with no
-            // selection to intersect (not measured) it stays quiet, as before.
-            let rect_intersect =
-                tool == Tool::RectMarquee && op == SelectionOperation::Intersect && app.session.active().is_some_and(|state| state.doc.selection.is_some());
+            // A gesture that leaves nothing of a selection warns: a Rectangular Marquee intersect (#18125) and a
+            // single-line marquee subtract or intersect (#33061). With no selection before it, it stays quiet.
+            let no_pixels_pref = match (tool, op) {
+                (Tool::RectMarquee, SelectionOperation::Intersect) => Some(RECT_MARQUEE_NO_PIXELS_PREF),
+                (Tool::SingleRowMarquee | Tool::SingleColumnMarquee, SelectionOperation::Subtract | SelectionOperation::Intersect) => {
+                    Some(LINE_MARQUEE_NO_PIXELS_PREF)
+                }
+                _ => None,
+            }
+            .filter(|_| app.session.active().is_some_and(|state| state.doc.selection.is_some()));
             match app.run("select.rect", params) {
                 Ok(reply) if ellipse && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
                     // Only a completed tool gesture warns. The engine keeps its one History state;
                     // scripted select.rect and the other selection tools remain non-modal.
                     let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
                 }
-                Ok(reply) if rect_intersect && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
-                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), RECT_MARQUEE_NO_PIXELS_PREF);
+                Ok(reply)
+                    if let Some(pref) = no_pixels_pref
+                        && reply.get("noPixels").and_then(Value::as_bool) == Some(true) =>
+                {
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), pref);
                 }
                 Ok(reply) if ellipse && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
                     // The engine checks the final combined mask once; the warning keeps both
@@ -998,8 +996,20 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if let Some(name) = tool_step {
                 params["historyName"] = json!(name);
             }
-            if run(app, "select.lasso", params) && line && op == SelectionOperation::New {
-                let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
+            match app.run("select.lasso", params) {
+                Ok(_) if line && op == SelectionOperation::New => {
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), POLYGON_LASSO_NO_PIXELS_PREF);
+                }
+                // Only the Lasso's own drag warns of a selection too weak to show its edges (#34064); the other
+                // tools that draw with this command were not measured.
+                Ok(reply) if tool == Tool::Lasso && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
+                    crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
+                }
+                Err(error) => {
+                    app.ui.status = error;
+                    app.ui.status_error = true;
+                }
+                _ => {}
             }
         }
         // `SelectionShape` is `#[non_exhaustive]`: a shape the app has no engine command for commits nothing.
@@ -1021,6 +1031,9 @@ mod marquee_intersect_empty_alert_tests;
 
 /// The "Don't show again" key of the Rectangular Marquee's "No pixels are selected." alert (#18125).
 pub(crate) const RECT_MARQUEE_NO_PIXELS_PREF: &str = "rectMarquee.noPixelsSelected";
+
+/// The "Don't show again" key of the Single Row and Single Column Marquee's "No pixels are selected." alert (#33061).
+pub(crate) const LINE_MARQUEE_NO_PIXELS_PREF: &str = "lineMarquee.noPixelsSelected";
 
 /// The "Don't show again" key of the Polygonal Lasso's "No pixels are selected." alert (#18113).
 pub(crate) const POLYGON_LASSO_NO_PIXELS_PREF: &str = "polygonLasso.noPixelsSelected";

@@ -121,9 +121,13 @@ pub(super) fn new_text_started(app: &mut PhotocraftApp, session: &str) {
     }
 }
 
-/// The type session `session` ended without a type layer of its own (cancelled, empty, or a Type Mask): the layer
-/// selected before it is again, which is no choice of the user's.
-pub(super) fn new_text_gone(app: &mut PhotocraftApp, session: &str) {
+/// The type session `session` ended without a type layer of its own (cancelled, empty, a Type Mask, or a commit that
+/// became a selection or an ink print): the layer selected before it is again, which is no choice of the user's. `gone`:
+/// the new layer is no more; a layer that stayed (a step of its own kept it) leaves the tool's method to what it shows.
+pub(super) fn new_text_gone(app: &mut PhotocraftApp, session: &str, gone: bool) {
+    if gone {
+        super::defaults::keep_anti_alias(app);
+    }
     let changes = app.session.active_layer_changes();
     if let Some(p) = app.ui.chosen_type_preset.as_mut().filter(|p| p.new_text.as_deref() == Some(session)) {
         p.layer_changes = changes;
