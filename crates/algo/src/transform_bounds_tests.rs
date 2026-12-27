@@ -262,3 +262,21 @@ fn a_fractional_move_with_a_rounding_error_in_its_scale_is_drawn_as_a_move() {
         assert_eq!(alpha(&moved), plain, "scale off by {error}");
     }
 }
+
+/// #34372: a 1 px wide line layer scaled to 40 % width, anchored at its left edge, keeps a faint
+/// column instead of vanishing when its rounded bounds would be empty.
+#[test]
+fn a_line_scaled_to_under_half_a_pixel_keeps_a_faint_column() {
+    let line = Rect::new(101, 75, 102, 225);
+    let mut src = Surface::new(PixelFormat::RGBA8);
+    src.fill_rect(line, &[0.5, 0.5, 0.5, 1.0]);
+    // Scale x by 0.4 anchored at the line's left edge x=101.
+    let h = Homography([0.4, 0.0, 101.0 * (1.0 - 0.4), 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    for interp in [Interp::Bilinear, Interp::Bicubic] {
+        let warped = warp_surface(&src, line, &h, interp).unwrap();
+        let b = warped.content_bounds();
+        assert!(!b.is_empty(), "{interp:?}: the scaled line keeps its pixels: {b:?}");
+        let alpha = (b.x0..b.x1).map(|x| warped.sample_channel(x, 150, 3)).fold(0.0f32, f32::max);
+        assert!(alpha > 0.0, "{interp:?}: a faint column remains: {b:?} alpha {alpha}");
+    }
+}

@@ -1113,9 +1113,12 @@ fn warp(
     // faint pixels; a mixed scale (one axis enlarged) is sampled as before this change and can
     // still lose them when no destination pixel centre falls in its thin footprint.
     let reduced_8_bit = fmt.sample == photocraft_color::SampleType::U8 && sx <= 1.0 && sy <= 1.0;
+    // A box that rounds to no pixel (a line scaled under about half a pixel wide, #34372) keeps
+    // the soft path so its faint pixels survive instead of returning an empty surface.
+    let rounded_fits = rounded_bounds(&given).is_some_and(|b| !b.is_empty());
     let hard_edged = match mode {
-        WarpMode::SmartCache => reduced_8_bit,
-        _ => (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && (reduced_8_bit || rounded_bounds(&given).is_some_and(|b| !b.is_empty())),
+        WarpMode::SmartCache => reduced_8_bit && rounded_fits,
+        _ => (axis_scales(h, src_rect) != Some((1.0, 1.0)) || on_pixels) && rounded_fits,
     };
     let hard_scale_edges = hard_edged
         && canvas.is_none()
