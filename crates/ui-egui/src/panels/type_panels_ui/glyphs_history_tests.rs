@@ -3,6 +3,9 @@
 
 use super::insert;
 use crate::{PhotocraftApp, Services};
+
+#[path = "glyphs_recent_click_tests.rs"]
+mod recent_click;
 use photocraft_doc::{LayerContent, LayerId};
 use serde_json::json;
 
