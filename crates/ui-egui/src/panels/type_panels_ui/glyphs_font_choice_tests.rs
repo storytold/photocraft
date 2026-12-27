@@ -51,7 +51,11 @@ fn other_family() -> String {
 }
 
 fn create(h: &mut PanelHarness, font: &str) -> u64 {
-    let made = h.state_mut().run("type.create", json!({"x": 10, "y": 60, "text": "ab", "font": font, "fontStyle": "Regular"})).unwrap();
+    create_styled(h, font, "Regular")
+}
+
+fn create_styled(h: &mut PanelHarness, font: &str, style: &str) -> u64 {
+    let made = h.state_mut().run("type.create", json!({"x": 10, "y": 60, "text": "ab", "font": font, "fontStyle": style})).unwrap();
     h.run_steps(4);
     made["layer"].as_u64().expect("the new layer")
 }
@@ -92,7 +96,7 @@ fn the_panel_follows_the_type_layer_and_a_style_keeps_each_family() {
     let mut h = panel();
     let inter = create(&mut h, "Inter");
     pick(&mut h, "Style", "SemiBold");
-    let second = create(&mut h, other);
+    let second = create_styled(&mut h, other, "SemiBold");
     assert_eq!(shown(&h)[0], other);
     h.state_mut().run("layer.select", json!({"layer": inter})).unwrap();
     h.run_steps(4);
@@ -107,7 +111,7 @@ fn the_panel_follows_the_type_layer_and_a_style_keeps_each_family() {
     assert_eq!(entries(&h).len(), before.len() + 1);
     assert_eq!(layer(&h), ["Inter", "Regular"]);
     h.state_mut().run("layer.select", json!({"layer": second})).unwrap();
-    assert_eq!(layer(&h)[0], other);
+    assert_eq!(layer(&h), [other, "Regular"]);
 }
 
 #[test]
