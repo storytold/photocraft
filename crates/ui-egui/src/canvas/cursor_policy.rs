@@ -560,7 +560,36 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    /// The app with a small 8-bit RGB document and no window: the targets a painting tool refuses are decided from the
+    /// document alone.
+    pub(super) fn small_app() -> Box<PhotocraftApp> {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 60, "height": 40})).unwrap();
+        app
+    }
+
+    /// [`small_app`] with a filled pixel layer.
+    pub(super) fn pixel_layer() -> Box<PhotocraftApp> {
+        let mut app = small_app();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app
+    }
+
+    /// Whether [`paint_cursor_blocked`] refuses `tool` on the current target; a tool's own further rules (the Background
+    /// Eraser in Indexed Color, the Gradient on a locked layer) are not asked. That a refused target shows the
+    /// not-allowed cursor over the canvas is checked with real input in `locked_layer_cursor_tests` and
+    /// `smart_fill_cursor_tests`.
+    pub(super) fn blocked(app: &mut PhotocraftApp, tool: Tool) -> bool {
+        app.ui.tool = tool;
+        app.sync_views();
+        app.sync_mask_targets();
+        paint_cursor_blocked(app)
+    }
 
     /// Every row is (tool, option held, preference on) → centre mark.
     #[test]
