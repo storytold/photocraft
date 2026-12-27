@@ -46,9 +46,15 @@ fn through_psd(doc: &Document) -> Document {
     photocraft_io::import("h.psd", &bytes).unwrap().document
 }
 
-/// `doc` as a build from before the limits saved it: no marker on its type layers, and no limits in
-/// their paragraphs.
+/// `doc` as a build from before the limits saved it (which had no hanging punctuation either).
 fn saved_before_the_limits(doc: &Document) -> Vec<u8> {
+    let mut keys = LIMIT_KEYS.to_vec();
+    keys.push("hanging_punctuation");
+    saved_without(doc, &["hyphenation_limits", "hanging_punctuation"], &keys)
+}
+
+/// `doc` as an older build saved it: its type layer has none of `markers`, its paragraphs none of `keys`.
+fn saved_without(doc: &Document, markers: &[&str], keys: &[&str]) -> Vec<u8> {
     let bytes = photocraft_format::save_to_bytes(doc, &Default::default()).unwrap();
     let r = ZipReader::new(&bytes).unwrap();
     let mut z = ZipWriter::new();
@@ -57,10 +63,12 @@ fn saved_before_the_limits(doc: &Document) -> Vec<u8> {
         if e.name == "manifest.json" {
             let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
             let text = manifest["document"]["layers"][0]["content"].as_object_mut().expect("a type layer");
-            assert_eq!(text.remove("hyphenation_limits"), Some(true.into()), "saved type layers carry the marker");
+            for marker in markers {
+                assert_eq!(text.remove(*marker), Some(true.into()), "saved type layers carry {marker}");
+            }
             for run in text["paragraphs"].as_array_mut().unwrap() {
-                for key in LIMIT_KEYS {
-                    assert!(run["style"].as_object_mut().unwrap().remove(key).is_some(), "{key}");
+                for key in keys {
+                    assert!(run["style"].as_object_mut().unwrap().remove(*key).is_some(), "{key}");
                 }
             }
             data = serde_json::to_vec(&manifest).unwrap();
@@ -144,4 +152,40 @@ fn a_layer_without_paragraphs_takes_the_limits_of_its_kept_data() {
     let old = photocraft_format::load_from_bytes(&saved_before_the_limits(&file)).unwrap();
     let style = &text_of(&old).paragraph_runs()[0].style;
     assert_eq!(*style, ParagraphStyle { hyphenate: false, ..wanted[0].1.clone() });
+}
+
+/// #31472: a document saved before paragraphs kept hanging punctuation has it only in the layer's
+/// type data. It loads with it, paragraph by paragraph, so an edit of the layer's formatting does
+/// not turn it off in the exported PSD.
+#[test]
+fn an_edit_of_a_document_from_before_hanging_punctuation_keeps_it() {
+    let hangs = |t: &TextLayer| t.paragraph_runs().iter().map(|r| (r.len, r.style.hanging_punctuation)).collect::<Vec<_>>();
+    let mut doc = document();
+    let LayerContent::Text(t) = &mut doc.layers[0].content else { unreachable!() };
+    // The paragraphs differ in the setting, and in a limit.
+    let first = t.text.find(' ').unwrap() + 1;
+    t.text.replace_range(first - 1..first, "\n");
+    let mut style = t.paragraphs[0].style.clone();
+    style.hanging_punctuation = true;
+    style.hyphenate_word_size = 7;
+    t.paragraphs = vec![ParagraphRun { len: first, ..t.paragraphs[0].clone() }, ParagraphRun { len: t.text.len() - first, style }];
+    let file = through_psd(&doc);
+    let wanted = limits(text_of(&file));
+    assert_eq!(hangs(text_of(&file)), [(first, false), (text_of(&file).text.len() - first, true)]);
+
+    for bytes in [saved_without(&file, &["hanging_punctuation"], &["hanging_punctuation"]), saved_before_the_limits(&file)] {
+        let mut old = photocraft_format::load_from_bytes(&bytes).unwrap();
+        assert_eq!(limits(text_of(&old)), wanted);
+        let LayerContent::Text(t) = &mut old.layers[0].content else { unreachable!() };
+        t.runs[0].style.size_pt = 20.0;
+        t.psd_raw = photocraft_text::psd::build_tysh(t, 72.0, None).map(std::sync::Arc::new);
+        assert_eq!(hangs(text_of(&through_psd(&old))), hangs(text_of(&file)));
+    }
+
+    // Turned off since, it stays off.
+    let mut off = file.clone();
+    let LayerContent::Text(t) = &mut off.layers[0].content else { unreachable!() };
+    t.paragraphs[1].style.hanging_punctuation = false;
+    let now = photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(&off, &Default::default()).unwrap()).unwrap();
+    assert!(hangs(text_of(&now)).iter().all(|h| !h.1));
 }
