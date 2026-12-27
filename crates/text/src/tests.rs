@@ -6326,3 +6326,29 @@ fn a_split_never_leaves_more_runs_than_the_import_reads() {
     assert!(["17", "18", "19"].iter().all(|k| props.get(k).is_none()), "the old spacing is taken out");
     assert_eq!(props.get("6").and_then(E::as_i64), Some(1), "the other keys stay");
 }
+
+/// The copies of the runs split for spacing count together: many large runs that each fit alone do not, once they have
+/// used the allowance, copy more. The runs left whole hold no spacing, as a run too large to split alone does.
+#[test]
+fn the_copies_of_split_runs_share_one_allowance() {
+    use crate::engine_data::Value as E;
+    const RUNS: usize = 60;
+    let text = "A\nB\n".repeat(RUNS).trim_end().to_string();
+    let words: Vec<(usize, f32)> = (0..RUNS * 2).map(|i| (if i + 1 == RUNS * 2 { 1 } else { 2 }, if i % 2 == 0 { 2.0 } else { 1.0 })).collect();
+    let layer = spaced_layer(&text, &words);
+    // Each run covers two paragraphs and holds a large value: 60 of them fit the allowance once, 120 copies do not.
+    let big = E::Array(vec![E::Int(1); 50_000]);
+    let run = || {
+        let props = E::Dict(vec![("99".into(), big.clone())]);
+        E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("5".into(), props)]))])), ("1".into(), E::Int(4))])
+    };
+    let model = E::Dict(vec![
+        ("0".into(), E::String(format!("{}\r", text.replace('\n', "\r")))),
+        ("5".into(), E::Dict(vec![("0".into(), E::Array((0..RUNS).map(|_| run()).collect()))])),
+    ]);
+    let kept = crate::psd::keep_txt2(&[(0, &layer)], Some(&numbered_block(vec![model])));
+    let runs = numbered_word_spacing(&kept);
+    let split = runs.iter().filter(|r| r.1.is_some()).count();
+    assert!(runs.len() > RUNS && runs.len() < RUNS * 2, "some runs were split and some were not: {} runs", runs.len());
+    assert_eq!(split, 2 * (runs.len() - RUNS), "a run is split in two or left whole, holding no spacing");
+}
