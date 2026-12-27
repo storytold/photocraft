@@ -1016,6 +1016,36 @@ fn an_adjustment_in_a_pass_through_group_reaches_below_the_group() {
     assert!(unchanged_outside(&d, &hidden_at(&d, 1, None), gb.unwrap()));
 }
 
+/// #6533: a hidden adjustment, or a hidden group of adjustments, stays hidden
+/// when its parent is toggled. Showing that child itself still reaches below.
+#[test]
+fn hidden_adjustments_do_not_expand_a_pass_through_groups_redraw() {
+    let patch = Rect::new(2, 3, 10, 9);
+    for nested in [false, true] {
+        let mut d = Document::with_background("t", Size::new(40, 30), ColorMode::Rgb, SampleType::U16, Color::WHITE);
+        let mut ink = Layer::raster("patch", d.pixel_format());
+        ink.surface_mut().unwrap().fill_rect(patch, &[0.2, 0.4, 0.6, 1.0]);
+        let mut child = Layer::new("inv", LayerContent::Adjustment(Adjustment::Invert));
+        if nested {
+            child = Layer::group("adjustments", vec![child]);
+            child.blend = BlendMode::PassThrough;
+        }
+        let child_id = child.id;
+        let mut group = Layer::group("g", vec![ink, child]);
+        group.blend = BlendMode::PassThrough;
+        let id = group.id;
+        d.layers.push(group);
+        let hidden = hidden_at(&d, 1, Some(1));
+        let off = hidden_at(&hidden, 1, None);
+        assert_ne!(render(&hidden, d.bounds()), render(&off, d.bounds()));
+        assert!(unchanged_outside(&hidden, &off, patch));
+        assert_eq!(layer_change_bounds(&hidden, id), Some(patch));
+        assert_eq!(layer_change_bounds(&off, id), Some(patch));
+        assert_eq!(layer_change_bounds(&hidden, child_id), Some(d.bounds()));
+        assert_eq!(layer_change_bounds(&d, id), Some(d.bounds()));
+    }
+}
+
 /// #9329: inside an isolated (Normal) group an adjustment reaches only the group's layers
 /// beneath it.
 #[test]
