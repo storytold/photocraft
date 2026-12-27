@@ -98,6 +98,7 @@ fn each_kind_follows_its_own_answer() {
         assert!(imported(&s) == unrelated, "{what}: text that uses none of the styles keeps its pixels and runs");
         // The implicit names are not asked about, so they are not reported as kept either.
         assert!(!r["skipped"].to_string().contains(NO_CHARACTER_STYLE) && !r["skipped"].to_string().contains(BASIC_PARAGRAPH), "{what}: {r}");
+        assert!(cache(&s, layer).is_some(), "{what}: the text has pixels");
         assert_eq!(cache(&s, layer) != drawn, states > 0, "{what}: the text is drawn again when its style changed");
         let labels: Vec<&str> = [(paragraph, "Modify named Paragraph Style"), (character, "Modify named Character Style")]
             .into_iter()

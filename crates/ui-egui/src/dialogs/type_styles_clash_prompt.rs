@@ -72,22 +72,17 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) 
     ask(app, params)
 }
 
-/// The load that answering dialog `id` runs, when that is this question: automation answering it is refused where it may
-/// not run the command itself. A Cancel after which nothing loads, or the next question opens, runs none.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn held_command(app: &PhotocraftApp, id: craft::ui::dialog::DialogId, cancel: bool) -> Option<(String, Value)> {
-    if alerts::prompt_tagged::<StylesClash>(app) != Some(id) {
-        return None;
+/// Whether automation may run the load with `params`: an answer it gives, Cancel included, is judged as the load it runs.
+fn authorized(app: &PhotocraftApp, params: &Value) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.automation_input
+        && let Some(authorize) = app.services.automation_command.as_ref()
+    {
+        authorize(COMMAND, params).map_err(|error| error.to_string())?;
     }
-    let held = alerts::prompt_tag::<StylesClash>(app)?;
-    let mut params = if held.params.is_object() { held.params.clone() } else { json!({}) };
-    if cancel {
-        params[held.kind.param()] = json!("cancel");
-        if !photocraft_engine::type_extra_cmds::default_styles_load_changes(&app.session, &params).unwrap_or(false) {
-            return None;
-        }
-    }
-    Some((COMMAND.to_owned(), params))
+    #[cfg(target_arch = "wasm32")]
+    let _ = (app, params);
+    Ok(())
 }
 
 /// Opens the next question `params` has no answer for. `None` when there is none left, or when a job on the document
@@ -119,21 +114,24 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         PromptChoice::Alternate => "skip",
         _ => "cancel",
     };
-    if app.session.active().is_none_or(|st| st.doc.id.0 != doc) {
-        if choice == "cancel" {
-            return true;
-        }
-        alerts::report_error(app, tl!("The document changed. Please load the type styles again."));
-        return true;
-    }
     if !params.is_object() {
         params = json!({});
     }
     params[kind.param()] = json!(choice);
-    let next = ask(app, &params);
-    if let Err(error) = next.unwrap_or_else(|| app.run_command(COMMAND, params)) {
-        alerts::report_error(app, error);
+    // Only Cancel so far: there is nothing to report when the load can't go on.
+    let cancelled = [StyleKind::Paragraph, StyleKind::Character].iter().all(|kind| params[kind.param()].is_null() || params[kind.param()] == "cancel");
+    if app.session.active().is_none_or(|st| st.doc.id.0 != doc) {
+        if !cancelled {
+            alerts::report_error(app, tl!("The document changed. Please load the type styles again."));
+        }
+        return true;
     }
+    if cancelled && app.session.job_conflict_reason(COMMAND).is_some() {
+        return true;
+    }
+    let next = ask(app, &params);
+    let result = next.unwrap_or_else(|| authorized(app, &params).and_then(|()| app.run_command(COMMAND, params)));
+    alerts::report(app, result);
     true
 }
 

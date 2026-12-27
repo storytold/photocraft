@@ -549,7 +549,12 @@ pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, par
         return Ok(None);
     }
     // Load Default Type Styles that loads nothing (Cancel for both kinds, no saved styles) leaves the piece too (#28285).
-    if id == "type.loadDefaultTypeStyles" && drops_for(s, id) && matches!(crate::type_extra_cmds::default_styles_load_changes(s, params), Ok(false)) {
+    // A Replace is left to `admit`, which tries it.
+    if id == "type.loadDefaultTypeStyles"
+        && drops_for(s, id)
+        && ["paragraph", "character"].iter().all(|kind| params[*kind] != "replace")
+        && matches!(crate::type_extra_cmds::default_styles_load_changes(s, params), Ok(false))
+    {
         return Ok(None);
     }
     // Arrange Slice with the slice already at that end changes nothing, so the piece stays too.

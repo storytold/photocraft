@@ -1897,7 +1897,7 @@ pub fn default_styles_load_replaces(s: &Session, p: &Value) -> bool {
 }
 
 /// Whether Load Default Type Styles with the parameters `p` adds or replaces any style; an error when it is refused.
-pub fn default_styles_load_changes(s: &Session, p: &Value) -> Result<bool> {
+pub(crate) fn default_styles_load_changes(s: &Session, p: &Value) -> Result<bool> {
     Ok(match plan_load(s, p)? {
         Planned::Nothing(_) => false,
         Planned::Load(plan) => plan.replace_paragraph || plan.replace_character || !plan.accepted.character.is_empty() || !plan.accepted.paragraph.is_empty(),
@@ -2414,7 +2414,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.loadDefaultTypeStyles",
             "Load Default Type Styles",
             &["Type"],
-            r##"{"paragraph":"replace"|"skip"|"cancel"?,"character":"replace"|"skip"|"cancel"?} (adds the saved styles to the document's style lists, which changes no layer and no history state. Each parameter is for the saved styles of its kind whose names the document has, and is needed only when there are some: replace gives the document's styles the saved attributes, as one history state per kind; skip keeps them; cancel loads nothing of the kind, also when the document has no such name. Without it the load is refused with the counts, except in a step of a playing action, which skips). A replace that would change the text of a type layer under Lock All, its own or a group's, or make text too large to draw, refuses the whole load"##,
+            r##"{"paragraph":"replace"|"skip"|"cancel"?,"character":"replace"|"skip"|"cancel"?} (adds the saved styles to the document's style lists, which changes no layer and no history state. Each parameter is for the saved styles of its kind whose names the document has, and is needed only when there are some: replace gives the document's styles the saved attributes, as one history state per kind; skip keeps them; cancel loads nothing of the kind, also when the document has no such name. Without it the load is refused with the counts, except in a step of a playing action, which skips). A replace that would change the text of a type layer under Lock All, its own or a group's, or make text too large to draw, and a style to add that finds no free id, refuse the whole load"##,
             has_doc,
             load_defaults
         ),

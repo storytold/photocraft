@@ -412,10 +412,6 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     {
         return Some(command);
     }
-    // The question of Load Default Type Styles likewise; its Cancel can still load the other kind.
-    if let Some(command) = crate::dialogs::type_styles_clash_prompt::held_command(app, id, answers_cancel(app, id)) {
-        return Some(command);
-    }
     let key = key_of(app, id)?;
     // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
     // the merge it collects the sources for, with those files as `paths`.
@@ -641,10 +637,23 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     let unsaved = is_unsaved(app, id);
     // Custom Grid Size over an edited grid hands its answer on to the Warp Grid question: the reply names it.
     let sizes_grid = key_of(app, id).is_some_and(|key| crate::transform_tool::owns_custom_grid(&key));
+    // Load Default Type Styles asks about one kind after the other, then loads: the reply names the next question or gives
+    // the load's refusal.
+    let asks_styles = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app) == Some(id);
     super::run_waiting_command(app, wait_param(p), |app| {
+        if asks_styles {
+            app.ui.status_error = false;
+        }
         crate::dialogs::confirm(app, ctx, id)
             .map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
-        let question = sizes_grid.then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app)).flatten();
+        if asks_styles && app.ui.status_error {
+            return Err(photocraft_engine::EngineError::Other(app.ui.status.clone()));
+        }
+        let question = if asks_styles {
+            crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app)
+        } else {
+            sizes_grid.then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app)).flatten()
+        };
         Ok(match question {
             _ if unsaved => json!({"open": app.discard.is_some(), "fileDialog": app.file_dialog_open()}),
             Some(question) => json!({"dialog": question.value().to_string()}),
