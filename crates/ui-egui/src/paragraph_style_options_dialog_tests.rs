@@ -161,6 +161,7 @@ fn ok_with_an_empty_or_used_name_shows_a_message_and_keeps_the_options_open() {
         assert_eq!(state(&h, layer), before, "{typed:?}: nothing reaches the document");
         let reply = call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
         assert!(reply["error"].to_string().contains(message), "{typed:?}: automation gets the reason: {reply}");
+        h.run_steps(SETTLE);
         key(&mut h, Key::Enter);
     }
     set(&mut h, "name", json!("Loud")).unwrap();
