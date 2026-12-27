@@ -456,9 +456,8 @@ fn pending_run(p: &TypeInsertionStyle, start: usize, end: usize) -> serde_json::
         pasted["variations"] = json!(p.style.variations);
         pasted["features"] = json!(p.style.features);
         pasted["rotateRoman"] = json!(p.style.rotate_roman);
-        // For Paste without Formatting, whose runs take single keys only; it clears the target's features and axes
-        // first when the run carries `pastedStyle`.
-        run["features"] = p.style.features.iter().map(|f| (f.tag.clone(), json!(f.value))).collect::<serde_json::Map<_, _>>().into();
+        // Paste without Formatting takes the features and axes from `pastedStyle`, but the roman rotation only as a
+        // single key.
         run["rotateRoman"] = json!(p.style.rotate_roman);
     }
     run
