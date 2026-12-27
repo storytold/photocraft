@@ -91,6 +91,7 @@ const TABLES: &[Table] = &[
     ("generative_cmds", crate::generative_cmds::specs),
     ("analysis_cmds", crate::analysis_cmds::specs),
     ("font_library_cmds", crate::font_library_cmds::specs),
+    ("before_image_cmds", crate::before_image_cmds::specs),
     ("history_cmds", crate::history_cmds::specs),
     ("history_options_cmds", crate::history_options_cmds::specs),
     ("history_menu_cmds", crate::history_menu_cmds::specs),
@@ -177,8 +178,10 @@ pub fn register(install: &mut Install) {
     }));
     hooks.recorded_steps.push(("edit.checkSpelling", |_, _, p, _| crate::type_spell_cmds::records(p).then(|| crate::type_spell_cmds::recorded_step(p))));
     hooks.check_params.push(crate::transform_cmds::check_params);
+    hooks.check_params.push(crate::vector_cmds::check_params);
     hooks.check_params.push(crate::type_dynamic_cmds::check_params);
     hooks.check_params.push(crate::type_cmds::check_params);
+    hooks.check_params.push(crate::selection_cmds::check_wand_mode);
     hooks.admit.push(crate::transform_cmds::admit_greyed_transform);
     hooks.admit.push(crate::extra_cmds::admit_transform_preset);
     hooks.prefs_applied.push(|s| crate::transform_cmds::set_budget(u64::from(s.prefs().performance.effective_memory_usage_mb()) << 20));
@@ -187,11 +190,14 @@ pub fn register(install: &mut Install) {
 
     // image
     hooks.redirect.push(crate::filters::repeat_last_filter);
+    hooks.admit.push(crate::filters::admit_stored_params);
+    hooks.admit.push(crate::filters::admit_surface_blur_target);
     hooks.check_params.push(|_, id, p| crate::filters::validate_params(id, p));
     hooks.check_params.push(crate::mode_cmds::check_duotone_inks);
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
+    hooks.run_params.push(crate::filters_ext::journal_halftone_radius);
     hooks.run_params.push(crate::print_cmds::journal_params);
-    hooks.run_params.push(crate::layer_copy_cmds::journal_artboard);
+    hooks.start_params.push(crate::layer_copy_cmds::journal_names);
     hooks.run_params.push(crate::presets::tools::journal_params);
     hooks.run_params.push(crate::filters_ext::supply_cell_size);
     hooks.after_edit.push(crate::edit_menu_cmds::after_command);
@@ -212,6 +218,7 @@ pub fn register(install: &mut Install) {
 
     // files
     hooks.request_params.push(crate::file_cmds::batch_open_params);
+    hooks.request_params.push(crate::guide_layout::direct_params);
     hooks.check_params.push(crate::color_cmds::check_export_working_profile);
     hooks.after_command.push(|s, id, _| crate::automate_cmds::after_command(s, id));
     hooks.step_recorded.push(crate::actions_cmds::note_step_origin);

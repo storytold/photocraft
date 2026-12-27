@@ -67,7 +67,8 @@ fn lens_params_with_profile(
         vertical: num(p, "vertical", 0.0).clamp(-100.0, 100.0),
         horizontal: num(p, "horizontal", 0.0).clamp(-100.0, 100.0),
         angle: num(p, "angle", 0.0),
-        scale: num(p, "scale", 100.0).clamp(50.0, 150.0),
+        // What a smart filter holds: a typed scale up to [`TYPED_SCALE`], one that Auto Scale found up to 500 (#30697).
+        scale: num(p, "scale", 100.0).clamp(50.0, 500.0),
         ..Default::default()
     };
     lc.edge = match p.get("edge").and_then(Value::as_str).unwrap_or("transparency") {
@@ -149,6 +150,9 @@ fn lens_profile(cmd: &str, p: &Value, info: Option<&exif::CameraInfo>) -> Result
     Ok(profile_focal(cmd, p, info)?.map(lens::generic_profile))
 }
 
+/// The largest Scale a user or a script can give. Only Auto Scale goes past it.
+const TYPED_SCALE: f64 = 150.0;
+
 /// Merge a Smart Filter edit before rendering, resolving only a changed profile source. Authorize
 /// the merged request before any path read, then retain the new calibration for deterministic replay.
 pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, replace: bool) -> Result<Value> {
@@ -157,6 +161,12 @@ pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, r
     match (&mut params, patch) {
         (Value::Object(old), Value::Object(new)) => old.extend(new.clone()),
         (slot, value) => *slot = value.clone(),
+    }
+    let scale = |params: &Value| params.get("scale").and_then(Value::as_f64);
+    if let Some(typed) = scale(patch)
+        && scale(previous) != Some(typed)
+    {
+        params["scale"] = json!(typed.min(TYPED_SCALE));
     }
     let new_source = ["profilePath", "profileXml"].iter().any(|key| patch.get(*key).is_some());
     let new_mode = [("matchBestProfile", json!(false)), ("profile", json!("none"))]
@@ -545,6 +555,22 @@ fn wide_angle_enabled(s: &Session) -> std::result::Result<(), String> {
     lens_enabled(s)
 }
 
+/// Lens Correction is also off in 32-bit RGB, CMYK, Lab and Multichannel (#30206). 32-bit Grayscale and Duotone
+/// were not measured and keep it. Adaptive Wide Angle has its own check.
+fn lens_correction_enabled(s: &Session) -> std::result::Result<(), String> {
+    // First the mode: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
+    if let Some(d) = s.active() {
+        match (d.doc.mode, d.doc.depth) {
+            (ColorMode::Rgb, SampleType::F32) => return Err("not available in 32-bit documents".into()),
+            (ColorMode::Cmyk, _) => return Err("not available in CMYK mode".into()),
+            (ColorMode::Lab, _) => return Err("not available in Lab mode".into()),
+            (ColorMode::Multichannel, _) => return Err("not available in Multichannel mode".into()),
+            _ => {}
+        }
+    }
+    lens_enabled(s)
+}
+
 fn raw_enabled(s: &Session) -> std::result::Result<(), String> {
     // The mode comes first: a Type layer's reason offers to rasterize it, in a document whose mode
     // the filter would refuse afterwards.
@@ -653,7 +679,8 @@ fn run_filter(
                 crate::smart_cmds::add_smart_filter_in(doc, id, sf, selection.as_ref(), ctx)?;
                 return Ok(t0.ms());
             }
-            // A Background layer gains transparency when the edge mode exposes it (as in Photoshop).
+            // Lens Correction, with every edge (#30704), and Adaptive Wide Angle turn the Background into a normal
+            // layer, as Photoshop does.
             if float_bg && background && !colors {
                 l.locks.position = false;
                 l.locks.transparency = false;
@@ -687,14 +714,14 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
     let lc = lens_params_with_profile(LENS, p, frame, info.as_ref(), resolved)?;
     let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, p, info.as_ref())? };
     let stored = resolved_lens_params(p, &lc, focal);
-    let (profile, angle, scale, float_bg) = (lc.profile.as_ref().map(|p| p.name.clone()), lc.angle, lc.scale, matches!(lc.edge, EdgeMode::Transparency));
+    let (profile, angle, scale) = (lc.profile.as_ref().map(|p| p.name.clone()), lc.angle, lc.scale);
     run_filter(
         s,
         LENS,
         "Lens Correction",
         p,
         stored.clone(),
-        float_bg,
+        true,
         false,
         move |surf, canvas| lens::correct(surf, canvas, &lc),
         move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
@@ -882,7 +909,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Filter"],
             shortcut: Some("Cmd+Shift+R"),
             params: LENS_DOC,
-            enabled: lens_enabled,
+            enabled: lens_correction_enabled,
             run: lens_correction,
             journal: true,
         },
@@ -901,7 +928,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "RAW Develop Filter…",
             menu: &["Filter"],
             shortcut: Some("Cmd+Shift+A"),
-            params: r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8],"hslSat":[8],"hslLum":[8],"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100 (the Calibration panel: Shadows tint and the primaries' hue and saturation),"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay","seed":u32=0,"encodingGamma":number? (the transfer curve of the document it was set on; filled in from the active document),"layer":id?}"##,
+            params: r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8] -100..100,"hslSat":[8] -100..100,"hslLum":[8] -100..100,"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100 (the Calibration panel: Shadows tint and the primaries' hue and saturation),"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay","seed":u32=0,"encodingGamma":number? (the transfer curve of the document it was set on; filled in from the active document),"layer":id?}"##,
             enabled: raw_enabled,
             run: camera_raw_cmd,
             journal: true,
@@ -911,7 +938,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Lens Correction…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"input":folder|[files],"output":folder,"format":"same|jpg|png|tif|psd","quality":0..12?,"closeSources":bool=true (true closes a listed file that is open and unmodified in the app after its correction; false keeps it open as a folder input does), …Filter › Lens Correction params ("profile" defaults to "auto")}"##,
+            params: r##"{"input":folder|[files],"output":folder,"format":"same|jpg|png|tif|psd","quality":0..12?,"closeSources":bool=true (true closes a listed file that is open and unmodified in the app after its correction; false keeps it open as a folder input does), …Filter › Lens Correction params ("profile" defaults to "auto"); a file in a mode or depth that command refuses (32-bit RGB, CMYK, Lab, Multichannel) is reported as an error and not written}"##,
             enabled: crate::file_cmds::native,
             run: lens_batch,
             journal: true,
@@ -920,8 +947,14 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "lens_background_tests.rs"]
+mod lens_background_tests;
+#[cfg(test)]
 #[path = "lens_batch_gray_tests.rs"]
 mod lens_batch_gray_tests;
+#[cfg(test)]
+#[path = "lens_modes_tests.rs"]
+mod lens_modes_tests;
 #[cfg(test)]
 #[path = "wide_angle_depth_tests.rs"]
 mod wide_angle_depth_tests;
@@ -963,7 +996,7 @@ mod tests {
     #[test]
     fn lcp_profiles_apply_and_smart_filters_keep_the_calibration() {
         let xml = r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" ImageXCenter="0.5" ImageYCenter="0.3333333333333333" RadialDistortParam1="0.5"/></CameraProfiles>"#;
-        for depth in [8, 16, 32] {
+        for depth in [8, 16] {
             let mut s = session(depth);
             let before = active_px(&s, 1, 1);
             s.execute(LENS, json!({"profileXml": xml})).unwrap();
@@ -1241,16 +1274,16 @@ mod tests {
 
     #[test]
     fn lens_correction_runs_undoes_and_resolves_profiles() {
-        for depth in [8, 16, 32] {
+        for depth in [8, 16] {
             let mut s = session(depth);
             assert!(s.is_enabled(LENS));
-            let before = active_px(&s, 1, 1);
-            let r = s.execute(LENS, json!({"distortion": -40, "vignetteAmount": -50})).unwrap();
+            let before = active_px(&s, 1, 40);
+            let r = s.execute(LENS, json!({"distortion": 40, "vignetteAmount": -50})).unwrap();
             assert!(r["ms"].as_f64().is_some());
-            let after = active_px(&s, 1, 1);
-            assert!(after[3] < 0.5, "depth {depth}: corner cleared by transparency edge: {after:?}");
+            let after = active_px(&s, 1, 40);
+            assert!(after[3] < 0.5, "depth {depth}: middle of the side cleared by transparency edge: {after:?}");
             s.undo();
-            assert_eq!(active_px(&s, 1, 1), before);
+            assert_eq!(active_px(&s, 1, 40), before);
         }
         // EXIF-driven auto profile.
         let mut s = session(8);
@@ -1268,6 +1301,32 @@ mod tests {
         assert!((r["angle"].as_f64().unwrap() + 2.862).abs() < 0.01, "{r}");
         assert!(s.execute(LENS, json!({"edge": "rainbow"})).is_err());
         assert!(s.execute(LENS, json!({"profile": "zeiss"})).is_err());
+    }
+
+    /// Strong distortion needs more than the 150 % the Scale field goes to.
+    #[test]
+    fn a_smart_filter_keeps_the_scale_that_auto_scale_found() {
+        let mut s = session(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let r = s.execute(LENS, json!({"distortion": 100, "autoScale": true})).unwrap();
+        let found = r["scale"].as_f64().unwrap();
+        assert!(found > 150.0, "{r}");
+        // Without the white Background under it.
+        let uncovered = |s: &Session| {
+            let mut doc = photocraft_doc::Document::clone(&s.active().unwrap().doc);
+            doc.layers[0].visible = false;
+            photocraft_compose::flatten(&doc).into_px().iter().filter(|px| px[3] < 0.99).count()
+        };
+        assert_eq!(uncovered(&s), 0);
+
+        // An edit of something else keeps it. A scale that is given ends at 150; a new call refuses more.
+        let layer = r["layer"].clone();
+        let edit = |s: &mut Session, params: Value| s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": params})).unwrap();
+        edit(&mut s, json!({"vignetteAmount": -10}));
+        assert_eq!(uncovered(&s), 0);
+        edit(&mut s, json!({"scale": 300}));
+        assert!(uncovered(&s) > 0, "150 % leaves the edges uncovered");
+        assert!(session(8).execute(LENS, json!({"scale": 200})).is_err());
     }
 
     #[test]
@@ -1480,3 +1539,7 @@ mod lens_batch_overlap_tests;
 #[cfg(test)]
 #[path = "wide_angle_selection_tests.rs"]
 mod wide_angle_selection_tests;
+
+#[cfg(test)]
+#[path = "lens_last_filter_tests.rs"]
+mod lens_last_filter_tests;

@@ -21,6 +21,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.stylize.extrude", "size"),
     ("filter.stylize.extrude", "depth"),
     ("filter.cameraRaw", "exposure"),
+    // Scripted High Pass uses the closest allowed radius (#30327).
+    ("filter.other.highPass", "radius"),
     ("image.adjustments.selectiveColor", "cyan"),
     ("image.adjustments.selectiveColor", "magenta"),
     ("image.adjustments.selectiveColor", "yellow"),
@@ -28,9 +30,27 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
     ("image.adjustments.levels", "inBlack"),
     ("image.adjustments.levels", "inWhite"),
+    // A scripted Color Halftone radius clamps to the dialog's range; the reply says what it used (#27337). An exact
+    // half, and any radius outside the range on a smart object, keep the range.
+    ("filter.pixelate.colorHalftone", "maxRadius"),
+    // A scripted Crystallize takes the closest whole size from 3 to 300 (#27718).
+    ("filter.pixelate.crystallize", "cellSize"),
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
     ("filter.noise.dustAndScratches", "radius"),
     ("filter.noise.dustAndScratches", "threshold"),
+    // A scripted Wave past the dialog's range runs with the closest allowed value (#32483).
+    ("filter.distort.wave", "generators"),
+    ("filter.distort.wave", "wavelengthMin"),
+    ("filter.distort.wave", "wavelengthMax"),
+    ("filter.distort.wave", "amplitudeMin"),
+    ("filter.distort.wave", "amplitudeMax"),
+    // A scripted Surface Blur goes past the dialog's range (#32145), see `run_filter` and `validate_stored_params`.
+    ("filter.blur.surfaceBlur", "radius"),
+    ("filter.blur.surfaceBlur", "threshold"),
+    // A scripted Minimum past the dialog's range runs with the closest allowed radius (#30894).
+    ("filter.other.minimum", "radius"),
+    // A scripted Maximum past the dialog's range runs with the closest allowed value (#30774).
+    ("filter.other.maximum", "radius"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery
@@ -55,7 +75,18 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
     let Some(schema) = crate::param_schema::of(spec) else { return Ok(()) };
     for (key, value) in map {
         let (valid, expected) = match (schema.param(key), key.as_str()) {
-            (Some(p), _) if DIALOG_RANGES.contains(&(id, key.as_str())) => (value.is_number() || (value.is_null() && p.optional()), "a number".into()),
+            // Reduce Noise clamps Strength at both ends, but only accepts extra values
+            // above the Preserve Details range and below the Reduce Color Noise range (#31758).
+            (Some(_), "strength") if id == "filter.noise.reduceNoise" => (value.is_number(), "a number".into()),
+            (Some(_), "preserveDetails") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v >= 0.0), "a nonnegative number".into()),
+            (Some(_), "reduceColorNoise") if id == "filter.noise.reduceNoise" => (value.as_f64().is_some_and(|v| v <= 100.0), "a number at most 100".into()),
+            (Some(p), _)
+                if DIALOG_RANGES.contains(&(id, key.as_str()))
+                    // Color Halftone's radius at exactly one half was not measured (#27337).
+                    && !(id == "filter.pixelate.colorHalftone" && value.as_f64().is_some_and(crate::filters_ext::is_half)) =>
+            {
+                (value.is_number() || (value.is_null() && p.optional()), "a number".into())
+            }
             // Use Legacy widens Contrast to -100..100 (see `adjust_params::from_params`), past the
             // documented -50..100 of the modern mode (#14346).
             (Some(p), "contrast") if id == "image.adjustments.brightnessContrast" && map.get("legacy") == Some(&Value::Bool(true)) => {
@@ -103,6 +134,24 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
         if !valid {
             let got = if value.is_array() || value.is_object() { String::new() } else { format!(", not {value}") };
             return Err(bad(format!("`{key}` must be {expected}{got}")));
+        }
+        if id == crate::lens_cmds::RAW {
+            crate::adjust_params::check_raw_develop_parts(id, key, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Surface Blur keeps to its documented ranges where the filter command adds a smart filter or a filter layer is made, so
+/// these do not store a value its dialog could not show (#32145). Editing a stored filter with `layer.smartFilter.setParams`
+/// merges its values without this check, as it did before.
+pub(crate) fn validate_stored_params(id: &str, params: &Value) -> Result<()> {
+    let Some(schema) = crate::commands::find(id).filter(|_| id == "filter.blur.surfaceBlur").and_then(crate::param_schema::of) else { return Ok(()) };
+    for key in ["radius", "threshold"] {
+        if let (Some(value), Some(param)) = (params.get(key), schema.param(key))
+            && !param.accepts(value)
+        {
+            return Err(EngineError::BadParams { cmd: id.into(), msg: format!("`{key}` must be {}, not {value}", param.expected()) });
         }
     }
     Ok(())

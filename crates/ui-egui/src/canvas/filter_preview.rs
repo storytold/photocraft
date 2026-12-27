@@ -12,6 +12,8 @@ use photocraft_doc::LayerContent;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod duotone_preview_tests;
 #[cfg(test)]
+mod every_ink_tests;
+#[cfg(test)]
 mod tests;
 
 /// The proxy factor of a live preview of filter `cmd` with `params` on `doc`, the active document:
@@ -30,10 +32,16 @@ mod tests;
 /// flipped mid-session (a shell save during `actions.play`): a factor that followed it would change
 /// [`crate::filter_dialog::FilterPreviewKey`] under a finished preview and recompute it inline,
 /// the very stall this avoids.
+///
+/// Crystallize divides its cell size evenly by the factor (#27718). On the web build a size with no
+/// divisor above 1 (293) keeps the document's factor instead of dropping to full size: that preview rounds
+/// its cells, and OK does not.
 pub(crate) fn filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
     // A smart filter edit re-renders the whole stack: every stage constrains the factor.
-    let k = crate::filter_dialog::smart_preview_factor(doc, cmd, params, crate::proxy::app_factor(app, doc));
-    filter_preview_view_limit(app, doc, k)
+    // The view's cap comes first: a filter that wants a divisor of its cell size (Mosaic, Crystallize) must
+    // pick it at the factor the preview runs at, not before a cap that does not divide it lowers it (#27718).
+    let k = filter_preview_view_limit(app, doc, crate::proxy::app_factor(app, doc));
+    crate::filter_dialog::smart_preview_factor(doc, cmd, params, k, !cfg!(target_arch = "wasm32"))
 }
 
 /// Plan an ordinary filter request, preserving the Smart Filter planner when the request targets a Smart Object.
@@ -136,7 +144,8 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     crate::actions::authorize_panel_preview(app, id, &cmd, &params).ok()?;
     // A dialog automation drove previews only what the policy lets it confirm: the preview reads
     // the same files (a Displace map, a Color Lookup file) and the client can screenshot it.
-    let refused = crate::automation_preview::refusal(app, id, &cmd, &params);
+    let refused =
+        crate::automation_preview::refusal(app, id, &cmd, &params).or_else(|| photocraft_engine::channel_cmds::ink_filter_refusal(&app.session, &cmd, &params));
     // Legacy Brightness/Contrast pivots at the mean luma of the pixels it adjusts: a downscaled proxy
     // would measure box-averaged pixels, so the desktop's worker previews it at full size (#14346).
     let mean_pivot_layer = cmd.strip_prefix("image.adjustments.").and_then(|kind| {
@@ -167,6 +176,10 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         Some(pivot) => with_legacy_pivot(params, pivot),
         None => params,
     };
+    // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
+    // a layer with pixels (#27246). The one ink of a document without another channel is that target.
+    let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
+    let every_ink = st.channel_view.all_inks && !only_ink && photocraft_engine::channel_cmds::INK_FILTERS.contains(&cmd.as_str());
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -174,7 +187,7 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         dialog: id,
         open: app.framework.dialogs.open_serial(id).unwrap_or(0),
         active: st.active_layer,
-        target: st.channel_view.target,
+        target: if every_ink { photocraft_engine::channel_cmds::ChannelTarget::Composite } else { st.channel_view.target },
         command: cmd,
         params,
         k,
