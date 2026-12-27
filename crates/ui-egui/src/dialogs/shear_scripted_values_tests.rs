@@ -1,7 +1,7 @@
 //! #31935: the Shear dialog opens with the values of the last run, also of one from a script or an action.
 
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
-use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -133,4 +133,18 @@ fn a_scripted_curve_leaves_amount_as_it_was() {
     assert_opens_with(&mut app, &json!({"amount": 50, "undefinedAreas": "wrap"}), "after a run with points and an amount");
     app.run(COMMAND, scripted()).unwrap();
     assert_opens_with(&mut app, &scripted(), "after a run with an amount only");
+}
+
+/// A Conditional replaces its branch's runs in the journal by its own entry; the dialog still follows the run.
+#[test]
+fn a_run_inside_a_conditional_counts() {
+    let mut app = app();
+    ok(&mut app, &confirmed());
+    app.session.actions_mut().list.push(Action::new("Bend", vec![ActionStep::new(COMMAND, scripted())])).unwrap();
+    app.background_jobs = false;
+    let from = app.session.journal.len();
+    app.session.execute("actions.conditional", json!({"if": "always", "then": "Bend"})).unwrap();
+    assert!(!app.session.journal[from..].iter().any(|(id, _)| id == COMMAND), "the branch's run is not in the journal");
+    crate::filter_dialog::remember_runs(&mut app, from);
+    assert_opens_with(&mut app, &scripted(), "after a Conditional");
 }

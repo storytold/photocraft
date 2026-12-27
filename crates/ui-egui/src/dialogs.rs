@@ -1462,5 +1462,9 @@ pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
 #[cfg(test)]
+mod mezzotint_last_type_tests;
+#[cfg(test)]
 mod purge_confirmation_tests;
 pub(crate) mod purge_prompt;
+#[cfg(test)]
+mod wind_scripted_values_tests;
