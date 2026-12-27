@@ -62,3 +62,9 @@ fn altitude_zero_emboss_keeps_its_shadow() {
     let m = maps(BevelStyle::Emboss, 0.0);
     assert!(m[1].v.iter().any(|&v| v > 0.0));
 }
+
+#[test]
+fn negative_altitude_inner_bevel_keeps_its_shadow() {
+    let m = maps(BevelStyle::InnerBevel, -30.0);
+    assert!(m[1].v[29 * N + 20] > 0.5);
+}
