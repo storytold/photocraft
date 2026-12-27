@@ -9,6 +9,7 @@
 //! parameters scaled by the proxy factor), so what you preview is what you get.
 
 use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::render_cmds::PICTURE_FRAME;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::{IconId, NumberCodec};
@@ -1851,6 +1852,7 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
+    small_area_alert(app, command)?;
     if command == "type.warpText"
         && let Some(targets) = crate::type_tool::formatting_params(app)
     {
@@ -1905,7 +1907,17 @@ pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Opti
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
+    small_area_alert(app, command)?;
     open_as(app, command, previews(command), layer, None)
+}
+
+/// Picture Frame in an area it is too large for: an alert says so instead of opening the dialog (#31608). The error
+/// stays English for automation.
+fn small_area_alert(app: &mut PhotocraftApp, command: &str) -> Result<(), String> {
+    use photocraft_engine::render_cmds::picture_frame_refusal;
+    let Some(why) = (command == PICTURE_FRAME).then(|| picture_frame_refusal(&app.session)).flatten() else { return Ok(()) };
+    crate::dialogs::alerts::alert(app, tl!(why));
+    Err(why.into())
 }
 
 /// Edit-menu Define Brush Preset reports an empty source before asking for a name.
@@ -3303,6 +3315,16 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
     })
 }
 
+/// Whether the area Picture Frame draws in is too small for it on a copy of `doc` reduced by `k`. The selection is
+/// reduced the way [`crate::proxy::proxy_document`] reduces it (nearest neighbour keeps fewer pixels than its bounds
+/// divided by `k`), so the check and the run on the copy see one area.
+fn too_small_reduced(doc: &Document, k: u32) -> bool {
+    let k = k.max(1);
+    let canvas = photocraft_geom::Rect::from_size(photocraft_doc::Size::new(doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)));
+    let area = doc.selection.as_ref().map_or(canvas, |sel| canvas.intersect(&crate::proxy::downsample(sel, k).content_bounds()));
+    area.width().min(area.height()) < photocraft_engine::render_cmds::PICTURE_FRAME_MIN_SIDE
+}
+
 /// Compute a preview document: run `command` with `params` on the proxy (scaled) copy of `doc`.
 pub fn preview_document(doc: &Document, active: Option<photocraft_doc::LayerId>, command: &str, params: &Value, k: u32) -> Option<Document> {
     preview_document_with(doc, active, command, params, k, None)
@@ -3354,7 +3376,9 @@ pub(crate) fn preview_document_for_target(
     // Warp Text renders the type again from the layer model (font size, position), which a
     // reduced proxy doesn't scale: it runs at full size and the result is reduced (#218).
     // Round Corners' radius is in document pixels of a path the proxy does not scale, so it runs at full size too.
-    let (run_k, reduce_k) = if command == "type.warpText" || command == "shape.roundCorners" { (1, k) } else { (k, 1) };
+    // Picture Frame refuses an area under its smallest side, which the reduced copy of a larger one can be (#31608).
+    let full_size = command == "type.warpText" || command == "shape.roundCorners" || (command == PICTURE_FRAME && too_small_reduced(doc, k));
+    let (run_k, reduce_k) = if full_size { (1, k) } else { (k, 1) };
     let mut proxy = crate::proxy::proxy_document(doc, run_k);
     // Color Settings is not run on the copy: it changes no pixels, and its run sets process-wide state (the text
     // gamma, the spot dot gain) that a preview must not touch (#14230).
