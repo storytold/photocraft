@@ -105,6 +105,26 @@ fn a_turned_crop_produces_palette_colours_only() {
 }
 
 #[test]
+fn arbitrary_rotation_keeps_stripes_and_background_in_the_indexed_table() {
+    for interpolation in ["nearest", "bilinear", "bicubic"] {
+        let mut s = indexed();
+        set_background(&mut s, [200, 0, 0]);
+        let swatch = s.tools.background;
+        let before = s.active().unwrap().doc.size;
+        s.execute("image.rotation.arbitrary", json!({"angle": 27.0, "interpolation": interpolation})).unwrap();
+        assert_eq!(rgb(&s, 0, 0), PALETTE[3], "{interpolation}: the corner uses the closest red");
+        let found = colours(&s);
+        assert!(found.iter().all(|c| PALETTE.contains(c)), "{interpolation}: a stripe edge acquired a new colour");
+        assert_eq!(found.len(), PALETTE.len(), "{interpolation}: every stripe survived");
+        assert_eq!(table(&s), PALETTE);
+        assert_eq!(s.tools.background, swatch);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().doc.size, before);
+        assert_eq!(rgb(&s, 0, 0), PALETTE[0]);
+    }
+}
+
+#[test]
 fn a_turned_crop_leaves_the_background_colour_as_it_was() {
     let mut s = indexed();
     set_background(&mut s, [255, 0, 255]);
