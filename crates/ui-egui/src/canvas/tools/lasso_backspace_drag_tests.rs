@@ -3,7 +3,9 @@
 //! step, and no layer is deleted. With no gesture in progress the delete keys keep their usual route. Driven through the
 //! real canvas and the app's key route.
 
-use egui::{Key, Modifiers};
+use craft::keymap::Mods;
+use craft::ui::runtime::windows::{Released, WindowHost};
+use egui::{Key, Modifiers, ViewportId};
 use photocraft_geom::Rect;
 use serde_json::json;
 
@@ -89,6 +91,17 @@ fn a_command_key_during_a_held_lasso_drag_changes_nothing() {
     }
 }
 
+/// Presses and lets go of Undo's key and Cmd or Ctrl while Alt stays down; `testing::key` lets go of Alt too.
+fn undo_key_with_alt_held(app: &mut PhotocraftApp) {
+    let host = WindowHost::of(app.ctx());
+    let z = craft::keymap::Key::Z;
+    host.inject_key(ViewportId::ROOT, z, Mods { cmd: true, alt: true, ..Mods::NONE }, true);
+    host.inject_release(ViewportId::ROOT, None, Released::Key(z));
+    testing::modifiers(app, Modifiers::ALT);
+    // The command the key fired runs in the next frame's key route.
+    testing::frame(app);
+}
+
 /// Between straight segments, with Alt held and the button up, Undo's key takes nothing back (#34063). The legacy undo
 /// keys give the same chord to Step Backward.
 #[test]
@@ -100,10 +113,12 @@ fn undo_between_straight_segments_changes_nothing() {
         testing::move_to(&mut app, [300.0, 100.0], Modifiers::NONE);
         testing::move_to(&mut app, [300.0, 100.0], Modifiers::ALT);
         testing::release(&mut app, [300.0, 100.0], Modifiers::ALT);
-        testing::click(&mut app, [300.0, 300.0], Modifiers::ALT);
+        // Not `testing::click`, which lets go of Alt after it.
+        testing::press(&mut app, [300.0, 300.0], Modifiers::ALT);
+        testing::release(&mut app, [300.0, 300.0], Modifiers::ALT);
         assert_eq!(steps(&app), before, "the outline is still open");
         if undo {
-            testing::key(&mut app, Key::Z, Modifiers::COMMAND | Modifiers::ALT);
+            undo_key_with_alt_held(&mut app);
             assert_eq!(steps(&app), before, "legacy keys {legacy_undo}: the key changes no step");
         }
         testing::modifiers(&mut app, Modifiers::NONE);
