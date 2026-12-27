@@ -265,6 +265,40 @@ fn shutdown_removes_the_instance_file_but_not_the_next_ones() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #29434: a reset must not run beside a PhotoCraft that holds the settings, also from a launch
+/// that keeps its own process, and no launch may become the primary during the question.
+#[test]
+fn a_process_of_its_own_locks_only_while_no_instance_runs() {
+    let _no_spawns = crate::no_child_spawns();
+    let dir = temp_dir("lock-alone");
+    let running = primary(&dir);
+    assert!(matches!(lock_alone(&dir), Err(std::fs::TryLockError::WouldBlock)));
+    running.shutdown();
+    let lock = lock_alone(&dir).expect("nothing runs any more");
+    assert!(!matches!(claim_with(&dir, &[], FAST), Launch::Primary(_)));
+    drop(lock);
+    drop(primary(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #29434: files opened during the reset question are kept for the restart.
+#[test]
+fn a_primary_without_a_ui_takes_files() {
+    let dir = temp_dir("take-files");
+    let first = primary(&dir);
+    let later = launch(&dir, &["/a.psd"], FAST);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut files = Vec::new();
+    while files.is_empty() && Instant::now() < deadline {
+        files = first.take_files();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(files, ["/a.psd"]);
+    assert!(matches!(later.join().unwrap(), Launch::Forwarded));
+    drop(first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Follow-up to #3755, point 2: the CPU-compatibility relaunch takes part in single-instance;
 /// `--safe-gpu` given by a person still gets its own process.
 #[test]

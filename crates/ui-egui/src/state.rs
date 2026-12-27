@@ -30,8 +30,8 @@ pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
 pub use text_edit::{MaskSelectionMode, StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{
-    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY, RemoveGenerative,
-    SampleAllLayers, SelectionOverlayColor, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
+    GenerativeMode, GenerativeProcessing, MarqueeOptions, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY,
+    RemoveGenerative, SampleAllLayers, SelectionOverlayColor, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
 };
 use tool_options::{default_brush_tool, yes};
 pub(crate) use transform::TransformHint;
@@ -68,6 +68,8 @@ pub enum TaskBarContext {
     None,
     /// Free Transform's bar for one transform session.
     Transform { doc: u64, session: u64 },
+    /// The bar of the box Transform On Drop puts on a dropped patch: each drop's box is a new context (#33101).
+    DroppedPatch { doc: u64, session: u64 },
     /// The Crop tool's bar for one crop frame: `frame` counts the frames applied or discarded so far.
     Crop { doc: u64, frame: u64 },
     /// The Frame tool's bar for one frame layer.
@@ -456,6 +458,9 @@ pub struct UiState {
     /// The text layer whose anti-aliasing the Type tool took last (document source, layer id) and that method.
     #[serde(skip)]
     pub type_aa_followed: Option<(u64, u64, &'static str)>,
+    /// The layer-selection marker (`Session::active_layer_changes`) taken when the new text went away under its open edit.
+    #[serde(skip)]
+    pub type_aa_gone_changes: Option<u64>,
     /// The type tool preset chosen with type layers selected, which the type controls show instead of the layers (#31404).
     #[serde(skip)]
     pub chosen_type_preset: Option<crate::type_tool::chosen_preset::ChosenTypePreset>,
@@ -466,6 +471,11 @@ pub struct UiState {
     /// A later explicit layer choice must still end the edit (#12078).
     #[serde(skip)]
     pub type_mask_layer_changes: Option<u64>,
+    /// The document the open Type Mask started from. History may list another state before the mask's
+    /// first (non-linear History moves later states in between), so Cancel and Undo of the mask compare
+    /// with this one (#33252).
+    #[serde(skip)]
+    pub type_mask_start: Option<std::sync::Arc<photocraft_doc::Document>>,
     /// Ctrl/Cmd Type-tool gesture; never saved or restored.
     #[serde(skip)]
     pub type_transform: Option<TypeTransform>,
@@ -558,6 +568,10 @@ pub struct UiState {
     /// The guide a Move-tool click selected (`guide_select`): drawn blue, Delete removes it.
     #[serde(default)]
     pub selected_guide: Option<crate::guide_select::SelectedGuide>,
+    /// What a Path Selection click on another layer's shape (Select: Active Layers) left active with its path not
+    /// selected (#27735); read it through `vector_ui::shape_path_unselected`.
+    #[serde(skip)]
+    pub(crate) unselected_shape_path: Option<crate::direct_select::Owner>,
     /// The brush is a per-tool option (the Brush, the Eraser and every retouching tool each keep
     /// their own size, hardness, tip and dynamics, as in Photoshop): the tool whose brush the
     /// session brush holds, and the other tools' saved brushes.
@@ -598,6 +612,9 @@ pub struct UiState {
     /// Direct Selection tool: selected anchors and the drag in progress (#790).
     #[serde(default)]
     pub direct_selection: crate::direct_select::DirectSelection,
+    /// The component a shape tool's drag added last to a shape layer: the scale box goes round it (#34018).
+    #[serde(skip)]
+    pub(crate) added_component: Option<crate::shape_controls::AddedComponent>,
     #[serde(skip)]
     pub type_path_geometry_cache: crate::type_path_placement::GeometryCache,
     /// Selected row in the Paths panel ("work" or a saved path name).
@@ -611,6 +628,10 @@ pub struct UiState {
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
+    /// What a shape tool's last drag in Path mode left: the document, its Work Path and the first subpath the drag
+    /// added. ⌫ / Delete removes the drawn shape while the Work Path is still that one (#33236).
+    #[serde(skip)]
+    pub(crate) drawn_work_path: Option<(u64, photocraft_doc::Path, usize)>,
     /// The document and shape layer whose path Escape put away with Add Anchor Point (#33102): see
     /// [`crate::direct_select::escape_put_away_shape`].
     #[serde(skip)]
@@ -860,9 +881,11 @@ impl Default for UiState {
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
             type_aa_followed: None,
+            type_aa_gone_changes: None,
             chosen_type_preset: None,
             text_edit_return_tool: None,
             type_mask_layer_changes: None,
+            type_mask_start: None,
             type_transform: None,
             type_transform_pivot: None,
             layer_field_commit: None,
@@ -885,6 +908,7 @@ impl Default for UiState {
             color_hud_hue: 0.0,
             canvas_tool_menu: None,
             selected_guide: None,
+            unselected_shape_path: None,
             brush_tool: Tool::Brush,
             tool_brushes: Vec::new(),
             brush_reset_pattern: None,
@@ -924,10 +948,12 @@ impl Default for UiState {
             arrow_default: None,
             path_align_to: 0,
             direct_selection: Default::default(),
+            added_component: None,
             type_path_geometry_cache: Default::default(),
             selected_path: None,
             selected_path_saved: false,
             hidden_work_path: None,
+            drawn_work_path: None,
             put_away_shape: None,
             freeform_enter_ready: None,
             panels: Panels::default(),

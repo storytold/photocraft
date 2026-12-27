@@ -21,6 +21,10 @@ use crate::tools::option_cells::{hint, number};
 mod art_history_angle_invalid_entry_tests;
 
 #[cfg(test)]
+#[path = "../art_history_angle_live_range_tests.rs"]
+mod art_history_angle_live_range_tests;
+
+#[cfg(test)]
 #[path = "../../art_history_pasteboard_click_tests.rs"]
 mod art_history_pasteboard_click_tests;
 
@@ -176,6 +180,8 @@ fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32
         .show(ui, |ui, _| {
             NumberField::new(tl!("Angle"), Bind::bound(&mut value))
                 .range(range.clone())
+                // A number typed past the range waits for the commit, which clamps it (#27173).
+                .commit_outside_range()
                 .step(1.0)
                 .codec(NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Degrees)), 0))
                 .whole_only(true)

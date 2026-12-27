@@ -33,6 +33,7 @@ mod options_bar;
 pub(crate) use defaults::{apply_defaults, follow_anti_alias, remember_opentype_result};
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
+pub(crate) mod paragraph_menu_ui;
 mod pointer;
 mod spell_underline;
 pub mod task_bar;
@@ -54,8 +55,8 @@ pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
     WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, drop_ctrl_shift_deletes,
-    end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, note_text_edit_open,
-    paste_from_menu, step_bare_caret_size, typing_mask_rows,
+    end_empty_mask_before, end_find_match, end_undone_mask, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard,
+    note_text_edit_open, open_mask, paste_from_menu, run_keeping_caret_style, step_bare_caret_size, typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
@@ -126,6 +127,9 @@ fn byte_range(text: &str, a: usize, b: usize) -> (usize, usize) {
     let at = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(i, _)| i);
     (at(a.min(b)), at(a.max(b)))
 }
+
+#[cfg(test)]
+mod alt_drag_all_type_tools_tests;
 
 #[cfg(test)]
 mod anti_alias_follows_layer_tests;
