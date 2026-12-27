@@ -85,7 +85,7 @@ fn documents_keep_their_zoom_and_centre_through_the_layouts_and_back_to_tabs() {
     h.run_steps(3);
     let before = cameras(&h);
     let active = h.state().0.session.active_index();
-    for (layout, panes) in [("twoUpVertical", 2), ("tile", SIZES.len()), ("threeUpStacked", 3)] {
+    for (layout, panes) in [("twoUpVertical", 2), ("tile", SIZES.len()), ("threeUpStacked", 3), ("tileAllVertically", SIZES.len())] {
         arrange(&mut h, layout);
         let windows = &h.state().0.ui.document_windows;
         assert!(windows.arrangement.is_some(), "{layout} arranges the document area");

@@ -167,7 +167,7 @@ fn lower_zoom_in_the_single_main_canvas_keeps_its_activation_route() {
     let floating = app.session.documents()[0].doc.id;
     crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": floating.0})).unwrap();
     for (zoom, active) in [(1.0, 0), (0.5, 1)] {
-        // Neither step's sample is the color the other one left.
+        // Other colors first: a wrong sample at 50 % differs from what the 100 % step picked.
         app.run("tools.setColors", json!({"foreground": "#112233", "background": "#334455"})).unwrap();
         app.ui.views[1].zoom = zoom;
         app.ui.views[1].pending.clear();

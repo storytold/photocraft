@@ -61,6 +61,9 @@ fn close_takes_only_the_active_view_and_the_last_view_asks() {
         }
         assert_eq!(views_of(h.state(), first.doc).len(), 2, "{layout}");
         assert_ne!(front_key(h.state(), 0), Some(first), "{layout}: the new view is active");
+        let app = h.state();
+        assert_eq!(app.ui.document_windows.floating.len(), usize::from(layout == "window.arrange.floatInWindow"), "{layout}: windows");
+        assert_eq!(pane_views(app, app.last_canvas_rect).is_some(), layout == "window.arrange.twoUpVertical", "{layout}: panes");
 
         close(&mut h);
         let app = h.state();
@@ -207,9 +210,12 @@ fn a_control_close_does_not_apply_the_transform_itself() {
     let (mut h, first, second, w2) = window_with_open_transform();
     let refused = |h: &mut App, what: &str| {
         let quad = h.state().ui.transform.as_ref().unwrap().quad_array();
+        let history = |h: &App| (h.state().session.documents()[0].revision, h.state().session.documents()[0].history.generation());
+        let before = history(h);
         let refused = control_close(h);
         assert!(refused.is_err(), "{what}: {refused:?}");
         assert_eq!(h.state().ui.transform.as_ref().map(|t| t.quad_array()), Some(quad), "{what}: the box stays as it was");
+        assert_eq!(history(h), before, "{what}: no history step");
         assert_eq!(views_of(h.state(), first.doc), [first, second], "{what}: both views stay");
     };
     refused(&mut h, "a moved box");

@@ -78,6 +78,11 @@ fn tab_hides_the_chrome_of_the_empty_workspace_and_moves_on_from_controls() {
     assert_eq!(chrome(&h), SHOWN, "Tab again brings them back");
     assert!(!craft::ui::runtime::focus::has_any(&h.ctx), "neither press moved the focus");
 
+    press(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert_eq!(chrome(&h), SHOWN, "Shift+Tab hides nothing");
+    assert!(craft::ui::runtime::focus::has_any(&h.ctx), "Shift+Tab moves the focus");
+
+    drop_focus(&mut h);
     crate::layers_panel_nodes::click(&mut h, egui::pos2(500.0, 500.0), Modifiers::NONE);
     tab(&mut h);
     assert_eq!(chrome(&h), HIDDEN, "also after a click on the empty workspace");
@@ -86,11 +91,6 @@ fn tab_hides_the_chrome_of_the_empty_workspace_and_moves_on_from_controls() {
     press(&mut h, Key::Escape, Modifiers::NONE);
     tab(&mut h);
     assert_eq!(chrome(&h), SHOWN, "after Escape on the menu bar, Tab brings the panels back");
-
-    drop_focus(&mut h);
-    press(&mut h, Key::Tab, Modifiers::SHIFT);
-    assert_eq!(chrome(&h), SHOWN, "Shift+Tab hides nothing");
-    assert!(craft::ui::runtime::focus::has_any(&h.ctx), "Shift+Tab moves the focus");
 
     let at = h.get_by_role_and_label(Role::SpinButton, "Flow").rect().center();
     crate::layers_panel_nodes::click(&mut h, at, Modifiers::NONE);
