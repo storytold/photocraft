@@ -1113,12 +1113,12 @@ pub fn japanese_form_available(
 
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
 /// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
-/// Without an entry the shaper still applies `calt`, so Contextual Alternates reads as on then (#32338).
+/// The shaper applies `calt` without an entry and at any value but 0, so Contextual Alternates reads as on then (#32338).
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
-        _ => st.features.iter().find(|f| f.tag == tag).map_or(tag == "calt", |f| f.value == 1),
+        _ => st.features.iter().find(|f| f.tag == tag).map_or(tag == "calt", |f| f.value == 1 || (tag == "calt" && f.value > 0)),
     }
 }
 

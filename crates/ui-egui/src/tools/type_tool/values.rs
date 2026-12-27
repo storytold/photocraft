@@ -354,8 +354,6 @@ pub(crate) fn box_size_key(app: &PhotocraftApp) -> Option<u32> {
 fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
     let mut values = chars.iter().map(|style| {
         let mut v = style_character_values(style);
-        // The buttons read each feature as the Type › OpenType rows do.
-        v.opentype = OPENTYPE_BUTTONS.iter().map(|&(tag, _, _)| tag).filter(|tag| feature_on(style, tag)).collect();
         // A run with no language reads as an unlisted tag, so the Language select shows its blank face rather than
         // `Mixed`, and mixes only where the runs' languages differ.
         v.language.get_or_insert_with(String::new);
@@ -363,6 +361,10 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     });
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
+    // Each button shows what its Type › OpenType row shows, also where the runs differ; without a layer, new type's style.
+    let row = |id: &str| if in_force(app) { None } else { crate::view_cmds::checked(app, id) };
+    let in_style = |tag: &str| chars.first().is_some_and(|style| feature_on(style, tag));
+    v.opentype = OPENTYPE_BUTTONS.iter().filter(|&&(tag, id, _)| row(id).unwrap_or_else(|| in_style(tag))).map(|&(tag, _, _)| tag).collect();
     // The tool defaults have no layer transform.
     let k = if in_force(app) { 1.0 } else { shown_scale(app) };
     // While a box over several layers is open, the size follows it (#25390); the leading was not measured there.

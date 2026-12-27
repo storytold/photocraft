@@ -18,6 +18,10 @@ fn contextual_alternates_switch_the_drawn_forms_and_read_as_drawn() {
     const CMD: &str = "type.openType.contextualAlternates";
     let new = shown(&s);
     assert!(new.0, "new type draws the forms, so the row reads on");
+    s.execute(CMD, json!({"range": [1, 2], "on": false})).unwrap();
+    assert!(shown(&s).1 != new.1);
+    s.execute(CMD, json!({"range": [1, 2], "on": true})).unwrap();
+    assert!(shown(&s) == new, "on for a part joins it to the rest again");
     s.execute(CMD, json!({})).unwrap();
     let off = shown(&s);
     assert!(!off.0);
@@ -26,4 +30,9 @@ fn contextual_alternates_switch_the_drawn_forms_and_read_as_drawn() {
     assert!(shown(&s) == new, "on brings the forms back");
     s.execute("type.setStyle", json!({"features": {"calt": 0}})).unwrap();
     assert!(shown(&s) == off, "the same as `calt` 0");
+    let psd = photocraft_io::export(&s.active().unwrap().doc, "off.psd", &Default::default()).unwrap();
+    let back = photocraft_io::import("off.psd", &psd.bytes).unwrap().document;
+    let texts: Vec<_> = back.layers.iter().filter_map(|l| if let LayerContent::Text(t) = &l.content { Some(t) } else { None }).collect();
+    assert_eq!(texts.len(), 1);
+    assert!(!feature_on_at(texts[0], 0, "calt"), "off stays off in a PSD");
 }
