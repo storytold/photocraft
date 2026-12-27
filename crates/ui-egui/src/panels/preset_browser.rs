@@ -865,17 +865,34 @@ fn style_thumb(inputs: &PanelInputs<Arc<Tracked<StyleLibrary>>>, cx: &ContentPai
 pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let folders = style_folders(app);
     let names = names_of(&folders);
+    let outside = styles_outside(app);
     let library = StyleLibrary::held(app);
-    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, STYLES, folders, library), style_thumb);
+    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, STYLES, folders, library).top(outside.clone()), style_thumb);
     let zone = canvas_zone(app);
     let look = Look { room_height: Some(STYLES_HEIGHT), ..Look::default() };
-    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, STYLES, &source, look);
+    let (mut events, keys) = show(&mut app.ui.presets_ui, zone, ui, STYLES, &source, look);
+    events.retain(|event| !drops_outside(event, &keys, &outside));
     apply(app, ui.ctx(), STYLES, &names, &keys, events);
+}
+
+/// The styles outside the groups, as (key, name), which stand after the last folder (#32118).
+fn styles_outside(app: &PhotocraftApp) -> Vec<(String, String)> {
+    let (_, outside) = photocraft_engine::presets::split_outside(&app.session.presets().styles);
+    outside.into_iter().map(|style| (style.name.clone(), style.name.clone())).collect()
+}
+
+/// Whether `event` drops a preset below one of the presets `outside` the folders. [`act`] would put it into the last
+/// folder, where the drop does not point.
+fn drops_outside(event: &PresetEvent<PresetKey>, rows: &[PresetKey], outside: &[(String, String)]) -> bool {
+    let PresetEvent::Reorder(edit) = event else { return false };
+    let Some(mv) = edit.value().filter(|mv| matches!(mv.key, PresetKey::Item(_))) else { return false };
+    let above = rows.iter().filter(|key| !mv.keys.contains(key)).take(mv.to).last();
+    matches!(above, Some(PresetKey::Item(name)) if outside.iter().any(|(key, _)| key == name))
 }
 
 /// The Styles folders: each style group with its styles, keyed and named by the style's name.
 fn style_folders(app: &PhotocraftApp) -> Vec<Folder> {
-    let groups = &app.session.presets().styles;
+    let (groups, _) = photocraft_engine::presets::split_outside(&app.session.presets().styles);
     groups.iter().map(|group| Folder::new(group.name.clone(), group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect())).collect()
 }
 
