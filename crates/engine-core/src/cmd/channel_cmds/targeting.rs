@@ -247,7 +247,7 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
-    // NTSC Colors needs all three colour channels (#30256).
+    // NTSC Colors and HSB/HSL need all three colour channels (#30256, #30244).
     if let Some(r) = crate::filters_ext::colour_target_enabled(s, id, p) {
         return Some(r);
     }

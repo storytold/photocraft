@@ -952,10 +952,14 @@ fn run_relight(s: &mut Session, p: &Value) -> Result<Value> {
 /// Filter > Video > NTSC Colors' id.
 pub(crate) const NTSC_COLORS: &str = "filter.video.ntscColors";
 
-/// The target rule of the filters that need all three colour channels (#30256): NTSC Colors is refused on a targeted
-/// alpha channel and on a single targeted colour channel. A targeted layer mask, the Quick Mask and a smart filter's
-/// mask, and two targeted colour channels, keep today's behaviour. Last Filter is judged as the filter it repeats,
-/// on the target that filter gets. `None` when the rule doesn't apply.
+/// Filter > Other > HSB/HSL's id.
+pub(crate) const HSB_HSL: &str = "filter.other.hsbHsl";
+
+/// The target rules of the filters that need all three colour channels (#30256, #30244). Both are refused on a single
+/// targeted colour channel; NTSC Colors also on a targeted alpha channel, HSB/HSL also on a targeted layer mask. Every
+/// other target (two colour channels, the Quick Mask, a smart filter's mask, and the channel or mask each filter
+/// doesn't refuse) keeps today's behaviour. Last Filter is judged as the filter it repeats, on the target that filter
+/// gets. `None` when the rule doesn't apply.
 pub(crate) fn colour_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
     use crate::channel_cmds::Target;
     let (filter, p) = match crate::filters::repeat_last_filter(s, id, p) {
@@ -965,12 +969,13 @@ pub(crate) fn colour_target_enabled(s: &Session, id: &str, p: &Value) -> Option<
         }
         None => (id.to_string(), p.clone()),
     };
-    if filter != NTSC_COLORS {
+    if !matches!(filter.as_str(), NTSC_COLORS | HSB_HSL) {
         return None;
     }
     let refuse = || Some(Err("needs all three colour channels".to_string()));
     match crate::channel_cmds::target_of(&p) {
-        Target::Alpha(_) => refuse(),
+        Target::Alpha(_) if filter == NTSC_COLORS => refuse(),
+        Target::Mask if filter == HSB_HSL => refuse(),
         Target::Pixels if crate::color_channels::target(s, &p).ok().flatten().is_some_and(|colors| colors.len() == 1) => refuse(),
         _ => None,
     }
