@@ -25,7 +25,7 @@ use craft::ui::dialog::DialogHost;
 use craft::ui::fonts::UiFonts;
 use craft::ui::runtime::commands::{AppCatalog, CommandInput, CommandRef, CommandSet as _, CommandState, CommandStates, Fired, NavCommand};
 use craft::ui::runtime::env::{PointSize, RootEnv, Scale, SystemReader};
-use craft::ui::runtime::focus::TabReach;
+use craft::ui::runtime::focus::{self, TabReach};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::install::WheelModifiers;
 use craft::ui::runtime::{InstallError, InstallSpec};
@@ -975,6 +975,15 @@ impl PhotocraftApp {
             self.framework.refused |= output.refused;
             self.framework.frame_input(&mut self.session, ctx, root, gate, latched, shortcuts_repeat)
         });
+        // Between presses Alt previews Convert Point on a Pen handle. Reserve its
+        // release before the menu routes the tap, even on a frame without a drag (#8550).
+        if self.ui.tool == Tool::Pen
+            && !self.dialog_open()
+            && self.ui.pen.as_ref().is_some_and(|p| p.drawn_with(Tool::Pen) && !p.commit_failed && !p.draft.closed && !p.draft.knots.is_empty())
+            && (!focus::has_any(ctx) || focus::document_focused(ctx))
+        {
+            craft::ui::runtime::keys::claim_alt_tap(ctx, egui::Id::unique("photocraft-pen-handles"));
+        }
     }
 
     #[cfg(test)]

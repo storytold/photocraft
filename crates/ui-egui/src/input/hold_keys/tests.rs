@@ -14,6 +14,42 @@ use super::*;
 use crate::canvas::testing;
 use crate::canvas_tool_menu::MenuKind;
 
+/// #8550: Alt changes the Pen's handle cursor even before the next press. Releasing
+/// it over the open path must leave the keys with the canvas.
+#[test]
+fn pen_handle_alt_release_keeps_the_keyboard_on_the_canvas() {
+    let mut h = harness(Tool::Pen);
+    testing::not_a_mac(&h.ctx);
+    click(&mut h, 100.0, 100.0, Modifiers::NONE);
+    press_at(&mut h, 200.0, 100.0);
+    move_to(&mut h, 230.0, 125.0);
+    release(&mut h, 230.0, 125.0, Modifiers::NONE);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(2));
+
+    hold_mods(&mut h, Modifiers::ALT);
+    move_to(&mut h, 229.0, 125.0);
+    hold_mods(&mut h, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(!craft::ui::menu::bar::is_focused(&h.ctx), "the menu took Alt from the Pen");
+
+    key(&mut h, Key::Space, true, Modifiers::NONE);
+    let before = center(&h);
+    press_at(&mut h, 150.0, 200.0);
+    move_to(&mut h, 190.0, 230.0);
+    assert_ne!(center(&h), before);
+    release(&mut h, 190.0, 230.0, Modifiers::NONE);
+    key(&mut h, Key::Space, false, Modifiers::NONE);
+    assert!(!craft::ui::menu::bar::is_open(&h.ctx));
+    assert!(!h.state().dialog_open());
+    assert_eq!(h.state().session.documents().len(), 1);
+    assert_eq!(h.state().ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(2));
+
+    key(&mut h, Key::F10, true, Modifiers::NONE);
+    key(&mut h, Key::F10, false, Modifiers::NONE);
+    assert!(craft::ui::menu::bar::is_focused(&h.ctx), "F10 still focuses the bar");
+}
+
 /// A 400 × 300 document in the whole app, shown at 100 %, with `tool` selected.
 fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
