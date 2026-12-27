@@ -5,7 +5,7 @@
 //! added with the controls lay under the document: only the layers below showed inside the box. These tests drive
 //! the real app offscreen on wgpu, on the GPU canvas and on the CPU one, start Free Transform on a red layer over a
 //! white background, and look at the rendered pixels inside the box, before and during a drag that moves it.
-//! Skips when no GPU adapter exists (like `drag_preview_canvas.rs`).
+//! Skips when no GPU adapter exists (like `drag_preview_canvas.rs`). It lives in `gpu_tests`, so nextest runs it in the `gpu` test group.
 
 use craft::behavior::kurbo::Point;
 use egui::{Modifiers, PointerButton, Pos2};
