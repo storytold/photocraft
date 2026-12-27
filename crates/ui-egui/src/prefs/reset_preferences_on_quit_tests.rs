@@ -12,7 +12,7 @@ use crate::PhotocraftApp;
 use crate::state::{Tool, ToolOptions};
 
 const LABEL: &str = "Reset Preferences On Quit";
-const ASK: &str = "Reset preferences when you next quit PhotoCraft?";
+const ASK: &str = "Are you sure you want to reset preferences when quitting PhotoCraft?";
 
 #[test]
 fn confirmed_reset_on_quit_overrides_the_final_tool_save_but_cancel_keeps_it() {

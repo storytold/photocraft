@@ -1,12 +1,12 @@
 //! #28310: Lock Workspace keeps panels where they are; F7 and the Window menu still hide and show them.
 
 use egui::accesskit::Role;
-use egui::vec2;
+use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
-use super::{PhotocraftApp, is_front, is_shown, show, show_panel};
+use super::{PhotocraftApp, is_front, is_shown, probe, show, show_panel};
 use crate::app::framework::BuildApp;
 
 fn invoke(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
@@ -62,4 +62,55 @@ fn a_toggle_from_a_panel_body_hides_a_panel_under_the_lock() {
     h.run_steps(4);
     assert!(!is_shown(h.state(), "gradients"), "the editor's button hides the Gradients panel");
     assert!(is_shown(h.state(), "gradientEditor"));
+}
+
+/// A toggle while the mouse holds the divider above the bottom dock saves no step of the drag, locked or not; its end does.
+/// Hiding Paths, the only panel there, takes the dragged divider away too.
+#[test]
+fn a_toggle_during_a_divider_drag_leaves_the_layout_unsaved_until_the_drag_ends() {
+    for (locked, hidden) in [(false, "layers"), (true, "layers"), (true, "paths")] {
+        let case = format!("locked {locked}, hiding {hidden}");
+        let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width": 400, "height": 300, "name": "Drag"})).unwrap();
+            app
+        });
+        h.run_steps(6);
+        invoke(h.state_mut(), "window.panel.move", json!({"panel": "paths", "anchor": "canvas", "zone": "bottom"})).unwrap();
+        if locked {
+            invoke(h.state_mut(), "workspace.lock", json!({})).unwrap();
+        }
+        h.run_steps(6);
+        let saved = h.state().session.prefs().panel_layout.clone();
+        assert!(saved.is_object(), "{case}: the move saved the layout");
+
+        let button = |pos: Pos2, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let top = |h: &Harness<'_, Box<PhotocraftApp>>| probe::group_rect(h, "paths").expect("Paths below the documents").top();
+        let start = top(&h);
+        let from = pos2(h.state().last_canvas_rect.center().x, start - 1.0);
+        let to = from - vec2(0.0, 60.0);
+        h.event(Event::PointerMoved(from));
+        h.run_steps(1);
+        h.event(button(from, true));
+        h.run_steps(1);
+        for step in [0.5, 1.0] {
+            h.event(Event::PointerMoved(from + (to - from) * step));
+            h.run_steps(1);
+        }
+        // The pointer rests on the divider for a few passes.
+        h.run_steps(2);
+        assert!(top(&h) < start, "{case}: the divider moves with the pointer");
+
+        invoke(h.state_mut(), &format!("window.panel.{hidden}"), json!({})).unwrap();
+        assert!(!is_shown(h.state(), hidden), "{case}: the toggle hides the panel");
+        assert_eq!(h.state().session.prefs().panel_layout, saved, "{case}: the toggle saves no step of the drag");
+
+        // The dock ends the drag in its next pass, as the panels changed under it.
+        h.event(button(to, false));
+        h.run_steps(4);
+        let after = h.state().session.prefs().panel_layout.clone();
+        assert_ne!(after, saved, "{case}: the end of the drag saves the layout");
+        assert_eq!(after, crate::dock::snapshot(h.state()), "{case}: as it is on screen");
+    }
 }

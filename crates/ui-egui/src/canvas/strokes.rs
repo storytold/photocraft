@@ -469,6 +469,9 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
     {
         p["brush"] = tip;
     }
+    if d.view_angle != 0.0 {
+        p["viewAngle"] = json!(d.view_angle);
+    }
     unsmoothed_line(&mut p, d.line);
     if d.clear {
         p["mode"] = json!("clear");
@@ -612,7 +615,7 @@ fn render_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64
     } else if let Some((cmd, mut p)) = crate::retouch_ui::dab_params(app, d.tool) {
         // The params `retouch_ui::finish_stroke` commits; Sample All Layers isn't previewed.
         crate::retouch_ui::alt_finger_painting(d.tool, d.modifiers.alt, &mut p);
-        crate::retouch_ui::alt_swap(d.tool, d.modifiers.alt, &mut p);
+        crate::retouch_ui::alt_swap(app, d.tool, d.modifiers.alt, &mut p);
         p["points"] = crate::retouch_ui::dab_points(app, d.tool, pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
@@ -829,11 +832,15 @@ fn offer_dab(app: &mut PhotocraftApp, mut live: Box<photocraft_engine::retouch_c
 
 /// A pen tap (a drag still at its one press point when released) paints its dab at the highest
 /// pressure the pen reached during the contact, not just the first sample's (#1798). A mouse is
-/// unchanged at full pressure.
+/// unchanged at full pressure. An Eraser tap also keeps the pressure it ended with, for the next ⇧-click line (#28526).
 // PLAN: the contract says `&PaintStroke`; the tap raises the stroke's one point, so this takes `&mut`.
 pub(super) fn tap_at_peak_pressure(app: &mut PhotocraftApp, stroke: &mut PaintStroke) {
     if app.stylus.sample().is_none() || stroke.points.len() != 1 {
         return;
+    }
+    // The other tools' lines still start from the peak.
+    if stroke.tool == Tool::Eraser {
+        stroke.tap_end_pressure = Some(f64::from(app.stylus.tap_end_pressure()));
     }
     let peak = f64::from(app.stylus.tap_pressure());
     let Some(p) = stroke.points.first_mut() else { return };
@@ -921,24 +928,41 @@ impl StrokeHistory {
 
 /// The endpoint both the actual Shift gesture and its cursor preview may use.
 pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f64; 3]> {
+    // After a step back through History the Dodge tool's next ⇧-click lightens a lone spot (#33522); the note
+    // on the other tools below leaves it out.
+    if tool == Tool::Dodge && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
+    }
     let st = app.session.active()?;
     let (doc, point) = app.last_stroke_end?;
+    // After a step back through History the Clone Stamp's next ⇧-click clones a lone dab too (#33271); what is said of
+    // the other tools below leaves it out.
+    if tool == Tool::CloneStamp && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
+    }
     if doc != st.doc.id {
         return None;
     }
-    // Only Block mode: the other modes and tools keep their line (#28495).
-    if crate::eraser_ui::block_mode(app, tool) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+    // Only the Pencil (#33044) and the Eraser in every mode (#28495, #33103): the other tools keep their line.
+    if matches!(tool, Tool::Pencil | Tool::Eraser) && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
         return None;
     }
     if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
         return None;
     }
-    // After an Undo the Brush goes on from the last stroke still in effect, if there is one (#31941).
-    let in_effect = app.session.active()?.history.stroke_end();
-    if tool == Tool::Brush && in_effect != app.brush_history_end {
-        return in_effect;
+    // The Healing Brush's line ends with a step back through History too (#33993); the note on the other tools above
+    // leaves it out.
+    if tool == Tool::Healing && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
     }
-    Some(point)
+    // After an Undo the Brush (#31941) and the History Brush (#33985) go on from their last stroke still in effect,
+    // if there is one.
+    let (in_effect, left) = (st.history.stroke_ends(), app.history_stroke_ends);
+    match tool {
+        Tool::Brush if in_effect.brush != left.brush => in_effect.brush,
+        Tool::HistoryBrush if in_effect.history_brush != left.history_brush => in_effect.history_brush,
+        _ => Some(point),
+    }
 }
 
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
@@ -992,6 +1016,10 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
     if (live_retouch_command(d.tool).is_some() && !healing) || crate::retouch_ui::dab_params(app, d.tool).is_some() || d.tool == Tool::ColorReplacement {
         app.live_stroke = None;
     }
+    // An Eraser stroke that erases to history runs as the History Brush, but is none of its strokes.
+    let erases_to_history = d.tool == Tool::HistoryBrush
+        && d.history_params.as_ref().and_then(|params| params.get("eraseToHistory")).and_then(serde_json::Value::as_bool) == Some(true);
+    let revision_before = app.session.active().map(|st| st.revision);
     let finished = crate::adjustment_brush::finish_stroke(app, d.tool, &d.points, d.line)
         || crate::eraser_ui::finish_stroke(app, d.tool, &d.points, d.line, d.background_mouse_line, crate::eraser_ui::mouse_stroke(&app.stylus, d.pen))
         || crate::retouch_ui::finish_stroke_with(app, d.tool, &d.points, d.modifiers, d.line, d.history_params.clone());
@@ -1000,11 +1028,10 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
         app.live_stroke = None;
     }
     if finished {
-        if d.tool == Tool::HistoryBrush
-            && d.history_params.as_ref().and_then(|params| params.get("eraseToHistory")).and_then(serde_json::Value::as_bool) == Some(true)
-            && app.ui.status_error
-            && app.ui.status == "Cannot erase to history because the source history state has no matching layer."
-        {
+        if d.tool == Tool::HistoryBrush && !erases_to_history {
+            note_stroke_end(app, d.tool, revision_before);
+        }
+        if erases_to_history && app.ui.status_error && app.ui.status == "Cannot erase to history because the source history state has no matching layer." {
             // Only the missing-layer mask refusal is an alert. A source without the mask itself,
             // channels, and the History Brush keep their existing status-bar handling.
             app.ui.status.clear();
@@ -1014,7 +1041,6 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
-        let revision_before = app.session.active().map(|st| st.revision);
         let new_layer = crate::rasterize_prompt::brush_new_layer_step(app, d.tool);
         let (background, from_live) = commit_brush_stroke(app, &d, new_layer.as_ref().map(|(key, _)| key.as_str()));
         crate::rasterize_prompt::name_brush_new_layer_step(app, new_layer);
@@ -1032,7 +1058,7 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
             app.pencil_auto_erase_chain = Some(chain);
         }
         if d.tool == Tool::Brush {
-            note_brush_end(app, revision_before);
+            note_stroke_end(app, d.tool, revision_before);
         }
     }
     if let Some(before) = auto_erase_start {
@@ -1043,27 +1069,38 @@ fn commit(app: &mut PhotocraftApp, d: PaintStroke) {
 /// Records where the stroke's paint ended ([`brush_end`] with `smoothing`, else its last point), snapped to the
 /// Pencil's pixel grid, as the start of the next ⇧-click line on the active document.
 fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&photocraft_paint::Smoothing>) {
-    let mut end = brush_end(app, d, smoothing).or_else(|| d.points.last().copied()).unwrap_or([d.start[0], d.start[1], 1.0]);
-    let (sx, sy) = snap_aliased_tip(app, d.tool, end[0], end[1]);
-    end[0] = sx;
-    end[1] = sy;
+    let released = || {
+        let (i, last) = d.points.iter().enumerate().next_back()?;
+        Some(app.stylus.stroke_point(i, last))
+    };
+    let end = brush_end(app, d, smoothing).or_else(released).unwrap_or_else(|| photocraft_paint::StrokePoint::new(d.start[0], d.start[1], 1.0));
+    let (x, y) = snap_aliased_tip(app, d.tool, d.history_params.as_ref(), end.x, end.y);
     if let Some(st) = app.session.active() {
-        app.last_stroke_end = Some((st.doc.id, end));
+        app.last_stroke_end = Some((st.doc.id, [x, y, f64::from(end.pressure)]));
+        app.stylus.stroke_end_tilt = [end.tilt_x, end.tilt_y];
+        app.stylus.stroke_end_tap_pressure = d.tap_end_pressure;
     }
 }
 
-/// Keeps the Brush stroke's end with the History state it made, so Undo brings back the end of the stroke before it
-/// (#31941). A stroke that painted nothing (the document is still at `revision_before`) leaves the state's end alone.
-fn note_brush_end(app: &mut PhotocraftApp, revision_before: Option<u64>) {
+/// Keeps the end of a stroke of `tool`, the Brush or the History Brush, with the History state it made, so Undo
+/// brings back the end of that tool's stroke before it (#31941, #33985). A stroke that painted nothing (the document
+/// is still at `revision_before`) leaves the state's end alone.
+fn note_stroke_end(app: &mut PhotocraftApp, tool: Tool, revision_before: Option<u64>) {
     let end = app.last_stroke_end;
     let Some(st) = app.session.active_mut() else { return };
+    let mut ends = st.history.stroke_ends();
     if Some(st.revision) != revision_before
         && let Some((doc, point)) = end
         && doc == st.doc.id
     {
-        st.history.set_stroke_end(Some(point));
+        *(if tool == Tool::Brush { &mut ends.brush } else { &mut ends.history_brush }) = Some(point);
+        st.history.set_stroke_ends(ends);
     }
-    app.brush_history_end = st.history.stroke_end();
+    if tool == Tool::Brush {
+        app.history_stroke_ends.brush = ends.brush;
+    } else {
+        app.history_stroke_ends.history_brush = ends.history_brush;
+    }
 }
 
 /// Where a Brush, Pencil or Eraser stroke's paint ended: Smoothing without Catch-up on Stroke End
@@ -1073,15 +1110,13 @@ fn note_brush_end(app: &mut PhotocraftApp, revision_before: Option<u64>) {
 /// `None`), at the stroke's zoom, run over the same timed points.
 /// `None` for other tools, for the Eraser in Block mode (its block isn't smoothed) and for a ⇧-click line,
 /// which isn't smoothed.
-fn brush_end(app: &PhotocraftApp, d: &PaintStroke, smoothing: Option<&photocraft_paint::Smoothing>) -> Option<[f64; 3]> {
+fn brush_end(app: &PhotocraftApp, d: &PaintStroke, smoothing: Option<&photocraft_paint::Smoothing>) -> Option<photocraft_paint::StrokePoint> {
     if d.line || !matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) || crate::eraser_ui::block_mode(app, d.tool) {
         return None;
     }
     let points: Vec<_> = d.points.iter().enumerate().map(|(i, p)| app.stylus.stroke_point(i, p)).collect();
     let smoothing = smoothing.unwrap_or(&app.session.tools.brush.smoothing);
-    let smoothed = photocraft_paint::dynamics::smooth_points(smoothing, app.point_zoom(), &points);
-    let last = smoothed.last()?;
-    Some([last.x, last.y, f64::from(last.pressure)])
+    photocraft_paint::dynamics::smooth_points(smoothing, app.point_zoom(), &points).last().copied()
 }
 
 /// The Mixer Brush's release: its live stroke's pixels are committed when the preview held, else
@@ -1190,25 +1225,45 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
     (if from_live { auto_erase_background } else { r.get("autoEraseBackground").and_then(serde_json::Value::as_bool) }, from_live)
 }
 
-/// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
-/// pixel must produce the same point, or a ⇧-click line changes with the sub-pixel position.
-pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, x: f64, y: f64) -> (f64, f64) {
-    snap_press_tip(app, tool, false, x, y)
+/// The pointer's document point as a stroke of `tool` takes it: a Pencil's, or a Pencil-mode Eraser's (Erase to
+/// History too), of an even size counts from the pixel under the pointer ([`photocraft_engine::paint::pointer_on_grid`]).
+///
+/// An Eraser stroke that erases to history is a History Brush stroke from the press on: pass `Tool::HistoryBrush` with
+/// the `history_params` the stroke keeps from its press, which say whether it is Pencil-mode and its size, whatever
+/// tool and brush are current by then. Otherwise `history_params` is `None`.
+pub(super) fn aliased_point(app: &PhotocraftApp, tool: Tool, history_params: Option<&serde_json::Value>, x: f64, y: f64) -> (f64, f64) {
+    match aliased_size(app, tool, history_params) {
+        Some(size) => photocraft_engine::paint::pointer_on_grid(x, y, size),
+        None => (x, y),
+    }
 }
 
-/// [`snap_aliased_tip`] at a press, where the tool is still the Eraser though the stroke may turn into the History
-/// Brush (`history`, from `eraser_ui::planned_drag_tool`). That stroke paints with the session brush, not a stylus
-/// eraser's borrowed tip, so it snaps with the session brush's size.
-pub(super) fn snap_press_tip(app: &PhotocraftApp, tool: Tool, history: bool, x: f64, y: f64) -> (f64, f64) {
-    let pencil = tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool);
-    if !pencil {
-        return (x, y);
-    }
-    // The size the stroke paints: a stylus eraser's borrowed tip has its own, and an odd and an even size snap differently.
-    let borrowed = if tool == Tool::Eraser && !history { crate::stylus::Stylus::eraser_tip_brush(app) } else { None };
-    let size = borrowed.unwrap_or(&app.session.tools.brush).size;
+/// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
+/// pixel must produce the same point, or a ⇧-click line changes with the sub-pixel position.
+/// `tool` and `history_params` as for [`aliased_point`].
+pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, history_params: Option<&serde_json::Value>, x: f64, y: f64) -> (f64, f64) {
+    let Some(size) = aliased_size(app, tool, history_params) else { return (x, y) };
     let (cx, cy) = photocraft_engine::paint::grid_center(x, y, size);
     (f64::from(cx), f64::from(cy))
+}
+
+/// The size of the aliased tip a stroke of `tool` paints with, `None` when the stroke isn't aliased: the Pencil's, the
+/// Eraser's in Pencil mode (the projected tip's with the stylus eraser, as in its stroke patch), and the Pencil-mode
+/// Erase to History stroke's as its press saved it.
+fn aliased_size(app: &PhotocraftApp, tool: Tool, history_params: Option<&serde_json::Value>) -> Option<f32> {
+    if tool == Tool::HistoryBrush {
+        let params = history_params?;
+        if params.get("pencil").and_then(serde_json::Value::as_bool) != Some(true) {
+            return None;
+        }
+        let size = params.get("size").and_then(serde_json::Value::as_f64).map(|size| size as f32);
+        return Some(size.unwrap_or(app.session.tools.brush.size));
+    }
+    if tool != Tool::Pencil && !crate::eraser_ui::pencil_mode(app, tool) {
+        return None;
+    }
+    let projected = if tool == Tool::Eraser { crate::stylus::Stylus::eraser_tip_brush(app) } else { None };
+    Some(projected.unwrap_or(&app.session.tools.brush).size)
 }
 
 /// "mask" when the Layers panel targets (or the canvas shows) the active layer's mask, or the layer
@@ -1319,10 +1374,13 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
 mod eraser_shift_click_mode_change_tests;
 
 #[cfg(test)]
+#[path = "shift_line_tilt_tests.rs"]
+mod shift_line_tilt_tests;
+
+#[cfg(test)]
 #[path = "eraser_shift_click_history_change_tests.rs"]
 mod eraser_shift_click_history_change_tests;
 
-#[cfg(test)]
 #[cfg(test)]
 #[path = "eraser_block_anchor_tests.rs"]
 mod eraser_block_anchor_tests;
@@ -1336,8 +1394,16 @@ mod shift_line_document_switch_tests;
 mod eraser_shift_click_undo_tests;
 
 #[cfg(test)]
+#[path = "dodge_shift_click_undo_tests.rs"]
+mod dodge_shift_click_undo_tests;
+
+#[cfg(test)]
 #[path = "eraser_shift_click_tool_switch_tests.rs"]
 mod eraser_shift_click_tool_switch_tests;
+
+#[cfg(test)]
+#[path = "shift_line_tap_pressure_tests.rs"]
+mod shift_line_tap_pressure_tests;
 
 #[cfg(test)]
 #[path = "brush_shift_click_undo_tests.rs"]
@@ -1346,6 +1412,10 @@ mod brush_shift_click_undo_tests;
 #[cfg(test)]
 #[path = "eraser_history_build_up_tests.rs"]
 mod eraser_history_build_up_tests;
+
+#[cfg(test)]
+#[path = "clone_stamp_shift_click_undo_tests.rs"]
+mod clone_stamp_shift_click_undo_tests;
 
 #[cfg(test)]
 mod live_gradient_tests;
