@@ -216,25 +216,31 @@ fn work_path_params(_: &PhotocraftApp) -> Vec<Param> {
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke
 /// button, the Pen's canvas menu). `name` is unused by Make Work Path, which acts on the selection.
 pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
-    open_with(app, command, name, None, false);
+    open_with(app, command, name, None, false, None);
 }
 
 /// [`open`] for a path that may be a saved path called "layer": `saved` rides along as `"saved": true`, so the
 /// command the dialog runs addresses that path and not the active layer's, which a bare "layer" means (#21546).
 pub(crate) fn open_target(app: &mut PhotocraftApp, command: &str, name: &str, saved: bool) {
-    open_with(app, command, name, None, saved);
+    open_with(app, command, name, None, saved, None);
 }
 
 /// Path Selection's Fill Subpath…, Stroke Subpath… (#13289) and Make Selection… (#29267): the dialog of `command` for
 /// the subpaths `subpaths` of the path `name` only.
 pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize], saved: bool) {
-    open_with(app, command, name, Some(subpaths), saved);
+    open_with(app, command, name, Some(subpaths), saved, None);
+}
+
+/// Make Selection for the path `name`, starting on the `path.toSelection` mode `operation` (Alt-click on the Paths
+/// panel's load button, #29278). Without a selection it starts on New Selection.
+pub(crate) fn open_make_selection(app: &mut PhotocraftApp, name: &str, saved: bool, operation: &str) {
+    open_with(app, "path.toSelection", name, None, saved, Some(operation));
 }
 
 /// The key of the subpaths a dialog acts on, as their indices joined by commas; absent for the whole path.
 const SUBPATHS: &str = "subpaths";
 
-fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Option<&[usize]>, saved: bool) {
+fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Option<&[usize]>, saved: bool, operation: Option<&str>) {
     let build: fn(&PhotocraftApp) -> Vec<Param> = match command {
         "edit.defineCustomShape" => define_custom_shape,
         "path.toSelection" => make_selection_params,
@@ -263,6 +269,9 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
     }
     if saved {
         fields.set("saved", true);
+    }
+    if let Some(operation) = operation.filter(|_| app.session.active().is_some_and(|st| st.doc.selection.is_some())) {
+        fields.set("mode", operation);
     }
     let mut rows = build(app);
     if command == "edit.defineCustomShape" {

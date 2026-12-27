@@ -105,6 +105,9 @@ fn each_bottom_button_runs_its_command() {
 
     let mut h = harness("characterStyles");
     click(&mut h, DELETE);
+    assert_eq!(styles(&h).len(), 1, "Delete asks first (#27579)");
+    h.get_by_role_and_label(Role::Button, "Yes").click();
+    h.run_steps(8);
     assert_eq!(styles(&h), [], "Delete");
 }
 
