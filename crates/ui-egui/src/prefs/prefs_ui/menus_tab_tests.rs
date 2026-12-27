@@ -10,8 +10,9 @@ use super::shortcut_capture_tests::harness;
 fn recent_files_are_no_rows_of_the_menus_tab_and_take_no_marks() {
     let mut h = harness();
     let app = h.state_mut();
+    // A folder that is not there, like an unplugged drive: the check for missing files keeps both.
     app.push_recent("/dir/b.psd");
-    app.push_recent("/tmp/a.png");
+    app.push_recent("/dir/a.png");
     let marks = json!({"hide": ["file.openRecent.0", "edit.fade"], "color": {"file.openRecent.1": "red", "file.clearRecent": "blue"}});
     app.run("edit.menus", marks).unwrap();
 

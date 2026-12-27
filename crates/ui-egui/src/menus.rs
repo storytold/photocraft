@@ -234,6 +234,9 @@ mod rasterize_layers_label_tests;
 mod altered_video_label_tests;
 
 #[cfg(test)]
+mod equalize_label_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]
