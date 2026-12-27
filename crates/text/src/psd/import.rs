@@ -20,7 +20,7 @@ pub fn parse_txt2(data: &[u8]) -> Option<E> {
 /// OpenType settings besides (discretionary) ligatures: stylistic sets, contextual alternates,
 /// swashes and the rest ([`TXT2_FEATURES`]), which Photoshop leaves out of EngineData, and the
 /// glyph alternates single characters are set to ([`txt2_alternate`]), and the hyphenation settings
-/// ([`apply_txt2_hyphenation`]). Only when the layer's
+/// ([`apply_txt2_hyphenation`]). Tsume, which EngineData has too, counts as it stands here. Only when the layer's
 /// `TextIndex` entry still holds the layer's text (an edit elsewhere leaves `Txt2` stale).
 ///
 /// Observed layout: `Txt2 /1` is the list of text objects; an object's `/0` is its text model
@@ -67,6 +67,11 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
             Some(1) => style.kerning = Kerning::Metrics,
             Some(2) => style.kerning = Kerning::Optical,
             _ => {}
+        }
+        // Tsume counts as it stands here too.
+        let tsume = txt2_style.get(if is_numbered { TXT2_TSUME } else { "Tsume" });
+        if let Some(tsume) = tsume.and_then(E::as_f64).filter(|v| v.is_finite()) {
+            style.tsume = tsume.clamp(0.0, 1.0) as f32;
         }
         if is_numbered {
             add_txt2_features(style, txt2_style);
@@ -354,6 +359,9 @@ pub const TXT2_FEATURES: [(&str, &str); 7] = [("20", "calt"), ("23", "frac"), ("
 /// The `Txt2` style key holding the Stylistic Sets as a bit mask: bit n is set n + 1
 /// (`ss01`..`ss20`).
 pub const TXT2_STYLISTIC_SETS: &str = "85";
+
+/// The `Txt2` style key of tsume, a share of 0 to 1 as EngineData's `Tsume`.
+pub(super) const TXT2_TSUME: &str = "36";
 
 /// Sets in `style` the OpenType features a `Txt2` style dictionary turns on ([`TXT2_FEATURES`]
 /// and the Stylistic Sets mask). A feature the style already sets keeps its value. A flag that is
@@ -814,6 +822,7 @@ pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -
         s.leading_pt = Some(v);
     }
     s.tracking = numk("Tracking", 1.0).unwrap_or(0.0);
+    s.tsume = numk("Tsume", 1.0).unwrap_or(0.0).clamp(0.0, 1.0);
     s.baseline_shift_pt = numk("BaselineShift", k).unwrap_or(0.0);
     s.horizontal_scale = numk("HorizontalScale", 1.0).unwrap_or(1.0);
     s.vertical_scale = numk("VerticalScale", 1.0).unwrap_or(1.0);
