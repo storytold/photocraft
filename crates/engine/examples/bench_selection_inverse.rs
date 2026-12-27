@@ -9,6 +9,8 @@
 //! call between `Instant`s. After the timed op (before deselect) the resulting selection
 //! surface is inspected for storage diagnostics: unique tile payloads (distinct `Arc`
 //! allocations behind the coverage surface) and allocated tile count.
+//! The inverse of `select.all` selects nothing, so it leaves no selection and that row reports
+//! 0 payloads and 0 tiles.
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -56,8 +58,9 @@ fn diagnostics(s: &Session) -> Result<(usize, usize), Box<dyn std::error::Error>
     let Some(state) = s.active() else {
         return Err("no active document after select.inverse".into());
     };
+    // Nothing left selected (the inverse of the whole canvas) leaves no selection: no tiles.
     let Some(sel) = state.doc.selection.as_ref() else {
-        return Err("no selection after select.inverse".into());
+        return Ok((0, 0));
     };
     let mut payloads: HashSet<usize> = HashSet::new();
     let mut count = 0usize;
@@ -75,7 +78,10 @@ fn sample(s: &mut Session, w: i32, h: i32, ellipse: Option<bool>) -> Result<(f64
     s.execute("select.inverse", json!({}))?;
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     let (payloads, tiles) = diagnostics(s)?;
-    s.execute("select.deselect", json!({}))?;
+    // The inverse of the whole canvas leaves no selection, and Deselect refuses to run then.
+    if s.is_enabled("select.deselect") {
+        s.execute("select.deselect", json!({}))?;
+    }
     Ok((ms, payloads, tiles))
 }
 
