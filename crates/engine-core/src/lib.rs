@@ -529,6 +529,8 @@ mod image_assets_empty_layer_tests;
 #[cfg(test)]
 mod image_assets_extension_case_tests;
 #[cfg(test)]
+mod image_assets_invalid_values_tests;
+#[cfg(test)]
 mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
