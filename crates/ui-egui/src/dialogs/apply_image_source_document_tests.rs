@@ -61,20 +61,11 @@ fn five_documents() -> (Box<PhotocraftApp>, egui::Context) {
     (app, ctx)
 }
 
-fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let mut output = ctx.run_ui(Default::default(), |ui| {
-        let mut frame = eframe::Frame::_new_kittest();
-        app.logic_frame(ui.ctx(), &mut frame);
-        app.ui_frame(ui, &mut frame);
-    });
-    output.textures_delta.clear();
-}
-
 fn open(app: &mut PhotocraftApp, ctx: &egui::Context) -> DialogId {
     let reply = crate::menus::invoke(app, ctx, APPLY, json!({})).unwrap();
     let want = reply["dialog"].as_str().expect("the reply names a dialog").to_owned();
     let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).expect("the dialog is open");
-    frame(app, ctx);
+    crate::dialogs::testing::show(app);
     id
 }
 
@@ -85,7 +76,7 @@ fn fields(app: &PhotocraftApp, id: DialogId) -> Value {
 fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, key: &str, value: Value) {
     app.framework.dialogs.set_json_field(ctx, id, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
     // The form brings its derived keys up to date at its next pass.
-    frame(app, ctx);
+    crate::dialogs::testing::show(app);
 }
 
 /// The `(id, label)` options of choice row `key`.

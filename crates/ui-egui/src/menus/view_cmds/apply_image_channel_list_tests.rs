@@ -76,8 +76,12 @@ type ChannelHarness = Harness<'static, Box<PhotocraftApp>>;
 
 fn source_channel_harness(app: Box<PhotocraftApp>) -> (ChannelHarness, DialogId) {
     let ctx = app.ctx().clone();
-    let mut h = Harness::builder().with_context(ctx.clone()).with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |_| app);
-    h.run_steps(3);
+    let mut h = Harness::builder()
+        .with_context(ctx.clone())
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_max_steps(64)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
     let reply = crate::menus::invoke(h.state_mut(), &ctx, "image.applyImage", json!({})).unwrap();
     let want = reply["dialog"].as_str().expect("the reply names a dialog");
     let id =
