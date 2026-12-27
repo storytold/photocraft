@@ -30,15 +30,16 @@ fn the_built_in_workspaces_are_listed_by_name_with_essentials_as_the_default() {
     let entries = entries(&app);
     let shown: Vec<(&str, &str)> = entries.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
     assert_eq!(
-        shown[..8],
+        shown[..9],
         [
+            ("window.workspace.coreTools", "Core Tools"),
             ("window.workspace.essentials", "Essentials (Default)"),
             ("window.workspace.graphicAndWeb", "Graphic and Web"),
             ("window.workspace.motion", "Motion"),
             ("window.workspace.painting", "Painting"),
             ("window.workspace.photography", "Photography"),
             ("window.workspace.pixelArt", "Pixel Art"),
-            (shown[6].0, "---"),
+            (shown[7].0, "---"),
             ("workspace.reset", "Reset Essentials"),
         ]
     );

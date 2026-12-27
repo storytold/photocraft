@@ -723,6 +723,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     assign_profile_layers_alert::answer,
     convert_profile_adjustment_alert::answer,
     convert_layers_filters_prompt::answer,
+    convert_smart_filters_info::answer,
     flatten_hidden_alert::answer,
     purge_prompt::answer,
     mode_change_vibrance::answer,
@@ -1268,6 +1269,8 @@ pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
 pub mod mask_trash_prompt;
 pub(crate) mod match_font_ui;
+#[cfg(test)]
+mod merge_channels_order_tests;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
 pub(crate) mod move_background_prompt;
@@ -1386,6 +1389,9 @@ mod convert_layers_filters_prompt_tests;
 mod convert_profile_adjustment_alert;
 #[cfg(test)]
 mod convert_profile_adjustment_alert_tests;
+pub(crate) mod convert_smart_filters_info;
+#[cfg(test)]
+mod convert_smart_filters_info_tests;
 pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
