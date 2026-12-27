@@ -9,6 +9,30 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
     let cc = ncol(ctx, n);
     let r = radius.clamp(0.1, 100.0);
     let t = threshold.clamp(0.1, 100.0) / 255.0;
+    if mode != SmartBlurMode::Normal {
+        let only = mode == SmartBlurMode::EdgeOnly;
+        let mut res = if only { src.crop(out) } else { smart_blur_oracle(src, out, ctx, radius, threshold, quality, SmartBlurMode::Normal) };
+        let (white, black) = (native(ctx, [1.0, 1.0, 1.0, 1.0]), native(ctx, [0.0, 0.0, 0.0, 1.0]));
+        for (i, px) in res.chunks_exact_mut(n).enumerate() {
+            let (x, y) = xy(out, i);
+            let mut edge = false;
+            for (dx, dy) in [(1, 0), (0, 1)] {
+                for c in 0..cc {
+                    edge |= (src.get(x + dx, y + dy, c) - src.get(x, y, c)).abs() > t;
+                }
+            }
+            for c in 0..cc {
+                px[c] = if edge {
+                    white[c]
+                } else if only {
+                    black[c]
+                } else {
+                    px[c]
+                };
+            }
+        }
+        return res;
+    }
     let ri = r.ceil() as i32;
     let target = match quality {
         BlurQuality::Low => 4,
@@ -19,10 +43,8 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
     let offs: Vec<(i32, i32)> = (-ri..=ri)
         .step_by(stride as usize)
         .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
-        .filter(|(dx, dy)| ((dx * dx + dy * dy) as f32) <= r * r + 0.5)
+        .filter(|(dx, dy)| (dx * dx + dy * dy) as f32 <= (r * r + 0.5).max(2.0))
         .collect();
-    let white = native(ctx, [1.0, 1.0, 1.0, 1.0]);
-    let black = native(ctx, [0.0, 0.0, 0.0, 1.0]);
     let mut res = src.crop(out);
     let mut q = [0.0f32; MAXC];
     let mut acc = [0.0f32; MAXC];
@@ -30,31 +52,14 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
         let (x, y) = xy(out, i);
         let me: [f32; MAXC] = std::array::from_fn(|c| if c < n { px[c] } else { 0.0 });
         let differs = |q: &[f32]| (0..cc).any(|c| (q[c] - me[c]).abs() > t);
-        if mode != SmartBlurMode::Normal {
-            let mut edge = false;
-            for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                for (c, v) in q.iter_mut().enumerate().take(n) {
-                    *v = src.get(x + dx, y + dy, c);
-                }
-                if differs(&q[..n]) {
-                    edge = true;
-                    break;
-                }
-            }
-            let a = if ctx.alpha { px[n - 1] } else { 1.0 };
-            if edge {
-                px[..cc].copy_from_slice(&white[..cc]);
-            } else if mode == SmartBlurMode::EdgeOnly {
-                px[..cc].copy_from_slice(&black[..cc]);
-            }
-            if ctx.alpha {
-                px[n - 1] = a;
-            }
-            continue;
-        }
         acc[..n].fill(0.0);
         let mut wsum = 0.0f32;
         for &(dx, dy) in &offs {
+            let mix = ((r - 0.1) / 0.9).min(1.0);
+            let weight = if dx == 0 && dy == 0 { 1.0 } else { mix / (9.0 - 8.0 * mix) };
+            if weight == 0.0 {
+                continue;
+            }
             for (c, v) in q.iter_mut().enumerate().take(n) {
                 *v = src.get(x + dx, y + dy, c);
             }
@@ -63,9 +68,9 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
             }
             let a = if ctx.alpha { q[n - 1] } else { 1.0 };
             for c in 0..n {
-                acc[c] += if ctx.alpha && c < n - 1 { q[c] * a } else { q[c] };
+                acc[c] += if ctx.alpha && c < n - 1 { q[c] * a * weight } else { q[c] * weight };
             }
-            wsum += 1.0;
+            wsum += weight;
         }
         if wsum > 0.0 {
             for c in 0..n {
@@ -113,9 +118,10 @@ fn offset_fast_path_matches_the_per_channel_oracle() {
     for (mode, n, alpha) in layouts {
         let src = image(win, n, alpha);
         let ctx = Ctx { bounds: win, mode, alpha };
-        // Centre only, unit stride, and a coarse stride for both qualities. At 13 the inner
-        // rectangle still has pixels, so coarse offsets exercise the fast path too.
-        for radius in [0.1f32, 3.0, 13.0] {
+        // Centre only, fractional neighbour weights, unit stride, and a coarse stride for both
+        // qualities. At 13 the inner rectangle still has pixels, so coarse offsets exercise the
+        // fast path too.
+        for radius in [0.1f32, 0.5, 3.0, 13.0] {
             let ri = f32::ceil(radius) as i32;
             // The usual tile (the window less the halo), the whole window, and one sticking out of it.
             let inner = Rect::new(win.x0 + ri, win.y0 + ri, win.x1 - ri, win.y1 - ri);

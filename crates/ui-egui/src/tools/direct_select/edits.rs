@@ -19,11 +19,14 @@ use crate::nudge_bundle::Seen;
 use crate::state::Tool;
 
 /// The pointer of one overlay pass in document pixels: where a primary press of the pass went
-/// down on this canvas, and where the pass's release went up (the latest position without one).
+/// down on this canvas, where the pass's release went up (the latest position without one), and whether
+/// the pass has a primary release.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PassPointer {
     pub(crate) press: Option<Point>,
     pub(crate) release: Option<Point>,
+    /// Whether the pass has a primary release.
+    pub(crate) released: bool,
     /// The press is the tool's own: on the canvas itself, not on a surface, a scroll bar or the rotation compass over it, and not a Space pan.
     pub(crate) press_for_tool: bool,
 }
@@ -37,7 +40,12 @@ impl PassPointer {
         let press = frame.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin));
         let off_chrome = press.is_some_and(|p| !chrome.iter().any(|rect| rect.contains(p.origin)));
         let on_canvas = off_chrome && press.is_some_and(|p| ui.ctx().layer_id_at(p.origin).is_none_or(|top| top == ui.layer_id()));
-        Self { press: press.map(|p| view.to_doc(p.origin)), release: frame.pick_pos.map(|p| view.to_doc(p)), press_for_tool: on_canvas && !space.space_held() }
+        Self {
+            press: press.map(|p| view.to_doc(p.origin)),
+            release: frame.pick_pos.map(|p| view.to_doc(p)),
+            released: frame.release == Some(PointerButton::Primary),
+            press_for_tool: on_canvas && !space.space_held(),
+        }
     }
 }
 
@@ -49,6 +57,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     }
     if pointer.press.is_some() {
         app.ui.direct_selection.press_at = pointer.press;
+        // The press selects what it lands on, unless that is selected already: then the part under it names the path.
+        let hit = output.select.as_ref().and_then(|s| s.path).or_else(|| output.hover.as_ref().map(|h| h.path()));
+        app.ui.direct_selection.pressed = hit.filter(|_| !output.pressed_empty).and_then(|key| known(key, refs));
     }
     let mut commit = false;
     let mut dragged = false;
@@ -56,6 +67,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
     for event in &output.edit.events {
         match event {
             EditEvent::Begin { .. } => {
+                app.ui.direct_selection.pressed = None;
                 app.ui.direct_selection.editing = Owner::current(app);
                 app.ui.direct_selection.editing_mods = mods;
                 app.ui.direct_selection.editing_overlay = Some(output.edit.response.id);
@@ -84,23 +96,27 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         && let Some(r) = known(delete.path, refs)
     {
         let anchors: Vec<[usize; 2]> = delete.anchors.iter().map(|k| [k.subpath, k.knot]).collect();
-        let expected = anchor_count(app, r).checked_sub(anchors.len());
-        delete_anchors(app, r, &anchors, delete.segments);
-        // All of them went and nothing is left selected: the keyboard goes back to the canvas, or the overlay's focused
-        // anchor keeps taking the next Delete, which is the path's (`delete_key_edits_path`), and does nothing with it
-        // (#33084).
-        if delete.segments
-            && repeats_delete(app.ui.tool)
-            && matches!(r, PathRef::Saved(_) | PathRef::Work)
-            && app.ui.direct_selection.anchors.is_empty()
-            && expected == Some(anchor_count(app, r))
-        {
-            // The focus is on the anchor's part, not on the overlay's own id.
-            output.edit.response.ctx.memory_mut(|memory| {
-                if let Some(focused) = memory.focused() {
-                    memory.surrender_focus(focused);
-                }
-            });
+        if app.ui.tool == Tool::CurvaturePen && delete.segments {
+            curvature_delete(app, r, &anchors);
+        } else {
+            let expected = anchor_count(app, r).checked_sub(anchors.len());
+            delete_anchors(app, r, &anchors, delete.segments);
+            // All of them went and nothing is left selected: the keyboard goes back to the canvas, or the overlay's focused
+            // anchor keeps taking the next Delete, which is the path's (`delete_key_edits_path`), and does nothing with it
+            // (#33084).
+            if delete.segments
+                && repeats_delete(app.ui.tool)
+                && matches!(r, PathRef::Saved(_) | PathRef::Work)
+                && app.ui.direct_selection.anchors.is_empty()
+                && expected == Some(anchor_count(app, r))
+            {
+                // The focus is on the anchor's part, not on the overlay's own id.
+                output.edit.response.ctx.memory_mut(|memory| {
+                    if let Some(focused) = memory.focused() {
+                        memory.surrender_focus(focused);
+                    }
+                });
+            }
         }
     }
     if let Some((key, knot, t)) = output.insert
@@ -128,6 +144,51 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         // refused commit keeps the draft and says why.
         crate::vector_ui::pen_commit(app, false);
     }
+    // A press that ends elsewhere is no click; the release also reaches the passes of the document's other canvases.
+    if pointer.released
+        && let Some((press, release)) = app.ui.direct_selection.press_at.zip(pointer.release)
+        && press.distance(release) <= crate::path_components::press_tolerance(app)
+    {
+        activate_clicked(app, press, output.clicked_empty);
+    }
+}
+
+/// A Direct Selection click on another layer's shape makes that layer the active one (#33489): on its path (`pressed`),
+/// or inside it, where the overlay reports a click off every path (`off_paths`). It waits for the release, as the
+/// overlay's parts go by the order of the paths, which the active layer changes: a drag would lose its press.
+fn activate_clicked(app: &mut PhotocraftApp, at: Point, off_paths: bool) {
+    let pressed = app.ui.direct_selection.pressed.take();
+    // The Pen path being drawn belongs to the layer it began on.
+    if app.ui.tool != Tool::DirectSelection || app.ui.pen.is_some() {
+        return;
+    }
+    let at = [at.x, at.y];
+    let id = match pressed {
+        Some(PathRef::Layer(id)) => Some(photocraft_doc::LayerId(id)),
+        // The overlay takes the clicks near an outline, so this one has to be inside the shape, not in a hole of it.
+        None if off_paths => crate::vector_ui::path_selection_pick(app, at, 0.0).filter(|id| {
+            let r = PathRef::Layer(id.0);
+            super::path_of(app, &r).is_some_and(|path| crate::path_components::lands_on(r, &path, at, 0.0))
+        }),
+        _ => None,
+    };
+    let (Some(id), Some(st)) = (id, app.session.active()) else { return };
+    let offered = app.ui.tool_options.path_select_all_layers || st.is_layer_selected(id);
+    if st.active_layer == Some(id) || !offered || !super::writable(app, &PathRef::Layer(id.0)) {
+        return;
+    }
+    let in_target = pressed.is_none() && crate::path_components::on_target(app, at, 0.0);
+    let selection = std::mem::take(&mut app.ui.direct_selection);
+    let kept = super::still_valid(app, &selection);
+    // The shape's path takes over from a path picked in the Paths panel, unless the click is inside both.
+    if !in_target {
+        app.ui.selected_path = None;
+        app.ui.selected_path_saved = false;
+    }
+    crate::vector_ui::select_picked_layer(app, id);
+    if kept {
+        app.ui.direct_selection = DirectSelection { owner: Owner::current(app), ..selection };
+    }
 }
 
 /// A pass over the canvas of `doc` that shows no editing overlay: a gesture begun on `doc` has nobody
@@ -135,6 +196,36 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
 pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
     if app.ui.direct_selection.editing.as_ref().is_none_or(|owner| owner.document == doc) {
         app.ui.direct_selection.editing = None;
+    }
+}
+
+/// The overlay's own ⌫ / Delete with the Curvature Pen: the selected anchors go one by one, but with every anchor of
+/// the path selected the path goes as a whole (the last anchor of a path is refused, which would leave a one-anchor
+/// path and an error). A shape layer goes by its own ID: never the other selected layers, a targeted mask or a pixel
+/// selection's Clear, which the generic Delete key would pick instead.
+fn curvature_delete(app: &mut PhotocraftApp, path: PathRef, anchors: &[[usize; 2]]) {
+    use crate::vector_ui::CurvatureDelete;
+    match crate::vector_ui::curvature_delete_of(app, path, anchors) {
+        CurvatureDelete::Anchors(path, anchors) => delete_anchors(app, path, &anchors, true),
+        CurvatureDelete::Command(command, params) => {
+            if let Err(e) = app.run(command, params) {
+                fail(app, e);
+            }
+        }
+        CurvatureDelete::Whole(PathRef::Work) => {
+            if let Err(e) = app.run("path.delete", json!({"name": "work"})) {
+                fail(app, e);
+            }
+        }
+        // The active shape layer whose path this is, in one step.
+        CurvatureDelete::Whole(PathRef::Layer(id)) => {
+            if let Err(e) = app.run("layer.delete", json!({"layer": id})) {
+                fail(app, e);
+            }
+        }
+        // `curvature_delete_of` makes no other path whole.
+        CurvatureDelete::Whole(_) => {}
+        CurvatureDelete::Refused(why) => fail(app, why.into()),
     }
 }
 
@@ -182,7 +273,8 @@ pub(crate) fn delete_selected_after_question(app: &mut PhotocraftApp, path: Path
 fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize; 2]>, segments: bool) -> Result<(), String> {
     // A subpath with every anchor selected goes in one command: one per anchor takes minutes on a traced path.
     let whole = if segments { take_whole_subpaths(app, path, &mut order) } else { Vec::new() };
-    if segments {
+    // The Curvature Pen's delete joins the neighbours instead, so it renumbers nothing (#33124).
+    if segments && app.ui.tool != Tool::CurvaturePen {
         follow_opened_subpaths(app, path, &mut order);
     }
     let key = (order.len() > 1).then(|| format!("delete-anchor-{}", app.ui.alloc_id()));
@@ -360,6 +452,7 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
     let editing_mods = ds.editing_mods;
     let editing_overlay = ds.editing_overlay;
     let press_at = ds.press_at;
+    let pressed = ds.pressed;
     *ds = DirectSelection {
         target,
         anchors,
@@ -370,6 +463,7 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) {
         editing_mods,
         editing_overlay,
         press_at,
+        pressed,
         ..Default::default()
     };
 }
@@ -511,6 +605,10 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
                 let out = if lock { shift_lock(app, r, *knot, *out, crate::stroke_constraint::handle_step_keep_x).unwrap_or(*out) } else { *out };
                 params["out"] = json!([out.x, out.y]);
             }
+            // ⌥ held at the press on a corner: only the out handle is pulled out, as the preview shows it (#12740).
+            if matches!(change, PathEdit::Convert { alone: true, .. }) {
+                params["independent"] = json!(true);
+            }
             if convert_tool {
                 params["stepName"] = json!("Change Anchor Point");
             }
@@ -619,6 +717,10 @@ fn anchor_params(app: &PhotocraftApp, path: PathRef, segments: bool, &[s, k]: &[
     let mut params = json!({"subpath": s, "knot": k});
     if segments {
         params["segments"] = json!(true);
+        // The Curvature Pen's curve closes up over the deleted anchor instead of opening there (#33124).
+        if app.ui.tool == Tool::CurvaturePen {
+            params["curvature"] = json!(true);
+        }
     }
     with_target(app, path, params)
 }
@@ -746,6 +848,9 @@ mod delete_anchor_delete_key_tests;
 #[cfg(test)]
 #[path = "../anchor_tools/delete_anchor_drag_segment_tests.rs"]
 mod delete_anchor_drag_segment_tests;
+#[cfg(test)]
+#[path = "../anchor_tools/delete_anchor_enter_tests.rs"]
+mod delete_anchor_enter_tests;
 #[cfg(test)]
 #[path = "../anchor_tools/delete_anchor_escape_tests.rs"]
 mod delete_anchor_escape_tests;

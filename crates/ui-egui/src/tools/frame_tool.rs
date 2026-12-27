@@ -176,7 +176,7 @@ fn snapped(snaps: Option<KRect>, delta: craft::behavior::kurbo::Vec2, mods: Mods
 }
 
 /// A press inside a frame that holds an image (#13878): a drag moves the image alone, one "Move" step on release,
-/// and leaves it the active layer; a click keeps frame and image selected. Without a frame, a shape lying above an
+/// and leaves it the active layer; a click keeps what the press selected. Without a frame, a shape lying above an
 /// empty frame under the press (#13882): a drag moves the shape and the frame stays.
 struct ImageMove {
     frame: Option<LayerId>,
@@ -571,12 +571,12 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
     }
     let zoom = f64::from(app.point_zoom());
     let active = selected(app).map(|l| (l.id, target(app, l)));
-    // A handle of the selected image's bounds reaches outside the frame.
-    let content_control = active.is_some_and(|(id, t)| {
+    let image_part = active.filter(|(_, t)| *t == Target::Content).and_then(|(id, _)| {
         let reference_point = app.session.prefs().tools.show_reference_point;
-        t == Target::Content
-            && child_box(app, id).is_some_and(|b| matches!(content_part(&b, at, reach, reference_point), BoxPart::Corner(_) | BoxPart::Edge(_)))
+        child_box(app, id).map(|b| content_part(&b, at, reach, reference_point))
     });
+    // A handle of the selected image's bounds reaches outside the frame.
+    let content_control = matches!(image_part, Some(BoxPart::Corner(_) | BoxPart::Edge(_)));
     let Some(id) = content_control.then(|| active.map(|(id, _)| id)).flatten().or_else(|| frame_at(app, p)) else { return Pressed::Draw };
     // A shape lying above an empty frame where the press is: the drag moves the shape, one "Move" step, and the
     // frame stays (#13882). The frame's bounds are no gesture for it, so it does not snap them.
@@ -605,8 +605,10 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
         (f, t, l.children().and_then(|c| c.first()).map(|c| c.id))
     };
     select(app, id, t);
-    // Inside a frame with an image: a drag moves the image alone and a click keeps both selected (#13878).
-    if t == Target::Both
+    // Inside a frame with an image: a drag moves the image alone and a click keeps the selection (#13878), also when
+    // the image is the selected one (#33936). Its handles, and a press beside it, open its transform box below.
+    let on_image = !content_control && image_part != Some(BoxPart::Outside);
+    if (t == Target::Both || (t == Target::Content && on_image))
         && let Some(image) = image
     {
         return Pressed::Image(ImageMove { frame: Some(id), image, gesture: MoveGesture::press(style, at, mods, Directions::Eight), dragged: false });
@@ -704,11 +706,10 @@ fn drag_content(app: &mut PhotocraftApp, c: &mut ContentPress, to: KPoint, mods:
 /// The release of a content press: the box's Commit (when it moved) and the automatic commit of the session.
 fn release_content(app: &mut PhotocraftApp, c: &ContentPress, to: KPoint, mods: Mods) {
     if !c.begun {
-        // A click moved nothing: the session its press opened ends with the press, as the release of any press that
-        // opened one. The untouched box closes without a step.
+        // A click moved nothing: the session its press opened ends with the press, without a step. A commit would add
+        // one, as it does for an untouched box on a smart object (#33936).
         if app.ui.frame_tool.auto_transform {
-            app.ui.frame_tool.auto_transform = false;
-            crate::transform_tool::commit(app);
+            crate::transform_tool::cancel(app);
         }
         return;
     }
@@ -1113,15 +1114,16 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
         return false;
     }
     // An icon entry's label is its tooltip and accessible name.
+    // The ids are literals so the source scan in `icons.rs` checks that each one resolves (#33939).
     let entries: Vec<Entry<String>> = [
-        ("square", "rectangle", tl!("Use the mouse to create a new rectangular Frame")),
-        ("circle", "ellipse", tl!("Use the mouse to create a new elliptical Frame")),
-        ("triangle", "triangle", tl!("Use the mouse to create a new triangular Frame")),
-        ("pentagon", "polygon", tl!("Use the mouse to create a new polygonal Frame")),
-        ("shapes", "custom", tl!("Use the mouse to create a new custom Frame")),
+        (IconId::new("square"), "rectangle", tl!("Use the mouse to create a new rectangular Frame")),
+        (IconId::new("circle"), "ellipse", tl!("Use the mouse to create a new elliptical Frame")),
+        (IconId::new("triangle"), "triangle", tl!("Use the mouse to create a new triangular Frame")),
+        (IconId::new("pentagon"), "polygon", tl!("Use the mouse to create a new polygonal Frame")),
+        (IconId::new("cloud"), "custom", tl!("Use the mouse to create a new custom Frame")),
     ]
     .into_iter()
-    .map(|(icon, shape, label)| Entry::new(shape.to_string(), label).icon(IconId::new(icon)))
+    .map(|(icon, shape, label)| Entry::new(shape.to_string(), label).icon(icon))
     .collect();
     let current = current_shape(&app.ui.frame_tool).to_string();
     let mut shape = current.clone();

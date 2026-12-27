@@ -198,7 +198,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
             crate::i18n::current().code(),
             app.services.native_menu.is_none().then(|| crate::menus::holdings(app)),
             keys,
-            crate::menus::zoom_out_at_minimum(app),
+            (crate::menus::zoom_out_at_minimum(app), crate::menus::zoom_in_at_maximum(app)),
             rows,
             // A menu shown whole, and its reopen after Show All Menu Items (#14333).
             (app.menu_show_all.full.as_deref(), app.menu_show_all.reopen.is_some()),
@@ -683,7 +683,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (&ui.canvas_tool_menu, &ui.brush_picker),
         &ui.selected_guide,
         &ui.direct_selection,
-        &ui.hidden_work_path,
+        (&ui.hidden_work_path, ui.put_away_shape.map(|(doc, layer)| (doc.0, layer))),
         (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
     ));
     let sessions = (
@@ -712,6 +712,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         task_bars,
         zoom_held,
         crate::type_tool::ignored_words(app),
+        crate::direct_select::work_anchors_hidden(app),
     );
     let opening = crate::jobs_ui::open_tabs(app);
     let opening = ProjectedSequence { len: opening.len(), items: opening.iter().map(|(job, _, fraction)| (*job, (*fraction).map(f32::to_bits))) };

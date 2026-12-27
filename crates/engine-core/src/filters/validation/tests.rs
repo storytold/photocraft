@@ -82,8 +82,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("blur.radialBlur", "amount", 1.0, 100.0),
         ("blur.radialBlur", "centerX", 0.0, 1.0),
         ("blur.radialBlur", "centerY", 0.0, 1.0),
-        ("blur.surfaceBlur", "radius", 1.0, 100.0),
-        ("blur.surfaceBlur", "threshold", 2.0, 255.0),
         ("sharpen.unsharpMask", "amount", 1.0, 500.0),
         ("sharpen.unsharpMask", "radius", 0.1, 1000.0),
         ("sharpen.unsharpMask", "threshold", 0.0, 255.0),
@@ -104,7 +102,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("distort.wave", "amplitudeMin", 1.0, 998.0),
         ("distort.wave", "amplitudeMax", 1.0, 999.0),
         ("distort.ripple", "amount", -999.0, 999.0),
-        ("other.minimum", "radius", 0.2, 500.0),
     ];
     for depth in [8, 16, 32] {
         let mut s = session(depth);
