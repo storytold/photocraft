@@ -371,6 +371,21 @@ fn automation_reads_sets_confirms_and_cancels_the_dialog() {
 }
 
 #[test]
+fn a_refused_options_request_opens_neither_the_panel_nor_the_dialog() {
+    let (mut h, _, style) = window(false);
+    let app = h.state_mut();
+    crate::panel_docking::show_panel(app, "characterStyles", Some(false)).unwrap();
+    let mut ask = |id: u32| {
+        let ctx = app.ctx().clone();
+        let reply = crate::menus::invoke(app, &ctx, "window.panel.characterStyles", json!({"options": id}));
+        (reply.is_ok(), crate::panel_docking::is_shown(app, "characterStyles"), options_dialog::current(app).is_some())
+    };
+    assert_eq!(ask(99), (false, false, false), "an unknown style");
+    assert_eq!(ask(style), (true, true, true));
+    assert_eq!(ask(99), (false, true, true), "the open dialog stays");
+}
+
+#[test]
 fn the_dialog_works_while_a_pixel_layer_is_active() {
     let (mut h, layer, style) = window(false);
     h.state_mut().run("layer.new.layer", json!({})).unwrap();

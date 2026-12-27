@@ -261,7 +261,7 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
         StyleOptionsChange::Rename(name) => {
             // An empty name reaches the character styles' dialog, whose OK refuses it with a message.
             let name = name.trim();
-            (!(paragraph && name.is_empty()) && name != style["name"].as_str().unwrap_or("").trim()).then(|| Edit::Rename(name.to_owned()))
+            (!(paragraph && name.is_empty()) && name != style["name"].as_str().unwrap_or("")).then(|| Edit::Rename(name.to_owned()))
         }
         StyleOptionsChange::Include { attribute, on, .. } => {
             let key = attribute_key(*attribute);

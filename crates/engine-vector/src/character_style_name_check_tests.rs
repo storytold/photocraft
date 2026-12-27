@@ -46,13 +46,14 @@ fn an_empty_or_used_name_is_refused_and_nothing_changes() {
         }
     }
     // The commands' other refusals come before the drop too.
-    for (command, params) in [
-        (RENAME, json!({"id": ids[0]})),
-        (RENAME, json!({"id": 99, "name": "Free"})),
-        (SET, json!({"id": 99, "name": "Free"})),
-        (SET, json!({"id": ids[0], "attrs": {"align": "center"}})),
+    for (command, params, says) in [
+        (RENAME, json!({"id": ids[0]}), "missing `name`"),
+        (RENAME, json!({"id": 99, "name": "Free"}), "no style with id 99"),
+        (SET, json!({"id": 99, "name": "Free"}), "no style with id 99"),
+        (SET, json!({"id": ids[0], "attrs": {"align": "center"}}), "no paragraph attributes"),
     ] {
-        assert!(s.execute(command, params.clone()).is_err(), "{command} {params}");
+        let error = s.execute(command, params.clone()).expect_err(command).to_string();
+        assert!(error.contains(says), "{command} {params}: {error}");
         assert_eq!(state(&s), before, "{command} {params}");
         assert!(photocraft_engine_core::float_cmds::floating(s.active().unwrap()).is_some(), "{command} {params}: a floating selection stays");
     }

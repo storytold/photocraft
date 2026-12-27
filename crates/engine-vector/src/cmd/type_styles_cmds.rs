@@ -261,9 +261,9 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
     }
 }
 
-/// Refuses unusable `attrs` of the style commands that take them and a name a character style can't
-/// take, before a floating selection drops: the same refusals as when the command runs, so a
-/// refused call changes nothing and adds no History step.
+/// Refuses, before a floating selection drops, unusable `attrs` of the style commands that take them, and
+/// every parameter `type.characterStyle.rename` and `.set` refuse when they run (the style, its name, paragraph
+/// attributes): such a call changes nothing and adds no History step.
 pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
         let (_, paragraph) = parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
@@ -277,7 +277,7 @@ pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
         let style = lookup_id(id, &st.doc.text_styles, p, false, false)?;
         check_name_param(id, &st.doc.text_styles, style, p)?;
         if id == "type.characterStyle.rename" {
-            new_name(id, p)?;
+            new_name(id, p, false)?;
         }
     }
     Ok(())
@@ -853,9 +853,9 @@ fn check_name_param(cmd: &str, styles: &TextStyles, id: u32, p: &Value) -> Resul
     check_character_style_name(styles, id, name).map_err(|fault| fault.error(cmd, name))
 }
 
-/// The `name` that a rename needs.
-fn new_name(cmd: &str, p: &Value) -> Result<String> {
-    p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, "missing `name`"))
+/// The `name` that a rename needs. An empty one of a character style is for [`check_name_param`] to judge.
+fn new_name(cmd: &str, p: &Value, paragraph: bool) -> Result<String> {
+    p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !(paragraph && n.is_empty())).map(str::to_string).ok_or_else(|| bad(cmd, "missing `name`"))
 }
 
 fn refuse_paragraph_attrs(cmd: &str, attrs: &StyleAttrs) -> Result<()> {
@@ -869,7 +869,7 @@ fn rename(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     if !paragraph {
         check_name_param(cmd, &st, id, p)?;
     }
-    let name = new_name(cmd, p)?;
+    let name = new_name(cmd, p, paragraph)?;
     if paragraph {
         if let Some(d) = st.para_style_mut(id) {
             d.name = name.clone();
