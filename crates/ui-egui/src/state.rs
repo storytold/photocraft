@@ -419,6 +419,9 @@ pub struct UiState {
     /// Exposed to automation, never restored from settings.
     #[serde(default, skip_deserializing)]
     pub spring: Option<crate::spring_tools::Spring>,
+    /// View › Compare with Original while it is on. Never saved.
+    #[serde(skip)]
+    pub compare_split: Option<crate::canvas::compare_split::CompareSplit>,
     /// Recently opened file paths, most-recent first (File › Open Recent). Capped; de-duplicated.
     #[serde(default)]
     pub recent_files: craft::ui::contract::Tracked<Vec<String>>,
@@ -548,6 +551,9 @@ pub struct UiState {
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip, default = "brush_picker_start")]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
+    /// The brush presets that share a name, by name and occurrence, and the library's revision they were listed at.
+    #[serde(skip)]
+    pub(crate) brush_namesakes: Option<(craft::tracked::Revision, Vec<(String, usize)>)>,
     /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
     #[serde(skip)]
     pub tool_preset_picker: bool,
@@ -873,6 +879,7 @@ impl Default for UiState {
             import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
             spring: None,
+            compare_split: None,
             recent_files: Default::default(),
             recent_fonts: Vec::new(),
             text_edit: None,
@@ -903,6 +910,7 @@ impl Default for UiState {
             properties_layer: None,
             brush_picker: None,
             brush_picker_state: brush_picker_start(),
+            brush_namesakes: None,
             tool_preset_picker: false,
             gradient_picker: None,
             gradient_opacity_stops: false,
