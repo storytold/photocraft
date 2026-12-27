@@ -36,6 +36,7 @@ pub use options::{options_bar, shape_properties};
 pub(crate) use overlay::selected_saved_path;
 pub(crate) use overlay::selected_saved_path_index;
 pub(crate) use path_ops::shape_path_unselected;
+pub(crate) use path_ops::{CurvatureDelete, curvature_delete_of, delete_key_curvature_anchors};
 pub use path_ops::{
     active_path_is_saved, active_path_name, make_shape, path_selection_finish, path_to_selection, pick_shape_at, selected_document_path, takes_path_mask,
     with_active_path,
@@ -52,7 +53,7 @@ pub(crate) use paths_panel::has_layer_row;
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 #[cfg(test)]
 use pen::pen_path_op;
-pub(crate) use pen::{PATH_OPS, pen_path, pen_path_mode_op, set_path_op};
+pub(crate) use pen::{PATH_OPS, freeform_escape, freeform_escapes_work_path, pen_path, pen_path_mode_op, set_path_op};
 pub use pen::{cancel_stale, pen_commit};
 pub use shapes::is_shape_tool;
 pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};

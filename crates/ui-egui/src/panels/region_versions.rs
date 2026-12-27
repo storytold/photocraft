@@ -712,6 +712,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         task_bars,
         zoom_held,
         crate::type_tool::ignored_words(app),
+        crate::direct_select::work_anchors_hidden(app),
     );
     let opening = crate::jobs_ui::open_tabs(app);
     let opening = ProjectedSequence { len: opening.len(), items: opening.iter().map(|(job, _, fraction)| (*job, (*fraction).map(f32::to_bits))) };
