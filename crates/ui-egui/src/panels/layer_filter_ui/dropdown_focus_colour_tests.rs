@@ -33,6 +33,7 @@ fn the_focus_edge_starts_from_the_measured_blue() {
         (AppTheme::pro_light(), "#1e76e3", false),
     ] {
         app.set_theme(&ctx, theme.clone());
+        assert_eq!(app.ui.theme, theme, "{:?}: the app shows the theme", theme.id());
         let mut focus = Rgba::BLACK;
         crate::app::framework::keys_pass(&mut app, &ctx, egui::RawInput::default(), |ui| focus = Env::of_root(ui.ctx()).tokens.color.line.focus);
         let measured = Rgba::from_hex(measured).expect("a measured colour");

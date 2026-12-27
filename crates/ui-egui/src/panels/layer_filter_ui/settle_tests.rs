@@ -1,7 +1,9 @@
 //! #27780: whatever makes a layer active that the Layers panel filter hides, or hides a selected one, leaves it
-//! deselected; undo brings the earlier selection back.
+//! deselected, with the property rows greyed; undo brings the earlier selection back.
 
 use egui::Modifiers;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::Session;
 use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
 use serde_json::{Value, json};
@@ -56,6 +58,14 @@ fn selected(app: &PhotocraftApp) -> Vec<String> {
     st.selected_layers().iter().map(|id| st.doc.layer(*id).unwrap().name.clone()).collect()
 }
 
+fn opacity_greyed(h: &H) -> bool {
+    h.query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Opacity"))
+        .expect("the Opacity field")
+        .accesskit_node()
+        .is_disabled()
+}
+
 fn smart() -> Value {
     json!({"by": "kind", "kinds": ["smart"]})
 }
@@ -81,10 +91,12 @@ fn a_layer_the_filter_hides_is_not_selected_after_an_action_and_undo_selects_the
         let st = h.state().session.active().unwrap();
         assert_eq!(st.history.past_len(), steps + 1, "{case}: the action ran, and deselecting is no step");
         assert!(st.active_layer.is_none() && selected(h.state()).is_empty(), "{case}: {:?}", selected(h.state()));
+        assert!(opacity_greyed(&h), "{case}");
 
         h.state_mut().run("edit.undo", json!({})).unwrap();
         h.run_steps(4);
         assert_eq!(selected(h.state()), [active], "{case}: undo");
+        assert!(!opacity_greyed(&h), "{case}: undo");
     }
 }
 

@@ -1,5 +1,5 @@
 //! #27802: after a pick in the Layers panel's filter dropdowns Tab moves the focus to the next control and the panels
-//! stay, as they do in the reference application; from the blend-mode dropdown Tab still hides them.
+//! stay, as they do in the reference application; from the canvas and from the blend-mode dropdown Tab still hides them.
 
 use craft::layers::ui::filter::{EffectKind, FilterBy};
 use egui::accesskit::Role;
@@ -63,8 +63,8 @@ fn pick_with_the_mouse(h: &mut AppHarness, field: &str, entry: &str) {
     click(h, at, Modifiers::NONE);
 }
 
-/// After a pick with the keys (and back with Shift+Tab), after Escape and after a pick with the mouse; once the canvas is
-/// clicked, Tab hides the panels.
+/// After a pick with the keys or the mouse in either dropdown (and back with Shift+Tab) and after Escape; once the canvas
+/// is clicked, Tab hides the panels and the next Tab shows them again.
 #[test]
 fn tab_after_a_pick_in_either_filter_dropdown_moves_on_and_keeps_the_panels() {
     let mut h = harness();
@@ -91,11 +91,33 @@ fn tab_after_a_pick_in_either_filter_dropdown_moves_on_and_keeps_the_panels() {
     assert!(panels_shown(&h), "Tab from the effect dropdown keeps the panels");
     assert!(h.get_by_label(SWITCH).is_focused(), "Tab goes from the effect dropdown to the filter's switch");
 
+    let before = h.state().ui.layer_filter.effect;
+    let field = h.get_by_role_and_label(Role::ComboBox, EFFECT).rect().center();
+    click(&mut h, field, Modifiers::NONE);
+    for key in [Key::ArrowDown, Key::ArrowDown, Key::Enter] {
+        tap(&mut h, key, Modifiers::NONE);
+    }
+    assert_ne!(h.state().ui.layer_filter.effect, before, "the keys picked another effect");
+    assert_eq!(focused_dropdowns(&h), [EFFECT], "the effect dropdown keeps the focus after the pick");
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(panels_shown(&h), "Tab after a keyboard pick in the effect dropdown keeps the panels");
+    assert!(h.get_by_label(SWITCH).is_focused(), "Tab goes from the effect dropdown to the filter's switch after the keys");
+
+    pick_with_the_mouse(&mut h, EFFECT_FILTER_TYPE, "Kind");
+    assert_eq!(h.state().ui.layer_filter.by, FilterBy::Kind, "the mouse picked Kind");
+    pick_with_the_mouse(&mut h, KIND_FILTER_TYPE, "Effect");
+    assert_eq!(h.state().ui.layer_filter.by, FilterBy::Effect, "the mouse picked Effect");
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(panels_shown(&h), "Tab after a mouse pick in the type dropdown keeps the panels");
+    assert_eq!(focused_dropdowns(&h), [EFFECT], "Tab goes from the type dropdown to the effect dropdown after the mouse");
+
     pick_with_the_mouse(&mut h, EFFECT, "Inner Shadow");
     let canvas = h.state().last_canvas_rect.center();
     click(&mut h, canvas, Modifiers::NONE);
     tap(&mut h, Key::Tab, Modifiers::NONE);
     assert!(!panels_shown(&h), "Tab from the canvas hides the panels");
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(panels_shown(&h), "Tab shows them again");
 }
 
 #[test]
