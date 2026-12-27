@@ -121,3 +121,17 @@ fn the_image_submenus_are_greyed_with_their_rows_while_type_is_edited() {
     app.ui.text_edit = None;
     assert_eq!(submenus(&app), before, "the submenus come back after the edit");
 }
+
+#[test]
+fn the_measurement_logs_record_button_keeps_its_state_while_type_is_edited() {
+    const RECORD: &str = "image.analysis.recordMeasurements";
+    let (mut app, layer) = app_with_point_type();
+    // A selection is something to record.
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 16, "height": 16})).unwrap();
+    let before = is_enabled_outside_the_menu(&app, RECORD);
+    assert!(before, "Record Measurements can run on this document");
+    assert_eq!(before, is_enabled(&app, RECORD), "the button and the row agree outside a type edit");
+    app.ui.text_edit = Some(editing(layer));
+    assert!(!is_enabled(&app, RECORD), "the menu row is greyed");
+    assert_eq!(is_enabled_outside_the_menu(&app, RECORD), before, "the panel's button keeps today's state");
+}

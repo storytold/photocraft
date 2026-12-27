@@ -253,10 +253,13 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
-    can_run(app, id)
-        && !crate::view_cmds::nothing_to_correct(app, id)
-        && !crate::enable_rules::layer_mask_menu_blocks(app, id)
-        && !image_menu_greyed_by_type_edit(app, id)
+    is_enabled_outside_the_menu(app, id) && !image_menu_greyed_by_type_edit(app, id)
+}
+
+/// [`is_enabled`] without the Image menu's greying while type is being edited (#30411), for a control outside the menu
+/// that runs an Image command: the Measurement Log's Record Measurements button keeps today's state (not measured).
+pub(crate) fn is_enabled_outside_the_menu(app: &PhotocraftApp, id: &str) -> bool {
+    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id) && !crate::enable_rules::layer_mask_menu_blocks(app, id)
 }
 
 /// While a type layer is being edited the Image menu is greyed, all but Canvas Size, as in the reference (#30411). Only

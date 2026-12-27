@@ -61,7 +61,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
     LayoutRow::new().show(ui, |ui, _| {
-        let can_record = crate::menus::is_enabled(app, "image.analysis.recordMeasurements");
+        // The Image menu's greying while type is edited is the menu's alone (#30411).
+        let can_record = crate::menus::is_enabled_outside_the_menu(app, "image.analysis.recordMeasurements");
         if Button::new(Label::from(tl!("Record Measurements"))).enabled(can_record).show(ui).clicked() {
             let ctx = ui.ctx().clone();
             let _ = crate::menus::invoke(app, &ctx, "image.analysis.recordMeasurements", json!({}));
