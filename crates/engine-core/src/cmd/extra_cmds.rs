@@ -475,8 +475,8 @@ fn can_reselect(s: &Session) -> std::result::Result<(), String> {
     reselect_target(s).map(|_| ()).ok_or_else(|| "there is no selection to restore".into())
 }
 
-/// Edit › Paste Special › Paste Into (or Outside): the clipboard centred on the selection, not
-/// clamped to the canvas, as a new layer masked to the selection (or its inverse), or into the
+/// Edit › Paste Special › Paste Into (or Outside): the clipboard centred on the selection and kept
+/// on the canvas like a paste, as a new layer masked to the selection (or its inverse), or into the
 /// targeted mask or channel. One history step.
 fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -495,7 +495,8 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
         selection
     };
     let label = if outside { "Paste Outside" } else { "Paste Into" };
-    // Centred on the selection, even where that runs off the canvas (not clamped like a paste).
+    // Centred on the selection, even where that runs off the canvas; a new layer's pixels are kept
+    // on it below.
     let mut params = json!({"center": [(b.x0 + b.x1) as f64 / 2.0, (b.y0 + b.y1) as f64 / 2.0], "clampToCanvas": false});
     if let Some(c) = p.get("center") {
         params["center"] = c.clone();
@@ -528,6 +529,14 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     // Whole copied layers are pasted by `paste_layers`, which names some of them "Duplicate Layer" (#29650).
     let whole_layers =
         s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
+    // The new layer's pixels stay on the canvas, as a paste's do (#29682). Not around an explicit
+    // `center` or in a document with artboards, where `edit.paste` would move them between boards.
+    if p.get("center").is_none()
+        && !d.doc.has_artboards()
+        && let Some(params) = params.as_object_mut()
+    {
+        params.remove("clampToCanvas");
+    }
     let key = step_key(s, "pasteInto");
     params["coalesce"] = json!(key);
     params["target"] = json!("pixels");
@@ -550,6 +559,14 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
         st.history.set_current_label(if whole_layers { "Paste" } else { label });
     }
     Ok(r)
+}
+
+fn reveal_all_enabled(s: &Session) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if doc.layers.len() == 1 && doc.background().is_some() {
+        return Err("the Background is the only layer".into());
+    }
+    Ok(())
 }
 
 /// The canvas grown to every layer's pixels: Image › Reveal All's new canvas, and what the Crop
@@ -885,9 +902,13 @@ pub fn background_to_layer(doc: &mut photocraft_doc::Document, id: photocraft_do
 
 fn toggle_mask(s: &mut Session, p: &Value, key: &str) -> Result<Value> {
     let id = layer_param(s, p)?;
-    // A call that says the direction (the Layers panel's ⇧-click and chain) is named by it, as in Photoshop
-    // (#16786); a plain toggle (Layer › Layer Mask) keeps its two-way name.
-    let label = match (key, p.get(key).and_then(Value::as_bool)) {
+    // The step is named by the way it goes, as in Photoshop: a call that says the direction (the Layers panel's
+    // ⇧-click and chain, #16786) by that, a plain toggle (Layer › Layer Mask) by what it does to the mask (#30529).
+    let to = p.get(key).and_then(Value::as_bool).or_else(|| {
+        let m = s.active()?.doc.layer(id)?.mask.as_ref()?;
+        Some(!if key == "enabled" { m.enabled } else { m.linked })
+    });
+    let label = match (key, to) {
         ("enabled", Some(true)) => "Enable Layer Mask",
         ("enabled", Some(false)) => "Disable Layer Mask",
         ("enabled", None) => "Enable/Disable Layer Mask",
@@ -900,7 +921,7 @@ fn toggle_mask(s: &mut Session, p: &Value, key: &str) -> Result<Value> {
         let anchor = crate::pattern_cmds::fill_anchor(doc, id);
         let m = doc.layer_mut(id).and_then(|l| l.mask.as_mut()).ok_or(EngineError::Other("the layer has no layer mask".into()))?;
         let slot = if key == "enabled" { &mut m.enabled } else { &mut m.linked };
-        *slot = p.get(key).and_then(Value::as_bool).unwrap_or(!*slot);
+        *slot = to.unwrap_or(!*slot);
         let v = *slot;
         crate::pattern_cmds::keep_tiles_in_place(doc, id, anchor);
         Ok(v)
@@ -1463,7 +1484,7 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::adjust_cmds::has_adjustable,
             equalize
         ),
-        spec!("image.revealAll", "Reveal All", &["Image"], None, "{}", has_doc, |s, _| {
+        spec!("image.revealAll", "Reveal All", &["Image"], None, "{}", reveal_all_enabled, |s, _| {
             let d = s.active().ok_or(EngineError::NoDocument)?;
             let all = reveal_all_bounds(&d.doc);
             if all == d.doc.bounds() {
@@ -1774,12 +1795,20 @@ mod edit_paste_into_active_layer_tests;
 mod layer_from_background_dialog_tests;
 
 #[cfg(test)]
+#[path = "edit_paste_into_canvas_edge_tests.rs"]
+mod edit_paste_into_canvas_edge_tests;
+
+#[cfg(test)]
 #[path = "layer_show_only_history_name_tests.rs"]
 mod layer_show_only_history_name_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_greyed_mode_tests.rs"]
 mod layer_from_background_greyed_mode_tests;
+
+#[cfg(test)]
+#[path = "reveal_all_enabled_tests.rs"]
+mod reveal_all_enabled_tests;
 
 #[cfg(test)]
 #[path = "paste_style_resolution_tests.rs"]
