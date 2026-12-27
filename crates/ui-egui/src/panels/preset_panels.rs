@@ -36,6 +36,18 @@ pub struct PresetUi {
     pub clone_cursor: Option<(photocraft_doc::DocId, [f64; 2])>,
     /// Selected preset per panel (by name / pattern id).
     pub selected: BTreeMap<String, String>,
+    /// The selected row at its observed revision. Ordinal identity is never restored from disk.
+    #[serde(skip)]
+    pub(crate) tool_selection: Option<tool_presets::ToolSelection>,
+    /// The tool preset list as last seen, and how often it changed.
+    #[serde(skip)]
+    pub(crate) tool_rows: tool_presets::ToolRows,
+    /// The tool presets as the Tool Presets panel last drew them.
+    #[serde(skip)]
+    pub(crate) tool_rows_drawn: Option<tool_presets::ToolRows>,
+    /// The row the Tool Presets panel's right-click menu opened on, and [`tool_presets::rows_changes`] at that time.
+    #[serde(skip)]
+    pub(crate) tool_row_menu: Option<(String, u64)>,
     /// The live Gradients panel selection can contain items and folders.
     #[serde(skip)]
     pub(crate) gradient_selection: Option<craft::behavior::Selection<super::preset_browser::PresetKey>>,

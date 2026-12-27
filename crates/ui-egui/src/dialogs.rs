@@ -544,6 +544,14 @@ pub(crate) mod params {
                 let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
                 range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
             }
+            // These filters' alerts carry their name and plain limits, from the rows that were edited last.
+            if let Some(command) = key.as_deref().filter(|command| filter_dialog::words_range_alerts(command)) {
+                let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());
+                if range.is_some() {
+                    let env = craft::ui::runtime::env::Env::of_root(ctx);
+                    range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
+                }
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
@@ -1124,6 +1132,10 @@ mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
 #[cfg(test)]
+mod extrude_radio_buttons_tests;
+#[cfg(test)]
+mod filter_range_alert_tests;
+#[cfg(test)]
 mod new_brush_include_color_row_tests;
 #[cfg(test)]
 mod new_brush_include_pattern_tests;
@@ -1210,7 +1222,11 @@ pub mod filter_dialog;
 pub(super) mod filter_preview_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod filter_preview_worker;
+#[cfg(test)]
+mod filter_reset_tests;
 pub(crate) mod find_replace_ui;
+#[cfg(test)]
+mod flame_type_order_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;
 pub mod gallery_ui;
@@ -1300,6 +1316,8 @@ mod scale_effects_layout_tests;
 #[cfg(test)]
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
+#[cfg(test)]
+mod mezzotint_type_list_tests;
 pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;

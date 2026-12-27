@@ -69,6 +69,9 @@ impl Session {
         if !(params.is_object() || params.is_null()) {
             return Err(EngineError::BadParams { cmd: id.to_string(), msg: "params must be a JSON object".into() });
         }
+        // The params `dispatch` runs with: a clearing command's null is an empty object (#31240).
+        let direct = crate::guide_layout::direct_params(self, id, params);
+        let params = direct.as_ref().unwrap_or(params);
         self.validate_params(id, spec, params)?;
         if id == "layer.new.layer" {
             crate::new_layer::parse(params)?;
@@ -108,6 +111,10 @@ impl Session {
             // Greyed, so automation gets `command_disabled`; the message stays the bare alert text.
             return Err(EngineError::Automation { code: crate::error::AutomationErrorCode::CommandDisabled, message: why.into() });
         }
+        // Ahead of the colour-channel check, which would ask to rasterize a type layer for a filter that is then refused.
+        if let Some(why) = solarize_lab_refusal(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), why.into()));
+        }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -144,6 +151,10 @@ impl Session {
         if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
             crate::filters::empty_layer_refusal(self, &run_params)?;
         }
+        // A Color Halftone radius a smart object refuses likewise (#27337).
+        if id == "filter.pixelate.colorHalftone" && crate::float_cmds::drops_for(self, id) {
+            crate::filters::smart_halftone_refusal(self, id, &run_params)?;
+        }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
         }
@@ -159,6 +170,10 @@ impl Session {
         if id == crate::adjust_cmds::SELECTIVE_COLOR_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::selective_color_refusal(self, &run_params)?;
         }
+        // Crop and Straighten Photos with several layers selected likewise (#29953).
+        if id == "file.automate.cropAndStraightenPhotos" && crate::float_cmds::drops_for(self, id) {
+            crate::photo_cmds::several_layers_refusal(self)?;
+        }
         // Threshold on an empty pixel layer likewise (#26665).
         if id == crate::adjust_cmds::THRESHOLD_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::threshold_refusal(self, &run_params)?;
@@ -166,6 +181,18 @@ impl Session {
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
+        // A place into a document that refuses placing (Indexed Color, Bitmap) must refuse before dispatch drops a
+        // floating selection: dropping it would change pixels and the selection and add a Move step.
+        if matches!(id, "file.placeEmbedded" | "file.placeLinked")
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(reason) = self.active().and_then(|st| crate::file_cmds::place_refusal(&st.doc))
+        {
+            return Err(EngineError::Other(reason.into()));
+        }
+        // A style on fully locked layers likewise (#32107).
+        if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
+            crate::presets::styles::locked_refusal(self, &run_params)?;
         }
         // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
         if id == "image.autoTone" {
@@ -179,6 +206,11 @@ impl Session {
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
         }
+        // Edit Smart Filter on a smart object with Lock All likewise (#31333). Not part of its precondition, so the
+        // filter's dialog still opens.
+        if id == "layer.smartFilter.setParams" && crate::float_cmds::drops_for(self, id) {
+            smart_cmds::filter_edit_refusal(self, &run_params)?;
+        }
         // A document with no room for another channel likewise (#29077).
         if crate::float_cmds::drops_for(self, id) {
             channel_cmds::admit_command(self, id, &run_params)?;
@@ -191,6 +223,12 @@ impl Session {
             admit(self, id, params)?;
         }
         Ok(run_params)
+    }
+
+    /// Whether Solarize (or Last Filter repeating it) on `params`' target is refused for the document's Lab mode, which
+    /// `rasterize_then_filter` asks before it rasterizes or checks locks for a filter that is then refused.
+    pub(crate) fn lab_refuses_solarize(&self, id: &str, params: &Value) -> bool {
+        solarize_lab_refusal(self, id, &channel_cmds::inject_target(self, id, params.clone())).is_some()
     }
 
     /// Is the command currently runnable? (drives menu enablement)
@@ -238,6 +276,9 @@ impl Session {
 
     /// The command's own precondition for a call with `params` (their target filled in).
     fn precondition(&self, spec: &commands::CommandSpec, params: &Value) -> std::result::Result<(), String> {
+        if let Some(why) = solarize_lab_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
         }
@@ -287,6 +328,10 @@ impl Session {
         // asks without params, stays greyed (#14560).
         if spec.id == "layer.new.artboardFromGroup" && params.is_object() {
             return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
+        // Likewise the commands that clear guides in a document without any (#31240).
+        if crate::guide_layout::CLEARING.contains(&spec.id) && params.is_object() && crate::guide_layout::has_guide(self).is_err() {
+            return crate::guide_layout::may_clear_nothing(self, spec.id);
         }
         // Recorded Unlink can be repeated on a single, already-unlinked layer.
         // Keep the menu toggle's two-layer requirement when no state is supplied.
@@ -373,6 +418,10 @@ impl Session {
         // Kana and Roman Italics listing their `layers` are judged on those layers, not on the
         // selection the menu reads (#18312).
         if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
+            return r;
+        }
+        // Reset Paragraph listing its `layers` is judged on those layers, not on the selection the menu reads (#31471).
+        if let Some(r) = crate::type_extra_cmds::reset_paragraph_enabled_with(spec.id, self, params) {
             return r;
         }
         // A type convert command naming its layer is judged on that layer, not on the selection the
@@ -539,7 +588,7 @@ impl Session {
         // Every mutation path (linked-file refresh, transform, place) re-renders smart objects
         // through this entry; the requesting session's authority must reach those renders.
         let _authorization = crate::jobs::render_authorization_scope(self.authorize);
-        let _document = crate::doc_path::scope(self.active().and_then(|d| d.path.as_deref()).map(std::path::Path::new));
+        let _document = crate::doc_path::scope(self.active().and_then(|d| d.link_path()).map(std::path::Path::new));
         photocraft_compose::discard_unreadable_pixel_caches();
         let scratch_generation = photocraft_raster::spill::read_error_generation();
         let restrict = self.color_restrict;
@@ -759,6 +808,18 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// Solarize on a Lab document's colour channels, and Last Filter about to repeat it there: refused as in the reference
+/// (#30264), which would otherwise fold a and b at their middle and shift the colours. A targeted mask, alpha channel or
+/// Quick Mask is filtered as today. Last Filter is judged on the target Solarize gets when it repeats: a shown filter
+/// mask is Solarize's target, but not one Last Filter itself is given.
+fn solarize_lab_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    const SOLARIZE: &str = "filter.stylize.solarize";
+    let lab = s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Lab);
+    let repeats = || crate::filters::last_filter(s).is_some_and(|(last, _)| last == SOLARIZE);
+    let pixels = || channel_cmds::target_of(&channel_cmds::inject_target(s, SOLARIZE, params.clone())) == channel_cmds::Target::Pixels;
+    (lab && (id == SOLARIZE || (id == "filter.lastFilter" && repeats())) && pixels()).then_some("not available in Lab mode")
 }
 
 #[cfg(test)]

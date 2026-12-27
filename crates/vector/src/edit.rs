@@ -331,7 +331,7 @@ pub fn delete_anchor(path: &mut Path, k: [usize; 2]) -> Result<bool, String> {
 }
 
 /// [`delete_anchor`] that also takes the path's only anchor, leaving a path with no subpaths: a
-/// saved path, which Photoshop keeps in the Paths panel empty (#12764).
+/// saved path, which Photoshop keeps in the Paths panel empty (#12764), the Work Path or a shape's path (#33463).
 pub fn delete_anchor_allow_empty(path: &mut Path, [s, k]: [usize; 2]) -> Result<bool, String> {
     knot_mut(path, [s, k])?;
     let sp = path.subpaths.get_mut(s).ok_or_else(|| format!("no subpath {s}"))?;
@@ -350,6 +350,17 @@ pub fn delete_anchor_allow_empty(path: &mut Path, [s, k]: [usize; 2]) -> Result<
     }
     sp.knots.remove(k);
     Ok(false)
+}
+
+/// ⌫ / Delete with the Curvature Pen: [`delete_anchor`], or with `allow_empty` [`delete_anchor_allow_empty`],
+/// then the subpath's smooth knots get their handles solved again, as after [`move_anchors_curvature`], so the
+/// curve closes up over the gap.
+pub fn delete_anchor_curvature(path: &mut Path, [s, k]: [usize; 2], allow_empty: bool) -> Result<bool, String> {
+    let removed = if allow_empty { delete_anchor_allow_empty(path, [s, k])? } else { delete_anchor(path, [s, k])? };
+    if !removed {
+        move_anchors_curvature(path, &[[s, 0]], [0.0, 0.0])?;
+    }
+    Ok(removed)
 }
 
 /// ⌫ / Delete on a selected anchor: removes the knot and the two segments that meet at it, where

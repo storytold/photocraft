@@ -252,6 +252,15 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
 }
 
+/// Layer › Rasterize › Layer reads Layers with several layers selected, also while greyed (#30597).
+fn name_rasterize_layer_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    if app.session.active().is_some_and(|st| st.selected_layers().len() > 1)
+        && let Some(item) = find(rows, "layer.rasterize.layer")
+    {
+        item.label = "Layers".into();
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -327,6 +336,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = "Merge Clipping Mask".into();
     }
+    name_rasterize_layer_row(app, &mut rows);
     // Edit › Fade names the step it fades (#13803).
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
@@ -476,14 +486,23 @@ pub(super) fn shown_path(app: &PhotocraftApp, mut path: Vec<String>) -> Vec<Stri
     path
 }
 
-/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
+/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go, renamed ones show their new name in
+/// place, and saved ratios follow the rest.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let deleted = &app.ui.shell.deleted_pars;
     rows.retain(|r| r.command.id.strip_prefix("view.pixelAspectRatio.").is_none_or(|k| !deleted.iter().any(|d| d == k)));
     let path = ["View", "Pixel Aspect Ratio"];
-    let saved: Vec<Row> = crate::workspace_ui::pixel_aspect_entries(app)
+    let (added, renamed): (Vec<_>, Vec<_>) = crate::workspace_ui::pixel_aspect_entries(app)
         .into_iter()
         .filter(|entry| entry.saved.is_some())
+        .partition(|entry| entry.command.starts_with(crate::workspace_ui::SAVED_PAR));
+    for entry in renamed {
+        if let Some(row) = find(rows, &entry.command) {
+            row.label = entry.label;
+        }
+    }
+    let saved: Vec<Row> = added
+        .into_iter()
         .map(|entry| {
             let mut row = Row::new(&path, entry.command.as_str(), entry.label).enabled(is_live(&entry.command) && is_enabled(app, &entry.command));
             if let Some(chord) = shortcut_of(app, &entry.command, None) {
@@ -717,6 +736,23 @@ fn opentype_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// File › Automate › Generator Plug-Ins is available while its one row, Image Assets, is (#29973), for the native menu as
+/// in [`opentype_submenu_availability`].
+fn generator_submenu_availability(bar: &mut MenuBar) {
+    fn submenu<'a>(nodes: &'a mut [Node], name: &str) -> Option<(&'a mut Vec<Node>, &'a mut bool)> {
+        nodes.iter_mut().find_map(|node| match node {
+            Node::Submenu { label, children, enabled, .. } if label == name => Some((children, enabled)),
+            _ => None,
+        })
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "File") else { return };
+    if let Some((automate, _)) = submenu(&mut menu.children, "Automate")
+        && let Some((rows, enabled)) = submenu(automate, "Generator Plug-Ins")
+    {
+        *enabled = rows.iter().any(|row| matches!(row, Node::Item(item) if item.enabled));
+    }
+}
+
 /// What decides which commands each menu holds beyond the preferences (Edit › Menus' hidden rows, the favourite
 /// themes) and the active document: the state on which [`base_rows`] and [`menu_rows`] add, drop or swap a row. The
 /// menu bar registers every title's commands for the command palette's callout (`commands::holds`) in each pass, open
@@ -759,7 +795,11 @@ fn build(app: &PhotocraftApp) -> Built {
         } else {
             translated_menu_label(lang, &row.command.id, &row.label)
         };
-        let shown = if row.command.id.starts_with("view.pixelAspectRatio.") { crate::workspace_ui::region_par_label(app, &row.label, shown) } else { shown };
+        let shown = if row.command.id.starts_with("view.pixelAspectRatio.") {
+            crate::workspace_ui::shown_par_label(app, &row.command.id, &row.label, shown)
+        } else {
+            shown
+        };
         if shown != row.label {
             row.english = Some(std::mem::replace(&mut row.label, shown));
         }
@@ -779,6 +819,7 @@ fn build(app: &PhotocraftApp) -> Built {
     customization.tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
     opentype_submenu_availability(&mut bar);
+    generator_submenu_availability(&mut bar);
     layer_submenu_availability(app, &mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
