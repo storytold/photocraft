@@ -196,6 +196,77 @@ fn star_drag_previews_the_outline_it_commits() {
     }
 }
 
+/// A click that slips by up to 3 screen pixels makes no frame, whether it ends with a release or Escape; the limit
+/// is the pointer's way on screen (#33942).
+#[test]
+fn a_slipped_click_makes_no_frame() {
+    let cases = [
+        (1.0, 1.0, false, [3., 3.], false),
+        (1.0, 1.0, false, [5., 4.], true),
+        // Long one way only.
+        (1.0, 1.0, false, [20., 2.], true),
+        // 3 screen pixels, whose box rounds to 2 document pixels (4 on screen), and 8.
+        (2.0, 1.0, false, [1.5, 1.5], false),
+        (4.0, 1.0, false, [2., 2.], true),
+        // 3 and 3.5 screen pixels.
+        (0.5, 1.0, false, [6., 6.], false),
+        (0.5, 1.0, false, [7., 7.], false),
+        // A scaled display: the limit is in its own pixels, not in points.
+        (1.0, 2.0, false, [3., 3.], false),
+        (1.0, 2.0, false, [5., 4.], true),
+        // Document pixels shown twice as wide: 6 x 2 screen pixels.
+        (1.0, 1.0, true, [3., 2.], true),
+    ];
+    for (zoom, ppp, wide, [w, h], makes) in cases {
+        for escape in [false, true] {
+            let mut app = app();
+            crate::canvas::testing::shown(&mut app);
+            app.canvas_tools.frames.as_mut().unwrap().pixels_per_point(ppp);
+            if wide {
+                app.ui.view.pixel_aspect = "anamorphic2To1".into();
+                app.ui.view.pixel_aspect_correction = true;
+            }
+            crate::canvas::testing::shown(&mut app);
+            let v = &mut app.ui.views[0];
+            v.zoom = zoom;
+            v.center = [200., 150.];
+            v.clear_pending();
+            let steps = app.session.active().unwrap().history.past_len();
+            crate::canvas::testing::shown(&mut app);
+            assert_eq!((app.current_zoom(), app.canvas_ppp()), (zoom, ppp));
+            let m = egui::Modifiers::NONE;
+            tool_event(&mut app, ToolEvent::Down { x: 200., y: 150., pressure: 1. }, m);
+            tool_event(&mut app, ToolEvent::Move { x: 200. + w, y: 150. + h, pressure: 1. }, m);
+            if escape {
+                crate::canvas::testing::key(&mut app, egui::Key::Escape, m);
+            } else {
+                tool_event(&mut app, ToolEvent::Up { x: 200. + w, y: 150. + h }, m);
+            }
+            let frame = selected(&app).map(|l| l.frame.as_ref().unwrap().transform.m);
+            assert_eq!(frame, makes.then_some([w, 0., 0., h, 200., 150.]), "{w} x {h} at {zoom}, display {ppp}, wide: {wide}, Escape: {escape}");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps + usize::from(makes), "{w} x {h} at {zoom}, display {ppp}, wide: {wide}");
+        }
+    }
+}
+
+/// A view that scrolls under a nearly still pointer draws the frame on: it is no slipped click.
+#[test]
+fn a_view_scrolled_under_the_held_pointer_draws_a_frame() {
+    let mut app = app();
+    crate::canvas::testing::shown(&mut app);
+    let m = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 200., y: 150., pressure: 1. }, m);
+    tool_event(&mut app, ToolEvent::Move { x: 203., y: 153., pressure: 1. }, m);
+    let v = &mut app.ui.views[0];
+    v.center = [v.center[0] + 40., v.center[1] + 30.];
+    v.clear_pending();
+    crate::canvas::testing::shown(&mut app);
+    // The document point now under the pointer, which has not moved on screen.
+    tool_event(&mut app, ToolEvent::Up { x: 243., y: 183. }, m);
+    let size = selected(&app).map(|l| l.frame.as_ref().unwrap().transform.m[0]);
+    assert!(size.is_some_and(|w| w > 20.), "{size:?}");
+}
+
 /// Dragging the Frame-target box's bottom-right corner resizes the frame as one step and creates no layer.
 #[test]
 fn markers_survive_release_and_handles_resize_the_frame_without_creating_another() {
