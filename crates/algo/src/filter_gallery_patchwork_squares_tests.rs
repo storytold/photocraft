@@ -77,6 +77,24 @@ fn a_square_cut_by_the_picture_edge_is_not_darkened() {
 }
 
 #[test]
+fn a_square_cut_by_the_picture_edge_averages_only_the_picture() {
+    // The 3 px strip at the right edge holds two black columns and one white one: its mean is
+    // a third. Repeating the white edge column over the missing 4 px would give about 0.71.
+    let third = 1.0 / 3.0;
+    let out = run(2.0, |x, _| match x {
+        42 | 43 => [0.0, 0.0, 0.0, 1.0],
+        44 => [1.0, 1.0, 1.0, 1.0],
+        _ => [0.5, 0.5, 0.5, 1.0],
+    });
+    // The same picture with the strip filled with its mean has the same grid and variation.
+    let expected = run(2.0, |x, _| if x < 42 { [0.5, 0.5, 0.5, 1.0] } else { [third, third, third, 1.0] });
+    for x in [43, 44] {
+        let (got, want) = (at(&out, x, 3)[0], at(&expected, x, 3)[0]);
+        assert!((got - want).abs() < 0.01, "column {x}: {got} {want}");
+    }
+}
+
+#[test]
 fn transparent_pixels_do_not_darken_a_square() {
     // The layer ends five columns into the 9 px square that starts at column 18.
     let out = run(4.0, |x, _| if x < 23 { [0.5, 0.5, 0.5, 1.0] } else { [0.0; 4] });
