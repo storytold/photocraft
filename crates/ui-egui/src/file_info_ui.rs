@@ -9,7 +9,7 @@ use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Lazy, Props as _, SaveKey, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, CollectionEvent, Lazy, Pad, Props as _, SaveKey, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft::ui::display::Divider;
@@ -19,6 +19,7 @@ use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{DialogFields, FormDialog, Param, ParamKind, ParamRows, set_param_field};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{saved_value, set_saved_value};
+use craft::ui::style::SurfaceKind;
 use craft::ui::text::SelectableText;
 use photocraft_doc::DocId;
 use photocraft_engine::EngineError;
@@ -68,6 +69,25 @@ impl DisplayOrder<String> for Categories {
 }
 
 impl ItemSource<String> for Categories {}
+
+/// Asset tag editing and packet mappings are unmeasured; keep the specified empty row read-only.
+struct AssetTags;
+
+impl DisplayOrder<usize> for AssetTags {
+    fn len(&self) -> usize {
+        1
+    }
+
+    fn key(&self, _: usize) -> usize {
+        0
+    }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        (at == 0).then_some(Cow::Borrowed("—"))
+    }
+}
+
+impl ItemSource<usize> for AssetTags {}
 
 /// The longest Raw Data text shown as one piece, in bytes: common packets fit, so one selection
 /// covers the whole text. A longer one (a big document-ancestors list) is shown in lazy pieces.
@@ -716,6 +736,20 @@ impl StackDialog for FileInfoDialog {
                                 }
                                 "gpsData" => {
                                     ParamRows::new(tl!("GPS Data"), &self.gps_params, Bind::bound(&mut self.gps_fields)).read_only(true).show(ui);
+                                }
+                                "assetTags" => {
+                                    // Give the placeholder a list box even though there is only one row.
+                                    const VISIBLE_ROWS: u16 = 6;
+                                    List::<usize>::new(tl!("Asset Tags"))
+                                        .surface(SurfaceKind::Sunken)
+                                        .pad(Pad::Control)
+                                        .min_rows(VISIBLE_ROWS)
+                                        .max_rows(VISIBLE_ROWS)
+                                        .sizing(Sizing::FillWidth)
+                                        .header(false)
+                                        .select(SelectMode::None)
+                                        .read_only(true)
+                                        .show_items(ui, &AssetTags, &mut |_, _| ListRow::new(tl!("—")));
                                 }
                                 "history" => {
                                     // design: allow[literal-size/points](File Info History's measured scrolling field height)
