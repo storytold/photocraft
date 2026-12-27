@@ -57,6 +57,7 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let Some(action) = AlignAction::from_ref(command) else { return false };
     let Some(id) = command_id(action) else { return false };
+    app.session.record_command_event(id);
     if let Err(e) = app.run(id, json!({})) {
         app.ui.status = e;
     }

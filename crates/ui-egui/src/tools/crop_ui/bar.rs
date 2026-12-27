@@ -55,11 +55,12 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             words.fill_help_content_aware.as_str(),
             words.fill_help_content_aware_text.as_str()
         );
-        let alert = Alert::new(words.fill_help_title.clone(), message);
+        let alert = Alert::new(words.fill_help_title.clone(), message.clone());
         // The alert takes the Escape of the pass it opens in, as an open dialog takes the one that closes it: the
         // canvas, drawn after the bar, would otherwise cancel the pending crop with it.
         if app.framework.dialogs.open_unless_open_in(ui.ctx(), HostedAlert::new(alert)).is_ok() {
             crate::window_keys::take_escape(ui.ctx());
+            crate::menus::development::alert_opened(app, false, Some(words.fill_help_title.as_str()), &message);
         }
     }
     if let Some(entry) = out.invalid_entry {
@@ -67,8 +68,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crate::tools::option_cells::invalid_entry_alert(app, ui, &entry);
     } else if let Some(range) = out.out_of_range {
         let alert = Alert::range(tl!("PhotoCraft").to_owned(), &range, &Env::of(ui));
-        // An `Err` is the alert that was not opened because one is already up.
-        let _ = app.framework.dialogs.open_unless_open(HostedAlert::new(alert));
+        crate::dialogs::alerts::show_unless_open(app, alert, tl!("PhotoCraft"));
     }
 }
 

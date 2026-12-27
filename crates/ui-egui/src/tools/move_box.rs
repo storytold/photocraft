@@ -108,7 +108,7 @@ pub(crate) fn drag_to(app: &mut PhotocraftApp, p: [f64; 2], reposition: bool) ->
     let b = b.clone();
     // Only the box the drag ends with is a step of an action being recorded.
     let steps = app.session.journal.len();
-    let _ = select(app, &b);
+    let _ = crate::menus::development::without_steps(app, |app| select(app, &b));
     app.session.journal.truncate(steps);
     true
 }

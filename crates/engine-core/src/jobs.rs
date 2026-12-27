@@ -661,6 +661,8 @@ struct Running {
     /// by `dispatch`). Applied, its step marks the recording that owns it as automation's,
     /// whoever polls the job then (`actions_cmds::note_step_origin`).
     automation: bool,
+    /// The Plugins › Development recording a person started it in, and what that gets of it once it is applied.
+    recorded_for_development: Option<crate::development_record_cmds::Admitted>,
     pre_selected: Option<Vec<LayerId>>,
     before: crate::actions_record::Before,
     doc: Option<DocId>,
@@ -1038,6 +1040,7 @@ fn new_job<T: Send + 'static>(
         started_in_take: None,
         recorded_by: None,
         automation: false,
+        recorded_for_development: None,
         pre_selected: None,
         before: crate::actions_record::Before::capture(s),
         doc,
@@ -1741,7 +1744,10 @@ impl Session {
     fn start_registered(&mut self, command: &str, params: Value, spawn: bool, register: impl FnOnce(&mut Session) -> Result<Value>) -> Result<Started> {
         let prev_spawn = self.jobs.spawn;
         self.jobs.spawn = spawn;
+        self.begin_recorded_run();
+        let recorded = self.development.admitted();
         let r = register(self);
+        self.end_recorded_command(command);
         self.jobs.spawn = prev_spawn;
         let pending = self.jobs.pending.take();
         match (r, pending) {
@@ -1754,6 +1760,7 @@ impl Session {
                 job.command = command.to_string();
                 job.params = params;
                 job.journal = false;
+                job.recorded_for_development = recorded;
                 let id = job.id;
                 self.jobs.running.push(job);
                 Ok(Started::Job(id))
@@ -2053,6 +2060,7 @@ impl Session {
         // The offer belongs to this one dispatch. Early errors drop it locally, including
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
+        self.begin_recorded_command(id);
         self.sync_scratch_state();
         self.sync_mask_overlays();
         // A refused Exact conversion, Fill, Fill Path or Replace Color must also undo its automatic
@@ -2124,6 +2132,7 @@ impl Session {
             self.vanishing_paste = None;
         }
         self.sync_mask_overlays();
+        self.end_recorded_command(id);
         result
     }
 
@@ -2323,6 +2332,7 @@ impl Session {
                 job.started_in_take = self.recording.target.map(|_| self.recording.take);
                 job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
+                job.recorded_for_development = self.development.admitted();
                 job.pre_selected = pre_selected.clone();
                 job.before = std::mem::take(&mut record_before);
                 let jid = job.id;
@@ -2412,7 +2422,7 @@ impl Session {
                     self.edit_state.fade = fade;
                 }
                 // A plate that was kept before another failed is not a step of the recording.
-                self.journal.truncate(journal_mark);
+                self.rewind_journal(journal_mark);
                 if let Some((idx, automation)) = provenance {
                     let _ = crate::actions_cmds::ActionsExt::actions_mut(self).list.set_automation(idx, automation);
                 }
@@ -2434,7 +2444,10 @@ impl Session {
                 object.remove("coalesce");
             }
         }
-        self.journal.truncate(mark);
+        self.rewind_journal(mark);
+        if crate::actions_record::replayable(&id) {
+            self.note_recorded_step(&id, &params);
+        }
         self.journal.push((id, params));
     }
 
@@ -2561,7 +2574,7 @@ impl Session {
         }
         crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
-            self.journal.truncate(from);
+            self.rewind_journal(from);
         }
         // The edit is committed, so a panic in the journal steps is logged and the step is still
         // journaled with the params the command ran with, not reported as a failed command (#8604).
@@ -2574,6 +2587,9 @@ impl Session {
             let params = if self.recording.target.is_none() { params } else { hooks.recorded(self, id, params, pre_selected) };
             let params = crate::actions_record::recorded_params(self, id, params);
             let params = crate::actions_record::portable(self, id, params, before);
+            if crate::actions_record::replayable(id) {
+                self.note_recorded_step(id, &params);
+            }
             // A step a control client runs while the user records keeps automation's gate.
             for recorded in &hooks.step_recorded {
                 recorded(self, automation, id, &params);
@@ -2609,7 +2625,7 @@ impl Session {
             Err(e) => (JobOutcome::Failed(e.to_string()), Some(e)),
             // The data-sets export stops only between sets, so an `Ok` after a cancel means every file was written.
             Ok(_) if job.ctx.cancelled() && !reports_partial(&job.command) && job.command != "file.export.dataSetsAsFiles" => (JobOutcome::Cancelled, None),
-            Ok(payload) => match self.apply_job(&job, apply, payload) {
+            Ok(payload) => match self.apply_recorded_job(&job, apply, payload) {
                 Ok(mut v) => {
                     // A batch may take its final cancellation snapshot before the worker
                     // finishes. A cancellation accepted during that interval still counts.
@@ -2628,6 +2644,14 @@ impl Session {
         self.end_job_with_error(&job, outcome, error);
         // Its document was left out while it ran.
         self.sync_mask_overlays();
+    }
+
+    /// [`Self::apply_job`], its history change and step written to a running Plugins › Development recording.
+    fn apply_recorded_job(&mut self, job: &Running, apply: Option<Apply>, payload: Payload) -> Result<Value> {
+        self.begin_recorded_job(job.recorded_for_development);
+        let applied = self.apply_job(job, apply, payload);
+        self.end_recorded_command(&job.command);
+        applied
     }
 
     /// Apply a finished job's `payload` on this thread and do the command's bookkeeping, journaling

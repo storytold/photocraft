@@ -1654,9 +1654,9 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
     } else {
         params.to_owned()
     };
-    // These commands return settings, installed-profile or saved preset set paths; they do not
+    // These commands return settings, installed-profile, saved preset set or recording paths; they do not
     // accept a host filesystem path as an automation input.
-    if matches!(id, "prefs.get" | "prefs.reset" | "edit.installedProfiles" | "tool.presets.list") {
+    if matches!(id, "prefs.get" | "prefs.reset" | "edit.installedProfiles" | "tool.presets.list" | "plugin.development.stopRecording") {
         return false;
     }
     // These registry descriptions refer to document vector paths, not host files.

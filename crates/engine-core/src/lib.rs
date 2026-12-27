@@ -106,6 +106,7 @@ pub use cmd::color_cmds;
 pub use cmd::color_to_alpha_cmds;
 pub use cmd::contour_lib_cmds;
 pub use cmd::cutout_cmds;
+pub use cmd::development_record_cmds;
 pub use cmd::distort_cmds;
 pub use cmd::document_preset_cmds;
 pub use cmd::edit_cmds;
@@ -374,6 +375,8 @@ pub struct Session {
     pub file_menu: state::FileMenuState,
     /// Action recording and playback: the recording target, depths and step counters.
     pub recording: ActionRecording,
+    /// Plugins › Development's recording to a JSON file (see [`development_record_cmds`]).
+    pub development: development_record_cmds::DevelopmentRecorder,
     /// Gate for every command the session runs, including the ones a command runs on its own
     /// behalf and `actions.play` steps. Untrusted sessions (MCP, the control channel) install
     /// the same check a top-level request sees. `None` runs everything, which is what a local
@@ -466,6 +469,9 @@ mod box_blur_empty_layer_tests;
 mod clear_guides_greyed_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod development_record_commands_tests;
 #[cfg(test)]
 mod diffuse_lock_transparency_tests;
 #[cfg(test)]

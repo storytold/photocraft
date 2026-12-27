@@ -7,7 +7,7 @@ use craft::draw::ui::{EraserMode, MixerLoad, MixerValues, PaintBar, PaintTool, P
 use craft::theme::Srgba;
 use craft::ui::choice::SwatchImage;
 use craft::ui::contract::{Entry, MemoProps, MemoView, Outbox};
-use craft::ui::dialog::{Alert, HostedAlert};
+use craft::ui::dialog::Alert;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::focus::{self, FocusTarget};
@@ -307,8 +307,7 @@ fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, 
 /// value while one is open adds none.
 fn open_range_alert(app: &mut PhotocraftApp, ui: &egui::Ui, range: &RangeAlert) {
     let alert = Alert::range(tl!("PhotoCraft").to_owned(), range, &Env::of(ui));
-    // An `Err` is the alert that was not opened because one is already up.
-    let _ = app.framework.dialogs.open_unless_open(HostedAlert::new(alert));
+    crate::dialogs::alerts::show_unless_open(app, alert, tl!("PhotoCraft"));
 }
 
 /// The alert for text the Brush's Angle does not take (#17613): a fraction or no number. The
@@ -325,8 +324,7 @@ fn open_invalid_entry_alert(app: &mut PhotocraftApp, ui: &egui::Ui, range: &Rang
         &[("low", end(*range.range.start()).as_str()), ("high", end(*range.range.end()).as_str())],
     );
     let alert = Alert::new(tl!("PhotoCraft").to_owned(), message);
-    // An `Err` is the alert that was not opened because one is already up.
-    let _ = app.framework.dialogs.open_unless_open(HostedAlert::new(alert));
+    crate::dialogs::alerts::show_unless_open(app, alert, tl!("PhotoCraft"));
 }
 
 /// Every input of the paint members' view: what `PaintBar` and the symmetry menu show.

@@ -22,7 +22,7 @@ pub(crate) fn takes_back_stroke(id: &str) -> bool {
 /// a whole; File keeps Open Recent, Close, the plain saves and Exit; Edit keeps Undo (it takes back the last stroke) and
 /// Search; View, Window and Help keep what changes neither the document nor which one is shown. The History commands keep
 /// Undo, the snapshot and History Options ones and Set History Brush Source; those that move through the history, delete
-/// from it or open a document from it are held. Other commands outside the menus run, such as the brush size and hardness steps, except the tool choices (a tool preset too, which switches the
+/// from it or open a document from it are held. So does the Development submenu. Other commands outside the menus run, such as the brush size and hardness steps, except the tool choices (a tool preset too, which switches the
 /// tool), the colour swap and action playback.
 pub(crate) fn available(id: &str) -> bool {
     let Some((menu, item)) = id.split_once('.') else { return true };
@@ -44,7 +44,7 @@ pub(crate) fn available(id: &str) -> bool {
         "help" => !matches!(item, "about" | "systemInfo"),
         "tools" => !["select.", "nextInGroup."].iter().any(|start| item.starts_with(start)) && item != "swapColors",
         "tool" => item != "presets.select",
-        "plugin" => false,
+        "plugin" => item.starts_with("development."),
         "actions" => item != "play",
         "history" => !matches!(item, "redo" | "stepForward" | "stepBackward" | "selectState" | "selectSnapshot" | "deleteState" | "clear" | "newDocument"),
         _ => true,

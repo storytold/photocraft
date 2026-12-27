@@ -204,6 +204,7 @@ fn deselect(app: &mut PhotocraftApp, drop: &[LayerId]) -> Result<(), String> {
 /// Run a deselection without a step in the action being recorded: the filter does it, not the user, and the action may
 /// play without the filter.
 fn unrecorded(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp) -> Result<(), String>) -> Result<(), String> {
+    let run = |app: &mut PhotocraftApp| crate::menus::development::without_steps(app, run);
     let Some(recording) = app.session.recording.target.take() else { return run(app) };
     let steps = app.session.journal.len();
     let done = run(app);

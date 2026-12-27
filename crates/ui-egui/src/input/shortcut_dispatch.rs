@@ -1046,21 +1046,29 @@ pub(crate) fn record_view_commands(app: &mut PhotocraftApp) {
     for fired in std::mem::take(&mut app.framework.delivered) {
         match bridge_of(&fired.command) {
             Some((id, Bridged::View(_))) => {
+                app.session.record_command_event(id);
                 crate::panels::actions::journal_view(app, id, json!({}));
                 record(app.ctx(), id, Outcome::Ran);
             }
-            Some((id, Bridged::ScreenMode(_))) if fired.phase == FirePhase::Press => record(app.ctx(), id, Outcome::Ran),
+            Some((id, Bridged::ScreenMode(_))) if fired.phase == FirePhase::Press => {
+                app.session.record_command_event(id);
+                record(app.ctx(), id, Outcome::Ran);
+            }
             _ => {}
         }
     }
 }
 
 /// Records each chrome toggle a key ran since the last frame as its row of [`RUNTIME_COMMANDS`]: the runtime runs a key's
-/// toggle in its key stage and fires no command for it, and the window's shell hides its panels.
-pub(crate) fn record_chrome_toggles(ctx: &egui::Context, toggles: &[(egui::ViewportId, ChromeToggle)]) {
+/// toggle in its key stage and fires no command for it, and the window's shell hides its panels. `session` is the one to
+/// report them to, unless a client's input did it.
+pub(crate) fn record_chrome_toggles(mut session: Option<&mut photocraft_engine::Session>, ctx: &egui::Context, toggles: &[(egui::ViewportId, ChromeToggle)]) {
     for (_, toggle) in toggles {
         let row = RUNTIME_COMMANDS.iter().find(|(_, bridged)| matches!(bridged, Bridged::Chrome(command) if command.toggle() == *toggle));
         if let Some((id, _)) = row {
+            if let Some(session) = session.as_deref_mut() {
+                session.record_command_event(id);
+            }
             record(ctx, id, Outcome::Ran);
         }
     }
@@ -1438,6 +1446,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             _ => None,
         };
         if let Some((by, shift)) = step {
+            app.session.record_command_event(id);
             app.ui.tool_options.magnetic.step_width(by, shift);
             return;
         }
@@ -1456,10 +1465,12 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         // the path or segment Direct Selection or an anchor tool targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
         if let Some((path, anchors)) = crate::vector_ui::delete_key_deletes_anchors(app) {
+            app.session.record_command_event("path.deleteAnchor");
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
         }
         if let Some((command, params)) = crate::vector_ui::delete_key_edits_path(app) {
+            app.session.record_command_event(command);
             if command == "path.deleteSegment"
                 && let Some(target) = app.ui.direct_selection.target
                 && crate::direct_select::edits::refused(app, target)
@@ -1475,6 +1486,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         // The anchor the Add Anchor Point tool just added, or Convert Point converted, goes with its segments, not
         // the layer (#33039, #33113).
         if let Some((path, anchors)) = crate::direct_select::delete_key_added_anchors(app) {
+            app.session.record_command_event("path.deleteAnchor");
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
         }
@@ -1483,7 +1495,10 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             return;
         }
     }
-    if crate::app::framework::run_command(app, ctx, &f.command) {
+    app.session.offer_command_event(id);
+    let ran = crate::app::framework::run_command(app, ctx, &f.command);
+    app.session.settle_command_event(ran);
+    if ran {
         record(ctx, id, Outcome::Ran);
         return;
     }
@@ -1521,6 +1536,9 @@ fn paste_text_attributes(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     let dry_run = ctx.data(|d| d.get_temp::<bool>(dry_run_id())).unwrap_or(false);
+    if !dry_run {
+        app.session.record_command_event(PASTE_TEXT_ATTRIBUTES);
+    }
     let outcome = match if dry_run { Ok(()) } else { paste_text_attributes_key(app, ctx) } {
         Ok(()) => Outcome::Ran,
         Err(e) => {
@@ -1595,7 +1613,7 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let id = command.id.as_str();
     let action =
         id.starts_with(crate::actions::SHORTCUT_PREFIX).then(|| photocraft_engine::actions_cmds::play_shortcut_row(app.session.actions().list.actions(), id));
-    let command_id = if action.is_some() { "actions.play" } else { id };
+    let command_id = if action.is_some() { "actions.play" } else { crate::menus::development::picked(app, id) };
     // A key saved for an action that was since deleted or renamed names no action.
     let missing = action.is_some_and(|row| row.is_none());
     let action = action.flatten();
@@ -1619,6 +1637,7 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     } else if ctx.data(|d| d.get_temp::<bool>(dry_run_id())).unwrap_or(false) {
         Outcome::Ran
     } else {
+        app.session.record_command_event(command_id);
         let reported = std::cell::Cell::new(false);
         let r = if let Some(row) = action {
             // Use the normal command path: synthetic input and every nested action

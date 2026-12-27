@@ -19,9 +19,20 @@ pub const SMART_OBJECT_HELP: &str = "https://getartcraft.com/docs/photocraft/gui
 /// tools' rasterize question opens with Learn More (#28508).
 pub const TYPE_LAYER_HELP: &str = "https://getartcraft.com/docs/photocraft/guides/paint-on-a-type-layer";
 
-/// Help-menu link commands: (id, url). Labels live in `menus::UI_COMMANDS`.
-pub const COMMANDS: &[(&str, &str)] =
-    &[("help.discord", DISCORD), ("help.website", APP_PAGE), ("help.artcraftWebsite", ARTCRAFT_WEBSITE), ("help.github", GITHUB), ("help.reportIssue", ISSUES)];
+/// Plugins › Development › Create a Plugin… (#30807).
+pub const PLUGIN_GUIDE_COMMAND: &str = "plugin.development.guide";
+/// The guide for plug-in authors, which it opens.
+pub const PLUGIN_GUIDE: &str = "https://github.com/storytold/photocraft/blob/main/docs/plugins.md";
+
+/// Link commands of the menus: (id, url). Labels live in `menus::UI_COMMANDS`.
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("help.discord", DISCORD),
+    ("help.website", APP_PAGE),
+    ("help.artcraftWebsite", ARTCRAFT_WEBSITE),
+    ("help.github", GITHUB),
+    ("help.reportIssue", ISSUES),
+    (PLUGIN_GUIDE_COMMAND, PLUGIN_GUIDE),
+];
 
 pub fn url_for(id: &str) -> Option<&'static str> {
     static URLS: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::OnceLock::new();
