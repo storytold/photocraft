@@ -1015,6 +1015,9 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
 #[path = "crystallize_empty_layer_tests.rs"]
 mod crystallize_empty_layer_tests;
 #[cfg(test)]
+#[path = "shear_empty_layer_tests.rs"]
+mod shear_empty_layer_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
