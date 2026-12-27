@@ -9,7 +9,8 @@
 //! - any other `layer` id becomes the layer's name when the name is unique in the document, and
 //!   `layer.select` always does (selecting is choosing a layer by name, as Photoshop records
 //!   it); an ambiguous name keeps the id, which still replays on the recording document;
-//! - each id in the `layers` of an Artboard edit becomes the name when it is unique among the artboards;
+//! - each id in the `layers` of an Artboard edit becomes the name, with its `occurrence`
+//!   when several artboards share it;
 //! - a mask drop's destination (`layer.layerMask.moveTo`'s `to`) becomes the layer's name, with
 //!   `toOccurrence` when several layers share it;
 //! - a Calculations source or mask in the active document drops its tab index; its layer id becomes
@@ -272,16 +273,19 @@ fn portable_rename_layers(doc: &Document, selected: &[LayerId], params: &mut Val
     *layers = Value::Array(portable);
 }
 
-/// The boards an Artboard edit lists become their names where no other board has them, so the step
-/// finds them on another document. All of them stay listed: a size or background goes to these boards.
+/// The boards an Artboard edit lists become their names, so the step finds them on another document. A name
+/// several boards share gets its `occurrence` among the boards of that name, in document order: an id could
+/// be another board there. All of them stay listed: a size or background goes to these boards.
 fn portable_artboards(doc: &Document, params: &mut Value) {
     let Some(list) = params.get_mut("layers").and_then(Value::as_array_mut) else { return };
     let layers = doc.walk();
-    let names: Vec<&str> = layers.iter().filter(|(_, _, l)| l.artboard().is_some()).map(|(_, _, l)| l.name.as_str()).collect();
     for value in list {
         let Some(layer) = value.as_u64().and_then(|id| doc.layer(LayerId(id))) else { continue };
-        if names.iter().filter(|name| **name == layer.name).count() == 1 {
-            *value = json!(layer.name);
+        let same: Vec<LayerId> = layers.iter().filter(|(_, _, l)| l.artboard().is_some() && l.name == layer.name).map(|(_, _, l)| l.id).collect();
+        match same.iter().position(|id| *id == layer.id) {
+            Some(_) if same.len() == 1 => *value = json!(layer.name),
+            Some(occurrence) => *value = json!({"name": layer.name, "occurrence": occurrence}),
+            None => {}
         }
     }
 }

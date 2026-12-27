@@ -891,7 +891,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 /// undo step, "Edit Artboard" for one board and "Edit Artboards" for several (the options bar with
 /// boards selected). Only `width`, `height`, `background` and `color` apply to several boards; each
 /// board keeps its top-left corner, and an axis without a value keeps its size. A board is listed by
-/// id, or by name as a recorded step names it.
+/// id, or by name as a recorded step names it, with its `occurrence` when several boards share the name.
 fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -900,6 +900,11 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     for v in p.get("layers").and_then(Value::as_array).ok_or_else(not_a_list)? {
         let id = match v {
             Value::String(name) => artboard_named(&d.doc, name).ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\"")))?,
+            Value::Object(o) if o.len() == 2 => {
+                let (name, nth) = o.get("name").and_then(Value::as_str).zip(o.get("occurrence").and_then(Value::as_u64)).ok_or_else(not_a_list)?;
+                let mut same = d.doc.walk().into_iter().map(|(_, _, l)| l).filter(|l| l.artboard().is_some() && l.name == name);
+                same.nth(usize::try_from(nth).unwrap_or(usize::MAX)).map(|l| l.id).ok_or_else(|| bad(cmd, format!("no artboard {nth} named \"{name}\"")))?
+            }
             _ => LayerId(v.as_u64().ok_or_else(not_a_list)?),
         };
         d.doc.layer(id).and_then(Layer::artboard).ok_or_else(|| bad(cmd, format!("layer {} is not an artboard", id.0)))?;
@@ -2099,7 +2104,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.artboard.set",
             "Edit Artboard",
             &[],
-            r##"{"layer":id? (default: the active artboard),"layers":[id|name,…]? (set width, height and background on all listed artboards; layer, x, y, rect, preset and name are refused),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
+            r##"{"layer":id? (default: the active artboard),"layers":[id|name|{"name":str,"occurrence":int},…]? (set width, height and background on all listed artboards; layer, x, y, rect, preset and name are refused),"x":px?,"y":px?,"width":px?,"height":px?,"rect":[x,y,w,h]? (takes precedence over x, y, width and height),"preset":str?,"background":"white|black|transparent|custom|other"?,"color":…?,"name":str?,"moveContents":bool=true,"historyName":"Move"? (x/y only, moving one board with its contents),"recordedPreset":str?,"recordedRect":[top,left,bottom,right]?,"recordedColor":[r,g,b]?,"guideIDs":[int,…]?,"changeSizes":int?,"changeBackground":int?,"backgroundTypeOmitted":bool?} → {layer, rect} or {layers} (recorded fields preserve imported action data and do not resize or move the artboard)"##,
             has_active_artboard,
             set_props
         ),
