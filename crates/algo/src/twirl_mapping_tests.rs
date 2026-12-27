@@ -104,11 +104,15 @@ fn other_places_and_shapes_read_as_measured() {
 
 #[test]
 fn angle_zero_leaves_every_pixel_exactly() {
-    // At this size the way there and back is rounded.
     let area = Rect::new(0, 0, 26, 26);
-    let at = source(area, area, 0.0);
+    let mut surface = Surface::new(PixelFormat::RGBA32F);
     for (x, y) in pixels(area) {
-        assert_eq!(at(x, y), (x as f32, y as f32));
+        // From clear pixels that keep a colour to opaque ones.
+        surface.write_pixel(x, y, &[0.8, x as f32 / 30.0, y as f32 / 30.0, (x + y) as f32 / 50.0]);
+    }
+    let out = apply_tiled(&surface, &FilterParams::Twirl { angle: 0.0 }, area, area, None, 256, Some(area));
+    for (x, y) in pixels(area) {
+        assert_eq!(out.pixel(x, y), surface.pixel(x, y), "({x}, {y})");
     }
 }
 

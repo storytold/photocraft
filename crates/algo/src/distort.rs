@@ -41,6 +41,10 @@ fn ellipse(b: Rect) -> (f32, f32, f32, f32) {
 /// ellipse, and in between by the share measured for #32296. The centre is the middle of the pixel in the middle of the
 /// bounds, and with an even size of the one right and below it, so that pixel stays in place.
 pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
+    // Sampling every pixel at its own place would still round soft colours and drop the colour of clear pixels.
+    if angle == 0.0 {
+        return src.crop(out);
+    }
     let (b, (_, _, hx, hy)) = (ctx.bounds, ellipse(ctx.bounds));
     let middle = |start: i32, size: u32| start as f32 + (size / 2) as f32 + 0.5;
     let (cx, cy) = (middle(b.x0, b.width()), middle(b.y0, b.height()));
@@ -51,8 +55,7 @@ pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
         }
         let (u, v) = ((x - cx) / hx, (y - cy) / hy);
         let r = (u * u + v * v).sqrt();
-        // At angle 0 the way back from `u` and `v` would only add rounding.
-        if r >= 1.0 || a == 0.0 {
+        if r >= 1.0 {
             return (x, y);
         }
         let (s, c) = (a * (1.0 - r).powi(2)).sin_cos();
