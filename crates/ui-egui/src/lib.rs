@@ -1074,6 +1074,8 @@ mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
 mod panel_tab_menu_tests;
 #[cfg(test)]
+mod paragraph_styles_flyout_tests;
+#[cfg(test)]
 mod patch_click_deselects_tests;
 #[cfg(test)]
 mod patch_rasterize_prompt_tests;
@@ -1095,6 +1097,10 @@ mod pencil_pressure_toggles_tests;
 mod per_tool_fill_options_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
+#[cfg(test)]
+mod shape_blur_dialog_ok_tests;
+#[cfg(test)]
+mod shape_blur_reset_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
