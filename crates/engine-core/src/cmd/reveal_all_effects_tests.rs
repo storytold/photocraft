@@ -72,3 +72,38 @@ fn reveal_all_ignores_a_hidden_layers_effects() {
     .unwrap();
     assert_eq!(reveal_all_bounds(doc(&s)), doc(&s).bounds(), "today's behaviour: a hidden layer's effects don't count");
 }
+
+#[test]
+fn reveal_all_ignores_a_stroke_past_the_canvas() {
+    // Only drop shadows are measured (#30430); a stroke crossing the right edge keeps today's behaviour.
+    let mut s = session_with_square_at(false, Rect::new(170, 40, 195, 60));
+    s.execute("layer.layerStyle.stroke", json!({"size": 10, "position": "outside", "color": "#000000", "opacity": 100})).unwrap();
+    assert_eq!(reveal_all_bounds(doc(&s)), doc(&s).bounds());
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("image.revealAll", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history state");
+}
+
+#[test]
+fn reveal_all_ignores_a_clipped_layers_shadow() {
+    // A base inside the canvas, and the shadowed square clipped to it: the base's alpha clips the
+    // shadow in the document, so it does not grow the canvas.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100, "depth": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("base", |doc, a| {
+        doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(100, 20, 190, 90), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("clipped square", |doc, a| {
+        let l = doc.layer_mut(a.unwrap()).unwrap();
+        l.clipped = true;
+        l.surface_mut().unwrap().fill_rect(Rect::new(140, 40, 180, 80), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.dropShadow", json!({"angle": 135, "useGlobalLight": false, "distance": 30, "size": 0, "opacity": 1.0})).unwrap();
+    assert_eq!(reveal_all_bounds(doc(&s)), doc(&s).bounds());
+}

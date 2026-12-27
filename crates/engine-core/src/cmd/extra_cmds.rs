@@ -589,10 +589,10 @@ fn reveal_all_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// The canvas grown to every layer's pixels, and to the effects (a drop shadow) of the visible
+/// The canvas grown to every layer's pixels, and to the drop shadows of the visible
 /// top-level layers that reach past it (#30430): Image › Reveal All's new canvas, and what the
-/// Crop tool shows while a frame is edited. A hidden layer's effects, a group's and the effects of
-/// a group's children don't count.
+/// Crop tool shows while a frame is edited. Other effects, a hidden or clipped layer's
+/// shadow, a group's and those of a group's children don't count.
 pub fn reveal_all_bounds(doc: &Document) -> Rect {
     let canvas = doc.bounds();
     doc.walk().into_iter().fold(canvas, |acc, (path, _, l)| {
@@ -602,19 +602,27 @@ pub fn reveal_all_bounds(doc: &Document) -> Rect {
     })
 }
 
-/// Where a visible layer's effects draw outside `canvas`, measured on the layer rendered alone: the
-/// compositor's bounds for effects are an upper bound (a shadow's reach on every side), not where
-/// the shadow lands. Empty when the layer has no effects past the canvas or can't be rendered.
+/// Where a visible, unclipped layer's drop shadows draw outside `canvas`, measured on the layer
+/// rendered alone with only its drop shadows: the compositor's bounds for effects are an upper bound
+/// (a shadow's reach on every side), not where the shadow lands. Empty when the layer has no drop
+/// shadow past the canvas or can't be rendered. Other effects and a clipped layer's shadow (which
+/// its base clips) keep today's behaviour: #30430 measured only an unclipped layer's drop shadow.
 fn effects_bounds(doc: &Document, l: &Layer, canvas: Rect) -> Rect {
-    if !l.visible || !photocraft_compose::effects::has_effects(l) {
+    if !l.visible || l.clipped {
+        return Rect::EMPTY;
+    }
+    let mut shadowed = l.clone();
+    shadowed.effects.items.retain(|e| matches!(e, photocraft_doc::Effect::DropShadow(_)));
+    shadowed.effects.psd_raw = None;
+    if !photocraft_compose::effects::has_effects(&shadowed) {
         return Rect::EMPTY;
     }
     // Skip the render when even the upper bound stays on the canvas.
-    if photocraft_compose::composite_bounds_uncropped(l, canvas, &doc.global_light).is_none_or(|b| canvas.contains_rect(&b)) {
+    if photocraft_compose::composite_bounds_uncropped(&shadowed, canvas, &doc.global_light).is_none_or(|b| canvas.contains_rect(&b)) {
         return Rect::EMPTY;
     }
     let mut solo = doc.clone();
-    solo.layers = vec![l.clone()].into();
+    solo.layers = vec![shadowed].into();
     let fmt = doc.pixel_format();
     let fmt = photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true);
     match crate::pixels::composite_layers_uncropped(&solo, fmt) {
