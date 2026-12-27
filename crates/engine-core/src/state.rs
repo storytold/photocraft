@@ -54,6 +54,10 @@ pub struct Clip {
     /// from one: Paste into another board of the same document keeps their place on the board
     /// ([`board_shift`](crate::edit_cmds::board_shift), #8788). None outside boards, across several, or for a copied board.
     pub board: Option<(LayerId, Rect)>,
+    /// The canvas the pixels were copied from: Paste in Place into a canvas of another size keeps
+    /// their relative position (#29679). None from another app, a mask, a channel or a document
+    /// with artboards.
+    pub canvas: Option<Rect>,
 }
 
 // ---------------------------------------------------------------------------------------------

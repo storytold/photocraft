@@ -153,7 +153,8 @@ mod render_tests {
         ];
         for single_state in [true, false] {
             for (i, (event, descriptor, id, params)) in cases.iter().enumerate() {
-                let mode = ["rgb", "gray"][(i + usize::from(single_state)) % 2];
+                // Lens Flare is there in RGB documents only (#30719).
+                let mode = if *id == "filter.render.lensFlare" { "rgb" } else { ["rgb", "gray"][(i + usize::from(single_state)) % 2] };
                 let depth = [8, 16, 32][i % 3];
                 // Clouds' contrast grows with the document (#30229): on 8 × 6 px they are nearly flat, and in 8-bit gray,
                 // where these two colours are close, two runs round to the same pixels.
