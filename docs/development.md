@@ -92,6 +92,28 @@ cargo test --doc --workspace               # nextest does not run doctests
 
 [cargo-nextest](https://nexte.st) runs each test in its own process. `.config/nextest.toml` puts the GPU tests (`photocraft-gpu`, and every test in a module named `gpu_tests` or `<name>_gpu_tests`: the tests that build a wgpu device) in a group of at most 4 at a time, because each process opens its own wgpu device and the in-process `gpu_lock()` no longer serializes them. Every other test runs on the CPU canvas at full parallelism, so a new test that needs a device goes in such a module. On a 32-thread Windows machine the full workspace went from 297 s (`cargo test`) to about 120 s (#2204). Ignored tests run with `cargo nextest run --run-ignored only`. The longest sweeps (`photocraft-testkit`'s `Sweep`) run a quarter of their cases, a different quarter each UTC day; `PHOTOCRAFT_FULL_SWEEP=1` runs all of them, and `PHOTOCRAFT_SWEEP_PART=<n>` replays the part a failing run printed. CI runs it with `--profile ci` (fail-fast, a 10-minute hang timeout), plus `cargo test --doc` for the doctests (#6117); `PHOTOCRAFT_FULL_SWEEP=1 cargo test --workspace` stays the final check before a PR.
 
+**Installed fonts.** With plain `cargo test`, set `PHOTOCRAFT_NO_SYSTEM_FONTS=1`:
+
+```sh
+PHOTOCRAFT_NO_SYSTEM_FONTS=1 cargo test -p <crate>
+```
+
+In PowerShell or cmd the variable stays set for the rest of the session, until you remove it:
+
+```powershell
+$env:PHOTOCRAFT_NO_SYSTEM_FONTS = "1"
+cargo test -p <crate>
+Remove-Item Env:PHOTOCRAFT_NO_SYSTEM_FONTS
+```
+
+```bat
+set PHOTOCRAFT_NO_SYSTEM_FONTS=1
+cargo test -p <crate>
+set PHOTOCRAFT_NO_SYSTEM_FONTS=
+```
+
+Without the variable, tests that use the shared text engine scan every font installed on your machine (`photocraft-text`'s own unit tests never do), and Match Font tests compare the text with each one. With a large font library that takes minutes to hours: on a Mac with about 2,450 font faces, four Match Font tests took 40 to 78 minutes each, and about a second together with the variable set. nextest skips the scan by itself (#15377), so CI's nextest runs never scan; the nightly FreeBSD job uses plain `cargo test` and does. Tests that build their own engine with `TextEngine::with_system_fonts` still load installed fonts, with either runner. One `photocraft-engine-core` test, `an_installed_family_is_registered_and_its_type_layers_are_redrawn`, loads them into the shared engine even with the variable set, so in a plain `cargo test` run of that whole crate, tests that run after it see them, Match Font tests included. To avoid that, run only the module you are working on (`cargo test -p photocraft-engine-core <module>::`). Tests that check for an installed font in the shared engine, such as `converting_48_point_arial_uses_its_line_height` (Arial), take their fallback branch when the scan is skipped; to run their installed-font checks, use plain `cargo test` with the variable unset.
+
 ### Long matrix tests and CI timings
 
 Nextest's `SLOW` line at 60 seconds is a progress warning, not a sleep or a failed test.
@@ -170,7 +192,7 @@ git -C ../craft-i18n checkout "$(tr -d '[:space:]' < craft-i18n.rev)"
 CRAFT_I18N_DIR="$PWD/../craft-i18n" cargo run --release -p photocraft
 ```
 
-- Use an absolute path: `crates/ui-egui/build.rs` embeds every locale with a `photocraft.tsv` (and its `common.tsv`) as `CRAFT_I18N`, read through the `craft-i18n` crate (`crates/ui-egui/src/i18n.rs`). Unset, `CRAFT_I18N` is empty and the interface is English only; a bad path is a build warning, or an error with `CRAFT_I18N_REQUIRED=1` (CI and release builds set both, through craft-common-actions' `checkout-craft-i18n`).
+- Use an absolute path: `crates/ui-base/build.rs` embeds every locale with a `photocraft.tsv` (and its `common.tsv`) as `CRAFT_I18N`, read through the `craft-i18n` crate (`crates/ui-base/src/i18n.rs`). Unset, `CRAFT_I18N` is empty and the interface is English only; a bad path is a build warning, or an error with `CRAFT_I18N_REQUIRED=1` (CI and release builds set both, through craft-common-actions' `checkout-craft-i18n`).
 - The web build embeds the same catalogs, raw: they ship inside the gzipped wasm parts (`packaging/web/package.sh`), so only the download grows with them.
 - Tests that need a translation skip with a note when `CRAFT_I18N` is empty; CI builds with it, so they run there.
 - A PR here adds English only; translations are added in craft-i18n and reach PhotoCraft when `craft-i18n.rev` moves (a test keeps both flatpak manifests on the same commit). `cargo xtask i18n-report` lists what each language lacks.
@@ -178,6 +200,17 @@ CRAFT_I18N_DIR="$PWD/../craft-i18n" cargo run --release -p photocraft
 ## One instance per user
 
 On Windows and Linux the first PhotoCraft holds an exclusive lock on `instance.lock` in the config directory (0600 on Unix, narrowed on the next start if an earlier version left it readable; the directory is 0700 when single-instance creates it) and listens on a loopback port named in `instance.json` (with a fresh 256-bit token; the file is 0600 on Unix). Inside a Flatpak it listens on a Unix socket instead, `$XDG_RUNTIME_DIR/app/<app id>/instance.sock` (0600), because Flatpak isolates each sandbox's network namespace, loopback included, unless the app is granted `--share=network`, while that runtime directory is shared by all sandboxes of the app (#1540); the lock, token and protocol are the same. A later launch hands its file arguments there and exits, so files opened from Explorer or a file manager become tabs in the running window (#3708). The primary answers `ok` only once its UI has taken the files; a launch that gets anything else (the primary is starting, hung or closing) keeps retrying the lock for up to 10 s, becoming the primary itself once the old one lets go, and then starts a separate instance, so a file is never acknowledged and lost. When the event loop ends (and before the CPU-compatibility relaunch) the primary refuses new files, removes its `instance.json` (only while it still names this process) and then frees the lock. It applies only with the per-user settings folder: a portable copy (`PhotoCraftData` beside the executable) or `PHOTOCRAFT_CONFIG_DIR` may be shared between users, so those launches run separately. So do `--new-instance` (or `PHOTOCRAFT_NEW_INSTANCE=1`), every `--control` launch, and launches given a per-process option (`--safe-gpu`, `--present-mode`, `--frame-latency`, `--stroke-trace`, `--in-window-menus`, `--automation-*-root`). The CPU-compatibility relaunch is the exception: the `--safe-gpu` it adds itself (it also sets `PHOTOCRAFT_GPU_STARTUP_FAILURE`) doesn't count, so the relaunch takes over as the primary from the launch that failed; a `--safe-gpu` a person passes still runs separately. A `cargo run` while an installed PhotoCraft is running forwards to it: pass `--new-instance` or set `PHOTOCRAFT_CONFIG_DIR`. macOS gets the same behaviour from LaunchServices (`apple_events.rs`). On native Wayland the running window can't bring itself forward (that takes the launcher's `XDG_ACTIVATION_TOKEN`, and winit 0.30 can't activate an existing window with one), so it asks for attention instead and the taskbar highlights it; X11, XWayland and Windows bring it to the front. Code: `apps/photocraft/src/single_instance.rs`.
+
+## Performance reports from users
+
+Ask a user who reports lag for Help › Performance Report… and its saved file. The report (`schema` in the file, layout in `crates/engine/src/perf_report.rs`) has these parts:
+
+- `environment`: version, system, processor, memory, the scratch disk (`paused` means it is full or failing), the settings that differ from the defaults, PhotoCraft and graphics environment variables by name, plug-ins, and the open documents' sizes and layer counts.
+- `application`: the graphics adapter and driver, window and screen size, the brush in use, and the slow frames kept from before the run (what the user actually did when it lagged).
+- `engine`: fixed workloads on a 12 megapixel picture. `machine.oneCore`, `machine.allCores` and `machine.disk` say how fast the computer itself is, so compare the other rows with them before blaming our code.
+- `window`: the running window with a 24 megapixel document, per step. `time` is our work per frame, `betweenFrames` what the user sees, and `stages` where the work went. A long `betweenFrames` with a short `time` means waiting for the graphics driver or the screen.
+
+Nothing is sent, and the report must never identify anyone. A text setting is shown only when `CHOICES` in `perf_report/settings.rs` lists it, and only if its values come from a fixed list. Do not add file, document, layer or preset names, or error texts that quote them.
 
 ## Graphics startup and device loss
 
@@ -222,6 +255,7 @@ A file dragged in from the desktop logs two lines at `info` (`file_open.rs`; fil
 
 | Variable | Effect |
 |---|---|
+| `PHOTOCRAFT_NO_SYSTEM_FONTS=1` | Draw text with the bundled fonts only, not the installed ones (any value counts). `photocraft-cli`'s subcommands that open documents take `--no-system-fonts` for the same |
 | `PHOTOCRAFT_GPU=1` (or `=0`) | Headless CLI: prefer GPU composition and flat export (0 to disable, empty to unset). Explicit `--gpu`/`--no-gpu` CLI flags override this variable. `file.export.quickExport` composites and encodes inside the engine, which has no renderer, so it always runs on the CPU; `run --gpu` prints a one-time warning when a step uses it |
 | `PHOTOCRAFT_CONTROL_PORT` | Same as `--control <port>`; also the port for `photocraft-cli serve --port` and `mcp --bridge` when the flag is absent. Empty is unset |
 | `PHOTOCRAFT_NO_PRINT` | Set to a non-empty value other than `0` (empty counts as unset): `file.print` / `file.printOneCopy` refuse to spool (`dryRun` still works) and `file.print.page` asks no printer driver. CI sets it, with `LPDEST=photocraft-no-such-printer` as a second net; set both when running the panic hunt or fuzzers locally |
@@ -307,12 +341,14 @@ cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name
                                           --cmd filter.blur.gaussianBlur --params '{"radius":3}' --out out.psd
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
-cargo run -p photocraft-cli -- commands --filter blur                    # the command registry
-cargo run -p photocraft-cli -- commands file.automate.photomerge           # parameters for one command ID
+cargo run -p photocraft-cli -- commands                                  # command groups and their most used ids
+cargo run -p photocraft-cli -- commands shape                            # the ids of one group
+cargo run -p photocraft-cli -- commands type.create type.info            # parameters of the commands named
+cargo run -p photocraft-cli -- commands --filter blur                    # search ids, labels and keywords
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
 
-`commands <ID> --json` returns one registry entry as an object. `commands --json` returns an array, with an optional `--filter` for discovery.
+`commands` alone prints a short overview; `--all` lists every command with its label and menu. `commands <ID> --json` returns one registry entry as an object. `commands --json`, and `--json` with a group or several IDs, return an array. `--filter` searches all commands, with or without `--json`, and cannot be combined with IDs or groups.
 
 The Linux AppImage includes the same CLI. Select it with a leading `--cli`:
 
@@ -459,12 +495,12 @@ intents, black point compensation). It ships CC0 built-in profiles, including a 
 
 ## Menu parity
 
-`cargo xtask parity` compares Photoshop's menu tree (`crates/ui-egui/src/menu_catalog.rs`) with
+`cargo xtask parity` compares Photoshop's menu tree (`crates/ui-base/src/menu_catalog.rs`) with
 the live command registry (`menus::is_live`) and rewrites [`docs/parity-checklist.md`](parity-checklist.md). The test
 `parity::tests::parity_does_not_regress` fails if the live count drops below `parity::FLOOR`.
 
 `cargo xtask i18n-report` prints the UI translation coverage for each language in the
-`crates/ui-egui/src/i18n.rs` registry, in stable language-code order, from the craft-i18n checkout
+`crates/ui-base/src/i18n.rs` registry, in stable language-code order, from the craft-i18n checkout
 `CRAFT_I18N_DIR` names (the one the build embeds; without it the report says it was skipped). Its
 English-key set is derived from UI `tl!` literals and `trn` forms, the menu catalog and UI command
 table, and menu command labels in the engine source; each key is looked up as the app does (the
@@ -564,7 +600,7 @@ generated; never edit it by hand.
 
 ```sh
 cargo xtask scorecard            # regenerate docs/scorecard.md
-cargo xtask scorecard --check    # what CI runs: fails if the committed file is stale
+cargo xtask scorecard --check    # fails if the committed file is stale; the CI step only warns
 cargo xtask perf                 # full benchmark run (tens of minutes, release build)
 cargo xtask perf --quick         # small synthetic documents (about a minute once built)
 cargo xtask perf --update-baseline   # also write perf/baseline.json from this run (refused when contended)
@@ -671,7 +707,8 @@ nobody measured on that machine.
 bench `--json` support through `photocraft_testkit::perf::{row, report, write_report}`, then add a
 `[[scenario]]` to `perf/budgets.toml` and run `cargo xtask scorecard`.
 
-**CI.** `ci.yml` runs `cargo xtask scorecard --check`. `perf-nightly.yml` runs `cargo xtask perf`
+**CI.** The gate's `scorecard` step fails when the scorecard can't be generated, and warns when the committed
+file is stale: pull requests that are each current can be stale once merged together. `perf-nightly.yml` runs `cargo xtask perf`
 on a fixed macOS runner every night (and on demand), posts the table as the job summary, uploads
 `results.json`, and fails on a broken budget or regression. It never runs on pull requests: the
 release build of the benches alone takes longer than PR CI should. To give the nightly runner
@@ -752,7 +789,7 @@ except Place, which is a job that `poll_jobs` steps on the UI thread (a *coopera
 ## Indexed Color timings
 
 The stock Indexed Color dialog exposes Matte: None, Foreground Color, Background Color,
-White, Black, 50% Gray, Netscape Gray and Other… (the shared Color Picker). Choosing Other…
+White, Black, 50% Gray, Netscape Gray and Custom… (the shared Color Picker). Choosing Custom…
 opens the picker without replacing the current matte; Cancel leaves that choice unchanged, and
 OK commits the picked `#rrggbb` in document RGB coordinates. Automation accepts `matte` as
 `none`, `foreground`, `background`, `white`, `black`, `gray` (50% Gray, encoded

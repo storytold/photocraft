@@ -1,6 +1,7 @@
 use super::editing::edit_home;
 use super::insertion_style;
-use super::{LayerId, PhotocraftApp, TextLayer, hex, json, text_layer};
+use super::{LayerId, PhotocraftApp, TextLayer, json, text_layer};
+use crate::color_picker_ui::document_color;
 
 /// Representative for the displayed properties: the edit layer, else a selected type layer.
 pub(crate) fn target(app: &PhotocraftApp) -> Option<(u64, Option<[usize; 2]>)> {
@@ -68,7 +69,7 @@ pub(super) fn shown_scale(app: &PhotocraftApp) -> f32 {
 
 /// The styles a new Type-tool layer will receive. Use the same command parameters for the
 /// panels and creation so defaults also survive action recording/replay. The older options-bar
-/// fields remain authoritative, and text colour continues to follow the foreground colour. `o` is
+/// fields remain authoritative, and text colour is [`new_type_color`]. `o` is
 /// the options-bar state to read: today's live one for a panel or a plain gesture, a snapshot taken
 /// when the Paragraph Text Size dialog opened for its OK (#12044).
 pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOptions) -> serde_json::Value {
@@ -93,10 +94,8 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
             p[key] = value.clone();
         }
     }
-    // New text is in the interface language's language unless the tool or the saved default type styles set one
-    // (#20244). Only new layers and the panels' defaults read this: a layer that sets no language keeps none.
+    // New text is in the interface language's language unless the tool sets one (#20244). Only new layers and the panels' defaults read this: a layer that sets no language keeps none.
     if p.get("language").is_none()
-        && app.session.type_defaults.as_ref().is_none_or(|(c, _)| c.language.is_none())
         && let Some(tag) = super::values::locale_language(crate::i18n::current().code())
     {
         p["language"] = json!(tag);
@@ -106,8 +105,34 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
     p["size"] = json!(o.type_size);
     p["align"] = json!(o.type_align);
     p["direction"] = json!(o.type_direction);
-    p["color"] = json!(hex(app.session.tools.foreground));
+    p["color"] = document_color(app.session.active().map(|st| &*st.doc), new_type_color(app, o));
     p
+}
+
+/// The colour of new type: the one a tool preset set (#31825), else the foreground colour.
+pub(crate) fn new_type_color(app: &PhotocraftApp, o: &crate::state::ToolOptions) -> [f32; 4] {
+    let foreground = app.session.tools.foreground;
+    o.type_color.filter(|set| set.foreground == foreground && set.color.iter().all(|v| v.is_finite())).map_or(foreground, |set| set.color)
+}
+
+/// Give new type `color` and leave the foreground colour alone, until the foreground changes.
+pub(crate) fn set_new_type_color(app: &mut PhotocraftApp, color: [f32; 4]) {
+    app.ui.tool_options.type_color = Some(crate::state::TypeColor { color, foreground: app.session.tools.foreground });
+}
+
+/// The foreground colour is the colour of new type again.
+pub(crate) fn forget_new_type_color(app: &mut PhotocraftApp) {
+    if app.ui.tool_options.type_color.is_some() {
+        app.ui.tool_options.type_color = None;
+    }
+}
+
+/// After a command: a changed foreground colour is the colour of new type again, also once the
+/// earlier foreground comes back.
+pub(crate) fn follow_foreground(app: &mut PhotocraftApp) {
+    if app.ui.tool_options.type_color.is_some_and(|set| set.foreground != app.session.tools.foreground) {
+        forget_new_type_color(app);
+    }
 }
 
 /// The `type.create` keys a new Type Mask takes from the document's active text layer (#12077):
@@ -115,8 +140,12 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
 /// type settings instead of the tool's fresh defaults. Measured is only a click (not a paragraph
 /// box) with the Horizontal Type Mask over a horizontal text layer, so any other active layer
 /// gives `None` and today's tool options apply. The colour stays the foreground colour, as the
-/// rest of the create parameters do.
+/// rest of the create parameters do. A type preset chosen since the layer was selected wins over
+/// the layer (#31404).
 pub(super) fn mask_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_json::Value> {
+    if super::chosen_preset::in_force(app) {
+        return None;
+    }
     let st = app.session.active()?;
     let t = text_layer(&st.doc, st.active_layer?)?;
     if t.orientation != photocraft_doc::text::Orientation::Horizontal {
@@ -166,6 +195,36 @@ pub(super) fn type_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
     (point && st.doc.layers.index().parent(id).is_none()).then(|| mask_style_from_active_layer(app)).flatten()
 }
 
+/// Once per frame: the Type tool's stored anti-aliasing method becomes the active text layer's when that layer
+/// becomes active, with any tool, or its method changes (#28616). Leaving the layer keeps the method, and a pick, a
+/// tool preset or a reset stays until the next such change. Measured with one selected horizontal point text layer;
+/// others leave the stored method alone, and so does the working text of an Indexed or Bitmap document.
+pub(crate) fn follow_anti_alias(app: &mut PhotocraftApp) {
+    let active = active_anti_alias(app);
+    if active == app.ui.type_aa_followed {
+        return;
+    }
+    app.ui.type_aa_followed = active;
+    if let Some((_, _, method)) = active
+        && app.ui.tool_options.type_aa != method
+    {
+        app.ui.tool_options.type_aa = method.into();
+    }
+}
+
+/// The layer [`follow_anti_alias`] follows, with its document source and method.
+pub(super) fn active_anti_alias(app: &PhotocraftApp) -> Option<(u64, u64, &'static str)> {
+    let st = app.session.active_tracked()?;
+    let id = st.active_layer.filter(|id| st.selected_layers() == [*id])?;
+    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask && ed.layer == id.0) {
+        return None;
+    }
+    let t = text_layer(&st.doc, id)?;
+    let measured = matches!(t.shape, photocraft_doc::text::TextShape::Point) && t.orientation == photocraft_doc::text::Orientation::Horizontal;
+    (measured && !photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t))
+        .then(|| (st.source(), id.0, photocraft_engine::type_extra_cmds::aa_name(t.antialias)))
+}
+
 /// Style numbers become f32 in the engine. JSON itself permits finite f64 values too large
 /// for that conversion; a hand-edited setting must not inject infinity into a new layer.
 /// Style collections (features, axes, colour) contain only scalar values, so no recursion.
@@ -183,12 +242,22 @@ fn finite_style_value(value: &serde_json::Value) -> bool {
 }
 
 pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
-    let (mut c, mut para) = app.session.type_defaults.clone().unwrap_or_default();
+    default_styles_with(app, photocraft_text::try_shared().is_some())
+}
+
+/// [`default_styles`] with the font as the options name it, not looked up in the shared text engine: for a caller that
+/// reads the other properties and must not be what builds the engine.
+pub(super) fn default_styles_font_as_named(app: &PhotocraftApp) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
+    default_styles_with(app, false)
+}
+
+fn default_styles_with(app: &PhotocraftApp, find_font: bool) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
+    let (mut c, mut para) = <(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>::default();
     let mut p = default_style_params(app, &app.ui.tool_options);
     // The saved panels can appear on the very first frame. Style parsing resolves the named
     // font through shared(), which waits for the font scan; display the saved names meanwhile,
     // and let fonts_ready/axis_sliders expose the font controls when try_shared is ready.
-    if photocraft_text::try_shared().is_none() {
+    if !find_font {
         c.font_family = app.ui.tool_options.type_font.clone();
         c.font_style = app.ui.tool_options.type_style.clone();
         c.postscript_name = None;
@@ -202,6 +271,22 @@ pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::Char
     (c, para)
 }
 
+/// A newly chosen family or style brings its own width and slant, as it does on a layer, so the
+/// `wdth` and `slnt` values kept for new type that it replaces go. They are compared with the
+/// family the tool options hold now: call this before `type_font` takes the chosen family, since
+/// the font pickers set it ahead of applying the choice. Before the font scan ends there are no
+/// axes to read, and the font controls are not shown.
+pub(super) fn drop_replaced_shape_defaults(app: &mut PhotocraftApp, props: &serde_json::Map<String, serde_json::Value>) {
+    if !(props.contains_key("font") || props.contains_key("fontStyle")) || photocraft_text::try_shared().is_none() {
+        return;
+    }
+    let o = &mut app.ui.tool_options;
+    let family = o.type_font.clone();
+    if let Some(axes) = o.type_style_defaults.get_mut("variations").and_then(serde_json::Value::as_object_mut) {
+        photocraft_engine::type_cmds::drop_replaced_shape_axes(&family, &serde_json::Value::Object(props.clone()), axes);
+    }
+}
+
 /// Change tool defaults without creating a document edit. The engine owns the style schema;
 /// keep its property names rather than maintaining another style parser in the shell.
 /// An explicit size also becomes the active document's choice for new horizontal type.
@@ -210,6 +295,7 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
         super::options_bar::remember_size_choice(app, size as f32);
     }
+    drop_replaced_shape_defaults(app, props);
     let o = &mut app.ui.tool_options;
     for (key, value) in props {
         match key.as_str() {
@@ -380,6 +466,8 @@ pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::d
         crate::color_picker_ui::open_for(app, "Color Picker (Text Color)", craft::theme::Srgba::from_rgb_array(rgb), None, target)
     } else if let Some(params) = formatting_params(app) {
         crate::color_picker_ui::open_for_command(app, "Color Picker (Text Color)", rgb, "type.setStyle", params)
+    } else if new_type_color(app, &app.ui.tool_options) != app.session.tools.foreground {
+        crate::color_picker_ui::open_foreground_at(app, rgb)
     } else {
         crate::color_picker_ui::open(app, "foreground")
     }
@@ -389,11 +477,13 @@ pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::d
 /// panels, the Color Picker) recolours them, in the editing session's history step. A Type Mask
 /// edit has no colour: the foreground changes and its characters do not (#12081).
 pub fn foreground_changed(app: &mut PhotocraftApp) {
+    forget_new_type_color(app);
     if !super::options_bar::colour_applies(app) {
         return;
     }
     let Some((layer, Some(range))) = target(app) else { return };
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
-    let p = json!({"layer": layer, "range": range, "color": hex(app.session.tools.foreground), "coalesce": ed.session});
+    let color = document_color(target_doc(app).map(|st| &*st.doc), app.session.tools.foreground);
+    let p = json!({"layer": layer, "range": range, "color": color, "coalesce": ed.session});
     let _ = app.run("type.setStyle", p);
 }

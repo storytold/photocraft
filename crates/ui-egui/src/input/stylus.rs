@@ -5,8 +5,11 @@
 //!
 //! - **Windows**: winit turns `WM_POINTER` pen and touch input into `WindowEvent::Touch` with a
 //!   normalised force (`POINTER_PEN_INFO::pressure / 1024`); egui-winit forwards it as
-//!   `egui::Event::Touch { force }` alongside the emulated pointer. The runtime's pen source reads
-//!   it and gives each pointer move its [`PointerSample`]. winit drops the pen's tilt and
+//!   `egui::Event::Touch { force }` alongside the emulated pointer, with the newest pressure of a
+//!   pen message for every coalesced frame in it. The desktop app's pointer message hook
+//!   (`craft-tablet`) queues one reading per coalesced frame in the [`StylusFeed`], and the runtime
+//!   gives each pointer move of a pass its own [`PointerSample`] (#13590); a touch's force is the
+//!   pressure only of a contact with no pen readings. winit drops the pen's tilt and
 //!   rotation, so those stay 0, and reports pressure 0 (a tap lighter than the pen's first
 //!   pressure level, a stroke's last moves as the pen lifts) as no force, which the runtime reads
 //!   as pressure 0 at a pen's press and as the contact's last force after it (#21432), never as a
@@ -32,6 +35,9 @@
 //!
 //! Automation simulates a pen with `ui.pointer` events carrying `pressure`, `tiltX`, `tiltY`
 //! and `rotation`.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft::behavior::PointerSample;
 use craft::ui::runtime::pen::PenSource;
@@ -101,7 +107,12 @@ impl PenSample {
 /// The pen readings a platform backend writes: the runtime's pen source (`InstallSpec::pen`), which gives each pointer
 /// move the canvas takes its own reading. Cloning shares it.
 #[derive(Clone, Default)]
-pub struct StylusFeed(PenSource);
+pub struct StylusFeed {
+    readings: PenSource,
+    /// A pen has reported since the app started. No platform tells whether a tablet is plugged in, so a pen is
+    /// there from its first reading on (desktop pens report while they hover).
+    seen: Arc<AtomicBool>,
+}
 
 impl std::fmt::Debug for StylusFeed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -123,17 +134,20 @@ impl StylusFeed {
 
     /// The runtime's pen source behind the feed.
     pub(crate) fn source(&self) -> PenSource {
-        self.0.clone()
+        self.readings.clone()
     }
 
     /// Queues one reading in order; `None` = the pen left the tablet (a mouse).
     pub fn set(&self, s: Option<PenSample>) {
-        self.0.set(s.map(|s| s.sanitized().pointer()));
+        if s.is_some() {
+            self.seen.store(true, Ordering::Relaxed);
+        }
+        self.readings.set(s.map(|s| s.sanitized().pointer()));
     }
 
     /// The current reading (`None` = no pen down).
     pub fn get(&self) -> Option<PenSample> {
-        self.0.current().map(PenSample::of_pointer)
+        self.readings.current().map(PenSample::of_pointer)
     }
 }
 
@@ -175,6 +189,9 @@ pub struct Stylus {
     /// Time in milliseconds of each point of the current drag (parallel to its points), from the
     /// pointers' times. Speed spacing, airbrush build-up and smoothing catch-up use it.
     pub(crate) times: Vec<f64>,
+    /// Tilt X, tilt Y where the last stroke ended (0, 0 for a mouse), recorded with `PhotocraftApp::last_stroke_end`
+    /// and read only while that holds a point.
+    pub(crate) stroke_end_tilt: [f32; 2],
 }
 
 impl Default for Stylus {
@@ -202,6 +219,7 @@ impl Stylus {
             pressure_present: Vec::new(),
             rotation_available: Vec::new(),
             times: Vec::new(),
+            stroke_end_tilt: [0.0; 2],
         }
     }
 }
@@ -216,7 +234,18 @@ impl Stylus {
         self.pose = sample.map(PenSample::of_pointer);
         if let Some(p) = self.pose {
             self.peak = self.peak.max(p.pressure);
+            // Automation's simulated pen reaches the app only here; a mouse reads as full pressure with no tilt and
+            // no rotation report, so a pen also shows by a confirmed rotation reading (a zero reading included).
+            // `Some(false)` says only that the producer gave no rotation, which says nothing about a pen.
+            if p.pressure < 1.0 || p.tilt_x != 0.0 || p.tilt_y != 0.0 || p.rotation != 0.0 || p.rotation_available == Some(true) {
+                self.feed.seen.store(true, Ordering::Relaxed);
+            }
         }
+    }
+
+    /// Whether a pen has been used since the app started (hovering included, where the platform reports it).
+    pub(crate) fn pen_seen(&self) -> bool {
+        self.feed.seen.load(Ordering::Relaxed)
     }
 
     /// The current pen sample, `None` for a mouse (and for any pen while Use Tablet Pressure is
@@ -277,7 +306,14 @@ impl Stylus {
                     app.last_stroke_end = None;
                     true
                 }
-                _ => false,
+                // A letter held since the eraser end was down gives back this tool, not the Eraser (#27037).
+                Some(t) => {
+                    if let Some(s) = app.ui.spring.as_mut().filter(|s| s.previous == Tool::Eraser) {
+                        s.previous = t;
+                    }
+                    false
+                }
+                None => false,
             },
             _ => false,
         }
@@ -347,6 +383,15 @@ impl Stylus {
         let s = sample.unwrap_or_default();
         self.stroke.push([s.tilt_x, s.tilt_y, s.rotation]);
         self.times.push(self.time_ms);
+    }
+
+    /// Records the click of a ⇧-click line after [`Self::begin_stroke`]. The line starts at the last stroke's end, with
+    /// the tilt the pen had there, so the tilt runs along it as the pressure does (#28524); rotation stays the click's.
+    pub(crate) fn connect_line(&mut self) {
+        if let Some([tilt_x, tilt_y, _]) = self.stroke.first_mut() {
+            [*tilt_x, *tilt_y] = self.stroke_end_tilt;
+        }
+        self.record_point();
     }
 
     /// Record a point the held pen repeats at `time_ms` (the pose stays the last pointer's).

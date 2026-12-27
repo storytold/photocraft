@@ -6,9 +6,12 @@
 //!
 //! The active document's linked files are compared by size and modification time with what they
 //! were when last seen; the layers of a file whose stamp moved are re-rendered from it, one
-//! Update Modified Content undo step per file. The desktop app takes the stamps every two seconds
-//! and when its window comes back to the front, on a worker thread so a file on a slow network
-//! share never holds up the interface ([`LinkWatchExt::start_link_scan`], [`LinkWatchExt::poll_link_scan`]);
+//! [`UPDATE_SMART_OBJECTS`] undo step per file for every layer that shows it, as the reference
+//! app names it (Update Modified Content run from the menu keeps its own state name, Update
+//! Modified Smart Object). The desktop app
+//! takes the stamps every two seconds and when its window comes back to the front, on a worker
+//! thread so a file on a slow network share never holds up the interface
+//! ([`LinkWatchExt::start_link_scan`], [`LinkWatchExt::poll_link_scan`]);
 //! `layer.smartObjects.updateChanged` takes them on the spot (CLI, agents).
 //!
 //! Stamps are kept per document: one in the background is looked at when it comes to the front.
@@ -34,7 +37,15 @@ use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
 
+/// History label of the update a changed linked file makes by itself (the menu's Update Modified
+/// Content adds "Update Modified Smart Object").
+pub const UPDATE_SMART_OBJECTS: &str = "Update Smart Objects";
+
 pub use crate::state::{LinkScan, Stamp};
+
+/// The record of a file whose layers read different versions of it: no file has this stamp, so it
+/// stays out of date until a layer reads the file again.
+pub(crate) const MIXED_VERSIONS: Stamp = (u64::MAX, 0);
 
 /// Stamps `file`, a linked path resolved by [`crate::doc_path`]; `None` (not looked at, like a
 /// missing file) when it is not followed.
@@ -140,7 +151,7 @@ pub(crate) fn update_changed(s: &mut Session, _: &Value) -> Result<Value> {
 /// [`linked_files`] of `st`'s document with the file each path resolves to, or `None` for a path
 /// that is not followed ([`crate::doc_path`]).
 fn resolved_files(st: &crate::DocState) -> Vec<(String, Option<std::path::PathBuf>, Vec<u64>)> {
-    let document = st.path.as_deref().map(std::path::Path::new);
+    let document = st.link_path().map(std::path::Path::new);
     linked_files(&st.doc)
         .into_iter()
         .map(|(p, ids)| {
@@ -242,7 +253,7 @@ fn note_missing_links(s: &mut Session, doc: u64, now: &[(String, Vec<u64>, Optio
     let open: HashSet<u64> = s.documents().iter().map(|d| d.doc.id.0).collect();
     let mut missing: HashSet<(u64, String)> = s.link_missing.iter().filter(|(d, _)| *d != doc && open.contains(d)).cloned().collect();
     if !cfg!(target_arch = "wasm32") {
-        let document = s.active().and_then(|st| st.path.clone());
+        let document = s.active().and_then(|st| st.link_path().map(str::to_string));
         for (path, _, stamp) in now {
             if stamp.is_none() && crate::doc_path::resolve_in(path, document.as_deref().map(std::path::Path::new)).is_ok() {
                 missing.insert((doc, path.clone()));
@@ -312,7 +323,7 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
         if ids.is_empty() {
             continue;
         }
-        let r = s.edit("Update Modified Content", |d, _| {
+        let r = s.edit(UPDATE_SMART_OBJECTS, |d, _| {
             let mut notes = Vec::new();
             for id in &ids {
                 // Read before the re-render, which draws a copy with an unreadable PSD warp flat (#10518).
@@ -409,7 +420,7 @@ mod tests {
         save(&path, &png(10, 10, "#0000ff"));
         assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": [id]}));
         assert!(is(centre(&s), BLUE), "{:?}", centre(&s));
-        // An Update Modified Content step: undoing it is respected until the file changes again.
+        // An Update Smart Objects step: undoing it is respected until the file changes again.
         assert!(s.undo());
         assert!(is(centre(&s), RED));
         assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": []}));
@@ -572,6 +583,23 @@ mod tests {
         s.saved_to(new.join("doc.pcraft").to_string_lossy().into_owned());
         assert_eq!(s.poll_link_scan().unwrap().unwrap(), json!({"updated": []}));
         assert!(s.missing_links().is_empty());
+    }
+
+    #[test]
+    fn a_pathless_document_with_a_link_base_follows_and_lists_its_relative_links() {
+        // A smart object's contents opened for editing have no file of their own; their relative
+        // links resolve against the file they came from (#12239).
+        let d = dir("link-base");
+        let path = d.join("art.png");
+        std::fs::write(&path, png(10, 10, "#ff0000")).unwrap();
+        let (mut s, _) = placed(&path);
+        s.saved_to(d.join("doc.pcraft").to_string_lossy().into_owned());
+        s.execute("layer.smartObjects.relinkToFile", json!({"path": "art.png"})).unwrap();
+        let st = s.active_mut().unwrap();
+        st.link_base = st.path.take();
+        std::fs::remove_file(&path).unwrap();
+        s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
+        assert_eq!(s.missing_links(), ["art.png".to_string()].into(), "the deleted file is listed through the link base");
     }
 
     #[test]

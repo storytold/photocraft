@@ -112,6 +112,23 @@ fn mouse_is_full_pressure() {
 }
 
 #[test]
+fn a_full_pressure_pen_reading_with_a_rotation_report_counts_as_a_pen() {
+    let mut s = Stylus::default();
+    s.record_pointer(0.0, None);
+    s.record_pointer(1.0, Some(PointerSample::new(1.0)));
+    assert!(!s.pen_seen(), "a mouse's full pressure with no rotation report is no pen");
+    s.record_pointer(2.0, Some(PointerSample::new(1.0).with_rotation(Some(0.0))));
+    assert!(s.pen_seen(), "a simulated pen at full pressure, no tilt, rotation 0 reported");
+}
+
+#[test]
+fn a_full_pressure_reading_without_a_rotation_reading_is_no_pen() {
+    let mut s = Stylus::default();
+    s.record_pointer(0.0, Some(PointerSample::new(1.0).with_rotation(None)));
+    assert!(!s.pen_seen(), "no rotation reading at full pressure and no tilt says nothing about a pen");
+}
+
+#[test]
 fn feed_wins_and_is_sanitized() {
     // A tablet backend's out-of-range values are clamped before any brush sees them.
     let wild = PenSample { rotation_available: None, pressure: 7.0, tilt_x: 120.0, tilt_y: f32::NAN, rotation: -90.0, eraser: false }.sanitized();
@@ -318,4 +335,58 @@ fn pressure_only_unknown_and_confirmed_zero_stay_distinct_in_live_and_recorded_m
         let replay = photocraft_engine::brush_cmds::parse_points(&serde_json::json!({"points": wire}), "paint.mixerBrush").unwrap();
         assert_eq!(replay, vec![live]);
     }
+}
+
+/// One Windows pen stroke as the platform delivers it (#13590): each pass carries several coalesced pen frames. The
+/// windowing layer gives every frame a touch move with the newest pressure of the pen message and an emulated pointer
+/// move, while the pointer hooks queue one tablet reading per frame in the stylus feed. Returns the pressure of each
+/// point of the `paint.stroke` it commits.
+fn windows_pen_stroke(passes: &[&[f32]]) -> Vec<f64> {
+    use crate::canvas::testing::{raw_frame, shown, to_screen};
+    use egui::{Event, PointerButton, TouchDeviceId, TouchId, TouchPhase};
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", serde_json::json!({"width": 400, "height": 100})).unwrap();
+    app.session.execute("layer.new.layer", serde_json::json!({})).unwrap();
+    app.ui.tool = crate::state::Tool::Brush;
+    shown(&mut app);
+    let touch = |phase, pos, force| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(7), phase, pos, force };
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let mut x = 20.0;
+    let first = passes[0][0];
+    let pos = to_screen(&app, [x, 50.0]);
+    app.stylus.feed.set(Some(PenSample { pressure: first, ..Default::default() }));
+    raw_frame(&mut app, vec![touch(TouchPhase::Start, pos, Some(first)), Event::PointerMoved(pos), button(pos, true)]);
+    for frames in passes {
+        let newest = frames.last().copied();
+        let mut events = Vec::new();
+        for &p in *frames {
+            x += 10.0;
+            let pos = to_screen(&app, [x, 50.0]);
+            app.stylus.feed.set(Some(PenSample { pressure: p, ..Default::default() }));
+            events.extend([touch(TouchPhase::Move, pos, newest), Event::PointerMoved(pos)]);
+        }
+        raw_frame(&mut app, events);
+    }
+    let pos = to_screen(&app, [x, 50.0]);
+    raw_frame(&mut app, vec![touch(TouchPhase::End, pos, None), button(pos, false)]);
+    app.stylus.feed.set(None);
+    raw_frame(&mut app, vec![Event::PointerMoved(pos)]);
+    let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").cloned().expect("the pen stroke paints");
+    p["points"].as_array().unwrap().iter().map(|point| point[2].as_f64().unwrap()).collect()
+}
+
+#[test]
+fn coalesced_windows_pen_frames_each_keep_their_own_pressure() {
+    // How many of the points' pressures lie strictly between `from` and `to`.
+    let between = |p: &[f64], from: f64, to: f64| p.iter().filter(|v| (**v - from) * (to - **v) > 1e-3).count();
+    // Pressing harder through one pass of four frames: the pressure rises through the frames' own pressures, as the
+    // pen did, instead of stepping to the pass's newest pressure.
+    let rise = windows_pen_stroke(&[&[0.1], &[0.2, 0.4, 0.6, 0.8]]);
+    assert!(rise.windows(2).all(|w| w[0] <= w[1]), "pressure never falls: {rise:?}");
+    assert!(between(&rise, 0.1, 0.8) >= 3, "each frame of the pass keeps its pressure: {rise:?}");
+    // Lifting through one pass: the stroke tapers over the frames instead of every frame taking the lightest
+    // pressure (the sudden hairline tail).
+    let lift = windows_pen_stroke(&[&[0.8], &[0.8, 0.6, 0.4, 0.2]]);
+    assert!(lift.windows(2).all(|w| w[0] >= w[1]), "pressure never rises: {lift:?}");
+    assert!(between(&lift, 0.8, 0.2) >= 2, "the stroke tapers through the pass: {lift:?}");
 }

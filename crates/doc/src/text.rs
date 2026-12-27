@@ -229,6 +229,19 @@ pub struct ParagraphStyle {
     pub auto_leading: f32,
     pub direction: TextDirection,
     pub hyphenate: bool,
+    /// A word hyphenates when it has more letters than this. The reference shows one less.
+    pub hyphenate_word_size: u32,
+    /// Fewest letters before the hyphen.
+    pub hyphenate_after_first: u32,
+    /// Fewest letters after the hyphen.
+    pub hyphenate_before_last: u32,
+    /// Most lines in a row that end in a hyphen; 0 = no limit.
+    pub hyphenate_limit: u32,
+    /// A word hyphenates only when its line would otherwise be left with more space than this, in
+    /// document pixels at any resolution, as the reference compares it. Unused in justified text.
+    pub hyphenation_zone: f32,
+    /// Whether words that start with a capital hyphenate.
+    pub hyphenate_capitalized: bool,
     /// Applied paragraph style (id in [`crate::TextStyles`]); `None` = Basic Paragraph.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style_sheet: Option<u32>,
@@ -249,6 +262,12 @@ impl Default for ParagraphStyle {
             auto_leading: 1.2,
             direction: TextDirection::Auto,
             hyphenate: false,
+            hyphenate_word_size: 6,
+            hyphenate_after_first: 2,
+            hyphenate_before_last: 2,
+            hyphenate_limit: 0,
+            hyphenation_zone: 36.0,
+            hyphenate_capitalized: true,
             style_sheet: None,
             list: None,
         }
@@ -517,8 +536,9 @@ pub enum DynamicPosition {
 
 /// Dynamic Text settings of a type layer, as a PSD stores them in its type descriptor. The
 /// spacings are the fractions the file holds (1 = 100 %), so they survive a save unchanged.
-/// Nothing lays Circle, Arch or Bow type out yet: a layer keeps the pixels its file has until
-/// it is edited, and one the file has no pixels for is drawn as ordinary type.
+/// The text engine fits Block type to its text box or shape. Nothing lays Circle, Arch or Bow
+/// type out yet: a layer keeps the pixels its file has until it is edited, and one the file has
+/// no pixels for is drawn as ordinary type.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
 pub struct DynamicText {
@@ -542,7 +562,7 @@ impl Default for DynamicText {
 impl DynamicText {
     pub const WORD_SPACING_MIN: f32 = 0.0;
     pub const WORD_SPACING_MAX: f32 = 3.0;
-    pub const LINE_SPACING_MIN: f32 = -0.5;
+    pub const LINE_SPACING_MIN: f32 = 0.0;
     pub const LINE_SPACING_MAX: f32 = 2.0;
 
     /// `layout` with the settings a new conversion gets: 100 % word spacing, 25 % line spacing,

@@ -107,7 +107,9 @@ fn yes_after_another_document_became_active_deletes_nothing() {
     let first = app.session.active_index();
     app.session.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.sync_views();
-    let other = app.run("shape.create", json!({"kind": "rect", "rect": [450, 100, 200, 150], "fill": "#3070c0"})).unwrap()["layer"].as_u64().unwrap();
+    // Straight to the engine: `app.run` refuses edits while the question is open.
+    let other =
+        app.session.execute("shape.create", json!({"kind": "rect", "rect": [450, 100, 200, 150], "fill": "#3070c0"})).unwrap()["layer"].as_u64().unwrap();
     assert_ne!(app.session.active_index(), first, "the new document is active");
     let (before, n) = (shape_path(&mut app, other), steps(&app));
     app.ui.status_error = false;
@@ -120,14 +122,14 @@ fn yes_after_another_document_became_active_deletes_nothing() {
 }
 
 /// The question's knot index belongs to the path as it was asked: an anchor added before the
-/// corner meanwhile (through the control channel; the question is modal on screen) shifts it, so Yes
-/// is refused instead of deleting another anchor.
+/// corner meanwhile (straight through the engine: `app.run` refuses edits while the question is
+/// open) shifts it, so Yes is refused instead of deleting another anchor.
 #[test]
 fn yes_after_the_path_changed_deletes_nothing() {
     let (mut app, shape) = live(Tool::DeleteAnchorPoint);
     click(&mut app, CORNER);
     let id = question(&app).expect("the question");
-    app.run("path.addAnchor", json!({"name": "layer", "layer": shape, "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
+    app.session.execute("path.addAnchor", json!({"name": "layer", "layer": shape, "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
     let (before, n) = (shape_path(&mut app, shape), steps(&app));
     app.ui.status_error = false;
     confirm(&mut app, id);
@@ -182,4 +184,26 @@ fn add_anchor_point_on_a_live_shape_converts_it_without_the_question() {
     assert_eq!(corners(&mut app, shape), 5);
     assert_eq!(info(&mut app, shape)["live"], Value::Null);
     assert_eq!(steps(&app), n + 1);
+}
+
+/// Yes on every anchor of a live shape selected is refused by the engine (a shape keeps an anchor): the refusal shows,
+/// nothing changes, and a ticked "Don't show again" is not kept for it.
+#[test]
+fn yes_to_deleting_every_anchor_of_a_live_shape_is_refused_and_keeps_the_question() {
+    let (mut app, shape) = live(Tool::DirectSelection);
+    for (i, at) in [[450.0, 100.0], [650.0, 100.0], [650.0, 250.0], [450.0, 250.0]].into_iter().enumerate() {
+        let mods = if i == 0 { egui::Modifiers::NONE } else { egui::Modifiers::SHIFT };
+        crate::canvas::testing::click(&mut app, at, mods);
+    }
+    let anchors = app.ui.direct_selection.anchors.clone();
+    assert_eq!(anchors.len(), 4, "every corner is selected");
+    let (before, n) = (info(&mut app, shape), steps(&app));
+    crate::direct_select::edits::delete_anchors(&mut app, crate::direct_select::PathRef::Layer(shape), &anchors, true);
+    let id = question(&app).expect("the question");
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
+    confirm(&mut app, id);
+    assert!(app.ui.status_error, "the refusal is shown: {}", app.ui.status);
+    assert_eq!((info(&mut app, shape), steps(&app)), (before, n), "nothing changed");
+    assert!(!alerts::dismissed(&app, crate::dialogs::live_shape_prompt::PREF), "the refused answer keeps the question");
 }

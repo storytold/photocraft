@@ -153,19 +153,19 @@ fn per_document_show_flags_stay_isolated_in_menus_and_canvas() {
 
     assert_menu_flags(&app, &doc_b_flags, "Doc B active");
     assert_eq!(draw_canvas_colors(&mut app, 1), (true, false, true));
-    assert!(crate::canvas::document_display::ants_shown(&app, 1).is_none());
+    assert!(crate::canvas::document_display::ants_shown(&app, 1, None).is_none());
     assert!(!crate::snap_ui::snap(&app, 1).options().smart_guides);
 
     // Even while Doc B is active, Doc A keeps its own canvas overlays and snapping.
     assert_eq!(draw_canvas_colors(&mut app, 0), (false, true, false));
-    assert!(crate::canvas::document_display::ants_shown(&app, 0).is_some());
+    assert!(crate::canvas::document_display::ants_shown(&app, 0, None).is_some());
     assert!(crate::snap_ui::snap(&app, 0).options().smart_guides);
 
     // Switching to Doc A via Window menu (with no frame in between) immediately restores Doc A's menu state.
     menu(&mut app, "window.document.0");
     assert_menu_flags(&app, &doc_a_flags, "Doc A after Window menu switch");
     assert_eq!(draw_canvas_colors(&mut app, 0), (false, true, false));
-    assert!(crate::canvas::document_display::ants_shown(&app, 0).is_some());
+    assert!(crate::canvas::document_display::ants_shown(&app, 0, None).is_some());
 
     // Reordering documents keeps Show state tied to document identity, not index.
     app.run("document.move", json!({"document": 1, "to": 0})).unwrap();
@@ -233,7 +233,7 @@ fn new_document_uses_fixed_defaults_and_last_set_grid_smart_guides_and_guides() 
     for fixed_key in ["layerEdges", "slices", "selectionEdges", "targetPath"] {
         assert!(saved["show"].get(fixed_key).is_none(), "fixed-default {fixed_key} must not persist: {saved}");
     }
-    assert_eq!(saved["show"]["artboardGuides"], json!(false), "last-set Artboard Guides persists: {saved}");
+    assert_eq!(saved["boardGuides"], json!(false), "last-set Artboard Guides persists: {saved}");
 
     // Close all documents and create Doc C: still takes the last setting.
     for index in [1, 0] {

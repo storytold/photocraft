@@ -269,12 +269,8 @@ impl CanvasTool for RetouchTool<'_> {
             Tool::ObjectSelection => retouch_ui::finish_object_selection(app, start, end, press.modifiers),
             // A click with no drag moves nothing.
             _ if end == start => {}
-            Tool::Patch => {
-                // PLAN: assumed `patch_end(&PatchPress, end, shift) -> [f64; 2]` (tools-w54).
-                let end = retouch_ui::patch_end(&press, end, mods.shift);
-                retouch_ui::finish_patch(app, start, end);
-            }
-            Tool::ContentAwareMove => retouch_ui::finish_content_aware_move(app, start, end),
+            Tool::Patch => retouch_ui::finish_patch(app, start, retouch_ui::patch_end(&press, end, mods.shift)),
+            Tool::ContentAwareMove => retouch_ui::finish_content_aware_move(app, start, retouch_ui::patch_end(&press, end, mods.shift)),
             _ => {}
         });
     }
@@ -332,6 +328,9 @@ impl CanvasTool for RetouchTool<'_> {
         // Red Eye: a small crosshair with an eye to its lower right, hotspot on the cross, no
         // pupil search circle (#12578). Precise Other Cursors and Caps Lock keep the crosshair.
         if self.tool == Tool::RedEye {
+            if self.scope.with_app(|app| crate::canvas::cursor_policy::group_blocks(app, Tool::RedEye)) {
+                return Cursor::System(CursorIcon::NotAllowed);
+            }
             if cx.precise() {
                 return Cursor::Painted(PaintedCursor::Crosshair);
             }
@@ -406,7 +405,7 @@ impl CanvasTool for SourceTool<'_> {
     /// The painting tool's brush cursor with ⌥ held: the tip with its centre mark, or the Healing
     /// Brush's sample target (`cursor_policy::source_target`).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        self.scope.with_app(|app| crate::brush_cursor::cursor(app, cx, false))
+        self.scope.with_app(|app| crate::brush_cursor::cursor(app, cx, None))
     }
 
     fn command_form(&self) -> ToolPath {

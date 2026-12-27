@@ -469,13 +469,17 @@ fn a_tool_key_mid_stroke_paints_what_the_stroke_paints_without_it() {
     ];
     // Each choice, not every mode with every case (#16041): the brush is captured once, at the
     // press, whatever the mode, so History Brush takes every case and each Erase to History mode
-    // one, for its own flags: Brush and Pencil with the sampled tip, Block with smoothing (the only
-    // brush setting Block keeps).
-    let runs = cases.iter().map(|c| ("", c)).chain([("brush", &cases[2]), ("pencil", &cases[2]), ("block", &cases[4])]);
+    // one, for its own flags: Brush and Pencil with the sampled tip, Block below.
+    let runs = cases.iter().map(|c| ("", c)).chain([("brush", &cases[2]), ("pencil", &cases[2])]);
     for (mode, (what, pressed, switched)) in runs {
         let plain = history_stroke_pixels(mode, pressed, None);
         assert!(history_stroke_pixels(mode, pressed, Some(switched)) == plain, "{mode} {what}: the switch changed the stroke");
         // The switched-to brush paints differently, so the comparison means something.
         assert!(history_stroke_pixels(mode, switched, None) != plain, "{mode} {what}: both brushes paint alike");
     }
+    // Block ignores smoothing (#28496; `eraser_block_history_smoothing_tests`), so no case paints
+    // differently for it: it is only held to the key leaving its stroke as it was.
+    let (what, pressed, switched) = &cases[4];
+    let plain = history_stroke_pixels("block", pressed, None);
+    assert!(history_stroke_pixels("block", pressed, Some(switched)) == plain, "block {what}: the switch changed the stroke");
 }

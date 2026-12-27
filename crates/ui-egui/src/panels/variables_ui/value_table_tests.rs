@@ -2,6 +2,7 @@
 
 use super::{Cell, VariablesDialog, data_sets_page, value_summary};
 use crate::PhotocraftApp;
+use craft::ui::dialog::StackDialog as _;
 use egui::accesskit::{Role, SortDirection};
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
@@ -11,6 +12,10 @@ use serde_json::json;
 type PageHarness = Harness<'static, VariablesDialog>;
 
 fn page() -> PageHarness {
+    harness(false)
+}
+
+fn harness(with_tabs: bool) -> PageHarness {
     // The definition order, set order, names and layer labels deliberately differ.
     let state = serde_json::from_value(json!({
         "page": "dataSets", "cur": 0,
@@ -41,7 +46,11 @@ fn page() -> PageHarness {
                 ready = true;
                 return;
             }
-            data_sets_page(ui, &mut dialog.state, &dialog.layers, &mut dialog.table);
+            if with_tabs {
+                let _ = dialog.show(ui, &app.framework.dialogs.stack());
+            } else {
+                data_sets_page(ui, &mut dialog.state, &dialog.layers, &mut dialog.table);
+            }
         },
         dialog,
     );
@@ -80,7 +89,7 @@ fn has_cell(h: &PageHarness, text: &str) -> bool {
 fn sorting_uses_the_displayed_cells_and_never_reorders_saved_values() {
     use SortDirection::{Ascending, Descending};
     let mut h = page();
-    let original = h.state().state.data_sets_params();
+    let original = h.state().state.params();
     assert!(h.query_by_role_and_label(Role::Table, "Data Set Values").is_some());
     assert_eq!(h.query_all_by_role(Role::ColumnHeader).count(), 3);
     sorted(&h, "Name", Ascending, ["Badge", "Photo", "Title"]);
@@ -109,8 +118,35 @@ fn sorting_uses_the_displayed_cells_and_never_reorders_saved_values() {
     h.run_steps(3);
     sorted(&h, "Value", Ascending, ["Title", "Photo", "Badge"]);
     assert!(has_cell(&h, "Alpha") && !has_cell(&h, "Beta"));
-    assert_eq!(h.state().state.data_sets_params(), original);
+    assert_eq!(h.state().state.params(), original);
     sorted(&page(), "Name", Ascending, ["Badge", "Photo", "Title"]);
+}
+
+#[test]
+fn returning_to_data_sets_resets_the_order_but_keeps_the_selected_variable() {
+    use SortDirection::{Ascending, Descending};
+    let mut h = harness(true);
+    h.get_by_role_and_label(Role::ListItem, "Title, Text Replacement").click();
+    h.run_steps(3);
+    click_header(&mut h, "Name");
+    sorted(&h, "Name", Descending, ["Title", "Photo", "Badge"]);
+    h.get_by_role_and_label(Role::Tab, "Define").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Tab, "Data Sets").click();
+    h.run_steps(3);
+    sorted(&h, "Name", Ascending, ["Badge", "Photo", "Title"]);
+    assert_eq!(h.get_by_role_and_label(Role::ListItem, "Title, Text Replacement").accesskit_node().is_selected(), Some(true));
+
+    click_header(&mut h, "Layer");
+    let ctx = egui::Context::default();
+    h.state_mut().set_json_field(&ctx, "page", json!("dataSets")).unwrap();
+    h.run_steps(3);
+    sorted(&h, "Layer", Ascending, ["Photo", "Title", "Badge"]);
+    h.state_mut().set_json_field(&ctx, "page", json!("define")).unwrap();
+    h.state_mut().set_json_field(&ctx, "page", json!("dataSets")).unwrap();
+    h.run_steps(3);
+    sorted(&h, "Name", Ascending, ["Badge", "Photo", "Title"]);
+    assert_eq!(h.state().table.selected.as_deref(), Some("Title"));
 }
 
 fn edit_title(h: &mut PageHarness) {
