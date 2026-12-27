@@ -3374,6 +3374,19 @@ pub(crate) fn preview_document_for_target(
         };
         let index = usize::try_from(params.get("index")?.as_u64()?).ok()?;
         let photocraft_doc::LayerContent::Smart(sm) = &mut proxy.layer_mut(layer)?.content else { return None };
+        // Blending Options shows the stack up to the edited filter: the filters above it are off while its dialog
+        // is open and render again once it closes (#26617).
+        if command == "layer.smartFilter.blendingOptions" {
+            let enabled = sm.filters_enabled;
+            for above in sm.smart_filters.iter_mut().skip(index.saturating_add(1)) {
+                // OK refuses the edit over a visible filter this build cannot render: no preview of an edit OK
+                // will not make, as before the filters above were left out.
+                if enabled && above.visible && photocraft_engine::commands::find(&above.command).is_none() {
+                    return None;
+                }
+                above.visible = false;
+            }
+        }
         // Proxy_document scales the cache, placement and shared mask (#5766). Editing a filter
         // re-renders its source: scale every filter's lengths and the mask's feather as well.
         if run_k > 1 {
