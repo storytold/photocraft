@@ -282,9 +282,13 @@ fn has(entries: &[Value], label: &str) -> bool {
 #[test]
 fn a_drawn_shape_of_several_components_stays_one_shape() {
     let mut h = path_mode(Tool::EllipseShape);
+    // A square with a corner cut out that reaches past it: joined into one component it would cover another
+    // area, so the shape stays two components (the built-in presets all join since #33431).
+    let preset = json!({"name": "Cut Square", "path": "M 0 0 L 60 0 L 60 60 L 0 60 Z ! M 40 40 L 100 40 L 100 100 L 40 100 Z"});
+    h.state_mut().run("shape.presets.new", preset).unwrap();
     let crescent = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
         let app = h.state_mut();
-        app.ui.presets_ui.custom_shape = "Crescent Moon".into();
+        app.ui.presets_ui.custom_shape = "Cut Square".into();
         app.ui.tool = Tool::CustomShape;
         draw(app, [110.0, 20.0], [170.0, 80.0]);
         app.ui.tool = Tool::EllipseShape;
@@ -309,9 +313,11 @@ fn a_drawn_shape_of_several_components_stays_one_shape() {
 #[test]
 fn the_shape_drawn_last_is_kept_per_document_until_undo() {
     let mut h = path_mode(Tool::EllipseShape);
-    for x in [10.0, 70.0, 130.0] {
-        draw(h.state_mut(), [x, 20.0], [x + 50.0, 70.0]);
+    // Apart from each other and from the handles of the path box a press near would drag instead of draw.
+    for from in [10.0, 75.0, 140.0] {
+        draw(h.state_mut(), [from, from], [from + 40.0, from + 40.0]);
     }
+    assert_eq!(h.state().session.active().unwrap().doc.work_path.as_ref().unwrap().subpaths.len(), 3, "three shapes drawn");
     let app = h.state_mut();
     app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
     draw(app, [20.0, 20.0], [80.0, 80.0]);
