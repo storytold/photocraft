@@ -476,14 +476,23 @@ pub(super) fn shown_path(app: &PhotocraftApp, mut path: Vec<String>) -> Vec<Stri
     path
 }
 
-/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
+/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go, renamed ones show their new name in
+/// place, and saved ratios follow the rest.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let deleted = &app.ui.shell.deleted_pars;
     rows.retain(|r| r.command.id.strip_prefix("view.pixelAspectRatio.").is_none_or(|k| !deleted.iter().any(|d| d == k)));
     let path = ["View", "Pixel Aspect Ratio"];
-    let saved: Vec<Row> = crate::workspace_ui::pixel_aspect_entries(app)
+    let (added, renamed): (Vec<_>, Vec<_>) = crate::workspace_ui::pixel_aspect_entries(app)
         .into_iter()
         .filter(|entry| entry.saved.is_some())
+        .partition(|entry| entry.command.starts_with(crate::workspace_ui::SAVED_PAR));
+    for entry in renamed {
+        if let Some(row) = find(rows, &entry.command) {
+            row.label = entry.label;
+        }
+    }
+    let saved: Vec<Row> = added
+        .into_iter()
         .map(|entry| {
             let mut row = Row::new(&path, entry.command.as_str(), entry.label).enabled(is_live(&entry.command) && is_enabled(app, &entry.command));
             if let Some(chord) = shortcut_of(app, &entry.command, None) {
@@ -759,7 +768,11 @@ fn build(app: &PhotocraftApp) -> Built {
         } else {
             translated_menu_label(lang, &row.command.id, &row.label)
         };
-        let shown = if row.command.id.starts_with("view.pixelAspectRatio.") { crate::workspace_ui::region_par_label(app, &row.label, shown) } else { shown };
+        let shown = if row.command.id.starts_with("view.pixelAspectRatio.") {
+            crate::workspace_ui::shown_par_label(app, &row.command.id, &row.label, shown)
+        } else {
+            shown
+        };
         if shown != row.label {
             row.english = Some(std::mem::replace(&mut row.label, shown));
         }

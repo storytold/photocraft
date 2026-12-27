@@ -170,8 +170,8 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
-        Which::Anchors(PathTool::DirectSelection) => {
-            Box::new(DirectSelectionPass { scope, anchors: AnchorTool::new(PathTool::DirectSelection).draft(&mut state.pen) })
+        Which::Anchors(tool @ (PathTool::DirectSelection | PathTool::DeleteAnchor)) => {
+            Box::new(AnchorsPass { scope, tool, anchors: AnchorTool::new(tool).draft(&mut state.pen) })
         }
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
@@ -191,14 +191,16 @@ struct PenPass<'a> {
     pressed: bool,
 }
 
-/// Direct Selection for one pass: the framework's anchor tool, with the cursor it shows off the overlay's parts
-/// replaced by `cursor_policy::direct_selection_cursor` (#13220).
-struct DirectSelectionPass<'a> {
+/// Direct Selection or Delete Anchor Point for one pass: the framework's anchor tool, plus the bare ↩ that puts the
+/// targeted saved path away. Direct Selection's cursor off the overlay's parts is
+/// `cursor_policy::direct_selection_cursor` (#13220).
+struct AnchorsPass<'a> {
     scope: &'a ToolScope<'a>,
+    tool: PathTool,
     anchors: AnchorTool<'a>,
 }
 
-impl CanvasTool for DirectSelectionPass<'_> {
+impl CanvasTool for AnchorsPass<'_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.anchors.each_pass(cx);
     }
@@ -230,6 +232,9 @@ impl CanvasTool for DirectSelectionPass<'_> {
         if !matches!(key, ToolKey::Submit) || cx.mods != Mods::NONE || cx.gesture_id().is_some() {
             return false;
         }
+        if self.tool == PathTool::DeleteAnchor {
+            return self.scope.with_app(put_targeted_path_away);
+        }
         self.scope.with_app(|app| {
             let selection = &app.ui.direct_selection;
             // A transform or an overlay drag owns its confirmation; Enter here only ends an idle anchor selection.
@@ -250,7 +255,10 @@ impl CanvasTool for DirectSelectionPass<'_> {
         self.anchors.paint(draw, cx);
     }
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        crate::canvas::cursor_policy::direct_selection_cursor(cx.mods, cx.precise())
+        match self.tool {
+            PathTool::DirectSelection => crate::canvas::cursor_policy::direct_selection_cursor(cx.mods, cx.precise()),
+            _ => self.anchors.cursor(cx),
+        }
     }
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         self.anchors.takes(button, mods)
@@ -273,6 +281,23 @@ impl CanvasTool for DirectSelectionPass<'_> {
     fn command_form(&self) -> ToolPath {
         self.anchors.command_form()
     }
+}
+
+/// #33466: Delete Anchor Point's bare ↩ deselects the saved path targeted in the Paths panel, with anchors selected or
+/// not: its outline goes, a shown Work Path's too, and no History step is added. With no saved path targeted, the Work
+/// Path and a layer's own path are left alone: not measured. The Paths panel calls it too, for the ↩ its list gets while
+/// it holds the keyboard after a click on the path's row.
+pub(super) fn put_targeted_path_away(app: &mut PhotocraftApp) -> bool {
+    // A path being drawn or a transform owns its confirmation.
+    let drawing = app.ui.pen.as_ref().is_some_and(|pen| !pen.draft.knots.is_empty());
+    let busy = drawing || app.ui.transform.is_some() || app.ui.symmetry_transform.is_some() || app.ui.direct_selection.editing.is_some();
+    if busy || super::selected_saved_path_index(app).is_none() {
+        return false;
+    }
+    let Some(name) = app.ui.selected_path.clone() else { return false };
+    crate::path_components::deselect_components(app);
+    super::path_ops::deselect_loaded_path(app, &name);
+    true
 }
 
 /// #17301: the Pen's bare ↩ with nothing being drawn and the Work Path selected (after Esc ended the path) deselects
