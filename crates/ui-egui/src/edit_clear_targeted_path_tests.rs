@@ -110,6 +110,29 @@ fn cut_and_clear_are_greyed_without_a_selection_until_a_path_is_selected() {
     }
 }
 
+/// #29608: a saved path called "layer" that is gone doesn't count as the active layer's own path.
+#[test]
+fn a_removed_saved_path_called_layer_does_not_keep_cut_enabled() {
+    let mut app = app();
+    app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    // The new vector mask is the Layers panel's target, which keeps both entries live by itself.
+    app.ui.vector_mask_target = false;
+    app.run(
+        "path.set",
+        json!({"name": "layer", "saved": true, "path": {"subpaths": [{"closed": true, "knots": [{"anchor": [5, 5]}, {"anchor": [25, 5]}, {"anchor": [25, 20]}]}]}}),
+    )
+    .unwrap();
+    app.ui.selected_path = Some("layer".into());
+    app.ui.selected_path_saved = true;
+    assert!(crate::menus::is_enabled(&app, "edit.cut"), "the saved path exists");
+    app.run("path.delete", json!({"name": "layer", "saved": true})).unwrap();
+    assert!(!app.path_selected(), "the saved path is gone");
+    assert!(!crate::menus::is_enabled(&app, "edit.cut"), "the saved path is gone");
+    // Not saved: the name is the layer's own path, which the vector mask provides.
+    app.ui.selected_path_saved = false;
+    assert!(crate::menus::is_enabled(&app, "edit.cut"));
+}
+
 #[test]
 fn clear_with_a_selection_empties_the_selected_pixels() {
     let mut app = app();

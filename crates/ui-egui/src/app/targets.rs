@@ -150,7 +150,10 @@ impl PhotocraftApp {
         self.path_document.as_ref().is_some_and(|(id, ..)| *id == st.doc.id)
             && match name {
                 "work" if st.doc.work_path.is_some() => true,
-                "layer" if crate::vector_ui::has_layer_row(&st.doc, st.active_layer) => true,
+                // The selection is a bare name: the Paths panel's flag says whether it is a saved path called "layer" or
+                // the active layer's own path, and each is checked where it lives (#23869).
+                "layer" if self.ui.selected_path_saved => st.doc.paths.iter().any(|path| path.name == "layer"),
+                "layer" => crate::vector_ui::has_layer_row(&st.doc, st.active_layer),
                 name => st.doc.paths.iter().any(|path| path.name == name),
             }
     }
