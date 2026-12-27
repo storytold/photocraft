@@ -28,7 +28,8 @@ pub fn active_path_name(app: &PhotocraftApp) -> Option<String> {
 
 /// Is the active shape layer's own path not selected (#27735)? A Path Selection click on another layer's shape with
 /// Select: Active Layers leaves the layer active, hides its path and greys the menu's path rows. It ends with a press on
-/// the layer's own shape, an edit of the document, or another mode, tool, layer selection or target path.
+/// the layer's own shape (not one that is cancelled), an edit of the document, or another mode, tool, layer selection or
+/// target path.
 pub(crate) fn shape_path_unselected(app: &PhotocraftApp) -> bool {
     app.ui.unselected_shape_path.as_ref().is_some_and(|owner| owner.valid(app))
         && !app.ui.tool_options.path_select_all_layers
@@ -37,7 +38,8 @@ pub(crate) fn shape_path_unselected(app: &PhotocraftApp) -> bool {
         && app.session.active().is_some_and(|st| st.selected_layers().len() == 1)
 }
 
-/// Path Selection's press at `at`: one on the active layer's own shape selects its path again. Whether a click there
+/// Path Selection's press at `at`: one on the active layer's own shape selects its path again (a cancelled press puts
+/// the deselected state back, [`PathSelectionEvent::Cancel`]). Whether a click there
 /// deselects it ([`deselect_shape_path`]): on another layer's shape in the measured case only, with Select: Active
 /// Layers, one selected layer, no other path targeted and no ⇧.
 pub(super) fn press_shape_path(app: &mut PhotocraftApp, at: [f64; 2], tol: f64, shift: bool) -> bool {
@@ -1028,6 +1030,9 @@ pub(crate) enum PathSelectionEvent {
     /// `locked`: ⇧ locked the move ([`path_selection_end`]); Align Edges then keeps a locked axis still.
     /// `dragged`: the pointer travelled a drag's distance at some point, even if it came back to the press.
     Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, locked: bool, owner: Option<super::VectorOwner>, duplicate: bool, dragged: bool },
+    /// The press was cancelled (Esc, a window change) and gets no release: it has no effect, so what its press cleared
+    /// ([`PathSelectionTool::press_restores`]) comes back.
+    Cancel,
 }
 
 /// A Path Selection drag in progress.
@@ -1071,6 +1076,9 @@ pub(crate) struct PathSelectionTool {
     /// Whether the last press, if it ends as a click, deselects the active shape's path (#27735). Kept here and not on the
     /// drag, which is gone when the press and its release come in one pass.
     pub(super) press_deselects: bool,
+    /// The deselected path ([`shape_path_unselected`]) a press on the active shape's own shape cleared, with the
+    /// component selection from before that press, to put back if the press is cancelled (#27735). Dropped by the release.
+    pub(super) press_restores: Option<(crate::direct_select::Owner, crate::direct_select::DirectSelection)>,
 }
 
 impl PathSelectionTool {
@@ -1249,7 +1257,9 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     }
 
     fn cancel(&mut self, _reason: craft::behavior::CancelReason, _cx: &mut craft::ui::canvas::ToolContext<'_>) {
-        self.tool.drag = None;
+        if self.tool.drag.take().is_some() {
+            self.tool.events.push(PathSelectionEvent::Cancel);
+        }
     }
 
     /// #13287: with components of the saved path targeted in the Paths panel selected, a bare Enter deselects the

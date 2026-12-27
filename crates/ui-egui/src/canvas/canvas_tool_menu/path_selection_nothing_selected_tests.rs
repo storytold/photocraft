@@ -111,6 +111,37 @@ fn a_click_on_another_layers_shape_deselects_the_active_shapes_path() {
 }
 
 #[test]
+fn a_cancelled_press_on_the_active_shape_keeps_the_path_deselected() {
+    use crate::canvas::testing;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    for x in [50, 300] {
+        app.run("shape.create", json!({"kind": "rect", "rect": [x, 50, 100, 100], "fill": "#2050c0"})).unwrap();
+    }
+    app.ui.tool = Tool::PathSelection;
+    app.ui.tool_options.path_select_all_layers = false;
+    let shape_2 = app.session.active().unwrap().active_layer.unwrap().0;
+
+    click(&mut app, SHAPE_2);
+    click(&mut app, SHAPE_1);
+    assert!(!outline_shown(&app, shape_2));
+
+    // The press on its own shape shows the outline for the drag, and Esc takes the press back.
+    testing::press(&mut app, SHAPE_2, Modifiers::NONE);
+    testing::move_to(&mut app, [SHAPE_2[0] + 20.0, SHAPE_2[1]], Modifiers::NONE);
+    assert!(outline_shown(&app, shape_2), "the press shows the outline while it lasts");
+    testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+    testing::release(&mut app, [SHAPE_2[0] + 20.0, SHAPE_2[1]], Modifiers::NONE);
+    assert!(!outline_shown(&app, shape_2), "a cancelled press changes nothing: the path stays deselected");
+    assert_eq!(controls_shown(&app), (false, false));
+
+    // A press that is released selects it, as before.
+    click(&mut app, SHAPE_2);
+    assert!(outline_shown(&app, shape_2));
+}
+
+#[test]
 fn a_drag_that_comes_back_to_the_press_is_no_click() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
