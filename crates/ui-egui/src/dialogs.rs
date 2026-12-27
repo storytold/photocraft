@@ -1216,6 +1216,8 @@ pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
 #[cfg(test)]
+mod diffuse_position_tests;
+#[cfg(test)]
 mod diffuse_preview_remembered_tests;
 #[cfg(test)]
 mod discard_close_inactive_tests;
