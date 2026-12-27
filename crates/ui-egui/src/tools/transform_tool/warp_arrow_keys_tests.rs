@@ -254,17 +254,24 @@ fn a_type_layer_moves_and_keeps_its_warp() {
 }
 
 /// Type moves by whole pixels. Over steps between them, as an arrow's are in a turned view, the whole move is rounded,
-/// not each step, and the layer lands where the preview showed it.
+/// not each step: ten right arrows keep to the screen's horizontal, and the layer lands where the preview showed it.
 #[test]
 fn a_type_layer_lands_where_the_preview_showed_its_fractional_steps() {
     let (mut app, _) = type_app();
     let (from, bounds) = (warp_mesh(&app).points[0], layer_bounds(&app));
-    let step = Vec2::from_angle(-20f64.to_radians());
+    // Zoomed, so the key's direction in document space is not one document pixel long by itself.
+    app.ui.views[0].zoom = 4.0;
+    app.ui.views[0].rotation = 20.0;
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+    let view = app.ui.views[0].canvas_view(rect, 1.0, false, 1.0);
+    let step = crate::transform_tool::nudge_step(view.unmap_vec(egui::vec2(1.0, 0.0)), false).unwrap();
     for _ in 0..10 {
         nudge(&mut app, step.x, step.y);
     }
     let by = warp_mesh(&app).points[0] - from;
-    assert!((by - 10.0 * step).hypot() < 1.0, "ten steps of {step:?} show {by:?}");
+    assert!((by.hypot() - 10.0).abs() < 1.0, "ten one-pixel steps of {step:?} show {by:?}");
+    let shown = view.map_vec(by);
+    assert!(shown.x > 0.0 && shown.y.abs() < 0.1 * shown.x, "right arrows show {shown:?} on the screen");
     commit(&mut app);
     let after = layer_bounds(&app);
     let landed = (f64::from(after.x0 - bounds.x0), f64::from(after.y0 - bounds.y0));
