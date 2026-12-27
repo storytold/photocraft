@@ -22,9 +22,10 @@ fn insert_dollar(h: &mut H, anchor: usize, caret: usize) {
     (ed.anchor, ed.caret) = (anchor, caret);
     // Longer than the double-click delay, so that the clicks don't add up with those of the glyph before.
     h.run_steps(40);
-    // The grid's cell; the recent row above it shows the glyph as well once it was used.
+    // The grid's cell; the recent row above it shows the glyph as well once it was used, and so does the tooltip.
     // Off the middle, which the corner button of a cell with alternates covers.
-    let at = h.get_all_by_label("$, U+0024").last().expect("the panel lists the glyph").rect().lerp_inside(egui::vec2(0.1, 0.9));
+    let cells = h.get_all_by_role_and_label(egui::accesskit::Role::ListItem, "$, U+0024");
+    let at = cells.last().expect("the panel lists the glyph").rect().lerp_inside(egui::vec2(0.1, 0.9));
     h.hover_at(at);
     h.run_steps(1);
     for pressed in [true, false, true, false] {

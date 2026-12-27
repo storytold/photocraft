@@ -131,7 +131,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 /// Whether a glyph in the font `family` and `style` must bring it along (#30288). Not where the text has that font: the
 /// glyph takes it with its other settings (a weight slider value). Nor over a selection with several fonts, where a
-/// glyph in the panel's font takes the first one; a `recent` glyph keeps its own there (#30286).
+/// glyph in the panel's font takes the first one; a `recent` glyph keeps its own there where it differs (#30286).
 fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str), recent: bool) -> bool {
     let Some(text) = type_tool::target_text(app) else { return false };
     let len = text.text.len();
@@ -149,7 +149,7 @@ fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str), recent: bool)
     let is = |font: &(String, String)| (font.0.as_str(), font.1.as_str()) == (family, style);
     let Some(first) = fonts.next() else { return false };
     let several = fonts.any(|other| other != first);
-    if several { recent || !is(&face(app)) } else { !is(&first) }
+    if several && !recent { !is(&face(app)) } else { !is(&first) }
 }
 
 /// Inserts `g` into the type being edited, replacing the selection, in `font` where [`brings_font`] says so (a family
