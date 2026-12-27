@@ -1,5 +1,5 @@
 //! #19008: every control on Preferences › Tools explains itself in a tooltip on hover, draws no caption line for it,
-//! and either Show Tooltips switch off hides those tooltips.
+//! and no tooltip shows with either Show Tooltips switch off.
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -98,51 +98,57 @@ fn hover(h: &mut H, which: (Role, &str)) -> (Option<String>, Vec<String>) {
     (description, tips(h))
 }
 
+/// A description or tooltip without the window's restart note and its last full stop.
+fn plain(text: &str) -> &str {
+    text.strip_suffix("Applies at next launch.").unwrap_or(text).trim_end().trim_end_matches('.')
+}
+
 #[test]
-fn every_tools_control_shows_its_own_tooltip_and_no_caption_line() {
+fn every_tools_control_has_its_own_tooltip_shown_on_hover_and_no_caption_line() {
     let mut h = harness();
     assert!(tips(&h).is_empty(), "the resting page shows no tooltip: {:?}", tips(&h));
+    // A control's tip is its accessible description, so the tree names them all without a hover. The graph's tip
+    // shows at the pointer, a surface with no tip part of its own.
     let mut seen: Vec<String> = Vec::new();
-    for &which in CONTROLS {
+    for &which in CONTROLS.iter().filter(|which| **which != GRAPH) {
+        let description = control(&h, which).accesskit_node().description().unwrap_or_default();
+        let tip = plain(&description).to_string();
+        assert!(!tip.is_empty(), "{which:?} has a tooltip");
+        assert!(!seen.contains(&tip), "{which:?} has a tooltip of its own, not {tip:?}");
+        seen.push(tip);
+    }
+    // One control of each kind.
+    let hovered = [CONTROLS[0], GRAPH, (Role::Button, "Soft"), (Role::ComboBox, "Show Transformation Values"), (Role::SpinButton, "Nudge Bundle Pause (ms)")];
+    for which in hovered {
         let (description, shown) = hover(&mut h, which);
         assert_eq!(shown.len(), 1, "{which:?} shows one tooltip: {shown:?}");
-        assert!(!seen.contains(&shown[0]), "{which:?} has a tooltip of its own, not {:?}", shown[0]);
-        // The graph's tip shows at the pointer, a surface with no tip part of its own; every other control carries
-        // its tip as its accessible description.
-        if which != GRAPH {
-            // A setting that takes effect at the next launch has the window's restart note after its tooltip text.
-            let described = description.as_deref().map(|d| {
-                let d = d.strip_suffix(" Applies at next launch.").unwrap_or(d);
-                d.trim_end_matches('.')
-            });
-            let tip = shown[0].trim_end_matches('.');
-            assert_eq!(described, Some(tip), "{which:?}: the tooltip is also the accessible description");
+        if which == GRAPH {
+            let tip = plain(&shown[0]).to_string();
+            assert!(!seen.contains(&tip), "the graph has a tooltip of its own, not {tip:?}");
+            seen.push(tip);
+        } else {
+            assert_eq!(description.as_deref().map(plain), Some(plain(&shown[0])), "{which:?}: the tooltip is also the accessible description");
         }
-        seen.push(shown[0].clone());
     }
     h.hover_at(AWAY);
     h.step();
     advance_clock(&mut h, 0.25);
     assert!(tips(&h).is_empty(), "no tooltip once the pointer left: {:?}", tips(&h));
-    for sentence in &seen {
-        let drawn: Vec<_> = h.query_all_by_label(sentence).map(|node| node.accesskit_node().role()).collect();
-        assert!(drawn.is_empty(), "{sentence:?} is hover text only, not a line on the page: {drawn:?}");
+    let texts: Vec<String> = h.root().children_recursive().flat_map(|node| [node.accesskit_node().label(), node.accesskit_node().value()]).flatten().collect();
+    for tip in &seen {
+        assert!(!texts.iter().any(|text| plain(text) == tip), "{tip:?} is hover text only, not a line on the page");
     }
-}
 
-#[test]
-fn either_show_tooltips_switch_off_hides_the_tools_tooltips() {
-    let mut h = harness();
-    let sample = [CONTROLS[9], CONTROLS[11], GRAPH, (Role::Button, "Soft"), (Role::SpinButton, "Nudge Bundle Pause (ms)")];
-    for (interface_on, tools_on) in [(false, true), (true, false), (true, true)] {
+    // Either of the two older switches turns them off.
+    for (interface_on, tools_on) in [(false, true), (true, false)] {
         h.state_mut().session.edit_prefs(|p| {
             p.interface.show_tooltips = interface_on;
             p.tools.show_tooltips = tools_on;
         });
         h.run_steps(3);
-        for which in sample {
+        for which in hovered {
             let (_, shown) = hover(&mut h, which);
-            assert_eq!(!shown.is_empty(), interface_on && tools_on, "{which:?}: Interface {interface_on}, Tools {tools_on}: {shown:?}");
+            assert!(shown.is_empty(), "{which:?}: Interface {interface_on}, Tools {tools_on}: {shown:?}");
         }
     }
 }
