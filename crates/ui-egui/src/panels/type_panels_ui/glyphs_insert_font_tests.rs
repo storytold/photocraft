@@ -144,3 +144,22 @@ fn a_glyph_is_refused_while_the_edit_is_in_another_document() {
     assert_eq!(layer_runs(&app, layer).len(), 1);
     assert_eq!(app.ui.text_edit.as_ref().map(|ed| ed.caret), Some(2), "the edit's caret stays");
 }
+
+/// The names a font has can change between two lookups (the font engine busy, then free): the panel's font and the
+/// caret's are compared on the first answer.
+#[test]
+fn a_font_is_named_once_for_the_comparison() {
+    let mut asked = 0;
+    let mut name = super::resolved_once(|st: &CharStyle| {
+        asked += 1;
+        (st.font_family.clone(), format!("answer {asked}"))
+    });
+    let named = CharStyle { font_family: "Inter".into(), postscript_name: Some("Inter-Bold".into()), ..Default::default() };
+    // What a text style says besides its font does not tell fonts apart.
+    let bigger = CharStyle { size_pt: 99.0, ..named.clone() };
+    let other = CharStyle { postscript_name: None, ..named.clone() };
+    let first = name(&named);
+    assert_eq!(name(&bigger), first);
+    assert_eq!(name(&named), first);
+    assert_ne!(name(&other), first);
+}

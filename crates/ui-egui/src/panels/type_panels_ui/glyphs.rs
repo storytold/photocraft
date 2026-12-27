@@ -95,13 +95,18 @@ fn font_of(st: &photocraft_doc::text::CharStyle) -> (String, String) {
 /// caret or the selection's start, else the first one of the type layer a choice would change, else the Type tool's.
 /// The style is the face's own name, never translated: a choice hands it to the engine.
 fn face(app: &PhotocraftApp) -> (String, String) {
+    face_named(app, &mut font_of)
+}
+
+/// [`face`], with `name` giving the family and style a text style has.
+fn face_named(app: &PhotocraftApp, name: &mut impl FnMut(&photocraft_doc::text::CharStyle) -> (String, String)) -> (String, String) {
     if let (Some(ed), Some((session, face))) = (&app.ui.text_edit, &app.ui.type_panels.glyph_edit_face)
         && ed.session == *session
     {
         return face.clone();
     }
     if let Some((st, _)) = type_tool::styles_at(app) {
-        return font_of(&st);
+        return name(&st);
     }
     let or = |name: &str, default: &str| if name.is_empty() { default.to_string() } else { name.to_string() };
     let tool = &app.ui.tool_options;
@@ -190,9 +195,27 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// Whether a glyph in the font `family` and `style` must bring it along (#30288). Not where the text has that font: the
 /// glyph takes it with its other settings (a weight slider value). Nor over a selection with several fonts, where it
 /// takes the first one.
-fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str)) -> bool {
-    let mut fonts = styles_replaced(app).into_iter().map(|st| font_of(&st));
+fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str), name: &mut impl FnMut(&photocraft_doc::text::CharStyle) -> (String, String)) -> bool {
+    let mut fonts = styles_replaced(app).into_iter().map(|st| name(&st));
     fonts.next().is_some_and(|first| (first.0.as_str(), first.1.as_str()) != (family, style) && fonts.all(|other| other == first))
+}
+
+/// `name`, asked once for each font: the same family, face name, PostScript name and slant give the one answer it gave
+/// first (what [`font_of`] reads of a style is only these four).
+fn resolved_once(
+    mut name: impl FnMut(&photocraft_doc::text::CharStyle) -> (String, String),
+) -> impl FnMut(&photocraft_doc::text::CharStyle) -> (String, String) {
+    type Key = (String, String, Option<String>, bool);
+    let mut seen: Vec<(Key, (String, String))> = Vec::new();
+    move |st| {
+        let key = (st.font_family.clone(), st.font_style.clone(), st.postscript_name.clone(), st.italic);
+        if let Some((_, known)) = seen.iter().find(|(k, _)| *k == key) {
+            return known.clone();
+        }
+        let known = name(st);
+        seen.push((key, known.clone()));
+        known
+    }
 }
 
 /// The styles of the runs a glyph inserted now replaces: those of the selection; at a caret the one before it, at the
@@ -223,8 +246,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     if type_tool::edit_is_elsewhere(app) {
         return false;
     }
-    let (family, style) = face(app);
-    let brings_font = brings_font(app, (&family, &style));
+    // One resolution per font: the style names depend on whether the font engine is free, which can change in between.
+    let mut name = resolved_once(font_of);
+    let (family, style) = face_named(app, &mut name);
+    let brings_font = brings_font(app, (&family, &style), &mut name);
     let settings = type_tool::insertion_style::pending_settings(app);
     let mut p = if let Some(ed) = app.ui.text_edit.clone() {
         let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
