@@ -1578,6 +1578,26 @@ fn a_stored_crystallize_size_out_of_range_previews_as_the_size_it_runs() {
     assert_eq!((scaled(1000.0, 4), scaled(12.4, 3), scaled(10.0, 1)), (75.0, 4.0, 10.0));
 }
 
+/// #27718: a scripted size out of 3 to 300 is stored as the size that ran, so the smart filter's dialog opens at it.
+#[test]
+fn a_scripted_crystallize_size_out_of_range_reopens_at_the_size_it_ran() {
+    for (given, ran) in [(1000, 300.0), (-5, 3.0)] {
+        let mut app = new_app();
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"contents": "black"})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.session.execute("filter.pixelate.crystallize", json!({"cellSize": given})).unwrap();
+        let st = app.session.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        let photocraft_doc::LayerContent::Smart(sm) = st.doc.layer(layer).unwrap().content.clone() else { panic!("a smart object") };
+        let ctx = app.ctx().clone();
+        crate::smart_ui::open_editor(&mut app, &ctx, layer.0, &sm, 0);
+        let id = top_dialog(&app);
+        assert_eq!(field_json(&app, id, "cellSize").as_f64(), Some(ran), "{given}");
+    }
+}
+
 /// #27718: where a full-size preview freezes the page (the web build), a Crystallize size with no divisor above 1
 /// keeps the reduced factor; one with a divisor still previews exactly.
 #[test]
