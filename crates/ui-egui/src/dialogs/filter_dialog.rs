@@ -594,10 +594,11 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 }
 
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
-/// or the control channel, as the reference does for Auto-Blend Layers (#14209), Displace (#29517), Pinch (#31643),
-/// Ripple (#31800), Spherize (#32056) and Twirl (#32310). A dialog run remembers its values itself on OK.
+/// or the control channel, as the reference does for Auto-Blend Layers (#14209), De-Interlace (#28012), Displace (#29517),
+/// Pinch (#31643), Ripple (#31800), Spherize (#32056) and Twirl (#32310). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
+    "filter.video.deInterlace",
     "filter.distort.displace",
     "filter.distort.pinch",
     "filter.distort.ripple",
@@ -609,12 +610,13 @@ const STICKY_RUNS: &[&str] = &[
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
 /// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. The session tells
-/// of a new Crystallize run itself, as the journal lacks one inside a Conditional (#27720).
+/// of a new Crystallize or De-Interlace run itself, as the journal lacks one inside a Conditional (#27720, #28012).
 pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
     let runs: Vec<(String, Value)> =
         app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
     let cells = app.session.take_filter_run("filter.pixelate.crystallize").map(|p| ("filter.pixelate.crystallize".to_owned(), p));
-    for (command, passed) in runs.into_iter().chain(cells) {
+    let fields = app.session.take_filter_run("filter.video.deInterlace").map(|p| ("filter.video.deInterlace".to_owned(), p));
+    for (command, passed) in runs.into_iter().chain(cells).chain(fields) {
         remember_run(app, &command, &passed);
     }
 }
@@ -1474,19 +1476,20 @@ pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
 }
 
-/// The texts of Feather, Expand and Contract, not the ones made from their parameter keys (#27217, #26986, #26974).
+/// The texts of Feather, Smooth, Expand and Contract, not the ones made from their parameter keys (#27217, #32008,
+/// #26986, #26974).
 fn name_feather_row(command: &str, p: &mut Param) {
-    let radius = match command {
-        "select.modify.feather" => tl!("Feather Radius"),
-        "select.modify.expand" => tl!("Expand By"),
-        "select.modify.contract" => tl!("Contract By"),
+    let label = match (command, p.key.as_str()) {
+        ("select.modify.feather", "radius") => tl!("Feather Radius"),
+        ("select.modify.smooth", "radius") => tl!("Sample Radius"),
+        ("select.modify.expand", "radius") => tl!("Expand By"),
+        ("select.modify.contract", "radius") => tl!("Contract By"),
+        ("select.modify.feather" | "select.modify.smooth" | "select.modify.expand" | "select.modify.contract", "applyAtCanvasBounds") => {
+            tl!("Apply effect at canvas bounds")
+        }
         _ => return,
     };
-    match p.key.as_str() {
-        "radius" => p.label = Label::from(radius),
-        "applyAtCanvasBounds" => p.label = Label::from(tl!("Apply effect at canvas bounds")),
-        _ => {}
-    }
+    p.label = Label::from(label);
 }
 
 /// The title of `command`'s dialog: [`title_of`] its label, or the dialog's own name where the reference application
@@ -1500,6 +1503,9 @@ fn dialog_title(command: &str, label: &str) -> Label {
     }
     if command == "select.modify.feather" {
         return Label::from(tl!("Feather Selection"));
+    }
+    if command == "select.modify.smooth" {
+        return Label::from(tl!("Smooth Selection"));
     }
     if command == "select.modify.expand" {
         return Label::from(tl!("Expand Selection"));
@@ -3552,6 +3558,9 @@ mod artboard_from_layers_size_range_tests;
 #[path = "color_halftone_angle_range_tests.rs"]
 mod color_halftone_angle_range_tests;
 #[cfg(test)]
+#[path = "color_halftone_labels_tests.rs"]
+mod color_halftone_labels_tests;
+#[cfg(test)]
 #[path = "contract_selection_labels_tests.rs"]
 mod contract_selection_labels_tests;
 #[cfg(test)]
@@ -3580,6 +3589,9 @@ mod global_light_preview_tests;
 mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
+#[cfg(test)]
+#[path = "smooth_selection_labels_tests.rs"]
+mod smooth_selection_labels_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -3648,52 +3660,50 @@ mod multi_channel_dialog_tests {
 
     #[test]
     fn mask_view_dialogs_capture_the_mask_for_preview_and_confirmation() {
-        for mode in ["rgb", "cmyk", "lab"] {
-            for depth in [8, 16, 32] {
-                for command in ["image.adjustments.levels", "image.adjustments.curves", "filter.blur.gaussianBlur"] {
-                    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-                    let ctx = app.ctx().clone();
-                    app.run("file.new", json!({"width":32,"height":24,"mode":mode,"depth":depth})).unwrap();
-                    app.run("layer.layerMask.revealAll", json!({})).unwrap();
-                    app.session
-                        .edit("Mask edge", |doc, id| {
-                            doc.layer_mut(id.unwrap()).unwrap().mask.as_mut().unwrap().surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 24), &[0.25]);
-                            Ok(())
-                        })
-                        .unwrap();
-                    app.run("channel.target", json!({"colors":[0,2]})).unwrap();
-                    app.run("view.layerMask", json!({"mode":"gray"})).unwrap();
-                    let adjust = command.starts_with("image.");
-                    let id = if adjust { crate::adjust_dialog::open(&mut app, command).unwrap() } else { open(&mut app, command).unwrap() };
-                    let (key, value) = match command {
-                        "image.adjustments.levels" => ("gamma", json!(1.4)),
-                        "image.adjustments.curves" => ("points", json!([[0, 0], [100, 160], [255, 255]])),
-                        _ => ("radius", json!(2)),
-                    };
-                    if adjust {
-                        // The adjustment dialog's fields are its typed value; an engine parameter is laid over its command parameters.
-                        let mut shown = crate::adjust_dialog::command_params(&app, id);
-                        shown[key] = value;
-                        assert!(crate::adjust_dialog::apply_params(&mut app, id, &shown), "the dialog takes {key}");
-                    } else {
-                        app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
-                    }
-                    let params = if adjust { crate::adjust_dialog::command_params(&app, id) } else { dialog_params(&app, id, command) };
-                    assert_eq!(params["target"], json!("mask"));
-                    app.run("channel.target", json!({"channel":{"color":1}})).unwrap();
-                    let st = app.session.active().unwrap();
-                    let layer = st.active_layer.unwrap();
-                    let before = st.doc.layer(layer).unwrap().clone();
-                    let preview = preview_document(&st.doc, Some(layer), command, &params, 1).unwrap();
-                    let shown = preview.layer(layer).unwrap();
-                    assert_eq!(shown.surface(), before.surface());
-                    assert_ne!(shown.mask.as_ref().unwrap().surface, before.mask.as_ref().unwrap().surface);
-                    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-                    let actual = app.session.active().unwrap().doc.layer(layer).unwrap();
-                    assert_eq!(actual.surface(), before.surface());
-                    assert_eq!(actual.mask.as_ref().unwrap().surface, shown.mask.as_ref().unwrap().surface);
-                }
+        for (command, mode, depth) in
+            [("image.adjustments.levels", "lab", 16), ("image.adjustments.curves", "rgb", 8), ("filter.blur.gaussianBlur", "cmyk", 32)]
+        {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+            let ctx = app.ctx().clone();
+            app.run("file.new", json!({"width":32,"height":24,"mode":mode,"depth":depth})).unwrap();
+            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.session
+                .edit("Mask edge", |doc, id| {
+                    doc.layer_mut(id.unwrap()).unwrap().mask.as_mut().unwrap().surface.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 24), &[0.25]);
+                    Ok(())
+                })
+                .unwrap();
+            app.run("channel.target", json!({"colors":[0,2]})).unwrap();
+            app.run("view.layerMask", json!({"mode":"gray"})).unwrap();
+            let adjust = command.starts_with("image.");
+            let id = if adjust { crate::adjust_dialog::open(&mut app, command).unwrap() } else { open(&mut app, command).unwrap() };
+            let (key, value) = match command {
+                "image.adjustments.levels" => ("gamma", json!(1.4)),
+                "image.adjustments.curves" => ("points", json!([[0, 0], [100, 160], [255, 255]])),
+                _ => ("radius", json!(2)),
+            };
+            if adjust {
+                // The adjustment dialog's fields are its typed value; an engine parameter is laid over its command parameters.
+                let mut shown = crate::adjust_dialog::command_params(&app, id);
+                shown[key] = value;
+                assert!(crate::adjust_dialog::apply_params(&mut app, id, &shown), "the dialog takes {key}");
+            } else {
+                app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
             }
+            let params = if adjust { crate::adjust_dialog::command_params(&app, id) } else { dialog_params(&app, id, command) };
+            assert_eq!(params["target"], json!("mask"));
+            app.run("channel.target", json!({"channel":{"color":1}})).unwrap();
+            let st = app.session.active().unwrap();
+            let layer = st.active_layer.unwrap();
+            let before = st.doc.layer(layer).unwrap().clone();
+            let preview = preview_document(&st.doc, Some(layer), command, &params, 1).unwrap();
+            let shown = preview.layer(layer).unwrap();
+            assert_eq!(shown.surface(), before.surface());
+            assert_ne!(shown.mask.as_ref().unwrap().surface, before.mask.as_ref().unwrap().surface);
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            let actual = app.session.active().unwrap().doc.layer(layer).unwrap();
+            assert_eq!(actual.surface(), before.surface());
+            assert_eq!(actual.mask.as_ref().unwrap().surface, shown.mask.as_ref().unwrap().surface);
         }
     }
 

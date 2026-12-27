@@ -3,10 +3,14 @@ use craft::ui::patterns::form_dialogs::DocumentOptions;
 use photocraft_engine::color_cmds::ColorExt;
 
 use super::{
-    DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, file_open, jobs_ui, json, notices, open_prompt, plain_raster,
-    preset_files_ui, saved_revision_after_write,
+    DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, file_open, jobs_ui, json, notices, open_prompt, other_files,
+    plain_raster, preset_files_ui, saved_revision_after_write,
 };
 use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, tiff_options_ui};
+
+/// Why a Save that names no file is refused on a held document ([`PhotocraftApp::detach_others_from_file`]).
+pub(crate) const FILE_IN_QUESTION: &str =
+    "another document may just have been saved over this document's file; try again once both files can be read, or save it under a new name";
 
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
@@ -634,6 +638,9 @@ impl PhotocraftApp {
             // raster, so it is never flattened over (#3531, #3806), and only while that file held
             // just this one image (#5733). A flat file's recorded Targa, DDS or JPEG answer writes
             // the same way, without asking (#2223).
+            if self.session.active().is_some_and(|st| st.file_in_question) {
+                return Err(FILE_IN_QUESTION.into());
+            }
             // A shape being drawn becomes a layer, which a flat file can't keep: refused before it goes in.
             let adds_layer = crate::vector_ui::draft_adds_layer(self);
             if self.session.active().is_some_and(|st| replay_save_file(st).is_none() || (adds_layer && own_file_holding(st).is_none())) {
@@ -822,43 +829,84 @@ impl PhotocraftApp {
     /// holds something else, closing it asks first, and its own Save asks for a name instead of
     /// writing over the new file (#6597). Paths are compared as files, so another letter case on a
     /// case-insensitive volume or a hard link counts. A notice names the documents affected.
+    ///
+    /// A file that is slow to answer is not waited for (#32920): its document is held, unsaved and with no
+    /// file to write back to ([`photocraft_engine::DocState::file_in_question`]), until [`Self::poll_other_files`] hears.
     pub(crate) fn detach_others_from_file(&mut self, path: &str, saver: DocId) {
-        let others: Vec<(DocId, String)> = self
-            .session
-            .documents()
-            .iter()
-            .filter(|st| st.doc.id != saver && st.path.as_deref().is_some_and(|p| photocraft_engine::file_cmds::same_file(p, path)))
-            .map(|st| (st.doc.id, st.doc.name.clone()))
-            .collect();
-        let mut detached = Vec::new();
-        for (id, name) in others {
-            let done = self.with_document(id, |app| {
-                let st = app.session.active_mut().ok_or("no document")?;
-                st.path = None;
-                // No revision ever equals this, so the document reads as unsaved until saved again.
-                st.saved_revision = u64::MAX;
-                Ok(())
-            });
-            if done.is_ok() {
-                detached.push(name);
-            }
+        self.drop_rebound_other_files();
+        let bound: Vec<(DocId, String)> =
+            self.session.documents().iter().filter(|st| st.doc.id != saver).filter_map(|st| Some((st.doc.id, st.path.clone()?))).collect();
+        self.other_files.written(path, saver, bound);
+        let answered = self.other_files.wait(path, &self.ctx);
+        self.other_files.hold(|doc| {
+            let st = self.session.document_mut(doc)?;
+            st.file_in_question = true;
+            Some(())
+        });
+        self.apply_other_files(answered);
+    }
+
+    /// A step of several saves waits for `doc` to hear whether it still has its file: says so, and looks again shortly.
+    /// Esc stops the wait, which `true` tells; the document stays held until its file answers.
+    pub(crate) fn wait_for_held(&mut self, doc: DocId) -> bool {
+        if crate::window_keys::take_escape(&self.ctx) {
+            self.ui.status = tl!("Stopped waiting for the file to answer").into();
+            self.ui.status_error = false;
+            return true;
         }
-        if detached.is_empty() {
+        if let Some(st) = self.session.documents().iter().find(|st| st.doc.id == doc) {
+            self.ui.status = crate::i18n::fmt(tl!("Waiting for the file of {name} to answer (Esc stops waiting)"), &[("name", &st.doc.name)]);
+            self.ui.status_error = false;
+            self.other_files.said.clone_from(&self.ui.status);
+        }
+        self.ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        false
+    }
+
+    /// Applies the answers that came after their save had stopped waiting.
+    pub(crate) fn poll_other_files(&mut self) {
+        if self.other_files.is_idle() {
             return;
         }
-        let name = file_open::display_name(path);
-        let title = {
+        self.drop_rebound_other_files();
+        let answered = self.other_files.poll(&self.ctx);
+        self.apply_other_files(answered);
+    }
+
+    /// A held document that was closed, or saved since, has nothing left to hear.
+    fn drop_rebound_other_files(&mut self) {
+        let docs = self.session.documents();
+        self.other_files.retain(|doc| docs.iter().any(|st| st.doc.id == doc && st.file_in_question));
+    }
+
+    fn apply_other_files(&mut self, answered: Vec<other_files::Answered>) {
+        // The documents detached, under the file written over them.
+        let mut over: Vec<(String, Vec<String>)> = Vec::new();
+        for answer in answered {
+            // Another file, and never held: nothing to change.
+            if answer.written_over.is_none() && !answer.held {
+                continue;
+            }
+            let Some(st) = self.session.document_mut(answer.doc) else { continue };
+            st.file_in_question = false;
+            let Some(path) = answer.written_over else { continue };
+            st.path = None;
+            // No revision ever equals this, so the document reads as unsaved until saved again.
+            st.saved_revision = u64::MAX;
+            let name = st.doc.name.clone();
+            match over.iter_mut().find(|(written, _)| *written == path) {
+                Some((_, detached)) => detached.push(name),
+                None => over.push((path, vec![name])),
+            }
+        }
+        for (path, detached) in over {
+            let name = file_open::display_name(&path);
             let template = "{name} was saved over from another tab";
-            crate::i18n::fmt(tl!(template), &[("name", name.as_str())])
-        };
-        let lines = detached
-            .iter()
-            .map(|doc| {
-                let template = "\"{doc}\" no longer has a file and is marked unsaved: save it under a new name to keep it";
-                crate::i18n::fmt(tl!(template), &[("doc", doc.as_str())])
-            })
-            .collect();
-        notices::post(self, title, lines, craft::theme::variant::Tone::Neutral, None);
+            let title = crate::i18n::fmt(tl!(template), &[("name", name.as_str())]);
+            let template = "\"{doc}\" no longer has a file and is marked unsaved: save it under a new name to keep it";
+            let lines = detached.iter().map(|doc| crate::i18n::fmt(tl!(template), &[("doc", doc.as_str())])).collect();
+            notices::post(self, title, lines, craft::theme::variant::Tone::Neutral, None);
+        }
     }
 
     /// Record a written save of document `doc` as it was at `revision`: its name, path and saved
@@ -889,6 +937,7 @@ impl PhotocraftApp {
                         let st = app.session.active_mut().ok_or("no document")?;
                         if photocraft_engine::file_cmds::holds_at(&st.doc, path) {
                             st.path = None;
+                            st.file_in_question = false;
                         }
                         Ok(())
                     });
@@ -917,6 +966,14 @@ impl PhotocraftApp {
             }
         };
         self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+        // Saved, so its earlier file is no question any more.
+        if !copy
+            && arm
+            && self.other_files.holds(doc)
+            && let Some(st) = self.session.document_mut(doc)
+        {
+            st.file_in_question = false;
+        }
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
         if !copy {
@@ -1159,6 +1216,9 @@ impl PhotocraftApp {
         use photocraft_engine::error::AutomationErrorCode;
 
         let no_document = || EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() };
+        if path.is_none() && self.session.active().is_some_and(|st| st.file_in_question) {
+            return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: FILE_IN_QUESTION.into() });
+        }
         // A pending Free Transform is refused as for the menu's Save over automation (#24995): the file
         // would hold the layer without it (#26171).
         crate::transform_tool::commit_for_save(self, true)
@@ -1236,7 +1296,7 @@ impl PhotocraftApp {
 
 /// The document's own file, when it holds the whole document: what a save without a path writes back to (#416).
 fn own_file_holding(state: &photocraft_engine::DocState) -> Option<String> {
-    state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))
+    state.file_to_save().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p)).map(str::to_owned)
 }
 
 /// The file a replayed File › Save writes back to: the document's own, when it holds the whole document, or its flat
@@ -1252,7 +1312,7 @@ fn replay_save_file(state: &photocraft_engine::DocState) -> Option<String> {
             && photocraft_engine::file_cmds::extension(p)
                 .is_some_and(|e| photocraft_formats::from_extension(&e).is_some_and(|f| f.capabilities().write == photocraft_formats::Availability::Available))
     };
-    own_file_holding(state).or_else(|| state.path.clone().filter(|p| flat_own(p)))
+    own_file_holding(state).or_else(|| state.file_to_save().filter(|p| flat_own(p)).map(str::to_owned))
 }
 
 /// Why a replayed File › Save has no file to write back to.
@@ -1309,6 +1369,195 @@ pub(crate) fn ensure_memory_to_save(doc: &photocraft_engine::doc::Document, path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A document from a server that is off does not hold the window while a save looks for the other documents of the
+    /// file it wrote, and does not hide one of them. Later saves start no second check for it.
+    #[test]
+    fn a_server_that_is_off_does_not_hold_up_a_save() {
+        static ASKED_OFF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn same_file(own: &str, path: &str) -> Option<bool> {
+            if own == "off" {
+                ASKED_OFF.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                loop {
+                    std::thread::park();
+                }
+            }
+            assert_ne!(own, path, "the same spelling needs no look at the disk");
+            Some(own.trim_start_matches("link to ") == path)
+        }
+        let bound = ["off", "a", "link to b", "b"].iter().zip(1..).map(|(own, id)| (DocId(id), own.to_string())).collect();
+        let mut files = other_files::OtherFiles::default();
+        files.same_file = same_file;
+        let ctx = egui::Context::default();
+        files.written("b", DocId(0), bound);
+        let mut same: Vec<_> = files.wait("b", &ctx).into_iter().filter(|a| a.written_over.is_some()).map(|a| a.doc).collect();
+        same.sort_by_key(|doc| doc.0);
+        assert_eq!(same, [DocId(3), DocId(4)]);
+        assert!(files.holds(DocId(1)), "the file that has not answered is still asked about");
+        files.written("c", DocId(0), Vec::new());
+        files.wait("c", &ctx);
+        assert_eq!(ASKED_OFF.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A file that could not be read says nothing: its document waits and is asked about again later. Nor does an answer read
+    /// before a later write of the file say anything about that write.
+    #[test]
+    fn an_unread_file_or_an_answer_older_than_a_write_settles_nothing() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        static RELEASED: AtomicBool = AtomicBool::new(false);
+        static READABLE: AtomicBool = AtomicBool::new(false);
+        fn same_file(own: &str, path: &str) -> Option<bool> {
+            match own {
+                "unread" => READABLE.load(SeqCst).then_some(false),
+                "half" => (path == "c").then_some(true),
+                // The first look at it finds another file, the later one, after the file was written again, the same.
+                _ if LOOKS.fetch_add(1, SeqCst) == 0 => {
+                    while !RELEASED.load(SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Some(false)
+                }
+                _ => Some(true),
+            }
+        }
+        let mut files = other_files::OtherFiles::default();
+        files.same_file = same_file;
+        let ctx = egui::Context::default();
+        let settle_one = |files: &mut other_files::OtherFiles| {
+            loop {
+                if let Some(answer) = files.poll(&ctx).pop() {
+                    return (answer.doc, answer.written_over);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        files.written("b", DocId(0), vec![(DocId(1), "unread".into()), (DocId(2), "moved".into())]);
+        assert!(files.wait("b", &ctx).is_empty());
+        assert!(files.holds(DocId(1)) && !files.awaits(DocId(1)), "held, but nothing waits for a file that cannot be read");
+        assert!(files.awaits(DocId(2)));
+        files.written("b", DocId(0), Vec::new());
+        RELEASED.store(true, SeqCst);
+        assert_eq!(settle_one(&mut files), (DocId(2), Some("b".into())));
+
+        files.written("b", DocId(0), vec![(DocId(3), "half".into())]);
+        files.wait("b", &ctx);
+        files.written("c", DocId(1), Vec::new());
+        assert!(!files.awaits(DocId(3)), "still not waited for");
+        assert_eq!(settle_one(&mut files), (DocId(3), Some("c".into())), "a file that can be read is not kept back by one that cannot");
+
+        READABLE.store(true, SeqCst);
+        ctx.run_ui(egui::RawInput { time: Some(1e6), ..Default::default() }, |_| {}).textures_delta.clear();
+        assert_eq!(settle_one(&mut files), (DocId(1), None), "asked again: another file");
+    }
+
+    /// A file found to be the same one still means that the document was written over, when its name was written again before the
+    /// answer came: the later write may have reached another file, but the earlier one did not.
+    #[test]
+    fn a_same_file_answer_holds_for_a_name_written_again_since() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        static RELEASED: AtomicBool = AtomicBool::new(false);
+        fn same_file(_: &str, _: &str) -> Option<bool> {
+            let first = LOOKS.fetch_add(1, SeqCst) == 0;
+            while !RELEASED.load(SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // The first look found the file written over, a later one, after the name was pointed elsewhere, another file.
+            Some(first)
+        }
+        let mut files = other_files::OtherFiles::default();
+        files.same_file = same_file;
+        let ctx = egui::Context::default();
+        files.written("b", DocId(0), vec![(DocId(1), "link to b".into())]);
+        assert!(files.poll(&ctx).is_empty());
+        files.written("b", DocId(0), Vec::new());
+        RELEASED.store(true, SeqCst);
+        let answer = loop {
+            if let Some(answer) = files.poll(&ctx).pop() {
+                break answer;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!((answer.doc, answer.written_over), (DocId(1), Some("b".into())));
+    }
+
+    /// The thread is asked about the file a save wrote as it was resolved when the save was recorded, not about the name, which
+    /// may point elsewhere by the time the thread looks.
+    #[test]
+    fn the_check_is_about_the_file_resolved_when_it_was_written() {
+        static ASKED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        fn same_file(_: &str, path: &str) -> Option<bool> {
+            *ASKED.lock().unwrap() = Some(path.to_string());
+            Some(false)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, "a").unwrap();
+        // Another spelling of the same file, as a link or a mapped drive letter is.
+        let spelled = dir.path().join(".").join("a").to_string_lossy().into_owned();
+        let mut files = other_files::OtherFiles::default();
+        files.same_file = same_file;
+        let ctx = egui::Context::default();
+        files.written(&spelled, DocId(0), vec![(DocId(1), "other".into())]);
+        while files.wait(&spelled, &ctx).is_empty() {}
+        let asked = ASKED.lock().unwrap().clone().expect("asked");
+        assert_eq!(asked, std::fs::canonicalize(&file).unwrap().to_string_lossy());
+        assert_ne!(asked, spelled);
+    }
+
+    /// #32920: a document whose file answers after the save has stopped waiting is not closed without asking or saved over that
+    /// file meanwhile, and is detached or given its file back by the answer.
+    #[test]
+    fn a_late_answer_settles_the_held_document() {
+        static ANSWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn same_file(own: &str, path: &str) -> Option<bool> {
+            while !ANSWER.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Some(own == format!("link to {path}"))
+        }
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.other_files.same_file = same_file;
+        let mut docs = Vec::new();
+        for path in [None, Some("link to b"), Some("other"), Some("edited")] {
+            app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            let st = app.session.active_mut().unwrap();
+            st.path = path.map(str::to_string);
+            st.saved_revision = st.revision;
+            docs.push(st.doc.id);
+        }
+        let state = |app: &PhotocraftApp, i: usize| {
+            let st = &app.session.documents()[i];
+            (st.path.clone(), st.is_dirty())
+        };
+        app.detach_others_from_file("b", docs[0]);
+        for i in [1, 2, 3] {
+            let st = &app.session.documents()[i];
+            assert!(st.is_dirty() && st.file_to_save().is_none(), "held: closing it asks and its Save asks for a name");
+        }
+        assert_eq!(app.replay_save("file.save", &json!({})).unwrap_err(), FILE_IN_QUESTION);
+        assert_eq!(app.save_automation_with(None, FormatChoices::default()).unwrap_err(), FILE_IN_QUESTION);
+        let refused = app.session.execute("file.revert", json!({})).unwrap_err().to_string();
+        assert!(refused.contains("saved over this document's file"), "it could load the other document: {refused}");
+        assert!(app.ui.notices.is_empty(), "nothing is known yet");
+        // Not an edit, so it leaves the document as clean as it was.
+        app.session.set_active(2);
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        app.session.select_layer(layer).unwrap();
+        app.session.set_active(3);
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+
+        ANSWER.store(true, std::sync::atomic::Ordering::SeqCst);
+        while !app.other_files.is_idle() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.poll_other_files();
+        }
+        assert_eq!(state(&app, 1), (None, true), "written over");
+        assert_eq!(state(&app, 2), (Some("other".to_string()), false), "another file");
+        assert_eq!(state(&app, 3), (Some("edited".to_string()), true), "another file, and edited since");
+        assert_eq!(app.ui.notices.len(), 1);
+    }
 
     /// #11117: when Image Assets partially failed after a successful user save, the failures
     /// were dropped with the hook result and the status only counted the assets that worked.

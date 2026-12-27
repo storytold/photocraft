@@ -7,7 +7,7 @@
 //! [`bars`], the two panels in [`log_panel`] and [`notes_panel`], the dialogs in [`dialogs`], and the note alerts in
 //! [`note_alerts`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use craft::behavior::Selection;
 use craft::ui::contract::ColumnLayout;
@@ -60,6 +60,10 @@ mod count_readout_tests;
 #[cfg(test)]
 #[path = "../note_show_on_new_tests.rs"]
 mod note_show_on_new_tests;
+
+#[cfg(test)]
+#[path = "../note_selection_per_document_tests.rs"]
+mod note_selection_per_document_tests;
 
 #[cfg(test)]
 #[path = "../notes_panel_layout_tests.rs"]
@@ -119,8 +123,10 @@ pub struct AnalysisUi {
     /// ([`panels_closed`]).
     #[serde(skip)]
     pub(crate) log_columns: ColumnLayout,
-    /// Notes panel: the note shown (index).
-    pub note_selected: Option<usize>,
+    /// Notes panel: the note shown (index) in each open document. By opening, so a file opened again starts with none
+    /// selected (#31272).
+    #[serde(skip)]
+    pub note_selected: HashMap<photocraft_engine::Opening, usize>,
     /// A note was just made with a click: the panel's text field takes the keyboard when it next shows the note.
     #[serde(skip)]
     pub focus_note_text: bool,
@@ -134,7 +140,7 @@ pub struct AnalysisUi {
     /// The Note tool's own default colour for new notes, which a selected note's never overwrites (#11790).
     pub note_default_color: [f32; 3],
     /// The (document, note) whose author and colour the bar shows. When the active document or the selection has
-    /// moved on, the bar loads the note now selected (#11790).
+    /// moved on, the bar, or a new note made without it, loads the note now selected (#11790).
     #[serde(skip)]
     pub note_shown: Option<(u64, usize)>,
     /// The author and colour the shown note had when the bar last read them, so a change made elsewhere (undo, redo, a
@@ -174,7 +180,7 @@ impl Default for AnalysisUi {
         Self {
             log_selected: Selection::default(),
             log_columns: ColumnLayout::default(),
-            note_selected: None,
+            note_selected: HashMap::new(),
             focus_note_text: false,
             note_author: String::new(),
             note_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
@@ -390,15 +396,19 @@ pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Res
 /// After `notes.add` succeeds, select the note and open the Notes panel. Enable Show Notes
 /// while leaving the master Extras switch alone.
 pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Value, String> {
-    // With Window > Options hidden, the bar never gets a chance to drop a deselected note's values (#13164).
-    if app.ui.analysis.note_shown.is_some() && selected_note(app).is_none() {
-        app.ui.analysis.restore_note_defaults();
+    // With Window > Options hidden, the bar never gets a chance to drop a deselected note's values (#13164), or to load
+    // the note now selected, as after a switch to another document.
+    match selected_note(app) {
+        Some(i) => sync_note_options(app, i),
+        None if app.ui.analysis.note_shown.is_some() => app.ui.analysis.restore_note_defaults(),
+        None => {}
     }
     let a = &app.ui.analysis;
     let params = json!({"x": x.round(), "y": y.round(), "author": a.note_author, "color": a.note_color});
     let result = app.run("notes.add", params)?;
-    app.ui.analysis.note_selected = result["index"].as_u64().map(|v| v as usize);
-    app.ui.analysis.focus_note_text = app.ui.analysis.note_selected.is_some();
+    let added = result["index"].as_u64().map(|v| v as usize);
+    select_note(app, added);
+    app.ui.analysis.focus_note_text = added.is_some();
     let _ = crate::panel_docking::show_panel(app, NOTES, Some(true));
     app.ui.view.show.notes = true;
     Ok(result)
@@ -406,8 +416,17 @@ pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Val
 
 /// The note selected in the Notes panel, if it still exists in the active document.
 pub(crate) fn selected_note(app: &PhotocraftApp) -> Option<usize> {
-    let n = app.session.active().map_or(0, |d| d.doc.notes.len());
-    app.ui.analysis.note_selected.filter(|&i| i < n)
+    let st = app.session.active()?;
+    app.ui.analysis.note_selected.get(&st.opening).copied().filter(|&i| i < st.doc.notes.len())
+}
+
+/// Selects note `index` in the active document, or none. Other documents keep their own.
+pub(crate) fn select_note(app: &mut PhotocraftApp, index: Option<usize>) {
+    let Some(opening) = app.session.active().map(|st| st.opening) else { return };
+    match index {
+        Some(i) => app.ui.analysis.note_selected.insert(opening, i),
+        None => app.ui.analysis.note_selected.remove(&opening),
+    };
 }
 
 /// Selecting note `i` shows its author and colour in the Note tool's options bar, as Photoshop
@@ -420,6 +439,17 @@ pub(crate) fn show_note_options(app: &mut PhotocraftApp, i: usize) {
     app.ui.analysis.note_author = author;
     app.ui.analysis.note_color = color;
     app.ui.analysis.note_shown = app.session.active().map(|d| (d.doc.id.0, i));
+}
+
+/// Brings the Note tool's options up to date with the selected note `i`.
+pub(crate) fn sync_note_options(app: &mut PhotocraftApp, i: usize) {
+    if app.ui.analysis.note_shown != app.session.active().map(|d| (d.doc.id.0, i)) {
+        // Another document's note, or a note selected without loading it: show this one.
+        show_note_options(app, i);
+    } else {
+        // The same note, changed since it was read (undo, redo): show what it holds now.
+        refresh_note_options(app, i);
+    }
 }
 
 /// Whether the Note tool's bar holds an Author typed over the selected note's and not committed yet (see

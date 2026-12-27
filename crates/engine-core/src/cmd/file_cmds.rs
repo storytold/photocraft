@@ -58,6 +58,7 @@ pub fn new_document_credentials(s: &Session) -> bool {
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use info_gps::{GPS_FIELDS, gps_data};
+pub(crate) use open::is_open_as_format;
 pub use open::{
     PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
     raw_defaults, raw_layout_param, revert_with,
@@ -76,7 +77,8 @@ pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
     extension, holds, holds_at, holds_layers, is_openable_image, is_template, layered_extension, list_images, loses_content_credentials, losses_at,
-    mockup_export_loses_editability, portable_device_name, same_destination, same_file, same_kept_destination, saves_in_place, template_name, untitled_name,
+    mockup_export_loses_editability, portable_device_name, same_destination, same_file, same_file_checked, same_kept_destination, saves_in_place,
+    template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
@@ -132,7 +134,13 @@ fn can_place(s: &Session) -> std::result::Result<(), String> {
 fn can_revert(s: &Session) -> std::result::Result<(), String> {
     native(s)?;
     let d = s.active().ok_or("no document open")?;
-    d.path.as_ref().map(|_| ()).ok_or_else(|| "the document has never been saved".into())
+    if d.path.is_none() {
+        return Err("the document has never been saved".into());
+    }
+    if d.file_in_question {
+        return Err("another document may just have been saved over this document's file; try again once both files can be read".into());
+    }
+    Ok(())
 }
 
 /// Why a Revert that was chosen can't run: the document's file is gone. The app shell asks it too, before its
@@ -186,6 +194,7 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.file_in_question = false;
         self.before.saved = self.doc.canvas_state;
         renamed
     }

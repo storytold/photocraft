@@ -134,7 +134,8 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, tool: crat
 
 /// Commands Photoshop greys while the Background layer is the active layer. [`adds_vector_mask_to_background`] has the
 /// exception for two of the Vector Mask entries.
-fn background_blocks(id: &str, has_selection: bool) -> bool {
+fn background_blocks(doc: &Document, id: &str) -> bool {
+    let has_selection = doc.selection.is_some();
     let prefixes = ["layer.layerMask.", "layer.vectorMask.", "layer.arrange.", "layer.matting."];
     if prefixes.iter().any(|p| id.starts_with(p)) {
         return true;
@@ -150,6 +151,11 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
     {
         return true;
     }
+    // So does Puppet Warp, which an Indexed Color Background never takes (#29674). Bitmap and Multichannel were not
+    // measured and stay greyed.
+    if id == "edit.puppetWarp" {
+        return !has_selection || matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel);
+    }
     matches!(
         id,
         "layer.createClippingMask"
@@ -159,9 +165,18 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
             | "layer.new.groupFromLayers"
             | "layer.lockLayers"
             | "layer.maskAllObjects"
-            | "edit.puppetWarp"
             | "edit.perspectiveWarp"
     )
+}
+
+/// Layer › Vector Mask has nothing for a shape layer, whose path is its vector mask, nor for a solid colour fill layer
+/// with a vector mask, which counts as one (#30656). Gradient and Pattern fills were not measured and keep their state.
+fn shape_to_vector_mask_menu(l: &Layer) -> bool {
+    match l.content {
+        LayerContent::Shape(_) => true,
+        LayerContent::Fill(Fill::Solid(_)) => l.vector_mask.is_some(),
+        _ => false,
+    }
 }
 
 /// The Vector Mask entries that work on the Background: they turn it into "Layer 0" with the mask (#30651). Not in Bitmap
@@ -178,6 +193,9 @@ fn adds_vector_mask_to_background(doc: &Document, layer: &Layer, id: &str) -> bo
 
 /// Commands that only apply to some layer kinds.
 fn kind_blocks(id: &str, l: &Layer) -> bool {
+    if id.starts_with("layer.vectorMask.") && shape_to_vector_mask_menu(l) {
+        return true;
+    }
     let c = &l.content;
     match id {
         "layer.rasterize.type" | "layer.rasterize.rasterizeType" => !matches!(c, LayerContent::Text(_)),
@@ -275,7 +293,7 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
         return true;
     }
     let Some(l) = active else { return false };
-    if crate::doc_props_ui::is_background(doc, l) && background_blocks(id, doc.selection.is_some()) {
+    if crate::doc_props_ui::is_background(doc, l) && background_blocks(doc, id) {
         return true;
     }
     kind_blocks(id, l)
@@ -1124,6 +1142,10 @@ mod quick_mask_menus_greyed_tests;
 mod quick_mask_select_menu_tests;
 
 #[cfg(test)]
+#[path = "../vector_mask_shape_layer_menu_tests.rs"]
+mod vector_mask_shape_layer_menu_tests;
+
+#[cfg(test)]
 #[path = "quick_export_adjustment_tests.rs"]
 mod quick_export_adjustment_tests;
 
@@ -1198,6 +1220,10 @@ mod transform_locked_selection_enabled_tests;
 #[cfg(test)]
 #[path = "transform_items_locked_hidden_tests.rs"]
 mod transform_items_locked_hidden_tests;
+
+#[cfg(test)]
+#[path = "puppet_background_selection_tests.rs"]
+mod puppet_background_selection_tests;
 
 #[cfg(test)]
 #[path = "transform_position_locked_pixel_layer_tests.rs"]
