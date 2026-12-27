@@ -49,18 +49,32 @@ fn has_clip_and_selection(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Paste Into and Paste Outside need a clipboard, a selection and an active layer that is shown
-/// (#29687). A paste into the mask or channel `p` or the Channels panel targets adds no layer and
-/// needs none.
+/// (#29687), and refuse a pixel or type layer copied whole, without a selection, where the
+/// document would paste it as a layer (#29692). A paste into the mask or channel `p` or the
+/// Channels panel targets adds no layer: it needs none and takes the pixels of any clipboard.
 pub(crate) fn paste_into_ready(s: &Session, p: &Value) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    crate::edit_cmds::clip_ready(s)?;
+    let clip = crate::edit_cmds::clip_ready(s)?;
     d.doc.selection.as_ref().ok_or("Paste Into needs a selection")?;
     let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
     if !pixels || crate::color_channels::target(s, p).map_err(|e| e.to_string())?.is_some() {
         return Ok(());
     }
     let layer = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
-    if layer.visible { Ok(()) } else { Err("the active layer is hidden".into()) }
+    if !layer.visible {
+        return Err("the active layer is hidden".into());
+    }
+    // Indexed, Bitmap and Multichannel documents paste any clipboard as pixels, as plain Paste does.
+    if crate::layer_copy_cmds::layered(d.doc.mode) && copied_as_layer(clip) {
+        return Err("the clipboard holds a whole layer; copy with a selection instead".into());
+    }
+    Ok(())
+}
+
+/// Whether `clip` is one pixel or type layer that Copy took whole. Other kinds of layers and
+/// several layers were not measured and can still be pasted into a selection.
+fn copied_as_layer(clip: &crate::edit_cmds::Clip) -> bool {
+    matches!(clip.layers.as_deref().map(|copies| copies.layers.as_slice()), Some([only]) if matches!(only.content, LayerContent::Raster(_) | LayerContent::Text(_)))
 }
 
 fn has_background(s: &Session) -> std::result::Result<(), String> {
@@ -540,8 +554,9 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     if let Some(g) = group {
         crate::commands::check_all_unlocked(&d.doc, g)?;
     }
-    // Other whole copied layers are pasted by `paste_layers`, which names some of them "Duplicate Layer" (#29650).
-    // One whole pixel layer goes in as its pixels (#29629).
+    // Other whole copied layers are pasted by `paste_layers`; their step stays "Paste" (#29650).
+    // Where one whole pixel or type layer would be pasted so, it is refused before this
+    // (`paste_into_ready`, #29692).
     let whole_layers =
         s.clipboard.as_ref().is_some_and(crate::edit_cmds::placed_as_layers) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     // The new layer's pixels stay on the canvas, as a paste's do (#29682). Not around an explicit
@@ -555,12 +570,7 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     let key = step_key(s, "pasteInto");
     params["coalesce"] = json!(key);
     params["target"] = json!("pixels");
-    // The paste takes the pixels of that layer without the clipboard being written: its revision tells
-    // whether pixels were copied since the path components or the text.
-    s.paste_pixel_layer_as_pixels = true;
-    let r = s.execute("edit.paste", params);
-    s.paste_pixel_layer_as_pixels = false;
-    let r = r?;
+    let r = s.execute("edit.paste", params)?;
     let id = layer_param(s, &Value::Null)?;
     s.execute("layer.layerMask.revealAll", json!({"layer": id.0, "coalesce": key}))?;
     s.coalesce_request = Some(key);
@@ -1852,6 +1862,10 @@ mod copy_paste_style_history_tests;
 #[cfg(test)]
 #[path = "edit_paste_into_active_layer_tests.rs"]
 mod edit_paste_into_active_layer_tests;
+
+#[cfg(test)]
+#[path = "edit_paste_into_copied_layer_tests.rs"]
+mod edit_paste_into_copied_layer_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_dialog_tests.rs"]
