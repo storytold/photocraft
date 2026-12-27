@@ -1,7 +1,8 @@
 //! #12709: ⌥ with Add Anchor Point works on a whole subpath, as in the reference application. An
 //! ⌥-click on a segment selects the subpath and records nothing; an ⌥-drag on a segment copies the
-//! subpath and moves the copy (one step, Drag Path). ⌥ never turns the tool into Delete Anchor Point.
-//! The overlay reports these edits (craft-libs#2284); these tests check what PhotoCraft makes of them.
+//! subpath and moves the copy (one step, Drag Path), and so does one on an anchor (#33085, Duplicate
+//! Paths). ⌥ never turns the tool into Delete Anchor Point.
+//! The overlay reports these edits (craft-libs#2284, #11584); these tests check what PhotoCraft makes of them.
 
 use egui::Modifiers;
 use photocraft_doc::vector::Path;
@@ -96,12 +97,47 @@ fn alt_click_on_an_anchor_deletes_nothing() {
     assert_ne!(undo_label(&app), Some("Delete Anchor Point"));
 }
 
+/// #33085: the drag from the corner did nothing.
 #[test]
-fn alt_drag_on_an_anchor_or_empty_canvas_edits_nothing() {
-    // Not measured in the reference: such a drag neither deletes nor copies.
+fn alt_drag_on_an_anchor_copies_its_subpath_in_one_duplicate_paths_step() {
     let mut app = path_one();
     let (before, n) = (path(&app), steps(&app));
-    drag(&mut app, [100.0, 300.0], [100.0, 350.0], Modifiers::ALT);
+    // Clear of every edge and centre the drag would snap to.
+    drag(&mut app, [100.0, 300.0], [50.0, 350.0], Modifiers::ALT);
+    let p = path(&app);
+    assert_eq!(p.subpaths.len(), 4, "a fourth subpath");
+    assert_eq!(p.subpaths[..3], before.subpaths[..], "A, B and C stay where they were");
+    assert!(p.subpaths[3].closed);
+    near(p.subpaths[3].knots[0].anchor, [50.0, 350.0], "the copy's grabbed corner");
+    near(p.subpaths[3].knots[2].anchor, [250.0, 550.0], "the copy's opposite corner");
+    assert_eq!((steps(&app), undo_label(&app)), (n + 1, Some("Duplicate Paths")));
+}
+
+/// A drag that passes the click slop and comes back to its start copies nothing, so it selects nothing either.
+#[test]
+fn alt_drag_on_an_anchor_away_and_back_keeps_the_path_the_steps_and_the_selection() {
+    let mut app = path_one();
+    // Anchors of C selected beforehand.
+    click_with_modifiers(&mut app, [550.0, 450.0], Modifiers::ALT);
+    app.sync_views();
+    let selected = (app.ui.direct_selection.target, app.ui.direct_selection.anchors.clone(), app.ui.direct_selection.segment);
+    let (before, n) = (path(&app), steps(&app));
+    testing::press(&mut app, [100.0, 300.0], Modifiers::ALT);
+    testing::move_to(&mut app, [50.0, 350.0], Modifiers::ALT);
+    testing::move_to(&mut app, [100.0, 300.0], Modifiers::ALT);
+    testing::release(&mut app, [100.0, 300.0], Modifiers::ALT);
+    app.sync_views();
+    assert_eq!((path(&app), steps(&app)), (before, n));
+    let ds = &app.ui.direct_selection;
+    assert_eq!((ds.target, ds.anchors.clone(), ds.segment), selected, "the selection from before the drag stays");
+}
+
+#[test]
+fn alt_drag_on_empty_canvas_or_with_shift_on_an_anchor_edits_nothing() {
+    let mut app = path_one();
+    let (before, n) = (path(&app), steps(&app));
+    // Not measured in the reference: such a drag neither deletes nor copies.
+    drag(&mut app, [100.0, 300.0], [100.0, 350.0], Modifiers::ALT | Modifiers::SHIFT);
     drag(&mut app, [200.0, 400.0], [200.0, 450.0], Modifiers::ALT);
     assert_eq!((path(&app), steps(&app)), (before, n));
 }
