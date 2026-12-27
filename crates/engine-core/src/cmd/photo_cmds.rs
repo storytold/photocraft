@@ -1697,7 +1697,8 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "`ghostBase` is an image index"));
     }
     let refs: Vec<&[[f32; 4]]> = imgs.iter().map(Vec::as_slice).collect();
-    let merged = hdr::merge(
+    let merge = if source == "params" { hdr::merge_manual } else { hdr::merge };
+    let merged = merge(
         w,
         h,
         &refs,
