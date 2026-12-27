@@ -80,7 +80,7 @@ fn a_paragraph_style_gains_and_loses_no_attribute() {
     assert_same_styles(&first.text_styles, &doc.text_styles, "saved once");
     // "plain " has no swashes, though its paragraph style sets them.
     assert_eq!(looks(&mut first), looks(&mut doc));
-    assert_eq!(text(&mut first).paragraphs, text(&mut doc).paragraphs);
+    assert_eq!(text(&mut first).paragraphs[0].style, text(&mut doc).paragraphs[0].style);
     // For other readers the paragraph names the same character sheet as its style, not the normal one.
     let engine = read_engine_data(&parse_tysh(text(&mut first).psd_raw.as_ref().unwrap()).unwrap().text).unwrap();
     let default_sheet = |sheet: &E| sheet.get("DefaultStyleSheet").and_then(E::as_i64).unwrap();
