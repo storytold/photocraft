@@ -208,3 +208,28 @@ fn an_edit_sets_kinsoku_and_mojikumi_with_its_replacement_only() {
     let wrong = json!({"layer": id, "replace": {"start": 0, "end": 1, "text": "y"}, "paragraph": {"mojikumi": "set9"}});
     assert!(s.execute("type.edit", wrong).is_err());
 }
+
+/// #31542: the layout does not follow the sets, so a pick keeps the pixels the file came with, by a paragraph style too.
+#[test]
+fn a_kinsoku_pick_keeps_the_pixels_of_the_file() {
+    let (mut s, id) = fixture();
+    let style = s.execute("type.paragraphStyle.new", json!({"name": "JP", "attrs": {"kinsoku": "jisWeak"}, "apply": true, "layer": id})).unwrap();
+    assert!(style["warnings"].to_string().contains("kinsoku"), "{style}");
+    let from_file = |s: &mut Session| {
+        s.edit("file pixels", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(photocraft_doc::LayerId(id)).unwrap().content else { panic!("not type") };
+            t.cache_from_file = Some(true);
+            Ok(())
+        })
+        .unwrap();
+    };
+    from_file(&mut s);
+    s.execute("type.paragraphStyle.set", json!({"id": style["id"], "attrs": {"kinsoku": "jisMaximum"}})).unwrap();
+    s.execute("type.setStyle", json!({"layer": id, "mojikumi": "set1"})).unwrap();
+    let t = text(&s, id);
+    let p = &t.paragraph_runs()[0].style;
+    assert_eq!((format!("{:?} {:?}", p.kinsoku, p.mojikumi), t.cache_from_file), ("JisMaximum Set1".into(), Some(true)));
+    // An edit the layout follows draws the text.
+    s.execute("type.setStyle", json!({"layer": id, "align": "center"})).unwrap();
+    assert_eq!(text(&s, id).cache_from_file, Some(false));
+}

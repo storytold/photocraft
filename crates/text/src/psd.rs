@@ -33,6 +33,7 @@ mod dynamic_text_keys_tests;
 pub(crate) use build::font_entry;
 pub use build::{
     MAX_TEXT_INDEX, Txt2Error, build_engine_data, build_txt2, build_txt2_at, build_txt2_counting, build_tysh, keep_txt2, keep_txt2_counting, needs_txt2,
+    rebuild_tysh,
 };
 pub(crate) use build::{font_set, paragraph_properties, style_sheet_data};
 pub use edit::{set_text_index, text_index, txt2_object_count};

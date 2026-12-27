@@ -649,6 +649,9 @@ fn txt2_font(fonts: &mut Vec<E>, name: &str, seed_empty: bool) -> Option<i64> {
 /// `i32::MAX`, and sizing the array by it would make every save allocate gigabytes.
 pub const MAX_TEXT_INDEX: i32 = 0xFFFF;
 
+/// The most slots without a layer that a block written from nothing fills with an empty text.
+const MAX_FILLED_SLOTS: usize = 1024;
+
 /// Whether `style` carries an OpenType setting that lives only in `Txt2` (EngineData has no field
 /// for stylistic sets or the [`TXT2_FEATURES`] flags). Defaults that match a plain style do not
 /// count: Contextual Alternates on (or absent), and the other flags off.
@@ -946,17 +949,36 @@ fn default_paragraph_runs(text: &str) -> E {
     )
 }
 
-/// Whether `block` is one an earlier PhotoCraft wrote from nothing: without a paragraph sheet and document settings, so
-/// that the reference refuses the file (#31542). It holds the fonts, frames and texts of the layers alone, and is written
-/// anew.
-fn is_incomplete_native(block: &E) -> bool {
+/// Whether `block` is one PhotoCraft wrote from nothing, by the keys it has: any other has more. It holds
+/// only what the layers said at that save, and the reference reads the paragraph layout, the box and the direction from it
+/// (#31542), so every save writes it anew. One of an earlier version, which had fonts but no paragraph sheet, is refused by
+/// the reference and gets whole that way.
+fn is_native(block: &E) -> bool {
     let only = |v: Option<&E>, keys: &[&str]| matches!(v, Some(E::Dict(items)) if items.iter().all(|(k, _)| keys.contains(&k.as_str())));
-    block.path(&["98", "0"]).and_then(E::as_i64) == Some(14)
+    let sheet = match block.path(&["0", "6", "0"]).and_then(E::as_array) {
+        Some(sheets) => sheets.len() == 1 && sheets.iter().all(|s| only(Some(s), &["0"]) && only(s.get("0"), &["0", "5"])),
+        None => block.path(&["0", "1"]).is_some(),
+    };
+    sheet
+        && block.path(&["98", "0"]).and_then(E::as_i64) == Some(14)
         && only(Some(block), &["98", "0", "1"])
-        && only(block.get("0"), &["1", "8"])
-        && only(block.get("1"), &["1"])
-        && block.path(&["0", "1"]).is_some()
+        && only(block.get("0"), &["1", "3", "4", "6", "8"])
+        && only(block.get("1"), &["0", "1"])
+        && block.path(&["1", "1"]).and_then(E::as_array).unwrap_or_default().iter().all(is_native_object)
 }
+
+/// Whether the text object `object` has only what [`fresh_text_object`] and the settings of its paragraphs put there.
+fn is_native_object(object: &E) -> bool {
+    let only = |v: Option<&E>, keys: &[&str]| v.is_none_or(|v| matches!(v, E::Dict(items) if items.iter().all(|(k, _)| keys.contains(&k.as_str()))));
+    let runs = object.path(&["0", "5", "0"]).and_then(E::as_array).unwrap_or_default();
+    only(Some(object), &["0", "1"])
+        && only(object.get("0"), &["0", "5", "6"])
+        && only(object.get("1"), &["0"])
+        && runs.iter().all(|run| only(run.path(&["0", "0", "5"]), &NATIVE_PARAGRAPH_KEYS))
+}
+
+/// The paragraph keys a block written from nothing has.
+const NATIVE_PARAGRAPH_KEYS: [&str; 16] = ["0", "1", "2", "3", "4", "5", "7", "9", "10", "11", "12", "13", "14", "15", "27", "28"];
 
 /// Sets the alignment, indents, spacing and auto leading of `layer`'s paragraphs in the paragraph runs `runs` of the
 /// engine text `text`, one per paragraph. The reference takes them from the block when a file has one, not from the
@@ -1031,7 +1053,7 @@ pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec
 }
 
 /// The block `previous` for a save that could not rewrite it ([`build_txt2_at`] refused): as it
-/// was, but with the hyphenation settings of `objects` (#29151). The layers' own type data is
+/// was, but with the hyphenation settings (#29151) and the kinsoku and mojikumi sets of `objects`. The layers' own type data is
 /// written anew, and a block still holding the settings from before an edit would be read over
 /// it. An object whose text is no longer its layer's is left as it is: the import ignores it too.
 /// A layer whose settings cannot be written ([`Txt2Error::ParagraphRunTooLarge`]) is counted by
@@ -1064,6 +1086,8 @@ fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (
     let lost = || objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count();
     let Some(mut block) = parse_txt2(previous) else { return (None, lost()) };
     let before = block.clone();
+    let mut line_sets = Txt2Sets::read(Some(&block));
+    line_sets.plan(objects.iter().map(|(_, layer)| *layer));
     let Some(E::Array(slots)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else { return (None, lost()) };
     let mut refused = 0;
     for (index, layer) in objects {
@@ -1085,8 +1109,10 @@ fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (
                     refused += 1;
                 }
             }
+            line_sets.set(model, layer);
         }
     }
+    line_sets.store(&mut block);
     match block {
         _ if block == before => (None, refused),
         E::Dict(items) => (Some(ed::write_bare(&items)), refused),
@@ -1121,7 +1147,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
 /// layer's own type data on reopen, but for capitalized words, which only the block can hold.
 pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<(Vec<u8>, usize), Txt2Error> {
     let mut refused = 0usize;
-    let prev = previous.and_then(parse_txt2).filter(|p| !is_incomplete_native(p));
+    let prev = previous.and_then(parse_txt2).filter(|p| !is_native(p));
     let prev_objects: &[E] = prev.as_ref().and_then(|p| p.path(&["1", "1"]).and_then(E::as_array)).unwrap_or(&[]);
     let mut slots: Vec<E> = prev_objects.to_vec();
     // The older Photoshop's objects (#6971): named keys at `/DocumentObjects /TextObjects`
@@ -1139,7 +1165,7 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
     let mut fonts: Vec<E> = prev.as_ref().and_then(|p| p.path(&["0", "1", "0"]).and_then(E::as_array)).map(<[E]>::to_vec).unwrap_or_default();
     let fonts_before = fonts.len();
     // A PhotoCraft-native block: the document had no `Txt2` of its own (#10308). Only such a
-    // block gets the fresh point-text objects, minimal style runs, seeded font list and frame
+    // block gets the fresh objects, minimal style runs, seeded font list and frame
     // list below; a file's own block (Photoshop's, any era) is written as before (#2374, #7698).
     let native = prev.is_none();
     let mut line_sets = Txt2Sets::read(prev.as_ref());
@@ -1302,10 +1328,23 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
             *slot = object;
         }
     }
+    // The slot of a deleted layer, whose number no layer has now, gets the object of an empty text: the reference can
+    // refuse a block with an empty slot (#29964). Many such slots are a crafted file's, and stay empty.
+    let empty = |slot: &E| matches!(slot, E::Dict(items) if items.is_empty());
+    if native && slots.iter().filter(|s| empty(s)).count() <= MAX_FILLED_SLOTS {
+        let blank = TextLayer::default();
+        for (at, slot) in slots.iter_mut().enumerate().filter(|(_, s)| empty(s)) {
+            let mut object = fresh_text_object(at, "\r", &blank, dpi);
+            if let (Some(model), Some(runs)) = (object.get_mut("0"), txt2_style_runs(&blank, &minimal_txt2_style_run(), &mut fonts, dpi, true)?) {
+                model.set("6", E::Dict(vec![("0".into(), E::Array(runs))]));
+            }
+            *slot = object;
+        }
+    }
     // The outer dictionary keeps whatever the block held (`/98` version, block extras, …), and
     // `/1` whatever it holds beside the text objects. A PhotoCraft-native block gets a frame list
     // (`/0 /8 /0`) so each object's view can name a frame (#10308, #7698); a file's block is never
-    // given a `/0` or a frame list it didn't have (#2374).
+    // given a frame list it didn't have (#2374), and a `/0` only for a set picked for a paragraph.
     let mut outer = prev.clone().unwrap_or_else(|| {
         E::Dict(vec![
             ("98".into(), E::Dict(vec![("0".into(), E::Int(14))])),
@@ -1837,6 +1876,21 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<
     let warped = warp.as_ref().is_some_and(|w| enum_value(w, "warpStyle").is_some_and(|s| s != "warpNone"));
     let bounds = if warped { [l, t, r, b] } else { [0.0; 4] };
     write_tysh(&TySh { transform: layer.transform, text, warp, bounds })
+}
+
+/// [`build_tysh`] for a layer whose pixels stay as they are: with the bounds of its present type data, which were measured
+/// with the font the pixels show. `None` without such data.
+pub fn rebuild_tysh(layer: &TextLayer, dpi: f32) -> Option<Vec<u8>> {
+    let old = parse_tysh(layer.psd_raw.as_deref()?)?;
+    let mut new = parse_tysh(&build_tysh(layer, dpi, None)?)?;
+    for key in ["bounds", "boundingBox"] {
+        let kept = old.text.items.iter().find(|(k, _)| k.is(key));
+        if let (Some((_, kept)), Some((_, value))) = (kept, new.text.items.iter_mut().find(|(k, _)| k.is(key))) {
+            *value = kept.clone();
+        }
+    }
+    new.bounds = old.bounds;
+    write_tysh(&new)
 }
 
 /// Writes `dynamic` as the type descriptor's `textDynamic*` keys. Keys that already read as

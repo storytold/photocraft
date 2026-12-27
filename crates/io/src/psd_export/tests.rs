@@ -390,6 +390,36 @@ fn a_kinsoku_set_brings_a_text_block_and_survives_a_save() {
     assert_eq!(sets, [(Kinsoku::None, Mojikumi::None), (style.kinsoku, style.mojikumi)]);
 }
 
+/// #31542: a block that splits one paragraph run of the file by its sets leaves the later paragraphs their styles.
+#[test]
+fn a_paragraph_run_split_by_its_sets_leaves_later_styles_in_place() {
+    use photocraft_doc::text::{Kinsoku, ParagraphRun, ParagraphStyle, TextAlign};
+    use photocraft_text::engine_data::Value as E;
+    let mut doc = Document::new("t", photocraft_geom::Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let centered = ParagraphStyle { align: TextAlign::Center, style_sheet: Some(2), ..Default::default() };
+    let attrs = photocraft_doc::text_styles::diff_attrs(&ParagraphStyle { style_sheet: None, ..centered.clone() }, &ParagraphStyle::default());
+    let def = photocraft_doc::text_styles::ParagraphStyleDef { id: 2, name: "Centered".into(), para_attrs: attrs, ..Default::default() };
+    doc.text_styles.paragraph.push(def);
+    let weak = ParagraphStyle { kinsoku: Kinsoku::JisWeak, ..Default::default() };
+    let paragraphs = vec![ParagraphRun { len: 8, style: weak }, ParagraphRun { len: 3, style: centered }];
+    let mut text = photocraft_doc::TextLayer { text: "One\nTwo\nSix".into(), paragraphs, ..Default::default() };
+    text.sync_summary();
+    text.psd_raw = photocraft_text::psd::build_tysh(&text, 72.0, None).map(std::sync::Arc::new);
+    doc.layers.push(Layer::new("T", LayerContent::Text(text)));
+    let mut file = document_to_psd(&doc).unwrap();
+    let block = file.global_blocks.iter_mut().find(|b| b.key == *b"Txt2").unwrap();
+    let mut e = photocraft_text::psd::parse_txt2(&block.data).unwrap();
+    let Some(E::Array(objects)) = e.get_mut("1").and_then(|o| o.get_mut("1")) else { panic!("objects") };
+    let Some(E::Array(runs)) = objects[0].get_mut("0").and_then(|m| m.get_mut("5")).and_then(|p| p.get_mut("0")) else { panic!("runs") };
+    runs[1].get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("5")).unwrap().set("27", E::Name("nil".into()));
+    let E::Dict(items) = e else { panic!("block") };
+    block.data = photocraft_text::engine_data::write_bare(&items);
+    let (back, _) = crate::psd_import::psd_to_document(&PsdFile::from_bytes(&file.to_bytes().unwrap()).unwrap());
+    let LayerContent::Text(t) = &back.layers.last().unwrap().content else { panic!("not type") };
+    let read: Vec<_> = t.paragraph_runs().into_iter().map(|p| (p.len, p.style.kinsoku, p.style.style_sheet.is_some())).collect();
+    assert_eq!(read, [(4, Kinsoku::JisWeak, false), (4, Kinsoku::None, false), (3, Kinsoku::None, true)]);
+}
+
 /// #9563: a `Txt2` kept from the opened file is dropped once no type layer is left (Photoshop
 /// drops it too); with a type layer the block is still written.
 #[test]

@@ -90,6 +90,11 @@ impl Names {
         value.as_i64().and_then(|i| usize::try_from(i).ok()).and_then(|i| self.names.get(i)).map(String::as_str).filter(|n| !n.is_empty())
     }
 
+    /// Whether the index `value` points past the file's own list.
+    fn is_past(&self, value: &E) -> bool {
+        value.as_i64().and_then(|i| usize::try_from(i).ok()).is_none_or(|i| i >= self.file)
+    }
+
     /// The index of `name`, added to the list when it is missing; an empty list starts with `standard`.
     fn index_of(&mut self, name: &str, standard: &[&str]) -> i64 {
         if self.names.is_empty() {
@@ -153,12 +158,12 @@ impl LineSets {
     }
 
     /// Makes the paragraph properties `props`, which inherit from `base` (nearest first), say the sets of `style`. A key that already
-    /// says so stays. An index to no set goes: it would name one once the list grows.
+    /// says so stays. An index past the list, its own or an inherited one, gives way: it would name a set once the list grows.
     pub(crate) fn set(&mut self, props: &mut E, style: &ParagraphStyle, base: &[Option<&E>]) {
         let inherited = |key: &str| base.iter().flatten().find_map(|b| b.get(key));
         let inherits = |key: &str| inherited(key).is_some();
         let (kinsoku, mojikumi) = self.of(|key| props.get(key).or_else(|| inherited(key)));
-        let dangling = |key: &str, list: &Names| props.get(key).is_some_and(|v| list.at(v).is_none());
+        let dangling = |key: &str, list: &Names| props.get(key).or_else(|| inherited(key)).is_some_and(|v| list.is_past(v));
         let (no_kinsoku, no_mojikumi) = (dangling("Kinsoku", &self.kinsoku), dangling("MojiKumi", &self.mojikumi));
         if kinsoku != style.kinsoku || no_kinsoku {
             if style.kinsoku == Kinsoku::None && !inherits("Kinsoku") {
@@ -292,9 +297,15 @@ impl Txt2Sets {
                     last = other;
                 }
             }
-            // A crafted run too large to copy that often says the sets of its first paragraph.
+            // A crafted run too large to copy that often says no set, so the layer's own data does.
             if cuts.len() > left || !cuts.is_empty() && !copies_fit_plus(&run, cuts.len() + 1, 16, 64) {
-                cuts.clear();
+                if let Some(props) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("5")) {
+                    remove(props, "27");
+                    remove(props, "28");
+                }
+                out.push(run);
+                at = end;
+                continue;
             }
             left -= cuts.len();
             for (cut, following) in cuts {
@@ -315,10 +326,10 @@ impl Txt2Sets {
     fn set_run(&mut self, run: &mut E, style: &ParagraphStyle) {
         let list = |key: &str| if key == KINSOKU_LIST { &self.kinsoku } else { &self.mojikumi };
         let (kinsoku, mojikumi) = run_sets(run, |key, index| list(key).at(index));
-        // An index to no set would name one once the list is longer.
-        let dangling = |key: &str, open: bool| open && run.path(&["0", "0", "5", key]).is_some();
-        let no_kinsoku = self.kinsoku_grows && dangling("27", kinsoku.is_none());
-        let no_mojikumi = self.mojikumi_grows && dangling("28", mojikumi.is_none());
+        // An index past the list would name a set once the list is longer.
+        let dangling = |key: &str, list: &Names| run.path(&["0", "0", "5", key]).is_some_and(|v| !matches!(v, E::Name(_)) && list.is_past(v));
+        let no_kinsoku = self.kinsoku_grows && dangling("27", &self.kinsoku);
+        let no_mojikumi = self.mojikumi_grows && dangling("28", &self.mojikumi);
         if kinsoku.unwrap_or_default() != style.kinsoku || no_kinsoku {
             let index = match &style.kinsoku {
                 Kinsoku::None => E::Name("nil".into()),

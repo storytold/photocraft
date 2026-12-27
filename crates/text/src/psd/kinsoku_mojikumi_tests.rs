@@ -103,6 +103,63 @@ fn a_new_text_block_says_the_paragraphs_box_and_direction() {
     assert_eq!([0, 1, 2].map(|i: usize| crate::psd_path::frame_kind(frames[i].get("0").unwrap())), [0, 0, crate::psd_path::BOX_FRAME]);
 }
 
+/// The reference reads all that from the block, so one of our own follows every later edit.
+#[test]
+fn a_block_of_our_own_follows_later_edits() {
+    let set = layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::Set1)));
+    let block = build_txt2(&[(0, &set)], None);
+    let mut centered = set.clone();
+    centered.paragraphs[1].style.align = TextAlign::Center;
+    let vertical = TextLayer { orientation: Orientation::Vertical, ..set.clone() };
+    let boxed = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 70.0, height: 40.0 }, ..set.clone() };
+    for edited in [centered, vertical, boxed] {
+        let saved = build_txt2(&[(0, &edited), (1, &set)], Some(&block));
+        assert_eq!(saved, build_txt2(&[(0, &edited), (1, &set)], None));
+        assert_ne!(saved, build_txt2(&[(0, &set), (1, &set)], None));
+    }
+}
+
+/// The first layer deleted, the others keep their numbers: its slot is no empty object.
+#[test]
+fn a_deleted_layers_slot_holds_an_empty_text() {
+    let set = layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::Set1)));
+    let block = build_txt2(&[(0, &set), (1, &set)], None);
+    let e = parse_txt2(&build_txt2(&[(1, &set)], Some(&block))).unwrap();
+    let objects = e.path(&["1", "1"]).and_then(E::as_array).unwrap();
+    let text = |i: usize| objects[i].path(&["0", "0"]).and_then(E::as_str).unwrap();
+    assert_eq!([text(0), text(1)], ["\r", "One\rTwo\rSix\r"]);
+    for (i, object) in objects.iter().enumerate() {
+        assert!(["5", "6"].iter().all(|k| object.path(&["0", k, "0"]).and_then(E::as_array).is_some_and(|r| !r.is_empty())));
+        assert_eq!(super::super::import::object_frame(object, true), Some(i));
+    }
+}
+
+/// An index past the file's list, of a paragraph or of the normal sheet, names no set after a pick made the list longer.
+#[test]
+fn an_index_to_no_set_stays_none_after_a_pick_elsewhere() {
+    let plain = layer([(); 3].map(|()| (Kinsoku::None, Mojikumi::None)));
+    for inherited in [false, true] {
+        let mut t = parse_tysh(&build_tysh(&plain, 72.0, None).unwrap()).unwrap();
+        let mut e = engine_data(&t.text).unwrap();
+        let props = if inherited {
+            let Some(E::Array(sheets)) = e.get_mut("ResourceDict").and_then(|r| r.get_mut("ParagraphSheetSet")) else { panic!("sheets") };
+            sheets[0].get_mut("Properties")
+        } else {
+            let Some(E::Array(runs)) = e.get_mut("EngineDict").and_then(|d| d.get_mut("ParagraphRun")).and_then(|r| r.get_mut("RunArray")) else {
+                panic!("runs")
+            };
+            runs[0].get_mut("ParagraphSheet").and_then(|s| s.get_mut("Properties"))
+        };
+        props.unwrap().set("Kinsoku", E::Int(1));
+        t.text.items.iter_mut().find(|(k, _)| k.is("EngineData")).unwrap().1 = craft_psd::descriptor::Value::RawData(crate::engine_data::write(&e));
+        let mut open = text_layer_from_tysh(&write_tysh(&t).unwrap(), 72.0).unwrap();
+        assert_eq!(sets(&open), sets(&plain));
+        open.paragraphs[1].style.kinsoku = Kinsoku::JisWeak;
+        let want = [Kinsoku::None, Kinsoku::JisWeak, Kinsoku::None].map(|k| (k, Mojikumi::None));
+        assert_eq!(sets(&reopened(&open)), want, "inherited: {inherited}");
+    }
+}
+
 /// A block an earlier version wrote, which the reference refuses, is written anew by the next save.
 #[test]
 fn an_incomplete_block_of_our_own_is_repaired() {
@@ -137,6 +194,8 @@ fn a_pick_reaches_its_own_paragraph_only() {
         runs.truncate(1);
         runs[0].set("1", E::Int(12));
         runs[0].get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("5")).unwrap().set("27", index);
+        // A key PhotoCraft does not write: the block is a file's own.
+        e.set("97", E::Int(0));
         let E::Dict(items) = e else { panic!("block") };
         crate::engine_data::write_bare(&items)
     };

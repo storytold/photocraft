@@ -132,8 +132,9 @@ fn link(t: &mut TextLayer, sh: &photocraft_text::psd_styles::PsdStyleSheets, cma
             r.style.style_sheet = ix.and_then(|i| cmap.get(&i).copied());
         }
     }
-    if run_para_lens.len() == run_para.len() && !run_para.is_empty() {
-        // Each paragraph run takes the sheet of the `ParagraphRun` entry it starts in, as above.
+    if !run_para_lens.is_empty() && run_para_lens.len() <= run_para.len() {
+        // Each paragraph run takes the sheet of the `ParagraphRun` entry it starts in, as above; an entry past the text
+        // has no length.
         let (mut off, mut i, mut end) = (0usize, 0usize, run_para_lens.first().copied().unwrap_or(0));
         for r in t.paragraphs.iter_mut() {
             while off >= end && i + 1 < run_para_lens.len() {

@@ -167,9 +167,9 @@ pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
 /// Validates text metrics (size, tracking, leading, baseline shift, scales) that can otherwise
 /// exceed the rasterizer's supported range or overflow `f32`, which a .pcraft manifest cannot hold,
 /// and the superscript/subscript `baseline`, so a typo is an error rather than a reset to Normal.
-/// Also the paragraph `autoLeading`, `kinsoku` and `mojikumi`: for the places that take character and paragraph keys together
+/// Also the paragraph keys (`autoLeading`, the hyphenation limits, `kinsoku`, `mojikumi`): for the places that take character and paragraph keys together
 /// (new layers, `type.setStyle`, the Type tool's defaults). Character-only places (a run, pasted text
-/// attributes) use [`check_char_metrics`], which does not read the paragraph-only field.
+/// attributes) use [`check_char_metrics`], which does not read the paragraph-only fields.
 pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
     check_paragraph_ranges(p)?;
     check_char_metrics(p)
@@ -725,8 +725,8 @@ const KINSOKU_NAMES: [(&str, Kinsoku); 3] = [("none", Kinsoku::None), ("jisWeak"
 const MOJIKUMI_NAMES: [(&str, Mojikumi); 5] =
     [("none", Mojikumi::None), ("set1", Mojikumi::Set1), ("set2", Mojikumi::Set2), ("set3", Mojikumi::Set3), ("set4", Mojikumi::Set4)];
 
-/// The setting that the paragraph key `key` of `p` names in `names`, in any letter case, as `type.info` reports it in another;
-/// `None` without the key or for null, an error for another value.
+/// The setting that the paragraph key `key` of `p` names in `names`, in any letter case, as `type.info` reports a
+/// listed one in another; `None` without the key or for null, an error for another value.
 fn named_setting<T: Clone>(p: &Value, key: &str, names: &[(&str, T)]) -> std::result::Result<Option<T>, String> {
     let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
     match names.iter().find(|(name, _)| v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(name))) {
@@ -750,7 +750,7 @@ fn keeps_pixels(p: &Value) -> bool {
 }
 
 /// Adds to the result `out` that a kinsoku or mojikumi set chosen by `p` is stored but not laid out yet.
-fn warn_kinsoku_mojikumi(p: &Value, out: &mut Value) {
+pub fn warn_kinsoku_mojikumi(p: &Value, out: &mut Value) {
     let chosen = |key: &str| p.get(key).and_then(Value::as_str).is_some_and(|name| !name.eq_ignore_ascii_case("none"));
     if !chosen("kinsoku") && !chosen("mojikumi") {
         return;
@@ -1124,6 +1124,16 @@ pub(crate) fn refresh_checked(doc: &Document, t: &mut TextLayer) -> std::result:
     Ok(())
 }
 
+/// [`refresh_at`] after an edit the layout does not follow: the pixels stay, also a file's own for a missing font, and so do
+/// the bounds in the PSD type data, which is written anew. A layer without either is drawn.
+pub fn refresh_undrawn(dpi: f32, format: PixelFormat, t: &mut TextLayer) {
+    photocraft_text::psd::restore_dynamic_text(t);
+    match photocraft_text::psd::rebuild_tysh(t, dpi).filter(|_| t.cache.is_some()) {
+        Some(raw) => t.psd_raw = Some(Arc::new(raw)),
+        None => refresh_at(dpi, format, t),
+    }
+}
+
 fn store_render(t: &mut TextLayer, dpi: f32, layout: photocraft_text::TextLayout, rendered: photocraft_text::Rendered) {
     t.cache = Some(rendered.surface);
     t.cache_from_file = Some(false);
@@ -1336,11 +1346,10 @@ pub(crate) fn with_text_targets(
             let before = t.cache.as_ref().map(|c| c.tile_bounds());
             let range = if p.get("layers").is_none() || p.get("layer").is_some() { range_param(&t.text, p) } else { (0, t.text.len()) };
             f(t, range)?;
-            // Pixels the edit cannot change stay, also the file's own for a missing font.
-            let shown = (keeps_pixels(p) && t.cache.is_some()).then(|| (t.cache.clone(), t.cache_from_file));
-            refresh_at(dpi, format, t);
-            if let Some(shown) = shown {
-                (t.cache, t.cache_from_file) = shown;
+            if keeps_pixels(p) {
+                refresh_undrawn(dpi, format, t);
+            } else {
+                refresh_at(dpi, format, t);
             }
             // An unknown old/new cache retains Session.edit's full-refresh fallback.
             damage = damage.zip(before).zip(t.cache.as_ref().map(|c| c.tile_bounds())).map(|((all, a), b)| all.union(&a).union(&b));

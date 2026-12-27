@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::commands::CommandSpec;
 use crate::type_cmds::{
     KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker,
-    check_size_tracking, refresh_at, type_size_in_range,
+    check_size_tracking, refresh_at, refresh_undrawn, type_size_in_range, warn_kinsoku_mojikumi,
 };
 use crate::{EngineError, Result, Session};
 
@@ -392,7 +392,7 @@ struct Op {
 
 /// Re-resolves every run and paragraph of `t` against `new` (keeping overrides made against
 /// `old`), applying `op` to bytes `a..b`. Returns whether anything changed.
-fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> bool {
+fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> Option<bool> {
     let before = (t.runs.clone(), t.paragraphs.clone());
     let text = t.text.clone();
     let (a, b) = range.unwrap_or((0, text.len()));
@@ -468,7 +468,24 @@ fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<
     t.runs = runs.into_iter().map(|(len, style)| TextRun { len, style }).collect();
     t.paragraphs = pruns.into_iter().map(|(len, style)| ParagraphRun { len, style }).collect();
     t.sync_summary();
-    (t.runs.clone(), t.paragraphs.clone()) != before
+    let same_characters = t.runs == before.0;
+    if same_characters && t.paragraphs == before.1 {
+        return None;
+    }
+    Some(!same_characters || without_line_sets(&t.paragraphs) != without_line_sets(&before.1))
+}
+
+/// `paragraphs` without their kinsoku and mojikumi sets, which the layout does not follow, runs that are alike then as one.
+fn without_line_sets(paragraphs: &[ParagraphRun]) -> Vec<ParagraphRun> {
+    let mut out: Vec<ParagraphRun> = Vec::new();
+    for p in paragraphs {
+        let style = ParagraphStyle { kinsoku: Default::default(), mojikumi: Default::default(), ..p.style.clone() };
+        match out.last_mut().filter(|last| last.style == style) {
+            Some(last) => last.len += p.len,
+            None => out.push(ParagraphRun { len: p.len, style }),
+        }
+    }
+    out
 }
 
 /// Replaces the document's styles with `new` and re-resolves every type layer (as one history
@@ -526,10 +543,12 @@ fn apply_styles(doc: &mut Document, new: &TextStyles, target: &[Target], op: Op)
             Some((_, r)) => restyle(t, &old, new, *r, op),
             None => restyle(t, &old, new, Some((0, 0)), Op::default()),
         };
-        if did {
-            refresh_at(dpi, format, t);
-            changed += 1;
+        match did {
+            Some(true) => refresh_at(dpi, format, t),
+            Some(false) => refresh_undrawn(dpi, format, t),
+            None => continue,
         }
+        changed += 1;
     }
     changed
 }
@@ -698,7 +717,9 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else {
         commit_character_list(s, "New Character Style", st)?;
     }
-    Ok(json!({ "id": id, "name": name }))
+    let mut out = json!({ "id": id, "name": name });
+    warn_kinsoku_mojikumi(p.get("attrs").unwrap_or(&Value::Null), &mut out);
+    Ok(out)
 }
 
 fn lookup_id(cmd: &str, st: &TextStyles, p: &Value, paragraph: bool, allow_default: bool) -> Result<u32> {
@@ -905,6 +926,7 @@ fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         st.history.set_current_label(MODIFY_CHARACTER_STYLE);
     }
     v["id"] = json!(id);
+    warn_kinsoku_mojikumi(p.get("attrs").unwrap_or(&Value::Null), &mut v);
     Ok(v)
 }
 
