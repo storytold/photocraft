@@ -881,10 +881,13 @@ fn raws_still_opening_in_the_background_join_the_filmstrip() {
     app.open_path(&path).unwrap();
     app.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path, order: None });
     assert_eq!(app.jobs.opens.len(), 2, "both load in the background");
+    let name = app.raw.as_ref().and_then(|session| session.raw_open.as_ref()).map(|raw| raw.name.clone()).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
+    assert!(app.jobs.opens.is_empty() && app.jobs.pending_opens.is_empty(), "Cancel stops every raw still opening");
     land(&mut app);
     take(&mut app, &ctx);
     assert!(app.raw.is_none() && app.session.documents().is_empty(), "the raws still opening do not bring the dialog back");
+    assert!(app.ui.status.contains(&name), "the status still names the raw cancelled: {}", app.ui.status);
 }
 
 /// A raw that landed too late to have a tile was not on screen: Open and Done leave it queued, and the dialog comes back
@@ -897,8 +900,10 @@ fn open_and_done_leave_a_raw_without_a_tile_queued() {
         app.open_bytes("one.dng", &dng).unwrap();
         take(&mut app, &ctx);
         app.open_bytes("two.dng", &dng).unwrap();
-        let late = app.raw_shelf[1].raw.document;
+        let (first, late) = (app.raw_shelf[0].raw.document, app.raw_shelf[1].raw.document);
         menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {finish: true}})).unwrap().unwrap();
+        let documents: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
+        assert_eq!((documents.contains(&first), documents.contains(&late)), (finish == "commit", true), "{finish}");
         take(&mut app, &ctx);
         assert_eq!(app.raw.as_ref().map(|session| session.document), Some(late), "{finish}: the dialog shows the late raw");
     }
