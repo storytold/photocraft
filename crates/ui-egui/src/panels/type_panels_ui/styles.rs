@@ -215,8 +215,10 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .four_button_footer(!paragraph)
         .pick_several(true)
         .empty(tl!("No document"));
-    // Read before the list takes the key.
-    let delete_key = ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace));
+    // The runtime's events also hold a key it gave to the list, which egui's input does not.
+    let delete_key = craft::ui::runtime::keys::pass_events(ui.ctx())
+        .iter()
+        .any(|(_, event)| matches!(event, egui::Event::Key { key: egui::Key::Delete | egui::Key::Backspace, pressed: true, .. }));
     let output = ui.push_id(document, |ui| list_panel.show(ui)).inner;
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();
     app.ui.type_panels.style_selection[kind_index] = selection;
