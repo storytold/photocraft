@@ -99,7 +99,7 @@ fn merged_pixels_unmeasured_layers_and_a_mask_target_still_paste() {
         // And into one colour channel.
         let mut s = session(false);
         s.execute("edit.copy", json!({})).unwrap();
-        s.execute("channel.target", json!({"channel": 1})).unwrap();
+        s.execute("channel.target", json!({"channel": "red"})).unwrap();
         select(&mut s);
         assert!(s.is_enabled(command), "{command} with a colour channel targeted");
         let layers = counts(&s).0;
