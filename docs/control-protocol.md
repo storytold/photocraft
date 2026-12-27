@@ -794,7 +794,8 @@ the same file, empty or holding a start of the new bytes that is not complete XM
 both versions are kept, and a notice says where they are. Auto's settings are only put in a new sidecar. No sidecar is
 created beside a DNG, and none is written for a control or MCP request. Done keeps the dialog open when an edit, rating
 or label can't be saved. A failed move to the trash alone does not keep it open: the marked raw's changes are saved,
-the raw closes and the reply names it in `notTrashed`. A file that is not the one the dialog opened when it is checked,
+the raw closes and the reply names it in `notTrashed`. It closes only when that save succeeds; else the dialog stays open,
+and the message names the raws that were not moved. A file that is not the one the dialog opened when it is checked,
 just before the move, stays where it is, and nothing is written beside it, whether the raw is marked or not. The same
 holds for a file rewritten in place, one that is gone and one that could not be identified when it was opened: its
 changes stay in the dialog. Auto's settings of a raw nobody changed are not saved beside such a file either; that raw
