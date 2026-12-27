@@ -1314,10 +1314,10 @@ fn aligned_offset_on(app: &PhotocraftApp, target: Option<(PathRef, &Path)>, offs
     [snap(bounds.x0, offset[0]), snap(bounds.y0, offset[1])]
 }
 
-/// Selects the layer a Path Selection click picked. With Select: Active Layers a pick of one of several selected layers
+/// Selects the layer a Path Selection or Direct Selection click picked. With Select: Active Layers a pick of one of several selected layers
 /// makes it the active layer and keeps the others selected, so their shapes stay pickable (#13272); otherwise it
 /// becomes the only selected layer.
-fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
+pub(crate) fn select_picked_layer(app: &mut PhotocraftApp, id: photocraft_doc::LayerId) {
     let keep = !app.ui.tool_options.path_select_all_layers
         && app.session.active().is_some_and(|st| st.selected_layers().len() > 1 && st.selected_layers().contains(&id));
     let _ = app.run("layer.select", if keep { json!({"layer": id.0, "mode": "add"}) } else { json!({"layer": id.0}) });

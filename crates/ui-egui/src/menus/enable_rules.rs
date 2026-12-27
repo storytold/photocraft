@@ -228,6 +228,10 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
         return true;
     }
+    // Hiding a lone Background would leave nothing to show (#30569). One that is hidden already can still be shown.
+    if only_background && id == "layer.hideLayers" && doc.layers.iter().all(|l| l.visible) {
+        return true;
+    }
     // A lone Background has no transparency or mask to load: Load Selection waits for a saved
     // selection or Quick Mask (#13293). The command itself still loads the colour channels, as a
     // Ctrl-click on a channel does.
@@ -535,6 +539,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return true;
     }
     if greyed_while_typing(id) && editing_here(app) {
+        return true;
+    }
+    // Layer Style › Copy Layer Style, Create Layer and Global Light… need a single selected layer: the first two would
+    // act on the active one only (#30520). The commands themselves still take a named layer.
+    if matches!(id, "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.createLayer" | "layer.layerStyle.globalLight") && st.selected_layers().len() > 1 {
         return true;
     }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
@@ -1032,8 +1041,16 @@ mod quick_mask_menus_greyed_tests;
 mod quick_mask_select_menu_tests;
 
 #[cfg(test)]
+#[path = "layer_style_multi_select_tests.rs"]
+mod layer_style_multi_select_tests;
+
+#[cfg(test)]
 #[path = "select_menu_multichannel_tests.rs"]
 mod select_menu_multichannel_tests;
+
+#[cfg(test)]
+#[path = "hide_flat_document_tests.rs"]
+mod hide_flat_document_tests;
 
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
