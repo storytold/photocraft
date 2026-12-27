@@ -210,13 +210,19 @@ fn edited(styles: &TextStyles, kind: Kind, pending: &ParagraphStyleDef, mut para
 /// keys of the kerning count as one.
 fn edit(styles: &TextStyles, kind: Kind, pending: &mut ParagraphStyleDef, params: Value) -> Result<(), String> {
     let mut next = edited(styles, kind, pending, params)?;
+    // A character style's own list: a box switched off and on again gets its alternate back as well.
+    if !kind.paragraph()
+        && let (Some(features), Some(opening)) = (next.char_attrs.get_mut("features"), styles.char_style(pending.id))
+    {
+        switch_boxes_back(features, &Value::Object(pending.char_attrs.clone()), &Value::Object(opening.attrs.clone()), false);
+    }
     if kind.paragraph()
         && let Some(opening) = styles.para_style(pending.id)
     {
         let resolved = &entry(styles, kind, opening)["resolved"];
         let before = &resolved["character"];
         if let Some(features) = next.char_attrs.get_mut("features") {
-            switch_boxes_back(features, &entry(styles, kind, pending)["resolved"]["character"], before);
+            switch_boxes_back(features, &entry(styles, kind, pending)["resolved"]["character"], before, true);
         }
         // `kerning` and `kern` are one value: half of it would mix with a later change of Basic Paragraph.
         let kerning = ["kerning", "kern"];
@@ -532,14 +538,15 @@ pub(super) fn holds(app: &PhotocraftApp, kind: Kind, document: DocId, style: u32
     })
 }
 
-/// Whether the style of `open` is still as the dialog opened: a style that was deleted and whose id a new style took
-/// over is not.
+/// Whether the style of `open` is still as the dialog opened. A style that was edited from outside is not, nor one that
+/// was deleted and whose id a new style took over: the draft was made from the style as it opened, and an id alone can't
+/// tell those apart.
 fn unchanged(app: &PhotocraftApp, open: &TextStyleOptionsDialog) -> bool {
     app.session.active().and_then(|st| style_of(&st.doc.text_styles, open.kind, open.style())).is_some_and(|stored| stored == open.opening)
 }
 
 /// Once per pass before the host runs: hands the dialog the font picker's settings and the type unit, or cancels it
-/// when its document is no longer the active one or its style is gone or was replaced.
+/// when its document is no longer the active one or its style is gone or was changed.
 pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some((kind, document, style)) = current(app).map(|open| (open.kind, open.document, open.style())) else { return };
     if !holds(app, kind, document, style) || !current(app).is_some_and(|open| unchanged(app, open)) {

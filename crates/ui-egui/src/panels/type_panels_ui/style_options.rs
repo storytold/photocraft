@@ -279,28 +279,33 @@ fn ticked_features(attrs: &Value) -> Vec<&'static str> {
 
 /// The OpenType boxes that are ticked for a paragraph style, which results in `style` (#29170).
 fn resulting_features(style: &CharStyle) -> Vec<&'static str> {
-    let on = |tag: &str| if matches!(tag, "liga" | "dlig") { feature_on(style, tag) } else { in_use(&style.features, tag) };
+    let on = |tag: &str| if matches!(tag, "liga" | "dlig") { feature_on(style, tag) } else { in_use(&style.features, tag, true) };
     OPENTYPE_BOXES.into_iter().filter(|tag| on(tag)).collect()
 }
 
 /// Whether text with `features` is drawn with the feature `tag`: a number above 1 picks one of several alternates. Text
-/// without a `calt` entry has contextual alternates, so they are on until a style switches them off.
-fn in_use(features: &[FontFeature], tag: &str) -> bool {
-    features.iter().find(|feature| feature.tag == tag).map_or(tag == "calt", |feature| feature.value > 0)
+/// without a `calt` entry has contextual alternates, so they are on until a style switches them off; a character style
+/// shows only what it sets (`calt_by_default` off).
+fn in_use(features: &[FontFeature], tag: &str, calt_by_default: bool) -> bool {
+    features.iter().find(|feature| feature.tag == tag).map_or(calt_by_default && tag == "calt", |feature| feature.value > 0)
 }
 
 /// Gives a box that an edit switched back to where it stood at the opening its entry of then again in `pending`, the
-/// `features` list of a paragraph style after the edit: an alternate's number, or none. The style resulted in the
-/// attributes `opening` then, and in `before` right before the edit.
-pub(super) fn switch_boxes_back(pending: &mut Value, before: &Value, opening: &Value) {
+/// `features` list of a style after the edit: an alternate's number, or none. The style's features were those of
+/// `opening` then (what a paragraph style resulted in, or what a character style sets itself), and those of `before`
+/// right before the edit. A character style that had no entry keeps the 0 the box was switched off with.
+pub(super) fn switch_boxes_back(pending: &mut Value, before: &Value, opening: &Value, paragraph: bool) {
     let (before, opening) = (features_of(before), features_of(opening));
     let Ok(mut features) = serde_json::from_value::<Vec<FontFeature>>(pending.clone()) else { return };
-    let switched_back = |tag: &&str| in_use(&features, tag) != in_use(&before, tag) && in_use(&features, tag) == in_use(&opening, tag);
+    let switched_back = |tag: &&str| {
+        let now = in_use(&features, tag, paragraph);
+        now != in_use(&before, tag, paragraph) && now == in_use(&opening, tag, paragraph)
+    };
     for tag in OPENTYPE_BOXES.into_iter().filter(switched_back).collect::<Vec<_>>() {
         match (features.iter().position(|feature| feature.tag == tag), opening.iter().find(|feature| feature.tag == tag)) {
             (Some(at), Some(then)) => features[at].clone_from(then),
-            (Some(at), None) => drop(features.remove(at)),
-            (None, _) => {}
+            (Some(at), None) if paragraph => drop(features.remove(at)),
+            _ => {}
         }
     }
     *pending = json!(features);
