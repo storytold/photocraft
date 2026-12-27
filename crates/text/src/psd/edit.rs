@@ -28,13 +28,37 @@ pub(super) fn copies_fit(v: &E, copies: usize) -> bool {
 /// [`copies_fit`] where each copy also gains up to `extra_nodes` nodes and `extra_bytes` key bytes
 /// (keys the caller adds after copying).
 pub(super) fn copies_fit_plus(v: &E, copies: usize, extra_nodes: usize, extra_bytes: usize) -> bool {
-    let (mut nodes, mut bytes) = (MAX_COPIED_NODES, MAX_COPIED_BYTES);
-    if !fits_budget(v, &mut nodes, &mut bytes) {
-        return false;
+    CopyBudget::default().take(v, copies, extra_nodes, extra_bytes)
+}
+
+/// What is left of [`MAX_COPIED_NODES`] and [`MAX_COPIED_BYTES`], for copies of several values taken
+/// together.
+pub(super) struct CopyBudget {
+    nodes: usize,
+    bytes: usize,
+}
+
+impl Default for CopyBudget {
+    fn default() -> Self {
+        Self { nodes: MAX_COPIED_NODES, bytes: MAX_COPIED_BYTES }
     }
-    let (n, b) = (MAX_COPIED_NODES - nodes, MAX_COPIED_BYTES - bytes);
-    n.saturating_add(extra_nodes).checked_mul(copies).is_some_and(|t| t <= MAX_COPIED_NODES)
-        && b.saturating_add(extra_bytes).checked_mul(copies).is_some_and(|t| t <= MAX_COPIED_BYTES)
+}
+
+impl CopyBudget {
+    /// Takes `copies` copies of `v`, each gaining up to `extra_nodes` nodes and `extra_bytes` key
+    /// bytes, off what is left. Takes nothing and says `false` when they do not fit.
+    pub(super) fn take(&mut self, v: &E, copies: usize, extra_nodes: usize, extra_bytes: usize) -> bool {
+        let (mut nodes, mut bytes) = (self.nodes, self.bytes);
+        if !fits_budget(v, &mut nodes, &mut bytes) {
+            return false;
+        }
+        let total = |one: usize, extra: usize| one.saturating_add(extra).checked_mul(copies);
+        let nodes = total(self.nodes - nodes, extra_nodes).and_then(|t| self.nodes.checked_sub(t));
+        let bytes = total(self.bytes - bytes, extra_bytes).and_then(|t| self.bytes.checked_sub(t));
+        let (Some(nodes), Some(bytes)) = (nodes, bytes) else { return false };
+        (self.nodes, self.bytes) = (nodes, bytes);
+        true
+    }
 }
 
 /// Whether every value `copies` yields fits [`MAX_COPIED_NODES`] and [`MAX_COPIED_BYTES`] taken

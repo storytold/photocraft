@@ -14,7 +14,7 @@ use photocraft_doc::text::{Kinsoku, Mojikumi, ParagraphRun, ParagraphStyle};
 
 use super::E;
 use super::build::set_paragraph_keys;
-use super::edit::copies_fit_plus;
+use super::edit::CopyBudget;
 use super::import::{MAX_ENGINE_RUNS, utf16_to_byte_lengths};
 
 /// Name of the set that stands for no set.
@@ -211,6 +211,8 @@ pub(super) struct Txt2Sets {
     /// Whether this save adds a set to the list ([`Self::plan`]).
     kinsoku_grows: bool,
     mojikumi_grows: bool,
+    /// What the runs this save splits may still copy, all text objects together.
+    budget: CopyBudget,
 }
 
 /// The keys of the two lists in the block's resources (`/0`).
@@ -297,8 +299,9 @@ impl Txt2Sets {
                     last = other;
                 }
             }
-            // A crafted run too large to copy that often says no set, so the layer's own data does.
-            if cuts.len() > left || !cuts.is_empty() && !copies_fit_plus(&run, cuts.len() + 1, 16, 64) {
+            // A crafted run too large to copy that often, or past what all the runs of a save may copy, says no set, so
+            // the layer's own data does.
+            if cuts.len() > left || !cuts.is_empty() && !self.budget.take(&run, cuts.len() + 1, 16, 64) {
                 if let Some(props) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("5")) {
                     remove(props, "27");
                     remove(props, "28");

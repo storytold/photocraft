@@ -269,7 +269,7 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
 pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
         let (_, pa) = parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
-        if id == "type.characterStyle.new" {
+        if matches!(id, "type.characterStyle.new" | "type.characterStyle.set") {
             refuse_paragraph_attrs(id, &pa)?;
         }
     }

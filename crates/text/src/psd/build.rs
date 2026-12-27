@@ -949,40 +949,160 @@ fn default_paragraph_runs(text: &str) -> E {
     )
 }
 
-/// Whether `block` is one PhotoCraft wrote from nothing, by the keys it has: any other has more. It holds
-/// only what the layers said at that save, and the reference reads the paragraph layout, the box and the direction from it
-/// (#31542), so every save writes it anew. One of an earlier version, which had fonts but no paragraph sheet, is refused by
-/// the reference and gets whole that way.
+/// Whether `block` is one PhotoCraft wrote from nothing: at every level it has only what such a save puts there, any other
+/// has more. It holds only what the layers said at that save, and the reference reads the paragraph layout, the box and the
+/// direction from it (#31542), so every save writes it anew. One of an earlier version, which had fonts but no paragraph
+/// sheet, is refused by the reference and gets whole that way.
 fn is_native(block: &E) -> bool {
-    let only = |v: Option<&E>, keys: &[&str]| matches!(v, Some(E::Dict(items)) if items.iter().all(|(k, _)| keys.contains(&k.as_str())));
-    let sheet = match block.path(&["0", "6", "0"]).and_then(E::as_array) {
-        // The sheet is rebuilt as the native one on a save: only a block that has exactly it (as written, so reals round
-        // alike) loses nothing by that. Another sheet, with word spacing of its own, say, keeps the file's block.
-        Some(sheets) => sheets.len() == 1 && sheets.iter().all(|s| ed::write(s) == ed::write(&native_paragraph_sheet())),
-        None => block.path(&["0", "1"]).is_some(),
-    };
-    sheet
+    (block.path(&["0", "6", "0"]).is_some() || block.path(&["0", "1"]).is_some())
+        && block.get("1").is_some()
         && block.path(&["98", "0"]).and_then(E::as_i64) == Some(14)
-        && only(Some(block), &["98", "0", "1"])
-        && only(block.get("0"), &["1", "3", "4", "6", "8"])
-        && only(block.get("1"), &["0", "1"])
-        && block.path(&["1", "1"]).and_then(E::as_array).unwrap_or_default().iter().all(is_native_object)
+        && all_entries(block, |key, v| match key {
+            "98" => all_entries(v, |k, v| k == "0" && is_scalar(v)),
+            "0" => all_entries(v, is_native_resource),
+            "1" => all_entries(v, |k, v| match k {
+                "0" => all_entries(v, |k, v| k == "2" && v.as_i64() == Some(0)),
+                "1" => all_items(v, is_native_object),
+                _ => false,
+            }),
+            _ => false,
+        })
 }
 
-/// Whether the text object `object` has only what [`fresh_text_object`] and the settings of its paragraphs put there.
+/// Whether `v` is a dictionary and `holds` for each of its entries.
+fn all_entries(v: &E, holds: impl Fn(&str, &E) -> bool) -> bool {
+    matches!(v, E::Dict(items) if items.iter().all(|(k, v)| holds(k, v)))
+}
+
+/// Whether `v` is an array and `holds` for each of its items.
+fn all_items(v: &E, holds: impl Fn(&E) -> bool) -> bool {
+    v.as_array().is_some_and(|items| items.iter().all(holds))
+}
+
+/// Whether `v` is a number, a flag or a name: a value with nothing inside.
+fn is_scalar(v: &E) -> bool {
+    matches!(v, E::Int(_) | E::Real(_) | E::Bool(_) | E::Name(_))
+}
+
+/// Whether the entry `key` of the resources (`/0`) has only what a block written from nothing has there: the fonts, the
+/// lists of the sets (names alone), the paragraph sheet and the frames.
+fn is_native_resource(key: &str, v: &E) -> bool {
+    match key {
+        "1" => all_entries(v, |k, v| k == "0" && all_items(v, is_native_font)),
+        "3" | "4" => all_entries(v, |k, v| match k {
+            "0" => all_items(v, |set| all_entries(set, |k, v| k == "0" && all_entries(v, |k, v| k == "0" && v.as_str().is_some()))),
+            "1" => all_items(v, |at| all_entries(at, |k, v| k == "0" && is_scalar(v))),
+            _ => false,
+        }),
+        // The sheet is rebuilt as the native one: only exactly that one (as written, so reals round alike) loses nothing by
+        // it. Another sheet, with word spacing of its own, say, keeps the file's block.
+        "6" => all_entries(v, |k, v| k == "0" && matches!(v.as_array(), Some([sheet]) if ed::write(sheet) == ed::write(&native_paragraph_sheet()))),
+        "8" => all_entries(v, |k, v| k == "0" && all_items(v, is_native_frame)),
+        _ => false,
+    }
+}
+
+/// Whether the font list entry `font` has only what [`txt2_font`] puts there.
+fn is_native_font(font: &E) -> bool {
+    all_entries(font, |k, v| {
+        k == "0"
+            && all_entries(v, |k, v| match k {
+                "99" => v.as_str() == Some("CoolTypeFont"),
+                "0" => all_entries(v, |k, v| match k {
+                    "0" => v.as_str().is_some(),
+                    "2" => v.as_i64() == Some(0),
+                    _ => false,
+                }),
+                _ => false,
+            })
+    })
+}
+
+/// Whether the frame list entry `entry` has only what [`crate::psd_path::native_frame`] puts there.
+fn is_native_frame(entry: &E) -> bool {
+    let same = |a: &E, b: &E| ed::write(a) == ed::write(b);
+    // The fixed options of a point frame and of a box.
+    let options = |v: &E| {
+        let boxed = crate::psd_path::native_frame(&TextShape::Box { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }, false);
+        [crate::psd_path::point_frame(), boxed].iter().any(|f| f.path(&["0", "2", "11"]).is_some_and(|o| same(o, v)))
+    };
+    all_entries(entry, |k, v| {
+        k == "0"
+            && all_entries(v, |k, v| match k {
+                // The points of a box or a path.
+                "1" => all_entries(v, |k, v| k == "0" && all_items(v, is_scalar)),
+                "2" => all_entries(v, |k, v| match k {
+                    "0" => is_scalar(v),
+                    // Vertical type.
+                    "1" => v.as_i64() == Some(2),
+                    // A path is written in text space, so its matrix is the identity.
+                    "2" => same(v, &E::Array([1.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(real).to_vec())),
+                    "6" => all_items(v, is_scalar),
+                    "11" => options(v),
+                    _ => false,
+                }),
+                _ => false,
+            })
+    })
+}
+
+/// Whether the text object `object` has only what [`fresh_text_object`], [`txt2_style_runs`] and the settings of its
+/// paragraphs put there, or nothing (the slot of a deleted layer that was not filled).
 fn is_native_object(object: &E) -> bool {
-    let only = |v: Option<&E>, keys: &[&str]| v.is_none_or(|v| matches!(v, E::Dict(items) if items.iter().all(|(k, _)| keys.contains(&k.as_str()))));
-    let runs = object.path(&["0", "5", "0"]).and_then(E::as_array).unwrap_or_default();
-    only(Some(object), &["0", "1"])
-        && only(object.get("0"), &["0", "5", "6"])
-        && only(object.get("1"), &["0"])
-        && runs.iter().all(|run| {
-            // Nothing beside the length and the sheet's name and properties: the rebuild would drop it.
-            only(Some(run), &["0", "1"])
-                && only(run.get("0"), &["0"])
-                && only(run.path(&["0", "0"]), &["0", "5"])
-                && only(run.path(&["0", "0", "5"]), &NATIVE_PARAGRAPH_KEYS)
+    all_entries(object, |k, v| match k {
+        "0" => all_entries(v, |k, v| match k {
+            "0" => v.as_str().is_some(),
+            "5" => are_native_runs(v, "5", |k, v| NATIVE_PARAGRAPH_KEYS.contains(&k) && is_scalar(v)),
+            "6" => are_native_runs(v, "6", is_native_style_entry),
+            _ => false,
+        }),
+        // The view: the frame the object is drawn in.
+        "1" => all_entries(v, |k, v| k == "0" && all_items(v, |frame| all_entries(frame, |k, v| k == "0" && is_scalar(v)))),
+        _ => false,
+    })
+}
+
+/// Whether the paragraph (`/5`) or style (`/6`) runs `list` of a text model have only a length and a sheet with an empty
+/// name and, under `key`, properties that all `holds` for.
+fn are_native_runs(list: &E, key: &str, holds: fn(&str, &E) -> bool) -> bool {
+    let sheet = |sheet: &E| {
+        all_entries(sheet, |k, v| match k {
+            "0" => v.as_str() == Some(""),
+            _ => k == key && all_entries(v, holds),
         })
+    };
+    all_entries(list, |k, v| {
+        k == "0"
+            && all_items(v, |run| {
+                all_entries(run, |k, v| match k {
+                    "0" => all_entries(v, |k, v| k == "0" && sheet(v)),
+                    "1" => is_scalar(v),
+                    _ => false,
+                })
+            })
+    })
+}
+
+/// Whether the entry `key` of a style run's style is one [`txt2_style_runs`] writes on [`minimal_txt2_style_run`].
+fn is_native_style_entry(key: &str, v: &E) -> bool {
+    match key {
+        // The fill colour.
+        "53" => all_entries(v, |k, v| match k {
+            "99" => v.as_str() == Some("SimplePaint"),
+            "0" => all_entries(v, |k, v| match k {
+                "0" => is_scalar(v),
+                "1" => all_items(v, is_scalar),
+                _ => false,
+            }),
+            _ => false,
+        }),
+        _ => {
+            let written = matches!(key, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "11")
+                || key == TXT2_STYLISTIC_SETS
+                || TXT2_FEATURES.iter().any(|(feature, _)| *feature == key);
+            written && is_scalar(v)
+        }
+    }
 }
 
 /// The paragraph keys a block written from nothing has.

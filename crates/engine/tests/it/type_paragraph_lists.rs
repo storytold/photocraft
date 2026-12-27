@@ -287,3 +287,19 @@ fn an_edit_that_only_picks_a_set_keeps_the_pixels_of_the_file() {
     s.execute("type.edit", json!({"layer": id, "replace": {"start": 0, "end": 1, "text": "x"}, "paragraph": {"kinsoku": "none"}})).unwrap();
     assert_eq!(text(&s, id).cache_from_file, Some(false));
 }
+
+/// Nor does a refused `type.characterStyle.set` first commit a floating selection.
+#[test]
+fn a_refused_character_style_set_leaves_a_floating_selection_floating() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 40, "height": 40, "background": "white"})).unwrap();
+    let style = s.execute("type.characterStyle.new", json!({"fromSelection": false})).unwrap()["id"].as_u64().unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("type.characterStyle.set", json!({"id": style, "attrs": {"kinsoku": "jisWeak"}})).unwrap_err().to_string();
+    assert!(err.contains("no paragraph attributes"), "{err}");
+    let state = s.active().unwrap();
+    assert!(state.floating.is_some());
+    assert_eq!(state.history.past_len(), steps);
+}

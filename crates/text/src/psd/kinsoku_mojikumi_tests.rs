@@ -2,7 +2,8 @@
 //! reference application's files.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{Kinsoku, Mojikumi, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextShape};
+use photocraft_doc::text::{CharStyle, Kerning, Kinsoku, Mojikumi, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextRun, TextShape};
+use photocraft_doc::vector::Subpath;
 
 use super::E;
 use crate::psd::{apply_txt2, build_txt2, build_tysh, engine_data, keep_txt2, needs_txt2, parse_txt2, parse_tysh, text_layer_from_tysh, write_tysh};
@@ -281,4 +282,131 @@ fn a_block_with_other_sheet_values_is_kept_as_it_is() {
     let E::Dict(items) = e else { panic!("block") };
     let file = crate::engine_data::write_bare(&items);
     assert_eq!(build_txt2(&[(0, &set)], Some(&file)), file);
+}
+
+/// The value at `path` of `e`: a key of a dictionary, or an item of an array.
+fn value_at<'a>(e: &'a mut E, path: &[&str]) -> &'a mut E {
+    path.iter().fold(e, |e, step| match e {
+        E::Array(items) => &mut items[step.parse::<usize>().unwrap()],
+        e => e.get_mut(step).unwrap_or_else(|| panic!("no {step} in {path:?}")),
+    })
+}
+
+/// A rebuild drops whatever a block written from nothing does not have, at any depth: a block with more is a file's.
+#[test]
+fn a_block_with_data_a_rebuild_would_drop_is_kept_as_it_is() {
+    let set = layer([(Kinsoku::JisWeak, Mojikumi::Set1), (Kinsoku::None, Mojikumi::None), (Kinsoku::None, Mojikumi::None)]);
+    let boxed = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 70.0, height: 40.0 }, ..set.clone() };
+    let objects: [(i32, &TextLayer); 1] = [(0, &boxed)];
+    let own = build_txt2(&objects, None);
+    let kept = |path: &[&str], change: &dyn Fn(&mut E)| {
+        let mut e = parse_txt2(&own).unwrap();
+        change(value_at(&mut e, path));
+        let E::Dict(items) = e else { panic!("block") };
+        let file = crate::engine_data::write_bare(&items);
+        assert_eq!(build_txt2(&objects, Some(&file)), file, "{path:?}");
+    };
+    let more = |v: &mut E| {
+        assert!(matches!(v, E::Dict(_)));
+        v.set("97", E::Dict(vec![("0".into(), E::Int(1))]));
+    };
+    let dictionaries: &[&str] = &[
+        "",
+        "98",
+        "0",
+        "0 1",
+        "0 1 0 0",
+        "0 1 0 0 0",
+        "0 1 0 0 0 0",
+        "0 3",
+        "0 3 0 0",
+        "0 4",
+        "0 4 0 0 0",
+        "0 4 1 0",
+        "0 6",
+        "0 8",
+        "0 8 0 0",
+        "0 8 0 0 0",
+        "0 8 0 0 0 1",
+        "0 8 0 0 0 2",
+        "0 8 0 0 0 2 11",
+        "1",
+        "1 0",
+        "1 1 0",
+        "1 1 0 0",
+        "1 1 0 1",
+        "1 1 0 1 0 0",
+        "1 1 0 0 5",
+        "1 1 0 0 5 0 0",
+        "1 1 0 0 5 0 0 0",
+        "1 1 0 0 5 0 0 0 0",
+        "1 1 0 0 5 0 0 0 0 5",
+        "1 1 0 0 6",
+        "1 1 0 0 6 0 0",
+        "1 1 0 0 6 0 0 0",
+        "1 1 0 0 6 0 0 0 0",
+        "1 1 0 0 6 0 0 0 0 6",
+        "1 1 0 0 6 0 0 0 0 6 53",
+        "1 1 0 0 6 0 0 0 0 6 53 0",
+    ];
+    for path in dictionaries {
+        kept(&path.split_whitespace().collect::<Vec<_>>(), &more);
+    }
+    let other: &[(&str, E)] = &[
+        ("0 1 0 0 0 0 2", E::Int(1)),
+        ("1 0 2", E::Int(1)),
+        ("1 1 0 0 5 0 0 0 0 0", E::String("Mine".into())),
+        ("1 1 0 0 6 0 0 0 0 0", E::String("Mine".into())),
+        ("1 1 0 0 5 0 0 0 0 5 1", E::Dict(vec![("0".into(), E::Int(1))])),
+        ("1 1 0 0 6 0 0 0 0 6 1", E::Array(vec![E::Int(1)])),
+    ];
+    for (path, value) in other {
+        kept(&path.split_whitespace().collect::<Vec<_>>(), &|v| *v = value.clone());
+    }
+}
+
+/// What the layers put into a block of our own, fonts, features, sets of a file, frames of every kind and the empty text of
+/// a deleted layer, leaves it ours: a later edit reaches it.
+#[test]
+fn a_block_of_our_own_with_every_setting_is_rebuilt() {
+    let mut rich = layer([
+        (Kinsoku::Other("House rules".into()), Mojikumi::Other("YakumonoHankaku".into())),
+        (Kinsoku::JisMaximum, Mojikumi::Set2),
+        (Kinsoku::None, Mojikumi::None),
+    ]);
+    let feature = |tag: &str| photocraft_doc::text::FontFeature { tag: tag.into(), value: 1 };
+    let style = CharStyle { kerning: Kerning::Optical, features: vec![feature("ss02"), feature("swsh")], ..Default::default() };
+    rich.runs = vec![TextRun { len: 4, style }, TextRun { len: 7, style: CharStyle { postscript_name: Some("Other-Regular".into()), ..Default::default() } }];
+    let path = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (90.0, 20.0)]), start: 0.0, end: None, flip: false, lower_half: false };
+    let on_path = TextLayer { shape: path, ..rich.clone() };
+    let vertical = TextLayer { shape: TextShape::Box { x: 1.0, y: 2.0, width: 70.0, height: 40.0 }, orientation: Orientation::Vertical, ..rich.clone() };
+    let block = build_txt2(&[(0, &on_path), (1, &vertical), (3, &rich)], None);
+    let mut edited = rich.clone();
+    edited.paragraphs[1].style.align = TextAlign::Center;
+    let objects: [(i32, &TextLayer); 3] = [(0, &on_path), (1, &vertical), (3, &edited)];
+    assert_eq!(build_txt2(&objects, Some(&block)), build_txt2(&objects, None));
+}
+
+/// The copies of all the runs a save splits count together: a run past that keeps no set, so the layer's own data does.
+#[test]
+fn split_runs_share_one_copy_budget() {
+    let paragraphs = (0..40).map(|i| {
+        let kinsoku = if i % 2 == 0 { Kinsoku::JisWeak } else { Kinsoku::None };
+        ParagraphRun { len: 2, style: ParagraphStyle { kinsoku, ..Default::default() } }
+    });
+    let layer = TextLayer { text: "a\n".repeat(40), paragraphs: paragraphs.collect(), ..Default::default() };
+    let props = E::Dict(vec![("27".into(), E::Name("nil".into())), ("99".into(), E::String("x".repeat(1 << 20)))]);
+    let sheet = E::Dict(vec![("0".into(), E::Dict(vec![("5".into(), props)]))]);
+    let run = E::Dict(vec![("0".into(), sheet), ("1".into(), E::Int(81))]);
+    let model = E::Dict(vec![("5".into(), E::Dict(vec![("0".into(), E::Array(vec![run]))]))]);
+    let mut sets = super::Txt2Sets::default();
+    let mut split = || {
+        let mut model = model.clone();
+        sets.set(&mut model, &layer);
+        model.path(&["5", "0"]).and_then(E::as_array).unwrap().to_vec()
+    };
+    assert_eq!(split().len(), 40);
+    let past = split();
+    assert_eq!(past.len(), 1);
+    assert!(past[0].path(&["0", "0", "5", "27"]).is_none());
 }
