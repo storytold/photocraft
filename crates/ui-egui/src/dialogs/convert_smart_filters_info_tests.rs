@@ -73,6 +73,16 @@ fn enter_and_escape_both_convert_in_one_state() {
 }
 
 #[test]
+fn escape_with_dont_show_again_ticked_converts_and_keeps_it() {
+    let mut app = app();
+    let before = steps(&app);
+    menu(&mut app);
+    press(&mut app, egui::Key::Escape, true);
+    assert_eq!((smart_layers(&app), steps(&app)), (1, before + 1));
+    assert!(alerts::dismissed(&app, PREF));
+}
+
+#[test]
 fn several_selected_layers_become_one_smart_object() {
     let mut app = app();
     add_layer(&mut app);

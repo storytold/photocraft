@@ -46,6 +46,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
         .title(tl!("PhotoCraft").to_owned())
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .escape(PromptChoice::Proceed)
         .dont_show_again()
         .tag(about);
     Some(alerts::open_prompt(app, prompt).unwrap_or_else(|open| open))
