@@ -18,16 +18,11 @@ fn app_with_dialog() -> Box<PhotocraftApp> {
 }
 
 #[test]
-fn the_view_only_proof_commands_pass_the_gate_behind_a_dialog() {
+fn only_the_view_only_proof_commands_pass_the_gate_behind_a_dialog() {
     let app = app_with_dialog();
     for id in ["view.proofColors", "view.gamutWarning"] {
         assert!(crate::menus::allows(&app, &CommandRef::new(id)), "{id} stays available behind a dialog");
     }
-}
-
-#[test]
-fn a_dialog_still_refuses_commands_that_change_the_document() {
-    let app = app_with_dialog();
     for id in ["image.imageRotation.90cw", "view.proofSetup"] {
         assert!(!crate::menus::allows(&app, &CommandRef::new(id)), "{id} stays refused behind a dialog");
     }

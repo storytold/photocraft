@@ -124,3 +124,19 @@ fn a_style_preset_refuses_malformed_glow_stops() {
         assert!(made.is_err(), "{stops} is refused");
     }
 }
+
+/// A style preset made from a stored gradient glow takes new transparency alone; a colour glow's still needs colours.
+#[test]
+fn a_style_preset_takes_transparency_alone_on_a_stored_gradient_glow() {
+    for kind in ["outerGlow", "innerGlow"] {
+        for (own, taken) in [(json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]}), true), (json!({"color": "#ff0000"}), false)] {
+            let mut s = session();
+            s.execute(&format!("layer.layerStyle.{kind}"), own).unwrap();
+            let d = s.active().unwrap();
+            let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+            let fx = serde_json::to_value(l.effects.items.iter().find(|e| kind_of(e) == kind).unwrap()).unwrap();
+            let made = s.execute("style.presets.new", json!({"name": "Glow", "effects": [[kind, {"opacityStops": [[0, 100], [0.5, 50], [1, 0]]}, fx]]}));
+            assert_eq!(made.is_ok(), taken, "{kind}: {made:?}");
+        }
+    }
+}
