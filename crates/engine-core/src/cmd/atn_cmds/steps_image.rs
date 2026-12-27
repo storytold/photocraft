@@ -508,8 +508,10 @@ const REFINE_OUTPUT: &[(&str, &str)] = &[
     ("refineEdgeOutputNewLayerWithMask", "newLayerWithMask"),
     ("refineEdgeOutputNewDocument", "newDocument"),
     ("refineEdgeOutputNewDocumentWithMask", "newDocumentWithMask"),
-    // Newer Photoshop's name for Output To: Selection.
+    // Keep newer import aliases last so export still picks the original IDs (#31892).
     ("selectionOutputToSelection", "selection"),
+    ("selectionOutputToUserMask", "layerMask"),
+    ("selectionOutputToNewDocument", "newDocument"),
 ];
 
 pub(super) use super::steps_gallery::{GALLERY_IDS, gallery_from, gallery_to};

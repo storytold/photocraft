@@ -2,8 +2,8 @@
 //! Trim and Image Size move everything in the document, not only pixels. Pixels are remapped by
 //! the callers; this module moves the rest: type, shape and smart-object transforms, vector masks,
 //! gradient fill angles, effect reference points, artboards, and document-level paths, guides,
-//! slices, notes and measurement marks. Layer effect angles are left alone (Photoshop keeps the
-//! Global Light when the canvas rotates).
+//! slices, notes and measurement marks. The five canvas turns also map local drop shadow
+//! angles. Global Light and other effect angles stay fixed.
 
 use std::sync::Arc;
 
@@ -311,9 +311,9 @@ pub(crate) fn transform_doc_marks(doc: &mut Document, a: &Affine) {
     }
 }
 
-/// Runs `f` (Image Size, Canvas Size, Image Rotation) and puts the count points back where they
+/// Runs `f` (Image Size, Canvas Size, Image Rotation, Crop, Trim and others) and puts the count points back where they
 /// were: they keep their document coordinates, also where they end up off the canvas, as in the
-/// reference application (#11762). Other marks follow the map as `f` applies it.
+/// reference application (#11762, #33353). Other marks follow the map as `f` applies it.
 pub fn keeping_count_points<R>(doc: &mut Document, f: impl FnOnce(&mut Document) -> R) -> R {
     let saved: Vec<Vec<[f64; 2]>> = doc.measurement.count_groups.iter().map(|g| g.points.clone()).collect();
     let r = f(doc);
@@ -543,6 +543,21 @@ fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
 /// Turns or flips the whole canvas. Pixels (and rendered caches) are remapped exactly, so nothing
 /// is re-rendered; vector geometry follows through the matching affine map.
 pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
+    let a = turn.affine(f64::from(doc.size.width), f64::from(doc.size.height));
+    turn_canvas_geometry(doc, turn);
+    crate::image_cmds::for_each_layer(&mut doc.layers, &mut |layer| {
+        for effect in &mut layer.effects.items {
+            if let photocraft_doc::Effect::DropShadow(shadow) = effect
+                && !shadow.use_global_light
+            {
+                shadow.angle = map_angle(&a, shadow.angle);
+            }
+        }
+    });
+}
+
+/// Exact pixel and geometry turn for Arbitrary rotation, which leaves effect angles alone.
+pub(crate) fn turn_canvas_geometry(doc: &mut Document, turn: Turn) {
     let (w, h) = (doc.size.width as i32, doc.size.height as i32);
     let map = turn.pixel_map(w, h);
     remap_pixels(doc, &map);
@@ -556,3 +571,7 @@ pub(crate) fn turn_canvas(doc: &mut Document, turn: Turn) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "canvas_geom_effect_angle_tests.rs"]
+mod canvas_geom_effect_angle_tests;

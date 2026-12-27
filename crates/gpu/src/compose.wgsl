@@ -746,7 +746,7 @@ fn exposure(v: f32, p: vec4<f32>) -> f32 {
     return clamp(t_encode(lin, p.w), 0.0, 1.0);
 }
 
-// compose::adjust::exposure_encode: an RGB document's 2.2 power with a linear toe near black.
+// compose::adjust::exposure_encode: the 2.2 power with a linear toe near black.
 fn exposure_encode(v: f32) -> f32 {
     if (v < 2.44e-4) { return max(v, 0.0) * 93.4; }
     return pow(v, 1.0 / 2.2);
@@ -1454,8 +1454,8 @@ fn pattern_tap(u0: f32, v0: f32) -> vec4<f32> {
     let y0 = floor(v);
     let fx = u - x0;
     let fy = v - y0;
-    let tw = i32(op.p4.y);
-    let th = i32(op.p4.z);
+    let tw = abs(i32(op.p4.y));
+    let th = abs(i32(op.p4.z));
     let ix = i32(x0);
     let iy = i32(y0);
     var acc = vec4(0.0);
@@ -1472,9 +1472,18 @@ fn pattern_tap(u0: f32, v0: f32) -> vec4<f32> {
     return acc;
 }
 
+// compose::pattern::lowered_axis: tile coordinate `t` on an axis of `n` texels that a
+// quarter-turned Pattern Fill reads one texel lower. Every texel but the first reads its lower
+// neighbour, so a period shows the first texel twice and never the last one.
+fn pattern_lowered_axis(t: f32, n: i32) -> f32 {
+    if (wrap(i32(floor(t)), n) > 0) { return t - 1.0; }
+    return t;
+}
+
 // compose::pattern::Tile::sample_area through Placement::map. p3 = (origin, cos, sin),
 // p4 = (1 / scale, tile w, tile h); `pat_tex` holds premultiplied RGBA. Below 100 % a pixel
 // averages n x n taps over its footprint (n = ceil(1 / scale), at most 8), like the CPU.
+// A negative tile w or h marks the axis a quarter-turned Pattern Fill reads one texel lower.
 fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
     var n = 1;
     if (op.p4.x > 1.0) { n = i32(min(ceil(op.p4.x), 8.0)); }
@@ -1487,7 +1496,11 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
             let oy = (f32(j) + 0.5) / f32(n) - 0.5;
             let dx = f32(d.x) + 0.5 + ox - op.p3.x;
             let dy = f32(d.y) + 0.5 + oy - op.p3.y;
-            acc += pattern_tap((dx * c - dy * s) * op.p4.x, (dx * s + dy * c) * op.p4.x);
+            var u = (dx * c - dy * s) * op.p4.x;
+            var v = (dx * s + dy * c) * op.p4.x;
+            if (op.p4.y < 0.0) { u = pattern_lowered_axis(u, i32(-op.p4.y)); }
+            if (op.p4.z < 0.0) { v = pattern_lowered_axis(v, i32(-op.p4.z)); }
+            acc += pattern_tap(u, v);
         }
     }
     acc = acc / f32(n * n);
@@ -1882,12 +1895,14 @@ fn fs_mblur(in: VOut) -> @location(0) vec4<f32> {
 }
 
 // Precise glow from a distance map (`effects::glow_map`): p0 = (solid, soft, alpha distance scale, contour).
-// Coverage is 0.5 at the edge falling to 0 at `size + 1` px centre to centre (the field is
-// 0.5 px short of that), solid within the spread / choke. For #14955, tex_b is the shape alpha.
+// Coverage is 0.5 at the spread edge falling to 0 at `size + 1` px centre to centre (the field
+// is 0.5 px short of that), solid within the spread / choke. For #14955, tex_b is the shape alpha.
+// p1.x selects a variant: 1 the Inner Glow inside translucent shapes (#14928, p1.yzw its
+// parameters), 2 the ramp continued through the spread for a higher-Range linear Outer Glow (#26288).
 @fragment
 fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
-    if (op.p1.x > 0.5) {
+    if (op.p1.x > 0.5 && op.p1.x < 1.5) {
         let a = textureLoad(tex_b, p, 0).r;
         if (a == 0.0) { return mout(0.0); }
         // Linear contour and 50% Range double the raw falloff.
@@ -1919,8 +1934,11 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
             d = (1.0 - a) * op.p0.z * (1.0 - smoothstep(0.0, 0.125, hi - a));
         }
     }
-    var m = 0.5 * clamp(1.0 - (d - op.p0.x) / op.p0.y, 0.0, 1.0);
-    if (d <= op.p0.x) { m = 1.0; }
+    let ramp = 1.0 - (d - op.p0.x) / op.p0.y;
+    var m = 0.5 * clamp(ramp, 0.0, 1.0);
+    if (op.p1.x > 1.5) {
+        m = clamp(0.5 * ramp, 0.0, 1.0);
+    } else if (d <= op.p0.x) { m = 1.0; }
     if (op.p0.w > 0.5) { m = lut(0, m); }
     return mout(m);
 }
@@ -1950,15 +1968,35 @@ fn partial_alpha_patch(p: vec2<i32>, a: f32) -> f32 {
     return (1.0 - clamp(variation, 0.0, 1.0)) * (1.0 - smoothstep(0.5, 1.0, a));
 }
 
+// Softer Gaussian Outer Glow (#15302). Match effects::paint::antialias_glow on the CPU.
+fn glow_contour(p: vec2<i32>, a: f32) -> f32 {
+    let b = mtap(p + vec2<i32>(1, 0), 0.0, 0.0);
+    let c = mtap(p + vec2<i32>(0, 1), 0.0, 0.0);
+    let d = mtap(p + vec2<i32>(1, 1), 0.0, 0.0);
+    if (a == b && a == c && a == d) { return lut(0, a); }
+    var sum = 0.0;
+    for (var y = 0; y < 2; y++) {
+        let t = (1.0 / 3.0 - 0.25) + f32(y) * 0.5;
+        let left = a + (c - a) * t;
+        let right = b + (d - b) * t;
+        for (var x = 0; x < 2; x++) {
+            let u = (1.0 / 3.0 - 0.25) + f32(x) * 0.5;
+            sum += lut(0, left + (right - left) * u);
+        }
+    }
+    return sum * 0.25;
+}
+
 // Last step of a coverage map: p0 = (|A - B| (satin), 1 - v (1: before the contour, 2: after it,
-// as a centre-source inner glow), contour (LUT row 0), × shape (`layer_tex`)).
+// as a centre-source inner glow), contour (1: LUT row 0, 2: supersampled), × shape (`layer_tex`)).
 @fragment
 fn fs_mfinish(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
     var v = textureLoad(tex_a, p, 0).r;
     if (op.p0.x > 0.5) { v = abs(v - textureLoad(tex_b, p, 0).r); }
     if (op.p0.y > 0.5 && op.p0.y < 1.5) { v = 1.0 - v; }
-    if (op.p0.z > 0.5) { v = lut(0, v); }
+    if (op.p0.z > 1.5) { v = glow_contour(p, v); }
+    else if (op.p0.z > 0.5) { v = lut(0, v); }
     if (op.p1.x > 0.5) {
         // Inner Glow: integrate the bilinear contoured falloff over a centred unit pixel.
         // Each axis contributes [1/8, 3/4, 1/8], before the original shape alpha clips it.

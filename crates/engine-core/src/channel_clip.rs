@@ -43,7 +43,7 @@ pub(crate) fn paste_color_target(s: &Session, p: &Value) -> Option<usize> {
 /// Copy the targeted colour or alpha channel as a grayscale clip, inside the selection (or the
 /// whole canvas). `Ok(None)` when no single channel is targeted: Copy copies the layer.
 pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
-    if let Some(colors) = crate::color_channels::target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some()) {
+    if let Some(colors) = crate::color_channels::clip_colors(s, p)? {
         return copy_colors(s, p, colors).map(Some);
     }
     let Some((clip, r)) = lift_channel(s, p)? else { return Ok(None) };
@@ -111,7 +111,17 @@ fn lift_channel(s: &Session, p: &Value) -> Result<Option<(Clip, Value)>> {
     }
     // The copied area, with the empty pixels in it, places the paste in another document.
     let bounds = area;
-    let clip = Clip { svg: None, components: None, surface, bounds, layers: None, resolution: Some(doc.resolution_dpi), source: Some(doc.id), board: None };
+    let clip = Clip {
+        svg: None,
+        components: None,
+        surface,
+        bounds,
+        layers: None,
+        resolution: Some(doc.resolution_dpi),
+        source: Some(doc.id),
+        board: None,
+        canvas: None,
+    };
     Ok(Some((clip, json!({"bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()], "channel": k}))))
 }
 
@@ -294,6 +304,7 @@ pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_chann
         source: Some(st.doc.id),
         components: (colors.len() > 1).then(|| colors.indices().collect()),
         board: None,
+        canvas: None,
     });
     Ok(json!({"bounds":[area.x0,area.y0,area.width(),area.height()],"colors":colors.indices().collect::<Vec<_>>()}))
 }
