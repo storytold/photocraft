@@ -173,7 +173,7 @@ fn drop_moved_puppet_meshes(stack: &mut FilterStack, d: &Descriptor) {
 /// mesh no longer fits it and the pins are solved instead.
 pub(crate) fn pin_puppet_meshes(sm: &mut SmartObject) {
     let placement = sm.placement_json();
-    for f in sm.smart_filters.iter_mut().filter(|f| f.command == puppet::COMMAND) {
+    for f in sm.smart_filters.matching_mut(|f| f.command == puppet::COMMAND) {
         if let Some(m) = f.params.get_mut("mesh").and_then(J::as_object_mut) {
             m.insert("placement".into(), placement.clone());
         }

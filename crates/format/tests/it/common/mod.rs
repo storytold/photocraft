@@ -194,7 +194,8 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
                 blend: BlendMode::Screen,
                 opacity: 0.6,
                 visible: true,
-            }],
+            }]
+            .into(),
             cache: Some(cache),
             psd_raw: None,
             filters_enabled: false,
@@ -223,7 +224,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             source: SmartSource::Linked { path: "/tmp/linked.psd".into() },
             source_size: Some(Size::new(17, 23)),
             transform: Affine::IDENTITY,
-            smart_filters: vec![],
+            smart_filters: Default::default(),
             cache: None,
             psd_raw: Some(blob(12, 8)),
             filters_enabled: true,

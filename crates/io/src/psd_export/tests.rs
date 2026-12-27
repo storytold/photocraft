@@ -975,7 +975,7 @@ fn a_linked_fifo_is_not_read() {
         source: photocraft_doc::SmartSource::Linked { path: fifo.to_string_lossy().into_owned() },
         source_size: None,
         transform: photocraft_geom::Affine::IDENTITY,
-        smart_filters: vec![],
+        smart_filters: Default::default(),
         cache: Some(Surface::new(doc.pixel_format())),
         psd_raw: None,
         filters_enabled: true,

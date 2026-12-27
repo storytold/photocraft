@@ -18,8 +18,7 @@ pub(crate) fn surfaces(doc: &Document, visit: impl FnMut(&Surface)) {
 }
 
 /// Every shared allocation `doc` holds that history can retain, as `visit(address, length)`:
-/// the tiles of [`surfaces`] and the embedded contents of smart objects (an `Arc` that undo
-/// states and duplicated layers share, replaced by Replace Contents).
+/// the tiles of [`surfaces`], embedded smart object contents and embedded Displace maps.
 pub(crate) fn blocks(doc: &Document, mut visit: impl FnMut(usize, usize)) {
     surfaces(doc, |surface| {
         for (_, tile) in surface.tiles() {
@@ -27,10 +26,18 @@ pub(crate) fn blocks(doc: &Document, mut visit: impl FnMut(usize, usize)) {
         }
     });
     for (_, _, layer) in doc.walk() {
-        if let LayerContent::Smart(smart) = &layer.content
-            && let SmartSource::Embedded { bytes, .. } = &smart.source
-        {
+        let LayerContent::Smart(smart) = &layer.content else { continue };
+        if let SmartSource::Embedded { bytes, .. } = &smart.source {
             visit(Arc::as_ptr(bytes) as usize, bytes.len());
+        }
+        // The stack is copy-on-write. A snapshot keeps each map's string allocation
+        // alive, and a changed stack owns a separate allocation (#8266).
+        for filter in smart.smart_filters.iter() {
+            if filter.command == "filter.distort.displace"
+                && let Some(map) = filter.params.get("__displacePsd").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+            {
+                visit(map.as_ptr() as usize, map.len());
+            }
         }
     }
 }

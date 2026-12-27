@@ -3264,7 +3264,7 @@ pub(crate) fn preview_document_for_target(
             if let Some(mask) = &mut sm.filter_mask {
                 mask.feather /= run_k as f32;
             }
-            for f in &mut sm.smart_filters {
+            for f in sm.smart_filters.iter_mut() {
                 scale_preview_params(&f.command, &mut f.params, run_k);
             }
             if command == "layer.smartFilter.setParams" {

@@ -784,7 +784,7 @@ fn max_diff(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
 fn smart_filters_of(s: &Session) -> Vec<photocraft_doc::SmartFilter> {
     let d = s.active().unwrap();
     match &d.doc.layer(d.active_layer.unwrap()).unwrap().content {
-        LayerContent::Smart(sm) => sm.smart_filters.clone(),
+        LayerContent::Smart(sm) => sm.smart_filters.to_vec(),
         other => panic!("not a smart object: {}", other.kind_name()),
     }
 }

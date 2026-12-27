@@ -147,7 +147,7 @@ fn smart_objects_and_filters_survive_psd() {
         assert!(matches!(after.source, SmartSource::Linked { .. }), "depth {depth}: source in lnk2");
         // Same filters, blending and settings (numbers may come back as floats, defaults spelled out).
         assert_eq!(after.smart_filters.len(), before.smart_filters.len());
-        for (a, b) in after.smart_filters.iter().zip(&before.smart_filters) {
+        for (a, b) in after.smart_filters.iter().zip(before.smart_filters.iter()) {
             assert_eq!((&a.command, a.blend, a.opacity, a.visible), (&b.command, b.blend, b.opacity, b.visible), "depth {depth}");
             for (k, v) in b.params.as_object().unwrap() {
                 let w = &a.params[k];

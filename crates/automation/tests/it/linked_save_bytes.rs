@@ -13,7 +13,7 @@ fn a_linked_smart_object_is_not_read_into_the_bytes() {
         source: SmartSource::Linked { path: linked.to_string_lossy().into_owned() },
         source_size: None,
         transform: photocraft_geom::Affine::IDENTITY,
-        smart_filters: vec![],
+        smart_filters: Default::default(),
         cache: Some(photocraft_raster::Surface::new(doc.pixel_format())),
         psd_raw: None,
         filters_enabled: true,

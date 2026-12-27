@@ -1416,7 +1416,7 @@ fn a_smart_filter_edit_excludes_only_the_removed_kept_entry() {
             opacity: 1.0,
             visible: true,
         };
-        sm.smart_filters = vec![SmartFilter { visible: false, ..visible.clone() }, visible];
+        sm.smart_filters = vec![SmartFilter { visible: false, ..visible.clone() }, visible].into();
         Ok(())
     })
     .unwrap();
@@ -1446,7 +1446,7 @@ fn deleting_one_of_two_visible_kept_filters_points_to_clearing_them() {
             opacity: 1.0,
             visible: true,
         };
-        sm.smart_filters = vec![kept.clone(), kept];
+        sm.smart_filters = vec![kept.clone(), kept].into();
         Ok(())
     })
     .unwrap();

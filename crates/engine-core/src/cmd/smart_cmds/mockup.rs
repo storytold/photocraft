@@ -45,8 +45,9 @@ pub(crate) fn retarget_inputs(doc: &mut super::Document, from: LayerId, to: Laye
     for id in ids {
         let Some(layer) = doc.layer_mut(id) else { continue };
         let LayerContent::Smart(sm) = &mut layer.content else { continue };
-        for filter in sm.smart_filters.iter_mut().filter(|filter| filter.params["__mockupSurface"] == true) {
-            for key in ["__mockupBaseLayer", "__mockupDepthLayer"] {
+        let keys = ["__mockupBaseLayer", "__mockupDepthLayer"];
+        for filter in sm.smart_filters.matching_mut(|f| f.params["__mockupSurface"] == true && keys.iter().any(|&key| f.params[key].as_u64() == Some(from.0))) {
+            for key in keys {
                 if filter.params[key].as_u64() == Some(from.0) {
                     filter.params[key] = json!(to.0);
                 }
@@ -502,7 +503,7 @@ pub(crate) fn sampling_frame(params: &Value, fallback: Rect) -> Rect {
 
 pub(crate) fn offset_calibration(layer: &mut super::Layer, canvas: Rect, dx: i32, dy: i32) {
     let LayerContent::Smart(sm) = &mut layer.content else { return };
-    for f in sm.smart_filters.iter_mut().filter(|f| f.params["__mockupSurface"] == true) {
+    for f in sm.smart_filters.matching_mut(|f| f.params["__mockupSurface"] == true) {
         let p = &mut f.params;
         let rect = sampling_frame(p, canvas);
         p["__mockupFrame"] = frame_json(rect.translate(dx, dy));
@@ -511,7 +512,7 @@ pub(crate) fn offset_calibration(layer: &mut super::Layer, canvas: Rect, dx: i32
 
 pub(crate) fn scale_calibration(layer: &mut super::Layer, canvas: Rect, sx: f64, sy: f64) {
     let LayerContent::Smart(sm) = &mut layer.content else { return };
-    for f in sm.smart_filters.iter_mut().filter(|f| f.params["__mockupSurface"] == true) {
+    for f in sm.smart_filters.matching_mut(|f| f.params["__mockupSurface"] == true) {
         let p = &mut f.params;
         let rect = sampling_frame(p, canvas);
         let edge = |coord: i32, scale: f64| (f64::from(coord) * scale).round() as i32;

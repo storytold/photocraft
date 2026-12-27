@@ -665,7 +665,7 @@ pub struct SmartObject {
     /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
     pub svgz_as_vector: bool,
     pub transform: Affine,
-    pub smart_filters: Vec<SmartFilter>,
+    pub smart_filters: SmartFilters,
     /// Rendered appearance.
     pub cache: Option<Surface>,
     /// Data of the PSD placed-layer block (`SoLd`, `PlLd` or `SoLE`). On export
@@ -710,7 +710,7 @@ impl SmartObject {
             vector_preview: None,
             svgz_as_vector: false,
             transform,
-            smart_filters: Vec::new(),
+            smart_filters: SmartFilters::default(),
             cache,
             psd_raw: None,
             filters_enabled: true,
@@ -747,6 +747,59 @@ impl SmartObject {
 pub enum SmartSource {
     Embedded { file_name: String, bytes: Arc<Vec<u8>> },
     Linked { path: String },
+}
+
+/// A smart object's filter stack. An embedded Displace map can put tens of megabytes
+/// in one filter's parameters. Keep them shared across document snapshots until a
+/// filter actually changes (#8266). The file formats still read and write plain lists.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(transparent)]
+pub struct SmartFilters(Arc<Vec<SmartFilter>>);
+
+impl From<Vec<SmartFilter>> for SmartFilters {
+    fn from(filters: Vec<SmartFilter>) -> Self {
+        Self(Arc::new(filters))
+    }
+}
+
+impl std::ops::Deref for SmartFilters {
+    type Target = Vec<SmartFilter>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SmartFilters {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl AsRef<[SmartFilter]> for SmartFilters {
+    fn as_ref(&self) -> &[SmartFilter] {
+        self.as_slice()
+    }
+}
+
+impl<T: AsRef<[SmartFilter]>> PartialEq<T> for SmartFilters {
+    fn eq(&self, other: &T) -> bool {
+        self.as_slice() == other.as_ref()
+    }
+}
+
+impl SmartFilters {
+    /// Inspect a shared stack before requesting mutable access. A command that
+    /// updates only mockups or meshes can leave every other stack shared.
+    pub fn matching_mut(&mut self, matches: impl Fn(&SmartFilter) -> bool) -> impl Iterator<Item = &mut SmartFilter> {
+        let slice: &mut [SmartFilter] = if self.iter().any(&matches) { self.as_mut_slice() } else { &mut [] };
+        slice.iter_mut().filter(move |f| matches(f))
+    }
+
+    /// Drop a shared stack without first copying all its parameters.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// A filter applied non-destructively: a command id plus its parameters (data, not code).
@@ -1782,6 +1835,33 @@ mod tests {
         let copy = d.clone();
         assert_ne!(copy.layers.index().serial(), d.layers.index().serial());
         assert_eq!(copy.layer(ids[3]).unwrap().name, "x");
+    }
+
+    #[test]
+    fn unrelated_edits_share_the_displace_map_but_filter_edits_are_isolated() {
+        fn map(d: &Document) -> &str {
+            let LayerContent::Smart(obj) = &d.layers[1].content else { panic!("expected smart object") };
+            obj.smart_filters[0].params["__displacePsd"].as_str().unwrap()
+        }
+        let mut original = doc();
+        let mut smart = SmartObject::new(SmartSource::Linked { path: "map.psd".into() }, Affine::IDENTITY, None);
+        smart.smart_filters.push(SmartFilter {
+            command: "filter.distort.displace".into(),
+            params: serde_json::json!({"__displacePsd": "7f".repeat(32768)}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        original.layers.push(Layer::new("Displace", LayerContent::Smart(smart)));
+        let mut next = original.clone();
+        next.layers[0].name = "Renamed".into();
+        assert!(std::ptr::eq(map(&original), map(&next)), "the same embedded bytes across history states");
+        let LayerContent::Smart(obj) = &mut next.layers[1].content else { panic!("expected smart object") };
+        assert!(obj.smart_filters.matching_mut(|f| f.params["__mockupSurface"] == true).next().is_none());
+        assert!(std::ptr::eq(map(&original), obj.smart_filters[0].params["__displacePsd"].as_str().unwrap()));
+        obj.smart_filters.matching_mut(|f| f.command == "filter.distort.displace").next().unwrap().params["__displacePsd"] = "00".into();
+        assert_eq!(map(&next), "00");
+        assert_eq!(map(&original), "7f".repeat(32768));
     }
 
     #[test]

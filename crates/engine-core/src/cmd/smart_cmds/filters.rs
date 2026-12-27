@@ -485,7 +485,7 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (filters, mask) = match index {
         Some(i) => (vec![src.smart_filters[i].clone()], None),
-        None => (src.smart_filters.clone(), src.filter_mask.clone()),
+        None => (src.smart_filters.to_vec(), src.filter_mask.clone()),
     };
     refuse_unrenderable_filters(&filters, dst.filters_enabled)?;
     let label = match (copy, index.is_some()) {

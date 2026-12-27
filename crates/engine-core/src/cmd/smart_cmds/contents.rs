@@ -509,7 +509,7 @@ pub(super) fn restate_units(sm: &mut SmartObject, m: &Affine, pixels: [f64; 4]) 
     if after == before {
         return;
     }
-    for f in sm.smart_filters.iter_mut().filter(|f| f.command == crate::distort_cmds::PUPPET_SMART) {
+    for f in sm.smart_filters.matching_mut(|f| f.command == crate::distort_cmds::PUPPET_SMART) {
         if let Some(mesh) = f.params.get_mut("mesh").and_then(Value::as_object_mut)
             && let Some(made_for) = mesh.get("placement")
         {

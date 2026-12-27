@@ -76,7 +76,8 @@ fn pcraft_roundtrips_camera_raw_smart_filter_params() {
                 blend: BlendMode::Normal,
                 opacity: 1.0,
                 visible: true,
-            }],
+            }]
+            .into(),
             cache: None,
             psd_raw: None,
             filters_enabled: true,
