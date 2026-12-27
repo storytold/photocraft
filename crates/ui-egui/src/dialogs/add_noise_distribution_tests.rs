@@ -49,6 +49,17 @@ fn distribution(h: &H, id: DialogId) -> Option<String> {
     fields(h.state(), id).text("distribution").map(str::to_owned)
 }
 
+/// The distribution the canvas preview of the open dialog runs, when it shows a result.
+fn previewed(h: &mut H) -> Option<String> {
+    let app = h.state_mut();
+    let ctx = app.ctx().clone();
+    crate::canvas::ensure_filter_preview(app, 0, &ctx);
+    let preview = app.filter_preview.as_ref()?;
+    preview.result.as_ref()?;
+    assert_eq!(preview.key.command, COMMAND);
+    preview.key.params.get("distribution").and_then(Value::as_str).map(str::to_owned)
+}
+
 #[test]
 fn distribution_is_a_titled_radio_group_between_amount_and_monochromatic() {
     let mut h = app();
@@ -73,6 +84,12 @@ fn the_choice_is_remembered_after_ok_and_not_after_cancel() {
     let id = open(&mut h);
     click(&mut h, Role::RadioButton, "Gaussian");
     assert_eq!(distribution(&h, id).as_deref(), Some("gaussian"));
+    assert_eq!(previewed(&mut h).as_deref(), Some("gaussian"), "the preview follows Gaussian");
+    click(&mut h, Role::RadioButton, "Uniform");
+    assert_eq!(distribution(&h, id).as_deref(), Some("uniform"));
+    assert_eq!(previewed(&mut h).as_deref(), Some("uniform"), "the preview follows Uniform again");
+    click(&mut h, Role::RadioButton, "Gaussian");
+    assert_eq!(previewed(&mut h).as_deref(), Some("gaussian"));
     let steps = h.state().session.active().unwrap().history.past_len();
     click(&mut h, Role::Button, "OK");
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1, "OK applies the filter");
