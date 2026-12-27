@@ -45,6 +45,9 @@ pub struct DocState {
     /// Original filename supplied when this document was admitted from bytes, when it has no path.
     /// Transient session metadata, not part of the document or its history.
     pub source_filename: Option<String>,
+    /// The file an Edit Contents document's contents were embedded from, when it has no `path` of
+    /// its own: relative links inside resolve against it (#12239). It is not a Save path.
+    pub link_base: Option<String>,
     /// An Affinity document (or its preview) must not acquire the native source as its Save path.
     pub source_read_only: bool,
     /// Counts the edit steps: save state ([`Self::is_dirty`]) and damage measure from it. Views key on the `Tracked`
@@ -113,6 +116,8 @@ pub struct DocState {
     /// pixel coordinates. Per-document view state, discarded when the document closes.
     /// Sampler commands record changes to this list in History.
     pub color_samplers: Vec<[f64; 2]>,
+    /// How each of them reads in the Info panel ([`Self::sampler_readout`]). View state, not history.
+    pub(crate) sampler_readouts: crate::sampler_readout::SamplerReadouts,
     /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
     /// colour and opacity, for all its layer masks. Not history: undo leaves it.
     pub mask_overlay: photocraft_doc::MaskOverlay,
@@ -202,6 +207,11 @@ impl std::ops::Deref for DocState {
 }
 
 impl DocState {
+    /// The file stored paths resolve against: the document's own, else [`Self::link_base`].
+    pub fn link_path(&self) -> Option<&str> {
+        self.path.as_deref().or(self.link_base.as_deref())
+    }
+
     /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
     /// id (#12621) and no layer holds the old id now.
     pub fn id_before_layer_from_background(&self, id: LayerId) -> Option<LayerId> {
@@ -222,19 +232,29 @@ impl DocState {
         }
         let multichannel = mode == ColorMode::Multichannel;
         let named_layer = self.active_layer.and_then(|id| self.doc.layer(id)).is_some_and(|layer| !self.doc.is_background(layer.id));
-        // A composite Multichannel title names the first ink. Outside Multichannel, a Background
-        // title names the document mode. Several selected colour components are named by the first one
-        // in panel order, followed by dots: "a/8..." (#28561).
+        // A Multichannel title with every ink targeted, which the composite target also means, names the
+        // first ink, followed by dots when there are several: "Cyan/8..." (#28473). Outside Multichannel, a Background
+        // title names the document mode, except for a spot channel targeted in a flat RGB document
+        // (#28473; an alpha channel and the other modes were not measured). Several selected colour
+        // components are named by the first one in panel order, followed by dots: "a/8..." (#28561).
         let colors = self.channel_view.color_selection(channel_cmds::color_count(&self.doc)).filter(|_| named_layer);
+        let flat_rgb = mode == ColorMode::Rgb && matches!(self.doc.layers.as_slice(), [layer] if self.doc.is_background(layer.id));
+        let every_ink = multichannel && (self.channel_view.all_inks || self.channel_view.target == ChannelTarget::Composite);
+        let mut inks = self.doc.channels.iter().filter(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str());
         let channel = match self.channel_view.target {
-            ChannelTarget::Composite if multichannel => self.doc.channels.iter().find(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str()),
+            _ if every_ink => inks.next(),
+            ChannelTarget::Alpha(index) if flat_rgb => {
+                self.doc.channels.get(index).filter(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str())
+            }
             _ if !named_layer && !multichannel => None,
             ChannelTarget::Alpha(index) => self.doc.channels.get(index).map(|channel| channel.name.as_str()),
             ChannelTarget::Color(_) => colors.and_then(|colors| colors.indices().next()).and_then(|first| channel_cmds::color_names(mode).get(first).copied()),
             _ => None,
         };
-        let dots = if colors.is_some_and(|colors| colors.len() > 1) { "..." } else { "" };
-        format!("{}/{}{dots}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
+        // In Quick Mask the composite is the mask, not the inks.
+        let several_inks = every_ink && !self.channel_view.quick_mask_targeted(&self.doc) && inks.next().is_some();
+        let dots = if several_inks || colors.is_some_and(|colors| colors.len() > 1) { "..." } else { "" };
+        format!("{}/{}{dots}", channel.filter(|name| !name.is_empty()).unwrap_or(mode.short_name()), self.doc.depth.bits())
     }
 
     /// Trim the history to its budget, counting the tiles only History panel snapshots hold
@@ -280,6 +300,7 @@ impl DocState {
             layer_anchor: active_layer,
             path,
             source_filename: None,
+            link_base: None,
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
@@ -303,6 +324,7 @@ impl DocState {
             undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
+            sampler_readouts: Default::default(),
             mask_overlay,
             mask_overlay_own,
             snapshots: vec![first],
@@ -598,9 +620,9 @@ pub struct ToolState {
     /// The model values the current foreground (0) and background (1) were picked as, with their RGB: black keeps its
     /// hue and saturation across a reopen of the picker while its RGB is unchanged (#19690), and a colour picked in a
     /// Lab document keeps its L, a and b (#19720).
-    pub model_roles: [Option<RoleValues>; 2],
-    /// The [`model_roles`](Self::model_roles) of [`other_colors`](Self::other_colors).
-    pub other_model_roles: [Option<RoleValues>; 2],
+    pub model_roles: RolePair,
+    /// [`model_roles`](Self::model_roles) of [`other_colors`](Self::other_colors), so a visit to a mask keeps them.
+    pub other_model_roles: RolePair,
     /// The active document is in Quick Mask ([`ToolState::quick_mask`]).
     pub quick_mask_on: bool,
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
@@ -631,6 +653,8 @@ pub enum RoleModel {
 
 /// A role's RGB, and the model and values it was picked as ([`ToolState::model_roles`]).
 pub type RoleValues = ([f32; 3], RoleModel, [f32; 3]);
+/// The values one foreground/background pair was picked as.
+pub type RolePair = [Option<RoleValues>; 2];
 
 /// Native CMYK inks associated with each color role.
 pub type CmykRoles = [CmykPair; 2];
@@ -1134,6 +1158,27 @@ mod cmyk_same_rgb_diagnostic_tests {
 
         assert!(s.tools.target_mask(true));
         assert_eq!(s.tools.picked_role_cmyk(0), Some(mask_inks));
+    }
+
+    #[test]
+    fn mask_and_quick_mask_visits_keep_the_picked_lab() {
+        let mut s = crate::session();
+        s.execute("tools.setColors", json!({"foreground": "#c900ff", "foregroundLab": [50.0, 100.0, -100.0]})).unwrap();
+        let picked = s.tools.picked_role_model(0);
+        assert!(picked.is_some());
+
+        s.tools.target_mask(true);
+        assert_eq!(s.tools.picked_role_model(0), None, "the mask pair has its own values");
+        s.tools.target_mask(false);
+        assert_eq!(s.tools.picked_role_model(0), picked);
+
+        s.tools.quick_mask(true);
+        assert_eq!(s.tools.picked_role_model(0), None, "the Quick Mask pair has its own values");
+        // The mask target changes while Quick Mask is on, and back.
+        s.tools.target_mask(true);
+        s.tools.target_mask(false);
+        s.tools.quick_mask(false);
+        assert_eq!(s.tools.picked_role_model(0), picked);
     }
 }
 

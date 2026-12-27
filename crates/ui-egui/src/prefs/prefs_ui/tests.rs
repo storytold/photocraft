@@ -1317,7 +1317,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
             assert_eq!((o.feather(Tool::Lasso), o.magic_wand_tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
             let ratio_top = *craft::ui::bars::ConstraintFields::RATIO_RANGE.end() as f32;
-            assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
+            assert_eq!((o.pattern_stamp_angle, o.rect_marquee.width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
             assert_eq!(o.magic_wand_sample_size, d.magic_wand_sample_size, "a size the wand refuses takes the default");
             assert_eq!(o.shape_stroke, d.shape_stroke, "an invalid stroke style takes the default");
         },
@@ -1435,7 +1435,7 @@ fn selected_tool_explicit_eraser_survives_exit_during_temporary_switches() {
             app.stylus.tool_before_eraser = Some(Tool::Zoom);
             app.ui.tool = Tool::Eraser;
             if spring {
-                crate::spring_tools::pressed(&mut app, 'E', Tool::Zoom, true, 0.0);
+                crate::spring_tools::pressed(&mut app, 'E', Tool::Zoom, Tool::Zoom, true, 0.0);
             }
             if menu {
                 crate::menus::invoke(&mut app, &egui::Context::default(), "tools.select.eraser", json!({})).unwrap();
@@ -1460,7 +1460,7 @@ fn selected_tool_excludes_temporary_switches() {
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     app.ui.tool = Tool::Zoom;
-    crate::spring_tools::pressed(&mut app, 'Z', Tool::Brush, true, 0.0);
+    crate::spring_tools::pressed(&mut app, 'Z', Tool::Brush, Tool::Brush, true, 0.0);
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     assert_eq!(stored(&store)["selectedTool"], json!("Brush"));
@@ -1622,7 +1622,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     let ctx = egui::Context::default();
     tick(&mut app, &ctx);
     app.ui.tool_options.set_feather(crate::state::Tool::RectMarquee, 12.0);
-    app.ui.tool_options.strength = 80.0;
+    app.ui.tool_options.smudge_strength = 80.0;
     app.session.tools.brush.size = 77.0;
     app.session.tools.brush_changed();
     for tool in [Tool::Eraser, Tool::Smudge, Tool::Brush] {
@@ -1635,7 +1635,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     let saved = stored(&store);
-    assert_eq!(saved["toolOptions"]["strength"], json!(80.0));
+    assert_eq!(saved["toolOptions"]["smudge_strength"], json!(80.0));
     assert!(saved["toolBrushes"]["brushes"].get("Eraser").is_some() && saved["toolBrushes"]["brushes"].get("Brush").is_some());
 
     crate::menus::invoke(&mut app, &ctx, crate::tool_reset::RESET, json!({})).unwrap();
@@ -1643,7 +1643,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     let saved = stored(&store);
-    assert!(saved["toolOptions"].get("strength").is_none(), "the Smudge's Strength is forgotten");
+    assert!(saved["toolOptions"].get("smudge_strength").is_none(), "the Smudge's Strength is forgotten");
     assert_eq!(saved["toolOptions"]["selection_feather"]["rectMarquee"], json!(12.0), "the marquee's Feather is not the Smudge's");
     assert!(saved["toolBrushes"]["brushes"].get("Eraser").is_some());
 
@@ -2604,7 +2604,7 @@ fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_co
     let h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
     let texts = painted_texts(&h);
     let at = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
-    let order = ["Appearance", "Mode", "Canvas color", "Presentation", "UI Language", "UI Scaling", "Options"];
+    let order = ["Appearance", "Mode", "Standard Screen Mode", "Presentation", "UI Language", "UI Scaling", "Options"];
     let tops: Vec<f32> = order.iter().map(|name| at(name).top()).collect();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "top to bottom {order:?}: {tops:?}");
     let ends: Vec<f32> = ["Mode", "UI Language", "Notification Duration (seconds)"].iter().map(|name| at(name).right()).collect();
