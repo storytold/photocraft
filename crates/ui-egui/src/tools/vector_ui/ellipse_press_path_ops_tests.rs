@@ -75,7 +75,8 @@ fn the_press_modifiers_add_to_the_active_ellipse_for_one_drag() {
     for (mods, later, from, to, want) in [
         (shift, shift, [450.0, 100.0], [550.0, 180.0], [450.0, 100.0, 530.0, 180.0]),
         (alt, Modifiers::NONE, [450.0, 250.0], [550.0, 330.0], [450.0, 250.0, 550.0, 330.0]),
-        (shift | alt, shift | alt, [450.0, 250.0], [550.0, 330.0], [370.0, 170.0, 530.0, 330.0]),
+        // Starts inside the ellipse just added, clear of its box's handles (#34018): a press on one resizes it.
+        (shift | alt, shift | alt, [480.0, 270.0], [580.0, 350.0], [400.0, 190.0, 560.0, 350.0]),
     ] {
         let history = counts(&app).1;
         drag(&mut app, from, to, mods, later);

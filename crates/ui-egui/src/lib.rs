@@ -1109,6 +1109,8 @@ mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
+mod smart_sharpen_noise_unit_tests;
+#[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
 mod sponge_bar_angle_pressure_tests;
@@ -1388,6 +1390,8 @@ mod pixel_aspect_tests;
 #[cfg(test)]
 mod edit_clear_targeted_path_tests;
 #[cfg(test)]
+mod edit_copy_empty_area_tests;
+#[cfg(test)]
 mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
@@ -1626,6 +1630,9 @@ mod options_bar_preset_gear_menu_tests;
 mod options_bar_preset_picker_row_tooltip_tests;
 #[cfg(test)]
 mod options_bar_preset_picker_tests;
+
+#[cfg(test)]
+mod options_bar_popup_focus_tests;
 
 #[cfg(test)]
 mod character_styles_redefine_tests;

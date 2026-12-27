@@ -530,9 +530,10 @@ fn histograms(app: &PhotocraftApp) -> [Option<u64>; 2] {
 /// The caret and selection of the type being edited: the type members show the values there, and a click, a drag or an
 /// arrow key on the canvas moves them without a command.
 /// A type tool preset in force takes the values over from the selected type (#31404).
+/// The style waiting at a bare caret for the next letters is what the caret shows (#34075), and sets no revision.
 fn text_target(app: &PhotocraftApp) -> impl Hash + '_ {
     let edit = app.ui.text_edit.as_ref().map(|edit| (edit.layer, edit.document, edit.caret, edit.anchor));
-    (edit, crate::type_tool::chosen_preset::in_force(app))
+    (edit, crate::type_tool::chosen_preset::in_force(app), serialized(&app.ui.type_insertion_style))
 }
 
 /// The foreground and background colours, for the bars and panels that show them.
@@ -893,6 +894,50 @@ mod tests {
         });
         assert_eq!(landed, ["histogram"], "a histogram the worker landed");
         assert_eq!(moved(&mut app, &|app| app.ui.status = "Saved".into()), ["statusBar"], "a status message");
+    }
+
+    /// #34075: a size entered at a bare caret waits there for the next letters and runs no command, so the revision
+    /// holds. Properties and the Character panel show it at the caret, so it moves their versions.
+    #[test]
+    fn a_size_waiting_at_a_caret_moves_the_properties_and_character_versions() {
+        let _catalog = steady_fonts();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", serde_json::json!({"width": 600, "height": 400})).unwrap();
+        let layer = app.run("type.create", serde_json::json!({"x": 100, "y": 100, "text": "Alpha", "size": 50})).unwrap()["layer"].as_u64().unwrap();
+        app.ui.tool = Tool::Type;
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            document: None,
+            caret: 2,
+            anchor: 2,
+            session: "s".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
+        let (properties, character) = (panel(&app, "properties"), panel(&app, "character"));
+        let (document, revision) = {
+            let st = app.session.active().unwrap();
+            (st.doc.id.0, st.revision)
+        };
+        let shown = crate::type_tool::styles_at(&app).unwrap().0.size_pt;
+        app.ui.type_insertion_style = Some(crate::state::TypeInsertionStyle {
+            document,
+            layer,
+            session: "s".into(),
+            revision,
+            caret: 2,
+            style: photocraft_doc::text::CharStyle { size_pt: 30.0, ..Default::default() },
+            show_run_font: false,
+            size_explicit: true,
+            baseline_shift_explicit: false,
+            toggles: Default::default(),
+        });
+        assert_eq!(app.session.active().unwrap().revision, revision, "no command ran");
+        assert_eq!(shown, 50.0, "the caret showed the layer's size");
+        assert_eq!(crate::type_tool::styles_at(&app).unwrap().0.size_pt, 30.0, "the waiting size is in effect at the caret");
+        assert_ne!(panel(&app, "properties"), properties, "Properties shows the waiting size");
+        assert_ne!(panel(&app, "character"), character, "the Character panel shows the waiting size");
     }
 
     /// #26497: a Free Transform box over several type layers changed without a command (a skew typed into the options
