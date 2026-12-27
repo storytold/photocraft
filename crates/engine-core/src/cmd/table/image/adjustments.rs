@@ -119,11 +119,14 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: with_new_layer_options(params),
             enabled: match kind {
-                "light" | "brightnessContrast" | "levels" | "curves" => |s| {
+                // These kinds are refused in Bitmap, Indexed Color and Multichannel (#28272). Duotone keeps today's
+                // behaviour (not measured).
+                "light" | "brightnessContrast" | "levels" | "curves" | "clarityDehaze" | "grain" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         _ => Ok(()),
                     }
                 },
@@ -179,12 +182,15 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
-                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590).
+                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590), Indexed Color, Bitmap and Multichannel (#28272).
                 "channelMixer" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
                         ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         _ => Ok(()),
                     }
                 },
@@ -204,7 +210,17 @@ pub fn specs() -> Vec<CommandSpec> {
                 },
                 "invert" => invert_layer_enabled,
                 "threshold" => threshold_layer_enabled,
-                // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
+                // Posterize is refused in 32-bit Grayscale (#28271).
+                "posterize" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale if s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::F32) => {
+                            Err("not available in 32-bit Grayscale documents".into())
+                        }
+                        _ => Ok(()),
+                    }
+                },
+                // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639), and Multichannel (#28272).
                 "exposure" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
@@ -212,6 +228,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         ColorMode::Lab => Err("not available in Lab mode".into()),
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         _ => Ok(()),
                     }
                 },
@@ -234,6 +251,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
                         ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         ColorMode::Rgb if depth == Some(SampleType::F32) => Err("not available in 32-bit RGB documents".into()),
+                        ColorMode::Grayscale if depth == Some(SampleType::F32) => Err("not available in 32-bit Grayscale documents".into()),
                         _ => Ok(()),
                     }
                 },
@@ -509,17 +527,19 @@ fn lookup_defaults(p: &Value) -> Value {
     p
 }
 
-/// Invert layers are unavailable in RGB 32-bit and single-channel indexed, bitmap and multichannel documents.
+/// Invert layers are unavailable in 32-bit RGB and Grayscale (#28271) and in single-channel indexed, bitmap and multichannel documents.
 fn invert_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
     use photocraft_color::{ColorMode, SampleType};
     let doc = &s.active().ok_or("no document open")?.doc;
-    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) || (doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32) {
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel)
+        || (matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && doc.depth == SampleType::F32)
+    {
         return Err("The command \"Make\" is not currently available.".into());
     }
     Ok(())
 }
 
-/// The Threshold layer is refused in RGB 32-bit, Bitmap, Indexed Color and Multichannel documents,
+/// The Threshold layer is refused in 32-bit RGB and Grayscale (#28271), Bitmap, Indexed Color and Multichannel documents,
 /// with the reference application's messages (#26656).
 fn threshold_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
     use photocraft_color::{ColorMode, SampleType};
@@ -527,7 +547,7 @@ fn threshold_layer_enabled(s: &crate::Session) -> std::result::Result<(), String
     if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) {
         return Err("The command \"Make\" is not currently available.".into());
     }
-    if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 {
+    if matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && doc.depth == SampleType::F32 {
         return Err("Could not complete the command because that content type is not supported for this color mode.".into());
     }
     Ok(())
@@ -580,6 +600,15 @@ mod vibrance_layer_mode_greying_tests;
 #[cfg(test)]
 #[path = "../../invert_layer_mode_refusal_tests.rs"]
 mod invert_layer_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "../../adjustment_layers_no_layer_modes_tests.rs"]
+mod adjustment_layers_no_layer_modes_tests;
+
+#[cfg(test)]
+#[path = "../../adjustment_layers_gray32_tests.rs"]
+mod adjustment_layers_gray32_tests;
+
 #[cfg(test)]
 #[path = "../../adjust_cmds/vibrance_smart_filter_name_tests.rs"]
 mod vibrance_smart_filter_name_tests;
