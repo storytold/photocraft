@@ -167,6 +167,10 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // A style on fully locked layers likewise (#32107).
+        if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
+            crate::presets::styles::locked_refusal(self, &run_params)?;
+        }
         // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
         if id == "image.autoTone" {
             crate::edit_cmds::auto_tone_kind(self, &run_params)?;
@@ -178,6 +182,11 @@ impl Session {
         // Make Selection with a wrong `subpaths` list likewise (#29267).
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
+        }
+        // Edit Smart Filter on a smart object with Lock All likewise (#31333). Not part of its precondition, so the
+        // filter's dialog still opens.
+        if id == "layer.smartFilter.setParams" && crate::float_cmds::drops_for(self, id) {
+            smart_cmds::filter_edit_refusal(self, &run_params)?;
         }
         // A document with no room for another channel likewise (#29077).
         if crate::float_cmds::drops_for(self, id) {

@@ -516,6 +516,8 @@ mod quick_mask_history_name_tests;
 #[cfg(test)]
 mod reduce_noise_empty_layer_tests;
 #[cfg(test)]
+mod save_selection_soft_edge_tests;
+#[cfg(test)]
 mod smart_object_interpolation_preference_tests;
 #[cfg(test)]
 mod vanishing_point_selection_tests;
@@ -547,6 +549,8 @@ mod offset_selection_tests;
 #[cfg(test)]
 mod clone_source_link_tests;
 pub mod command_hints;
+#[cfg(test)]
+mod crystallize_script_values_tests;
 #[cfg(test)]
 mod menu_sets_tests;
 
