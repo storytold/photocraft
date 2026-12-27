@@ -322,6 +322,9 @@ mod properties_transform_session_edit_tests;
 mod history_panel_select_tests;
 
 #[cfg(test)]
+mod history_buttons_disabled_tests;
+
+#[cfg(test)]
 mod histogram_readout_clear_tests;
 
 #[cfg(test)]
