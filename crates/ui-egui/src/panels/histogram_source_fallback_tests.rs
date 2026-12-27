@@ -120,6 +120,39 @@ fn reopening_a_closed_document_with_the_same_id_is_not_a_layer_change() {
 }
 
 #[test]
+fn reopening_while_the_panel_was_not_drawn_is_not_a_layer_change() {
+    let (mut app, invert, _pixel) = app_with_invert();
+    select(&mut app, invert);
+    app.ui.histogram.settings.source = HistSourceChoice::AdjustmentComposite.key().into();
+    frame(&mut app);
+    let reopened = (*app.session.active().unwrap().doc).clone();
+    // Closed and reopened with the same id between two drawn frames: no frame sees the empty session.
+    assert!(app.session.close_and_release(0));
+    app.session.add_document(reopened, None);
+    assert_ne!(app.session.active().unwrap().active_layer.unwrap().0, invert);
+    frame(&mut app);
+    assert_eq!(stored(&app), "adjustmentComposite");
+    assert_eq!(shown(&app), "entireImage");
+    select(&mut app, invert);
+    assert_eq!(shown(&app), "adjustmentComposite");
+}
+
+#[test]
+fn reopening_beside_another_open_document_is_not_a_layer_change() {
+    let (mut app, invert, _pixel) = app_with_invert();
+    select(&mut app, invert);
+    app.ui.histogram.settings.source = HistSourceChoice::AdjustmentComposite.key().into();
+    frame(&mut app);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    assert!(app.session.set_active(0));
+    let reopened = (*app.session.active().unwrap().doc).clone();
+    assert!(app.session.close_and_release(0));
+    app.session.add_document(reopened, None);
+    frame(&mut app);
+    assert_eq!(stored(&app), "adjustmentComposite");
+}
+
+#[test]
 fn a_stored_adjustment_composite_at_first_start_is_kept_until_an_adjustment_layer_is_selected() {
     let (mut app, invert, _pixel) = app_with_invert();
     app.ui.histogram.settings.source = HistSourceChoice::AdjustmentComposite.key().into();

@@ -326,20 +326,15 @@ pub fn resolve_source(st: &photocraft_engine::DocState, choice: HistSourceChoice
 /// Keeps the fallback to Entire Image: when the selected layer changes within the same document and the stored
 /// choice is Adjustment Composite, which the new layer can't use, the stored choice becomes Entire Image, so
 /// selecting the adjustment layer again doesn't bring Adjustment Composite back. A document switch, the first
-/// frame and a layer that keeps the choice applicable leave the stored choice as it is. The remembered layer is
-/// dropped once its document is no longer open (a reopened file can keep its `DocId`, and that is a new
-/// document, not a layer change).
+/// frame and a layer that keeps the choice applicable leave the stored choice as it is. The remembered layer
+/// belongs to one opening of a document, told by its admission serial: a reopened file can keep its `DocId`, and
+/// that is a new document, not a layer change, whether the panel was drawn in between or not.
 fn keep_source_fallback(app: &mut PhotocraftApp) {
-    if let Some((tracked, _)) = app.hist_layer
-        && !app.session.documents().iter().any(|st| st.doc.id == tracked)
-    {
-        app.hist_layer = None;
-    }
     let Some(st) = app.session.active() else { return };
-    let now = (st.doc.id, st.active_layer);
+    let now = (st.doc.id, app.session.document_serial(st.doc.id), st.active_layer);
     let previous = app.hist_layer.replace(now);
-    let Some((doc, layer)) = previous else { return };
-    if doc != now.0 || layer == now.1 {
+    let Some((doc, serial, layer)) = previous else { return };
+    if doc != now.0 || serial != now.1 || layer == now.2 {
         return;
     }
     let choice = HistSourceChoice::from_key(&app.ui.histogram.settings.source);
@@ -617,8 +612,6 @@ fn sampler_markers(app: &mut PhotocraftApp, mode: ColorMode, channel: HistChanne
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     if app.session.active().is_none() {
-        // The last document closed: a file reopened later, even with the same `DocId`, is a new document.
-        app.hist_layer = None;
         ui.label(egui::RichText::new(tl!("No document")).color(t.text_faint));
         return;
     }
