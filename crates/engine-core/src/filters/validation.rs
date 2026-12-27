@@ -38,6 +38,12 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
     ("filter.noise.dustAndScratches", "radius"),
     ("filter.noise.dustAndScratches", "threshold"),
+    // A scripted Wave past the dialog's range runs with the closest allowed value (#32483).
+    ("filter.distort.wave", "generators"),
+    ("filter.distort.wave", "wavelengthMin"),
+    ("filter.distort.wave", "wavelengthMax"),
+    ("filter.distort.wave", "amplitudeMin"),
+    ("filter.distort.wave", "amplitudeMax"),
     // A scripted Surface Blur goes past the dialog's range (#32145), see `run_filter` and `validate_stored_params`.
     ("filter.blur.surfaceBlur", "radius"),
     ("filter.blur.surfaceBlur", "threshold"),

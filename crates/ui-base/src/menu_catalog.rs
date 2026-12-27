@@ -426,9 +426,9 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Smart Objects", "Stack Mode"], "Summation", None, "layer.smartObjects.stackMode.summation"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Variance", None, "layer.smartObjects.stackMode.variance"),
     (&["Layer", "Smart Objects"], "Rasterize", None, "layer.smartObjects.rasterize"),
-    (&["Layer", "Video Layers"], "New Blank Video Layer", None, "layer.videoLayers.newBlankVideoLayer"),
     (&["Layer", "Video Layers"], "New Video Layer from File…", None, "layer.videoLayers.newVideoLayerFromFile"),
     (&["Layer", "Video Layers"], "---", None, "---"),
+    (&["Layer", "Video Layers"], "New Blank Video Layer", None, "layer.videoLayers.newBlankVideoLayer"),
     (&["Layer", "Video Layers"], "Insert Blank Frame", None, "layer.videoLayers.insertBlankFrame"),
     (&["Layer", "Video Layers"], "Duplicate Frame", None, "layer.videoLayers.duplicateFrame"),
     (&["Layer", "Video Layers"], "Delete Frame", None, "layer.videoLayers.deleteFrame"),
@@ -440,6 +440,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Video Layers"], "---", None, "---"),
     (&["Layer", "Video Layers"], "Restore Frame", None, "layer.videoLayers.restoreFrame"),
     (&["Layer", "Video Layers"], "Restore All Frames", None, "layer.videoLayers.restoreAllFrames"),
+    (&["Layer", "Video Layers"], "---", None, "---"),
     (&["Layer", "Video Layers"], "Reload Frame", None, "layer.videoLayers.reloadFrame"),
     (&["Layer", "Video Layers"], "---", None, "---"),
     (&["Layer", "Video Layers"], "Rasterize", None, "layer.videoLayers.rasterize"),
@@ -901,4 +902,17 @@ pub const ARRANGE_ICONS: &[(&str, &str)] = &[
     ("window.arrange.fourUp", "arrange-four-up"),
     ("window.arrange.sixUp", "arrange-six-up"),
     ("window.arrange.consolidateAllToTabs", "arrange-consolidate-all-to-tabs"),
+];
+
+/// The icons of the Layer › Distribute entries, by command id: the ones the same commands have in the Move tool's
+/// options bar (the framework's `AlignAction`, #30490).
+pub const DISTRIBUTE_ICONS: &[(&str, &str)] = &[
+    ("layer.distribute.topEdges", "distribute_top"),
+    ("layer.distribute.verticalCenters", "distribute_vcenter"),
+    ("layer.distribute.bottomEdges", "distribute_bottom"),
+    ("layer.distribute.leftEdges", "distribute_left"),
+    ("layer.distribute.horizontalCenters", "distribute_hcenter"),
+    ("layer.distribute.rightEdges", "distribute_right"),
+    ("layer.distribute.horizontally", "distribute_horizontal"),
+    ("layer.distribute.vertically", "distribute_vertical"),
 ];
