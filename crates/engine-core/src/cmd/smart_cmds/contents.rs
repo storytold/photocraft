@@ -558,17 +558,19 @@ pub(super) fn rebase_placed_blocks(blocks: &mut [([u8; 4], Arc<Vec<u8>>)], old_r
     }
 }
 
-/// Clears any stored PSD warp (`warp` → `warpNone`, dropping `quiltWarp`) on `layer`'s smart
-/// object record (`psd_raw`) and retained `SoLd`/`SoLE` blocks while keeping all other
-/// placed-layer metadata (`PgNm`, `totalPages`, `Crop`, linked-file ids, `Sz  `). Called when
-/// Reset Transforms or a Warp edit replaces or removes the layer's warp so a previously unreadable
-/// PSD warp is neither reported again nor written back on PSD export (#34373).
+/// Clears an unreadable stored PSD warp (`warp` → `warpNone`, dropping `quiltWarp`) on `layer`'s
+/// smart object record (`psd_raw`) and retained `SoLd`/`SoLE` blocks while keeping all other
+/// placed-layer metadata (`PgNm`, `totalPages`, `Crop`, linked-file ids, `Sz  `). Readable stored
+/// warps are left intact so PSD export (`placed_unchanged`) still sees that the warp was removed
+/// and regenerates `SoLd`, `PlLd`, and `FEid` (#34373).
 pub(crate) fn clear_record_warp(layer: &mut Layer) {
+    let clear_unreadable =
+        |raw: &[u8]| photocraft_io::blocks::placed_warp_unreadable(b"SoLd", raw).then(|| photocraft_io::smart_map::clear_sold_warp(raw)).flatten();
     let mut old_raw = None;
     let mut new_raw = None;
     if let LayerContent::Smart(sm) = &mut layer.content {
         old_raw = sm.psd_raw.clone();
-        if let Some(cleared) = sm.psd_raw.as_ref().and_then(|raw| photocraft_io::smart_map::clear_sold_warp(raw)) {
+        if let Some(cleared) = sm.psd_raw.as_ref().and_then(|raw| clear_unreadable(raw)) {
             let arc = Arc::new(cleared);
             sm.psd_raw = Some(arc.clone());
             new_raw = Some(arc);
@@ -579,7 +581,7 @@ pub(crate) fn clear_record_warp(layer: &mut Layer) {
             && Arc::ptr_eq(data, old)
         {
             *data = new.clone();
-        } else if let Some(cleared) = photocraft_io::smart_map::clear_sold_warp(data) {
+        } else if let Some(cleared) = clear_unreadable(data) {
             *data = Arc::new(cleared);
         }
     }

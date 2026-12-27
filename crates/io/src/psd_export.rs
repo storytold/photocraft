@@ -965,7 +965,8 @@ impl Ex<'_> {
             mask_linked: sm.filter_mask.as_ref().is_some_and(|m| m.linked),
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
-        let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
+        let plld = raw.iter().find(|(k, _)| k == b"PlLd").map(|(_, d)| d.as_slice());
+        let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, plld, sm, &stack));
         // PSD does not record the sampler. An explicit choice (including Bicubic), or a placement drawn anew here
         // with the Image Interpolation preference, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
         let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.or(sm.drawn_interpolation).is_some() && sm.stack_mode.is_none() {
@@ -1125,11 +1126,27 @@ impl Ex<'_> {
 
     /// Whether an imported placed layer still says what the smart object is: transform, warp,
     /// filter stack and filter mask as stored.
-    fn placed_unchanged(&self, t: &crate::smart_map::Placed, data: &[u8], sm: &photocraft_doc::SmartObject, stack: &crate::smart_map::FilterStack) -> bool {
+    fn placed_unchanged(
+        &self,
+        t: &crate::smart_map::Placed,
+        data: &[u8],
+        plld: Option<&[u8]>,
+        sm: &photocraft_doc::SmartObject,
+        stack: &crate::smart_map::FilterStack,
+    ) -> bool {
+        let sold_warp = blocks::parse_placed_warp(b"SoLd", data);
         if t.transform != sm.transform
             || blocks::parse_smart_perspective(b"SoLd", data) != sm.perspective
-            || blocks::parse_placed_warp(b"SoLd", data) != sm.warp
+            || sold_warp != sm.warp
             || t.stack.clone().unwrap_or_default() != *stack
+        {
+            return false;
+        }
+        // Clearing an unreadable `SoLd` warp leaves `PlLd` untouched: regenerate `SoLd`, `PlLd`,
+        // and `FEid` whenever `SoLd` now reads as no warp while `PlLd` still records one.
+        if sold_warp.is_none()
+            && !blocks::placed_warp_unreadable(b"SoLd", data)
+            && plld.is_some_and(|p| !matches!(blocks::parse_plld_warp(p), blocks::PlldWarp::None))
         {
             return false;
         }

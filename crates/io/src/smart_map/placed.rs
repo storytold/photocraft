@@ -270,16 +270,17 @@ pub fn rebase_sold_size(raw: &[u8], size: (f64, f64)) -> Option<Vec<u8>> {
 
 /// Clears any stored warp (`warp` → `warpNone`, dropping `quiltWarp`) on an existing `SoLd`/`SoLE`
 /// block while preserving all other placed-layer metadata (such as `PgNm`, `totalPages`, `Crop`,
-/// linked-file ids, and `Sz  `). Returns `None` when `raw` is not a valid `soLD` block or already
-/// stores no warp (`quiltWarp` absent and `warp` absent or readable as `None`).
+/// linked-file ids, and `Sz  `). Uses the same descriptor parser as
+/// [`crate::blocks::placed_warp_unreadable`] so every block flagged unreadable can be cleared.
+/// Returns `None` when `raw` does not hold a placed descriptor or already stores no warp
+/// (`quiltWarp` absent and `warp` absent or readable as `None`).
 pub fn clear_sold_warp(raw: &[u8]) -> Option<Vec<u8>> {
-    let placed = super::parse_sold(raw)?;
-    let has_quilt = get_desc(&placed.descriptor, "quiltWarp").is_some();
-    let warp_already_none = get_desc(&placed.descriptor, "warp").is_none_or(|w| matches!(crate::blocks::warp_of(w), Some(None)));
+    let mut d = raw.get(8..).and_then(crate::blocks::parse_prefix_versioned)?;
+    let has_quilt = get_desc(&d, "quiltWarp").is_some();
+    let warp_already_none = get_desc(&d, "warp").is_none_or(|w| matches!(crate::blocks::warp_of(w), Some(None)));
     if !has_quilt && warp_already_none {
         return None;
     }
-    let mut d = placed.descriptor;
     let size = stored_size(&d).unwrap_or((1.0, 1.0));
     let mut ignored = Vec::new();
     set(&mut d, "warp", warp_desc(None, size, &mut ignored));

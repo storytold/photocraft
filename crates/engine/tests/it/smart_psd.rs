@@ -1192,8 +1192,27 @@ fn embed_all_linked_and_psd_roundtrip_omit_reset_or_rewarped_copy() {
 
     s.execute("layer.smartObjects.resetTransform", json!({"layer": reset_id})).unwrap();
 
-    // PSD export of the reset copy writes `warpNone` rather than the cleared unreadable warp.
+    // PSD export of the reset copy writes `warpNone` in both `SoLd` and `PlLd` rather than the
+    // cleared unreadable warp, while the untouched copy keeps its unreadable warp.
     let reexported = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    let psd = craft_psd::PsdFile::from_bytes(&reexported).unwrap();
+    let fold_plld_warps: Vec<_> = psd
+        .layers()
+        .iter()
+        .filter(|l| l.name == b"Fold")
+        .map(|l| photocraft_io::blocks::parse_plld_warp(&l.block(b"PlLd").expect("PlLd present").data))
+        .collect();
+    assert_eq!(fold_plld_warps.len(), 2);
+    assert_eq!(
+        fold_plld_warps.iter().filter(|w| matches!(w, photocraft_io::blocks::PlldWarp::None)).count(),
+        1,
+        "reset copy PlLd must regenerate with no warp: {fold_plld_warps:?}"
+    );
+    assert_eq!(
+        fold_plld_warps.iter().filter(|w| matches!(w, photocraft_io::blocks::PlldWarp::Unreadable)).count(),
+        1,
+        "untouched copy PlLd keeps its unreadable warp: {fold_plld_warps:?}"
+    );
     let reopened = photocraft_io::import("after-reset.psd", &reexported).unwrap();
     let on_reopen: Vec<&String> = reopened.warnings.iter().filter(|w| w.contains("warp could not be read")).collect();
     assert_eq!(on_reopen.len(), 1, "only the un-reset copy still has an unreadable warp on reopen: {:?}", reopened.warnings);
@@ -1226,4 +1245,51 @@ fn embed_all_linked_and_psd_roundtrip_omit_reset_or_rewarped_copy() {
     assert_one_warp_line_per_copy(&saved2, &[folds2[1]]);
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Regression check for #34460: importing a PSD with a readable Arc-warped smart object that has
+/// a smart filter and a painted filter mask, running Reset Transforms, and re-exporting must
+/// regenerate `SoLd`, `PlLd`, and `FEid` so neither `PlLd` nor the reopened masked pixels carry
+/// the removed Arc warp.
+#[test]
+fn reset_transforms_on_arc_warped_filtered_smart_object_regenerates_plld_and_feid() {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("edit.transform.warp", json!({"style": "arc", "bend": 50})).unwrap();
+    // Select only the left half so the smart filter mask hides the filter on the right half
+    // (where PSD import mixes unfiltered `FEid` pixels back through the mask).
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 48, "height": 96})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+
+    let warped_doc = s.active().unwrap().doc.clone();
+    let warped_flat = photocraft_compose::flatten(&warped_doc);
+    let warped_psd = photocraft_io::export(&warped_doc, "psd", &Default::default()).unwrap().bytes;
+
+    // Import into a fresh session (so `PlLd`, `SoLd`, `FEid`, and `drawn_interpolation = None`
+    // all come from the PSD), then reset the Arc warp.
+    let imported = photocraft_io::import("arc-filtered.psd", &warped_psd).unwrap().document;
+    let mut s2 = Session::new();
+    s2.add_document(imported, None);
+    let smart_id = smart(&s2.active().unwrap().doc).0;
+    s2.execute("layer.smartObjects.resetTransform", json!({"layer": smart_id})).unwrap();
+
+    let reset_doc = s2.active().unwrap().doc.clone();
+    let reset_flat = photocraft_compose::flatten(&reset_doc);
+    assert!(max_diff(&warped_flat.px, &reset_flat.px) > 0.25, "Arc warp visibly moved pixels before Reset Transforms");
+
+    let after_reset_psd = photocraft_io::export(&reset_doc, "psd", &Default::default()).unwrap().bytes;
+    let psd = craft_psd::PsdFile::from_bytes(&after_reset_psd).unwrap();
+    let layer_rec = psd.layers().iter().find(|l| l.block(b"SoLd").is_some()).expect("smart layer in exported PSD");
+    let sold = &layer_rec.block(b"SoLd").unwrap().data;
+    let plld = &layer_rec.block(b"PlLd").unwrap().data;
+    assert_eq!(photocraft_io::blocks::parse_placed_warp(b"SoLd", sold), None, "SoLd must store no warp after reset");
+    assert_eq!(photocraft_io::blocks::parse_plld_warp(plld), photocraft_io::blocks::PlldWarp::None, "PlLd must regenerate with no warp after reset");
+
+    // Reopening must match the flat render across both filtered and masked-out halves (proving
+    // `FEid` was regenerated from the flat pixels rather than reusing the old Arc-warped `FEid`).
+    let reopened = photocraft_io::import("after-reset-arc.psd", &after_reset_psd).unwrap().document;
+    let reopened_flat = photocraft_compose::flatten(&reopened);
+    let diff = max_diff(&reopened_flat.px, &reset_flat.px);
+    assert!(diff <= 1.0 / 255.0 + 1e-6, "reopened pixels drifted from flat render (stale warped FEid?): max_diff={diff}");
 }

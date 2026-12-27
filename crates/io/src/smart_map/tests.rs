@@ -2373,4 +2373,12 @@ fn clear_sold_warp_clears_unreadable_and_quilt_warps_preserving_metadata() {
     assert!(get_desc(&after_quilt.descriptor, "quiltWarp").is_none());
     assert!(!crate::blocks::placed_warp_unreadable(b"SoLd", &cleared_quilt));
     assert!(clear_sold_warp(&cleared_quilt).is_none());
+
+    // Any 8-byte header that `placed_warp_unreadable` reads is also clearable (no header drift).
+    let mut alt_header = unreadable;
+    alt_header[..4].copy_from_slice(b"soLE");
+    assert!(crate::blocks::placed_warp_unreadable(b"SoLd", &alt_header));
+    let cleared_alt = clear_sold_warp(&alt_header).expect("non-soLD header flagged unreadable is cleared");
+    assert_eq!(&cleared_alt[..4], b"soLE");
+    assert!(!crate::blocks::placed_warp_unreadable(b"SoLd", &cleared_alt));
 }
