@@ -109,3 +109,30 @@ fn a_partial_view_records_keep_position_only_without_a_selection() {
     let kept: Vec<bool> = action.steps.iter().map(|step| step.params.get("keepPosition") == Some(&json!(true))).collect();
     assert_eq!(kept, [false, true]);
 }
+
+/// Where a plain Paste is not centred on the canvas anyway (a document with artboards), the partial view has no
+/// origin to keep: the recorded step stays a plain Paste, which an action file can hold.
+#[test]
+fn a_partial_view_records_a_plain_paste_where_the_canvas_does_not_centre() {
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    for (id, params) in [
+        ("file.new", json!({"width": 400, "height": 300})),
+        ("layer.new.artboard", json!({"name": "Board", "rect": [0, 0, 400, 300]})),
+        ("type.create", json!({"x": 62, "y": 280, "text": "Paste"})),
+    ] {
+        app.run(id, params).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.copy", json!({})).unwrap();
+    let view = &mut app.ui.views[0];
+    (view.zoom, view.center) = (4.0, [100.0, 240.0]);
+
+    app.run("actions.record", json!({"name": "Paste"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    let list = &app.session.actions().list;
+    let action = (0..64).filter_map(|i| list.action(i)).find(|a| a.name == "Paste").unwrap();
+    assert_eq!(action.steps.len(), 1);
+    assert_eq!(action.steps[0].params.get("keepPosition"), None, "{}", action.steps[0].params);
+}

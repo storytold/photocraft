@@ -1018,6 +1018,27 @@ fn canvas_centre_offset(clip: &Clip, doc: &Document, p: &Value) -> Option<(i32, 
     Some((shift(b.x0, b.x1, canvas.x0, canvas.x1)?, shift(b.y0, b.y1, canvas.y0, canvas.y1)?))
 }
 
+/// Whether `edit.paste` with the parameters `p` (as the engine receives them, the targeted mask or channel
+/// included) puts the clipboard as a new layer on the middle of the canvas, which `keepPosition` then
+/// prevents. It does not for a paste into a mask or channel, a vector paste, a document with artboards, an
+/// active selection, a given centre or content larger than the canvas: the flag changes nothing there, so a
+/// caller that records it only when this holds leaves those pastes as plain ones (#29661).
+pub fn paste_centres_on_canvas(s: &Session, p: &Value) -> bool {
+    let (Some(d), Some(clip)) = (s.active(), s.clipboard.as_ref()) else { return false };
+    if !matches!(super::vector_clipboard::mode(p), Ok(None)) || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return false;
+    }
+    match crate::color_channels::target(s, p) {
+        Ok(Some(colors)) if colors.len() > 1 || p.get("target").is_some() || clip.components.is_some() => return false,
+        Err(_) => return false,
+        _ => {}
+    }
+    if crate::channel_clip::paste_color_target(s, p).is_some() || board_shift(clip, &d.doc, d.active_layer, p, true).is_some() {
+        return false;
+    }
+    canvas_centre_offset(clip, &d.doc, p).is_some()
+}
+
 /// How far a paste that [`canvas_centre_offset`] does not place moves the clipboard pixels: not at
 /// all in place (a mask or channel; layers go through [`in_place_offset`]), or when they lie on the
 /// canvas and no `center` is given, else onto `center` (the view centre from the UI) or the

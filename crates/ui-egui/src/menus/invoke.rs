@@ -1537,13 +1537,15 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
     let external = app.clip_external;
     let visible = !external && drawn_view(app).zip(app.session.clipboard.as_ref()).is_some_and(|(shown, clip)| shows_any_of(&shown, &clip.bounds));
     let own = !external && app.session.active().zip(app.session.clipboard.as_ref()).is_some_and(|(st, clip)| clip.source == Some(st.doc.id));
-    // With a selection the engine never centres on the canvas, so there is no origin to keep and a recorded step
-    // stays a plain Paste, which an action file can hold.
-    let selected = app.session.active().and_then(|st| st.doc.selection.as_ref()).is_some_and(|m| !m.content_bounds().is_empty());
+    // Where the engine would not centre the paste on the canvas (a selection, artboards, a targeted mask or channel,
+    // content larger than the canvas) there is no origin to keep, and a recorded step stays a plain Paste, which an
+    // action file can hold. The params are the ones the engine gets: with the targeted mask or channel.
+    let engine_params = photocraft_engine::channel_cmds::inject_target(&app.session, "edit.paste", app.with_mask_target("edit.paste", json!({})));
+    let centred = photocraft_engine::edit_cmds::paste_centres_on_canvas(&app.session, &engine_params);
     let p = match app.session.active_index() {
         Some(_) if own && whole_canvas_shows(app) => json!({}),
         Some(i) if !visible => json!({"viewportCenter": app.ui.views[i].center}),
-        Some(_) if own && !selected => json!({"keepPosition": true}),
+        Some(_) if own && centred => json!({"keepPosition": true}),
         _ => json!({}),
     };
     app.run_typed("edit.paste", p)
