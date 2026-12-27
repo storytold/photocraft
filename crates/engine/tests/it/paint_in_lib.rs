@@ -327,13 +327,22 @@ fn same_pixels_ignores_the_selection_but_not_layers() {
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
     assert!(!photocraft_engine::layer_multi_cmds::same_pixels(&b, &s.active().unwrap().doc));
     // A pathologically deep group nest is treated as changed (bounded walk), never a crash.
+    // Clone only empty groups so the IDs match without recursively cloning the whole nest on the test stack.
     let mut deep = (*b).clone();
-    let mut l = photocraft_doc::Layer::group("g", Vec::new());
+    let mut other = deep.clone();
+    let mut left = photocraft_doc::Layer::group("g", Vec::new());
+    let mut right = left.clone();
     for _ in 0..300 {
-        l = photocraft_doc::Layer::group("g", vec![l]);
+        let mut parent = photocraft_doc::Layer::group("g", Vec::new());
+        let mut twin = parent.clone();
+        parent.children_mut().unwrap().push(left);
+        twin.children_mut().unwrap().push(right);
+        left = parent;
+        right = twin;
     }
-    deep.layers.push(l);
-    assert!(!photocraft_engine::layer_multi_cmds::same_pixels(&deep, &deep.clone()));
+    deep.layers.push(left);
+    other.layers.push(right);
+    assert!(!photocraft_engine::layer_multi_cmds::same_pixels(&deep, &other));
 }
 
 /// ⌥-dragging a Layers panel row: `copy` leaves the layer where it is and drops a duplicate at the
