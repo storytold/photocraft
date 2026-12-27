@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 const DE_INTERLACE: &str = "filter.video.deInterlace";
+const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
@@ -65,6 +66,7 @@ const LUT_PICKED: &str = "lutPicked";
 /// Builds the rows `command`'s dialog shows from the rows `params` the spec parser made.
 pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut Vec<Param>) {
     match command {
+        POLAR_COORDINATES => polar_coordinates(params),
         INDEXED_COLOR => indexed_color(app, params),
         LENS_BLUR => lens_blur(app, params),
         MATCH_COLOR => match_color(app, params),
@@ -600,6 +602,16 @@ fn de_interlace(params: &mut [Param]) {
     if let Some(p) = row(params, "createBy") {
         let options = vec![option("duplication", tl!("Duplication")), option("interpolation", tl!("Interpolation"))];
         *p = Param::new("createBy", Label::from(tl!("Create New Fields By")), ParamKind::radio(options, Some("interpolation".to_owned())));
+    }
+}
+
+/// Polar Coordinates' two conversions as stacked radio buttons with no caption, as the reference shows them (#31640).
+/// The `mode` values stay, so actions, smart filters and `ui.dialog.set` read as before.
+fn polar_coordinates(params: &mut [Param]) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    if let Some(p) = row(params, "mode") {
+        let options = vec![option("rectangularToPolar", tl!("Rectangular to Polar")), option("polarToRectangular", tl!("Polar to Rectangular"))];
+        *p = Param::new("mode", Label::from(tl!("Mode")), ParamKind::radio(options, Some("rectangularToPolar".to_owned()))).stacked_options();
     }
 }
 
