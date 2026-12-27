@@ -311,22 +311,44 @@ struct CamDrop {
 }
 
 /// A Content-Aware Move drag released with non-zero `offset`: when Sample All Layers is off and
-/// the active type layer must be rasterized first, open the prompt and return true (#12187). A
-/// second drop while that prompt is open replaces its offset and selection.
+/// the active type layer or Smart Object must be rasterized first, open the prompt and return true
+/// (#12187, #33348). A locked or hidden one gets the tool's alert instead of the question, as OK would
+/// rasterize it for a move that is then refused. Shape, fill and generative layers were not measured
+/// and keep the engine's refusal. A second drop on the layer while that prompt is open replaces its offset and
+/// selection; behind any other open question it can't be asked about and says so.
 pub fn intercept_content_aware_move(app: &mut PhotocraftApp, offset: [i32; 2]) -> bool {
     if app.ui.tool_options.sample_all.content_aware_move {
         return false;
     }
-    let Some((kind @ Kind::Type, layer)) = needed(app) else { return false };
+    let Some((kind @ (Kind::Type | Kind::SmartObject), layer)) = target(app) else { return false };
+    if let Some(message) = cam_refusal(app) {
+        let _ = alerts::alert(app, message);
+        return true;
+    }
     let Some(selection) = app.session.active().and_then(super::equalize_ui::selection_fingerprint) else { return false };
     let drop = CamDrop { offset, selection };
     if let Some(open) = alerts::prompt_tag::<Rasterize>(app) {
-        let Some(pending) = &open.cam else { return false };
-        // The tag of an open prompt is read-only, so the pending drop is swapped in place.
-        *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = drop;
+        if let Some(pending) = open.cam.as_ref().filter(|_| (open.kind, open.doc, open.layer) == (kind, active_doc(app), layer.0)) {
+            // The tag of an open prompt is read-only, so the pending drop is swapped in place.
+            *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = drop;
+            return true;
+        }
+    } else if open_cam(app, kind, active_doc(app), layer, drop, None).is_some() {
         return true;
     }
-    open_cam(app, kind, active_doc(app), layer, drop, None).is_some()
+    alerts::report_error(app, tl!("Answer the open question first."));
+    true
+}
+
+/// The Content-Aware Move tool's alert when its target, a type layer or Smart Object ([`target`]), is hidden or locked.
+fn cam_refusal(app: &PhotocraftApp) -> Option<&'static str> {
+    if photocraft_engine::hidden_target::refusal(&app.session, "paint.patch", &json!({"target": "pixels"})).is_some() {
+        Some(tl!("Could not use the Content-Aware Move tool because the target layer is hidden."))
+    } else if needed(app).is_none() {
+        Some(tl!("Could not use the Content-Aware Move tool because the layer is locked."))
+    } else {
+        None
+    }
 }
 
 /// Opens the Content-Aware Move prompt for `layer`; OK rasterizes it and then drops the selection by
@@ -473,7 +495,7 @@ fn rasterize(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64) -> Resul
         st.history.set_current_label("Rasterize Layer");
     }
     // The press that opened the prompt is not replayed: Photoshop only converts the layer, the
-    // next click paints (#8806).
+    // next click paints (#8806). A Patch or Content-Aware Move drop goes on in the caller.
     Ok(json!({ "rasterized": r }))
 }
 
@@ -506,16 +528,29 @@ fn rasterize_then_patch(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u6
 }
 
 /// OK on the Content-Aware Move prompt: rasterize the layer, then drop the selection by the offset the
-/// drag worked out (#12187). Whatever changed since the drop (the document, the active layer, the
-/// selection) refuses the answer before anything is rasterized and asks the question again with the
-/// reason. A move that fails afterwards, with Transform On Drop off, is undone with the rasterizing so
-/// the type layer stays as it was.
+/// drag worked out (#12187). A change of the active layer or the selection since the drop refuses the
+/// answer before anything is rasterized and asks the question again with the reason. Another document in front, or
+/// a layer whose pixels the move no longer works on, ends it with an error, and a layer hidden or locked meanwhile
+/// gets the tool's alert. A move the engine refuses right away, without the box, is undone with the
+/// rasterizing so the layer stays as it was. One refused later (in its background job, or at Enter in the box)
+/// keeps the layer rasterized, as cancelling it does: Undo brings it back.
 fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64, drop: CamDrop) -> Result<Value, String> {
     if let Some(why) = stale_document(app, doc) {
         return Err(why);
     }
     let layer_id = photocraft_doc::LayerId(layer);
-    let changed = if app.session.active().and_then(|st| st.active_layer) != Some(layer_id) {
+    let still_active = app.session.active().and_then(|st| st.active_layer) == Some(layer_id);
+    if still_active {
+        // Asking again would not help here: the question is about this layer's pixels as the target.
+        if target(app) != Some((kind, layer_id)) || app.ui.tool_options.sample_all.content_aware_move {
+            return Err("the layer or what the tool works on changed, so nothing was rasterized".into());
+        }
+        if let Some(message) = cam_refusal(app) {
+            let _ = alerts::alert(app, message);
+            return Ok(json!({ "refused": message }));
+        }
+    }
+    let changed = if !still_active {
         Some("the active layer changed")
     } else if app.session.active().and_then(super::equalize_ui::selection_fingerprint).as_deref() != Some(drop.selection.as_str()) {
         Some("the selection changed")
@@ -523,28 +558,32 @@ fn rasterize_then_move(app: &mut PhotocraftApp, kind: Kind, doc: u64, layer: u64
         None
     };
     if let Some(why) = changed {
-        open_cam(app, kind, doc, layer_id, drop, Some(why));
+        if app.session.active().is_some_and(|st| st.doc.layer(layer_id).is_some()) {
+            open_cam(app, kind, doc, layer_id, drop, Some(why));
+        }
         return Err(why.to_owned());
     }
-    let toggle_greyed = app.session.active().is_some_and(|st| st.history.undo_or_redo_last());
-    let rasterized = app.run(kind.command(), json!({ "layer": layer }))?;
-    app.ui.tool = Tool::ContentAwareMove;
-    let before = app.session.active().map(|st| st.history.past_len());
-    crate::retouch_ui::apply_content_aware_move(app, drop.offset);
-    let painted = app.session.active().map(|st| st.history.past_len()) != before;
-    if !app.ui.tool_options.cam_transform_on_drop && !painted && app.ui.status_error {
-        let err = app.ui.status.clone();
-        // Taking back the rasterize step is not an Edit › Undo: Toggle Last State stays as it was.
-        if app.session.step_back()
-            && toggle_greyed
-            && let Some(st) = app.session.active_mut()
-        {
-            st.history.note_undo_or_redo();
+    let rasterized = rasterize(app, kind, doc, layer)?;
+    let tool = std::mem::replace(&mut app.ui.tool, Tool::ContentAwareMove);
+    let before = app.session.active().map(|st| st.history.current_id());
+    let moved = crate::retouch_ui::apply_content_aware_move(app, drop.offset);
+    if let Err(err) = moved {
+        app.ui.tool = tool;
+        let told = !app.ui.status_error;
+        // Not an Undo: in non-linear history that lands on a later state the rasterize step moved below itself, and
+        // Toggle Last State would grey out (#29663). A recorded action doesn't keep the step either.
+        if app.session.rollback() && app.session.journal.last().is_some_and(|(id, _)| id == kind.command()) {
+            app.session.journal.pop();
+        }
+        if told {
+            // The refusal is on screen as an alert already.
+            return Ok(json!({ "refused": err }));
         }
         app.ui.status = err.clone();
         app.ui.status_error = true;
         return Err(err);
     }
+    let painted = app.session.active().map(|st| st.history.current_id()) != before;
     Ok(json!({ "rasterized": rasterized, "painted": painted }))
 }
 
