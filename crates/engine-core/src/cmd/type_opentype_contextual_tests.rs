@@ -15,6 +15,15 @@ fn contextual_alternates_switch_the_drawn_forms_and_read_as_drawn() {
         let surface = layer.surface().unwrap();
         (feature_on_at(t, 0, "calt"), surface.read_region(photocraft_geom::Rect::new(0, 0, 200, 80)))
     };
+    // How the row reads after a PSD save and reopen.
+    let reopened = |s: &Session| {
+        let psd = photocraft_io::export(&s.active().unwrap().doc, "row.psd", &Default::default()).unwrap();
+        let back = photocraft_io::import("row.psd", &psd.bytes).unwrap().document;
+        let on: Vec<_> =
+            back.layers.iter().filter_map(|l| if let LayerContent::Text(t) = &l.content { Some(feature_on_at(t, 0, "calt")) } else { None }).collect();
+        assert_eq!(on.len(), 1);
+        on[0]
+    };
     const CMD: &str = "type.openType.contextualAlternates";
     let new = shown(&s);
     assert!(new.0, "new type draws the forms, so the row reads on");
@@ -28,11 +37,10 @@ fn contextual_alternates_switch_the_drawn_forms_and_read_as_drawn() {
     assert!(off.1 != new.1, "off draws the plain glyphs");
     s.execute(CMD, json!({})).unwrap();
     assert!(shown(&s) == new, "on brings the forms back");
+    s.execute("type.setStyle", json!({"features": {"calt": 2}, "range": [0, 1]})).unwrap();
+    assert!(shown(&s) == new, "any value but 0 is on");
+    assert!(reopened(&s), "on stays on in a PSD");
     s.execute("type.setStyle", json!({"features": {"calt": 0}})).unwrap();
     assert!(shown(&s) == off, "the same as `calt` 0");
-    let psd = photocraft_io::export(&s.active().unwrap().doc, "off.psd", &Default::default()).unwrap();
-    let back = photocraft_io::import("off.psd", &psd.bytes).unwrap().document;
-    let texts: Vec<_> = back.layers.iter().filter_map(|l| if let LayerContent::Text(t) = &l.content { Some(t) } else { None }).collect();
-    assert_eq!(texts.len(), 1);
-    assert!(!feature_on_at(texts[0], 0, "calt"), "off stays off in a PSD");
+    assert!(!reopened(&s), "off stays off in a PSD");
 }

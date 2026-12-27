@@ -361,8 +361,10 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     });
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
-    // Each button shows what its Type › OpenType row shows, also where the runs differ; without a layer, new type's style.
-    let row = |id: &str| if in_force(app) { None } else { crate::view_cmds::checked(app, id) };
+    // Each button shows what its Type › OpenType row shows, also where the runs differ. In a text edit that is the first
+    // of `chars`, at a caret the caret's style as in the other controls; without a layer it is new type's.
+    let as_rows = app.ui.text_edit.is_none() && !in_force(app);
+    let row = |id: &str| if as_rows { crate::view_cmds::checked(app, id) } else { None };
     let in_style = |tag: &str| chars.first().is_some_and(|style| feature_on(style, tag));
     v.opentype = OPENTYPE_BUTTONS.iter().filter(|&&(tag, id, _)| row(id).unwrap_or_else(|| in_style(tag))).map(|&(tag, _, _)| tag).collect();
     // The tool defaults have no layer transform.

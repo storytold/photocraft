@@ -83,9 +83,9 @@ pub(super) fn feature_list(st: &CharStyle, small_caps: SmallCapsMode) -> Vec<Str
     if small_caps == SmallCapsMode::OpenType {
         feats.push("\"smcp\" 1".into());
     }
-    // A lone `calt` 1 is the shaper's default. Sent, it would split the shaping run from a neighbour without the entry,
-    // and a contextual form across the two would be lost (#32338).
-    let calt_default = st.features.iter().filter(|f| f.tag == "calt").all(|f| f.value == 1);
+    // The shaper applies `calt` by default, at any value but 0. Sent, that would split the shaping run from a neighbour
+    // without the entry, and a contextual form across the two would be lost (#32338).
+    let calt_default = st.features.iter().filter(|f| f.tag == "calt").all(|f| f.value != 0);
     for f in st.features.iter().filter(|f| !(calt_default && f.tag == "calt")) {
         if f.tag.len() == 4 && f.tag.is_ascii() {
             feats.push(format!("\"{}\" {}", f.tag, f.value));

@@ -28,9 +28,9 @@ fn fill_color(c: &Color) -> (i64, Vec<E>) {
 /// `tag` as Photoshop's on/off flag for it: the style's first entry for the tag, on at value 1 (the
 /// first alternate). A character's own alternate (`import::txt2_alternate`), which Photoshop keeps
 /// apart from the flags, follows that entry, so it never decides the flag. `None` when the style
-/// doesn't set the feature.
+/// doesn't set the feature. `calt` is drawn, so on, at any value but 0.
 fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
-    s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1)
+    s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1 || (tag == "calt" && f.value > 0))
 }
 
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {

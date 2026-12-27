@@ -115,7 +115,11 @@ fn the_eight_buttons_show_and_switch_their_features() {
         h.state_mut().run(command, json!({"on": true})).unwrap();
         h.state_mut().run(command, json!({"range": [4, 8], "on": false})).unwrap();
         h.run();
-        assert_eq!(pressed(&h, label), Some(Toggled::True), "{label} follows the first run");
+        assert_eq!(crate::view_cmds::checked(h.state(), command), Some(true), "{label}: the row follows the first run");
+        assert_eq!(pressed(&h, label), Some(Toggled::True), "{label} shows what its row shows");
+        h.get_by_label(label).click();
+        h.run();
+        assert!(!feature_on(h.state(), id, 0, tag) && !feature_on(h.state(), id, 4, tag), "{label} switches both runs off");
     }
 }
 
