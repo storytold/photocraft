@@ -459,3 +459,5 @@ mod type_box_tests;
 mod vertical_hyphenation_tests;
 #[cfg(test)]
 mod vertical_tests;
+#[cfg(test)]
+mod warp_text_paragraph_tests;
