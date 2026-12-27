@@ -1202,16 +1202,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
                 app.jobs.close_after_saves = false;
             }
             app.sync_views();
-            match crate::app::empty_area_refusal(&err) {
-                Some(message) if alerting_copy => {
-                    app.ui.status = message.clone();
-                    app.ui.status_error = true;
-                    crate::dialogs::alerts::alert(app, message);
-                }
-                // It names the command itself.
-                Some(message) => notices::error(app, message),
-                None => notices::error(app, format!("{}: {err}", e.label)),
-            }
+            tell_failure(app, &e.label, &err, alerting_copy);
         }
         JobOutcome::Cancelled => {
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
@@ -1227,6 +1218,21 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // Last, so a preference that can't be saved says so over the job's own status.
     if let Some(pref) = skip {
         crate::dialogs::alerts::remember_skip(app, pref);
+    }
+}
+
+/// Tells that the job `label` failed: a Copy of an empty area that was picked in the app with an alert (#29664), any
+/// other job with a notice.
+fn tell_failure(app: &mut PhotocraftApp, label: &str, err: &str, alerting_copy: bool) {
+    match crate::app::empty_area_refusal(err) {
+        Some(message) if alerting_copy => {
+            app.ui.status = message.clone();
+            app.ui.status_error = true;
+            crate::dialogs::alerts::alert(app, message);
+        }
+        // It names the command itself.
+        Some(message) => notices::error(app, message),
+        None => notices::error(app, format!("{label}: {err}")),
     }
 }
 

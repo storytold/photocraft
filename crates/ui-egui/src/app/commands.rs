@@ -646,21 +646,9 @@ impl PhotocraftApp {
                     crate::view_cmds::limit_activated_tab(self, before);
                 }
                 self.tell_side_results(id, reply);
-                // A Copy that runs as a job finds the area empty only later: its end alerts then.
-                if id == "edit.copy"
-                    && self.alerts_refusals()
-                    && let Some(job) = jobs_ui::pending_job(reply)
-                {
-                    self.jobs.alerting_copies.push(job);
-                }
             }
             Err(error) => {
                 let e = error.to_string();
-                if self.alerts_refusals()
-                    && let Some(message) = empty_area_refusal(&e)
-                {
-                    crate::dialogs::alerts::alert(self, message);
-                }
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
                 }
@@ -682,16 +670,29 @@ impl PhotocraftApp {
                 }
             }
         }
+        self.alert_empty_area(id, &r);
         if suppress_events {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = true);
         }
         r
     }
 
-    /// Whether a refusal may open an alert: the command was picked in the app, not sent by `engine.execute` or run as
-    /// a step of an action, which get the error alone.
-    fn alerts_refusals(&self) -> bool {
-        self.run_depth == 1 && !self.programmatic_playback
+    /// Opens the alert of a Copy or Cut refused for an empty selected area (#29664), if the command was picked in the
+    /// app: one sent by `engine.execute` or run as a step of an action gets the error alone.
+    fn alert_empty_area(&mut self, id: &str, result: &EngineResult<Value>) {
+        if self.run_depth != 1 || self.programmatic_playback {
+            return;
+        }
+        match result {
+            // A Copy that runs as a job finds the area empty only later: its end alerts then.
+            Ok(reply) if id == "edit.copy" => self.jobs.alerting_copies.extend(jobs_ui::pending_job(reply)),
+            Ok(_) => {}
+            Err(error) => {
+                if let Some(message) = empty_area_refusal(&error.to_string()) {
+                    crate::dialogs::alerts::alert(self, message);
+                }
+            }
+        }
     }
 
     /// Keep one view per document, in tab order: a view and its windows stay with their document
