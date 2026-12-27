@@ -116,10 +116,11 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     } else {
         let (id, key, dialog_fields, fields) = {
             let d = app.framework.dialogs.get::<HostedParamDialog>()?;
-            if !d.is_previewing() {
+            let key = d.key()?.to_owned();
+            // Justification draws its preview through the font preview, and its key is no command.
+            if !d.is_previewing() || crate::type_tool::justification_dialog::owns(&key) {
                 return None;
             }
-            let key = d.key()?.to_owned();
             // The values OK runs: a document choice is its index, a colour its hex.
             let serde_json::Value::Object(fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
             (d.id(), key, d.fields().clone(), fields)
