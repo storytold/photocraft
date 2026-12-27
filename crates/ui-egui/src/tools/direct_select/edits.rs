@@ -595,10 +595,16 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
         PathEdit::BendSegment { segment, t, by, .. } if moved(by.x, by.y) => {
             command_ask(app, r, tool, "path.bendSegment", json!({"subpath": segment.subpath, "knot": segment.knot, "t": t, "move": [by.x, by.y]}));
         }
-        PathEdit::Convert { knot, out, .. } => {
+        PathEdit::Convert { knot, by, out, .. } => {
             let mut params = json!({"subpath": knot.subpath, "knot": knot.knot});
+            // Space during the drag moved the anchor with its handles: the command moves them first, as the preview did.
+            if moved(by.x, by.y) {
+                params["move"] = json!([by.x, by.y]);
+            }
             if let Some(out) = out {
-                let out = if lock { shift_lock(app, r, *knot, *out, crate::stroke_constraint::handle_step_keep_x).unwrap_or(*out) } else { *out };
+                // The ⇧ lock is about the moved anchor: it is taken before the move, then moved along.
+                let locked = || shift_lock(app, r, *knot, *out - *by, crate::stroke_constraint::handle_step_keep_x).map(|p| p + *by);
+                let out = if lock { locked().unwrap_or(*out) } else { *out };
                 params["out"] = json!([out.x, out.y]);
             }
             // ⌥ held at the press on a corner: only the out handle is pulled out, as the preview shows it (#12740).
