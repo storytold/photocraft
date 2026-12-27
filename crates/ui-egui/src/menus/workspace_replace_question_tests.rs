@@ -57,6 +57,9 @@ fn a_taken_name_replaces_the_workspace_only_after_yes() {
     // Automation: OK replies with the question, and No brings the dialog back as it was.
     let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}))["result"]["dialog"].clone();
     assert!(question.is_string() && asked(&h), "{question}");
+    let listed = control(&mut h, "ui.inspect", json!({}))["result"]["dialogs"].as_array().and_then(|dialogs| dialogs.last().cloned()).unwrap();
+    assert_eq!(listed["id"], question);
+    assert!(listed["message"].as_str().is_some_and(|text| text.contains("“MMM”")), "{listed}");
     let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "no"}));
     assert!(reply["result"]["dialog"].is_string() && !asked(&h), "{reply}");
     assert_eq!(fields(&h), filled);
