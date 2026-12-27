@@ -442,6 +442,16 @@ fn end_lost_symmetry(named: &mut NamedPath) {
     }
 }
 
+/// Whether every anchor and handle of `path` is finite and within f32's range.
+fn coords_within_f32(path: &Path) -> bool {
+    let limit = f64::from(f32::MAX);
+    path.subpaths
+        .iter()
+        .flat_map(|sub| &sub.knots)
+        .flat_map(|k| [k.anchor, k.in_ctrl, k.out_ctrl])
+        .all(|p| p.x.is_finite() && p.y.is_finite() && p.x.abs() <= limit && p.y.abs() <= limit)
+}
+
 /// The History step name of a `path.transform`: Edit › Transform's rotations of a whole path are
 /// named Rotate (#29734), and the box round one component of a path moves its anchors as Transform Path (#34025).
 fn transform_step_name(p: &Value) -> Result<&'static str> {
@@ -611,10 +621,12 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 PathMap::Warp(w) => map_path(path, None, Some(w))?,
             },
         };
-        // A work or saved path is checked as `path.set` checks it, so a far shift cannot leave one that a later
-        // edit refuses; the refusal leaves the path and History as they were.
-        if layer_id.is_none() {
-            vector::flatten::validate_path(&mapped).map_err(|e| bad(CMD, e))?;
+        // A work or saved path keeps coordinates that are finite and within f32's range, as `path.set` requires,
+        // so a far shift cannot leave one that a later edit refuses; the refusal leaves the path and History as
+        // they were. Only the coordinates are checked: a transform adds no knots, so a path that already has more
+        // than `path.set` takes (a traced selection, a type layer's outline) can still be moved.
+        if layer_id.is_none() && !coords_within_f32(&mapped) {
+            return Err(bad(CMD, "path coordinates must be finite and representable as f32"));
         }
         *path = mapped;
         if layer_id.is_none()

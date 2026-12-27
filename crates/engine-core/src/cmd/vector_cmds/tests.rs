@@ -937,6 +937,26 @@ fn transform_refuses_a_result_outside_the_path_range() {
     assert!(s.execute("path.transform", json!({"name":"layer","layer":id,"translateX":2_000_000})).is_err());
 }
 
+/// A work path with more subpaths than `path.set` takes (a traced selection, a type layer's outline) can still be moved:
+/// only the coordinates of the result are checked.
+#[test]
+fn transform_moves_a_work_path_with_more_subpaths_than_path_set_takes() {
+    let mut s = session(100, 100, 8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[0, 0], [1, 1]]}]}})).unwrap();
+    s.edit("Seed", |d, _| {
+        let path = d.work_path.as_mut().unwrap();
+        let one = path.subpaths[0].clone();
+        path.subpaths.resize(4100, one);
+        Ok(())
+    })
+    .unwrap();
+    assert!(vector::flatten::validate_path(doc(&s).work_path.as_ref().unwrap()).is_err(), "path.set would refuse it");
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("path.transform", json!({"translateX": 5, "angle": 90})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    assert_eq!(doc(&s).work_path.as_ref().unwrap().subpaths.len(), 4100);
+}
+
 /// Distort / Perspective and Warp of a path (#3027): the anchors land on the quad's corners, one
 /// undo step; hostile quads and warps are refused without a step.
 #[test]
