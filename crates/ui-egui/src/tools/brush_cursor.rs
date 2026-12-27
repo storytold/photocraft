@@ -49,6 +49,9 @@ struct SampledCursorKey {
     format: Option<photocraft_color::PixelFormat>,
     /// A size the renderer may round to whole pixels, so the diameter is rebuilt with it.
     fractional_size: Option<f32>,
+    /// How far the stroke turns the dab ([`engine_turn`]) while the measured mapping holds, else 0: the mapping's offset is
+    /// in the turned tip's own axes, so the outline takes it turned back.
+    turn: f32,
     /// The renderer's own gate reads the roundness as set, which can differ while the drawn one stays the same.
     full_roundness: bool,
     aliased: bool,
@@ -58,7 +61,9 @@ struct SampledCursorKey {
 }
 
 impl TipKey {
-    fn of(app: &PhotocraftApp, b: &BrushSettings) -> Self {
+    /// The key of `b`, for a stroke whose angle from its press is `held`, or else a press now ([`cursor_view_angle`]).
+    fn of(app: &PhotocraftApp, b: &BrushSettings, held: Option<f64>) -> Self {
+        let turn = engine_turn(held_view_angle(app, b, held));
         Self {
             tip: (*b.tip).clone(),
             bitmap_loaded: b.tip.is_loaded(),
@@ -68,15 +73,19 @@ impl TipKey {
             flip_x: b.flip_x,
             flip_y: b.flip_y,
             size: if is_plain(b) { b.size } else { 0.0 },
-            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| SampledCursorKey {
-                // A dab turned with the view does not take the measured mapping.
-                format: paint_format(app).filter(|_| held_view_angle(app, b) == 0.0),
-                fractional_size: photocraft_paint::outline::fractional_reduced_size(b),
-                full_roundness: b.roundness >= 1.0,
-                aliased: b.aliased,
-                dual: b.dual_brush.enabled,
-                active_shape_dynamics: b.shape_dynamics.is_active(),
-                pressure_size: b.pressure_size,
+            sampled: photocraft_paint::outline::sampled_cursor_source(b).map(|_| {
+                // The engine's dab angle is the brush's plus the turn: only a dab left at 0 by both takes the measured mapping.
+                let format = paint_format(app).filter(|_| b.angle + turn == 0.0);
+                SampledCursorKey {
+                    turn: if format.is_some() { turn } else { 0.0 },
+                    format,
+                    fractional_size: photocraft_paint::outline::fractional_reduced_size(b),
+                    full_roundness: b.roundness >= 1.0,
+                    aliased: b.aliased,
+                    dual: b.dual_brush.enabled,
+                    active_shape_dynamics: b.shape_dynamics.is_active(),
+                    pressure_size: b.pressure_size,
+                }
             }),
         }
     }
@@ -106,13 +115,14 @@ pub(crate) fn caps_lock_swaps_precise(app: &PhotocraftApp, tool: Tool) -> bool {
 }
 
 /// Builds the held tip for the active brush when its outline changed; a size change alone only updates the
-/// diameter. Runs once per pass before the tool host, so [`cursor`] only reads.
-pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
+/// diameter. Runs once per pass before the tool host, so [`cursor`] only reads. `held` is the angle from the press of
+/// the stroke in progress (`PaintStroke::view_angle`), if any.
+pub(crate) fn sync_tip(app: &mut PhotocraftApp, held: Option<f64>) {
     if aliased(app, app.ui.tool).is_some() {
         return;
     }
     let brush = painted_brush(app, app.ui.tool);
-    let key = TipKey::of(app, brush);
+    let key = TipKey::of(app, brush, held);
     let size = f64::from(brush.size);
     // A fractional reduced size is in the key, so the held diameter is already its own.
     let fractional = key.sampled.as_ref().is_some_and(|sampled| sampled.fractional_size.is_some());
@@ -124,7 +134,7 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
             tip.diameter = size;
         }
     } else {
-        let tip = build(brush, key.sampled.as_ref().and_then(|sampled| sampled.format));
+        let tip = build(brush, key.sampled.as_ref().and_then(|sampled| sampled.format), key.sampled.as_ref().map_or(0.0, |sampled| sampled.turn));
         app.brush_tip = Some((key, tip));
     }
 }
@@ -166,10 +176,20 @@ fn cursor_view_angle(app: &PhotocraftApp, brush: &BrushSettings, rotation: f64, 
     held.unwrap_or_else(|| planned_tool(app).map_or(0.0, |tool| tip_view_angle(app, tool, rotation)))
 }
 
-/// [`cursor_view_angle`] in the active document's view.
-fn held_view_angle(app: &PhotocraftApp, brush: &BrushSettings) -> f64 {
+/// [`cursor_view_angle`] in the active document's view, for the stroke in progress `held` or else a press now.
+fn held_view_angle(app: &PhotocraftApp, brush: &BrushSettings, held: Option<f64>) -> f64 {
     let view = app.session.active_index().and_then(|i| app.ui.views.get(i));
-    view.map_or(0.0, |view| cursor_view_angle(app, brush, f64::from(view.rotation), None))
+    match held {
+        Some(_) => cursor_view_angle(app, brush, 0.0, held),
+        None => view.map_or(0.0, |view| cursor_view_angle(app, brush, f64::from(view.rotation), None)),
+    }
+}
+
+/// `angle` as the engine adds it to the dab's angle: single precision, less whole turns (`viewAngle` of `paint.stroke`),
+/// and none when it is not a number.
+fn engine_turn(angle: f64) -> f32 {
+    let angle = angle as f32;
+    if angle.is_finite() { angle % 360.0 } else { 0.0 }
 }
 
 /// The brush whose tip the stroke `tool` would paint now has: a stylus eraser's borrowed tip, except for an Eraser that
@@ -286,13 +306,27 @@ fn pixel_footprint(app: &mut PhotocraftApp, at: Point, view: &CanvasView, pixels
     Some(path)
 }
 
-/// The tip of `brush`: two circles for a plain round tip, else the engine's traced outlines.
-fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> BrushTip {
-    let size = f64::from(photocraft_paint::outline::sampled_cursor_size(brush, format));
+/// The tip of `brush`: two circles for a plain round tip, else the engine's traced outlines. `turn` is how far the cursor's
+/// pose turns the tip on top of the brush's angle ([`SampledCursorKey::turn`]): the dab is measured at the sum of both.
+fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>, turn: f32) -> BrushTip {
+    let turned;
+    let measured = if turn == 0.0 {
+        brush
+    } else {
+        turned = BrushSettings { angle: brush.angle + turn, ..brush.clone() };
+        &turned
+    };
+    let size = f64::from(photocraft_paint::outline::sampled_cursor_size(measured, format));
     if !is_plain(brush)
         && let (Some(mut normal), Some(mut full)) = (photocraft_paint::outline::tip_outline(brush, false), photocraft_paint::outline::tip_outline(brush, true))
     {
-        if let Some(offset) = photocraft_paint::outline::sampled_cursor_offset(brush, format) {
+        if let Some(mut offset) = photocraft_paint::outline::sampled_cursor_offset(measured, format) {
+            if turn != 0.0 {
+                // The pose turns the outline and the offset with it, so the offset goes in turned back.
+                let pose = TipPose::pen(f64::from(turn), None);
+                let back = Vec2::new(f64::from(offset[0]), f64::from(offset[1]));
+                offset = [back.dot(pose.x_axis) as f32, back.dot(pose.y_axis) as f32];
+            }
             for point in normal.iter_mut().chain(full.iter_mut()).flatten() {
                 // Keep an already-correct even axis bit-exact, including signed zero.
                 for (value, delta) in point.iter_mut().zip(offset) {

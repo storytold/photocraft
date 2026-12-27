@@ -700,7 +700,7 @@ impl CanvasTool for PaintTool<'_> {
         let Self { scope, state, .. } = self;
         let now_ms = cx.time * 1000.0;
         scope.with_app(|app| {
-            crate::brush_cursor::sync_tip(app);
+            crate::brush_cursor::sync_tip(app, state.stroke.as_ref().map(|stroke| stroke.view_angle));
             with_resize(app, |r, app| r.each_pass(app, cx));
             // The readout request lasts one pass: a pass without pointer input repeats it.
             app.brush_resize.hud(app, cx);
