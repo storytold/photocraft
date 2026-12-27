@@ -15,7 +15,7 @@ use crate::{PhotocraftApp, Services};
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// An app with a document and the Paragraph panel open.
-fn app_with_the_panel() -> PhotocraftApp {
+fn app_with_the_panel() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     panel_docking::show_panel(&mut app, "paragraph", Some(true)).unwrap();
