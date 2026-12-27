@@ -14,29 +14,6 @@ fn effects(s: &Session) -> Vec<Effect> {
     d.doc.layer(d.active_layer.unwrap()).unwrap().effects.items.clone()
 }
 
-#[test]
-fn pattern_overlay_rejects_an_unknown_scale_before_editing() {
-    let mut s = session();
-    let active = s.active().unwrap().active_layer.unwrap();
-    let target = s.execute("layer.new.layer", json!({"name": "Pattern Target"})).unwrap()["layer"].as_u64().unwrap();
-    s.execute("layer.select", json!({"layer": active.0})).unwrap();
-    let cmd = "layer.layerStyle.patternOverlay";
-    s.execute(cmd, json!({"layer": target, "pattern": "Checkerboard", "scale": 125, "enabled": false})).unwrap();
-    let st = s.active().unwrap();
-    let overlay = &st.doc.layer(photocraft_doc::LayerId(target)).unwrap().effects.items[0];
-    assert!(matches!(overlay, Effect::PatternOverlay { scale, common, .. } if *scale == 1.25 && !common.enabled));
-    assert!(effects(&s).is_empty(), "the active layer is not the target");
-    let before = st.doc.clone();
-    let history = st.history.past_len();
-
-    let error = s.execute(cmd, json!({"layer": target, "pattern": "Checkerboard", "scsale": 200})).unwrap_err().to_string();
-    assert!(error.contains("unknown parameter `scsale`") && error.contains("scale"), "{error}");
-    let st = s.active().unwrap();
-    assert_eq!(st.active_layer, Some(active));
-    assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "the layer style stays unchanged");
-    assert_eq!(st.history.past_len(), history);
-}
-
 /// #8639: Stroke Emboss bevels the outline of the layer with its Stroke effect, shading only
 /// the stroke, not the layer; without a stroke it shows nothing, as in Photoshop.
 #[test]
@@ -79,24 +56,6 @@ fn stroke_emboss_shades_the_stroke_band_only() {
     let worst = a.iter().zip(&b).flat_map(|(p, q)| p.iter().zip(q).map(|(x, y)| (x - y).abs())).fold(0.0f32, f32::max);
     // Equal but for float rounding: an effect sends the layer through the effects compositor.
     assert!(worst < 1e-6, "{worst}");
-}
-
-#[test]
-fn bevel_emboss_rejects_an_unknown_key_before_editing() {
-    let mut s = session();
-    let active = s.active().unwrap();
-    let target = active.active_layer.unwrap().0;
-    let before = active.doc.clone();
-    let command = "layer.layerStyle.bevelEmboss";
-    let err = s.execute(command, json!({"layer": target, "size": 7, "deph": 200})).unwrap_err();
-    assert!(err.to_string().contains("unknown parameter `deph`"), "{err}");
-    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
-
-    s.execute(command, json!({"layer": target, "size": 7, "depth": 200, "enabled": false, "useGlobalLight": false})).unwrap();
-    let list = effects(&s);
-    let Effect::BevelEmboss(bevel) = &list[0] else { panic!("{list:?}") };
-    assert_eq!((bevel.size, bevel.depth), (7.0, 2.0));
-    assert!(!bevel.enabled && !bevel.use_global_light);
 }
 
 #[test]
@@ -430,39 +389,118 @@ fn clear_one_effect_by_index() {
     assert!(kept_legacy(&s));
 }
 
+/// A misspelled key is refused before anything changes, and a right call edits the layer it names,
+/// not the active one. One row per effect command, with keys of its own. Inner Shadow and Stroke skip
+/// the misspelled key: their docs don't name every key yet, so the check leaves them out.
 #[test]
-fn color_overlay_rejects_unknown_keys_before_edit_and_keeps_targeted_add() {
+fn a_style_command_refuses_a_typo_and_edits_only_the_layer_it_names() {
+    type Holds = fn(&Effect) -> bool;
+    let green = json!([0.0, 1.0, 0.0]);
+    let rows: [(&str, Value, Holds); 10] = [
+        ("dropShadow", json!({"distance": 14}), |e| matches!(e, Effect::DropShadow(s) if s.distance == 14.0 && !s.common.enabled)),
+        ("innerShadow", json!({"choke": 25}), |e| matches!(e, Effect::InnerShadow(s) if s.spread == 0.25 && !s.common.enabled)),
+        (
+            "stroke",
+            json!({"size": 4, "position": "outside"}),
+            |e| matches!(e, Effect::Stroke(s) if (s.size, s.position) == (4.0, StrokePosition::Outside) && !s.common.enabled),
+        ),
+        ("innerGlow", json!({"source": "center", "choke": 25, "color": green}), |e| {
+            matches!(e, Effect::InnerGlow(g) if g.source == GlowSource::Center && g.spread == 0.25 && !g.common.enabled
+                && matches!(&g.paint, FxPaint::Color(c) if c.to_rgb() == [0.0, 1.0, 0.0]))
+        }),
+        ("outerGlow", json!({"antiAlias": true, "technique": "precise", "range": 25, "color": green}), |e| {
+            matches!(e, Effect::OuterGlow(g) if g.anti_alias && g.technique == GlowTechnique::Precise && g.range == 0.25 && !g.common.enabled
+                && matches!(&g.paint, FxPaint::Color(c) if c.to_rgb() == [0.0, 1.0, 0.0]))
+        }),
+        (
+            "satin",
+            json!({"distance": 11, "invert": false, "antiAlias": false}),
+            |e| matches!(e, Effect::Satin(s) if s.distance == 11.0 && !s.invert && !s.anti_alias && !s.common.enabled),
+        ),
+        (
+            "bevelEmboss",
+            json!({"size": 12, "depth": 200, "useGlobalLight": false}),
+            |e| matches!(e, Effect::BevelEmboss(b) if (b.size, b.depth) == (12.0, 2.0) && !b.enabled && !b.use_global_light),
+        ),
+        ("colorOverlay", json!({"color": green, "opacity": 25, "blend": "Multiply"}), |e| {
+            matches!(e, Effect::ColorOverlay { common, color }
+                if (common.enabled, common.opacity, common.blend) == (false, 0.25, BlendMode::Multiply) && color.to_rgb() == [0.0, 1.0, 0.0])
+        }),
+        ("gradientOverlay", json!({"scale": 125, "offset": [0.25, -0.5], "dither": true}), |e| {
+            matches!(e, Effect::GradientOverlay { common, gradient, dither: true, .. }
+                if !common.enabled && (gradient.scale, gradient.offset) == (1.25, (0.25, -0.5)))
+        }),
+        (
+            "patternOverlay",
+            json!({"pattern": "Checkerboard", "scale": 125}),
+            |e| matches!(e, Effect::PatternOverlay { common, scale, .. } if !common.enabled && *scale == 1.25),
+        ),
+    ];
     let mut s = session();
+    s.execute("layer.new.layer", json!({"name": "Target"})).unwrap();
     let target = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    let state = s.active().unwrap();
-    let (doc, history, active) = (state.doc.clone(), state.history.past_len(), state.active_layer.unwrap());
+    for (kind, mut params, holds) in rows {
+        let cmd = format!("layer.layerStyle.{kind}");
+        let state = s.active().unwrap();
+        let (before, history, active) = (state.doc.clone(), state.history.past_len(), state.active_layer);
+        params["layer"] = if matches!(kind, "satin" | "gradientOverlay") { json!({"name": "Target"}) } else { json!(target.0) };
+        params["enabled"] = json!(false);
+        if kind == "colorOverlay" {
+            // The target has one already.
+            params["add"] = json!(true);
+        }
+        if !matches!(kind, "innerShadow" | "stroke") {
+            let mut typo = params.clone();
+            typo["zzTypo"] = json!(1);
+            let err = s.execute(&cmd, typo).unwrap_err().to_string();
+            assert!(err.contains("unknown parameter `zzTypo`") && err.contains("enabled"), "{kind}: names the right keys: {err}");
+        }
+        let state = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&state.doc, &before), "{kind}: a refused call changes nothing");
+        assert_eq!(state.history.past_len(), history, "{kind}");
 
-    let err = s.execute("layer.layerStyle.colorOverlay", json!({"layer": target.0, "opactiy": 25, "add": true})).unwrap_err().to_string();
-    assert!(err.contains("unknown parameter `opactiy`"), "{err}");
-    let state = s.active().unwrap();
-    assert!(std::sync::Arc::ptr_eq(&state.doc, &doc));
-    assert_eq!(state.history.past_len(), history);
+        let result = s.execute(&cmd, params).unwrap();
+        assert_eq!(result["layer"], json!(target.0), "{kind}");
+        let state = s.active().unwrap();
+        assert_eq!((state.active_layer, state.history.past_len()), (active, history + 1), "{kind}");
+        let items = &state.doc.layer(target).unwrap().effects.items;
+        let old = &before.layer(target).unwrap().effects.items;
+        assert_eq!(items.len(), old.len() + 1, "{kind}: one effect more");
+        assert!(old.iter().all(|e| items.contains(e)), "{kind}: the others stay as they were");
+        assert!(items.iter().any(holds), "{kind}: {items:?}");
+        assert!(effects(&s).is_empty(), "{kind}: the active layer is not the target");
+    }
+}
 
-    let params = json!({
-        "layer": target.0,
-        "color": [0.0, 1.0, 0.0],
-        "opacity": 25,
-        "blend": "Multiply",
-        "enabled": false,
-        "add": true,
-    });
-    let r = s.execute("layer.layerStyle.colorOverlay", params).unwrap();
-    assert_eq!(r["layer"], json!(target.0));
-    let after = &s.active().unwrap().doc;
-    let [first, Effect::ColorOverlay { common, color }] = after.layer(target).unwrap().effects.items.as_slice() else {
-        panic!("expected the original and added Color Overlay");
-    };
-    assert_eq!(first, &doc.layer(target).unwrap().effects.items[0]);
-    assert_eq!((common.enabled, common.opacity, common.blend), (false, 0.25, BlendMode::Multiply));
-    assert_eq!(color.to_rgb(), [0.0, 1.0, 0.0]);
-    assert!(after.layer(active).unwrap().effects.items.is_empty());
+/// #14878, #14917, #14944, #14977: an effect the document already carries keeps the values it was
+/// read with. The Layer Style dialog's OK goes through `layer.layerStyle.replace` with the effect's
+/// own snapshot; absent params leave it alone, whatever the factory values are.
+#[test]
+fn stored_effects_keep_their_own_values_through_replace() {
+    let stored: Vec<(&str, Effect)> = [
+        ("dropShadow", json!({"opacity": 75, "distance": 5, "size": 5})),
+        ("innerGlow", json!({"opacity": 75, "color": "#ffffbe", "size": 5})),
+        ("outerGlow", json!({"opacity": 75, "color": "#ffffbe", "size": 5})),
+        ("satin", json!({"angle": 19, "distance": 11, "size": 14})),
+        ("innerShadow", json!({"opacity": 40, "distance": 9, "size": 2})),
+        ("stroke", json!({"size": 6, "position": "outside"})),
+        ("colorOverlay", json!({"color": "#12ab34", "opacity": 40})),
+        ("bevelEmboss", json!({"size": 5, "highlightOpacity": 75, "shadowOpacity": 75})),
+    ]
+    .into_iter()
+    .map(|(kind, params)| (kind, effect_from_params(kind, &params).unwrap()))
+    .collect();
+    for (kind, fx) in &stored {
+        assert_ne!(fx, &effect_from_params(kind, &json!({})).unwrap(), "{kind}: not the factory values");
+    }
+    let list: Vec<Value> = stored.iter().map(|(kind, fx)| json!({"kind": kind, "params": {}, "fx": fx})).collect();
+    let mut s = session();
+    s.execute("layer.layerStyle.replace", json!({"effects": list})).unwrap();
+    let mut want: Vec<Effect> = stored.into_iter().map(|(_, fx)| fx).collect();
+    photocraft_doc::sort_effects_canonical(&mut want);
+    assert_eq!(effects(&s), want);
 }
 
 #[test]
@@ -688,25 +726,6 @@ fn gradient_overlay_method_matches_photoshop() {
 }
 
 #[test]
-fn drop_shadow_rejects_an_unknown_key_before_editing() {
-    let mut s = session();
-    let active = s.active().unwrap();
-    let layer = active.active_layer.unwrap();
-    let before = active.doc.clone();
-    let history = active.history.past_len();
-    let error = s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distnace": 14})).unwrap_err().to_string();
-    assert!(error.contains("unknown parameter `distnace`"), "{error}");
-    let active = s.active().unwrap();
-    assert_eq!(active.doc, before);
-    assert_eq!(active.history.past_len(), history);
-
-    s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distance": 14, "enabled": false})).unwrap();
-    let Effect::DropShadow(shadow) = &effects(&s)[0] else { panic!("expected a Drop Shadow") };
-    assert_eq!(shadow.distance, 14.0);
-    assert!(!shadow.common.enabled);
-}
-
-#[test]
 fn contour_presets_and_custom_curves_apply_in_one_undo_step() {
     let mut s = session();
     // Picking Cone: the preset's own curve, its points corners, in one undo step.
@@ -778,6 +797,14 @@ fn make_default_then_reset_restores_it() {
     let r = s.execute("layer.layerStyle.defaultFor", json!({"kind": "stroke"})).unwrap();
     assert_eq!(r["user"], json!(true));
     assert_eq!(r["params"]["size"], json!(9));
+    // The same for every effect: the factory set first, then the saved one.
+    for kind in ["dropShadow", "innerShadow", "outerGlow", "innerGlow", "colorOverlay", "gradientOverlay", "patternOverlay", "satin", "bevelEmboss"] {
+        let factory = s.execute("layer.layerStyle.defaultFor", json!({"kind": kind})).unwrap();
+        assert_eq!(factory, json!({"params": effect_defaults(kind), "user": false}), "{kind}");
+        s.execute("layer.layerStyle.makeDefault", json!({"kind": kind, "params": {"opacity": 12}})).unwrap();
+        let saved = s.execute("layer.layerStyle.defaultFor", json!({"kind": kind})).unwrap();
+        assert_eq!((&saved["user"], &saved["params"]["opacity"]), (&json!(true), &json!(12)), "{kind}");
+    }
     // Bad kinds and params are graceful errors.
     assert!(s.execute("layer.layerStyle.makeDefault", json!({"kind": "nope", "params": {}})).is_err());
     assert!(s.execute("layer.layerStyle.makeDefault", json!({"kind": "stroke", "params": "x"})).is_err());
@@ -796,6 +823,25 @@ fn fresh_effects_match_the_dialog_factory_defaults() {
     let Some(Effect::Stroke(st)) = effect_from_params("stroke", &json!({})) else { panic!("no stroke") };
     assert_eq!((st.size, st.position, st.common.blend, st.common.opacity), (1.0, StrokePosition::Inside, BlendMode::Normal, 1.0));
     assert_eq!(st.paint, FxPaint::Color(Color::BLACK));
+    // The commands without params store that effect, with the measured values (#14878, #14917,
+    // #14944, #14977, #25679).
+    let mut s = session();
+    for kind in ["dropShadow", "innerGlow", "outerGlow", "satin", "bevelEmboss"] {
+        s.execute(&format!("layer.layerStyle.{kind}"), json!({})).unwrap();
+        assert!(effects(&s).contains(&effect_from_params(kind, &json!({})).unwrap()), "{kind}: {:?}", effects(&s));
+    }
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    for fx in effects(&s) {
+        let holds = match &fx {
+            Effect::DropShadow(x) => near(x.common.opacity, 0.35) && (x.angle, x.distance, x.size) == (120.0, 3.0, 7.0) && x.knocks_out,
+            Effect::InnerGlow(g) => near(g.common.opacity, 0.35) && (g.source, g.size) == (GlowSource::Edge, 7.0) && near(g.range, 0.5),
+            Effect::OuterGlow(g) => near(g.common.opacity, 0.35) && (g.technique, g.size) == (GlowTechnique::Softer, 7.0) && near(g.range, 0.5),
+            Effect::Satin(x) => near(x.common.opacity, 0.5) && (x.angle, x.distance, x.size) == (90.0, 50.0, 80.0) && x.anti_alias && x.invert,
+            Effect::BevelEmboss(b) => (b.size, b.depth) == (7.0, 1.0) && near(b.highlight.opacity, 0.5) && near(b.shadow.opacity, 0.5),
+            _ => false,
+        };
+        assert!(holds, "{fx:?}");
+    }
 }
 
 #[test]

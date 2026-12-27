@@ -1465,6 +1465,10 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
         let fired = legacy_channel_fired(true, mode, json!({}), &pressed);
         for ((key, want), log) in keys.iter().zip(&fired) {
+            // A Mac keeps ⌘` for itself (`legacy_channel_keys_mac_tests`).
+            if cfg!(target_os = "macos") && *key == "Cmd+`" {
+                continue;
+            }
             assert_eq!(log, &[want.to_string()], "{mode} {key} with the box on");
         }
     }
@@ -1528,6 +1532,14 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": ""}), &["Cmd+1", "Cmd+2"]);
     assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
+}
+
+/// #32326: a key saved for the removed Language Options composer row holds no chord, so the legacy table takes it.
+#[test]
+fn legacy_channel_keys_take_a_key_saved_for_a_removed_command() {
+    let set = json!({"type.languageOptions.middleEasternAndSouthAsianComposer": "Cmd+1"});
+    let fired = legacy_channel_fired(true, "rgb", set, &["Cmd+1"]);
+    assert_eq!(fired[0], ["channel.target.slot3"]);
 }
 
 /// #27554: the default ⌥⌘3…⌥⌘9 keys of the channel load commands give way to a chord the user assigned to another

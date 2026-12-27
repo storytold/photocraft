@@ -55,6 +55,12 @@ pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
     })
 }
 
+/// How far Pinch moves the place a pixel is read from, as a part of its distance `d` from the centre (1 on the edge of
+/// the inscribed ellipse) at Amount 100: a curve through the values measured in the reference application (#31628).
+fn pinch_shift(d: f32) -> f32 {
+    0.795 * (1.0 - d * d).powf(2.05)
+}
+
 pub(crate) fn pinch(src: &Image, out: Rect, ctx: &Ctx, amount: f32) -> Vec<f32> {
     let (cx, cy, hx, hy) = ellipse(ctx.bounds);
     let a = (amount / 100.0).clamp(-1.0, 1.0);
@@ -64,10 +70,10 @@ pub(crate) fn pinch(src: &Image, out: Rect, ctx: &Ctx, amount: f32) -> Vec<f32> 
         }
         let (u, v) = ((x - cx) / hx, (y - cy) / hy);
         let r = (u * u + v * v).sqrt();
-        if r >= 1.0 || r <= 0.0 {
+        if r >= 1.0 {
             return (x, y);
         }
-        let k = r.powf(1.0 - a * 0.5) / r;
+        let k = 1.0 + a * pinch_shift(r);
         (cx + u * k * hx, cy + v * k * hy)
     })
 }
@@ -126,16 +132,17 @@ pub(crate) struct WaveSpec {
     pub seed: u32,
 }
 
-fn shape(t: WaveType, phase: f32) -> f32 {
-    let p = phase.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+fn shape(t: WaveType, position: f32, length: f32, phase: f32) -> f32 {
+    // Triangle and Square start at the first pixel, not its half-pixel centre.
+    let p = ((position - 0.5) / length).rem_euclid(1.0);
     match t {
-        WaveType::Sine => (phase).sin(),
-        WaveType::Triangle => 1.0 - 4.0 * (p - 0.5).abs(),
+        WaveType::Sine => (std::f32::consts::TAU * position / length + phase).sin(),
+        WaveType::Triangle => (25.0 / 64.0) * (1.0 - 4.0 * (p - 0.5).abs()),
         WaveType::Square => {
             if p < 0.5 {
-                1.0
+                25.0 / 32.0
             } else {
-                -1.0
+                -25.0 / 32.0
             }
         }
     }
@@ -145,22 +152,43 @@ fn shape(t: WaveType, phase: f32) -> f32 {
 pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
     let n = w.generators.clamp(1, MAX_WAVE_GENERATORS);
     let lerp = |(a, b): (f32, f32), t: f32| a + (b - a).max(0.0) * t;
+    // A sine generator spans two wavelengths per cycle and peaks at 25/32
+    // of the amplitude setting (#32438).
+    let (period, height) = if w.wave_type == WaveType::Sine { (2.0, 25.0 / 32.0) } else { (1.0, 1.0) };
     let gens: Vec<(f32, f32, f32, f32)> = (0..n)
         .map(|i| {
             let r = |k: u32| hash01(i as i32, k as i32, 7, w.seed);
-            (lerp(w.wavelength, r(1)).max(1.0), lerp(w.amplitude, r(2)), r(3) * std::f32::consts::TAU, r(4) * std::f32::consts::TAU)
+            (lerp(w.wavelength, r(1)).max(1.0) * period, lerp(w.amplitude, r(2)) * height, r(3) * std::f32::consts::TAU, r(4) * std::f32::consts::TAU)
         })
         .collect();
     let b = ctx.bounds;
-    remap(src, out, ctx, edge_of(w.undefined), |x, y| {
+    // Wave wraps the sample position first, then repeats the last pixel across
+    // the fractional part of the seam. Other distortions wrap each tap instead.
+    let wrap = w.undefined == UndefinedAreas::Wrap;
+    let edge = if wrap { Edge::Repeat } else { edge_of(w.undefined) };
+    remap(src, out, ctx, edge, |x, y| {
         let (lx, ly) = (x - b.x0 as f32, y - b.y0 as f32);
         let (mut dx, mut dy) = (0.0, 0.0);
         for &(len, amp, p1, p2) in &gens {
-            dx += amp * shape(w.wave_type, std::f32::consts::TAU * ly / len + p1);
-            dy += amp * shape(w.wave_type, std::f32::consts::TAU * lx / len + p2);
+            dx += amp * shape(w.wave_type, ly, len, p1);
+            dy += amp * shape(w.wave_type, lx, len, p2);
         }
-        (x + dx / n as f32, y + dy / n as f32)
+        let (sx, sy) = (x + dx / n as f32, y + dy / n as f32);
+        if wrap { (wave_coordinate(sx, b.x0, b.width()), wave_coordinate(sy, b.y0, b.height())) } else { (sx, sy) }
     })
+}
+
+fn wave_coordinate(position: f32, start: i32, length: u32) -> f32 {
+    let first = start as f32 + 0.5;
+    let offset = position - first;
+    // A round-off error just before the first centre must not jump to the last.
+    if offset >= 0.0 && offset < length as f32 {
+        position
+    } else if offset < 0.0 && -offset <= f32::EPSILON * first.abs().max(1.0) {
+        first
+    } else {
+        first + offset.rem_euclid(length.max(1) as f32)
+    }
 }
 
 pub(crate) fn ripple(src: &Image, out: Rect, ctx: &Ctx, amount: f32, size: RippleSize) -> Vec<f32> {

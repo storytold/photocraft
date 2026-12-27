@@ -39,6 +39,7 @@ mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
+pub mod before_image_cmds;
 #[cfg(test)]
 mod black_white_refusals_tests;
 #[cfg(test)]
@@ -87,6 +88,8 @@ mod gradient_fill_convert_empty_tests;
 #[cfg(test)]
 mod gradient_fill_default_name_tests;
 pub mod group_view_cmds;
+#[cfg(test)]
+mod grow_group_active_tests;
 #[cfg(test)]
 mod history_brush_default_source_tests;
 #[cfg(test)]
@@ -218,6 +221,8 @@ mod transform_preset_history_name_tests;
 mod transform_preset_refusal_tests;
 #[cfg(test)]
 mod transform_presets_background_tests;
+#[cfg(test)]
+mod tree_selection_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
