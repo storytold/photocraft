@@ -249,6 +249,7 @@ pub(crate) fn route(app: &mut PhotocraftApp, board: Option<LayerId>, size: EditE
                 let mut params = json!({"width": w, "height": h});
                 if boards.len() > 1 {
                     params["layers"] = json!(boards.iter().map(|b| b.0).collect::<Vec<_>>());
+                    params["resizeLayers"] = json!(true);
                 } else {
                     params["layer"] = json!(id.0);
                 }
