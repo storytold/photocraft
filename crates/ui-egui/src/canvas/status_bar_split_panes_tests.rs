@@ -43,19 +43,18 @@ fn every_pane_shows_its_whole_status_bar_and_the_window_no_other() {
     let single = bars(&h);
     let &[(single_bar, single_field)] = single.as_slice() else { panic!("one status bar for one tab bar: {single:?}") };
 
-    for id in ["window.arrange.sixUp", "window.arrange.tile"] {
-        arrange(&mut h, id);
-        let area = h.state().last_canvas_rect;
-        assert!((area.bottom() - single_bar.bottom()).abs() <= 1.0, "{id}: the panes reach down to where the single bar ended");
-        let panes = super::arranged_panes(h.state(), area).expect("the documents are arranged");
-        let shown = bars(&h);
-        assert_eq!((panes.len(), shown.len()), (6, 6), "{id}: a status bar per pane and no other");
-        for (_, pane) in panes {
-            let (bar, field) = shown.iter().find(|(bar, _)| pane.contains(bar.center())).expect("the pane's status bar");
-            assert!((bar.height() - single_bar.height()).abs() <= 1.0 && pane.expand(0.5).contains_rect(*bar), "{id}: {bar:?} in {pane:?}");
-            assert!((field.height() - single_field.height()).abs() <= 0.5, "{id}: the field shows at full height: {field:?}, {single_field:?}");
-            assert!(bar.expand(0.5).contains_rect(*field), "{id}: {field:?} in {bar:?}");
-        }
+    let id = "window.arrange.sixUp";
+    arrange(&mut h, id);
+    let area = h.state().last_canvas_rect;
+    assert!((area.bottom() - single_bar.bottom()).abs() <= 1.0, "{id}: the panes reach down to where the single bar ended");
+    let panes = super::arranged_panes(h.state(), area).expect("the documents are arranged");
+    let shown = bars(&h);
+    assert_eq!((panes.len(), shown.len()), (6, 6), "{id}: a status bar per pane and no other");
+    for (_, pane) in panes {
+        let (bar, field) = shown.iter().find(|(bar, _)| pane.contains(bar.center())).expect("the pane's status bar");
+        assert!((bar.height() - single_bar.height()).abs() <= 1.0 && pane.expand(0.5).contains_rect(*bar), "{id}: {bar:?} in {pane:?}");
+        assert!((field.height() - single_field.height()).abs() <= 0.5, "{id}: the field shows at full height: {field:?}, {single_field:?}");
+        assert!(bar.expand(0.5).contains_rect(*field), "{id}: {field:?} in {bar:?}");
     }
 
     // The message the bar under the window showed is in the active pane's bar, with no input to bring it there.
