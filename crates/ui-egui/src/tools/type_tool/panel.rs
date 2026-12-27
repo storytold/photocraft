@@ -75,6 +75,9 @@ pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool)
     let Some(mut p) = formatting_params(app) else {
         if let Some(props) = props {
             apply_defaults(app, &props);
+        } else if let Some(reply) = crate::view_cmds::opentype_choice_without_document(app, id, &json!({"on": !shown_on})) {
+            // The Japanese entries, enabled without a document as their Type menu rows are (#32346).
+            super::remember_opentype_result(app, &reply);
         }
         return;
     };
