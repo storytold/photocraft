@@ -29,8 +29,16 @@ fn bad(msg: impl Into<String>) -> EngineError {
 }
 
 fn enabled(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    d.active_layer.ok_or("no active layer")?;
+    enabled_with(s, &Value::Null)
+}
+
+pub(crate) fn enabled_with(s: &Session, params: &Value) -> std::result::Result<(), String> {
+    let active = s.active().ok_or("no document open")?;
+    // Hovering a tab activates the destination. Only an implicit copy needs the active
+    // document's selection. copy_to_document validates explicit sources and layer ids.
+    if params.get("source").is_none() && params.get("layers").is_none() {
+        active.active_layer.ok_or("no active layer")?;
+    }
     // A played step whose document isn't open copies within the active one (#32900).
     if s.documents().len() < 2 && s.recording.playing == 0 { Err("no other document is open".into()) } else { Ok(()) }
 }

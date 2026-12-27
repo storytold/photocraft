@@ -241,6 +241,9 @@ impl Session {
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
         }
+        if spec.id == "layer.copyToDocument" {
+            return crate::layer_copy_cmds::enabled_with(self, params);
+        }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }

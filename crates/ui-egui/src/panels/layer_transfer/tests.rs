@@ -355,6 +355,29 @@ fn a_tab_hover_that_cannot_take_the_option_drag_back_keeps_the_move_going() {
 }
 
 #[test]
+fn tab_drag_copies_into_a_document_with_no_layer_selected() {
+    let (mut h, paint) = harness();
+    let session = &mut h.state_mut().session;
+    session.set_active(1);
+    session.execute("select.deselectLayers", json!({})).unwrap();
+    assert!(session.active().unwrap().active_layer.is_none());
+    session.set_active(0);
+    h.run_steps(3);
+    let row = crate::layers_panel_nodes::row(&h, "paint").center();
+    let over_tab = tab(&h, "dest-doc");
+    let drop = h.state().last_canvas_rect.center();
+    drag_along(&mut h, &[row, over_tab, drop], Modifiers::NONE);
+
+    let app = h.state();
+    assert_eq!(app.session.active_index(), Some(1));
+    assert_eq!(app.session.documents()[1].doc.layers.len(), 2, "{}", app.ui.status);
+    assert_eq!(copy(&h).0, "paint");
+    assert!(app.session.documents()[0].doc.layer(paint).is_some());
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1);
+}
+
+#[test]
 fn a_layers_panel_drag_onto_a_tab_drops_the_layer_where_it_is_released() {
     let (mut h, _) = harness();
     let row = crate::layers_panel_nodes::row(&h, "paint").center();
