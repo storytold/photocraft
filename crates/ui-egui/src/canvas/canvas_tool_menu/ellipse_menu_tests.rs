@@ -1,7 +1,7 @@
 //! #13232: the Ellipse tool's Shape-mode canvas right-click opens the shape menu, in the reference
-//! application's order: on a pixel layer with no path and on an ellipse shape layer, inside the
-//! ellipse or off it. Its rows run what the menu bar or the Pen's menu runs. Path and Pixels mode,
-//! and other layer kinds, open no menu, as before.
+//! application's order: on an ellipse shape layer, inside the ellipse or off it. Its layer rows run
+//! what the menu bar runs. On a pixel layer with a path active or being drawn, Shape mode opens no
+//! menu, as before.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -96,6 +96,11 @@ fn on_an_ellipse_layer_the_menu_is_the_same_inside_and_off_the_ellipse() {
 #[test]
 fn layer_rows_run_the_menu_bar_command() {
     let mut app = ellipse_layer();
+    assert!(open_here(&mut app, Tool::EllipseShape, [10.0, 10.0]));
+    pick(&mut app, "layer.layerStyle.blendingOptions");
+    assert!(any_dialog(&app), "the menu bar's Layer Style dialog");
+
+    let mut app = ellipse_layer();
     for command in ["view.newGuidesFromShape", "layer.rasterize.layer"] {
         assert!(open_here(&mut app, Tool::EllipseShape, [10.0, 10.0]));
         let before = app.session.journal.len();
@@ -104,9 +109,6 @@ fn layer_rows_run_the_menu_bar_command() {
     }
     let st = app.session.active().unwrap();
     assert!(matches!(st.doc.layer(st.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Raster(_)), "the ellipse is rasterized");
-    assert!(open_here(&mut app, Tool::EllipseShape, [10.0, 10.0]));
-    pick(&mut app, "layer.layerStyle.blendingOptions");
-    assert!(any_dialog(&app), "the menu bar's Layer Style dialog");
 }
 
 /// On a pixel layer with a path active or being drawn, which the reference wasn't measured with,

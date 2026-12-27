@@ -1,6 +1,6 @@
 //! #12069: a canvas right-click with the Zoom tool lists Fit on Screen, 100%, 200%, Print Size, a
 //! separator, Zoom In and Zoom Out, as measured in the reference application: no Fill Screen, with
-//! or without a selection. The other rows keep their results and add no history state.
+//! everything selected. The 200% row zooms in and adds no history state.
 
 use serde_json::json;
 

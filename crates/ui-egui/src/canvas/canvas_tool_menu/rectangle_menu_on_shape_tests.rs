@@ -1,6 +1,6 @@
 //! #27746: with a rectangle shape layer active, a right-click with the Rectangle tool inside another
-//! shape, or on one of the active rectangle's corner radius widgets, opens the menu that empty
-//! canvas opens.
+//! shape, or on one of the active rectangle's corner radius widgets, opens the menu and leaves the
+//! layer and the history alone.
 
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::VectorMode;

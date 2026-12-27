@@ -2,10 +2,9 @@
 //! menu: the measured selection menu ([`MEASURED_SELECTION_MENU`], the rows the Type, Red Eye and
 //! Object Selection tools show) when the document has an active selection,
 //! and the generic layer menu #12042 added for the Horizontal Type tool ([`COUNT_MENU`]) when it has
-//! none. The same rows, the same enablement and the same commands as those tools show today: no new
-//! table and no menu-local rule, which entries are greyed was not measured. The right-click starts
-//! no mask and journals nothing; while a mask is being edited its own menu stays (#12084). The
-//! Vertical Type and Horizontal Type Mask tools were not measured and keep opening nothing.
+//! none, also over committed type. The tests compare only the listed row ids with those tables, at a
+//! point away from the glyphs, and over a glyph for the layer menu. The right-click starts no mask
+//! and changes neither the document, the history nor the selections.
 
 use serde_json::json;
 
@@ -15,10 +14,10 @@ use super::{COUNT_MENU, CanvasToolMenu, MEASURED_SELECTION_MENU, MenuKind, Tool,
 use crate::PhotocraftApp;
 
 /// The reference document, small: 64 × 48 with committed "Hello" at the left and a pixel layer
-/// "Ink" active on top. Away from the glyphs: (30, 2) and (42, 32); over them: (16, 16).
+/// "Ink" active on top. Away from the glyphs: (30, 2); over them: (16, 16).
 const GLYPH: (f64, f64) = (16.0, 16.0);
 const OFF_TEXT: (f64, f64) = (30.0, 2.0);
-/// The selection of the "with a selection" runs: (42, 32) is inside it, (30, 2) outside it.
+/// The selection of the "with a selection" runs: (30, 2) is outside it.
 const RECT: [i64; 4] = [40, 30, 10, 10];
 /// A 64 × 48 document with committed type, a pixel layer "Ink" active, and the Vertical Type Mask tool chosen.
 fn mask_app() -> (Box<PhotocraftApp>, egui::Context) {
