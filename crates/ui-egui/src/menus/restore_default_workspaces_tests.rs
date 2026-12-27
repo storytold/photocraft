@@ -61,14 +61,14 @@ fn chosen(h: &H) -> Option<Value> {
     h.state().framework.dialogs.get::<HostedDeleteWorkspace<String>>().and_then(|dialog| dialog.json_fields())
 }
 
-/// Opens Delete Workspace…, picks `name` and presses OK.
+/// Opens Delete Workspace…, picks `name` and presses Delete.
 fn delete_with_dialog(h: &mut H, name: &str) {
     invoke(h.state_mut(), "workspace.delete", json!({})).unwrap();
     let ctx = h.ctx.clone();
     let dialog = h.state_mut().framework.dialogs.get_mut::<HostedDeleteWorkspace<String>>().expect("the dialog is open");
     dialog.set_json_field(&ctx, "name", json!(name)).unwrap();
     h.run_steps(4);
-    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.get_by_role_and_label(Role::Button, "Delete").click();
     h.run_steps(4);
 }
 
