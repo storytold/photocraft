@@ -21,7 +21,8 @@ use photocraft_engine::type_extra_cmds::{feature_on, feature_on_at};
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force, in_force_in};
 use super::defaults::{
-    apply, default_styles, formatting_params, formatting_targets, open_color_picker, shown_scale, style_for_family, target, target_doc, target_text,
+    apply, apply_to_paragraphs, default_styles, formatting_params, formatting_targets, open_color_picker, paragraph_formatting_params, shown_scale,
+    style_for_family, target, target_doc, target_text,
 };
 use super::editing::name_edit_history;
 use super::fonts;
@@ -89,8 +90,8 @@ fn target_styles_in(app: &PhotocraftApp, preview: Option<&Document>) -> (Vec<Cha
     (chars, paras)
 }
 
-/// The target's character and paragraph styles, and whether the vertical type among them turns its roman text along
-/// the column; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
+/// The target's character and paragraph styles, and whether the first vertical type among them turns its roman text
+/// along the column, as the reference reads a mixed target; `None` where only horizontal type is targeted. Of selected type layers, only the vertical ones count.
 type TargetStyles = (Vec<CharStyle>, Vec<ParagraphStyle>, Option<bool>);
 
 /// What the controls describe without a target, or with a preset in force: the next type layer, from the tool defaults `(c, p)`.
@@ -98,13 +99,16 @@ fn new_type_styles(app: &PhotocraftApp, (mut c, p): (CharStyle, ParagraphStyle))
     if let Some(size) = super::options_bar::new_type_size(app) {
         c.size_pt = size;
     }
-    let roman = roman_at_target(app, std::slice::from_ref(&c));
+    // A preset in force describes the style, but the row still acts on any selected vertical layer.
+    let targets = super::defaults::formatting_targets(app);
+    let vertical = targets.is_empty() || targets.iter().any(|(t, _)| t.orientation == photocraft_doc::text::Orientation::Vertical);
+    let roman = vertical.then_some(c.rotate_roman);
     (vec![c], vec![p], roman)
 }
 
-/// Whether all of `chars` turn their roman text, for a target of one orientation; `None` for horizontal type.
+/// Whether the first of `chars` turns its roman text, for a target of one orientation; `None` for horizontal type.
 fn roman_at_target(app: &PhotocraftApp, chars: &[CharStyle]) -> Option<bool> {
-    target_text(app).is_none_or(|t| t.orientation == photocraft_doc::text::Orientation::Vertical).then(|| chars.iter().all(|style| style.rotate_roman))
+    target_text(app).is_none_or(|t| t.orientation == photocraft_doc::text::Orientation::Vertical).then(|| chars.first().is_some_and(|style| style.rotate_roman))
 }
 
 /// The styles of the target; `None` without one, and while a chosen preset describes the next text instead (#31404).
@@ -154,8 +158,8 @@ fn runs_at_target(app: &PhotocraftApp, preview: Option<&Document>) -> Option<Tar
     let mut roman = None;
     for t in &texts {
         let runs = t.char_runs();
-        if t.orientation == photocraft_doc::text::Orientation::Vertical {
-            roman = Some(roman.unwrap_or(true) && runs.iter().all(|r| r.style.rotate_roman));
+        if roman.is_none() && t.orientation == photocraft_doc::text::Orientation::Vertical {
+            roman = runs.first().map(|r| r.style.rotate_roman);
         }
         chars.extend(runs.into_iter().map(|r| r.style));
     }
@@ -261,15 +265,43 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
 }
 
 /// [`character_values`], with the state of the Character panel menu's Standard Vertical Roman Alignment (#16375) from
-/// the same styles: whether the targeted vertical type's roman text is turned, `None` where no vertical type is targeted.
+/// the same styles ([`RomanAlignment`]).
 /// The menu shows no font, and its states are read every frame from the first one on, so without a target the font is
 /// not looked up: that alone would build the text engine.
-pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, Option<bool>) {
-    let (chars, _, roman) = runs_at_target(app, None).unwrap_or_else(|| new_type_styles(app, super::defaults::default_styles_font_as_named(app)));
+pub(crate) fn character_values_and_roman(app: &PhotocraftApp) -> (CharacterValues, RomanAlignment) {
+    let (chars, turned) = menu_styles(app);
     let missing = fonts_missing(app, None, &chars);
     let mut values = shown_character_values(app, None, &chars, missing);
     show_layer_toggles(app, None, &chars, &mut values);
-    (values, roman)
+    (values, RomanAlignment::of(&chars, turned))
+}
+
+/// Standard Vertical Roman Alignment, as the Character panel's menu and Type › Language Options both show it: `upright`
+/// is its check, `vertical` that vertical type (or, with no type layer, the next type) can take it. Among selected
+/// layers only the vertical ones count; with horizontal type alone its own first characters do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RomanAlignment {
+    pub(super) vertical: bool,
+    pub(super) upright: bool,
+}
+
+impl RomanAlignment {
+    fn of(chars: &[CharStyle], turned: Option<bool>) -> RomanAlignment {
+        let upright = !turned.unwrap_or_else(|| chars.first().is_some_and(|c| c.rotate_roman));
+        RomanAlignment { vertical: turned.is_some(), upright }
+    }
+}
+
+/// The character styles a menu's marks describe, and whether the first vertical type among them is turned. No font is looked up.
+fn menu_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Option<bool>) {
+    let (chars, _, turned) = runs_at_target(app, None).unwrap_or_else(|| new_type_styles(app, super::defaults::default_styles_font_as_named(app)));
+    (chars, turned)
+}
+
+/// The digit style and roman alignment Type › Language Options shows: the digits of the first characters described.
+pub(super) fn language_marks(app: &PhotocraftApp) -> (Digits, RomanAlignment) {
+    let (chars, turned) = menu_styles(app);
+    (chars.first().map_or(Digits::AsTyped, |c| c.digits), RomanAlignment::of(&chars, turned))
 }
 
 /// The language new text takes when the interface is in `code` (an `interface.language` code such as `en`, `pt-br` or
@@ -790,8 +822,8 @@ pub(super) fn align_name(align: TextAlign) -> Option<&'static str> {
     })
 }
 
-fn paragraph_step(change: &ParagraphChange) -> Option<Step> {
-    let props = match change {
+fn paragraph_props(change: &ParagraphChange) -> Option<serde_json::Value> {
+    Some(match change {
         ParagraphChange::Align(a) => json!({"align": align_name(*a)?}),
         ParagraphChange::Direction(d) => json!({"direction": match d {
             ParagraphDirection::Automatic => "auto",
@@ -806,14 +838,13 @@ fn paragraph_step(change: &ParagraphChange) -> Option<Step> {
         ParagraphChange::SpaceAfter(v) => json!({"spaceAfter": v}),
         ParagraphChange::Hyphenate(on) => json!({"hyphenate": on}),
         _ => return None,
-    };
-    Some(Step::Style(props))
+    })
 }
 
 fn bar_step(change: &TypeBarChange) -> Option<Step> {
     match change {
         TypeBarChange::Character(c) => character_step(c),
-        TypeBarChange::Paragraph(p) => paragraph_step(p),
+        TypeBarChange::Paragraph(p) => paragraph_props(p).map(Step::Style),
         TypeBarChange::AntiAlias(aa) => aa_id(*aa).map(|id| Step::Command(format!("type.antiAlias.{id}"))),
         TypeBarChange::Orientation(o) => {
             let name = match o {
@@ -948,15 +979,43 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
     super::options_bar::finish_size_gestures(app, events);
 }
 
+/// The document and `type.setStyle` target a paragraph gesture began on. A field applies as it is typed in and once more
+/// when it loses the focus, and the press that takes the focus may have moved the caret or ended the edit by then.
+#[derive(Clone, Default)]
+struct ParagraphTarget {
+    document: Option<u64>,
+    /// `None`: the defaults for new type.
+    params: Option<serde_json::Value>,
+}
+
 /// Applies the Paragraph controls' events in order, one history step per gesture. In an edit of an existing
 /// type layer they are part of its one Edit Type Layer state, also when they open it (#31465).
 pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEvent<ParagraphChange>]) {
     begin_gestures(app, events);
-    let mut pending = Vec::new();
-    collect(&mut pending, events, paragraph_step);
     // Runs every frame: only a change names the edit's state.
-    let changes = !pending.is_empty();
-    run(app, pending);
+    let mut changes = false;
+    for event in events {
+        let key = event.id().map(|id| egui::Id::unique("photocraft.paragraph-gesture-target").with(id));
+        let document = app.session.active_tracked().map(|st| st.source());
+        if let (EditEvent::Begin { .. }, Some(key)) = (event, key) {
+            let params = paragraph_formatting_params(app);
+            app.ctx().data_mut(|data| data.insert_temp(key, ParagraphTarget { document, params }));
+        }
+        let begun = key.and_then(|key| app.ctx().data(|data| data.get_temp::<ParagraphTarget>(key)));
+        if let Some(props) = applied(event).as_ref().and_then(paragraph_props)
+            && begun.as_ref().is_none_or(|begun| begun.document == document)
+        {
+            remember_defaults(app, &props);
+            changes = true;
+            if !presses_the_shown_paragraph_button(app, &props) {
+                let target = begun.map_or_else(|| paragraph_formatting_params(app), |begun| begun.params);
+                apply_to_paragraphs(app, target, props, crate::history_keys::coalesce("type", event));
+            }
+        }
+        if let (EditEvent::Commit { .. } | EditEvent::Cancel { .. }, Some(key)) = (event, key) {
+            app.ctx().data_mut(|data| data.remove_temp::<ParagraphTarget>(key));
+        }
+    }
     if changes {
         name_edit_history(app);
     }
