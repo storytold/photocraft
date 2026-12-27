@@ -124,10 +124,11 @@ pub(crate) fn rotate_arbitrary(s: &mut Session, p: &Value) -> Result<Value> {
     rotate_arbitrary_with(s, &Value::Object(p), true, true)
 }
 
-/// [`rotate_arbitrary`]; `image_rotation` is true on the Image Rotation path and decides two
-/// things there: the angle rounds to hundredths of a degree, count points stay where they were (#11762) and the selection is dropped, in the
+/// [`rotate_arbitrary`]; `image_rotation` is true on the Image Rotation path: there
+/// a right angle turns the pixels exactly, the angle rounds to hundredths of a degree and the selection is dropped, in the
 /// same history step, so one undo brings it back (#14507). The Crop tool's straighten turn and the
-/// Ruler's Straighten pass false: they move count points with the image and warp the selection.
+/// Ruler's Straighten pass false: they warp the selection. Count points stay where they were on
+/// every path (#11762, #33353).
 /// `keep_guides` turns the guides with the canvas (#14508, measured for Image Rotation > Arbitrary)
 /// instead of dropping them, as the turned Crop and the Straighten still do (not measured there).
 pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: bool, keep_guides: bool) -> Result<Value> {
@@ -242,11 +243,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
             crate::canvas_geom::transform_layer_geometry(l, &a, false, dpi);
         }
         let guides_before = doc.guides.clone();
-        if image_rotation {
-            crate::canvas_geom::keeping_count_points(doc, |doc| crate::canvas_geom::transform_doc_marks(doc, &a));
-        } else {
-            crate::canvas_geom::transform_doc_marks(doc, &a);
-        }
+        crate::canvas_geom::keeping_count_points(doc, |doc| crate::canvas_geom::transform_doc_marks(doc, &a));
         for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
             ch.surface = crate::transform_cmds::warp_gray(&ch.surface, &h, interp)?;
         }
@@ -555,8 +552,15 @@ fn indexed_matte(s: &Session, p: &Value) -> Result<Option<[f32; 3]>> {
             "black" => [0.0; 3],
             "gray" => [128.0 / 255.0; 3],
             "netscapeGray" => [192.0 / 255.0; 3],
-            "foreground" => indexed_matte_from_working_rgb(s, doc, s.tools.foreground)?,
-            "background" => indexed_matte_from_working_rgb(s, doc, s.tools.background)?,
+            "foreground" | "background" => {
+                // The matte is written into the pixels: a slow working space file is waited for. An automation session
+                // is refused below before such a file is touched.
+                if s.authorize.is_none() {
+                    s.color().await_working(None, ColorMode::Rgb);
+                    s.color().await_untagged(doc);
+                }
+                indexed_matte_from_working_rgb(s, doc, if value == "foreground" { s.tools.foreground } else { s.tools.background })?
+            }
             value if value.len() == 7 && value.starts_with('#') => p
                 .get("matte")
                 .and_then(parse_color)
@@ -936,7 +940,8 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32) -> Result<Value> 
             doc.selection = None;
         }
         if (nw, nh) != (doc.size.width, doc.size.height) {
-            crate::image_cmds::resample_doc(doc, CMD, nw, nh, photocraft_algo::resample::Resample::Bicubic)?;
+            // Whole pixels repeat or drop out: smoothing first would leave hard edges ragged.
+            crate::image_cmds::resample_doc(doc, CMD, nw, nh, photocraft_algo::resample::Resample::Nearest)?;
         }
         doc.resolution_dpi = dpi;
         let w = doc.size.width as usize;
@@ -1063,7 +1068,10 @@ fn duotone(s: &mut Session, p: &Value) -> Result<Value> {
     }
     inks.truncate(n);
     let names: Vec<String> = inks.iter().map(|i| i.name.clone()).collect();
-    s.edit("Duotone", |doc, _| {
+    // Converting is "Duotone"; changing the inks of a document that is already Duotone is "Duotone Options", as the
+    // reference names them (#29021).
+    let already = s.active().is_some_and(|st| st.doc.mode == ColorMode::Duotone);
+    s.edit(if already { "Duotone Options" } else { "Duotone" }, |doc, _| {
         doc.mode = ColorMode::Duotone;
         doc.duotone = Some(Duotone { inks, psd_raw });
         doc.color_table = None;
@@ -1142,6 +1150,9 @@ pub fn display_document(doc: &Document) -> Option<Document> {
 }
 
 #[cfg(test)]
+#[path = "bitmap_resample_tests.rs"]
+mod bitmap_resample_tests;
+#[cfg(test)]
 #[path = "bitmap_selection_tests.rs"]
 mod bitmap_selection_tests;
 #[cfg(test)]
@@ -1180,6 +1191,10 @@ mod mode_indexed_web_uniform_order_tests;
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]
 mod indexed_index_layer_tests;
+
+#[cfg(test)]
+#[path = "duotone_history_name_tests.rs"]
+mod duotone_history_name_tests;
 
 #[cfg(test)]
 #[path = "mode_indexed_matte_none_tests.rs"]

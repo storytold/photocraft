@@ -224,6 +224,31 @@ fn a_hyphen_from_hyphenation_stays_in_the_box() {
     assert!(mark.x > 0.0 && mark.x < fits - quote + 1.0 && l.lines[0].x1 <= fits - quote + 1.05, "{:?}", l.lines);
 }
 
+/// The space the hyphenation zone is compared with is up to the box's edge: a mark that hangs off
+/// the line's start takes none of it.
+#[test]
+fn the_hyphenation_zone_does_not_count_a_hanging_mark() {
+    if !crate::hyphen_tests::has_hyphenation_data() {
+        return;
+    }
+    let mut e = TextEngine::new();
+    let quote = lay(&mut e, "\u{201C}", SIDE, TextAlign::Left, false).clusters[0].advance;
+    // The smallest zone that keeps the second word whole, on the next line.
+    let mut zone = |text: &str, hanging| {
+        let kept = |zone: &u32| {
+            let mut t = layer(text, 400.0, TextAlign::Left, hanging);
+            t.paragraphs[0].style.hyphenate = true;
+            t.paragraphs[0].style.hyphenation_zone = *zone as f32;
+            lines(text, &e.layout(&t, 72.0))[0].ends_with("Extraordinary")
+        };
+        (0..400).find(kept).expect("a zone that keeps the word whole")
+    };
+    let plain = zone("Extraordinary international", false);
+    let (inside, hanging) = (zone("\u{201C}Extraordinary international", false), zone("\u{201C}Extraordinary international", true));
+    assert!(plain > 0, "the word hyphenates without a zone");
+    assert!(quote > 6.0 && hanging.abs_diff(plain) <= 3 && inside + 3 < plain, "{quote}: {plain}, {inside} inside, {hanging} hanging");
+}
+
 #[test]
 fn a_psd_keeps_the_setting() {
     let text = "One.\rTwo.";
