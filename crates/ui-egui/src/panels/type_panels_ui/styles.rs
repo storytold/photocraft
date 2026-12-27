@@ -12,6 +12,7 @@ use photocraft_doc::text::CharStyle;
 use photocraft_engine::type_styles_cmds::LOAD_CHARACTER_STYLES;
 use serde_json::{Value, json};
 
+use super::color_picker::Kind;
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
 use crate::dialogs::delete_character_styles_prompt;
@@ -135,7 +136,7 @@ fn edits_one_look(app: &PhotocraftApp) -> bool {
         && alike(text.paragraph_runs().into_iter().map(|run| (run.len, run.style.style_sheet)), start, end)
 }
 
-/// The styles panel of one kind, with the Style Options editor of the open style under it.
+/// The styles panel of one kind.
 pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     let prefix = if paragraph { "type.paragraphStyle" } else { "type.characterStyle" };
     let kind_index = usize::from(paragraph);
@@ -215,17 +216,14 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             if applied {
                 p["apply"] = json!(true);
             }
+            // Applied, it is part of the edit's one state, also as its first step. It is also the picked row, so Delete,
+            // Duplicate and Style Options act on it, not on the row clicked before.
             if let Some(r) = super::run(app, &format!("{prefix}.new"), p)
+                && applied
                 && let Some(nid) = r["id"].as_u64()
             {
-                app.ui.type_panels.options = Some((paragraph, nid as u32));
-                // Applied, it is part of the edit's one state, also as its first step.
-                // It is also the picked row, so Delete, Duplicate and Style Options act on it, not on the row
-                // clicked before.
-                if applied {
-                    app.ui.type_panels.style_selection[kind_index] = Selection::single(nid);
-                    crate::type_tool::name_edit_history(app);
-                }
+                app.ui.type_panels.style_selection[kind_index] = Selection::single(nid);
+                crate::type_tool::name_edit_history(app);
             }
         }
         Some(TextStyleAction::Duplicate(id)) => {
@@ -236,9 +234,13 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         Some(TextStyleAction::DeleteHighlighted) if !paragraph => delete_character_styles_prompt::request(app, &highlighted),
         Some(TextStyleAction::Delete(id)) => {
             super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
-            app.ui.type_panels.options = None;
         }
-        Some(TextStyleAction::Options(id)) => app.ui.type_panels.options = Some((paragraph, id as u32)),
+        Some(TextStyleAction::Options(id)) => {
+            let kind = if paragraph { Kind::Paragraph } else { Kind::Character };
+            if let Err(error) = u32::try_from(id).map_err(|e| e.to_string()).and_then(|id| super::options_dialog::open_kind(app, kind, id)) {
+                super::options_dialog::show_error(app, error);
+            }
+        }
         Some(TextStyleAction::DuplicateHighlighted) => {
             // "No character style" (id 0) is never duplicated; the base paragraph style is.
             for id in highlighted.iter().filter(|id| **id != 0 || paragraph) {
@@ -249,20 +251,9 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
             for id in highlighted.iter().filter(|id| **id != 0) {
                 super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
             }
-            app.ui.type_panels.options = None;
         }
         // Neither panel menu lists Select All Unused.
         _ => {}
-    }
-
-    if let Some((para, id)) = app.ui.type_panels.options
-        && para == paragraph
-    {
-        if let Some(s) = styles.iter().find(|s| s["id"].as_u64() == Some(u64::from(id))) {
-            super::style_options::show(app, ui, paragraph, s);
-        } else {
-            app.ui.type_panels.options = None;
-        }
     }
 }
 
