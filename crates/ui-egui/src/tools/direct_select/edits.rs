@@ -96,23 +96,27 @@ pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[Path
         && let Some(r) = known(delete.path, refs)
     {
         let anchors: Vec<[usize; 2]> = delete.anchors.iter().map(|k| [k.subpath, k.knot]).collect();
-        let expected = anchor_count(app, r).checked_sub(anchors.len());
-        delete_anchors(app, r, &anchors, delete.segments);
-        // All of them went and nothing is left selected: the keyboard goes back to the canvas, or the overlay's focused
-        // anchor keeps taking the next Delete, which is the path's (`delete_key_edits_path`), and does nothing with it
-        // (#33084).
-        if delete.segments
-            && repeats_delete(app.ui.tool)
-            && matches!(r, PathRef::Saved(_) | PathRef::Work)
-            && app.ui.direct_selection.anchors.is_empty()
-            && expected == Some(anchor_count(app, r))
-        {
-            // The focus is on the anchor's part, not on the overlay's own id.
-            output.edit.response.ctx.memory_mut(|memory| {
-                if let Some(focused) = memory.focused() {
-                    memory.surrender_focus(focused);
-                }
-            });
+        if app.ui.tool == Tool::CurvaturePen && delete.segments {
+            curvature_delete(app, r, &anchors);
+        } else {
+            let expected = anchor_count(app, r).checked_sub(anchors.len());
+            delete_anchors(app, r, &anchors, delete.segments);
+            // All of them went and nothing is left selected: the keyboard goes back to the canvas, or the overlay's focused
+            // anchor keeps taking the next Delete, which is the path's (`delete_key_edits_path`), and does nothing with it
+            // (#33084).
+            if delete.segments
+                && repeats_delete(app.ui.tool)
+                && matches!(r, PathRef::Saved(_) | PathRef::Work)
+                && app.ui.direct_selection.anchors.is_empty()
+                && expected == Some(anchor_count(app, r))
+            {
+                // The focus is on the anchor's part, not on the overlay's own id.
+                output.edit.response.ctx.memory_mut(|memory| {
+                    if let Some(focused) = memory.focused() {
+                        memory.surrender_focus(focused);
+                    }
+                });
+            }
         }
     }
     if let Some((key, knot, t)) = output.insert
@@ -195,6 +199,36 @@ pub(crate) fn not_shown(app: &mut PhotocraftApp, doc: photocraft_doc::DocId) {
     }
 }
 
+/// The overlay's own ⌫ / Delete with the Curvature Pen: the selected anchors go one by one, but with every anchor of
+/// the path selected the path goes as a whole (the last anchor of a path is refused, which would leave a one-anchor
+/// path and an error). A shape layer goes by its own ID: never the other selected layers, a targeted mask or a pixel
+/// selection's Clear, which the generic Delete key would pick instead.
+fn curvature_delete(app: &mut PhotocraftApp, path: PathRef, anchors: &[[usize; 2]]) {
+    use crate::vector_ui::CurvatureDelete;
+    match crate::vector_ui::curvature_delete_of(app, path, anchors) {
+        CurvatureDelete::Anchors(path, anchors) => delete_anchors(app, path, &anchors, true),
+        CurvatureDelete::Command(command, params) => {
+            if let Err(e) = app.run(command, params) {
+                fail(app, e);
+            }
+        }
+        CurvatureDelete::Whole(PathRef::Work) => {
+            if let Err(e) = app.run("path.delete", json!({"name": "work"})) {
+                fail(app, e);
+            }
+        }
+        // The active shape layer whose path this is, in one step.
+        CurvatureDelete::Whole(PathRef::Layer(id)) => {
+            if let Err(e) = app.run("layer.delete", json!({"layer": id})) {
+                fail(app, e);
+            }
+        }
+        // `curvature_delete_of` makes no other path whole.
+        CurvatureDelete::Whole(_) => {}
+        CurvatureDelete::Refused(why) => fail(app, why.into()),
+    }
+}
+
 /// Deletes anchors `[subpath, knot]` of `path`, highest index first so the lower ones stay valid.
 /// A live shape asks first (`live_shape_prompt`); the selection then keeps only the path, or what `rest_of_subpaths` selects.
 pub(crate) fn delete_anchors(app: &mut PhotocraftApp, path: PathRef, anchors: &[[usize; 2]], segments: bool) {
@@ -239,7 +273,8 @@ pub(crate) fn delete_selected_after_question(app: &mut PhotocraftApp, path: Path
 fn delete_in_order(app: &mut PhotocraftApp, path: PathRef, mut order: Vec<[usize; 2]>, segments: bool) -> Result<(), String> {
     // A subpath with every anchor selected goes in one command: one per anchor takes minutes on a traced path.
     let whole = if segments { take_whole_subpaths(app, path, &mut order) } else { Vec::new() };
-    if segments {
+    // The Curvature Pen's delete joins the neighbours instead, so it renumbers nothing (#33124).
+    if segments && app.ui.tool != Tool::CurvaturePen {
         follow_opened_subpaths(app, path, &mut order);
     }
     let key = (order.len() > 1).then(|| format!("delete-anchor-{}", app.ui.alloc_id()));
@@ -306,6 +341,25 @@ fn take_whole_subpaths(app: &PhotocraftApp, path: PathRef, order: &mut Vec<[usiz
         .collect();
     order.retain(|[s, k]| *k == 0 || !whole.contains(s));
     whole
+}
+
+/// ⌫ / Delete on the selected segment: `path.deleteSegment` with `params`. With Direct Selection the anchors left of its
+/// subpath are selected then ([`rest_of_subpaths`]), so the next Delete removes these and not the whole path (#33483).
+pub(crate) fn delete_segment(app: &mut PhotocraftApp, params: Value) {
+    let selected = app.ui.direct_selection.target.zip(app.ui.direct_selection.segment);
+    if selected.is_some_and(|(path, _)| refused(app, path)) {
+        return;
+    }
+    let before = selected.map_or(0, |(path, _)| subpath_count(app, path));
+    if let Err(e) = app.run("path.deleteSegment", params) {
+        fail(app, e);
+        return;
+    }
+    if let Some((path, segment)) = selected.filter(|_| app.ui.tool == Tool::DirectSelection) {
+        let counts = [before, subpath_count(app, path)];
+        app.ui.direct_selection =
+            rest_of_subpaths(app, path, &[segment], &counts, false).unwrap_or_else(|| DirectSelection { target: Some(path), ..Default::default() });
+    }
 }
 
 /// A closed subpath that loses an anchor with its segments opens there and starts at the next anchor, which renumbers
@@ -682,6 +736,10 @@ fn anchor_params(app: &PhotocraftApp, path: PathRef, segments: bool, &[s, k]: &[
     let mut params = json!({"subpath": s, "knot": k});
     if segments {
         params["segments"] = json!(true);
+        // The Curvature Pen's curve closes up over the deleted anchor instead of opening there (#33124).
+        if app.ui.tool == Tool::CurvaturePen {
+            params["curvature"] = json!(true);
+        }
     }
     with_target(app, path, params)
 }

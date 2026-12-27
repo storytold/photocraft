@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use photocraft_doc::LayerContent;
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -54,6 +55,20 @@ fn a_fraction_runs_as_the_nearest_whole_size_at_every_depth() {
             assert_eq!(reply, Some(f64::from(used)), "{given} at {depth} bit");
             assert_eq!(pixels, run(depth, json!(used)).1, "{given} at {depth} bit");
         }
+    }
+}
+
+#[test]
+fn a_smart_filter_remembers_the_cell_size_it_used() {
+    for given in [json!(1000), json!(-5), json!(8.7)] {
+        let mut s = session(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let reply = s.execute(CRYSTALLIZE, json!({"cellSize": given})).unwrap();
+        let st = s.active().unwrap();
+        let Some(LayerContent::Smart(sm)) = st.doc.layer(st.active_layer.unwrap()).map(|l| &l.content) else { panic!("a smart object") };
+        let stored = &sm.smart_filters[0].params["cellSize"];
+        assert!(stored.is_u64(), "{given}: the editor needs a whole size");
+        assert_eq!(stored.as_f64(), reply["filter"]["cellSize"].as_f64(), "{given}");
     }
 }
 
