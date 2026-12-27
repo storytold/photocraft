@@ -790,6 +790,7 @@ fn build(app: &PhotocraftApp) -> Built {
         } else {
             shown
         };
+        let shown = if crate::view_cmds::show_bracketed(app, &row.command.id) { format!("<{shown}>") } else { shown };
         if shown != row.label {
             row.english = Some(std::mem::replace(&mut row.label, shown));
         }
