@@ -70,6 +70,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         INDEXED_COLOR => indexed_color(app, params),
         LENS_BLUR => lens_blur(app, params),
         MATCH_COLOR => match_color(app, params),
+        photocraft_engine::lens_cmds::LENS => lens_correction(params),
         COLOR_LOOKUP => color_lookup(app, params),
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
@@ -105,6 +106,46 @@ fn tiles(params: &mut [Param]) {
             "fill" => p.label = Label::from(tl!("Fill Empty Area With")),
             _ => {}
         }
+    }
+}
+
+/// Lens Correction's texts as the reference shows them (#30729), and Edge's choices in its order, opening on
+/// Transparency. The dialog has no Vignette group, so its two fields say they belong to the vignette and are not taken
+/// for the Vignette check box. Profile and Focal Length were not measured and keep their texts; the keys stay.
+fn lens_correction(params: &mut [Param]) {
+    for p in params.iter_mut() {
+        p.label = Label::from(match p.key.as_str() {
+            "correctDistortion" => tl!("Geometric Distortion"),
+            "correctCA" => tl!("Chromatic Aberration"),
+            "correctVignette" => tl!("Vignette"),
+            "autoScale" => tl!("Auto Scale Image"),
+            "edge" => tl!("Edge"),
+            "distortion" => tl!("Remove Distortion"),
+            "redCyan" => tl!("Fix Red/Cyan Fringe"),
+            "blueYellow" => tl!("Fix Blue/Yellow Fringe"),
+            "vignetteAmount" => tl!("Vignette Amount"),
+            "vignetteMidpoint" => tl!("Vignette Midpoint"),
+            "vertical" => tl!("Vertical Perspective"),
+            "horizontal" => tl!("Horizontal Perspective"),
+            "angle" => tl!("Angle"),
+            "scale" => {
+                p.unit = Some(super::UnitKind::Percent);
+                tl!("Scale")
+            }
+            _ => continue,
+        });
+    }
+    let edges = menu([
+        ("edgeExtension", Label::from(tl!("Edge Extension"))),
+        ("transparency", Label::from(tl!("Transparency"))),
+        ("black", Label::from(tl!("Black Color"))),
+        ("white", Label::from(tl!("White Color"))),
+    ]);
+    relist(params, "edge", edges, &[]);
+    if let Some(edge) = row(params, "edge")
+        && let ParamKind::Choice { default, .. } = &mut edge.kind
+    {
+        *default = Some("transparency".into());
     }
 }
 
