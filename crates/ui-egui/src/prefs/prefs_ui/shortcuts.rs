@@ -528,6 +528,11 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
         for row in rows.iter_mut().filter(|row| ENGINE_CONVERTS.contains(&row.command.id.as_str()) && !saved(row.command.id.as_str())) {
             row.import_paths.append(&mut row.paths);
         }
+        // A deleted built-in workspace cannot be chosen; it stays listed only with a key, to see and clear it.
+        rows.retain(|row| {
+            let id = row.command.id.as_str();
+            !id.strip_prefix("window.workspace.").is_some_and(|workspace| app.workspaces.is_hidden(workspace)) || saved(id)
+        });
     }
     // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list,
     // as [`pass`] leaves them out of the Menus tab.
