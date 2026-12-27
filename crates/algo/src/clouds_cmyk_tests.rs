@@ -42,12 +42,12 @@ fn render(ctx: &Ctx, fg: [f32; 4], bg: [f32; 4], difference: bool, under: [f32; 
 #[test]
 fn every_ink_is_mixed_by_the_same_fraction_between_the_two_colours_inks() {
     for (fg, bg) in [(BLACK, WHITE), (ORANGE, TEAL)] {
-        let c = ctx(ColorMode::Cmyk, true, 64);
+        let c = ctx(ColorMode::Cmyk, true, 256);
         let (nf, nb) = (native(&c, fg), native(&c, bg));
         let out = render(&c, fg, bg, false, [0.5, 0.5, 0.5, 1.0]);
         // The cloud fraction of each pixel (0 at the foreground, 1 at the background) comes from a matching RGB render,
         // which this change leaves alone, so the inks are not judged by a fraction derived from themselves.
-        let rgb = render(&ctx(ColorMode::Rgb, true, 64), fg, bg, false, [0.5, 0.5, 0.5, 1.0]);
+        let rgb = render(&ctx(ColorMode::Rgb, true, 256), fg, bg, false, [0.5, 0.5, 0.5, 1.0]);
         let fractions: Vec<f32> = rgb.as_chunks::<4>().0.iter().map(|p| (p[0] - fg[0]) / (bg[0] - fg[0])).collect();
         assert_eq!(fractions.len(), out.len() / 5, "one fraction per pixel");
         let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
@@ -81,7 +81,7 @@ fn equal_colours_give_the_inks_of_that_colour() {
 /// The cloud fraction of each pixel comes from an RGB render, which this change leaves alone.
 #[test]
 fn the_other_modes_and_difference_clouds_keep_their_result() {
-    let side = 32;
+    let side = 256;
     let rgb = ctx(ColorMode::Rgb, false, side);
     let fractions: Vec<f32> = render(&rgb, ORANGE, TEAL, false, WHITE).as_chunks::<3>().0.iter().map(|p| (p[0] - ORANGE[0]) / (TEAL[0] - ORANGE[0])).collect();
     assert!(fractions.iter().any(|t| *t > 0.6) && fractions.iter().any(|t| *t < 0.4), "the clouds vary");

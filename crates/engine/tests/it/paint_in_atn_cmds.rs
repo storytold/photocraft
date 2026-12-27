@@ -155,9 +155,12 @@ mod render_tests {
             for (i, (event, descriptor, id, params)) in cases.iter().enumerate() {
                 let mode = ["rgb", "gray"][(i + usize::from(single_state)) % 2];
                 let depth = [8, 16, 32][i % 3];
+                // Clouds' contrast grows with the document (#30229): on 8 × 6 px they are nearly flat, and in 8-bit gray,
+                // where these two colours are close, two runs round to the same pixels.
+                let (w, h) = if matches!(*id, "filter.render.clouds" | "filter.render.differenceClouds") { (128, 96) } else { (8, 6) };
                 let setup = || {
                     let mut s = Session::new();
-                    s.execute("file.new", json!({"width": 8, "height": 6, "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
+                    s.execute("file.new", json!({"width": w, "height": h, "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
                     s.execute("edit.fill", json!({"contents": "color", "color": "#304050"})).unwrap();
                     s.execute("tools.setColors", json!({"foreground": "#fe1020", "background": "#1050e0"})).unwrap();
                     s
