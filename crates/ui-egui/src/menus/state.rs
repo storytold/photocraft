@@ -139,6 +139,7 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::pen_can_undo(app)
         || crate::transform_tool::is_enabled(app, "edit.undo").is_some()
         || crate::crop_ui::is_enabled(app, "edit.undo").is_some()
+        || crate::distort_ui::session_history(app).is_some()
         || crate::caf_ui::owns_history_shortcuts(app)
         || (app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty())
     {
@@ -347,7 +348,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if let Some(e) = crate::transform_tool::is_enabled(app, id) {
         return e;
     }
-    if let Some(e) = crate::crop_ui::is_enabled(app, id) {
+    if let Some(e) = crate::distort_ui::is_enabled(app, id).or_else(|| crate::crop_ui::is_enabled(app, id)) {
         return e;
     }
     if let Some(e) = crate::type_tool::edit_steps::is_enabled(app, id) {
