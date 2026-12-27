@@ -53,10 +53,9 @@ impl AvailableFeatures {
 
 /// [`features_for`] for text drawn with `font`, or `None` when `font` does not draw the character that decides the
 /// script: the shaper then takes a fallback face for it, which this does not read, so what `font` offers does not
-/// describe that text. A run with no language is not checked (it keeps the font-only result).
+/// describe that text, with a language or without.
 pub(crate) fn features_if_covered(font: &FontRef<'_>, text: &str, at: usize, language: Option<&str>) -> Option<AvailableFeatures> {
-    if language.is_some_and(|l| !l.trim().is_empty())
-        && let Some((c, _)) = script_char_at(text, at)
+    if let Some((c, _)) = script_char_at(text, at)
         && font.charmap().map(c).is_none()
     {
         return None;
@@ -150,13 +149,6 @@ pub(crate) fn covered_runs(layer: &TextLayer, range: Option<[usize; 2]>) -> Vec<
     }
     covered.extend(at_position);
     covered
-}
-
-/// Whether every run of `layer` that a command formatting `range` covers has a language ([`covered_runs`]). When one
-/// has none (or the range covers no run), the rows are not judged by language and the face is not read.
-pub fn runs_have_language(layer: &TextLayer, range: Option<[usize; 2]>) -> bool {
-    let runs = covered_runs(layer, range);
-    !runs.is_empty() && runs.iter().all(|(style, _, _)| style.language.as_deref().is_some_and(|language| !language.trim().is_empty()))
 }
 
 /// The byte position of the first character of each script the characters of `text[from..to]` have of their own, in
