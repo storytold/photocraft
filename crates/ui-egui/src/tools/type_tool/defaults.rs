@@ -419,6 +419,11 @@ pub(super) fn apply_to_layers(app: &mut PhotocraftApp, props: serde_json::Value,
     }
     // So is a size (#34075).
     if insertion_style::set_size(app, &props) {
+        // No command runs here to end an earlier refusal's status, as a `type.setStyle` that succeeds would.
+        if app.ui.status_error {
+            app.ui.status.clear();
+            app.ui.status_error = false;
+        }
         // A size the layer cannot store, here the caret's own set back, is no size for new type either.
         let size = props.get("size").and_then(serde_json::Value::as_f64);
         if size.is_none_or(|size| photocraft_engine::type_cmds::check_size_tracking(&json!({ "size": size })).is_ok()) {
