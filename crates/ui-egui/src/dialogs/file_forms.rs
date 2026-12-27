@@ -298,7 +298,7 @@ pub(crate) fn open_script_events(app: &mut PhotocraftApp) -> DialogId {
         (script_events_script_row(), tl!("Choose the script file that runs when the event happens. Browse… opens a file picker for script files."))
     };
     let rows = vec![
-        // Adding a script, or a command call, can turn events on: open on the saved state, not on the last OK's box.
+        // A command call can turn events on: open on the saved state, not on the last OK's box.
         Param::new("enabled", tl!("Enabled"), ParamKind::bool(enabled)).not_remembered(),
         Param::new("event", tl!("Event"), ParamKind::choice(events, Some(EVENTS[0].0.into()))).not_remembered(),
         script,

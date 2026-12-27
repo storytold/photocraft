@@ -417,6 +417,8 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
 /// behaviour.
 fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     let name = match tool {
+        // #33526: measured with two pixel layers only; the order and the mask target follow the Brush.
+        Tool::Dodge => tl!("dodge tool"),
         Tool::Brush => tl!("brush tool"),
         Tool::Eraser => tl!("eraser"),
         Tool::BackgroundEraser => tl!("background eraser"),
