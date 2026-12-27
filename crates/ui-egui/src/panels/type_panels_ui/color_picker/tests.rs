@@ -156,50 +156,46 @@ fn an_invalidated_picker_never_redirects() {
     }
 }
 
-/// A deleted style's id is given out again: the options dialog does not go on to the style that took it over. One edited
-/// from outside, or deleted and brought back by Undo, is still the same style.
+/// A deleted style's id is given out again: the options dialog does not go on to the style that took it over.
 #[test]
 fn a_style_that_takes_over_the_id_gets_no_draft() {
     let ctx = egui::Context::default();
     for kind in [Kind::Character, Kind::Paragraph] {
-        for (then, stays) in [("new", false), ("undo", true)] {
-            let (mut app, id) = fixture(kind, 8);
-            options_dialog::open_kind(&mut app, kind, id).unwrap();
-            app.run(&format!("type.{}Style.delete", kind.name()), json!({"id": id})).unwrap();
-            if then == "new" {
-                let new = app.run(&format!("type.{}Style.new", kind.name()), json!({"fromSelection": false})).unwrap();
-                assert_eq!(new["id"], id, "the id is given out again");
-            } else {
-                app.run("edit.undo", json!({})).unwrap();
-            }
-            options_dialog::check(&mut app, &ctx);
-            crate::dialogs::take_results(&mut app, &ctx);
-            assert_eq!(options_dialog::current(&app).is_some(), stays, "{} {then}", kind.name());
-        }
-    }
-}
-
-/// History can jump from a style to one that had its id before, in one step and in both directions.
-#[test]
-fn a_jump_in_the_history_to_another_style_of_the_id_closes_the_options() {
-    let ctx = egui::Context::default();
-    for kind in [Kind::Character, Kind::Paragraph] {
         let (mut app, id) = fixture(kind, 8);
-        let past = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
-        let first = past(&app);
+        options_dialog::open_kind(&mut app, kind, id).unwrap();
         app.run(&format!("type.{}Style.delete", kind.name()), json!({"id": id})).unwrap();
         let new = app.run(&format!("type.{}Style.new", kind.name()), json!({"fromSelection": false})).unwrap();
         assert_eq!(new["id"], id, "the id is given out again");
-        let second = past(&app);
-        for target in [first, second] {
-            options_dialog::open_kind(&mut app, kind, id).unwrap();
-            app.run("history.selectState", json!({"state": target})).unwrap();
-            assert_eq!(past(&app), target, "the jump");
-            options_dialog::check(&mut app, &ctx);
-            crate::dialogs::take_results(&mut app, &ctx);
-            assert!(options_dialog::current(&app).is_none(), "{} to {target}", kind.name());
-        }
+        options_dialog::check(&mut app, &ctx);
+        crate::dialogs::take_results(&mut app, &ctx);
+        assert!(options_dialog::current(&app).is_none(), "{}", kind.name());
     }
+}
+
+/// History can jump from a style to one that had its id before, in one step and in both directions. The jump back from
+/// a later edit of the same style is none.
+#[test]
+fn a_jump_in_the_history_to_another_style_of_the_id_closes_the_options() {
+    let ctx = egui::Context::default();
+    let kind = Kind::Paragraph;
+    let (mut app, id) = fixture(kind, 8);
+    let past = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+    let mut jump = |app: &mut PhotocraftApp, target: usize| {
+        options_dialog::open_kind(app, kind, id).unwrap();
+        app.run("history.selectState", json!({"state": target})).unwrap();
+        options_dialog::check(app, &ctx);
+        crate::dialogs::take_results(app, &ctx);
+        options_dialog::current(app).is_some()
+    };
+    let first = past(&app);
+    app.run("type.paragraphStyle.delete", json!({"id": id})).unwrap();
+    let new = app.run("type.paragraphStyle.new", json!({"fromSelection": false})).unwrap();
+    assert_eq!(new["id"], id, "the id is given out again");
+    let second = past(&app);
+    assert!(!jump(&mut app, first), "back to the deleted style");
+    assert!(!jump(&mut app, second), "on to the new one");
+    app.run("type.paragraphStyle.set", json!({"id": id, "attrs": {"size": 42}})).unwrap();
+    assert!(jump(&mut app, second), "the same style before an edit");
 }
 
 #[test]

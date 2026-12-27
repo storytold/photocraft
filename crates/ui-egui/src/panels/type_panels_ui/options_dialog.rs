@@ -179,8 +179,11 @@ pub(crate) struct TextStyleOptionsDialog {
     styles: TextStyles,
     /// The document's revision `styles` is from.
     revision: u64,
-    /// The history state `styles` is from ([`replaced`]).
+    /// The history state `styles` is from, and the newest one there was then ([`replaced`]).
     state: u64,
+    newest: u64,
+    /// A command took the style out of the document: a later one may have given its id to another style.
+    lost: bool,
     /// The style as the document has it: what Reset brings back. A character style is held as one without paragraph
     /// attributes.
     opening: ParagraphStyleDef,
@@ -577,6 +580,8 @@ pub(crate) fn open_kind(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<
     let dialog = TextStyleOptionsDialog {
         kind,
         state: st.history.current_id(),
+        newest: st.history.row_ids().max().unwrap_or_default(),
+        lost: false,
         revision: st.revision,
         document,
         styles,
@@ -602,19 +607,36 @@ pub(super) fn holds(app: &PhotocraftApp, kind: Kind, document: DocId, style: u32
     })
 }
 
-/// Whether another style took over the id of the style `open` edits: a deleted style's id is given out again. The style
-/// is another one when a history state between the one it was read from and the current one does not have it. Without
-/// that state (undone and overwritten, or dropped from the history) nothing tells an edited style from another one, so
-/// any difference counts. Basic Paragraph is always itself.
+/// Notes after each command whether the document still has the style of the open dialog. The commands between two passes
+/// may delete it and give its id to another one.
+pub(crate) fn after_command(app: &mut PhotocraftApp) {
+    let Some((kind, document, style)) = current(app).map(|open| (open.kind, open.document, open.style())) else { return };
+    let gone = app.session.active().is_some_and(|st| st.doc.id == document && style_of(&st.doc.text_styles, kind, style).is_none());
+    if let Some(open) = app.framework.dialogs.get_mut::<TextStyleOptionsDialog>().filter(|_| gone) {
+        open.lost = true;
+    }
+}
+
+/// Whether another style took over the id of the style `open` edits: a deleted style's id is given out again. A command
+/// that took the style away is noted ([`after_command`]); a move in the history can pass over that. The paragraph
+/// styles' states show it: one between where the style was read and now does not have it. The character styles' do not,
+/// as their list changes without a history step, nor does a state that is gone: any difference counts there. Basic
+/// Paragraph is always itself.
 fn replaced(st: &DocState, open: &TextStyleOptionsDialog) -> bool {
     if open.kind.paragraph() && open.style() == 0 {
         return false;
     }
-    let of = |styles: &TextStyles| style_of(styles, open.kind, open.style());
-    let (Some(then), Some(now)) = (st.history.row_of(open.state), st.history.row_of(st.history.current_id())) else {
-        return of(&st.doc.text_styles).as_ref() != Some(&open.opening);
-    };
-    (then.min(now)..=then.max(now)).any(|row| st.history.row_doc(row, &st.doc).is_some_and(|doc| of(&doc.text_styles).is_none()))
+    let (current, of) = (st.history.current_id(), |styles: &TextStyles| style_of(styles, open.kind, open.style()));
+    let moved = current != open.state && current <= open.newest;
+    if open.lost || !moved {
+        return open.lost;
+    }
+    match (st.history.row_of(open.state), st.history.row_of(current)) {
+        (Some(then), Some(now)) if open.kind.paragraph() => {
+            (then.min(now)..=then.max(now)).any(|row| st.history.row_doc(row, &st.doc).is_some_and(|doc| of(&doc.text_styles).is_none()))
+        }
+        _ => of(&st.doc.text_styles).as_ref() != Some(&open.opening),
+    }
 }
 
 /// The edits of a draft, from `opening` to `pending` in `before`, on the style as `now` has it.
@@ -663,9 +685,10 @@ pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
             return;
         }
         let (revision, state, styles) = (st.revision, st.history.current_id(), without_records(&st.doc.text_styles));
+        let newest = st.history.row_ids().max().unwrap_or_default();
         let draft = rebased(kind, &open.styles, &open.opening, &open.pending, &styles).zip(style_of(&styles, kind, style));
         if let (Some((pending, opening)), Some(open)) = (draft, app.framework.dialogs.get_mut::<TextStyleOptionsDialog>()) {
-            (open.revision, open.state, open.styles, open.pending, open.opening) = (revision, state, styles, pending, opening);
+            (open.revision, open.state, open.newest, open.styles, open.pending, open.opening) = (revision, state, newest, styles, pending, opening);
         }
     }
     let (fonts, unit) = (crate::type_tool::font_state(app), crate::type_tool::doc_unit(app));
