@@ -28,7 +28,8 @@ fn the_feather_dialog_s_texts_are_translated() {
 
 #[test]
 fn the_other_modify_dialogs_keep_their_texts() {
-    for (command, title) in [("select.modify.expand", "Expand"), ("select.modify.contract", "Contract"), ("select.modify.smooth", "Smooth")] {
+    // Smooth has texts of its own since #32008 (`smooth_selection_labels_tests`).
+    for (command, title) in [("select.modify.expand", "Expand"), ("select.modify.contract", "Contract")] {
         let (shown, rows) = texts(command);
         assert_eq!(shown, title);
         assert_eq!(rows.first(), Some(&pair("radius", "Radius")), "{command}");
