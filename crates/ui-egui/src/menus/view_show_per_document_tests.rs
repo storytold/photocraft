@@ -311,23 +311,29 @@ fn app_wide_show_items_stay_shared_across_documents() {
 }
 
 #[test]
-fn show_all_and_extras_options_stay_scoped_to_active_document() {
+fn show_all_stays_scoped_to_active_document_and_extras_options_switches_no_item() {
     let mut app = PhotocraftApp::new(Session::new(), Services::default());
     let ctx = app.ctx().clone();
     create_doc(&mut app, "Doc A");
     create_doc(&mut app, "Doc B");
 
-    // Turn off Smart Guides and Canvas Guides on Doc B via Show Extras Options, and turn on Layer Edges.
-    invoke(&mut app, &ctx, "view.show.showExtrasOptions", json!({"layer_edges": true, "smart_guides": false, "canvas_guides": false})).unwrap();
-    assert_menu_flags(&app, &[(LAYER_EDGES, true), (SMART_GUIDES, false), (CANVAS_GUIDES, false)], "Doc B after Show Extras Options");
+    // Show Extras Options only chooses what Extras hides (#31966).
+    invoke(&mut app, &ctx, "view.show.showExtrasOptions", json!({"smart_guides": false, "canvas_guides": false})).unwrap();
+    assert_menu_flags(&app, &[(LAYER_EDGES, false), (SMART_GUIDES, true), (CANVAS_GUIDES, true)], "Doc B after Show Extras Options");
+
+    // Turn off Smart Guides and Canvas Guides on Doc B, and turn on Layer Edges.
+    for id in [LAYER_EDGES, SMART_GUIDES, CANVAS_GUIDES] {
+        menu(&mut app, id);
+    }
+    assert_menu_flags(&app, &[(LAYER_EDGES, true), (SMART_GUIDES, false), (CANVAS_GUIDES, false)], "Doc B after the Show items");
 
     // Doc A is untouched.
     menu(&mut app, "window.document.0");
-    assert_menu_flags(&app, &[(LAYER_EDGES, false), (SMART_GUIDES, true), (CANVAS_GUIDES, true)], "Doc A untouched by Show Extras Options");
+    assert_menu_flags(&app, &[(LAYER_EDGES, false), (SMART_GUIDES, true), (CANVAS_GUIDES, true)], "Doc A untouched by Doc B's Show items");
 
-    // New Doc C inherits Smart Guides & Canvas Guides from Show Extras Options, but keeps Layer Edges off.
+    // New Doc C inherits Smart Guides & Canvas Guides from Doc B, but keeps Layer Edges off.
     create_doc(&mut app, "Doc C");
-    assert_menu_flags(&app, &[(LAYER_EDGES, false), (SMART_GUIDES, false), (CANVAS_GUIDES, false)], "Doc C after Show Extras Options");
+    assert_menu_flags(&app, &[(LAYER_EDGES, false), (SMART_GUIDES, false), (CANVAS_GUIDES, false)], "Doc C at first");
 
     // View > Show > All on Doc C turns on Grid/Layer Edges/Smart Guides/Guides on Doc C without altering Doc B.
     assert_eq!(menu(&mut app, "view.show.all"), json!(true));

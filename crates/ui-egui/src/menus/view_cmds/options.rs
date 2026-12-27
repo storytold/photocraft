@@ -194,6 +194,46 @@ const BOARD_GUIDES: &str = "boardGuides";
 const SHOW_KEYS: [&str; 12] =
     ["layerEdges", "selectionEdges", "targetPath", "pixelGrid", "smartGuides", "brushPreview", "slices", "notes", "mesh", "editPins", "count", "canvasGuides"];
 
+/// Where Show Extras Options' choices are saved, by [`IN_EXTRAS_KEYS`].
+const IN_EXTRAS: &str = "inExtras";
+
+/// The keys of the items Show Extras Options lists (#31969). Any other key is not restored: the dialog could not undo it.
+const IN_EXTRAS_KEYS: [&str; 13] = [
+    "selectionEdges",
+    "targetPath",
+    "notes",
+    "layerEdges",
+    "count",
+    "editPins",
+    "grid",
+    "canvasGuides",
+    "artboardGuides",
+    "artboardNames",
+    "smartGuides",
+    "slices",
+    "mesh",
+];
+
+/// Whether View › Extras hides the item `key`; `None` for an item the dialog doesn't list.
+fn in_extras(view: &ViewOptions, key: &str) -> Option<bool> {
+    match key {
+        "grid" => Some(view.grid_in_extras),
+        "artboardNames" => Some(view.artboard_names_in_extras),
+        _ if IN_EXTRAS_KEYS.contains(&key) => show_slot(&mut { view.in_extras }, key).copied(),
+        _ => None,
+    }
+}
+
+/// Where [`in_extras`] reads the item `key`; `None` for an item the dialog doesn't list.
+fn in_extras_slot<'a>(view: &'a mut ViewOptions, key: &str) -> Option<&'a mut bool> {
+    match key {
+        "grid" => Some(&mut view.grid_in_extras),
+        "artboardNames" => Some(&mut view.artboard_names_in_extras),
+        _ if IN_EXTRAS_KEYS.contains(&key) => show_slot(&mut view.in_extras, key),
+        _ => None,
+    }
+}
+
 /// Every [`snap_slot`] key.
 const SNAP_KEYS: [&str; 5] = ["guides", "grid", "layers", "slices", "documentBounds"];
 
@@ -250,13 +290,19 @@ fn remembered(app: &PhotocraftApp) -> Value {
     if let Some(show) = changed_flags(persisted_show, def_show, &SHOW_KEYS, show_slot) {
         m.insert("show".into(), show);
     }
+    // Every item follows Extras by default, so only those left out are saved.
+    let left_out: Map<String, Value> =
+        IN_EXTRAS_KEYS.iter().filter(|k| in_extras(v, k) == Some(false)).map(|k| ((*k).to_string(), Value::Bool(false))).collect();
+    if !left_out.is_empty() {
+        m.insert(IN_EXTRAS.into(), Value::Object(left_out));
+    }
     if let Some(snap) = changed_flags(v.snap_to, SnapTo::default(), &SNAP_KEYS, snap_slot) {
         m.insert("snapTo".into(), snap);
     }
     if m.is_empty() { Value::Null } else { Value::Object(m) }
 }
 
-/// Remember View › Extras, Show and Snap To in the preferences once the user lets go of the
+/// Remember View › Extras, Show, Show Extras Options and Snap To in the preferences once the user lets go of the
 /// pointer (#3762). Cheap: a small JSON compare per frame. Run every frame, so items set by the
 /// control channel or the Show Extras Options dialog are remembered too.
 pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -315,6 +361,11 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.ui.document_show.defaults.smart_guides = show.smart_guides;
     app.ui.document_show.defaults.canvas_guides = show.canvas_guides;
     app.ui.document_show.defaults.artboard_guides = show.artboard_guides;
+    for (k, v) in saved.get(IN_EXTRAS).and_then(Value::as_object).into_iter().flatten() {
+        if let (Some(slot), Some(on)) = (in_extras_slot(&mut app.ui.view, k), v.as_bool()) {
+            *slot = on;
+        }
+    }
     for (k, v) in saved.get("snapTo").and_then(Value::as_object).into_iter().flatten() {
         if let (Some(slot), Some(on)) = (snap_slot(&mut app.ui.view.snap_to, k), v.as_bool()) {
             *slot = on;

@@ -926,16 +926,17 @@ impl PhotocraftApp {
         self.sync_document_show();
         self.ui.extras.grid = on;
         self.ui.document_show.defaults.grid = on;
-        let over_extras = on && !self.ui.view.extras;
+        // A grid left out of Extras (#31969) shows without the override, which would outlive that choice.
+        let over_extras = on && !self.ui.view.extras && self.ui.view.grid_in_extras;
         self.ui.document_show.grid_over_extras = over_extras;
         self.ui.document_show.defaults.grid_over_extras = over_extras;
     }
 
     /// Whether `document`'s grid is visible, so it is drawn and can pull: View › Show › Grid is on, and View › Extras is
-    /// too unless Grid was turned on after Extras went off (#18532, #28098).
+    /// too unless Show Extras Options leaves Grid out (#31969) or it was turned on after Extras went off (#18532, #28098).
     pub(crate) fn grid_visible(&self, document: Option<DocId>) -> bool {
         let show = self.document_show(document);
-        show.grid && (self.ui.view.extras || show.grid_over_extras)
+        self.ui.view.shows_grid(show.grid) || (show.grid && show.grid_over_extras)
     }
 
     /// Shows the active document's selection outline while View › Extras is off, until Extras is next turned off
@@ -948,10 +949,10 @@ impl PhotocraftApp {
     }
 
     /// Whether `document`'s selection outline may show: View › Show › Selection Edges is on, and View › Extras is too
-    /// unless the selection was made after Extras went off.
+    /// unless Show Extras Options leaves the item out (#31966) or the selection was made after Extras went off.
     pub(crate) fn selection_edges_visible(&self, document: Option<DocId>) -> bool {
         let show = self.document_show(document);
-        show.selection_edges && (self.ui.view.extras || show.selection_over_extras)
+        self.ui.view.shows_item(show.selection_edges, |s| s.selection_edges) || (show.selection_edges && show.selection_over_extras)
     }
 
     pub(crate) fn set_show_guide_kinds(&mut self, canvas: bool, artboard: bool) {

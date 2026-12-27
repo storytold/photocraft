@@ -313,7 +313,7 @@ fn show_move_distance(ui: &egui::Ui, events: &[ArtboardEvent], dragging: bool) {
 fn move_label_cursor(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Cursor> {
     let mods = craft::ui::runtime::pointer::mods(ctx);
     let taken = app.ui.tool != Tool::Move
-        || !app.ui.view.shows(!app.session.prefs().artboard_names_hidden)
+        || !app.ui.view.shows_artboard_names(!app.session.prefs().artboard_names_hidden)
         || app.ui.transform.is_some()
         || app.ui.text_edit.is_some()
         || app.dialog_open()
