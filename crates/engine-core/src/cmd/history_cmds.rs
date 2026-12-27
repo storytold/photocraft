@@ -166,7 +166,7 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
         "mergedLayers" => {
             let fmt = st.doc.pixel_format();
             let mut merged = Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt)));
-            // The Index layer of an Exact-palette conversion with Transparency (#28573) is found by
+            // The Index layer of a conversion with a transparent entry (#28573, #29076) is found by
             // `background()` too, but it is no real Background: it stays an ordinary layer.
             let index_layer = st.doc.mode == photocraft_color::ColorMode::Indexed;
             if st.doc.background().is_some_and(|bg| bg.visible && !(index_layer && bg.locks.artboard)) {

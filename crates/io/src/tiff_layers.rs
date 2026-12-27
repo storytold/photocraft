@@ -27,9 +27,14 @@ use crate::{ExportOptions, ExportResult, ImportResult, IoError};
 /// `true` when saving `doc` as TIFF writes layer data: anything beyond a single Background
 /// layer (one plain, transparency-locked raster layer), which a flat TIFF already represents
 /// exactly. A lone unlocked layer keeps its layer data, as in Photoshop, so it reopens as that
-/// layer rather than as a Background.
+/// layer rather than as a Background. In an Indexed Color document with a transparent colour table
+/// entry, a lone layer whose transparency is locked still counts as a Background only while its
+/// pixels are opaque over the canvas: the Index layer holds clear pixels under that lock, and a flat
+/// TIFF would lose them. Any other document is not scanned.
 pub fn would_write_layers(doc: &Document) -> bool {
-    !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
+    let background = single_layer(doc)
+        .is_some_and(|s| doc.layers.first().is_some_and(|l| l.locks.transparency) && !crate::palette_map::index_layer_has_transparency(doc, s));
+    !background
 }
 
 /// `true` when a TIFF of `doc` keeps all of its layers: it has none, or nothing beyond a
@@ -419,7 +424,14 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     // otherwise writes in the document's own mode.
     let plain;
     let doc = if matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Duotone) {
-        plain = Document { mode: doc.pixel_format().mode, ..doc.clone() };
+        let mut converted = Document { mode: doc.pixel_format().mode, ..doc.clone() };
+        // A layered TIFF writes the Index layer as RGB even if its pixels are opaque.
+        if crate::palette_map::has_transparent_entry(doc)
+            && let Some(layer) = converted.layers.first_mut()
+        {
+            layer.locks = crate::palette_map::index_layer_locks_for_rgb(layer.locks);
+        }
+        plain = converted;
         warnings.push(format!("{:?} document written as {:?}", doc.mode, plain.mode));
         &plain
     } else {

@@ -547,11 +547,11 @@ fn erase_locked(brush: &mut BrushSettings, lock: bool, bg: [f32; 4], bg_inks: Op
     }
 }
 
-/// The Pencil paints the transparent pixels that a conversion to Indexed Color with the Exact palette
-/// locks on `layer` (#28573). That conversion alone also sets the artboard lock of its Background. The
-/// Eraser, also in its Pencil mode, and the Brush respect the lock, and so does the Pencil on layers
-/// of other palettes, which were not measured. `table` is the colour table when the target is layer
-/// pixels ([`paint_color_table`]).
+/// The Pencil paints the transparent pixels that a conversion to Indexed Color locks on `layer`
+/// (#28573): the Index layer, which every palette with a transparent entry gives (#29076). That
+/// conversion alone also sets the artboard lock of its Background. The Eraser, also in its Pencil
+/// mode, and the Brush respect the lock, and so does the Pencil on a Background without the artboard
+/// lock. `table` is the colour table when the target is layer pixels ([`paint_color_table`]).
 fn paints_locked_index(
     cmd: &str,
     brush: &BrushSettings,

@@ -15,8 +15,12 @@ const ROW: [Option<&str>; 7] = [SHORT[0], SHORT[1], SHORT[2], SHORT[3], None, So
 fn app(transparent: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 8, "height": 8, "background": if transparent { "transparent" } else { "white" }})).unwrap();
-    // An Adaptive palette: since #20107 a transparent Exact conversion makes a Background, and this fixture needs an ordinary layer.
     app.run("image.mode.indexedColor", json!({"palette": "adaptive", "forced": "none", "dither": "none"})).unwrap();
+    if transparent {
+        // An opacity below 1 makes the Index layer an ordinary one.
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.setProps", json!({"layer": id.0, "opacity": 0.5})).unwrap();
+    }
     app
 }
 

@@ -1,4 +1,4 @@
-//! #28573: in a document converted to Indexed Color with the Exact palette and Transparency the Pencil
+//! #28573: in a document converted to Indexed Color with a transparent entry the Pencil
 //! paints transparent pixels too, though the Index layer locks them.
 
 use serde_json::json;
@@ -12,6 +12,11 @@ const SPOTS: [[i32; 2]; 4] = [[50, 10], [6, 10], [14, 10], [30, 10]];
 /// A transparent document with a red and a black area, converted with the Exact palette, whose
 /// layer locks its transparent pixels. The foreground colour is black.
 fn indexed() -> Session {
+    indexed_with("exact")
+}
+
+/// [`indexed`], converted with `palette`.
+fn indexed_with(palette: &str) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 60, "height": 20, "background": "transparent"})).unwrap();
     for (x, color) in [(0, "#ff0000"), (24, "#000000")] {
@@ -19,7 +24,7 @@ fn indexed() -> Session {
         s.execute("edit.fill", json!({"contents": "color", "color": color})).unwrap();
     }
     s.execute("select.deselect", json!({})).unwrap();
-    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": palette, "forced": "none", "dither": "none", "transparency": true})).unwrap();
     s.tools.foreground = [0.0, 0.0, 0.0, 1.0];
     assert!(locked(&s), "the Index layer locks its transparent pixels");
     s
@@ -66,6 +71,22 @@ fn the_pencil_paints_every_pixel_in_normal_behind_and_clear() {
     assert_eq!(pixels(&s), before, "nothing below 50 %");
 }
 
+/// #29076: the other palettes with a transparent entry give the same locked Index layer.
+#[test]
+fn the_pencil_paints_the_transparent_pixels_of_every_index_layer() {
+    for palette in ["selective", "perceptual", "adaptive", "web", "uniform"] {
+        for mode in ["normal", "clear"] {
+            for live in [false, true] {
+                let mut s = indexed_with(palette);
+                assert_eq!(pixels(&s)[0][3], 0.0, "{palette}: the pixel starts clear");
+                click(&mut s, "paint.pencil", mode, 1.0, live);
+                assert_eq!(pixels(&s).map(|p| p[3]), [1.0; 4], "{palette}, {mode}, live {live}");
+                assert!(locked(&s), "{palette}: the layer keeps its lock");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_brush_the_eraser_and_other_modes_respect_the_lock() {
     let mut s = indexed();
@@ -82,9 +103,9 @@ fn the_brush_the_eraser_and_other_modes_respect_the_lock() {
     assert_eq!(pixels(&s)[0][3], 0.0, "a locked RGB layer");
 }
 
-/// Other palettes than Exact were not measured: a colour made transparent in the Color Table keeps its pixels.
+/// Not an Index layer: a colour made transparent in the Color Table of an opaque document keeps its pixels.
 #[test]
-fn a_locked_layer_of_another_palette_keeps_its_transparent_pixels() {
+fn a_locked_background_keeps_its_transparent_pixels() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 60, "height": 20, "background": "white"})).unwrap();
     s.execute("image.mode.indexedColor", json!({"palette": "web", "forced": "none", "dither": "none", "transparency": false})).unwrap();
