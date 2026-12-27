@@ -27,7 +27,9 @@ use photocraft_engine::{BrushSettings, FollowedPreset, RoleModel};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::brush_panel::brushes::{BrushKey, apply_event, brush_source, current_key, run_picks, size_at_track, size_track_position, tip_paint};
+use crate::brush_panel::brushes::{
+    BrushKey, apply_event, brush_source, current_key, follow_selection, run_picks, shared_names, size_at_track, size_track_position, tip_paint,
+};
 use crate::brush_panel::{brush_patch, commit_keyed};
 use crate::state::{Tool, ToolOptions};
 
@@ -124,8 +126,18 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     // Entries are noted under the preset's own spelling, so another spelling at that place is another preset.
     let exists = |key: &BrushKey| key.preset_in(&tools.presets).is_some_and(|p| key.preset_name().is_some_and(|(name, _)| p.name == name));
     let mut state = (*app.ui.brush_picker_state).clone();
-    let moved = tools.followed_presets.iter().any(|f| f.now.as_ref() != Some(&f.noted));
-    if moved {
+    let moved = |f: &FollowedPreset| f.now.as_ref() != Some(&f.noted);
+    if tools.followed_presets.iter().any(moved) {
+        follow_selection(app.ctx(), &tools.followed_presets);
+    }
+    // The recent row changes only when one of its own presets moved, one waiting to join it included.
+    let mut released = state.clone();
+    released.release_recent();
+    let row_moved = state.recent.iter().chain(&released.recent).any(|entry| {
+        let noted = entry.key.preset_name();
+        tools.followed_presets.iter().any(|f| moved(f) && noted == Some((f.noted.0.as_str(), f.noted.1)))
+    });
+    if row_moved {
         // The brushes waiting while the pointer is on the row join it now, so they follow as well. The entries this
         // pushes out stay until the ones whose preset is gone have left; `note_recent` limits the row again.
         let shown = state.recent.clone();
@@ -134,15 +146,23 @@ pub(crate) fn note_recent(app: &mut PhotocraftApp) {
         state.recent.extend(pushed_out);
         follow_recent(&mut state.recent, &tools.followed_presets);
     }
-    if state.note_recent(current, exists) || moved {
+    if state.note_recent(current, exists) || row_moved {
         *app.ui.brush_picker_state = state;
+    }
+    let revision = app.session.tools.presets.revision();
+    if app.ui.brush_namesakes.as_ref().is_none_or(|(at, _)| *at != revision) {
+        app.ui.brush_namesakes = Some((revision, shared_names(&app.session.tools.presets)));
     }
     let shown = &app.ui.brush_picker_state;
     let mut with_waiting = (**shown).clone();
     with_waiting.release_recent();
     let waiting = with_waiting.recent.iter().filter(|entry| shown.recent.iter().all(|e| e.key != entry.key));
     let noted = shown.recent.iter().chain(waiting).filter_map(|entry| entry.key.preset_name());
-    let followed: Vec<_> = noted.map(|(name, nth)| (name.to_owned(), nth)).map(|noted| FollowedPreset { now: Some(noted.clone()), noted }).collect();
+    // Every preset that shares its name follows too, selected in the Brushes panel or not: one can join the panel's
+    // selection after this pass, and a library edit before the next one must still move its key (#27161).
+    let noted: Vec<_> =
+        noted.map(|(name, nth)| (name.to_owned(), nth)).chain(app.ui.brush_namesakes.iter().flat_map(|(_, shared)| shared.iter().cloned())).collect();
+    let followed: Vec<_> = noted.into_iter().map(|noted| FollowedPreset { now: Some(noted.clone()), noted }).collect();
     if app.session.tools.followed_presets != followed {
         app.session.tools.followed_presets = followed;
     }

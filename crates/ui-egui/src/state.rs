@@ -538,6 +538,9 @@ pub struct UiState {
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip, default = "brush_picker_start")]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
+    /// The brush presets that share a name, by name and occurrence, and the library's revision they were listed at.
+    #[serde(skip)]
+    pub(crate) brush_namesakes: Option<(craft::tracked::Revision, Vec<(String, usize)>)>,
     /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
     #[serde(skip)]
     pub tool_preset_picker: bool,
@@ -870,6 +873,7 @@ impl Default for UiState {
             properties_layer: None,
             brush_picker: None,
             brush_picker_state: brush_picker_start(),
+            brush_namesakes: None,
             tool_preset_picker: false,
             gradient_picker: None,
             gradient_opacity_stops: false,

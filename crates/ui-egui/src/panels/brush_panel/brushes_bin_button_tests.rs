@@ -85,12 +85,17 @@ fn the_bin_deletes_the_clicked_preset_and_keeps_the_others() {
 
 #[test]
 fn the_bin_deletes_the_highlighted_row_and_not_the_loaded_preset() {
-    // A click with the command key and a right-click move the highlight without loading the preset.
+    // Clicks with the command key (Gamma joins the selection, Alpha leaves it) and a right-click move the highlight
+    // without loading the preset.
     for (button, modifiers) in [(PointerButton::Primary, Modifiers::COMMAND), (PointerButton::Secondary, Modifiers::NONE)] {
         let mut h = panel_over(PresetView::List, &["Alpha", "Beta", "Gamma"]);
         click_row(&mut h, "Alpha");
         let gamma = rows(&h, "Gamma")[0];
         click_with(&mut h, gamma, button, modifiers);
+        if modifiers.command {
+            let alpha = rows(&h, "Alpha")[0];
+            click_with(&mut h, alpha, button, modifiers);
+        }
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
         assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Alpha"), "{button:?}: Alpha stays loaded");
@@ -107,6 +112,17 @@ fn the_bin_deletes_nothing_and_says_why_when_no_row_is_highlighted() {
     click_bin(&mut h);
     assert_eq!(names(&h), ["Alpha", "Beta"]);
     assert_eq!(h.state().ui.status, "Select the brush to delete first.");
+}
+
+/// The picker's bin never names a preset, so asking to select one first would be wrong there.
+#[test]
+fn the_picker_does_not_ask_to_select_a_brush() {
+    let mut h = panel_over(PresetView::List, &["Alpha", "Beta"]);
+    click_row(&mut h, "Beta");
+    let before = h.state().ui.status.clone();
+    run_picks(h.state_mut(), vec![BrushPick::List(PresetEvent::Footer(PresetFooterEvent::Delete))], &[]);
+    assert_eq!(h.state().ui.status, before);
+    assert_eq!(names(&h), ["Alpha", "Beta"]);
 }
 
 #[test]
