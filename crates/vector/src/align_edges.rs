@@ -35,14 +35,27 @@ fn points_bounds<'a>(pts: impl Iterator<Item = &'a (f64, f64)>) -> Option<Bounds
 /// Bounds of the path's own geometry (`path`) and of everything the shape paints (`painted`):
 /// the fill area, grown to the stroke's outer edge when the shape has a visible stroke.
 fn painted_bounds(shape: &ShapeLayer, tol: f64) -> Option<(Bounds, Bounds)> {
-    let lines = flatten_path(&shape.path, tol);
+    painted_bounds_of(&shape.path, shape, tol)
+}
+
+/// The box `(x0, y0, x1, y1)` Align Edges snaps when `shape` is drawn along `path`: the fill
+/// area, grown to the stroke's outer edge when the shape has a visible stroke. `None` when
+/// nothing is painted. A tool moving the shape snaps this box so the painted edge moves as far as
+/// the pointer did.
+pub fn painted_box(path: &Path, shape: &ShapeLayer, tol: f64) -> Option<(f64, f64, f64, f64)> {
+    painted_bounds_of(path, shape, tol).map(|(_, painted)| painted)
+}
+
+/// [`painted_bounds`] with `path` in place of the shape's stored path.
+fn painted_bounds_of(path_in: &Path, shape: &ShapeLayer, tol: f64) -> Option<(Bounds, Bounds)> {
+    let lines = flatten_path(path_in, tol);
     let path = points_bounds(lines.iter().flat_map(|l| l.pts.iter()))?;
     let stroke = shape.stroke.as_ref().filter(|s| s.width > 0.0 && s.opacity > 0.0);
     if shape.fill.is_none() && stroke.is_none() {
         return None;
     }
     let Some(s) = stroke else { return Some((path, path)) };
-    let all_closed = shape.path.subpaths.iter().all(|sp| sp.closed);
+    let all_closed = path_in.subpaths.iter().all(|sp| sp.closed);
     let mut style = stroke_style(s);
     if all_closed && s.align == StrokeAlign::Inside {
         // An inside stroke is clipped by the fill area: nothing is painted beyond the path.
@@ -156,6 +169,22 @@ mod tests {
         assert_eq!(bounds(&aligned_path(&with(StrokeAlign::Outside, 1.0), 0.01).unwrap()).0, 11.0);
         // Outside 2 px: painted 8.5..32.5 -> 9..33, the path moves to 11..31.
         assert_eq!(bounds(&aligned_path(&with(StrokeAlign::Outside, 2.0), 0.01).unwrap()).0, 11.0);
+    }
+
+    /// `painted_box` is the box the renderer snaps, for a path other than the stored one too.
+    #[test]
+    fn the_painted_box_reaches_the_stroke_outer_edge() {
+        let shape =
+            ShapeLayer { stroke: Some(ShapeStroke { width: 1.5, align: StrokeAlign::Outside, ..Default::default() }), ..rect_shape(10.5, 10.0, 20.0, 20.0) };
+        let b = painted_box(&shape.path, &shape, 0.01).unwrap();
+        assert!((b.0 - 9.0).abs() < 1e-6 && (b.1 - 8.5).abs() < 1e-6 && (b.2 - 32.0).abs() < 1e-6, "{b:?}");
+        let moved = shape.path.transform(&Affine::translate(1.0, 0.0));
+        assert!((painted_box(&moved, &shape, 0.01).unwrap().0 - 10.0).abs() < 1e-6);
+        let fill_only = rect_shape(10.3, 10.6, 30.0, 20.0);
+        let b = painted_box(&fill_only.path, &fill_only, 0.01).unwrap();
+        assert!((b.0 - 10.3).abs() < 1e-9 && (b.1 - 10.6).abs() < 1e-9, "{b:?}");
+        let unpainted = ShapeLayer { fill: None, stroke: None, ..fill_only };
+        assert!(painted_box(&unpainted.path, &unpainted, 0.01).is_none());
     }
 
     #[test]

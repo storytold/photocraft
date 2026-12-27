@@ -625,7 +625,7 @@ struct ToolSet {
     pen_path_op: Option<String>,
     /// The marquees `marqueeStyle` and `marqueeSize` set, each with its new options.
     marquees: Vec<(Tool, crate::state::MarqueeOptions)>,
-    /// Path Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
+    /// Path Selection's and Direct Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
     path_select_all_layers: Option<bool>,
 }
 
