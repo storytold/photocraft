@@ -145,7 +145,8 @@ fn a_move_with_align_edges_snaps_the_painted_edge() {
     assert!((got.0 - 11.5).abs() < 1e-6 && (got.1 - 11.5).abs() < 1e-6, "the path moves 1 px: {got:?}");
 }
 
-/// A drag too short to round to a pixel (0.3, 0.3) leaves an Align Edges shape where it is (CodeRabbit on #22806).
+/// A drag too short to round to a pixel (0.3, 0.3) leaves an Align Edges shape where it is (CodeRabbit on #22806), with no
+/// History step.
 #[test]
 fn a_drag_that_rounds_to_nothing_leaves_an_aligned_shape_alone() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -153,7 +154,10 @@ fn a_drag_that_rounds_to_nothing_leaves_an_aligned_shape_alone() {
     app.ui.tool = Tool::PathSelection;
     let r = app.run("shape.create", json!({"kind": "rect", "rect": [10.4, 20.4, 30, 20], "fill": "#2050c0", "useAlignedRendering": true})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap());
+    let steps = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+    let before = steps(&app);
     drag(&mut app, [20.0, 30.0], [20.3, 30.3]);
+    assert_eq!(steps(&app), before, "no History step");
     let got = bounds(&app, id);
     assert!((got.0 - 10.4).abs() < 1e-9 && (got.1 - 20.4).abs() < 1e-9, "the shape stays: {got:?}");
 }

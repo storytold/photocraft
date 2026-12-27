@@ -476,28 +476,69 @@ fn shape_path(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Option<&ph
     }
 }
 
-/// Whether the layer's path is the one `live` draws. Their coordinates may differ by rounding: a move shifts each by
-/// itself, and a PSD stores the path's points as fractions of the canvas. The first component always combines, so its
-/// operation does not count.
-fn draws_its_path(app: &PhotocraftApp, layer: photocraft_doc::LayerId, live: &photocraft_doc::LiveShape) -> bool {
-    let Some(path) = shape_path(app, layer) else { return false };
-    let mut drawn = photocraft_vector::shapes::live_path(live);
-    if let (Some(a), Some(b)) = (drawn.subpaths.first_mut(), path.subpaths.first()) {
-        a.op = b.op;
-    }
-    for (a, b) in drawn.subpaths.iter_mut().flat_map(|s| &mut s.knots).zip(path.subpaths.iter().flat_map(|s| &s.knots)) {
-        for (a, b) in [(&mut a.anchor, b.anchor), (&mut a.in_ctrl, b.in_ctrl), (&mut a.out_ctrl, b.out_ctrl)] {
-            if (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01 {
-                *a = b;
-            }
-        }
-    }
-    drawn == *path
+/// How a shape layer's path lists the knots of the outline its live settings draw: a flip or a quarter turn keeps a
+/// rounded rectangle live but maps its knots in place, so the path may start at another knot or run the other way round.
+#[derive(Clone, Copy)]
+struct KnotOrder {
+    /// The drawn knot the layer's path lists first.
+    start: usize,
+    reversed: bool,
+    /// The number of knots, above 0.
+    count: usize,
 }
 
-/// How many anchors each subpath of the layer's path has.
-fn knot_counts(app: &PhotocraftApp, layer: photocraft_doc::LayerId) -> Vec<usize> {
-    shape_path(app, layer).map(|path| path.subpaths.iter().map(|s| s.knots.len()).collect()).unwrap_or_default()
+impl KnotOrder {
+    /// The drawn outline's index of the layer path's knot `i`.
+    fn drawn(self, i: usize) -> usize {
+        let i = i % self.count;
+        (if self.reversed { self.start + self.count - i } else { self.start + i }) % self.count
+    }
+
+    /// Moves the anchors and the segment picked on the layer's path to where the same points are in the drawn outline.
+    fn renumber(self, selection: &mut crate::direct_select::DirectSelection) {
+        for [_, knot] in &mut selection.anchors {
+            *knot = self.drawn(*knot);
+        }
+        // A segment is named by the knot it leaves, which is its other end on a path running the other way round.
+        if let Some([_, knot]) = &mut selection.segment {
+            *knot = self.drawn(*knot + usize::from(self.reversed));
+        }
+    }
+}
+
+/// Whether the layer's path is the closed outline `live`, a rounded rectangle, draws: how it lists the knots, with the
+/// drawn path. Their coordinates may differ by rounding: a move shifts each by itself, and a PSD stores the path's points
+/// as fractions of the canvas. The fill rule doesn't change the outline, and the first component always combines, so
+/// neither counts.
+fn draws_its_path(app: &PhotocraftApp, layer: photocraft_doc::LayerId, live: &photocraft_doc::LiveShape) -> Option<(KnotOrder, photocraft_doc::Path)> {
+    let path = shape_path(app, layer).filter(|path| !path.inverted)?;
+    let drawn = photocraft_vector::shapes::live_path(live);
+    let ([a], [b]) = (drawn.subpaths.as_slice(), path.subpaths.as_slice()) else { return None };
+    let count = a.knots.len();
+    if !b.closed || b.knots.len() != count {
+        return None;
+    }
+    let near = |p: photocraft_geom::Point, q: photocraft_geom::Point| (p.x - q.x).abs() < 0.01 && (p.y - q.y).abs() < 0.01;
+    // As drawn first, then from each other knot, then backwards.
+    let order = [false, true].into_iter().flat_map(|reversed| (0..count).map(move |start| KnotOrder { start, reversed, count })).find(|order| {
+        b.knots.iter().enumerate().all(|(i, knot)| {
+            a.knots.get(order.drawn(i)).is_some_and(|d| {
+                // Running the other way round, a knot's handles swap.
+                let (in_ctrl, out_ctrl) = if order.reversed { (d.out_ctrl, d.in_ctrl) } else { (d.in_ctrl, d.out_ctrl) };
+                knot.smooth == d.smooth && near(knot.anchor, d.anchor) && near(knot.in_ctrl, in_ctrl) && near(knot.out_ctrl, out_ctrl)
+            })
+        })
+    })?;
+    Some((order, drawn))
+}
+
+/// Per subpath and knot, whether the segment leaving the knot is straight. Its length is the number of anchors; corners
+/// that meet or part change it, and with it what each anchor's index names.
+fn straight_segments(path: &photocraft_doc::Path) -> Vec<Vec<bool>> {
+    path.subpaths
+        .iter()
+        .map(|s| s.knots.iter().zip(s.knots.iter().cycle().skip(1)).map(|(a, b)| a.out_ctrl == a.anchor && b.in_ctrl == b.anchor).collect())
+        .collect()
 }
 
 /// Whether `layer` is locked against shape edits: Lock All or Lock Image Pixels, its own or a group's.
@@ -534,8 +575,16 @@ fn scale_keeps_live(live: &photocraft_doc::LiveShape, m: [f64; 6]) -> bool {
 }
 
 /// Runs `edit`, a `shape.edit` that resizes `layer`, and keeps what is picked for `tool`, Path Selection's components or
-/// Direct Selection's anchors, unless corners that met or parted renumber the anchors.
-fn resize_keeping_picked(app: &mut PhotocraftApp, tool: Tool, layer: photocraft_doc::LayerId, edit: Value) -> Result<(), String> {
+/// Direct Selection's anchors, unless corners that met or parted renumber the anchors. For an edit that redraws the path
+/// from new live settings, `redraws` is what [`draws_its_path`] found before it: the redrawn path lists its knots as
+/// drawn, so the picked indices follow their points there.
+fn resize_keeping_picked(
+    app: &mut PhotocraftApp,
+    tool: Tool,
+    layer: photocraft_doc::LayerId,
+    edit: Value,
+    redraws: Option<(KnotOrder, photocraft_doc::Path)>,
+) -> Result<(), String> {
     use crate::direct_select::PathRef;
 
     let resized = PathRef::Layer(layer.0);
@@ -545,15 +594,26 @@ fn resize_keeping_picked(app: &mut PhotocraftApp, tool: Tool, layer: photocraft_
     // Anchors picked with Convert Point hold for Direct Selection too: from here on they are this tool's.
     app.ui.direct_selection.owner = crate::direct_select::Owner::current(app);
     let picked_here = app.ui.direct_selection.target == Some(resized);
-    let knots = knot_counts(app, layer);
+    let before = shape_path(app, layer).cloned();
     let run = |app: &mut PhotocraftApp| app.run("shape.edit", edit);
     let applied = if tool == Tool::PathSelection && picked_here {
         crate::path_components::run_move(app, resized, run)
     } else {
         crate::path_components::run_keeping_selection(app, run)
     };
-    if picked_here && knot_counts(app, layer) != knots {
-        crate::path_components::deselect_components(app);
+    if picked_here {
+        let after = shape_path(app, layer);
+        // A refused or unchanged edit leaves the path, and its numbering, as it was.
+        let was = match &redraws {
+            Some((order, drawn)) if after != before.as_ref() => {
+                order.renumber(&mut app.ui.direct_selection);
+                Some(drawn)
+            }
+            _ => before.as_ref(),
+        };
+        if was.map(straight_segments) != shape_path(app, layer).map(straight_segments) {
+            crate::path_components::deselect_components(app);
+        }
     }
     applied
 }
@@ -611,15 +671,27 @@ pub(crate) fn path_selection_size_fields(app: &mut PhotocraftApp, ui: &mut egui:
             }
             let key = crate::history_keys::coalesce(&format!("path-selection-size-{:?}-{}-{axis}", target.doc, target.layer.0), event);
             // A rounded rectangle takes its new box, as from Properties: a transform would stretch its corners. One whose
-            // path no longer is what its live settings draw (flipped, stretched before) is scaled as it is.
-            let edit = match &target.live {
-                Some(live @ photocraft_doc::LiveShape::Rect { rect, radii }) if radii.iter().any(|r| *r > 0.0) && draws_its_path(app, target.layer, live) => {
-                    let (rw, rh) = if axis == "w" { (value, rect[3]) } else { (rect[2], value) };
-                    json!({"layer": target.layer.0, "rect": [rect[0], rect[1], rw, rh], "coalesce": key})
+            // path no longer is what its live settings draw (stretched before) is scaled as it is.
+            let rounded = match &target.live {
+                Some(live @ photocraft_doc::LiveShape::Rect { rect, radii }) if radii.iter().any(|r| *r > 0.0) => {
+                    draws_its_path(app, target.layer, live).map(|redraws| (*rect, redraws))
                 }
-                _ => json!({"layer": target.layer.0, "transform": m, "coalesce": key}),
+                _ => None,
             };
-            if let Err(e) = resize_keeping_picked(app, tool, target.layer, edit) {
+            let (edit, redraws) = match rounded {
+                Some(([x, y, rw, rh], redraws)) => {
+                    // A live rect may have a negative side, which extends left of or up from its origin.
+                    let (new_w, new_h) = if axis == "w" { (value, rh.abs()) } else { (rw.abs(), value) };
+                    let mut edit = json!({"layer": target.layer.0, "rect": [x.min(x + rw), y.min(y + rh), new_w, new_h], "coalesce": key});
+                    // A redrawn path has the default fill rule: keep the layer's.
+                    if shape_path(app, target.layer).is_some_and(|path| path.fill_rule == photocraft_doc::FillRule::EvenOdd) {
+                        edit["fillRule"] = json!("evenodd");
+                    }
+                    (edit, Some(redraws))
+                }
+                None => (json!({"layer": target.layer.0, "transform": m, "coalesce": key}), None),
+            };
+            if let Err(e) = resize_keeping_picked(app, tool, target.layer, edit, redraws) {
                 app.ui.status = e;
                 app.ui.status_error = true;
                 refused = true;

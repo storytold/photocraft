@@ -203,6 +203,83 @@ fn typing_w_keeps_the_corner_radius_and_the_picked_anchor() {
     assert!(still_valid(app, &app.ui.direct_selection), "and still picked");
 }
 
+/// A flip or a quarter turn keeps a rounded rectangle live but maps its knots in place. A typed W still redraws it with
+/// round corners and its own fill rule, and the picked anchor stays on the same corner.
+#[test]
+fn typing_w_on_a_flipped_or_turned_rounded_rectangle_keeps_round_corners() {
+    use crate::direct_select::{DirectSelection, Owner, PathRef};
+    for turn in ["flipCanvasHorizontal", "flipCanvasVertical", "90cw", "180"] {
+        let mut h = harness(Tool::DirectSelection);
+        h.state_mut().run("shape.create", json!({"kind": "roundedRect", "rect": [10, 10, 60, 40], "radii": 10, "fill": "#2050c0"})).unwrap();
+        let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
+        h.state_mut().run("shape.edit", json!({"layer": layer, "fillRule": "evenodd"})).unwrap();
+        h.state_mut().run(&format!("image.imageRotation.{turn}"), json!({})).unwrap();
+        h.run_steps(4);
+        let app = h.state_mut();
+        let owner = Owner::current(app);
+        app.ui.direct_selection = DirectSelection { target: Some(PathRef::Layer(layer)), anchors: vec![[0, 1]], owner, ..Default::default() };
+        h.run_steps(4);
+        // The picked anchor's offset from the nearest left or right side, and from the nearest top or bottom one.
+        let from_corner = |h: &H| {
+            let [x, y, w, ht] = live_rect(h);
+            let [s, k] = h.state().ui.direct_selection.anchors[0];
+            let p = shape_path(h).subpaths[s].knots[k].anchor;
+            let near = |v: f64, a: f64, b: f64| if (v - a).abs() < (v - b).abs() { v - a } else { v - b };
+            (near(p.x, x, x + w), near(p.y, y, y + ht))
+        };
+        let before = from_corner(&h);
+        type_into(&mut h, W, "120");
+        let Some(live @ photocraft_doc::LiveShape::Rect { rect, radii }) = live_shape(&h) else { panic!("{turn}: still a live rectangle") };
+        assert_eq!((rect[2], radii), (120.0, [10.0; 4]), "{turn}");
+        let mut want = photocraft_vector::shapes::live_path(&live);
+        want.fill_rule = photocraft_doc::FillRule::EvenOdd;
+        assert_eq!(shape_path(&h), want, "{turn}: round corners, the same fill rule");
+        assert_eq!(h.state().ui.direct_selection.anchors.len(), 1, "{turn}: still picked");
+        assert_eq!(from_corner(&h), before, "{turn}: on the same corner");
+    }
+}
+
+/// A live rect with a negative side extends left of or up from its origin: W and H still keep the box's top-left corner.
+#[test]
+fn typing_a_size_on_a_rounded_rectangle_with_negative_sides_keeps_its_top_left_corner() {
+    let mut h = harness(Tool::DirectSelection);
+    h.state_mut().run("shape.create", json!({"kind": "roundedRect", "rect": [100, 50, -60, -40], "radii": 10, "fill": "#2050c0"})).unwrap();
+    h.run_steps(4);
+    type_into(&mut h, W, "120");
+    assert_eq!(live_rect(&h), [40.0, 10.0, 120.0, 40.0]);
+    h.state_mut().run("shape.edit", json!({"rect": [100, 50, -60, -40]})).unwrap();
+    h.run_steps(4);
+    type_into(&mut h, HT, "80");
+    assert_eq!(live_rect(&h), [40.0, 10.0, 60.0, 80.0]);
+}
+
+/// A wide pill made tall has as many anchors, but they are other points: the pick is dropped.
+#[test]
+fn a_size_that_moves_where_the_corners_meet_drops_the_picked_anchor() {
+    use crate::direct_select::{DirectSelection, Owner, PathRef};
+    let mut h = harness(Tool::DirectSelection);
+    h.state_mut().run("shape.create", json!({"kind": "roundedRect", "rect": [10, 10, 60, 20], "radii": 10, "fill": "#2050c0"})).unwrap();
+    h.run_steps(4);
+    let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
+    let app = h.state_mut();
+    let owner = Owner::current(app);
+    app.ui.direct_selection = DirectSelection { target: Some(PathRef::Layer(layer)), anchors: vec![[0, 1]], owner, ..Default::default() };
+    h.run_steps(4);
+    let knots = shape_path(&h).subpaths[0].knots.len();
+    type_into(&mut h, W, "10");
+    assert_eq!(shape_path(&h).subpaths[0].knots.len(), knots, "as many anchors");
+    assert!(h.state().ui.direct_selection.anchors.is_empty(), "none picked");
+}
+
+/// The active shape layer's path.
+fn shape_path(h: &H) -> photocraft_doc::Path {
+    let st = h.state().session.active().unwrap();
+    match &st.doc.layer(st.active_layer.unwrap()).unwrap().content {
+        photocraft_doc::LayerContent::Shape(sh) => sh.path.clone(),
+        _ => panic!("a shape layer"),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // #22745: W, link and H after the shape's cells, before the Path operations button.
 

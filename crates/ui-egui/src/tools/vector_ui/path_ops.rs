@@ -1442,7 +1442,7 @@ pub(super) fn path_selection_finish_snapped(
     // Path Selection with Align Edges on the moved shape layer: its edges land on whole pixels
     // (#13279). A move that rounds back to the start leaves no History step either.
     let aligned = aligned_offset(app, [dx, dy], locked);
-    if aligned == [0.0; 2] && [dx, dy] != [0.0; 2] {
+    if aligned == [0.0; 2] {
         return;
     }
     let [dx, dy] = aligned;
