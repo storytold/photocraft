@@ -165,6 +165,7 @@ fn filter_params(cmd: &str, command: &str, raw: &Value, old: Option<&Value>) -> 
     let spec = crate::commands::find(command).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown filter {command}") })?;
     crate::param_check::check(spec, &params)?;
     crate::filters::validate_params(command, &params)?;
+    crate::filters::validate_stored_params(command, &params)?;
     // As a smart filter does, the layer holds the radius that runs (#30894).
     crate::filters::store_run_radius(command, &mut params);
     crate::filters::floor_new_maximum_radius(command, &mut params, old);

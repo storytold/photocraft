@@ -151,6 +151,10 @@ impl Session {
         if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
             crate::filters::empty_layer_refusal(self, &run_params)?;
         }
+        // A Color Halftone radius a smart object refuses likewise (#27337).
+        if id == "filter.pixelate.colorHalftone" && crate::float_cmds::drops_for(self, id) {
+            crate::filters::smart_halftone_refusal(self, id, &run_params)?;
+        }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
         }
@@ -198,9 +202,17 @@ impl Session {
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
         }
+        // Bitmap with a seed that is no unsigned 32-bit integer likewise.
+        if id == "image.mode.bitmap" && crate::float_cmds::drops_for(self, id) {
+            crate::mode_cmds::bitmap_seed_refusal(params)?;
+        }
         // Make Selection with a wrong `subpaths` list likewise (#29267).
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
+        }
+        // Copy and Cut of an area that is empty once the floating piece is placed likewise (#29664).
+        if crate::float_cmds::drops_for(self, id) {
+            crate::edit_cmds::empty_area_refusal(self, id, &run_params)?;
         }
         // Edit Smart Filter on a smart object with Lock All likewise (#31333). Not part of its precondition, so the
         // filter's dialog still opens.
@@ -210,6 +222,10 @@ impl Session {
         // A document with no room for another channel likewise (#29077).
         if crate::float_cmds::drops_for(self, id) {
             channel_cmds::admit_command(self, id, &run_params)?;
+        }
+        // Migrate Presets without a file fails; it must not do so after dropping a floating selection (#30854).
+        if id == "edit.presets.migratePresets" {
+            crate::migrate_cmds::require_path(params)?;
         }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
@@ -592,6 +608,7 @@ impl Session {
         let filter_mask_layer = self.filter_mask_layer;
         let sampler_map = self.sampler_map.take();
         let symmetry_map = self.symmetry_map.take();
+        let canvas_step = self.canvas_step.take();
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         let before = st.doc.clone();
         // Only this document's pixels gate its edits: an unreadable tile elsewhere (another
@@ -613,6 +630,9 @@ impl Session {
             return Err(EngineError::Other(error));
         }
         ctx.check()?;
+        // An edit without a canvas step can still resize the canvas; its map holds the shift (Auto-Align).
+        let shift = symmetry_map.filter(|a| doc.size != before.size && a.m[..4] == [1.0, 0.0, 0.0, 1.0]).map_or((0, 0), |a| (a.m[4] as i32, a.m[5] as i32));
+        st.before.note(&mut doc, canvas_step, shift);
         // The view the document had before another colour mode replaced its channels (#29067).
         let view_before_mode = (doc.mode != before.mode).then(|| st.channel_view.clone());
         *st.doc_mut() = Arc::new(doc);
@@ -685,6 +705,10 @@ impl Session {
             st.history.set_current_layers(layers);
             let changes = visibility_changes(&before, &st.doc);
             st.history.add_current_visibility(&changes);
+            // Rasterizing for a filter is part of the filter's step, which takes its name once it has landed (#30213).
+            if key.as_deref().is_some_and(|key| key.starts_with(crate::filters::one_step::KEY)) {
+                st.history.set_current_label(label);
+            }
             st.coalesce = key;
         }
         let mode_changed = view_before_mode.is_some();

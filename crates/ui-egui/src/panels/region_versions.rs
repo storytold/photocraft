@@ -212,7 +212,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
 /// pass (open a row for renaming, end the open rename, focus its Name filter, reveal a layer, follow the Move tool's pick) and whether Remove
 /// strokes wait, which shuts the panel (#12545), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
-/// Size it samples at, the Crop tool's frame size, Gradient drag readings, the Zoom hint inputs and whether the Type tool has a text edit open;
+/// Size it samples at, the Crop tool's frame size, Gradient drag readings, the Zoom and Hand hint inputs and whether the Type tool has a text edit open;
 /// the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
 /// Color Picker previews, the answer that picker left and whether a job holds the active document, the Histogram the adjustment preview it counts and the
@@ -243,7 +243,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
             let requests = (
-                app.layers_rename,
+                super::panel_docking::renamed_layer(app),
                 app.dock_model.layers_name.commit,
                 app.find_layers_focus,
                 app.pending_reveal.as_ref().map(|(layer, _)| *layer),
@@ -275,7 +275,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let gradient = (app.ui.tool == Tool::Gradient && drag.started).then(|| {
                 (drag.from.map(|from| from.map(f32::to_bits)), drag.to.map(f32::to_bits), drag.redraw.is_some(), app.ui.tool_options.gradient_classic)
             });
-            // The Zoom tool's hint reads the options bar's direction and a drag's end (#17963); the Type tool's
+            // The Zoom and Hand tools' hints read the options bar's direction and a drag's end (#17963), and the Hand's
+            // whether the canvas has turned it off and whether a button is pressed in this frame; the Type tool's
             // whether a text edit is open (#17908). Only the Type tool's hint shows the edit, so the key is
             // Type-tool scoped: a text edit opened by another tool (Vertical Type, a Type Mask session, the Move
             // tool's double-click, the paragraph dialog) leaves the Info body alone.
@@ -529,9 +530,10 @@ fn histograms(app: &PhotocraftApp) -> [Option<u64>; 2] {
 /// The caret and selection of the type being edited: the type members show the values there, and a click, a drag or an
 /// arrow key on the canvas moves them without a command.
 /// A type tool preset in force takes the values over from the selected type (#31404).
+/// The style waiting at a bare caret for the next letters is what the caret shows (#34075), and sets no revision.
 fn text_target(app: &PhotocraftApp) -> impl Hash + '_ {
     let edit = app.ui.text_edit.as_ref().map(|edit| (edit.layer, edit.document, edit.caret, edit.anchor));
-    (edit, crate::type_tool::chosen_preset::in_force(app))
+    (edit, crate::type_tool::chosen_preset::in_force(app), serialized(&app.ui.type_insertion_style))
 }
 
 /// The foreground and background colours, for the bars and panels that show them.
@@ -681,7 +683,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         &ui.layer_picker,
         (&ui.clone_source, &ui.clone_offset, &ui.pattern_stamp_phase),
         (&ui.canvas_tool_menu, &ui.brush_picker),
-        &ui.selected_guide,
+        (&ui.selected_guide, crate::vector_ui::shape_path_unselected(app)),
         &ui.direct_selection,
         (&ui.hidden_work_path, ui.put_away_shape.map(|(doc, layer)| (doc.0, layer))),
         (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
@@ -712,6 +714,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         task_bars,
         zoom_held,
         crate::type_tool::ignored_words(app),
+        crate::direct_select::work_anchors_hidden(app),
     );
     let opening = crate::jobs_ui::open_tabs(app);
     let opening = ProjectedSequence { len: opening.len(), items: opening.iter().map(|(job, _, fraction)| (*job, (*fraction).map(f32::to_bits))) };
@@ -891,6 +894,50 @@ mod tests {
         });
         assert_eq!(landed, ["histogram"], "a histogram the worker landed");
         assert_eq!(moved(&mut app, &|app| app.ui.status = "Saved".into()), ["statusBar"], "a status message");
+    }
+
+    /// #34075: a size entered at a bare caret waits there for the next letters and runs no command, so the revision
+    /// holds. Properties and the Character panel show it at the caret, so it moves their versions.
+    #[test]
+    fn a_size_waiting_at_a_caret_moves_the_properties_and_character_versions() {
+        let _catalog = steady_fonts();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", serde_json::json!({"width": 600, "height": 400})).unwrap();
+        let layer = app.run("type.create", serde_json::json!({"x": 100, "y": 100, "text": "Alpha", "size": 50})).unwrap()["layer"].as_u64().unwrap();
+        app.ui.tool = Tool::Type;
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            document: None,
+            caret: 2,
+            anchor: 2,
+            session: "s".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
+        let (properties, character) = (panel(&app, "properties"), panel(&app, "character"));
+        let (document, revision) = {
+            let st = app.session.active().unwrap();
+            (st.doc.id.0, st.revision)
+        };
+        let shown = crate::type_tool::styles_at(&app).unwrap().0.size_pt;
+        app.ui.type_insertion_style = Some(crate::state::TypeInsertionStyle {
+            document,
+            layer,
+            session: "s".into(),
+            revision,
+            caret: 2,
+            style: photocraft_doc::text::CharStyle { size_pt: 30.0, ..Default::default() },
+            show_run_font: false,
+            size_explicit: true,
+            baseline_shift_explicit: false,
+            toggles: Default::default(),
+        });
+        assert_eq!(app.session.active().unwrap().revision, revision, "no command ran");
+        assert_eq!(shown, 50.0, "the caret showed the layer's size");
+        assert_eq!(crate::type_tool::styles_at(&app).unwrap().0.size_pt, 30.0, "the waiting size is in effect at the caret");
+        assert_ne!(panel(&app, "properties"), properties, "Properties shows the waiting size");
+        assert_ne!(panel(&app, "character"), character, "the Character panel shows the waiting size");
     }
 
     /// #26497: a Free Transform box over several type layers changed without a command (a skew typed into the options

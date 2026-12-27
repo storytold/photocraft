@@ -3,6 +3,7 @@
 //! `it` so plain `cargo test` runs them without the rest of the suite.
 
 mod artboard_export_scratch;
+mod before_image_scratch;
 mod color_settings_presets;
 mod color_settings_text_gamma;
 mod define_brush_scratch;

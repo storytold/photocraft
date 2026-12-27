@@ -141,7 +141,9 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 /// read authority is read through it again).
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
-    let fresh = import_opened(s, &file_name(&path), bytes)?;
+    let mut fresh = import_opened(s, &file_name(&path), bytes)?;
+    // The file has the canvas it was saved with.
+    fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
         *doc = fresh;
@@ -305,7 +307,7 @@ const OPEN_AS_EXTRA: &[&str] =
     &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai", "eps"];
 
 /// Whether `ext` (the `as` value of Open As) names a format PhotoCraft reads.
-fn is_open_as_format(ext: &str) -> bool {
+pub(crate) fn is_open_as_format(ext: &str) -> bool {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let ext = ext.as_str();
     OPEN_AS_EXTRA.contains(&ext)

@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use photocraft_algo::selection as sel;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartSource};
 use photocraft_geom::Rect;
 use photocraft_raster::{from_rgba_into, to_rgba};
 use serde_json::{Value, json};
@@ -274,6 +274,13 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Whether Equalize with `p` would record a smart filter under a selection. Entire Image Based On Selected Area is
+/// refused there ([`equalize`]), so its dialog opens on the selected area (#30381).
+pub fn equalize_needs_selected_area_only(s: &Session, p: &Value) -> Result<bool> {
+    let p = crate::channel_cmds::inject_target(s, "image.adjustments.equalize", p.clone());
+    Ok(s.active().is_some_and(|d| d.doc.selection.is_some()) && crate::adjust_cmds::smart_pixel_target(s, &p)?.is_some())
+}
+
 /// Histogram equalization, like Photoshop's: one CDF over the R, G and B values of
 /// the selected pixels, applied to every channel. With a selection, `selectedAreaOnly: false`
 /// applies the selection's mapping to the layer within the canvas (Photoshop's Equalize Entire
@@ -286,7 +293,7 @@ fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A smart filter's selection is its output mask, so it cannot also stand for "histogram from
     // the selection, applied to everything": refuse instead of quietly leaving the rest unchanged.
-    if whole && s.active().is_some_and(|d| d.doc.selection.is_some()) && crate::adjust_cmds::smart_pixel_target(s, p)?.is_some() {
+    if whole && equalize_needs_selected_area_only(s, p)? {
         return Err(EngineError::BadParams {
             cmd: "image.adjustments.equalize".into(),
             msg: "Equalize Entire Image Based On Selected Area is not available on a smart object yet".into(),
@@ -533,9 +540,10 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     if let Some(g) = group {
         crate::commands::check_all_unlocked(&d.doc, g)?;
     }
-    // Whole copied layers are pasted by `paste_layers`, which names some of them "Duplicate Layer" (#29650).
+    // Other whole copied layers are pasted by `paste_layers`, which names some of them "Duplicate Layer" (#29650).
+    // One whole pixel layer goes in as its pixels (#29629).
     let whole_layers =
-        s.clipboard.as_ref().is_some_and(|clip| clip.layers.is_some()) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
+        s.clipboard.as_ref().is_some_and(crate::edit_cmds::placed_as_layers) && s.active().is_some_and(|d| crate::layer_copy_cmds::layered(d.doc.mode));
     // The new layer's pixels stay on the canvas, as a paste's do (#29682). Not around an explicit
     // `center` or in a document with artboards, where `edit.paste` would move them between boards.
     if p.get("center").is_none()
@@ -547,7 +555,12 @@ fn paste_into(s: &mut Session, p: &Value, outside: bool) -> Result<Value> {
     let key = step_key(s, "pasteInto");
     params["coalesce"] = json!(key);
     params["target"] = json!("pixels");
-    let r = s.execute("edit.paste", params)?;
+    // The paste takes the pixels of that layer without the clipboard being written: its revision tells
+    // whether pixels were copied since the path components or the text.
+    s.paste_pixel_layer_as_pixels = true;
+    let r = s.execute("edit.paste", params);
+    s.paste_pixel_layer_as_pixels = false;
+    let r = r?;
     let id = layer_param(s, &Value::Null)?;
     s.execute("layer.layerMask.revealAll", json!({"layer": id.0, "coalesce": key}))?;
     s.coalesce_request = Some(key);
@@ -954,8 +967,40 @@ fn set_all_effects(s: &mut Session, enabled: bool) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Remove every layer `find` names (whole subtrees), keeping at least one layer.
-fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>) -> Result<Value> {
+/// Layer › Delete › Hidden Layers.
+fn delete_hidden_layers(s: &mut Session) -> Result<Value> {
+    let next = s.active().and_then(|st| active_after_delete(st, &hidden_layers(&st.doc)));
+    delete_where(s, "Delete Hidden Layers", hidden_layers, next)
+}
+
+/// The layer that becomes active when the active one goes with the layers `gone` (#30500): a selected layer that
+/// stays, else any layer that stays; of several, the nearest one below it in the Layers panel, else above it.
+/// A layer that is not selected and is inside a collapsed group that did not hold the active one is passed over.
+fn active_after_delete(st: &crate::DocState, gone: &[LayerId]) -> Option<LayerId> {
+    let active = st.active_layer?;
+    let removed: HashSet<LayerId> = gone.iter().filter_map(|id| st.doc.layer(*id)).flat_map(ids_within).collect();
+    let stays = |id: &LayerId| !removed.contains(id);
+    let rows: Vec<LayerId> = crate::layer_multi_cmds::deletion_neighbours(&st.doc, active).into_iter().filter(stays).collect();
+    let selected = st.selected_layers();
+    // A selected layer inside a collapsed group is not among the rows.
+    let kept = rows.iter().find(|id| selected.contains(id)).or_else(|| selected.iter().find(|id| stays(id)));
+    // With the active layer itself inside a collapsed group, the rows hold every collapsed group's layers.
+    let open = st.doc.path_of(active)?;
+    let is_open =
+        |group: &[usize]| open.starts_with(group) || st.doc.layer_at(group).is_some_and(|l| matches!(&l.content, LayerContent::Group(g) if g.expanded));
+    let shown = |id: &&LayerId| st.doc.path_of(**id).is_some_and(|path| (1..path.len()).filter_map(|depth| path.get(..depth)).all(is_open));
+    kept.or_else(|| rows.iter().find(shown)).copied()
+}
+
+/// `layer` and every layer inside it.
+fn ids_within(layer: &Layer) -> Vec<LayerId> {
+    let inside = layer.children().into_iter().flatten().flat_map(ids_within);
+    std::iter::once(layer.id).chain(inside).collect()
+}
+
+/// Remove every layer `find` names (whole subtrees), keeping at least one layer. When no active layer is left
+/// `next` becomes active, or the top layer when that is `None` or gone too.
+fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>, next: Option<LayerId>) -> Result<Value> {
     let n = s.edit(label, |doc, active| {
         fn rec(ls: &mut Vec<Layer>, doomed: &HashSet<LayerId>) -> usize {
             let before = ls.len();
@@ -982,7 +1027,7 @@ fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId
         crate::clip_group::settle(doc, &[], &before, false);
         crate::variables_cmds::drop_unbound(doc, &bound);
         if active.is_none_or(|id| doc.layer(id).is_none()) {
-            *active = doc.top_layer();
+            *active = next.filter(|id| doc.layer(*id).is_some()).or_else(|| doc.top_layer());
         }
         Ok(n)
     })?;
@@ -1017,6 +1062,14 @@ fn is_empty_layer(l: &Layer) -> bool {
     match &l.content {
         LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
         LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(is_empty_layer)),
+        // An embedded smart object whose render has no pixels (#30024). No render at all is "unknown", and linked
+        // objects and ones with smart filters keep today's behaviour.
+        LayerContent::Smart(so) => {
+            !l.locks.all
+                && matches!(so.source, SmartSource::Embedded { .. })
+                && so.smart_filters.is_empty()
+                && so.cache.as_ref().is_some_and(|c| c.content_bounds().is_empty())
+        }
         _ => false,
     }
 }
@@ -1714,15 +1767,12 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             |s, p| rasterize(s, p, Some("smart"))
         ),
-        spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", has_doc, |s, _| delete_where(
-            s,
-            "Delete Hidden Layers",
-            hidden_layers
-        )),
+        spec!("layer.delete.hiddenLayers", "Hidden Layers", &["Layer", "Delete"], None, "{}", has_doc, |s, _| delete_hidden_layers(s)),
         spec!("file.scripts.deleteAllEmptyLayers", "Delete All Empty Layers", &["File", "Scripts"], None, "{}", has_doc, |s, _| delete_where(
             s,
             "Delete All Empty Layers",
-            empty_layers
+            empty_layers,
+            None
         )),
         spec!(
             "layer.ungroupLayers",
@@ -1770,6 +1820,8 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod delete_empty_locked_tests;
 #[cfg(test)]
+mod delete_empty_smart_object_tests;
+#[cfg(test)]
 #[path = "layer_from_background_modes_tests.rs"]
 mod layer_from_background_modes_tests;
 #[cfg(test)]
@@ -1784,6 +1836,10 @@ mod tests;
 #[cfg(test)]
 #[path = "visibility_history_tests.rs"]
 mod visibility_history_tests;
+
+#[cfg(test)]
+#[path = "../layer_delete_hidden_active_tests.rs"]
+mod layer_delete_hidden_active_tests;
 
 #[cfg(test)]
 #[path = "layer_from_background_history_tests.rs"]
