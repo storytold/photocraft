@@ -149,6 +149,31 @@ fn returning_to_data_sets_resets_the_order_but_keeps_the_selected_variable() {
     assert_eq!(h.state().table.selected, Some(0));
 }
 
+#[test]
+fn reset_from_define_restores_data_sets_in_name_order() {
+    let mut h = harness(true);
+    click_header(&mut h, "Layer");
+    sorted(&h, "Layer", SortDirection::Ascending, ["Photo", "Title", "Badge"]);
+
+    h.get_by_role_and_label(Role::Tab, "Define").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ColumnHeader, "Layer").is_none());
+
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    h.run_steps(2);
+    let reset = h.get_by_role_and_label(Role::Button, "Reset").rect().center();
+    h.event(Event::PointerMoved(reset));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: reset, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+
+    sorted(&h, "Name", SortDirection::Ascending, ["Badge", "Photo", "Title"]);
+}
+
 fn edit_title(h: &mut PageHarness) {
     h.get_by_role_and_label(Role::ListItem, "Title, Text Replacement").click();
     h.run_steps(3);
@@ -181,6 +206,70 @@ fn enter_without_blur_keeps_the_summary_and_value_order_frozen() {
     h.run_steps(3);
     assert!(has_cell(&h, "Zulu") && !has_cell(&h, "Alpha"));
     assert_eq!(order(&h), ["Photo", "Badge", "Title"]);
+}
+
+#[test]
+fn table_updates_the_first_saved_value_and_fills_missing_names_once() {
+    let mut h = page();
+    let ctx = h.ctx.clone();
+    let mut sets = h.state().state.data_sets.clone();
+    let mut duplicate_title = sets[0].values[1].clone();
+    duplicate_title.value = Cell::Text("Later entry".into());
+    sets[0].values.push(duplicate_title.clone());
+    sets[1].values.truncate(1);
+    h.state_mut().set_json_field(&ctx, "dataSets", json!(sets)).unwrap();
+    h.run_steps(2);
+
+    let second = &h.state().state.data_sets[1].values;
+    assert_eq!(second.iter().map(|v| v.variable.as_str()).collect::<Vec<_>>(), ["Title", "Badge", "Photo"]);
+    assert_eq!(second[0].value, Cell::Text("Beta".into()));
+    assert_eq!(second[1].value, Cell::Flag(true));
+    assert_eq!(second[2].value, Cell::Text(String::new()));
+
+    edit_title(&mut h);
+    let first = &h.state().state.data_sets[0].values;
+    assert_eq!(first.iter().map(|v| v.variable.as_str()).collect::<Vec<_>>(), ["Photo", "Title", "Badge", "Title"]);
+    assert_eq!(first[1].value, Cell::Text("Zulu".into()));
+    assert_eq!(first[3], duplicate_title);
+
+    let mut defs = h.state().state.defs.clone();
+    let mut new = defs[2].clone();
+    new.name = "Other Photo".into();
+    defs.extend([new.clone(), new]);
+    h.state_mut().set_json_field(&ctx, "defs", json!(defs)).unwrap();
+    h.run_steps(2);
+    for set in &h.state().state.data_sets {
+        let added: Vec<_> = set.values.iter().filter(|cell| cell.variable == "Other Photo").collect();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].value, Cell::Text(String::new()));
+    }
+}
+
+#[test]
+fn setting_the_current_data_set_does_not_commit_a_focused_value() {
+    let mut h = page();
+    click_header(&mut h, "Value");
+    edit_title(&mut h);
+
+    let ctx = h.ctx.clone();
+    h.state_mut().set_json_field(&ctx, "cur", json!(0)).unwrap();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Title").is_focused());
+    assert!(has_cell(&h, "Alpha") && !has_cell(&h, "Zulu"));
+    sorted(&h, "Value", SortDirection::Ascending, ["Title", "Photo", "Badge"]);
+
+    h.get_by_role_and_label(Role::TextInput, "Name").click();
+    h.run_steps(3);
+    assert!(has_cell(&h, "Zulu") && !has_cell(&h, "Alpha"));
+    sorted(&h, "Value", SortDirection::Ascending, ["Photo", "Badge", "Title"]);
+    h.get_by_role_and_label(Role::TextInput, "Title").click();
+    h.run_steps(2);
+    assert_eq!(h.state().table.editing.as_deref(), Some("Zulu"));
+    h.state_mut().set_json_field(&ctx, "cur", json!(1)).unwrap();
+    assert!(h.state().table.editing.is_none(), "a real switch discards the previous set's snapshot");
+    h.run_steps(3);
+    sorted(&h, "Value", SortDirection::Ascending, ["Photo", "Title", "Badge"]);
+    assert!(has_cell(&h, "Beta") && !has_cell(&h, "Zulu"));
 }
 
 #[test]

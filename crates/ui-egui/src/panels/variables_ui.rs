@@ -32,6 +32,7 @@ use egui::{Rect, Stroke, StrokeKind, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use crate::PhotocraftApp;
 
@@ -118,6 +119,26 @@ pub struct DataSetRow {
     /// One value per variable, in the order the user first showed them.
     #[serde(default)]
     pub values: Vec<SetValue>,
+}
+
+impl DataSetRow {
+    fn fill_values(&mut self, defs: &[VarDef]) {
+        let missing: Vec<_> = {
+            let mut present: HashSet<_> = self.values.iter().map(|value| value.variable.as_str()).collect();
+            defs.iter()
+                .filter(|&def| present.insert(def.name.as_str()))
+                .map(|def| {
+                    let (kind, value) = match def.ty.as_str() {
+                        "visibility" => ("visibility", Cell::Flag(true)),
+                        "pixelReplacement" => ("pixels", Cell::Text(String::new())),
+                        _ => ("text", Cell::Text(String::new())),
+                    };
+                    SetValue { variable: def.name.clone(), kind: kind.into(), value }
+                })
+                .collect()
+        };
+        self.values.extend(missing);
+    }
 }
 
 /// What the dialog edits. Its JSON is what `ui.inspect` lists and `ui.dialog.set` takes.
@@ -212,23 +233,6 @@ impl VariablesState {
     /// Keeps `cur` within the rows.
     fn clamp(&mut self) {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
-    }
-
-    /// Gives every data set one value per variable.
-    fn fill_values(&mut self) {
-        for set in &mut self.data_sets {
-            for def in &self.defs {
-                if set.values.iter().any(|v| v.variable == def.name) {
-                    continue;
-                }
-                let (kind, value) = match def.ty.as_str() {
-                    "visibility" => ("visibility", Cell::Flag(true)),
-                    "pixelReplacement" => ("pixels", Cell::Text(String::new())),
-                    _ => ("text", Cell::Text(String::new())),
-                };
-                set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value });
-            }
-        }
     }
 }
 
@@ -429,11 +433,13 @@ struct ValueTable {
     selected: Option<usize>,
     /// The editor writes through to the form, but the table keeps the pre-edit summary until blur.
     editing: Option<String>,
+    /// Missing values are filled once per set of definitions or imported data.
+    values_filled: bool,
 }
 
 impl Default for ValueTable {
     fn default() -> Self {
-        Self { sort: ColumnSort::ascending(NAME), selected: None, editing: None }
+        Self { sort: ColumnSort::ascending(NAME), selected: None, editing: None, values_filled: false }
     }
 }
 
@@ -457,6 +463,7 @@ fn value_summary(value: &Cell, ty: &str) -> String {
 
 struct ValueRow<'a> {
     index: usize,
+    cell: usize,
     def: &'a VarDef,
     value: String,
     layer: &'a str,
@@ -495,18 +502,28 @@ impl ValueTable {
     fn page_changed(&mut self, previous: Page, current: Page) {
         if previous != current && current == Page::DataSets {
             self.sort = ColumnSort::ascending(NAME);
+            self.values_filled = false;
         }
     }
 
     fn show(&mut self, ui: &mut egui::Ui, defs: &[VarDef], layers: &[(u64, String, bool)], set: &mut DataSetRow, cur: usize) {
         let previous = self.selected;
+        // The first stored entry still wins when an input contains duplicate keys.
+        let mut cells = HashMap::with_capacity(set.values.len());
+        for (index, value) in set.values.iter().enumerate() {
+            cells.entry(value.variable.as_str()).or_insert(index);
+        }
+        let mut layer_names = HashMap::with_capacity(layers.len());
+        for (id, name, _) in layers {
+            layer_names.entry(*id).or_insert(name.as_str());
+        }
         let mut rows = ValueRows(Vec::with_capacity(defs.len()));
         for (index, def) in defs.iter().enumerate() {
-            let Some(cell) = set.values.iter().find(|v| v.variable == def.name) else { continue };
-            let layer = layers.iter().find(|l| l.0 == def.layer).map_or("", |l| l.1.as_str());
+            let Some(&cell) = cells.get(def.name.as_str()) else { continue };
+            let layer = layer_names.get(&def.layer).copied().unwrap_or_default();
             let preview = self.editing.as_ref().filter(|_| previous == Some(index));
-            let value = preview.cloned().unwrap_or_else(|| value_summary(&cell.value, &def.ty));
-            rows.0.push(ValueRow { index, def, value, layer });
+            let value = preview.cloned().unwrap_or_else(|| value_summary(&set.values[cell].value, &def.ty));
+            rows.0.push(ValueRow { index, cell, def, value, layer });
         }
         sort_rows(&mut rows.0, Some(&self.sort), |a, b, column| {
             if *column == VALUE {
@@ -565,7 +582,7 @@ impl ValueTable {
         let was_editing = self.editing.take().is_some();
         let Some(row) = rows.0.into_iter().find(|r| r.index == selected) else { return };
         self.selected = Some(selected);
-        let Some(cell) = set.values.iter_mut().find(|v| v.variable == row.def.name) else { return };
+        let cell = &mut set.values[row.cell];
         let mut editing = false;
         with_env(
             ui,
@@ -601,7 +618,12 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[(u64,
         Text::new(label(tl!("Define at least one variable first."))).show(ui);
         return None;
     }
-    state.fill_values();
+    if !table.values_filled {
+        for set in &mut state.data_sets {
+            set.fill_values(&state.defs);
+        }
+        table.values_filled = true;
+    }
     state.clamp();
     let total = state.data_sets.len();
     let previous = state.cur;
@@ -619,9 +641,10 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[(u64,
         }
         if Button::new(label(tl!("New"))).show(ui).clicked() {
             let name = default_data_set_name(&state.data_sets);
-            state.data_sets.push(DataSetRow { name, values: Vec::new() });
+            let mut set = DataSetRow { name, values: Vec::new() };
+            set.fill_values(&state.defs);
+            state.data_sets.push(set);
             state.cur = state.data_sets.len() - 1;
-            state.fill_values();
         }
         if total > 0 && Button::new(label(tl!("Delete"))).show(ui).clicked() {
             state.data_sets.remove(state.cur);
@@ -707,12 +730,17 @@ impl StackDialog for VariablesDialog {
 
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
+        let previous_cur = self.state.cur;
         match field {
             "defs" => {
                 self.state.defs = serde_json::from_value(value).map_err(bad)?;
                 self.table.selected = None;
+                self.table.values_filled = false;
             }
-            "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
+            "dataSets" => {
+                self.state.data_sets = serde_json::from_value(value).map_err(bad)?;
+                self.table.values_filled = false;
+            }
             "page" => {
                 let page = serde_json::from_value(value).map_err(bad)?;
                 if self.state.page == page {
@@ -725,7 +753,10 @@ impl StackDialog for VariablesDialog {
             _ => return Err(format!("the Variables dialog has no field `{field}`")),
         }
         self.state.clamp();
-        self.table.editing = None;
+        // Setting the already displayed Data Set does not blur its value editor.
+        if field != "cur" || self.state.cur != previous_cur {
+            self.table.editing = None;
+        }
         Ok(())
     }
 }
@@ -786,6 +817,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                     fresh.cur = state.cur;
                     fresh.clamp();
                     dialog.state = fresh;
+                    dialog.table.values_filled = false;
                 }
             }
             Err(error) => app.ui.status = error,
