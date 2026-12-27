@@ -1926,6 +1926,7 @@ pub(crate) fn pending_style(patterns: &PatternLibrary, style: &LayerStyle) -> Op
         blend: Some(l.blend),
         opacity: Some(l.opacity),
         fill_opacity: Some(l.fill_opacity),
+        builtin_reset: false,
     })
 }
 
