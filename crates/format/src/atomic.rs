@@ -609,7 +609,8 @@ fn publish_with<T>(
         && host.file_name() != Some(name)
     {
         let leftover = match fs.remove(&target) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Some((target.as_path(), e)),
+            // The portal name is not the name of the hidden file left on the host (#12782).
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Some((host.as_path(), e)),
             _ => None,
         };
         return Err(portal_name_error(path, leftover));
