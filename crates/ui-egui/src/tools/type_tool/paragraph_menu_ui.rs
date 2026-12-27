@@ -108,17 +108,20 @@ fn composer(app: &PhotocraftApp) -> (bool, Option<bool>) {
 
 /// Runs a fired composer row; false for the rows without a command and for another set's command.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
-    invoke(app, command.id.as_str()).is_some()
+    invoke(app, command.id.as_str(), &command.params).is_some()
 }
 
-/// Runs the composer row `id`, clicked or by `ui.menu.invoke`; an error while the rows are greyed. `None` for every other
-/// id.
-pub(crate) fn invoke(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
+/// Runs the composer row `id`, clicked or by `ui.menu.invoke`; an error while the rows are greyed and for parameters, which
+/// `type.setStyle` takes. `None` for every other id.
+pub(crate) fn invoke(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let every = match P::from_ref(&CommandRef::new(id)) {
         Some(P::SingleLineComposer) => false,
         Some(P::EveryLineComposer) => true,
         _ => return None,
     };
+    if !params.is_null() && params.as_object().is_none_or(|given| !given.is_empty()) {
+        return Some(Err("takes no parameters: it sets the selected type layers; use type.setStyle for a layer or a range".into()));
+    }
     let (enabled, shown) = composer(app);
     if !enabled {
         return Some(Err("select type layers that are not locked, and end the text edit first".into()));

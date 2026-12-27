@@ -159,7 +159,8 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
 
     let after = states(&h).len();
     crate::menus::invoke(h.state_mut(), &ctx, &single_line, json!({})).unwrap();
-    assert_eq!(states(&h).len(), after, "the checked row again adds no state");
+    crate::menus::invoke(h.state_mut(), &ctx, &every_line, json!({"range": [0, 1]})).unwrap_err();
+    assert_eq!(states(&h).len(), after, "neither the checked row again nor a row with parameters changes anything");
 
     // The same from the open menu.
     for (label, want) in [("Every-line Composer", [(true, false), (true, true)]), ("Single-line Composer", [(true, true), (true, false)])] {
