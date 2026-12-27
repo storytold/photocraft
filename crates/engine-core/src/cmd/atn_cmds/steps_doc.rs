@@ -756,10 +756,14 @@ pub(super) fn paste_from(d: &Descriptor) -> Mapped {
     none(if get_bool(d, "inPlace") == Some(true) { "edit.pasteSpecial.pasteInPlace" } else { "edit.paste" })
 }
 
+/// Whether the step `id` with `p` is a Paste that keeps its origin (the Edit menu's, in a view of a part of the
+/// canvas). The descriptor has no field for where the copy lands, so a plain Paste would replay centred.
+pub fn paste_keeps_position(id: &str, p: &Value) -> bool {
+    id == "edit.paste" && p.get("keepPosition").and_then(Value::as_bool) == Some(true)
+}
+
 pub(super) fn paste_to(id: &str, p: &Value) -> Option<Descriptor> {
-    // The descriptor has no field for where the copy lands: a paste that keeps its origin (the Edit menu's, in a
-    // view of a part of the canvas) would replay centred, so it is not exported as a plain Paste.
-    if p.get("keepPosition").and_then(Value::as_bool) == Some(true) {
+    if paste_keeps_position(id, p) {
         return None;
     }
     let mut d = desc("null");
