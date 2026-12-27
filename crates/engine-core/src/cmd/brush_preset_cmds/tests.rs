@@ -116,6 +116,20 @@ fn a_deleted_preset_that_was_not_followed_is_reported_gone() {
     assert_eq!(s.tools.followed_presets.iter().find(|f| f.noted.0 == "A2").and_then(|f| f.now.clone()), Some(("A1".into(), 0)), "the rename follows");
 }
 
+/// A namesake added before the shell read the list again: the preset that was there first, which nobody followed, keeps
+/// its selection through a rename and does not hand it to the new one.
+#[test]
+fn a_namesake_added_before_a_rename_does_not_take_the_selection() {
+    let mut s = with_groups();
+    s.tools.followed_presets.clear();
+    let twin = s.tools.presets.iter().find(|p| p.name == "A1").expect("A1").clone();
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(twin);
+    s.execute("brush.presets.rename", json!({"name": "A1", "newName": "Graphite"})).unwrap();
+    let now = |name: &str, nth: usize| s.tools.followed_presets.iter().find(|f| f.noted == (name.to_string(), nth)).and_then(|f| f.now.clone());
+    assert_eq!(now("A1", 0), Some(("Graphite".into(), 0)), "the first A1 was renamed");
+    assert_eq!(now("A1", 1), Some(("A1".into(), 0)), "the new one is the only A1 left");
+}
+
 #[test]
 fn bad_params_fail_without_changes() {
     let mut s = with_groups();

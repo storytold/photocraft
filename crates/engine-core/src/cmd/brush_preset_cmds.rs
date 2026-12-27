@@ -128,22 +128,66 @@ pub fn addressed(s: &Session, p: &Value, k: &str, nth_key: &str, cmd: &str) -> R
 /// The tip source of each preset in `refs` (a name and occurrence), which stays with the preset while the library is
 /// edited; `None` for a name only one preset has, which finds it by itself.
 fn shared_sources(s: &mut Session, refs: &[(String, usize)]) -> Vec<Option<u64>> {
-    if !refs.iter().any(|(name, _)| nth_index(&s.tools.presets, name, 1).is_some()) {
+    // The library is indexed once, so many followed presets cost one pass over it each, not one scan per preset.
+    let names = NameIndex::new(&s.tools.presets);
+    if !refs.iter().any(|(name, _)| names.nth(name, 1).is_some()) {
         return vec![None; refs.len()];
     }
+    // Making the library unique keeps its order, so the indices still hold.
     let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
     refs.iter()
         .map(|(name, nth)| {
-            nth_index(lib, name, 1)?;
-            lib.get(nth_index(lib, name, *nth)?).map(|p| p.brush.tip.source())
+            names.nth(name, 1)?;
+            lib.get(names.nth(name, *nth)?).map(|p| p.brush.tip.source())
         })
         .collect()
 }
 
-/// The name and occurrence of the preset whose tip has `source`.
-fn find_source(presets: &[BrushPreset], source: u64) -> Option<(String, usize)> {
-    let i = presets.iter().position(|p| p.brush.tip.source() == source)?;
-    Some((presets[i].name.clone(), occurrence_of(presets, i)))
+/// Where the presets of each name (ignoring ASCII case) are in the library, in order: [`nth_index`] for many lookups.
+struct NameIndex(std::collections::HashMap<String, Vec<usize>>);
+
+impl NameIndex {
+    fn new(presets: &[BrushPreset]) -> Self {
+        let mut at: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+        for (i, p) in presets.iter().enumerate() {
+            at.entry(p.name.to_ascii_lowercase()).or_default().push(i);
+        }
+        Self(at)
+    }
+
+    /// Where the `nth` preset called `name` is, as [`nth_index`] finds it.
+    fn nth(&self, name: &str, nth: usize) -> Option<usize> {
+        self.0.get(&name.to_ascii_lowercase())?.get(nth).copied()
+    }
+}
+
+/// Where the presets with each tip source are in the library, with each one's name and occurrence: [`Self::find`] for
+/// many lookups.
+struct SourceIndex<'a> {
+    presets: &'a [BrushPreset],
+    at: std::collections::HashMap<u64, usize>,
+    occurrence: Vec<usize>,
+}
+
+impl<'a> SourceIndex<'a> {
+    fn new(presets: &'a [BrushPreset]) -> Self {
+        let mut at = std::collections::HashMap::new();
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut occurrence = Vec::with_capacity(presets.len());
+        for (i, p) in presets.iter().enumerate() {
+            at.entry(p.brush.tip.source()).or_insert(i);
+            let count = seen.entry(p.name.to_ascii_lowercase()).or_default();
+            occurrence.push(*count);
+            *count += 1;
+        }
+        Self { presets, at, occurrence }
+    }
+
+    /// The name and occurrence of the preset whose tip has `source`.
+    fn find(&self, source: u64) -> Option<(String, usize)> {
+        let i = *self.at.get(&source)?;
+        Some((self.presets[i].name.clone(), self.occurrence[i]))
+    }
 }
 
 /// Has the shell follow each preset whose lower-case name is in `names` through the preset store's merge, not only the
@@ -178,22 +222,23 @@ pub(crate) fn noted_sources(s: &mut Session) -> Vec<Option<u64>> {
     }
     // Cloning the library gives the tips fresh sources, so it is made unique first.
     let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
-    noted.into_iter().map(|n| n.and_then(|(name, nth)| nth_index(lib, &name, nth)).map(|i| lib[i].brush.tip.source())).collect()
+    let names = NameIndex::new(lib);
+    noted.into_iter().map(|n| n.and_then(|(name, nth)| names.nth(&name, nth)).map(|i| lib[i].brush.tip.source())).collect()
 }
 
 /// Point what [`noted_sources`] looked up at where those presets are now, and forget the ones that are gone.
 pub(crate) fn follow_noted(s: &mut Session, sources: Vec<Option<u64>>) {
-    let presets = &s.tools.presets;
+    let located = SourceIndex::new(&s.tools.presets);
     let mut sources = sources.into_iter();
     s.tools.tool_presets.retain_mut(|(_, name, nth)| {
         let Some(source) = sources.next().flatten() else { return true };
-        let Some(now) = find_source(presets, source) else { return false };
+        let Some(now) = located.find(source) else { return false };
         (*name, *nth) = now;
         true
     });
     for (followed, source) in s.tools.followed_presets.iter_mut().zip(sources) {
         if let Some(source) = source {
-            followed.now = find_source(presets, source);
+            followed.now = located.find(source);
         }
     }
 }
@@ -205,6 +250,7 @@ pub(crate) fn follow_noted(s: &mut Session, sources: Vec<Option<u64>>) {
 /// The presets set aside for the other tools ([`crate::ToolState::tool_presets`]) and the ones the shell follows
 /// ([`crate::ToolState::followed_presets`]) follow the same way.
 pub fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
+    follow_shared_names(s);
     let mut refs: Vec<(String, usize)> = s.tools.tool_presets.iter().map(|(_, name, nth)| (name.clone(), *nth)).collect();
     let tools: Vec<String> = s.tools.tool_presets.iter().map(|(tool, ..)| tool.clone()).collect();
     // The edit can forget a followed preset or add one at the end, so each source keeps its place in the list.
@@ -216,20 +262,38 @@ pub fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) ->
     let sources = shared_sources(s, &refs);
     let result = preserve_current(s, edit);
     let (tool_sources, followed_sources) = sources.split_at(tools.len());
-    let presets = &s.tools.presets;
+    let located = SourceIndex::new(&s.tools.presets);
     s.tools.tool_presets.retain_mut(|(tool, name, nth)| {
         let Some(source) = tools.iter().zip(tool_sources).find(|(t, _)| *t == tool).and_then(|(_, source)| *source) else { return true };
-        let Some(now) = find_source(presets, source) else { return false };
+        let Some(now) = located.find(source) else { return false };
         (*name, *nth) = now;
         true
     });
     for (at, source) in places.into_iter().zip(followed_sources) {
         if let Some((followed, source)) = s.tools.followed_presets.get_mut(at).zip(*source) {
-            followed.now = find_source(presets, source);
+            followed.now = located.find(source);
         }
     }
     forget_unfollowed_removals(s, listed, &tracked);
     result
+}
+
+/// Has the shell follow every preset that shares its name with another before an edit. A command that adds a namesake
+/// (Define Brush Preset, an import) can run before the shell has read the list again, and an edit then moves the
+/// occurrences of the presets with that name: a view's selection of the first of them, which nobody followed, would
+/// name the new one afterwards. A name only one preset has needs no following here (`follow_rename` and
+/// `forget_unfollowed_removals` cover it), so a library without shared names stays untouched.
+fn follow_shared_names(s: &mut Session) {
+    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for p in s.tools.presets.iter() {
+        *count.entry(p.name.to_ascii_lowercase()).or_default() += 1;
+    }
+    count.retain(|_, n| *n > 1);
+    if count.is_empty() {
+        return;
+    }
+    let names: std::collections::HashSet<String> = count.into_keys().collect();
+    follow_named(s, &names);
 }
 
 /// Every preset of the library by its name and which of that name it is, in library order.
