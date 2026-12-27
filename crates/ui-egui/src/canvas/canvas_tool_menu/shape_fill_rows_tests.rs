@@ -28,8 +28,9 @@ const STYLE_ROWS: [&str; 4] = ["Copy Fill", "Copy Complete Stroke", "Paste Fill"
 /// `tool` draws a shape from `from` to `to` (document points) with the tool's Fill set to
 /// `rgb`, with no stroke; its new shape layer is active. Returns that layer.
 fn draw(app: &mut PhotocraftApp, tool: Tool, rgb: [f32; 3], from: [f64; 2], to: [f64; 2]) -> LayerId {
-    app.ui.tool = tool;
+    crate::tool_memory::set_tool_and_sync_stroke(app, tool);
     app.ui.tool_options.shape_mode = VectorMode::Shape;
+    app.ui.tool_options.stroke_width = 0.0;
     app.ui.tool_options.shape_fill_color = [rgb[0], rgb[1], rgb[2], 1.0];
     // What the canvas commits on release: the drag's box, or the Line from its press to its release.
     let weight = f64::from(app.ui.tool_options.line_weight);
@@ -45,6 +46,8 @@ fn draw(app: &mut PhotocraftApp, tool: Tool, rgb: [f32; 3], from: [f64; 2], to: 
     crate::vector_ui::shapes::finish_drag(app, crate::vector_ui::kind_of(tool), &geometry, Mods::default());
     let id = app.session.active().unwrap().active_layer.unwrap();
     assert!(fill_of(app, id).is_some(), "{tool:?} drew a filled shape layer");
+    let LayerContent::Shape(shape) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("{tool:?} drew no shape layer") };
+    assert!(shape.stroke.is_none(), "{tool:?} drew a shape without a stroke");
     id
 }
 
