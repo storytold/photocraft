@@ -149,7 +149,6 @@ fn same_document_paste_centres_on_the_active_selection() {
     rect(&mut s, [200, 150, 60, 40]);
     assert_eq!(paste(&mut s), Rect::from_xywh(-20, 136, 75, 27));
     // So does a shape, whose own pixels end at the canvas: 30 of its 80 px width show.
-    s.execute("select.deselect", json!({})).unwrap();
     s.execute("shape.create", json!({"kind": "rect", "rect": [-50, 10, 80, 20], "fill": "#ff0000"})).unwrap();
     s.execute("edit.copy", json!({})).unwrap();
     assert_eq!(paste(&mut s), Rect::from_xywh(160, 140, 80, 20));
