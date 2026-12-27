@@ -38,6 +38,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
     ("filter.noise.dustAndScratches", "radius"),
     ("filter.noise.dustAndScratches", "threshold"),
+    // Median scripts use the nearest radius the dialog accepts (#30816).
+    ("filter.noise.median", "radius"),
     // A scripted Wave past the dialog's range runs with the closest allowed value (#32483).
     ("filter.distort.wave", "generators"),
     ("filter.distort.wave", "wavelengthMin"),

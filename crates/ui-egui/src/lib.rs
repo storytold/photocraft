@@ -1390,6 +1390,8 @@ mod live_retouch_tests;
 #[cfg(test)]
 mod lock_layers_shortcut_tests;
 #[cfg(test)]
+mod paragraph_styles_multi_select_tests;
+#[cfg(test)]
 mod pencil_field_range_alerts_tests;
 #[cfg(test)]
 mod pencil_smoothing_options_tests;
@@ -1421,6 +1423,8 @@ mod pixel_aspect_tests;
 mod edit_clear_targeted_path_tests;
 #[cfg(test)]
 mod edit_copy_empty_area_tests;
+#[cfg(test)]
+mod edit_paste_centre_tests;
 #[cfg(test)]
 mod edit_paste_no_document_tests;
 #[cfg(test)]

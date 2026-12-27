@@ -2119,6 +2119,8 @@ mod extrude_level_height_tests;
 #[cfg(test)]
 mod extrude_side_shade_tests;
 #[cfg(test)]
+mod filter_gallery_glowing_edges_transparency_tests;
+#[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
 mod filter_gallery_grain_sprinkles_tests;
