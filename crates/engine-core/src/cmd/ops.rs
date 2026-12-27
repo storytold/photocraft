@@ -70,6 +70,7 @@ fn move_to_front_or_back(doc: &mut Document, id: LayerId, dir: i32) -> Result<()
 pub(crate) fn arrange_moves_nothing(s: &Session, p: &Value, delta: i32) -> bool {
     let (Some(d), Ok(block)) = (s.active(), arranged_layers(s, p)) else { return false };
     match (block.as_slice(), delta) {
+        (&[_, _, ..], -1) if block_at_bottom(&d.doc, &block) => true,
         (&[id], i32::MAX | i32::MIN) => front_or_back_at_end(&d.doc, id, delta.signum()),
         (&[id], _) => arrange_at_end(&d.doc, id, delta.signum()),
         (_, i32::MIN) => holds_lowest_layer(&d.doc, &block),
@@ -166,6 +167,7 @@ fn arrange_block(doc: &mut Document, block: &[LayerId], delta: i32) -> Result<()
         i32::MAX => put_at_end(doc, block, true)?,
         i32::MIN if holds_lowest_layer(doc, block) => return Err(EngineError::Other(ALREADY_THERE.into())),
         i32::MIN => put_at_end(doc, block, false)?,
+        -1 if block_at_bottom(doc, block) => return Err(EngineError::Other(ALREADY_THERE.into())),
         1.. => {
             if is_top_layer(doc, top) {
                 return Err(EngineError::Other(CANNOT_MOVE.into()));
@@ -216,6 +218,11 @@ fn holds_lowest_layer(doc: &Document, block: &[LayerId]) -> bool {
         None => Some(&doc.layers[..]),
     };
     siblings.and_then(|list| list.get(lowest_place(doc, group))).is_some_and(|lowest| block.contains(&lowest.id))
+}
+
+/// Send Backward still gathers a selection with gaps, even if its first layer cannot move.
+fn block_at_bottom(doc: &Document, block: &[LayerId]) -> bool {
+    doc.layers.iter().skip(lowest_place(doc, None)).take(block.len()).map(|layer| layer.id).eq(block.iter().copied())
 }
 
 /// The lowest index a layer can have in `group` or in the document, where the Background stays below it.

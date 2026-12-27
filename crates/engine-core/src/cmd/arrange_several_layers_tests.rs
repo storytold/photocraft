@@ -89,7 +89,6 @@ fn the_selected_layers_move_as_one_block() {
         (["C", "G1"], "bringForward", "E D Grp{ G1 C G2 } B A Background"),
         // Together already: the order stays.
         (["D", "E"], "bringToFront", STACK),
-        (["A", "B"], "sendBackward", STACK),
         // Both in one group: they stay in it.
         (["G1", "G2"], "bringToFront", STACK),
     ] {
@@ -116,6 +115,20 @@ fn a_block_that_cannot_move_adds_no_history_state() {
     choose(&mut s, &["E"]);
     assert_eq!(arrange(&mut s, "bringToFront"), json!({"moved": false}));
     assert_eq!((rows(&s).as_str(), states(&s)), (STACK, before));
+}
+
+#[test]
+fn send_backward_skips_a_block_already_at_the_bottom() {
+    for select in [["A", "B"], ["B", "A"]] {
+        let mut s = stack(&select);
+        let selected = s.active().unwrap().selected_layers.clone();
+        let before = states(&s);
+        arrange(&mut s, "sendBackward");
+        assert_eq!(states(&s), before, "no empty undo step for {select:?}");
+        assert_eq!(rows(&s), STACK);
+        assert_eq!(s.active().unwrap().selected_layers, selected);
+        assert!(crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})));
+    }
 }
 
 #[test]
