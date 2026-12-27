@@ -30,7 +30,9 @@ fn rgb_8_has_it_on_indexed_color_and_color_table_only() {
 
 #[test]
 fn flat_grayscale_8_has_it_on_bitmap_duotone_and_color_table_but_not_indexed_color() {
-    assert_eq!(dotted(&app("gray", 8)), ["bitmap", "duotone", "colorTable"]);
+    // Indexed Color still opens its dialog from a flat Grayscale 8 document at this head, so it keeps the ellipsis
+    // too; the change that converts it at once should drop it from this list.
+    assert_eq!(dotted(&app("gray", 8)), ["bitmap", "duotone", "indexedColor", "colorTable"]);
 }
 
 #[test]

@@ -255,14 +255,14 @@ fn decorate(row: &mut Row) {
 }
 
 /// Whether the Image › Mode entry `id` opens a dialog in the active document, as the reference application's does (#30419).
-/// Only the measured states: RGB 8 asks for Indexed Color; Grayscale 8 for Bitmap and Duotone, and for Indexed Color
-/// only while it still opens its dialog (a document with more than one layer); Duotone for Bitmap and Duotone. The
-/// others keep their plain label, as do the states not measured. Color Table carries its ellipsis in the catalogue.
+/// Only the measured states: RGB 8 and Grayscale 8 ask for Indexed Color (the filter dialog opens for both, whatever
+/// the layer count); Grayscale 8 for Bitmap and Duotone; Duotone for Bitmap and Duotone. The others keep their plain
+/// label, as do the states not measured. Color Table carries its ellipsis in the catalogue.
 fn image_mode_opens_dialog(doc: &photocraft_doc::Document, id: &str) -> bool {
     use photocraft_color::{ColorMode, SampleType};
     let u8 = doc.depth == SampleType::U8;
     match id {
-        "image.mode.indexedColor" => u8 && (doc.mode == ColorMode::Rgb || (doc.mode == ColorMode::Grayscale && doc.layers.len() > 1)),
+        "image.mode.indexedColor" => u8 && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale),
         "image.mode.bitmap" | "image.mode.duotone" => (u8 && doc.mode == ColorMode::Grayscale) || doc.mode == ColorMode::Duotone,
         _ => false,
     }
