@@ -928,7 +928,8 @@ pub fn paragraph_style_at(t: &TextLayer, at: usize) -> ParagraphStyle {
     style
 }
 
-/// Applies `f` to every paragraph touching bytes `a..b` (paragraph runs follow paragraphs).
+/// Applies `f` to every paragraph touching bytes `a..b` (paragraph runs follow paragraphs). A touched paragraph is
+/// restyled as a whole from the style at its start; the other paragraphs keep their runs.
 pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut ParagraphStyle)) {
     let old = t.paragraph_runs();
     let starts: Vec<usize> = old
@@ -952,6 +953,19 @@ pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut P
             whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || terminal_empty || (pr.end == t.text.len() && !trailing_break)));
         if touches {
             f(&mut st);
+        } else if !terminal_empty {
+            // An untouched paragraph keeps the runs it has, also when they differ inside it.
+            let mut kept = false;
+            for (r, s) in old.iter().zip(&starts) {
+                let (from, to) = ((*s).max(pr.start), (s + r.len).min(pr.end));
+                if from < to {
+                    push_merge(&mut out, to - from, r.style.clone());
+                    kept = true;
+                }
+            }
+            if kept {
+                continue;
+            }
         }
         if terminal_empty && trailing_break {
             // This paragraph has no bytes but must retain its own style for the
@@ -2160,7 +2174,9 @@ fn copied_attributes(src: &TextLayer, p: &Value) -> (CharStyle, Value) {
             break;
         }
     }
-    (style, pasted_paragraph(&paragraph_style_at(src, at)))
+    // The paragraph is shown with the style at its start, whichever of its runs holds the first copied character.
+    let paragraph_start = photocraft_text::layout::split_paragraphs(&src.text).into_iter().find(|pr| pr.start <= at && at < pr.end).map_or(at, |pr| pr.start);
+    (style, pasted_paragraph(&paragraph_style_at(src, paragraph_start)))
 }
 
 /// Whether `range` is an explicit empty range: a bare caret.
@@ -2191,16 +2207,40 @@ fn paragraph_to_paste(copied: Option<Value>, p: &Value) -> Option<Value> {
 /// is in one layer.
 const CARET_IN_ONE_LAYER: &str = "an empty `range` is a caret in one layer: give `layer`, not `layers`";
 
-/// Whether a caret or range paste of `paragraph` over bytes `a..b` changes any paragraph of `t`. The probe copies the
-/// text and the paragraph runs only, which is all `style_paragraphs` reads, so it sees what that edit would do to every
-/// run of a touched paragraph.
+/// The styles each paragraph of `t` shows, in order: those of the runs inside it (neighbours of one style as one), or
+/// the style at its start when it has no bytes. Unlike the stored run lists, this does not tell apart a layer whose
+/// neighbouring runs of one style are split (a PSD import) or lack the empty final run from one that has them merged.
+fn paragraph_styles(t: &TextLayer) -> Vec<Vec<ParagraphStyle>> {
+    let runs = t.paragraph_runs();
+    photocraft_text::layout::split_paragraphs(&t.text)
+        .into_iter()
+        .map(|pr| {
+            let mut styles: Vec<ParagraphStyle> = Vec::new();
+            let mut at = 0usize;
+            for r in &runs {
+                let (s, e) = (at, at.saturating_add(r.len));
+                at = e;
+                if r.len > 0 && s < pr.end && e > pr.start && styles.last() != Some(&r.style) {
+                    styles.push(r.style.clone());
+                }
+            }
+            if styles.is_empty() {
+                styles.push(paragraph_style_at(t, pr.start));
+            }
+            styles
+        })
+        .collect()
+}
+
+/// Whether a caret or range paste of `paragraph` over bytes `a..b` changes the style of any paragraph of `t`, in any
+/// run of it. The probe copies the text and the paragraph runs only, which is all `style_paragraphs` reads.
 fn paragraphs_change(t: &TextLayer, (a, b): (usize, usize), paragraph: &Value) -> bool {
     let mut probe = TextLayer { text: t.text.clone(), paragraphs: t.paragraphs.clone(), ..Default::default() };
-    let before = probe.paragraph_runs();
+    let before = paragraph_styles(&probe);
     style_paragraphs(&mut probe, a, b, &|st| {
         apply_para_props(st, paragraph);
     });
-    probe.paragraph_runs() != before
+    paragraph_styles(&probe) != before
 }
 
 /// The `check_params` refusals of `type.pasteTextAttributes` that need the document: a `fromLayer` that is not a type

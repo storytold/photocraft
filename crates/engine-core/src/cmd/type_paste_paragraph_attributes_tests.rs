@@ -86,21 +86,60 @@ fn copied_paragraph_attributes_go_to_every_paragraph_the_range_touches() {
     assert_eq!(entries(&s), before + 1, "a range over paragraphs that have the attributes records no edit");
     s.execute("edit.undo", json!({})).unwrap();
 
-    // A caret in a paragraph whose runs differ is not skipped because the run at the caret has the attributes: the
-    // edit styles the whole paragraph.
-    let two_runs = create(&mut s, "AB");
+    // Deleting a line break through `type.edit` leaves one paragraph with two runs. A caret in it is not skipped because
+    // the run at the caret has the attributes: the edit styles the whole paragraph.
     let centred = ParagraphStyle { align: TextAlign::Center, ..ParagraphStyle::default() };
-    {
-        let Some(LayerContent::Text(t)) = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(LayerId(two_runs)).map(|l| &mut l.content)
-        else {
-            panic!("type layer")
-        };
-        t.paragraphs = vec![ParagraphRun { len: 1, style: ParagraphStyle::default() }, ParagraphRun { len: 1, style: centred.clone() }];
-    }
+    let joined = |s: &mut Session, text: &str, aligns: &[(&str, u64, u64)]| {
+        let id = create(s, text);
+        for (align, from, to) in aligns {
+            s.execute("type.setStyle", json!({"layer": id, "range": [from, to], "align": align})).unwrap();
+        }
+        s.execute("type.edit", json!({"layer": id, "replace": {"start": 1, "end": 2, "text": ""}})).unwrap();
+        id
+    };
+    let two_runs = joined(&mut s, "A\nB", &[("center", 2, 3)]);
+    assert_eq!(paragraph_style_at(&text(&s, two_runs), 0), ParagraphStyle::default(), "the first run keeps its style");
+    assert_eq!(paragraph_style_at(&text(&s, two_runs), 1), centred);
     let before = entries(&s);
     s.execute(CMD, json!({"layer": two_runs, "range": [1, 1], "paragraph": center})).unwrap();
     assert_eq!(entries(&s), before + 1);
     assert_eq!(paragraph_style_at(&text(&s, two_runs), 0), centred);
+
+    // Only the touched paragraphs are compared and rewritten: "AB" (left, right) and "C" (centre) after the deletion.
+    let mixed = joined(&mut s, "A\nB\nC", &[("right", 2, 4), ("center", 4, 5)]);
+    let right = ParagraphStyle { align: TextAlign::Right, ..ParagraphStyle::default() };
+    let before = entries(&s);
+    s.execute(CMD, json!({"layer": mixed, "range": [3, 3], "paragraph": center})).unwrap();
+    assert_eq!(entries(&s), before, "the caret's paragraph has the attributes already, whatever the other paragraphs hold");
+    s.execute(CMD, json!({"layer": mixed, "range": [3, 3], "paragraph": {"align": "right"}})).unwrap();
+    assert_eq!(entries(&s), before + 1);
+    let t = text(&s, mixed);
+    assert_eq!(
+        [0, 1, 3].map(|at| paragraph_style_at(&t, at)),
+        [ParagraphStyle::default(), right.clone(), right.clone()],
+        "the untouched paragraph keeps its runs"
+    );
+
+    // The copied paragraph is the one the first copied character is in, read at its start.
+    let source_mixed = joined(&mut s, "A\nB", &[("center", 2, 3)]);
+    let right_target = create(&mut s, "X");
+    s.execute("type.setStyle", json!({"layer": right_target, "align": "right"})).unwrap();
+    s.execute(CMD, json!({"layer": right_target, "range": [0, 1], "fromLayer": source_mixed, "fromRange": [1, 2]})).unwrap();
+    assert_eq!(paragraph_style_at(&text(&s, right_target), 0), ParagraphStyle::default());
+
+    // Neighbouring runs of one style, as a PSD import stores them, do not make a paste that changes nothing an edit.
+    let split = create(&mut s, "AB");
+    {
+        let Some(LayerContent::Text(t)) = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(LayerId(split)).map(|l| &mut l.content) else {
+            panic!("type layer")
+        };
+        t.paragraphs = vec![ParagraphRun { len: 1, style: ParagraphStyle::default() }, ParagraphRun { len: 1, style: ParagraphStyle::default() }];
+    }
+    let before = entries(&s);
+    for range in [[0, 2], [1, 1]] {
+        s.execute(CMD, json!({"layer": split, "range": range, "paragraph": {"align": "left"}})).unwrap();
+    }
+    assert_eq!(entries(&s), before);
 
     // A caret over `layers` and a `fromLayer` that is not a type layer are refused before the command runs (so before
     // a floating selection drops), by the parameter check.
