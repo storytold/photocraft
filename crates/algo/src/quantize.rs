@@ -641,17 +641,93 @@ impl HalftoneShape {
     }
 }
 
-/// Spot function in 0..=1 for a position (u, v) in -1..1 within a halftone cell.
-fn spot(shape: HalftoneShape, u: f32, v: f32) -> f32 {
-    let s = match shape {
-        HalftoneShape::Round => 1.0 - (u * u + v * v) / 2.0,
-        HalftoneShape::Ellipse => 1.0 - (u * u + 0.6 * v * v) / 1.6,
-        HalftoneShape::Line => 1.0 - v.abs(),
-        HalftoneShape::Square => 1.0 - u.abs().max(v.abs()),
-        HalftoneShape::Diamond => 1.0 - (u.abs() + v.abs()) / 2.0,
-        HalftoneShape::Cross => 1.0 - u.abs().min(v.abs()),
-    };
-    s.clamp(0.0, 1.0)
+/// Spot function for a position (u, v) in -1..1 within a halftone cell (u runs right, v down):
+/// pixels turn white in order of falling value, so white grows from the cell centre and the ink
+/// dot shrinks towards the cell corners, as the reference application's screen does (#28982).
+/// These are the predefined spot functions of the PostScript Language Reference (3rd edition,
+/// section 7.4.3), named by the ink dot as the Halftone Screen dialog names them: its Square is
+/// PostScript's Cross (white grows as a cross, the ink left over is square) and its Cross is
+/// PostScript's Square.
+fn spot(shape: HalftoneShape, u: f64, v: f64) -> f64 {
+    let (a, b) = (u.abs(), v.abs());
+    // A white circle in the shadows, a checkerboard at mid grey, a round ink dot in the highlights.
+    let euclid = |a: f64, b: f64| if a + b <= 1.0 { 1.0 - (a * a + b * b) } else { (a - 1.0).powi(2) + (b - 1.0).powi(2) - 1.0 };
+    match shape {
+        HalftoneShape::Round => euclid(a, b),
+        HalftoneShape::Ellipse => {
+            // Wider than tall: it joins left-right before top-bottom.
+            let w = 3.0 * a + 4.0 * b - 3.0;
+            if w < 0.0 {
+                1.0 - (a * a + (b / 0.75).powi(2)) / 4.0
+            } else if w > 1.0 {
+                ((1.0 - a).powi(2) + ((1.0 - b) / 0.75).powi(2)) / 4.0 - 1.0
+            } else {
+                0.5 - w
+            }
+        }
+        HalftoneShape::Line => -b,
+        HalftoneShape::Square => -a.min(b),
+        HalftoneShape::Diamond => {
+            // A circle in the shadows, then a diamond that reaches left-right first.
+            if a + b <= 0.75 {
+                1.0 - (a * a + b * b)
+            } else if a + b <= 1.23 {
+                1.0 - (b + 0.85 * a)
+            } else {
+                euclid(a, b)
+            }
+        }
+        HalftoneShape::Cross => -a.max(b),
+    }
+}
+
+/// Largest whole-pixel cell that gets its own threshold per pixel ([`cell_thresholds`]).
+const MAX_THRESHOLD_CELL: usize = 512;
+
+/// The thresholds of an `n` x `n` pixel cell, row-major: the pixel that turns white `k`-th
+/// (from 0) is white from gray `(k + 0.5) / n²` up. Every pixel of a cell has one fixed threshold,
+/// so a flat gray `g` gives `g` times `n²` white pixels, rounded (measured: 32, 64, 129, 193 and
+/// 225 of 256 at 8-bit grays 32, 64, 128, 192 and 224), and more white never at a lighter gray.
+/// Pixels whose spot values tie (Line's rows, the rings of Square and Cross, mirror images)
+/// whiten in a fixed order: as if the cell centre sat a hair up and left of its middle, so of
+/// two mirror pixels the upper or left one comes first (Square's first white is then one row
+/// and one column, a cross that reaches the neighbouring cells), and a hash of the position
+/// orders what still ties, which leaves the noisy edge the reference shows.
+///
+/// `turns` is the screen angle in quarter turns clockwise (90°, 180°, 270°): the cell is turned
+/// the way the rotated screen of the other angles lays it on the pixels.
+fn cell_thresholds(shape: HalftoneShape, n: usize, turns: usize) -> Vec<f32> {
+    const NUDGE: f64 = 1e-6;
+    let at = |i: usize| (i as f64 + 0.5) / n as f64 * 2.0 - 1.0;
+    let count = n * n;
+    let mut keys: Vec<(f64, f64, f32, usize)> = (0..count)
+        .map(|k| {
+            let (u, v) = (at(k % n), at(k / n));
+            (spot(shape, u, v), spot(shape, u + NUDGE, v + NUDGE), hash01(k % n, k / n, 13), k)
+        })
+        .collect();
+    keys.sort_by(|p, q| q.0.total_cmp(&p.0).then(q.1.total_cmp(&p.1)).then(p.2.total_cmp(&q.2)).then(p.3.cmp(&q.3)));
+    let mut screen = vec![1.0; count];
+    for (rank, &(_, _, _, k)) in keys.iter().enumerate() {
+        if let Some(t) = screen.get_mut(k) {
+            *t = ((rank as f64 + 0.5) / count as f64) as f32;
+        }
+    }
+    // The screen pixel (u, v) that the cell's pixel (x, y) shows: the rotation u = x cos + y sin,
+    // v = -x sin + y cos of the other angles, at a quarter turn.
+    let flip = |i: usize| n - 1 - i;
+    (0..count)
+        .map(|k| {
+            let (x, y) = (k % n, k / n);
+            let (u, v) = match turns % 4 {
+                0 => (x, y),
+                1 => (y, flip(x)),
+                2 => (flip(x), flip(y)),
+                _ => (flip(y), x),
+            };
+            screen.get(v * n + u).copied().unwrap_or(1.0)
+        })
+        .collect()
 }
 
 /// Converts gray values (0..=1, row-major `w` wide) to 0/1 in place.
@@ -679,13 +755,19 @@ enum StripKind<'a> {
         /// Peak-to-peak noise added to the grays before diffusing; 0 is plain Floyd–Steinberg.
         grain: f32,
     },
+    /// A whole-pixel cell at a multiple of 90°: one threshold per pixel of the `n` x `n` cell,
+    /// tiled from the image's top-left corner.
+    HalftoneCell {
+        n: usize,
+        thresholds: Vec<f32>,
+    },
     /// The spot function's values over a cell, sorted (its CDF ranks coverage by tone).
     Halftone {
         cell: f32,
         sin: f32,
         cos: f32,
         shape: HalftoneShape,
-        table: Vec<f32>,
+        table: Vec<f64>,
     },
     /// Custom Pattern's threshold map, `mw` x `mh`, tiled from the top-left corner.
     Custom {
@@ -703,12 +785,20 @@ impl<'a> BitmapStrips<'a> {
             BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new(), grain: 0.0 },
             BitmapMethod::GrainDiffusion => StripKind::Diffusion { errs: Vec::new(), grain: DIFFUSION_GRAIN },
             BitmapMethod::Halftone { cell, angle, shape } => {
-                let (sin, cos) = angle.to_radians().sin_cos();
-                // Rank the spot function over the cell so coverage is proportional to the tone.
-                let mut table: Vec<f32> =
-                    (0..32 * 32).map(|k| spot(shape, ((k % 32) as f32 + 0.5) / 16.0 - 1.0, ((k / 32) as f32 + 0.5) / 16.0 - 1.0)).collect();
-                table.sort_by(f32::total_cmp);
-                StripKind::Halftone { cell: cell.max(2.0), sin, cos, shape, table }
+                let cell = cell.max(2.0);
+                let n = cell.round();
+                if angle.rem_euclid(90.0) == 0.0 && (cell - n).abs() <= 1e-4 && n <= MAX_THRESHOLD_CELL as f32 {
+                    let n = n as usize;
+                    let turns = (angle.rem_euclid(360.0) / 90.0) as usize;
+                    StripKind::HalftoneCell { n, thresholds: cell_thresholds(shape, n, turns) }
+                } else {
+                    let (sin, cos) = angle.to_radians().sin_cos();
+                    // Rank the spot function over the cell so coverage is proportional to the tone.
+                    let at = |i: usize| (i as f64 + 0.5) / 16.0 - 1.0;
+                    let mut table: Vec<f64> = (0..32 * 32).map(|k| spot(shape, at(k % 32), at(k / 32))).collect();
+                    table.sort_by(f64::total_cmp);
+                    StripKind::Halftone { cell, sin, cos, shape, table }
+                }
             }
         };
         Self { w, kind, y: 0 }
@@ -769,9 +859,20 @@ impl<'a> BitmapStrips<'a> {
                     rest = tail;
                 }
             }
+            StripKind::HalftoneCell { n, thresholds } => {
+                let (n, thresholds) = (*n, &*thresholds);
+                crate::par::chunks_mut(gray, w, par, |r, row| {
+                    let base = (y0 + r) % n * n;
+                    let cell_row = thresholds.get(base..base + n).unwrap_or_default();
+                    for (v, t) in row.iter_mut().zip(cell_row.iter().cycle()) {
+                        *v = if *v < *t { 0.0 } else { 1.0 };
+                    }
+                });
+            }
             StripKind::Halftone { cell, sin, cos, shape, table } => {
                 let (cell, s, c, shape, table) = (*cell, *sin, *cos, *shape, &*table);
-                let cdf = |x: f32| table.partition_point(|t| *t < x) as f32 / table.len() as f32;
+                // The share of the cell that turns white before a spot value `x` (the highest first).
+                let cdf = |x: f64| (table.len() - table.partition_point(|t| *t <= x)) as f32 / table.len() as f32;
                 crate::par::chunks_mut(gray, w, par, |r, row| {
                     let y = (y0 + r) as f32 + 0.5;
                     for (x, v) in row.iter_mut().enumerate() {
@@ -780,7 +881,7 @@ impl<'a> BitmapStrips<'a> {
                         let u = (rx / cell).rem_euclid(1.0) * 2.0 - 1.0;
                         let vv = (ry / cell).rem_euclid(1.0) * 2.0 - 1.0;
                         // Pure white takes no ink, even where the sampled CDF reaches 1. Keep both comparisons eager.
-                        *v = if (cdf(spot(shape, u, vv)) >= *v) & (*v < 1.0) { 0.0 } else { 1.0 };
+                        *v = if (cdf(spot(shape, f64::from(u), f64::from(vv))) >= *v) & (*v < 1.0) { 0.0 } else { 1.0 };
                     }
                 });
             }
@@ -890,6 +991,9 @@ pub fn to_bitmap_custom(gray: &mut [f32], w: usize, map: &[f32], mw: usize, mh: 
 #[cfg(test)]
 #[path = "quantize_diffusion_noise_tests.rs"]
 mod diffusion_noise_tests;
+#[cfg(test)]
+#[path = "quantize_halftone_shape_tests.rs"]
+mod halftone_shape_tests;
 #[cfg(test)]
 #[path = "quantize_windows_table_tests.rs"]
 mod quantize_windows_table_tests;
