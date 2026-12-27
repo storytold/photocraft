@@ -88,6 +88,49 @@ fn check_footage_file(path: &str) -> Result<(), EngineError> {
     opened.map(drop).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
+/// Video Frames to Layers accepts both a single animation and a folder of images (#12158).
+/// The native pickers can ask for only one kind of path at a time.
+struct FramesSource(photocraft_doc::DocId);
+
+pub(crate) fn ask_frames_source(app: &mut PhotocraftApp) -> Result<Value, String> {
+    use craft::ui::dialog::{PromptChoice, StandardPrompt};
+    if cfg!(target_arch = "wasm32") {
+        return Err(tl!("Video Frames to Layers needs a local file or folder.").to_owned());
+    }
+    let prompt = StandardPrompt::custom(tl!("Import frames from a file or a folder of images?"))
+        .title(tl!("Video Frames to Layers"))
+        .button(PromptChoice::Proceed, tl!("Select File…"))
+        .button(PromptChoice::Alternate, tl!("Select Folder…"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .tag(FramesSource(app.active_doc_id()?));
+    crate::dialogs::alerts::open_prompt(app, prompt).map(opened).map_err(|_| "another question is already open".to_owned())
+}
+
+/// Keep the command and its warnings on the document that requested the picker, even after a tab switch.
+pub(crate) fn answer_frames_source(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
+    use craft::ui::dialog::PromptChoice;
+    let Some(FramesSource(doc)) = answer.take_tag::<FramesSource>() else { return false };
+    let import = move |app: &mut PhotocraftApp, path: String| {
+        app.with_document(doc, |app| {
+            let result = app.run("file.import.videoFramesToLayers", json!({"path": path}))?;
+            let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
+            crate::notices::footage_warnings(app, &result, &what);
+            Ok(result)
+        })
+    };
+    let picked = match answer.choice {
+        PromptChoice::Proceed => app.pick_file_filtered_with_path(&[], move |app, file| {
+            let PickedFile::Path(path) = file else { return Err(tl!("Video Frames to Layers needs a local file or folder.").to_owned()) };
+            check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
+            import(app, path)
+        }),
+        PromptChoice::Alternate => app.ask_folder(import),
+        _ => return true,
+    };
+    crate::dialogs::alerts::report(app, picked);
+    true
+}
+
 /// After a footage command: its warnings and the Timeline panel, when it worked.
 fn footage_imported(app: &mut PhotocraftApp, path: &str, result: Option<&Value>) {
     if let Some(value) = result {
