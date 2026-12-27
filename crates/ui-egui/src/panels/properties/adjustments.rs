@@ -151,7 +151,9 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str, mask_states
     let photo_filter = photo_filter_layer(app).is_some();
     let posterize = posterize_layer(app).map(|(_, current)| posterize_changed(app, current));
     let auto = auto_select(app.ctx());
-    let facts = (mask, vibrance.clone(), vibrance_resettable, photo_filter, posterize, auto, crate::i18n::current().code());
+    // The Levels rows are listed under the mask states, so their facts key the derived states too (#25709).
+    let levels = super::masks_flyout::levels_key(app);
+    let facts = (mask, vibrance.clone(), vibrance_resettable, photo_filter, posterize, auto, levels, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
         let mut states = (*mask_states()).clone();
         if vibrance.is_some() || photo_filter || posterize.is_some() {
