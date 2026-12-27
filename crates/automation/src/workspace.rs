@@ -259,7 +259,8 @@ impl AuthorizedWorkspace {
     /// Create or replace one file below the configured write root, crash-safely: the bytes go to
     /// a temporary file beside the target, which is synced and renamed over it (the same steps
     /// as [`photocraft_format::atomic_write`], through the directory capability). On failure
-    /// the previous file is untouched and the temporary file is removed.
+    /// the previous file is untouched, the temporary file is removed, and so are the parent
+    /// folders this call made, innermost first and only while empty ([`DirRemoval`]).
     ///
     /// Replacing a file carries its extended attributes — macOS Finder tags, Linux `user.*` —
     /// onto the file that takes its place (#7095), through the two open descriptors rather than
@@ -309,7 +310,12 @@ impl AuthorizedWorkspace {
         let parent = relative.parent().map(Path::to_path_buf).unwrap_or_default();
         // Only a folder that is absent is made: any other answer (a link out of the root, a file
         // in the way) is left for the open below to report as it always has.
+        // The folders this call makes are noted first and removed again, innermost first and
+        // only while empty, on every way out but a finished save. Declared before `cleanup` so
+        // the temporary file is gone before its folder is looked at.
+        let mut made = DirRemoval { root, dirs: Vec::new(), armed: true };
         if !parent.as_os_str().is_empty() && root.dir.open_dir(&parent).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            made.dirs = missing_dirs(&root.dir, &parent);
             ensure_export_dir(root, &parent).map_err(|e| file_error("mkdir", path, e))?;
         }
         let tmp = parent.join(photocraft_format::atomic::temp_name(&leaf));
@@ -342,6 +348,7 @@ impl AuthorizedWorkspace {
             return Err(file_error("write", path, e));
         }
         cleanup.armed = false;
+        made.armed = false;
         // Flush the directory entry (Unix); best effort, the new bytes are already in place.
         #[cfg(unix)]
         {
@@ -368,6 +375,61 @@ impl Drop for TempRemoval<'_> {
             let _ = remove_file_in(self.dir, self.path);
         }
     }
+}
+
+/// The folders of `relative` that do not exist yet below `dir`, outermost first: what
+/// [`ensure_export_dir`] is about to make. Once one component is absent every deeper one is.
+/// Any other answer for a component (a link, a file in the way, a read error) ends the list;
+/// the creation that follows reports it.
+fn missing_dirs(dir: &Dir, relative: &Path) -> Vec<PathBuf> {
+    let mut prefixes: Vec<&Path> = relative.ancestors().filter(|p| !p.as_os_str().is_empty()).collect();
+    prefixes.reverse();
+    let mut missing = Vec::new();
+    for prefix in prefixes {
+        if missing.is_empty() {
+            match dir.symlink_metadata(prefix) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => break,
+            }
+        }
+        missing.push(prefix.to_path_buf());
+    }
+    missing
+}
+
+/// Removes the folders a write made below the root when it fails after making them, innermost
+/// first. A folder is removed only while it is empty (`remove_dir` refuses any other), so
+/// something another writer put there since is never lost, and a folder already gone is
+/// skipped. Cleared (`armed`) once the file is in place.
+struct DirRemoval<'a> {
+    root: &'a RootCapability,
+    dirs: Vec<PathBuf>,
+    armed: bool,
+}
+
+impl Drop for DirRemoval<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            for dir in self.dirs.iter().rev() {
+                let _ = remove_dir_in(self.root, dir);
+            }
+        }
+    }
+}
+
+/// Remove the empty directory `name` relative to the write root. Through the capability
+/// wherever that works; below a Windows UNC root its `remove_dir` reports every directory
+/// missing (see [`is_unc_root`]), so there the removal runs on the canonical root path below
+/// the directory chain of its parent, pinned by held handles ([`pinned_directory_chain`]).
+fn remove_dir_in(root: &RootCapability, name: &Path) -> std::io::Result<()> {
+    let removed = root.dir.remove_dir(name);
+    #[cfg(windows)]
+    if removed.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) && is_unc_root(root) {
+        let _chain = pinned_directory_chain(root, name.parent().unwrap_or(Path::new("")))?;
+        return std::fs::remove_dir(below_root(root, name));
+    }
+    removed
 }
 
 /// Whether `name`'s extension is one of the formats PhotoCraft saves or exports. Only the

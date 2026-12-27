@@ -591,6 +591,28 @@ fn write_creates_missing_parent_folders_below_the_root_only() {
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing is created outside the root");
 }
 
+#[test]
+fn a_failed_write_removes_the_folders_it_made_and_keeps_the_others() {
+    let (inside, _, workspace) = roots("failed-write-folders");
+    std::fs::create_dir_all(inside.join("kept")).unwrap();
+    let mut full = |_: &mut dyn photocraft_format::atomic::WriteSeek| -> std::io::Result<()> { Err(std::io::Error::other("disk full")) };
+    assert!(workspace.write_stream("kept/new/deeper/out.png", &mut full).is_err());
+    assert!(inside.join("kept").is_dir(), "a folder that was already there stays");
+    assert!(!inside.join("kept/new").exists(), "the folders the failed write made are removed");
+    assert!(workspace.write_stream("fresh/a/b/out.png", &mut full).is_err());
+    assert!(!inside.join("fresh").exists());
+    // A folder that is not empty is not removed.
+    let error = workspace.write_stream("busy/a/out.png", &mut |_| {
+        std::fs::write(inside.join("busy/a/other.txt"), b"x")?;
+        Err(std::io::Error::other("disk full"))
+    });
+    assert!(error.is_err());
+    assert!(inside.join("busy/a/other.txt").is_file());
+    // A write that succeeds keeps its folders.
+    workspace.write("fresh/a/b/out.png", b"x").unwrap();
+    assert!(inside.join("fresh/a/b/out.png").is_file());
+}
+
 #[cfg(unix)]
 #[test]
 fn write_does_not_create_folders_through_a_link_out_of_the_root() {
