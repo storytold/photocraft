@@ -71,6 +71,8 @@ mod image;
 pub mod inpaint;
 pub mod lcp;
 pub mod lens;
+#[cfg(test)]
+mod lens_blur_noise_tests;
 mod lens_flare;
 #[cfg(test)]
 mod lens_flare_brightness_tests;
@@ -940,6 +942,53 @@ pub struct Ctx {
     pub alpha: bool,
 }
 
+/// Lens Blur for one tile. The full-range noise scaling was measured only for 8-bit RGB
+/// documents; every other mode and depth (16-bit, 32-bit, CMYK, Lab, Indexed, Multichannel, ...)
+/// keeps the earlier, weaker scaling when `legacy_noise` is set.
+fn lens_blur_kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, legacy_noise: bool) -> Vec<f32> {
+    let FilterParams::LensBlur {
+        radius,
+        blades,
+        curvature,
+        rotation,
+        depth,
+        focal_distance,
+        invert_depth,
+        brightness,
+        threshold,
+        noise,
+        distribution,
+        monochromatic,
+        seed,
+        depth_map,
+    } = params
+    else {
+        return Vec::new();
+    };
+    blur2::lens_blur(
+        src,
+        out,
+        ctx,
+        &blur2::LensSpec {
+            radius: *radius,
+            blades: *blades,
+            curvature: *curvature,
+            rotation: *rotation,
+            depth: *depth,
+            focal: *focal_distance,
+            invert: *invert_depth,
+            brightness: *brightness,
+            threshold: *threshold,
+            noise: *noise,
+            distribution: *distribution,
+            mono: *monochromatic,
+            seed: *seed,
+            depth_map: depth_map.as_deref(),
+            legacy_noise,
+        },
+    )
+}
+
 /// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
 /// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
 pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
@@ -1079,42 +1128,10 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             },
         ),
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
-        FilterParams::LensBlur {
-            radius,
-            blades,
-            curvature,
-            rotation,
-            depth,
-            focal_distance,
-            invert_depth,
-            brightness,
-            threshold,
-            noise,
-            distribution,
-            monochromatic,
-            seed,
-            depth_map,
-        } => blur2::lens_blur(
-            src,
-            out,
-            ctx,
-            &blur2::LensSpec {
-                radius: *radius,
-                blades: *blades,
-                curvature: *curvature,
-                rotation: *rotation,
-                depth: *depth,
-                focal: *focal_distance,
-                invert: *invert_depth,
-                brightness: *brightness,
-                threshold: *threshold,
-                noise: *noise,
-                distribution: *distribution,
-                mono: *monochromatic,
-                seed: *seed,
-                depth_map: depth_map.as_deref(),
-            },
-        ),
+        // The context carries neither the sample depth nor the document's mode, so a direct call
+        // keeps the earlier noise scaling that is right for every depth; `apply_tiled_with_impl`
+        // picks the full scaling for 8-bit RGB documents.
+        FilterParams::LensBlur { .. } => lens_blur_kernel(params, src, out, ctx, true),
         FilterParams::ShapeBlur { radius, shape } => blur2::shape_blur(src, out, ctx, *radius, *shape),
         FilterParams::CustomShapeBlur { radius, kernel } => kernel
             .as_ref()
@@ -1845,6 +1862,15 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                // A kernel is told neither the depth nor the document's mode (Indexed and Multichannel
+                // layers are RGB too), so the tile code picks Lens Blur's noise scaling.
+                FilterParams::LensBlur { .. } => Some(lens_blur_kernel(
+                    params,
+                    src,
+                    *t,
+                    &ctx,
+                    !rgb_document || fmt.mode != photocraft_color::ColorMode::Rgb || fmt.sample != photocraft_color::SampleType::U8,
+                )),
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::HsbHsl { input, output } if rgb_document => Some(other2::hsb_hsl(src, *t, &ctx, input, output, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
