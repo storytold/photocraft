@@ -194,8 +194,12 @@ fn save_through(
     let cancelled = || ctl.check().is_err();
     let progress = |f: f32| ctl.progress(f * ENCODE_SHARE, "");
     let interrupt = photocraft_raster::Interrupt::new(&cancelled, &progress);
-    let encode_path = settings.format_path.as_deref().unwrap_or(path);
-    let r = crate::crash_guard::guard("Save", || Ok(photocraft_io::encode_with(doc, encode_path, &opts, &interrupt))).map_err(EngineError::Other)?;
+    let (doc_for_encode, encode_target) = match settings.format_path.as_deref() {
+        Some(fp) => (photocraft_io::named_for_file(doc, path), photocraft_engine::file_cmds::extension(fp).unwrap_or_else(|| fp.to_string())),
+        None => (std::borrow::Cow::Borrowed(doc), path.to_string()),
+    };
+    let r = crate::crash_guard::guard("Save", || Ok(photocraft_io::encode_with(doc_for_encode.as_ref(), &encode_target, &opts, &interrupt)))
+        .map_err(EngineError::Other)?;
     let r = r.map_err(|error| match error {
         photocraft_io::IoError::Unsupported(_) | photocraft_io::IoError::UnknownFormat(_) => {
             photocraft_automation::AutomationError::from(error).into_engine_error()

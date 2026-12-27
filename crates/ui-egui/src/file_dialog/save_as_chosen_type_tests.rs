@@ -472,3 +472,32 @@ fn windows_document_extension_policy_preserves_typed_extension_with_custom_filte
     let settled = craft::dialogs::service::FilePanels::settled_save_path(policy, Path::new("/pics/one.psd"), &with_png, Some(1));
     assert_eq!(settled, PathBuf::from("/pics/one.psd"));
 }
+
+#[test]
+fn flattened_tiff_format_override_refuses_to_overwrite_own_psd() {
+    let (mut app, _files, written) = layered_app("/pics/one.psd");
+    let err = app.replay_save("file.saveAs", &json!({"path": "/pics/one.psd", "format": "tif", "tiffLayers": false}));
+    assert!(err.is_err(), "flattened TIFF override must not overwrite the document's own PSD");
+    assert!(written.borrow().is_empty());
+    let st = app.session.active().unwrap();
+    assert_eq!(st.path.as_deref(), Some("/pics/one.psd"));
+    assert_ne!(st.saved_revision, st.revision);
+}
+
+#[test]
+fn chosen_pcraft_type_with_mismatched_filename_preserves_destination_name_in_manifest() {
+    let (mut app, files, written) = layered_app("/pics/one.psd");
+    let ctx = app.ctx().clone();
+
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    let request = last_request(&files);
+    let pcraft_idx = filter_index(&request, photocraft_format::EXTENSION);
+    files.answer(Picked::Saved { path: PathBuf::from("/pics/four.png"), file_type: Some(pcraft_idx) }).unwrap();
+    app.poll_file_dialog();
+
+    let writes = written.borrow();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].0, "/pics/four.png");
+    let manifest_doc = photocraft_format::load_from_bytes(&writes[0].1).expect("written bytes are a valid .pcraft bundle");
+    assert_eq!(manifest_doc.name, "four.png", "saved .pcraft manifest must store the actual destination name, not four.pcraft");
+}

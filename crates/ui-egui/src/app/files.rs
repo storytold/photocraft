@@ -766,7 +766,7 @@ impl PhotocraftApp {
         let copy = copy || mockup_export_loses_editability(&state.doc, format_target);
         self.check_mockup_export_as(&state.doc, format_target, &path, false)?;
         if copy
-            && (settings.tiff_layers || !matches!(photocraft_engine::file_cmds::extension(format_target).as_deref(), Some("tif" | "tiff")))
+            && (format_path.is_some() || settings.tiff_layers || !matches!(photocraft_engine::file_cmds::extension(&path).as_deref(), Some("tif" | "tiff")))
             && let Some(source) = state.path.as_deref()
             && (source == path || photocraft_engine::file_cmds::same_destination(&path, source))
         {
@@ -791,7 +791,11 @@ impl PhotocraftApp {
         ensure_memory_to_save_as(&st.doc, &path, format_target, settings)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(&st.doc, format_target, settings)?;
+        let (doc_for_export, export_target) = match format_path {
+            Some(fp) => (photocraft_io::named_for_file(&st.doc, &path), photocraft_engine::file_cmds::extension(fp).unwrap_or_else(|| fp.to_string())),
+            None => (std::borrow::Cow::Borrowed(&*st.doc), path.clone()),
+        };
+        let (bytes, warnings) = export(doc_for_export.as_ref(), &export_target, settings)?;
         let write = self.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
         let revision = saved_revision_after_write(!self.services.write_unconfirmed, written, previous);
