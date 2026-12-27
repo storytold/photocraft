@@ -419,10 +419,14 @@ pub(super) fn apply_to_layers(app: &mut PhotocraftApp, props: serde_json::Value,
     }
     // So is a size (#34075).
     if insertion_style::set_size(app, &props) {
-        if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
-            super::options_bar::remember_size_choice(app, size as f32);
+        // A size the layer cannot store, here the caret's own set back, is no size for new type either.
+        let size = props.get("size").and_then(serde_json::Value::as_f64);
+        if size.is_none_or(|size| photocraft_engine::type_cmds::check_size_tracking(&json!({ "size": size })).is_ok()) {
+            if let Some(size) = size {
+                super::options_bar::remember_size_choice(app, size as f32);
+            }
+            remember_character_settings(app, &props);
         }
-        remember_character_settings(app, &props);
         return;
     }
     if formatting_params(app).is_none() {

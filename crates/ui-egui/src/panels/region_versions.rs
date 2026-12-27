@@ -529,9 +529,10 @@ fn histograms(app: &PhotocraftApp) -> [Option<u64>; 2] {
 /// The caret and selection of the type being edited: the type members show the values there, and a click, a drag or an
 /// arrow key on the canvas moves them without a command.
 /// A type tool preset in force takes the values over from the selected type (#31404).
+/// The style waiting at a bare caret for the next letters is what the caret shows (#34075), and sets no revision.
 fn text_target(app: &PhotocraftApp) -> impl Hash + '_ {
     let edit = app.ui.text_edit.as_ref().map(|edit| (edit.layer, edit.document, edit.caret, edit.anchor));
-    (edit, crate::type_tool::chosen_preset::in_force(app))
+    (edit, crate::type_tool::chosen_preset::in_force(app), serialized(&app.ui.type_insertion_style))
 }
 
 /// The foreground and background colours, for the bars and panels that show them.
@@ -882,6 +883,21 @@ mod tests {
         app.ui.text_edit = Some(edit(0));
         let caret = moved(&mut app, &|app| app.ui.text_edit = Some(edit(2)));
         assert_eq!(caret, ["properties", "character", "paragraph", "glyphs", "optionsBar"], "the caret moved in the type being edited");
+        let pending = moved(&mut app, &|app| {
+            app.ui.type_insertion_style = Some(crate::state::TypeInsertionStyle {
+                document: 0,
+                layer: 1,
+                session: String::new(),
+                revision: 0,
+                caret: 2,
+                style: photocraft_doc::text::CharStyle { size_pt: 30.0, ..Default::default() },
+                show_run_font: false,
+                size_explicit: true,
+                baseline_shift_explicit: false,
+                toggles: Default::default(),
+            });
+        });
+        assert!(pending.contains(&"properties") && pending.contains(&"character"), "a size waiting at the caret: {pending:?}");
         assert_eq!(moved(&mut app, &|app| app.canvas_hover_layer = Some(photocraft_doc::LayerId(1))), ["layers"], "the Move tool's rollover on the canvas");
         let preview = moved(&mut app, &|app| app.live_adjust = Some((photocraft_doc::LayerId(1), serde_json::json!({"brightness": 10}))));
         assert_eq!(preview, ["navigator", "histogram"], "an adjustment layer's live preview");

@@ -108,11 +108,15 @@ pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bo
 pub(super) fn set_size(app: &mut PhotocraftApp, props: &serde_json::Value) -> bool {
     let Some(mut size) = props.get("size").and_then(serde_json::Value::as_f64) else { return false };
     if props.get("metricsAsShown").and_then(serde_json::Value::as_bool) == Some(true) {
+        // A free-transform box released but not committed still changes the layer's scale: read the scale after it.
+        if app.ui.text_edit.as_ref().is_some_and(|ed| ed.caret == ed.anchor) {
+            crate::type_transform::finish(app);
+        }
         size /= f64::from(super::defaults::shown_scale(app));
     }
     // A size the layer refuses would refuse the next letters with it.
     if photocraft_engine::type_cmds::check_size_tracking(&json!({ "size": size })).is_err() {
-        return false;
+        return clear_inherited_size(app, size);
     }
     let set = update_caret_style(app, |next, _| {
         next.style.size_pt = size as f32;
@@ -122,6 +126,37 @@ pub(super) fn set_size(app: &mut PhotocraftApp, props: &serde_json::Value) -> bo
         drop_if_inherited(app);
     }
     set
+}
+
+/// A size the layer cannot store that the caret's run itself has (imported text can inherit one) is that run's size set
+/// back: it ends the pending size, keeping a pending font and toggles. Any other such size is left to `type.setStyle`,
+/// which refuses it.
+fn clear_inherited_size(app: &mut PhotocraftApp, size: f64) -> bool {
+    let Some(inherited) = inherited_size(app) else { return false };
+    if !same_size(size as f32, inherited) {
+        return false;
+    }
+    let set = update_caret_style(app, |next, _| {
+        next.style.size_pt = inherited;
+        next.size_explicit = false;
+    });
+    if set {
+        drop_if_inherited(app);
+    }
+    set
+}
+
+/// The size of the run the caret inherits from, without the size waiting at the caret.
+fn inherited_size(app: &mut PhotocraftApp) -> Option<f32> {
+    let waiting = app.ui.type_insertion_style.take();
+    let size = styles_at(app).map(|(c, _)| c.size_pt);
+    app.ui.type_insertion_style = waiting;
+    size
+}
+
+/// A size that went through the fields' unit and the layer's scale comes back with a rounding error.
+fn same_size(a: f32, b: f32) -> bool {
+    (a - b).abs() <= (b * 1e-5).min(1e-3)
 }
 
 /// ⇧⌘> / ⇧⌘< (with or without ⌥) at a bare caret in non-empty text (#17903): steps only the pending
@@ -162,7 +197,7 @@ pub(super) fn toggle(app: &mut PhotocraftApp, flipped: impl FnOnce(&photocraft_d
 fn drop_if_inherited(app: &mut PhotocraftApp) {
     let Some(mut next) = app.ui.type_insertion_style.take() else { return };
     if let Some((inherited, _)) = styles_at(app) {
-        if (next.style.size_pt - inherited.size_pt).abs() <= (inherited.size_pt * 1e-5).min(1e-3) {
+        if same_size(next.style.size_pt, inherited.size_pt) {
             next.style.size_pt = inherited.size_pt;
             next.size_explicit = false;
         }
