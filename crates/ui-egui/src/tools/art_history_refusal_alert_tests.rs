@@ -126,6 +126,9 @@ fn in_a_layered_16_bit_document_the_16_bit_alert_comes_first() {
     refused(&mut app, BITS16);
     app.run("layer.lockLayers", json!({"all": false, "pixels": true})).unwrap();
     refused(&mut app, "Could not use the art history brush because the layer is locked.");
+    // An empty group takes the 16-bit alert, not the group's own refusal.
+    app.run("layer.new.group", json!({})).unwrap();
+    refused(&mut app, BITS16);
 }
 
 /// A disabled mask keeps the status bar (#18337 measured enabled layer masks only), hidden or Lock All.
