@@ -98,7 +98,7 @@ fn a_layer_the_filter_hides_is_not_selected_after_an_action_and_undo_selects_the
 }
 
 /// The next control request already sees the deselection, but one that picks a hidden layer by id keeps it, and editing
-/// that layer does too.
+/// that layer does too, and so does a hidden layer selected on the session with no command.
 #[test]
 fn a_control_request_settles_at_once_and_may_pick_a_hidden_layer_by_id() {
     let mut app = filtered("SO", smart());
@@ -110,6 +110,12 @@ fn a_control_request_settles_at_once_and_may_pick_a_hidden_layer_by_id() {
     control(&mut app, "engine.execute", json!({"command": "edit.fill", "params": {"color": "#00ff00"}}));
     settle(&mut app);
     assert_eq!(selected(&app), ["Top"]);
+
+    // A hidden layer selected on the session without a command (the Type tool's right-click does it) stays selected.
+    let bottom = layer_id(&app, "Bottom");
+    app.session.select_layer(bottom).unwrap();
+    settle(&mut app);
+    assert_eq!(selected(&app), ["Bottom"]);
 }
 
 /// The steps of an action work on the layer it made; the selection settles after the last one.

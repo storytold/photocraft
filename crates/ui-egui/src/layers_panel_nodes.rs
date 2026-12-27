@@ -17,7 +17,8 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// The real window in a kittest harness.
+/// The app in a kittest harness: its real window ([`harness`]) or the Layers panel alone ([`panel_harness`], where no
+/// frame settles the filter's selection).
 pub(crate) type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The real window at 1440 x 900 on `s`, with the Color, Properties, History and Navigator panels
