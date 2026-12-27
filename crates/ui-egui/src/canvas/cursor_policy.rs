@@ -257,7 +257,7 @@ fn shape_alt_eyedropper(app: &PhotocraftApp, mods: Mods) -> bool {
         && !crate::direct_select::lends_path_selection(app.ui.tool, mods)
         && (!mods.shift || !matches!(app.ui.tool, Tool::Star | Tool::Line))
         && shape_alt_sets_fill(app.ui.tool)
-        && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Shape
+        && crate::vector_ui::drawing_mode(app) == craft::draw::ui::VectorMode::Shape
         && crate::vector_ui::active_shape_path(app).is_none()
 }
 
