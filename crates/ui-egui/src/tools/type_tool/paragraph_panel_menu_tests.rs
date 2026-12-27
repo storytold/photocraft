@@ -126,6 +126,13 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = app_harness(app_with_the_panel());
     let ctx = h.ctx.clone();
+    h.run_steps(2);
+    // The ids `ui.inspect` lists are the ones `ui.menu.invoke` runs.
+    let listed = crate::control::inspect(h.state(), &ctx)["panelMenus"]["paragraph"].clone();
+    let [single_line, every_line] = ["Single-line Composer", "Every-line Composer"].map(|label| {
+        let row = listed.as_array().unwrap().iter().find(|row| row["label"] == label).unwrap();
+        row["id"].as_str().unwrap().to_owned()
+    });
     let rows = |h: &AppHarness| {
         let seen = crate::control::inspect(h.state(), &h.ctx)["panelMenus"]["paragraph"].clone();
         ["Single-line Composer", "Every-line Composer"].map(|label| {
@@ -133,27 +140,34 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
             (row["enabled"] == true, row["checked"] == true)
         })
     };
-    h.run_steps(2);
     assert_eq!(rows(&h), [(false, true), (false, false)], "no type layer: greyed, single-line as for new type");
 
     h.state_mut().run("type.create", json!({"box": [2, 2, 60, 40], "text": "One two\nThree", "size": 8})).unwrap();
     h.run_steps(2);
     let states = |h: &AppHarness| h.state().session.active().unwrap().history.entries().to_vec();
     let before = states(&h).len();
-    crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.everyLineComposer", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, &every_line, json!({})).unwrap();
     h.run_steps(2);
     assert_eq!(states(&h).len(), before + 1);
     assert_eq!(states(&h).last().unwrap(), "Set Paragraph Style");
     assert_eq!(rows(&h), [(true, false), (true, true)]);
     let target = super::super::target_text(h.state()).unwrap();
     assert!(target.paragraph_runs().iter().all(|p| p.style.every_line_composer), "both paragraphs changed");
-    crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.singleLineComposer", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, &single_line, json!({})).unwrap();
     h.run_steps(2);
     assert_eq!(rows(&h), [(true, true), (true, false)]);
 
     let after = states(&h).len();
-    crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.singleLineComposer", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, &single_line, json!({})).unwrap();
     assert_eq!(states(&h).len(), after, "the checked row again adds no state");
+
+    // The same from the open menu.
+    for (label, want) in [("Every-line Composer", [(true, false), (true, true)]), ("Single-line Composer", [(true, true), (true, false)])] {
+        open_menu(&mut h);
+        h.get_by_label(label).click();
+        h.run_steps(4);
+        assert_eq!(rows(&h), want, "{label} clicked");
+    }
 
     let first = h.state().session.active().unwrap().active_layer.unwrap().0;
     let changes = [
@@ -174,7 +188,7 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
     h.run_steps(2);
     assert_eq!(rows(&h), [(true, false), (true, false)], "layers that differ");
     let before = states(&h).len();
-    crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.everyLineComposer", json!({})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, &every_line, json!({})).unwrap();
     h.run_steps(2);
     assert_eq!((rows(&h), states(&h).len()), ([(true, false), (true, true)], before + 1), "both layers changed");
     h.state_mut().run("layer.select", json!({"layer": first})).unwrap();
@@ -186,6 +200,6 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
     h.run_steps(2);
     assert_eq!(rows(&h), [(false, false), (false, true)], "a text edit");
-    let greyed = crate::menus::invoke(h.state_mut(), &ctx, "paragraphMenu.singleLineComposer", json!({}));
+    let greyed = crate::menus::invoke(h.state_mut(), &ctx, &single_line, json!({}));
     assert!(greyed.is_err(), "a greyed row does not report success");
 }

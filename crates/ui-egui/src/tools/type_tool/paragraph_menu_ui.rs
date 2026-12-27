@@ -8,7 +8,7 @@
 //! follows is checked. A row becomes live by leaving [`GREYED`] and getting its state and its case in [`invoke`].
 
 use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -114,9 +114,9 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
 /// Runs the composer row `id`, clicked or by `ui.menu.invoke`; an error while the rows are greyed. `None` for every other
 /// id.
 pub(crate) fn invoke(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
-    let every = match id {
-        "paragraphMenu.singleLineComposer" => false,
-        "paragraphMenu.everyLineComposer" => true,
+    let every = match P::from_ref(&CommandRef::new(id)) {
+        Some(P::SingleLineComposer) => false,
+        Some(P::EveryLineComposer) => true,
         _ => return None,
     };
     let (enabled, shown) = composer(app);
