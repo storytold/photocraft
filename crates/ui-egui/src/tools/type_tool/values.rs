@@ -16,12 +16,13 @@ use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
 use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
+use photocraft_engine::type_extra_cmds::feature_on;
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
-use super::panel::{opentype_command, toggle_opentype};
+use super::panel::{OPENTYPE_BUTTONS, opentype_command, toggle_opentype};
 use super::{LayerId, PhotocraftApp, byte_of, json, text_layer};
 use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, digit_name, paragraph_values as style_paragraph_values};
 
@@ -353,6 +354,8 @@ pub(crate) fn box_size_key(app: &PhotocraftApp) -> Option<u32> {
 fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
     let mut values = chars.iter().map(|style| {
         let mut v = style_character_values(style);
+        // The buttons read each feature as the Type › OpenType rows do.
+        v.opentype = OPENTYPE_BUTTONS.iter().map(|&(tag, _, _)| tag).filter(|tag| feature_on(style, tag)).collect();
         // A run with no language reads as an unlisted tag, so the Language select shows its blank face rather than
         // `Mixed`, and mixes only where the runs' languages differ.
         v.language.get_or_insert_with(String::new);

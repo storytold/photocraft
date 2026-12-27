@@ -98,6 +98,22 @@ fn the_three_buttons_follow_the_eight_in_the_menu_order() {
     assert_eq!(pressed(&h, PROPORTIONAL), Some(Toggled::True), "and pressed, as its menu row is checked");
 }
 
+/// #32338: the eight buttons before them read their features as the menu rows do, so a click switches Contextual
+/// Alternates off where the text draws it without an entry, and Fractions off again.
+#[test]
+fn the_eight_buttons_show_and_switch_their_features() {
+    let (app, id) = one_layer("Inter", "en-US");
+    let mut h = harness(app);
+    for (label, tag, starts_on) in [("Contextual Alternates", "calt", true), ("Fractions", "frac", false)] {
+        for on in [starts_on, !starts_on, starts_on] {
+            assert_eq!(feature_on(h.state(), id, 0, tag), on, "{label}");
+            assert_eq!(pressed(&h, label), Some(Toggled::from(on)), "{label} shows its feature");
+            h.get_by_label(label).click();
+            h.run();
+        }
+    }
+}
+
 #[test]
 fn kana_and_roman_italics_are_enabled_as_their_menu_rows_are() {
     let cases = [
