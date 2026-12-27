@@ -106,3 +106,19 @@ fn rasterize_before_difference_clouds_in_lab_is_refused_for_the_mode_even_when_l
     let err = rgb.execute(LAST, json!({"rasterize": true})).expect_err("refused").to_string();
     assert!(err.contains(REASON), "{err}");
 }
+
+/// A type layer with a colour channel targeted: the reason names the colour mode, not a layer to rasterize first, also
+/// when asking for the rasterize step, and the document stays as it was.
+#[test]
+fn a_type_layer_with_a_colour_channel_targeted_in_lab_is_refused_for_the_mode() {
+    let mut s = session("lab", 8);
+    s.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    for params in [json!({"seed": 1}), json!({"seed": 1, "target": {"color": 0}}), json!({"seed": 1, "target": {"color": 1}, "rasterize": true})] {
+        let why = s.disabled_reason_with(DIFFERENCE, &params).expect("greyed");
+        assert!(why.contains(REASON), "{params}: {why}");
+        let err = s.execute(DIFFERENCE, params.clone()).expect_err("refused").to_string();
+        assert!(err.contains(REASON), "{params}: {err}");
+        assert!(s.active().unwrap().doc == doc, "{params}: the document is unchanged");
+    }
+}

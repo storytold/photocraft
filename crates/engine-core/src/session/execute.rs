@@ -115,6 +115,9 @@ impl Session {
         if let Some(why) = solarize_lab_refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why.into()));
         }
+        if difference_clouds_refused(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), "not available in Lab mode".into()));
+        }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -297,6 +300,10 @@ impl Session {
         if let Some(why) = solarize_lab_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        // Likewise ahead of the colour-channel check (#30233).
+        if difference_clouds_refused(self, spec.id, params) {
+            return Err("not available in Lab mode".into());
+        }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
         }
@@ -399,9 +406,6 @@ impl Session {
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
-        }
-        if difference_clouds_refused(self, spec.id, params) {
-            return Err("not available in Lab mode".into());
         }
         if sharpen_edges_refused(self, spec.id, params) {
             return Err("not available in 32-bit documents".into());
