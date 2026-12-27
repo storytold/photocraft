@@ -8,13 +8,13 @@
 //! is edited: the canvas shows the paragraphs with the dialog's values and the document stays as it is until OK. With
 //! only layers selected it is greyed.
 
-use craft::behavior::{ColumnWidth, NumberCodec};
+use craft::behavior::{ColumnWidth, EditEvent, NumberCodec};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, FieldLabelRole, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft::ui::dialog::{Alert, ButtonPlace, DialogId, StackDialog as _};
 use craft::ui::display::{Divider, Text};
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout::GridFit;
+use craft::ui::layout::{GridFit, empty_cell};
 use craft::ui::layout_components::Grid;
 use craft::ui::patterns::form_dialogs::{CustomContext, DialogFields, HostedParamDialog, Param, ParamDialog, ParamResult};
 use craft::ui::runtime::env::{Env, Label};
@@ -162,8 +162,26 @@ fn alert_id() -> egui::Id {
     egui::Id::unique("pc-justification-alert")
 }
 
-/// The percent field `key`, named `name`.
-fn percent_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext, key: &'static str, name: String, tip: &'static str, scrubs: bool) {
+/// Where a field's gesture keeps the values from before it, which its cancel puts back.
+fn before_id() -> egui::Id {
+    egui::Id::unique("pc-justification-before")
+}
+
+/// Where [`follow`] keeps the alert it opened, which goes with the dialog.
+fn open_alert_id() -> egui::Id {
+    egui::Id::unique("pc-justification-open-alert")
+}
+
+/// The percent field `key`, named `name`. Returns where it stands.
+fn percent_field(
+    ui: &mut egui::Ui,
+    fields: &mut DialogFields,
+    cx: &mut CustomContext,
+    key: &'static str,
+    name: String,
+    tip: &'static str,
+    scrubs: bool,
+) -> egui::Rect {
     let value = fields.number(key);
     let [lo, hi] = range_of(fields, key);
     let reader = Env::of(ui).units().reader(None);
@@ -194,40 +212,55 @@ fn percent_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomCo
     if let Some((invalid, alert)) = alert {
         ui.ctx().data_mut(|d| d.insert_temp(alert_id(), Some((invalid, alert, Env::of(ui)))));
     }
+    if shown.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
+        ui.ctx().data_mut(|d| d.insert_temp(before_id(), Some(fields.clone())));
+    }
     if let Some(next) = shown.edit.value().copied().flatten().filter(|v| v.is_finite()) {
         enter(fields, key, next);
     }
+    // Escape during a label drag: Desired goes back too where it followed.
+    if shown.edit.events.iter().any(|event| matches!(event, EditEvent::Cancel { .. }))
+        && let Some(before) = ui.ctx().data_mut(|d| d.remove_temp::<Option<DialogFields>>(before_id())).flatten()
+    {
+        *fields = before;
+    }
+    shown.edit.response.rect
 }
 
 /// The label column with Minimum, then Desired and Maximum.
 const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Content, ColumnWidth::Content];
 
-/// The grid of spacings, a line, and auto leading under the Minimum column.
+/// The grid of spacings, then under a line auto leading in the Minimum column.
 fn grid(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomContext) -> egui::Response {
     let columns = [tl!("Minimum"), tl!("Desired"), tl!("Maximum")];
     // A row's label belongs to its first field, which it scrubs; the field's own name adds the column.
     let labelled = |label: &'static str| Field::new(label).side(SideLabel::new().scrub(true).role(FieldLabelRole::Describes)).id_salt(label);
     FieldGroup::new(tl!("Justification"))
         .show(ui, |ui, _| {
-            Grid::new(COLUMNS).fit(GridFit::Fixed).id_salt("spacing").show(ui, |ui, _| {
+            let mut line = egui::Rect::NOTHING;
+            let grid = Grid::new(COLUMNS).fit(GridFit::Fixed).id_salt("spacing").show(ui, |ui, _| {
                 Field::new(Label::Empty).id_salt("columns").show(ui, |ui, _| Text::new(columns[0]).show(ui));
                 Text::new(columns[1]).show(ui);
                 Text::new(columns[2]).show(ui);
+                let mut above = egui::Rect::NOTHING;
                 for spacing in &SPACINGS {
                     let label = (spacing.label)();
                     let name = |column: usize| format!("{label} {}", columns[column]);
                     labelled(label).show(ui, |ui, _| percent_field(ui, fields, cx, spacing.fields[0], name(0), (spacing.tips[0])(), true));
                     for column in [1, 2] {
-                        percent_field(ui, fields, cx, spacing.fields[column], name(column), (spacing.tips[column])(), false);
+                        above = percent_field(ui, fields, cx, spacing.fields[column], name(column), (spacing.tips[column])(), false);
                     }
                 }
-            });
-            Divider::horizontal().show(ui);
-            Grid::new(COLUMNS).fit(GridFit::Fixed).id_salt("leading").show(ui, |ui, _| {
+                // An empty row leaves the room of the line, which runs across the columns.
+                for _ in COLUMNS {
+                    empty_cell(ui);
+                }
                 let label = tl!("Auto Leading:");
                 let tip = tl!("Line spacing of text with automatic leading, in percent of the type size");
-                labelled(label).show(ui, |ui, _| percent_field(ui, fields, cx, AUTO_LEADING, label.to_owned(), tip, true));
+                let leading = labelled(label).show(ui, |ui, _| percent_field(ui, fields, cx, AUTO_LEADING, label.to_owned(), tip, true)).inner;
+                line = egui::Rect::from_x_y_ranges(above.x_range(), above.bottom()..=leading.map_or(above.bottom(), |rect| rect.top()));
             });
+            Divider::horizontal().show_at(ui, egui::Rect::from_x_y_ranges(grid.output.rect.x_range(), line.y_range()));
         })
         .output
 }
@@ -383,7 +416,15 @@ pub(crate) fn follow(app: &mut PhotocraftApp, ctx: &egui::Context) {
         alert.whole = true;
         alert.decimals = 0..=0;
         let title = tl!("Justification");
-        let _ = alerts::show(app, if invalid { Alert::invalid_entry(title, &alert, &env) } else { Alert::range(title, &alert, &env) });
+        let id = alerts::show(app, if invalid { Alert::invalid_entry(title, &alert, &env) } else { Alert::range(title, &alert, &env) });
+        ctx.data_mut(|d| d.insert_temp(open_alert_id(), Some(id)));
+    }
+    // A press on Cancel leaves the field, which reports its entry: the alert goes with the cancelled dialog.
+    if !app.framework.dialogs.get::<HostedParamDialog>().is_some_and(|dialog| dialog.key() == Some(KEY))
+        && let Some(id) = ctx.data_mut(|d| d.remove_temp::<Option<DialogId>>(open_alert_id())).flatten()
+        && app.framework.dialogs.open_dialogs().iter().any(|open| open.id == id)
+    {
+        let _ = crate::dialogs::cancel(app, ctx, id);
     }
     let previewing = app
         .framework

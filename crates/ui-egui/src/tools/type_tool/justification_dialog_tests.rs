@@ -57,7 +57,15 @@ fn word(app: &PhotocraftApp, id: DialogId) -> [f64; 3] {
 /// Each paragraph's word spacing and auto leading, in percent.
 fn percents(t: &photocraft_doc::TextLayer) -> Vec<([i64; 3], i64)> {
     let whole = |v: f64| v.round() as i64;
-    t.paragraph_runs().iter().map(|run| (SPACINGS[0].percents(&run.style).map(whole), whole(f64::from(run.style.auto_leading) * 100.0))).collect()
+    let runs = t.paragraph_runs();
+    let mut start = 0;
+    // Neighbours with the same style share a run.
+    let styles = t.text.split('\n').map(|paragraph| {
+        let (mut end, at) = (0, start);
+        start += paragraph.len() + 1;
+        &runs.iter().find(|run| (end += run.len, at < end).1).or(runs.last()).unwrap().style
+    });
+    styles.map(|p| (SPACINGS[0].percents(p).map(whole), whole(f64::from(p.auto_leading) * 100.0))).collect()
 }
 
 fn stored(app: &PhotocraftApp, id: LayerId) -> Vec<([i64; 3], i64)> {
