@@ -296,26 +296,36 @@ fn group_place_fits(group: &str, folder: &[String]) -> bool {
         && folder.iter().all(|f| !f.is_empty() && f == f.trim() && f.chars().count() <= MAX_NAME)
 }
 
+/// The current preset's group (empty: none), when the store can't write that group's file.
+fn refused_group(app: &PhotocraftApp) -> Option<String> {
+    let tools = &app.session.tools;
+    let group = &tools.presets.get(tools.current_preset_index()?)?.group;
+    app.session.preset_store().is_some_and(|store| store.refuses_group(group)).then(|| group.clone())
+}
+
 /// A new preset in a group whose file can't be written (over its limit, or left alone because it could not be read)
 /// would be gone at the next start: it goes out of the group, to where a preset without a place goes, and the user is
-/// told. A disk error or a full store may clear up and would stop that place too, so the preset then stays.
+/// told. Where it can't be written there either, or had no group to leave, the user is told that it will be gone. A
+/// disk error or a full store may clear up and would stop that place too, so the preset then stays.
 fn leave_unsaveable_group(app: &mut PhotocraftApp) {
-    let tools = &app.session.tools;
-    let Some(preset) = tools.current_preset_index().and_then(|i| tools.presets.get(i)) else { return };
-    let group = preset.group.clone();
-    if group.is_empty() || !app.session.preset_store().is_some_and(|store| store.refuses_group(&group)) {
-        return;
-    }
-    let mut p = crate::brush_panel::brushes::preset_params(&preset.name, tools.current_preset_occurrence);
-    p["group"] = json!("");
-    p["folder"] = json!([]);
-    match app.run("brush.presets.move", p) {
-        Ok(_) => {
-            let message = tl!("The group “{group}” can't be saved with another brush. The new brush was saved outside the group.");
-            super::alerts::show(app, Alert::new(tl!("New Brush"), crate::i18n::fmt(message, &[("group", &group)])));
+    let Some(group) = refused_group(app) else { return };
+    if !group.is_empty() {
+        let tools = &app.session.tools;
+        let Some(preset) = tools.current_preset_index().and_then(|i| tools.presets.get(i)) else { return };
+        let mut p = crate::brush_panel::brushes::preset_params(&preset.name, tools.current_preset_occurrence);
+        p["group"] = json!("");
+        p["folder"] = json!([]);
+        if let Err(error) = app.run("brush.presets.move", p) {
+            return super::alerts::report_error(app, error);
         }
-        Err(error) => super::alerts::report_error(app, error),
     }
+    let message = if refused_group(app).is_some() {
+        tl!("The new brush can't be saved. It will be gone after a restart.").to_string()
+    } else {
+        let moved = tl!("The group “{group}” can't be saved with another brush. The new brush was moved outside the group.");
+        crate::i18n::fmt(moved, &[("group", &group)])
+    };
+    super::alerts::show(app, Alert::new(tl!("New Brush"), message));
 }
 
 /// OK: save the preset with the boxes as chosen. It becomes the current brush, as in Photoshop. A

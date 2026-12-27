@@ -346,3 +346,45 @@ fn a_new_preset_in_a_group_that_cannot_be_saved_is_saved_outside_it() {
         assert!(open_store(Box::new(backend)).presets.iter().any(|p| p.name == "N"), "{place:?}: there after a restart");
     }
 }
+
+/// With no file that can take the new preset (the one without a group was not read either), New Brush does not claim
+/// it was saved: it says that it will be gone, with a group as the place and with none.
+#[test]
+fn a_new_preset_that_no_file_can_take_is_reported_as_lost() {
+    use craft::ui::dialog::HostedAlert;
+    use photocraft_engine::preset_store::{MemBackend, PresetStoreExt as _, open as open_store};
+    let row = |name: &str, group: &str| photocraft_paint::BrushPreset {
+        name: name.into(),
+        brush: BrushSettings::default(),
+        builtin: false,
+        group: group.into(),
+        folder: Vec::new(),
+        captures: Default::default(),
+    };
+    let damaged = MemBackend::default();
+    let mut first = photocraft_engine::Session::new();
+    first.attach_preset_store(open_store(Box::new(damaged.clone())));
+    std::sync::Arc::make_mut(&mut *first.tools.presets).extend([row("Old", "Kit"), row("Loose", "")]);
+    first.brush_presets_changed();
+    first.sync_preset_store();
+    for (_, bytes) in damaged.files.lock().unwrap().iter_mut().filter(|(name, _)| name.ends_with(".pcbrushes")) {
+        *bytes = b"damaged".to_vec();
+    }
+    for place in [Some(BrushKey::Folder { group: "Kit".into(), folder: Vec::new() }), None] {
+        let backend = MemBackend { files: std::sync::Arc::new(std::sync::Mutex::new(damaged.files.lock().unwrap().clone())) };
+        let mut h = harness();
+        let ctx = h.ctx.clone();
+        h.state_mut().session.attach_preset_store(open_store(Box::new(backend.clone())));
+        std::sync::Arc::make_mut(&mut *h.state_mut().session.tools.presets).push(row("Anchor", "Kit"));
+        let id = open_at(h.state_mut(), None, place.clone());
+        h.run_steps(3);
+        set(h.state_mut(), id, "name", json!("N")).unwrap();
+        h.run_steps(2);
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(3);
+        let alert = h.state().framework.dialogs.get::<HostedAlert>().and_then(|alert| alert.json_fields()).expect("the user is told");
+        let message = alert["message"].as_str().unwrap_or_default();
+        assert!(message.contains("gone after a restart"), "{place:?}: {message}");
+        assert!(!open_store(Box::new(backend)).presets.iter().any(|p| p.name == "N"), "{place:?}: not there after a restart");
+    }
+}
