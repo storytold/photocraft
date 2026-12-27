@@ -111,6 +111,10 @@ impl Session {
             // Greyed, so automation gets `command_disabled`; the message stays the bare alert text.
             return Err(EngineError::Automation { code: crate::error::AutomationErrorCode::CommandDisabled, message: why.into() });
         }
+        // Ahead of the colour-channel check, which would ask to rasterize a type layer for a filter that is then refused.
+        if let Some(why) = solarize_lab_refusal(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), why.into()));
+        }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
@@ -174,6 +178,14 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // A place into a document that refuses placing (Indexed Color, Bitmap) must refuse before dispatch drops a
+        // floating selection: dropping it would change pixels and the selection and add a Move step.
+        if matches!(id, "file.placeEmbedded" | "file.placeLinked")
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(reason) = self.active().and_then(|st| crate::file_cmds::place_refusal(&st.doc))
+        {
+            return Err(EngineError::Other(reason.into()));
+        }
         // A style on fully locked layers likewise (#32107).
         if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
             crate::presets::styles::locked_refusal(self, &run_params)?;
@@ -207,6 +219,12 @@ impl Session {
             admit(self, id, params)?;
         }
         Ok(run_params)
+    }
+
+    /// Whether Solarize (or Last Filter repeating it) on `params`' target is refused for the document's Lab mode, which
+    /// `rasterize_then_filter` asks before it rasterizes or checks locks for a filter that is then refused.
+    pub(crate) fn lab_refuses_solarize(&self, id: &str, params: &Value) -> bool {
+        solarize_lab_refusal(self, id, &channel_cmds::inject_target(self, id, params.clone())).is_some()
     }
 
     /// Is the command currently runnable? (drives menu enablement)
@@ -254,6 +272,9 @@ impl Session {
 
     /// The command's own precondition for a call with `params` (their target filled in).
     fn precondition(&self, spec: &commands::CommandSpec, params: &Value) -> std::result::Result<(), String> {
+        if let Some(why) = solarize_lab_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
         }
@@ -783,6 +804,18 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// Solarize on a Lab document's colour channels, and Last Filter about to repeat it there: refused as in the reference
+/// (#30264), which would otherwise fold a and b at their middle and shift the colours. A targeted mask, alpha channel or
+/// Quick Mask is filtered as today. Last Filter is judged on the target Solarize gets when it repeats: a shown filter
+/// mask is Solarize's target, but not one Last Filter itself is given.
+fn solarize_lab_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    const SOLARIZE: &str = "filter.stylize.solarize";
+    let lab = s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Lab);
+    let repeats = || crate::filters::last_filter(s).is_some_and(|(last, _)| last == SOLARIZE);
+    let pixels = || channel_cmds::target_of(&channel_cmds::inject_target(s, SOLARIZE, params.clone())) == channel_cmds::Target::Pixels;
+    (lab && (id == SOLARIZE || (id == "filter.lastFilter" && repeats())) && pixels()).then_some("not available in Lab mode")
 }
 
 #[cfg(test)]
