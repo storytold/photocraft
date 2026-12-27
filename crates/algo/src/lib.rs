@@ -455,7 +455,8 @@ pub enum FilterParams {
 
     // ---- Render ----
     /// Clouds (or Difference Clouds, which subtracts them from the pixels) between two straight
-    /// sRGB RGBA colours; the cloud size follows the bounds.
+    /// sRGB RGBA colours; the cloud cells are a fixed size in pixels (2 to 256 px), and the
+    /// longer side of the bounds decides how coarse the largest ones get.
     Clouds {
         seed: u32,
         difference: bool,

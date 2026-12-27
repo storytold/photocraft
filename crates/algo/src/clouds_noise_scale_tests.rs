@@ -89,7 +89,7 @@ fn neighbour_differences_are_the_same_on_every_size_and_near_the_reference() {
 
 /// Larger documents only add larger shapes: the mean standard deviation grows from 64 px to
 /// 512 px, and from 512 px up it stays near the reference's 37 to 39 levels. The mean level stays
-/// near the middle. Before, it was about 52 at every size.
+/// near the middle. Before, it was about 55 at every size.
 #[test]
 fn the_spread_grows_up_to_512_px_and_then_stays_near_the_reference() {
     let sd: Vec<(i32, f32, f32)> = [64, 256, 512, 1024, 2048]

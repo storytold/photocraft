@@ -54,7 +54,7 @@ fn cloud_octaves(scale: u32) -> u32 {
 /// The lattice cells octave `octave` spans over `period` pixels, when that is a whole number: its
 /// cells are `scale / 4 / 2^octave` px (`scale` from [`cloud_scale`]), so `period` holds exactly
 /// `4 · period · 2^octave / scale` of them. The lattice then wraps there and the octave tiles.
-/// `None` otherwise, however close (512 px hold 1.0005 cells of 511.75 px).
+/// `None` otherwise, however close (640 px hold 2.5 cells of 256 px).
 fn wrap_cells(period: Option<u32>, scale: u32, octave: u32) -> Option<i32> {
     let span = (u64::from(period?) * 4) << octave;
     let scale = u64::from(scale);
@@ -63,16 +63,19 @@ fn wrap_cells(period: Option<u32>, scale: u32, octave: u32) -> Option<i32> {
 
 /// The lattice cells octave 0 spans along an axis that tiles every `period` px when Clouds' own
 /// cells don't fit it (see [`wrap_cells`]) but the period is a multiple of 128 px, as the
-/// reference application's Clouds tile there (#30230): the whole number of cells nearest to the
-/// `4 · period / scale` that fall in it, at least 2, with the period (one cell would map both
-/// of its lattice lines to the same hash and leave the largest octave flat along that axis).
-/// Along that axis the cells are then `period / n` px instead of `scale / 4` (a 384 × 256
-/// render's 96 px cells become 85⅓ px down the 256 px side), so every octave wraps. `None` where
-/// the lattice fits as it is or the period isn't a multiple of 128 px; those axes keep
-/// [`wrap_cells`].
+/// reference application's Clouds tile there (#30230), or when the period holds just one of
+/// them: the whole number of cells nearest to the `4 · period / scale` that fall in it, at least
+/// 2, with the period (one cell would map both of its lattice lines to the same hash and leave the
+/// largest octave flat along that axis). Along that axis the cells are then `period / n` px
+/// instead of `scale / 4` (a 640 × 1024 render's 256 px cells become 213⅓ px across the 640 px
+/// side, a 256 × 512 render's become 128 px across), so every octave wraps; finer octaves halve
+/// them down to [`FINEST_CELL`] and no further (see [`Lattice::new`]). `None` where the lattice
+/// fits as it is with two or more cells, or doesn't fit a period that isn't a multiple of 128 px;
+/// those axes keep [`wrap_cells`].
 fn fitted_cells(period: Option<u32>, scale: u32) -> Option<(i32, u32)> {
     let p = period?;
-    if scale == 0 || !p.is_multiple_of(128) || wrap_cells(Some(p), scale, 0).is_some() {
+    let fits = wrap_cells(Some(p), scale, 0);
+    if scale == 0 || fits.is_some_and(|n| n >= 2) || (fits.is_none() && !p.is_multiple_of(128)) {
         return None;
     }
     let (p64, s64) = (u64::from(p), u64::from(scale));
@@ -89,7 +92,8 @@ fn clouds_value(x: f32, y: f32, scale: u32, seed: u32, period: (Option<u32>, Opt
 /// Clouds' lattice along both axes, worked out once per render: octave 0's cells per pixel and
 /// where each octave wraps (see [`clouds_at`]).
 struct Lattice {
-    freq: (f32, f32),
+    /// Each octave's cells per pixel along x and y.
+    freqs: [(f32, f32); 8],
     wraps: [(Option<i32>, Option<i32>); 8],
     /// How many of `wraps`' octaves the clouds sum, coarsest first (see [`cloud_octaves`]).
     octaves: u32,
@@ -103,17 +107,32 @@ impl Lattice {
     fn new(scale: u32, period: (Option<u32>, Option<u32>)) -> Self {
         let fit = (fitted_cells(period.0, scale), fitted_cells(period.1, scale));
         let base = 4.0 / scale as f32;
-        let freq0 = |f: Option<(i32, u32)>| f.map_or(base, |(n, p)| n as f32 / p as f32);
-        let wraps = |f: Option<(i32, u32)>, p: Option<u32>, o: u32| match f {
-            Some((n, _)) => n.checked_mul(1 << o),
-            None => wrap_cells(p, scale, o),
+        // Octave `o` along one axis: where it wraps and its cells per pixel. A fitted axis holds
+        // `n · 2^o` cells per period, but never more than make FINEST_CELL px cells: a 128 px
+        // period fitted with 2 cells of 64 px would otherwise reach 1 px and ½ px ones (#30229).
+        // Halving is exact in floating point, so an axis that isn't capped keeps the
+        // frequencies it had.
+        let axis = |f: Option<(i32, u32)>, p: Option<u32>, o: u32| match f {
+            Some((n, period)) => {
+                let cells = n.unsigned_abs().saturating_mul(1 << o).min(period / FINEST_CELL).max(1);
+                (i32::try_from(cells).ok(), cells as f32 / period as f32)
+            }
+            None => (wrap_cells(p, scale, o), base * (1u32 << o) as f32),
         };
-        let wraps = std::array::from_fn(|o| (wraps(fit.0, period.0, o as u32), wraps(fit.1, period.1, o as u32)));
+        let both = |o: usize| (axis(fit.0, period.0, o as u32), axis(fit.1, period.1, o as u32));
+        let wraps = std::array::from_fn(|o| {
+            let ((wx, _), (wy, _)) = both(o);
+            (wx, wy)
+        });
+        let freqs = std::array::from_fn(|o| {
+            let ((_, fx), (_, fy)) = both(o);
+            (fx, fy)
+        });
         let octaves = cloud_octaves(scale);
         // Plain products (no `powi`), so every platform weighs the octaves alike.
         let amp0 = (1..octaves).fold(1.0f32, |a, _| a * CLOUD_GROWTH);
         let full = (0..8).fold((0.0f32, 1.0f32), |(sum, a), _| (sum + a, a * CLOUD_GROWTH)).0;
-        Lattice { freq: (freq0(fit.0), freq0(fit.1)), wraps, octaves, amp0, full }
+        Lattice { freqs, wraps, octaves, amp0, full }
     }
 }
 
@@ -132,8 +151,7 @@ fn clouds_at(x: f32, y: f32, lattice: &Lattice, seed: u32) -> f32 {
     let mut sum = 0.0;
     // The coarsest octave's weight; each finer one is CLOUD_GROWTH times lighter.
     let mut amp = lattice.amp0;
-    let (mut freq_x, mut freq_y) = lattice.freq;
-    for (o, &(wx, wy)) in (0u32..).zip(lattice.wraps.iter().take(octaves as usize)) {
+    for (o, (&(wx, wy), &(freq_x, freq_y))) in (0u32..).zip(lattice.wraps.iter().zip(lattice.freqs.iter()).take(octaves as usize)) {
         let (fx, fy) = (x * freq_x, y * freq_y);
         let (ix, iy) = (fx.floor() as i32, fy.floor() as i32);
         let (tx, ty) = (fx - ix as f32, fy - iy as f32);
@@ -156,8 +174,6 @@ fn clouds_at(x: f32, y: f32, lattice: &Lattice, seed: u32) -> f32 {
         let bot = h01 + (h11 - h01) * sx;
         sum += (top + (bot - top) * sy - 0.5) * amp;
         amp /= CLOUD_GROWTH;
-        freq_x *= 2.0;
-        freq_y *= 2.0;
     }
     let full = lattice.full;
     // An S-curve, x/√(1+x²), around mid-grey. The sum stays within ±full/2, so the curve never
@@ -506,7 +522,7 @@ mod tests {
 
 #[cfg(test)]
 mod clouds_tests {
-    use super::{cloud_scale, clouds_value, fitted_cells, tile_period, wrap_cells};
+    use super::{FINEST_CELL, Lattice, cloud_scale, clouds_at, clouds_value, fitted_cells, tile_period, wrap_cells};
     use crate::image::Image;
     use crate::{Ctx, FilterParams};
     use photocraft_geom::Rect;
@@ -578,12 +594,51 @@ mod clouds_tests {
         assert_eq!(fitted_cells(period.0, scale), Some((3, 640)));
         assert_eq!(fitted_cells(Some(128), cloud_scale(128, 1024)), Some((2, 128)), "never a single cell");
         assert_eq!(fitted_cells(Some(128), cloud_scale(128, 2048)), Some((2, 128)), "never a single cell");
-        assert_eq!(fitted_cells(Some(256), cloud_scale(256, 1024)), None, "fits as it is");
-        assert_eq!(wrap_cells(Some(256), cloud_scale(256, 1024), 0), Some(1));
+        assert_eq!(wrap_cells(Some(256), cloud_scale(256, 1024), 0), Some(1), "one 256 px cell across");
+        assert_eq!(fitted_cells(Some(256), cloud_scale(256, 1024)), Some((2, 256)), "so two fitted ones");
+        assert_eq!(fitted_cells(Some(512), cloud_scale(512, 1024)), None, "two fit as they are");
         let (seam, inside) = jumps(w, h);
         assert!(seam < inside * 3.0 + 0.01, "seam {seam} vs {inside}");
         let (seam, inside) = row_jumps(w, h);
         assert!(seam > inside * 3.0, "2047 px down keeps its seam: {seam} vs {inside}");
+    }
+
+    /// Sizes where a side holds a single coarsest cell, fitted sides, and plain ones: no octave wraps a
+    /// single lattice cell along an axis (both of its lines would get the same hash and leave that
+    /// octave flat along it), and no octave's cell along a fitted axis drops below [`FINEST_CELL`].
+    #[test]
+    fn no_octave_is_flat_or_finer_than_the_finest_cell() {
+        for (w, h) in [(256, 512), (256, 1024), (128, 256), (128, 511), (128, 512), (128, 2048), (64, 128), (128, 64), (640, 2047), (256, 256), (384, 256)] {
+            let scale = cloud_scale(w, h);
+            let lattice = Lattice::new(scale, (tile_period(w), tile_period(h)));
+            for o in 0..lattice.octaves as usize {
+                let (wx, wy) = lattice.wraps[o];
+                assert!(wx != Some(1) && wy != Some(1), "{w} × {h}, octave {o}: one cell along an axis ({wx:?}, {wy:?})");
+                let (fx, fy) = lattice.freqs[o];
+                assert!(fx <= 1.0 / FINEST_CELL as f32 && fy <= 1.0 / FINEST_CELL as f32, "{w} × {h}, octave {o}: cells of {} × {} px", 1.0 / fx, 1.0 / fy);
+            }
+        }
+    }
+
+    /// 256 × 512: the coarsest cells are 256 px, so the 256 px width held one of them and the
+    /// largest octave (about 42 % of the weight) only varied down the image. With two fitted cells
+    /// it varies across too: 128 px apart, values differ about as much along x as along y.
+    #[test]
+    fn a_side_that_holds_one_coarse_cell_still_varies_along_it() {
+        let (w, h) = (256u32, 512u32);
+        let scale = cloud_scale(w, h);
+        let lattice = Lattice::new(scale, (tile_period(w), tile_period(h)));
+        let (mut along_x, mut along_y) = (0.0f32, 0.0f32);
+        for y in (0..384).step_by(8) {
+            for x in (0..128).step_by(4) {
+                let v = clouds_at(x as f32, y as f32, &lattice, 7);
+                along_x += (clouds_at((x + 128) as f32, y as f32, &lattice, 7) - v).abs();
+                along_y += (clouds_at(x as f32, (y + 128) as f32, &lattice, 7) - v).abs();
+            }
+        }
+        eprintln!("256 x 512: along x {along_x}, along y {along_y}");
+        assert_eq!(fitted_cells(tile_period(w), scale), Some((2, 256)));
+        assert!(along_x > along_y * 0.75, "along x {along_x} vs along y {along_y}");
     }
 
     /// #8999 through the renderer: Filter › Render › Clouds on 256 × 256 bounds (away from the
