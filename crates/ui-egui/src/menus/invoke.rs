@@ -1056,7 +1056,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         }
         // Channels › New Spot Channel… without params: its dialog (with params: the engine).
         crate::channel_options_ui::NEW_SPOT if params.as_object().is_none_or(|o| o.is_empty()) => {
-            crate::channel_options_ui::open_new_spot(app).map(dialog_reply).map_err(EngineError::Other)
+            if app.session.active().is_none() {
+                return Err(no_document("no document is open"));
+            }
+            crate::channel_options_ui::open_new_spot(app).map(dialog_reply).map_err(disabled)
         }
         // Select › Find Layers: the Layers panel's Name filter (#10884).
         "select.findLayers" => crate::layer_filter_ui::find::invoke(app, params).map_err(EngineError::Other),

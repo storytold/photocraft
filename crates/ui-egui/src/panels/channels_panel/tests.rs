@@ -318,6 +318,13 @@ fn bitmap_disables_new_channel_in_the_panel_menu_and_refuses_creation() {
     assert!(alpha_names(&app).is_empty());
 }
 
+/// What automation answers to a menu click on New Spot Channel….
+fn click_new_spot(app: &mut PhotocraftApp, ctx: &egui::Context) -> Value {
+    let (request, _) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "channel.newSpot"}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(app, ctx, &request) else { panic!("New Spot Channel replies at once") };
+    reply
+}
+
 /// #32128: the panel menu greys New Spot Channel in Bitmap and 32-bit documents, where neither the menu nor
 /// automation opens its dialog, and Merge Spot Channel in Grayscale.
 #[test]
@@ -332,9 +339,13 @@ fn the_mode_greys_the_spot_channel_commands_in_the_panel_menu() {
         app.run("file.new", new).unwrap();
         assert_eq!((enabled(&app, NewSpotChannel), enabled(&app, NewChannel)), (false, new_channel), "{params}");
         fire(&mut app, &ctx, NewSpotChannel);
-        assert!(crate::menus::invoke(&mut app, &ctx, "channel.newSpot", json!({})).is_err());
+        let reply = click_new_spot(&mut app, &ctx);
+        assert_eq!((&reply["ok"], &reply["errorCode"]), (&json!(false), &json!("command_disabled")), "{params}: {reply}");
+        assert!(reply["reason"].is_string(), "{params}: {reply}");
         assert!(!app.dialog_open(), "{params}");
     }
+    let mut none = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    assert_eq!(click_new_spot(&mut none, &ctx)["errorCode"], "no_document");
     for (mode, merges) in [("rgb", true), ("cmyk", true), ("grayscale", false)] {
         let mut app = app_with(mode);
         app.run("channel.newSpot", json!({"name": "Ink"})).unwrap();
