@@ -81,7 +81,8 @@ fn saved(h: &H, dither: bool, flatten: bool) {
 #[test]
 fn fresh_dither_is_on_with_the_measured_depth_and_mode_enabled_states() {
     let mut h = harness();
-    for (mode, depth, enabled) in [("rgb", 8, true), ("rgb", 16, false), ("rgb", 32, false), ("cmyk", 8, true), ("indexedColor", 8, false)] {
+    for (mode, depth, enabled) in [("rgb", 8, true), ("rgb", 16, false), ("rgb", 32, false), ("cmyk", 8, true), ("lab", 16, false), ("indexedColor", 8, false)]
+    {
         document(&mut h, mode, depth, 1);
         let id = open(&mut h);
         let form = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
@@ -96,6 +97,11 @@ fn fresh_dither_is_on_with_the_measured_depth_and_mode_enabled_states() {
     document(&mut h, "rgb", 8, 2);
     let id = open(&mut h);
     assert_eq!(checkbox(&h, "Flatten"), (true, false), "layered rgb 8");
+    // Both options accept a change of the open dialog and send it.
+    set(&mut h, id, "flatten", json!(true));
+    set(&mut h, id, "dither", json!(false));
+    assert_eq!(sent(&h, id)["flatten"], true);
+    assert_eq!(sent(&h, id)["dither"], false);
     close(&mut h, id, false);
 }
 
