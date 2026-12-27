@@ -580,6 +580,9 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             p.insert("mode".into(), json!(mode));
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
+        "image.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) && !ctx.input(|i| i.modifiers.alt) => {
+            crate::duplicate_image_ui::open(app, false).map(dialog_reply)
+        }
         "layer.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) => crate::duplicate_layer_ui::open(app).map(dialog_reply),
         // Type › Manage Missing Fonts asks in a dialog; with no missing font it does nothing (#18322).
         "type.resolveMissingFonts" if params.as_object().is_none_or(|o| o.is_empty()) => {
