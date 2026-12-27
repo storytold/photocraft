@@ -14,9 +14,8 @@ const TOGGLE: &str = "edit.toggleLastState";
 const BACK: &str = "history.stepBackward";
 const FORWARD: &str = "history.stepForward";
 
-/// The measured history, oldest first; the last one is current. The reference's Select Canvas
-/// is Select All's step here.
-const STEPS: [&str; 8] = ["New", "Select All", "Fill", "Deselect", "Invert", "Gaussian Blur", "New Layer", "New Channel"];
+/// The measured history, oldest first; the last one is current.
+const STEPS: [&str; 8] = ["New", "Select Canvas", "Fill", "Deselect", "Invert", "Gaussian Blur", "New Layer", "New Channel"];
 
 /// A session whose preferences loaded with the box on (`legacy`) or off: the run's undo keys.
 fn run(legacy: bool) -> Session {
@@ -26,7 +25,7 @@ fn run(legacy: bool) -> Session {
     s
 }
 
-/// The measured document: `New | Select All | Fill | Deselect | Invert | Gaussian Blur | New
+/// The measured document: `New | Select Canvas | Fill | Deselect | Invert | Gaussian Blur | New
 /// Layer | New Channel`, made by the commands that record those steps.
 fn measured(legacy: bool) -> Session {
     let mut s = run(legacy);

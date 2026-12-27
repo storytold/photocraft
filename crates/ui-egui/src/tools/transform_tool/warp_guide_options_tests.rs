@@ -208,7 +208,8 @@ fn each_choice_reaches_the_grid_guide_look() {
 #[test]
 fn the_colour_choice_survives_a_save_and_reload() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-    app.ui.tool_options.warp_guides = WarpGuideOptions { color: WarpGuideColor::Seafoam, opacity: 40.0, density: 6.0, show: WarpGuideShow::Auto };
+    app.ui.tool_options.warp_guides =
+        WarpGuideOptions { color: WarpGuideColor::Seafoam, opacity: 40.0, density: 6.0, show: WarpGuideShow::Auto, ..WarpGuideOptions::default() };
     let back: ToolOptions = serde_json::from_value(serde_json::to_value(&app.ui.tool_options).unwrap()).unwrap();
     assert_eq!(back.warp_guides, app.ui.tool_options.warp_guides, "the picked entry and the two whole numbers read back after a save and reload");
 }
@@ -216,26 +217,44 @@ fn the_colour_choice_survives_a_save_and_reload() {
 #[test]
 fn reset_tool_and_a_damaged_file_give_back_the_starting_guides() {
     let mut o = ToolOptions {
-        warp_guides: WarpGuideOptions { color: WarpGuideColor::Red, opacity: 30.0, density: 9.0, show: WarpGuideShow::Never },
+        warp_guides: WarpGuideOptions { color: WarpGuideColor::Red, opacity: 30.0, density: 9.0, show: WarpGuideShow::Never, ..WarpGuideOptions::default() },
         ..ToolOptions::default()
     };
     crate::tool_reset::reset_options(&mut o, Tool::Move);
     assert_eq!(o.warp_guides, WarpGuideOptions::default(), "Reset Tool restores the guides PhotoCraft starts with");
     let mut o = ToolOptions {
-        warp_guides: WarpGuideOptions { color: WarpGuideColor::Black, opacity: 150.0, density: 40.0, show: WarpGuideShow::Always },
+        warp_guides: WarpGuideOptions {
+            color: WarpGuideColor::Black,
+            opacity: 150.0,
+            density: 40.0,
+            show: WarpGuideShow::Always,
+            ..WarpGuideOptions::default()
+        },
         ..ToolOptions::default()
     };
     crate::tool_memory::sanitize(&mut o);
     assert_eq!((o.warp_guides.opacity, o.warp_guides.density), (100.0, 10.0), "a file outside either field's range is clamped");
     assert_eq!(o.warp_guides.color, WarpGuideColor::Black, "a named colour the dropdown can answer is left alone");
     let mut o = ToolOptions {
-        warp_guides: WarpGuideOptions { color: WarpGuideColor::Classic, opacity: 50.6, density: 2.4, show: WarpGuideShow::Always },
+        warp_guides: WarpGuideOptions {
+            color: WarpGuideColor::Classic,
+            opacity: 50.6,
+            density: 2.4,
+            show: WarpGuideShow::Always,
+            ..WarpGuideOptions::default()
+        },
         ..ToolOptions::default()
     };
     crate::tool_memory::sanitize(&mut o);
     assert_eq!((o.warp_guides.opacity, o.warp_guides.density), (51.0, 2.0), "a file holding fractions gets whole numbers");
     let mut o = ToolOptions {
-        warp_guides: WarpGuideOptions { color: WarpGuideColor::Default, opacity: f32::NAN, density: f32::INFINITY, show: WarpGuideShow::Always },
+        warp_guides: WarpGuideOptions {
+            color: WarpGuideColor::Default,
+            opacity: f32::NAN,
+            density: f32::INFINITY,
+            show: WarpGuideShow::Always,
+            ..WarpGuideOptions::default()
+        },
         ..ToolOptions::default()
     };
     crate::tool_memory::sanitize(&mut o);
@@ -282,7 +301,8 @@ fn the_guide_options_reach_nothing_on_a_cylinder_warp_canvas() {
     let cyl = cylinder_start(rect_of(open(&app)));
     set_warp(&mut app, cyl);
     settle(&mut app);
-    app.ui.tool_options.warp_guides = WarpGuideOptions { color: WarpGuideColor::Red, opacity: 40.0, density: 9.0, show: WarpGuideShow::Never };
+    app.ui.tool_options.warp_guides =
+        WarpGuideOptions { color: WarpGuideColor::Red, opacity: 40.0, density: 9.0, show: WarpGuideShow::Never, ..WarpGuideOptions::default() };
     let mut h = harness(app, egui::vec2(1400.0, 900.0));
     h.run_steps(4);
     assert_eq!(session_warp(h.state()).warp.style, WarpStyle::Cylinder, "the session holds a cylinder warp");

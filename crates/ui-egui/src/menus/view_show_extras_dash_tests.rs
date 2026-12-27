@@ -73,6 +73,7 @@ fn show_item_mark_is_a_dash_when_on_but_hidden_by_extras() {
 fn drawn_mark(extras: bool, on: bool) -> Option<Toggled> {
     let _english = crate::i18n::language_scope(crate::i18n::Lang::from_code("en").expect("English is a language"));
     let app = app_with(extras, on);
+    crate::canvas::testing::not_a_mac(app.ctx());
     let mut h = app_harness(app);
     h.get_by_role_and_label(Role::MenuItem, "View").click();
     h.run_steps(4);
@@ -89,10 +90,10 @@ fn the_menu_draws_the_dash_for_an_on_item_extras_hides() {
     assert_ne!(drawn_mark(false, false), Some(Toggled::Mixed), "extras off, item off: no dash");
 }
 
-/// #18536: Guides, which Show Extras Options does not list, keeps its check with Extras off,
-/// while Canvas Guides, which it lists, draws the dash.
+/// #18536: in a document without guides, Guides keeps its check with Extras off, while Canvas
+/// Guides draws the dash. With a guide both draw it: `view_show_guides_dash_tests` (#31972).
 #[test]
-fn guides_keeps_its_check_while_canvas_guides_draws_the_dash() {
+fn without_a_guide_guides_keeps_its_check_while_canvas_guides_draws_the_dash() {
     let mut app = app_with(false, false);
     app.set_show_guide_kinds(true, false);
     let rows = menu_rows(&app);
