@@ -502,16 +502,21 @@ const WAVE_KEYS: [&str; 10] = ["Wvtp", "NmbG", "WLMn", "WLMx", "AmMn", "AmMx", "
 pub(super) fn known_params(class: &str, f: Option<&Descriptor>, item: &Descriptor) -> Option<(&'static str, J)> {
     let k = KNOWN.iter().find(|k| k.class == class)?;
     let params = match f {
-        // Rebuilding uses the registry name and black/white colours. Keep the original
-        // descriptor if those defaults would overwrite stored metadata.
-        None if class == "NTSC"
-            && (!matches!(item.get("hasoptions"), None | Some(Value::Boolean(false)))
-                || item.get("Nm  ").is_some_and(|v| *v != Value::Text(UnicodeString::new_nul(k.name)))
-                || item.get("FrgC").is_some_and(|v| *v != rgbc(0.0))
-                || item.get("BckC").is_some_and(|v| *v != rgbc(255.0))
-                || !only_keys(item, &["Nm  ", "blendOptions", "enab", "hasoptions", "FrgC", "BckC", "filterID"])) =>
-        {
-            return None;
+        None if class == "NTSC" => {
+            if !matches!(item.get("hasoptions"), None | Some(Value::Boolean(false)))
+                || !only_keys(item, &["Nm  ", "blendOptions", "enab", "hasoptions", "FrgC", "BckC", "filterID"])
+            {
+                return None;
+            }
+            // Localized names and the current colours aren't settings. Keep only the
+            // metadata the writer can't reproduce, independent of later blending edits.
+            let mut metadata = Descriptor::new("filterFX");
+            for (key, default) in [("Nm  ", Value::Text(UnicodeString::new_nul(k.name))), ("FrgC", rgbc(0.0)), ("BckC", rgbc(255.0))] {
+                if let Some(value) = item.get(key).filter(|v| **v != default) {
+                    metadata = metadata.with(key, value.clone());
+                }
+            }
+            if metadata.items.is_empty() { json!({}) } else { json!({"psdMetadata": to_hex(&metadata.to_bytes())}) }
         }
         None if class == "adaptCorrect" || class == "Invr" || NO_OPTIONS.contains(&class) => json!({}),
         None => return None,

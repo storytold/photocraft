@@ -31,17 +31,31 @@ fn ntsc_colors_with_unexpected_settings_stays_verbatim() {
         .with("enab", Value::Boolean(true))
         .with("hasoptions", Value::Integer(1))
         .with("filterID", Value::Integer(FILTER_ID));
-    for (key, value) in [("FrgC", rgbc(32.0)), ("BckC", rgbc(192.0)), ("Nm  ", Value::Text(UnicodeString::new_nul("Custom")))] {
-        let mut entry = item_for_filter(&filter).unwrap();
-        set(&mut entry, key, value);
-        let kept = filter_from_item(&entry);
-        assert_eq!(item_for_filter(&kept).unwrap().to_bytes(), entry.to_bytes(), "{key}");
-    }
     let extra = item_for_filter(&filter).unwrap().with("futureOption", Value::Integer(7));
     for item in [with_settings, item, unreadable_flag, extra] {
         let kept = filter_from_item(&item);
         assert_eq!(kept.command, UNSUPPORTED_FILTER);
         assert_eq!(item_for_filter(&kept).unwrap().to_bytes(), item.to_bytes());
+    }
+}
+
+#[test]
+fn ntsc_metadata_survives_visibility_and_opacity_edits() {
+    let filter = SmartFilter { command: COMMAND.into(), params: json!({}), blend: BlendMode::Normal, opacity: 1.0, visible: true };
+    let Value::Descriptor(mut named) = rgbc(0.0) else { unreachable!() };
+    named.name = UnicodeString::new_nul("");
+    for (key, value) in
+        [("FrgC", Value::Descriptor(named)), ("FrgC", rgbc(32.0)), ("BckC", rgbc(192.0)), ("Nm  ", Value::Text(UnicodeString::new_nul("Custom")))]
+    {
+        let mut entry = item_for_filter(&filter).unwrap();
+        set(&mut entry, key, value);
+        let kept = filter_from_item(&entry);
+        assert_eq!(kept.command, COMMAND, "{key}");
+        assert_eq!(item_for_filter(&kept).unwrap().to_bytes(), entry.to_bytes(), "{key}");
+        let hidden = SmartFilter { visible: false, opacity: 0.5, ..kept };
+        let saved = item_for_filter(&hidden).unwrap();
+        assert_eq!(saved.get(key), entry.get(key));
+        assert_eq!(filter_from_item(&saved), hidden);
     }
 }
 
