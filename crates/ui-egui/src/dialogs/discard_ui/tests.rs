@@ -355,9 +355,14 @@ fn confirming_revert_reloads_the_tab_the_prompt_was_opened_for() {
 }
 
 /// A Revert of a missing file is refused as it is chosen (#30124), by F12 and by a control client's menu click: no
-/// question over unsaved changes, whose answer could only fail, and the reason without the engine's wrapper.
+/// question over unsaved changes, whose answer could only fail, and the reason without the engine's wrapper. F12 on a
+/// changed document also opens an error box; the client gets its error reply alone (#29993).
 #[test]
 fn reverting_a_missing_file_asks_nothing_and_gives_the_reason() {
+    let error_box = |app: &PhotocraftApp| {
+        let fields = app.framework.dialogs.get::<craft::ui::dialog::HostedAlert>().and_then(craft::ui::dialog::StackDialog::json_fields);
+        fields.map(|fields| fields["message"].as_str().unwrap_or_default().to_owned())
+    };
     for dirty in [false, true] {
         let mut app = app_with_docs(1);
         let ctx = app.ctx().clone();
@@ -368,11 +373,8 @@ fn reverting_a_missing_file_asks_nothing_and_gives_the_reason() {
         let path = folder.path().join("gone.png").to_string_lossy().into_owned();
         app.session.active_mut().unwrap().path = Some(path.clone());
         let reason = format!("{path} is not a file on disk");
-
-        crate::shortcut_dispatch::dispatch(&mut app, &ctx, "file.revert");
-        assert!(app.discard.is_none(), "dirty {dirty}: nothing is asked");
-        assert_eq!(app.ui.status, reason, "dirty {dirty}");
-        assert!(app.ui.status_error, "dirty {dirty}");
+        let (doc, steps) = (app.session.documents()[0].doc.clone(), app.session.documents()[0].history.past_len());
+        assert!(crate::menus::is_enabled(&app, "file.revert"), "dirty {dirty}");
 
         let (req, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "file.revert"}));
         let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("expected an immediate reply") };
@@ -380,6 +382,18 @@ fn reverting_a_missing_file_asks_nothing_and_gives_the_reason() {
         assert_eq!(reply["errorCode"], "command_disabled", "dirty {dirty}: {reply}");
         assert_eq!(reply["reason"], reason.as_str(), "dirty {dirty}: {reply}");
         assert!(app.discard.is_none(), "dirty {dirty}: nothing is asked");
+        assert_eq!(error_box(&app), None, "dirty {dirty}: no box waits for a client");
+
+        crate::shortcut_dispatch::dispatch(&mut app, &ctx, "file.revert");
+        assert!(app.discard.is_none(), "dirty {dirty}: nothing is asked");
+        assert_eq!(app.ui.status, reason, "dirty {dirty}");
+        assert!(app.ui.status_error, "dirty {dirty}");
+        let shown = error_box(&app);
+        assert_eq!(shown.is_some(), dirty, "{shown:?}");
+        assert!(shown.is_none_or(|text| text.contains("gone.png") && text.contains("not found")));
+        let st = &app.session.documents()[0];
+        assert!(Arc::ptr_eq(&st.doc, &doc) && st.is_dirty() == dirty, "dirty {dirty}: the document is as it was");
+        assert_eq!(st.history.past_len(), steps, "dirty {dirty}");
     }
 }
 
