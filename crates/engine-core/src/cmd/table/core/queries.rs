@@ -100,7 +100,8 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: always,
             run: |s, _| {
                 // A mask or channel can enable an edit on a layer without pixels, or veto a pixel-only command.
-                let targeted = crate::channel_cmds::filters_target_a_channel(s);
+                // A single targeted colour channel vetoes NTSC Colors (#30256) though the target stays the layer's pixels.
+                let targeted = crate::channel_cmds::filters_target_a_channel(s) || crate::color_channels::selected(s).is_some_and(|c| c.len() == 1);
                 let rows = command_specs().iter().map(|c| {
                     let reason = if targeted { s.spec_disabled_reason(c, c.id, &Value::Null) } else { (c.enabled)(s).err() };
                     list_entry(s, c, reason)
