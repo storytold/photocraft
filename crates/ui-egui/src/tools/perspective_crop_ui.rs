@@ -513,6 +513,12 @@ pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         app.canvas_tools.perspective.drag_from = None;
         return;
     }
+    // A Blur Gallery dialog owns the canvas presses (its pins): the quad's outside part covers the
+    // canvas and would take them, so the quad gives way while the dialog is open, as the Crop frame
+    // does (#26778). The pending quad itself stays, unchanged, for after the dialog closes (#34520).
+    if crate::blur_pins::gallery_open(app) {
+        return;
+    }
     let input = input(app);
     let (before, shown) = (quad(app), (info_hint(app), info_values(app)));
     let out = app.canvas_tools.perspective.tool.pass(input).show_quad(ui, rect);
