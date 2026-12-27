@@ -394,13 +394,25 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
-/// Extras being off hides it, which it doesn't do to an item left out in Show Extras Options
-/// (#31966). Guides and Pattern Preview Tile Bounds, which Show Extras Options does not list, keep
-/// their check: the reference keeps Tile Bounds' check with Extras off, and Guides is not measured.
-/// Selection Edges keeps its check while a selection made with Extras off shows.
+/// Extras being off hides it, which it doesn't do to an item left out in Show Extras Options (#31966).
+/// Pattern Preview Tile Bounds keeps its check, as the reference does, and so does Selection Edges
+/// while a selection made with Extras off shows. Guides draws the dash while the document has a guide
+/// to hide (#31972), so not for a kind left out; without one the reference is not measured, and it
+/// keeps its check.
 pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
-    let shown_anyway = left_out_of_extras(app, id) || (id == "view.show.selectionEdges" && app.active_show().selection_over_extras);
-    id.starts_with("view.show.") && !matches!(id, "view.show.guides" | TILE_BOUNDS) && !shown_anyway && !app.ui.view.extras && checked(app, id) == Some(true)
+    if !id.starts_with("view.show.") || app.ui.view.extras || checked(app, id) != Some(true) {
+        return false;
+    }
+    let in_extras = app.ui.view.in_extras;
+    match id {
+        TILE_BOUNDS => false,
+        "view.show.selectionEdges" => in_extras.selection_edges && !app.active_show().selection_over_extras,
+        "view.show.guides" => {
+            let held = super::held_guide_kinds(app);
+            (held.canvas && in_extras.canvas_guides) || (held.artboard && in_extras.artboard_guides)
+        }
+        _ => !left_out_of_extras(app, id),
+    }
 }
 
 /// Whether the View › Show item `id` stands in angle brackets: it is left out in Show Extras Options (#31971). The

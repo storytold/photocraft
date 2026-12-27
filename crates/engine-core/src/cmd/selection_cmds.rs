@@ -23,6 +23,8 @@ mod color_range_window_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
 #[cfg(test)]
+mod wand_colour_distance_tests;
+#[cfg(test)]
 mod wand_group_target_tests;
 #[cfg(test)]
 mod wand_sample_size_tests;
@@ -305,6 +307,19 @@ fn group_target(s: &Session) -> bool {
     })
 }
 
+/// How the wand measures the colour difference of an RGBA picture. In an 8- or 16-bit RGB or an
+/// Indexed Color document opposite channel changes count (#33313). With some colour channels
+/// targeted the others read as zero, which would make a false pair, so each channel counts on its
+/// own (of two targeted channels the reference also compares that pair, which is not done yet).
+/// So does everything that was not measured: 32-bit RGB, other modes sampled as RGB.
+fn wand_distance(s: &Session) -> sel::ColorDistance {
+    use photocraft_doc::{ColorMode, SampleType};
+    let paired = s
+        .active()
+        .is_some_and(|d| matches!((d.doc.mode, d.doc.depth), (ColorMode::Rgb | ColorMode::Indexed, SampleType::U8) | (ColorMode::Rgb, SampleType::U16)));
+    if paired && selected_wand_colors(s).is_none() { sel::ColorDistance::HalvedPairsVisible } else { sel::ColorDistance::LargestChannel }
+}
+
 fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
     let (x, y) = (f(p, "x", 0.0).floor() as i32, f(p, "y", 0.0).floor() as i32);
     let size = wand_sample_size(p)?;
@@ -374,6 +389,7 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
         within: within.as_deref(),
         reference,
         any_opacity,
+        distance: wand_distance(s),
         ..sel::WandMatch::new(f(p, "tolerance", 32.0), contiguous, b(p, "antiAlias", true), bound)
     };
     let region = sel::wand_region_on(&pixels, (x, y), &how);
@@ -1094,7 +1110,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.magicWand",
             "Magic Wand",
             [],
-            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; on the active layer's own pixels opacity plays no part, so a visible point selects every visible pixel within tolerance of its colour and a fully transparent point only fully transparent pixels; sampleAllLayers samples the RGB composite and compares its opacity too; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step)"##,
+            r##"{"x":px,"y":px,"tolerance":0..255=32,"contiguous":bool=true,"antiAlias":bool=true,"sampleAllLayers":bool=false,"sampleSize":1|3|5|11|31|51|101=1,"mode":"replace|add|subtract|intersect"="replace"} (samples the visible alpha, Quick Mask, or layer mask when that is the picture; in 8- and 16-bit RGB and Indexed Color with no single colour channels targeted, opposite channel changes count too: each halved channel pair must stay within half the tolerance; an 8-bit Lab or CMYK document with sampleAllLayers off measures it on the active layer's own stored channels: Lightness/a/b, or the four inks with the largest difference counting; on the active layer's own pixels opacity plays no part, so a visible point selects every visible pixel within tolerance of its colour and a fully transparent point only fully transparent pixels; sampleAllLayers samples the RGB composite and compares its opacity too; a top-level group target that holds layers and no nested group, with sampleAllLayers false and no alpha, Quick Mask or layer mask shown as the picture, is refused, and the selection and history stay as they are (an empty or nested group still selects, not measured); sampleSize 1 is Point Sample, else the side of the averaged square; with mode replace a point outside the document is not sampled, so it is not refused on a group target either: it selects nothing and records a Deselect step)"##,
             has_doc,
             magic_wand
         ),
