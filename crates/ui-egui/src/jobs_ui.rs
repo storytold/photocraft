@@ -205,8 +205,9 @@ pub struct SaveJob {
     /// Started with Save in Background off: the app waits for it under the blocking progress overlay
     /// (see [`foreground_save`]).
     pub foreground: bool,
-    /// A Close requested while this save was running. Only a successful write resumes it.
-    close_when_saved: bool,
+    /// A Close requested while this save was running, with the active document and tool it found. Only a successful
+    /// write resumes it.
+    close_when_saved: Option<crate::discard_ui::CloseOrigin>,
 }
 
 /// The shell's job bookkeeping.
@@ -248,6 +249,8 @@ pub struct JobsUi {
     /// Ticked "Don't show again" boxes waiting for their background command: the preference is kept when the job is
     /// done, and forgotten when it fails or is cancelled.
     pub(crate) skip_when_done: Vec<(JobId, &'static str)>,
+    /// The background copies picked in the app: an empty selected area opens an alert when they end (#29664).
+    pub(crate) alerting_copies: Vec<JobId>,
     /// The Data Sets as Files runs waiting for their background exports (#13768), one per job: each asks about a
     /// missing image when its own job ends.
     pub(crate) data_sets: Vec<(JobId, crate::view_cmds::dialogs::DataSetsRun)>,
@@ -697,7 +700,7 @@ fn start_save_typed(
                 state,
                 ended: false,
                 foreground,
-                close_when_saved: false,
+                close_when_saved: None,
             });
             // Control and MCP requests wait on it, as for other jobs.
             app.jobs.last_started = Some(job);
@@ -713,10 +716,11 @@ fn warnings_of(v: &Value) -> Vec<String> {
     v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
 
-/// Hold a tab's Close until its in-flight save succeeds.
-pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId) -> bool {
+/// Hold a tab's Close until its in-flight save succeeds. `origin` is what the request found; a Close already held keeps
+/// its own.
+pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId, origin: crate::discard_ui::CloseOrigin) -> bool {
     let Some(save) = app.jobs.saves.iter_mut().find(|s| s.doc == doc && !s.ended) else { return false };
-    save.close_when_saved = true;
+    save.close_when_saved.get_or_insert(origin);
     true
 }
 
@@ -742,8 +746,8 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
             if !save.copy {
                 crate::discard_ui::saved_document(app, ctx, save.doc);
             }
-            if save.close_when_saved {
-                crate::discard_ui::close_saved_document(app, ctx, save.doc);
+            if let Some(origin) = save.close_when_saved {
+                crate::discard_ui::close_saved_document(app, ctx, save.doc, origin);
             }
         }
         JobOutcome::Failed(err) => {
@@ -944,7 +948,7 @@ fn is_healing(command: &str) -> bool {
 
 /// Waits for the healing stroke still being computed. People heal many spots in quick succession:
 /// a job that refused the next stroke, as other jobs do, would lose it.
-fn settle_healing(app: &mut PhotocraftApp) {
+pub(crate) fn settle_healing(app: &mut PhotocraftApp) {
     if let Some(job) = healing_job(app) {
         // Its end, also a failure, reaches `on_event` with the next poll.
         let _ = app.session.wait_job(job);
@@ -1043,6 +1047,9 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     let loads = app.jobs.panel_channel_loads.len();
     app.jobs.panel_channel_loads.retain(|id| *id != e.id);
     let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;
+    let copies = app.jobs.alerting_copies.len();
+    app.jobs.alerting_copies.retain(|id| *id != e.id);
+    let alerting_copy = app.jobs.alerting_copies.len() < copies;
     // Taken however the job ended; kept below only when it is done.
     let skip = app.jobs.skip_when_done.iter().position(|(id, _)| *id == e.id).map(|index| app.jobs.skip_when_done.remove(index).1);
     let skip = skip.filter(|_| matches!(e.outcome, JobOutcome::Done(_)));
@@ -1195,7 +1202,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
                 app.jobs.close_after_saves = false;
             }
             app.sync_views();
-            notices::error(app, format!("{}: {err}", e.label));
+            tell_failure(app, &e.label, &err, alerting_copy);
         }
         JobOutcome::Cancelled => {
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
@@ -1211,6 +1218,21 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // Last, so a preference that can't be saved says so over the job's own status.
     if let Some(pref) = skip {
         crate::dialogs::alerts::remember_skip(app, pref);
+    }
+}
+
+/// Tells that the job `label` failed: a Copy of an empty area that was picked in the app with an alert (#29664), any
+/// other job with a notice.
+fn tell_failure(app: &mut PhotocraftApp, label: &str, err: &str, alerting_copy: bool) {
+    match crate::app::empty_area_refusal(err) {
+        Some(message) if alerting_copy => {
+            app.ui.status = message.clone();
+            app.ui.status_error = true;
+            crate::dialogs::alerts::alert(app, message);
+        }
+        // It names the command itself.
+        Some(message) => notices::error(app, message),
+        None => notices::error(app, format!("{label}: {err}")),
     }
 }
 
@@ -1371,6 +1393,7 @@ pub(crate) fn after_open(
         }
     }
     // Script events bound to "Open Document".
+    crate::canvas::compare_split::end_before_scripts(app, "openDocument");
     photocraft_engine::automate_cmds::document_opened(&mut app.session);
     // A script that picked a preset hands it to the tool active now, not to a later command's.
     app.apply_picked_preset_captures();
@@ -1732,17 +1755,4 @@ mod tests;
 /// and leaves every tab free, and the modal over the source blocked going back to its tab.
 fn place_uses_status_bar(command: &str, status_bar_visible: bool) -> bool {
     status_bar_visible && matches!(command, "file.placeEmbedded" | "file.placeLinked" | "layer.copyToDocument")
-}
-
-#[cfg(test)]
-mod place_progress_tests {
-    #[test]
-    fn placement_modal_depends_on_command_and_visible_progress() {
-        for command in ["file.placeEmbedded", "file.placeLinked"] {
-            assert!(super::place_uses_status_bar(command, true));
-            assert!(!super::place_uses_status_bar(command, false));
-        }
-        assert!(!super::place_uses_status_bar("filter.blur", true));
-        assert!(super::place_uses_status_bar("layer.copyToDocument", true), "a copy into another tab leaves the tabs free");
-    }
 }

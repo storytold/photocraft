@@ -72,11 +72,14 @@ pub use video_cmds::render_video_with;
 use std::sync::Arc;
 
 use photocraft_doc::{Document, LayerId};
+pub use photocraft_ops::StrokeEnds;
 use photocraft_ops::{History, LayerTarget};
 use serde_json::Value;
 
 pub use commands::{CommandSpec, command_specs};
 pub use photocraft_doc as doc;
+/// What a frontend that goes over the undone states ([`History::rework_undone`]) does with each.
+pub use photocraft_ops::UndoneState;
 pub use photocraft_paint as paint;
 pub use photocraft_paint::BrushSettings;
 #[cfg(not(target_arch = "wasm32"))]
@@ -100,6 +103,7 @@ pub use cmd::artboard_cmds;
 pub use cmd::atn_cmds;
 pub use cmd::automate_cmds;
 pub use cmd::background_cmds;
+pub use cmd::before_image_cmds;
 pub use cmd::brush_preset_cmds;
 pub use cmd::channel_cmds;
 pub use cmd::color_cmds;
@@ -167,6 +171,7 @@ pub use cmd::type_dynamic_cmds;
 pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_match_font_cmds;
+pub use cmd::type_restyle;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
 pub use cmd::vector_cmds;
@@ -282,6 +287,9 @@ pub struct Session {
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
     pub coalesce_request: Option<String>,
+    /// The coalescing key of every command run while it is set, whatever key its params name: their
+    /// edits are one history step, named after the last of them (`filters::one_step`).
+    pub(crate) shared_step: Option<String>,
     /// Set by the Type tools only while their gesture makes the layer a typing session edits
     /// (#17921). `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but
     /// the tools still edit and show their text on that working layer there, and their commit
@@ -296,6 +304,13 @@ pub struct Session {
     /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
     /// UI sets it before each command it runs.
     pub type_mask_layer: Option<LayerId>,
+    /// The layer of the active document whose text is open for editing. Like [`Self::type_mask_layer`], the UI sets it
+    /// before each command it runs; no command, action, script or automation request does.
+    pub edited_text_layer: Option<LayerId>,
+    /// The new layer a Type tool is deleting because it keeps nothing of it (nothing typed, or a Type Mask cancelled).
+    /// Set by the app only around that `layer.delete`, which no Lock All, the layer's own or a group's, then stops (#30489). No command, action, script or automation
+    /// request sets it.
+    pub type_tool_dropping_layer: Option<LayerId>,
     /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
     type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.
@@ -408,6 +423,9 @@ pub struct Session {
     /// The same edit's map in edge coordinates, for the painting symmetry (Image Rotation maps the
     /// samplers' pixel centres instead). Consumed by the edit.
     symmetry_map: Option<photocraft_geom::Affine>,
+    /// The canvas change the next [`Session::edit`] makes, for the document's before image
+    /// ([`DocState::before_image`]). Consumed by the edit.
+    canvas_step: Option<before_image_cmds::CanvasStep>,
     /// Each open document's linked smart objects' files: size and modification time when last
     /// seen ([`link_watch`]).
     pub link_stamps: std::collections::HashMap<(u64, String), state::Stamp>,
@@ -455,6 +473,8 @@ mod actions_record_purge_tests;
 #[cfg(test)]
 mod add_noise_lab_tests;
 #[cfg(test)]
+mod alpha_channel_default_name_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
@@ -466,6 +486,12 @@ mod box_blur_empty_layer_tests;
 mod clear_guides_greyed_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
+#[cfg(test)]
+mod compare_before_image_tests;
+#[cfg(test)]
+mod deinterlace_modes_tests;
+#[cfg(test)]
+mod difference_clouds_lab_tests;
 #[cfg(test)]
 mod diffuse_lock_transparency_tests;
 #[cfg(test)]
@@ -480,6 +506,10 @@ mod embed_all_linked_tests;
 mod fill_layer_mode_tests;
 #[cfg(test)]
 mod fill_quick_mask_opacity_rounding_tests;
+#[cfg(test)]
+mod filter_document_modes_tests;
+#[cfg(test)]
+mod filters_adjustment_mask_tests;
 #[cfg(test)]
 mod filters_empty_layer_tests;
 #[cfg(test)]
@@ -496,6 +526,8 @@ mod image_assets_default_sizes_tests;
 mod image_assets_duplicate_order_tests;
 #[cfg(test)]
 mod image_assets_empty_layer_tests;
+#[cfg(test)]
+mod image_assets_extension_case_tests;
 #[cfg(test)]
 mod image_assets_question_mark_tests;
 #[cfg(test)]
@@ -529,6 +561,8 @@ mod save_selection_soft_edge_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
 #[cfg(test)]
+mod surface_blur_script_values_tests;
+#[cfg(test)]
 mod vanishing_point_selection_tests;
 
 #[cfg(test)]
@@ -536,13 +570,21 @@ mod crystallize_last_size_tests;
 #[cfg(test)]
 mod extrude_script_values_tests;
 #[cfg(test)]
+mod hsb_hsl_target_tests;
+#[cfg(test)]
+mod ntsc_colors_channel_target_tests;
+#[cfg(test)]
 mod raw_develop_list_range_tests;
+#[cfg(test)]
+mod reduce_noise_modes_tests;
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
 mod sharpen_edges_32_bit_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wave_script_clamp_tests;
 
 #[cfg(test)]
 mod box_blur_script_radius_tests;
@@ -554,6 +596,8 @@ mod despeckle_32_bit_tests;
 mod new_layer_cmyk_neutral_tests;
 #[cfg(test)]
 mod offset_selection_tests;
+#[cfg(test)]
+mod trace_contour_selection_tests;
 
 #[cfg(test)]
 mod clone_source_link_tests;
@@ -568,6 +612,8 @@ mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod color_halftone_script_radius_tests;
+#[cfg(test)]
 mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
@@ -576,6 +622,8 @@ mod maximum_radius_clamp_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
+#[cfg(test)]
+mod high_pass_lab16_channel_target_tests;
 #[cfg(test)]
 mod solarize_lab_tests;
 #[cfg(test)]
