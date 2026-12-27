@@ -253,7 +253,8 @@ fn boards_span(doc: &photocraft_doc::Document) -> Option<photocraft_geom::Rect> 
 
 /// Whether a document point lands on pixels of a layer the box doesn't move: the frontmost hit
 /// there, skipping the moved layers and fully locked ones as Auto-Select does, is a visible
-/// top-level layer that is not the Background. As measured in the reference application
+/// top-level layer that is not the Background (visible as the canvas draws it: under View › Show
+/// Active Layer Only the layers the view hides have no pixels there). As measured in the reference application
 /// (#11100, #8208), a click there commits a layer transform and leaves the selection as it was;
 /// a second click picks that layer. Not measured, so the box stays open as before: Transform
 /// Selection, a path or mask target, and hidden, locked or grouped layers (also when a grouped
@@ -272,8 +273,11 @@ fn on_other_layer(app: &PhotocraftApp, t: &FreeTransform, p: [f64; 2]) -> bool {
     // layer linked after the box opened counts as moved too.
     let moved = photocraft_engine::transform_cmds::box_targets(doc, &moving_layers(t));
     let moved = |id: photocraft_doc::LayerId| id.0 == t.layer || moved.contains(&id);
+    // Under View › Show Active Layer Only (#9705) only the pixels the canvas draws count: a click where only a layer the
+    // view hides has pixels is a click on the empty canvas.
+    let drawn = super::preview::covers_of(st, doc);
     // `as` saturates out-of-range floats; `layers_at` returns nothing off the canvas.
-    photocraft_engine::pick_cmds::layers_at(doc, p[0].floor() as i32, p[1].floor() as i32)
+    photocraft_engine::pick_cmds::layers_at(&drawn, p[0].floor() as i32, p[1].floor() as i32)
         .into_iter()
         .find(|id| !moved(*id) && !doc.effective_locks(*id).all)
         .is_some_and(|id| !doc.is_background(id) && doc.layers.iter().any(|l| l.id == id && l.artboard().is_none()))

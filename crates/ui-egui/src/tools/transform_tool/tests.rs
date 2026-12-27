@@ -1386,6 +1386,32 @@ fn free_transform_draws_no_hidden_layer_over_the_box_under_show_active_layer_onl
     cancel(&mut app);
 }
 
+/// A click outside the box commits it when it lands on another layer's pixels. Under View › Show Active Layer Only a
+/// layer the view hides has no pixels on the canvas, so a click over only that layer is a click on nothing and the box
+/// stays open.
+#[test]
+fn a_click_over_a_layer_show_active_layer_only_hides_does_not_apply_the_box() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let red = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(32, 32, 48, 48), &[0.0, 1.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    let ctx = gpu_ctx();
+    begin(&mut app, &ctx).unwrap();
+    apply_click(&mut app, Point::new(40.0, 40.0));
+    assert!(app.ui.transform.is_some(), "the view hides the layer under the click: the box stays open");
+    // With the view off the layer is drawn there, and the click applies the box.
+    app.session.execute("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    apply_click(&mut app, Point::new(40.0, 40.0));
+    assert!(app.ui.transform.is_none(), "the layer is drawn under the click: the box is applied");
+}
+
 /// View › Show Active Layer Only: an adjustment over the moving layer that the view hides does not reach the moving
 /// texels, when the box opens or when the view is turned off and on again under it.
 #[test]
