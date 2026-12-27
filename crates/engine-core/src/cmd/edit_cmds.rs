@@ -1498,7 +1498,7 @@ fn component_histogram(surf: &Surface, k: usize, area: Rect) -> Result<[u64; 256
 }
 
 /// Black and white points with `clip` (fraction) clipped at each end.
-fn clip_points(h: &[u64; 256], clip: f64) -> (f32, f32) {
+pub(crate) fn clip_points(h: &[u64; 256], clip: f64) -> (f32, f32) {
     let total: u64 = h.iter().sum();
     if total == 0 {
         return (0.0, 1.0);
