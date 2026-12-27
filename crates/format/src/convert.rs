@@ -173,6 +173,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             warp: t.warp.clone(),
             fractional_widths: (!t.fractional_widths).then_some(false),
             dynamic: t.dynamic.map(photocraft_doc::text::DynamicText::normalized),
+            hyphenation_limits: true,
         },
         LayerContent::Shape(s) => ContentM::Shape {
             fill: s.fill.clone(),
@@ -353,6 +354,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         variables: d.variables.clone(),
         timeline: d.timeline.clone(),
         file_encoding: d.file_encoding,
+        content_credentials: d.content_credentials,
         layer_comps: d.layer_comps.iter().map(|c| comp_m(c, sink)).collect(),
         last_applied_comp: d.last_applied_comp,
         last_document_state: d.last_document_state.as_ref().map(|c| comp_m(c, sink)),
@@ -577,6 +579,7 @@ impl Loader<'_> {
                 warp,
                 fractional_widths,
                 dynamic,
+                hyphenation_limits: _,
             } => {
                 let cache = self.opt_surface(cache)?;
                 let psd_raw = self.opt_blob(psd_raw)?;
@@ -670,6 +673,7 @@ impl Loader<'_> {
                     }),
                     None => None,
                 },
+                filter_mask_deleted: false,
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
                 stack_mode: *stack_mode,
                 interpolation: *interpolation,
@@ -855,6 +859,7 @@ impl Loader<'_> {
             variables,
             timeline: m.timeline.clone(),
             file_encoding: m.file_encoding,
+            content_credentials: m.content_credentials,
             layer_comps,
             last_applied_comp: m.last_applied_comp,
             last_document_state,
@@ -863,7 +868,27 @@ impl Loader<'_> {
             text_styles: m.text_styles.clone(),
             slices,
             from_artboard: Vec::new(),
+            canvas_state: Default::default(),
         };
+        // A type layer saved before paragraphs kept their hyphenation limits holds the limits'
+        // defaults in them; the limits are in its kept type data and the document's shared text
+        // block, which an unedited PSD export compares them with (#29151).
+        let mut legacy = Vec::new();
+        legacy_hyphenation_layers(&m.layers, &mut legacy);
+        if !legacy.is_empty() {
+            let txt2 = m
+                .metadata
+                .psd_global_blocks
+                .iter()
+                .find(|(_, k, _)| key4(k).is_ok_and(|k| &k == b"Txt2"))
+                .and_then(|(_, _, h)| self.fetch.blob(h).ok())
+                .and_then(|data| crate::legacy_hyphenation::parse_txt2(&data));
+            for raw in legacy {
+                if let Some(LayerContent::Text(t)) = self.id_map.get(&raw).and_then(|id| doc.layer_mut(*id)).map(|l| &mut l.content) {
+                    crate::legacy_hyphenation::restore(t, txt2.as_ref());
+                }
+            }
+        }
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,
         // are dropped (Color Table then maps by nearest colour) rather than failing the open.
@@ -877,6 +902,18 @@ impl Loader<'_> {
 
     fn channel(&mut self, c: &ChannelM) -> Result<AlphaChannel> {
         Ok(AlphaChannel { name: c.name.clone(), surface: self.surface(&c.surface)?, spot: c.spot, color: c.color, opacity: c.opacity, indicates: c.indicates })
+    }
+}
+
+/// The ids of the type layers in `layers` (and their groups) that carry type data but were saved
+/// before paragraphs kept their hyphenation limits.
+fn legacy_hyphenation_layers(layers: &[LayerM], out: &mut Vec<u64>) {
+    for l in layers {
+        match &l.content {
+            ContentM::Text { psd_raw: Some(_), hyphenation_limits: false, .. } => out.push(l.id),
+            ContentM::Group { children, .. } => legacy_hyphenation_layers(children, out),
+            _ => {}
+        }
     }
 }
 

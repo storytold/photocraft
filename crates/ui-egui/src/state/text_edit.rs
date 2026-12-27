@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Character runs copied (or cut) while editing type, kept beside the plain text on the system clipboard (#18251).
+/// Character runs and the first character's paragraph style copied (or cut) while editing type, kept beside
+/// the plain text on the system clipboard (#18251).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyledTextClipboard {
     /// The plain characters that were copied, after the engine's line-break normalisation (`\n`).
@@ -11,6 +12,8 @@ pub struct StyledTextClipboard {
     pub runs: Vec<(usize, photocraft_doc::text::CharStyle)>,
     /// Named character style definitions referenced by the copied runs.
     pub character_styles: Vec<photocraft_doc::text_styles::CharacterStyleDef>,
+    /// The style of the first copied character's paragraph, for Paste Text Attributes (#28246).
+    pub paragraph: Option<photocraft_doc::text::ParagraphStyle>,
 }
 
 /// Style choices for subsequent typing, invalidated by navigation or a document edit.
@@ -37,6 +40,9 @@ pub struct TypeInsertionStyle {
     /// Whether typing should set the baseline shift instead of inheriting it from the text.
     #[serde(default)]
     pub baseline_shift_explicit: bool,
+    /// The character toggles chosen at the caret (faux bold, caps, ...) and settings reset there, as `type.edit` run keys with their values.
+    #[serde(default)]
+    pub toggles: serde_json::Map<String, serde_json::Value>,
 }
 
 /// How the commit of a Type Mask combines with the selection that was already there when the mask
