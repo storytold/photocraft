@@ -460,8 +460,7 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
 fn key_held_elsewhere<'a>(app: &PhotocraftApp, rows: impl Iterator<Item = &'a CommandDef>, own: &str, key: &Binding) -> bool {
     let prefs = app.session.prefs();
     let is_key = |text: &str| binding(text).as_ref() == Some(key);
-    let assigned = prefs.shortcuts.iter().any(|(id, text)| id != own && is_key(text))
-        || prefs.alternate_shortcuts.iter().any(|(id, list)| id != own && list.iter().any(|text| is_key(text)));
+    let assigned = user_keys(prefs).any(|(id, text)| id != own && is_key(text));
     assigned
         || rows.filter(|row| row.command.id != own).any(|row| {
             let id = row.command.id.as_str();
@@ -743,7 +742,7 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
     // no other key would keep its default: the composite its ⌘2, which is Green's here.
     let reserved = craft::keymap::reserved::system(craft::ui::runtime::windows::os_of(app.ctx()));
     // Every key the user assigned: the table never takes one of them from its command.
-    let user: Vec<Chord> = prefs.shortcuts.values().chain(prefs.alternate_shortcuts.values().flatten()).filter_map(|k| chord(k)).collect();
+    let user: Vec<Chord> = user_keys(prefs).filter_map(|(_, key)| chord(key)).collect();
     let ids = RUNTIME_COMMANDS.iter().map(|(id, _)| *id).chain(rows.iter().map(|row| row.command.id.as_str()));
     for id in ids.filter(|id| replaced_by_legacy_channel_keys(id)) {
         let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
@@ -803,11 +802,19 @@ pub(crate) fn legacy_undo_defaults(rows: &mut [CommandDef], legacy: bool) {
 }
 
 /// Whether `key` is one of the chords the actions hold.
+/// Commands that are gone. Keys saved for them stay in the settings and hold no chord (#32326).
+const REMOVED_COMMANDS: &[&str] = &["type.languageOptions.middleEasternAndSouthAsianComposer"];
+
+/// The saved keys (main and alternate) as (command id, key), without those of [`REMOVED_COMMANDS`].
+fn user_keys(prefs: &photocraft_engine::prefs::Preferences) -> impl Iterator<Item = (&str, &str)> {
+    let main = prefs.shortcuts.iter().map(|(id, key)| (id.as_str(), key.as_str()));
+    let alternates = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id.as_str(), key.as_str())));
+    main.chain(alternates).filter(|(id, _)| !REMOVED_COMMANDS.contains(id))
+}
+
 /// The chords the user bound in Keyboard Shortcuts (main and alternate keys) to any command but `id`.
 fn user_chords_except(prefs: &photocraft_engine::prefs::Preferences, id: &str) -> Vec<Chord> {
-    let main = prefs.shortcuts.iter().filter(|(other, _)| other.as_str() != id).map(|(_, key)| key.as_str());
-    let alternates = prefs.alternate_shortcuts.iter().filter(|(other, _)| other.as_str() != id).flat_map(|(_, keys)| keys.iter().map(String::as_str));
-    main.chain(alternates).filter(|key| !key.is_empty()).filter_map(|key| Chord::parse(key).ok()).collect()
+    user_keys(prefs).filter(|(other, _)| *other != id).filter_map(|(_, key)| Chord::parse(key).ok()).collect()
 }
 
 fn held_by_action(taken: &[Chord], key: &str) -> bool {
@@ -873,6 +880,19 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     "layer.delete".into()
 }
 
+/// Whether the Delete key deletes one selected group at once, as one layer (#30498): with the focus on the canvas, or
+/// nowhere. The reference application was not measured with the focus in a panel, nor on an artboard: there the
+/// group question still comes first.
+fn deletes_group_at_once(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::focus;
+    if focus::has_any(ctx) && !focus::document_focused(ctx) {
+        return false;
+    }
+    app.session
+        .active()
+        .is_some_and(|st| st.selected_layers().len() <= 1 && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(crate::layer_menu_ui::plain_group))
+}
+
 /// The document's only layer is the Background, which can't be deleted.
 fn only_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| matches!(st.doc.layers.as_slice(), [layer] if st.doc.is_background(layer.id)))
@@ -923,16 +943,20 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     if crate::crop_ui::blocks(app, id) {
         return crate::crop_ui::COMMIT_FIRST.into();
     }
-    photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
-        || match id {
+    // The engine knows an installed plug-in's entry as `plugin.run`.
+    let command = crate::plugin_ui::engine_id(id);
+    photocraft_engine::commands::find(command)
+        .and_then(|_| app.session.disabled_reason_with(command, &app.with_mask_target(command, serde_json::Value::Null)))
+        .unwrap_or_else(|| match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
+            "file.save" if crate::menus::nothing_to_save(app, || crate::menus::own_file_moved_on(app)) => NOTHING_TO_SAVE.into(),
+            _ if crate::enable_rules::layer_mask_menu_blocks(app, id) => "the Layer Mask menu needs one selected layer without Lock All".into(),
             _ => "not available in the current state".into(),
-        },
-    )
+        })
 }
 
 /// The reason a filter greyed on a locked layer gives; the status bar shows it translated
@@ -1292,7 +1316,7 @@ fn tool_step(app: &PhotocraftApp, fired: &Fired) -> PickStep {
 
 /// Whether unfinished work on the canvas takes a key's command, which then runs nothing.
 fn held_by_canvas(app: &PhotocraftApp, f: &Fired) -> bool {
-    held_by_perspective_crop(app, f) || held_by_dropped_patch(app, f) || held_by_remove_strokes(app, f) || held_by_stroke(app, f)
+    held_by_perspective_crop(app, f) || held_by_dropped_patch(app, f) || held_by_remove_strokes(app, f) || held_by_drawing(app, f)
 }
 
 /// A pending Perspective Crop quad takes Undo's key and the tool letters (plain or with their Shift step) and runs
@@ -1349,10 +1373,24 @@ fn held_by_remove_strokes(app: &PhotocraftApp, f: &Fired) -> bool {
 
 /// A painting stroke being drawn takes the command keys and runs nothing for them, as in the reference application
 /// (#31184): run now, Delete, Undo or Merge Down would change the layer under the stroke, which then lands on another
-/// one. A key-up still runs, so a tool letter or the erase key held since before the stroke is let go. Escape is the
-/// canvas's own key, and the brush size and hardness steps have their own rule ([`run_pressed`]).
-fn held_by_stroke(app: &PhotocraftApp, f: &Fired) -> bool {
-    f.source == FireSource::Key && f.phase != FirePhase::Release && !brush_tip_step(f.command.id.as_str()) && crate::canvas::tools::stroke_held(app)
+/// one. A Lasso outline takes them too ([`held_by_lasso`]). A key-up still runs, so a tool letter or the erase key held
+/// since before the stroke is let go. Escape is the canvas's own key, and the brush size and hardness steps have their
+/// own rule in a stroke ([`run_pressed`]).
+fn held_by_drawing(app: &PhotocraftApp, f: &Fired) -> bool {
+    f.source == FireSource::Key
+        && f.phase != FirePhase::Release
+        && ((!brush_tip_step(f.command.id.as_str()) && crate::canvas::tools::stroke_held(app)) || held_by_lasso(app, f))
+}
+
+/// A Lasso outline drawn with the button held takes every command key that runs here, and one that Alt keeps open between
+/// straight segments takes the Undo keys, as in the reference application (#34063). With Alt down, Undo's key is Toggle
+/// Last State's, or Step Backward's with the legacy undo keys. The canvas runs its view keys (zoom, fit, rotate) itself.
+fn held_by_lasso(app: &PhotocraftApp, f: &Fired) -> bool {
+    if app.ui.tool != Tool::Lasso || !app.canvas_tools.selection.lasso_open() {
+        return false;
+    }
+    let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
+    crate::canvas::tools::gesture_held(app) || matches!(id, "edit.undo" | "edit.toggleLastState" | "history.stepBackward")
 }
 
 /// Selects the tool the key `letter` picks. The group is the tools that have that letter ([`crate::tool_shortcuts::picks`]), in the
@@ -1389,7 +1427,7 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         app.last_stroke_end = None;
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
-    app.ui.tool = picked;
+    crate::tool_memory::set_tool_and_sync_stroke(app, picked);
     // A letter already held decided whether the Pencil's reset is due; a ⇧ or ⌥ press makes its tool permanent.
     let recorded = app.ui.spring.as_ref().is_some_and(|s| s.commits_pencil_normal);
     crate::spring_tools::pressed(app, letter, before, leaving, plain, at);
@@ -1507,8 +1545,8 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             }
             return;
         }
-        // The anchor the Add Anchor Point tool just added, or Convert Point converted, goes with its segments, not
-        // the layer (#33039, #33113).
+        // The anchor the Add Anchor Point tool just added, Convert Point converted, or a first Delete Anchor Point
+        // click selected, goes with its segments, not the layer (#33039, #33113, #33484).
         if let Some((path, anchors)) = crate::direct_select::delete_key_added_anchors(app) {
             crate::direct_select::edits::delete_anchors(app, path, &anchors, true);
             return;
@@ -1529,12 +1567,31 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     if quick_mask && only_background(app) {
         return;
     }
+    // Lock All, a layer's own or its group's, keeps the layer and the key is quiet (#30489).
+    if delete
+        && command == "layer.delete"
+        && app.session.active().is_some_and(|st| st.active_layer.is_some())
+        && photocraft_engine::commands::delete_refusal(&app.session, &json!({})).is_err()
+    {
+        return;
+    }
     let id = clip_key_command(app, command);
     // A key that runs another command (Delete, the clip keys) runs it without the fired command's parameters.
     let mut command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };
     // Only when the Quick Mask row was the active one: later deletions keep the eyes as they are.
     if quick_mask && app.session.active().is_some_and(|st| st.channel_view.quick_mask_targeted(&st.doc)) {
         command.params = json!({ "targetColors": true });
+    }
+    if f.source == FireSource::Menu
+        && let Some(params) = crate::delete_layer_prompt::picked_in_menu(&command.id)
+    {
+        command.params = params;
+    }
+    if delete && command.id == "layer.delete" && deletes_group_at_once(app, ctx) {
+        if command.params.is_null() {
+            command.params = json!({});
+        }
+        command.params["deleteKey"] = json!(true);
     }
     if delete && command.id == crate::fill_ui::COMMAND {
         // Delete on the Background opens Fill with its own starting values (#18438).
@@ -1573,7 +1630,7 @@ fn paste_text_attributes(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// attributes while type is being edited ([`pastes_text_attributes`]).
 pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, declined: &[Fired]) {
     for f in declined {
-        if held_by_stroke(app, f) {
+        if held_by_drawing(app, f) {
             continue;
         }
         let command = bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id));
@@ -1624,6 +1681,8 @@ fn paste_home_clipboard_image(app: &mut PhotocraftApp, ctx: &egui::Context) {
 fn text_input_owns_focus(ctx: &egui::Context) -> bool {
     craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text && !rec.stop.host)
 }
+const NOTHING_TO_SAVE: &str = "the document has no unsaved changes";
+
 /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
 /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
 fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
@@ -1634,11 +1693,20 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     // A key saved for an action that was since deleted or renamed names no action.
     let missing = action.is_some_and(|row| row.is_none());
     let action = action.flatten();
-    let outcome = if missing || !crate::menus::can_run(app, command_id) {
-        let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
+    // Save's row is greyed with nothing to save, and its key asks the disk again (#29977).
+    let saved = command_id == "file.save" && crate::menus::nothing_to_save(app, || app.own_file_moved_on());
+    let outcome = if missing || saved || !crate::menus::can_run(app, command_id) {
+        let why = if missing {
+            "The Action no longer exists".into()
+        } else if saved {
+            NOTHING_TO_SAVE.into()
+        } else {
+            disabled_reason(app, command_id)
+        };
         // With no document, Paste is quiet. A focused text editor handles its own Paste. With one document, Close
-        // Others has nothing to close and is quiet too (#29985).
-        let quiet = (command_id == "edit.paste" && app.session.active().is_none()) || (command_id == "file.closeOthers" && app.session.documents().len() == 1);
+        // Others has nothing to close and is quiet too (#29985). Save is quiet with nothing to save.
+        let quiet =
+            (command_id == "edit.paste" && app.session.active().is_none()) || (command_id == "file.closeOthers" && app.session.documents().len() == 1) || saved;
         if !quiet {
             let template = "{label} is not available: {reason}";
             app.ui.status = crate::i18n::fmt(
@@ -1736,6 +1804,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "delete_key_background_fill_tests.rs"]
 mod delete_key_background_fill_tests;
+
+#[cfg(test)]
+#[path = "layer_delete_key_group_tests.rs"]
+mod layer_delete_key_group_tests;
 
 #[cfg(test)]
 #[path = "quick_mask_delete_key_tests.rs"]

@@ -1269,6 +1269,10 @@ impl DabBuilder {
                     }
                 }
             }
+            // After the flips: they mirror the tip on the screen.
+            if b.view_angle != 0.0 && BrushSettings::follows_screen(&b.tip, b.roundness, sd) {
+                angle += b.view_angle;
+            }
             // Tilt Scale and Brush Projection (Shape Dynamics).
             // The stretched height stops at the largest brush size.
             let height = tilt_height(b, &s.point).min((MAX_BRUSH_SIZE / (diameter * roundness)).max(1.0));

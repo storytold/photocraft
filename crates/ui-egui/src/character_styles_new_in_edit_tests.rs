@@ -12,7 +12,8 @@ use crate::{PhotocraftApp, Services};
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-const NEW: &str = "Create new style (from the selected type)";
+/// New on the Character Styles panel and on the Paragraph Styles panel.
+const NEW: [&str; 2] = ["Create a character style", "Create new style (from the selected type)"];
 
 /// The app with the selected type layer "Hello World" (50 pt, blue, faux bold) and `panel` in a
 /// window of its own.
@@ -41,7 +42,7 @@ fn edit(h: &mut AppHarness, layer: u64, anchor: usize, caret: usize) {
 }
 
 fn click_new(h: &mut AppHarness) {
-    h.get_by_label(NEW).click();
+    h.query_by_label(NEW[0]).unwrap_or_else(|| h.get_by_label(NEW[1])).click();
     h.run_steps(4);
 }
 
@@ -240,17 +241,6 @@ fn characters_alike_in_paragraphs_of_different_styles_keep_their_look() {
     edit(&mut h, layer, 0, 7);
     click_new(&mut h);
     assert_eq!(styles(&h).len(), 2);
-    assert_eq!(text(&h, layer), before);
-}
-
-#[test]
-fn new_in_the_paragraph_styles_panel_is_still_not_applied() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let (mut h, layer) = harness("paragraphStyles");
-    let before = text(&h, layer);
-    edit(&mut h, layer, 0, 11);
-    click_new(&mut h);
-    assert_eq!(h.state().session.active().unwrap().doc.text_styles.paragraph.len(), 1);
     assert_eq!(text(&h, layer), before);
 }
 

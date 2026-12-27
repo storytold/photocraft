@@ -65,6 +65,9 @@ pub(super) mod type_transform;
 pub mod vector_ui;
 
 #[cfg(test)]
+mod ellipse_default_stroke_tests;
+
+#[cfg(test)]
 mod art_history_angle_degree_sign_tests;
 #[cfg(test)]
 mod art_history_angle_scrub_icon_tests;
@@ -140,6 +143,10 @@ mod object_selection_gear_tests;
 mod object_selection_mode_tests;
 #[cfg(test)]
 mod object_selection_show_all_tests;
+#[cfg(test)]
+mod path_options_color_tests;
+#[cfg(test)]
+mod path_selection_bar_order_tests;
 #[cfg(test)]
 mod path_selection_ctrl_direct_tests;
 #[cfg(test)]

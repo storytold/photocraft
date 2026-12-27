@@ -279,7 +279,9 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
         rows.insert(0, crate::filter_dialog::custom_shape_preview_row(app, Some(name)));
     }
     let key = command.to_owned();
-    let title = title(command, subpaths);
+    // Stroke Path is named for one subpath only from Path Selection; Direct Selection keeps the path title (#29331).
+    let stroke_subpath = app.ui.tool == Tool::PathSelection && subpaths.is_some_and(|s| s.len() == 1);
+    let title = title(command, subpaths, stroke_subpath);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
         ParamDialog::command(key.clone(), tl!(title).to_string(), rows.clone()).values(Bind::bound(fields)).opens_on_field(key == "edit.defineCustomShape")
     });
@@ -287,12 +289,14 @@ fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Optio
 
 /// The dialog title, including the dedicated naming form used by Define Custom Shape. Fill Subpath… on one subpath
 /// opens "Fill Subpath", as in the reference (#29254); several subpaths keep "Fill Path" (not measured).
-fn title(command: &str, subpaths: Option<&[usize]>) -> &'static str {
+/// `stroke_subpath` names Stroke Path's dialog for one subpath.
+fn title(command: &str, subpaths: Option<&[usize]>, stroke_subpath: bool) -> &'static str {
     match command {
         "edit.defineCustomShape" => "Shape Name",
         "path.toSelection" => "Make Selection",
         "path.fill" if subpaths.is_some_and(|s| s.len() == 1) => "Fill Subpath",
         "path.fill" => "Fill Path",
+        "path.stroke" if stroke_subpath => "Stroke Subpath",
         "path.stroke" => "Stroke Path",
         "path.clippingPath.set" => "Clipping Path",
         "path.transform" => "Transform Path",
@@ -470,3 +474,7 @@ mod define_custom_shape_alert_tests;
 #[cfg(test)]
 #[path = "fill_path_title_tests.rs"]
 mod fill_path_title_tests;
+
+#[cfg(test)]
+#[path = "stroke_subpath_title_tests.rs"]
+mod stroke_subpath_title_tests;

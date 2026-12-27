@@ -107,14 +107,67 @@ fn note_and_count_colours_open_the_color_picker() {
     pick(&mut h, "Color", &title_for("Color"));
     assert!(close(h.state().ui.analysis.note_color, PICKED_RGB), "note colour {:?}", h.state().ui.analysis.note_color);
 
+    // The Count swatch is "Count group color", its picker "Color Picker (Count Color)" (#11765). It colours the current
+    // group; with none yet, OK makes the first one (#33358).
+    for groups in [0, 2] {
+        let mut h = harness(move |app| {
+            app.ui.tool = Tool::Count;
+            for _ in 0..groups {
+                app.run("count.newGroup", json!({})).unwrap();
+            }
+        });
+        pick(&mut h, "Count group color", &title_for("Count Color"));
+        let m = &h.state().session.active().unwrap().doc.measurement;
+        let picked: Vec<bool> = m.count_groups.iter().map(|g| close(g.color.to_rgb(), PICKED_RGB)).collect();
+        let want: &[bool] = if groups == 0 { &[true] } else { &[false, true] };
+        assert_eq!(picked, want, "{groups} groups before: only the current one is recoloured");
+    }
+}
+
+/// A command can switch documents under the open picker: OK then makes no group in the other one (#33358).
+#[test]
+fn a_count_colour_stays_on_its_document() {
+    let mut h = harness(|app| app.ui.tool = Tool::Count);
+    h.get_by_role_and_label(Role::ColorWell, "Count group color").click();
+    h.run_steps(4);
+    let id = crate::color_picker_ui::top(h.state()).expect("the picker opens");
+    h.state_mut().run("file.new", json!({"width": 100, "height": 100})).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session.active().unwrap().doc.measurement.count_groups.is_empty());
+    assert!(h.state().ui.status_error);
+}
+
+/// A picker opened with no group is for the first one: a group made on the same document meanwhile is not recoloured.
+#[test]
+fn a_first_group_colour_does_not_recolour_a_group_made_meanwhile() {
+    let mut h = harness(|app| app.ui.tool = Tool::Count);
+    h.get_by_role_and_label(Role::ColorWell, "Count group color").click();
+    h.run_steps(4);
+    let id = crate::color_picker_ui::top(h.state()).expect("the picker opens");
+    h.state_mut().run("count.newGroup", json!({})).unwrap();
+    let before = h.state().session.active().unwrap().doc.measurement.count_groups[0].color;
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    let groups = &h.state().session.active().unwrap().doc.measurement.count_groups;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].color, before, "the new group keeps its colour");
+    assert!(h.state().ui.status_error);
+}
+
+/// A picker opened for a group is not for the first group a document gets once that group is gone.
+#[test]
+fn a_group_colour_does_not_make_a_new_group_after_the_group_is_removed() {
     let mut h = harness(|app| {
         app.ui.tool = Tool::Count;
         app.run("count.newGroup", json!({})).unwrap();
     });
-    // The Count swatch is "Count group color", its picker "Color Picker (Count Color)" (#11765).
-    pick(&mut h, "Count group color", &title_for("Count Color"));
-    let st = h.state().session.active().unwrap();
-    let m = &st.doc.measurement;
-    let g = &m.count_groups[m.active_count_group];
-    assert!(close(g.color.to_rgb(), PICKED_RGB), "count group colour {:?}", g.color.to_rgb());
+    h.get_by_role_and_label(Role::ColorWell, "Count group color").click();
+    h.run_steps(4);
+    let id = crate::color_picker_ui::top(h.state()).expect("the picker opens");
+    h.state_mut().run("count.deleteGroup", json!({"group": 0})).unwrap();
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session.active().unwrap().doc.measurement.count_groups.is_empty());
+    assert!(h.state().ui.status_error);
 }

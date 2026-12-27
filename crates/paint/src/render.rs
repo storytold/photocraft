@@ -1701,6 +1701,28 @@ impl StrokeRenderer {
         dabs
     }
 
+    /// Every pixel the next live composite can read or write, for a caller that prepares the surface as the stroke gets
+    /// there: the coverage tiles changed since the last one (all of them with `all`, as for a whole stroke or a pass that
+    /// joins a symmetric preview) and the dabs of the smoothing tail, inside the [clip](Self::with_clip). What earlier
+    /// composites touched is not repeated.
+    pub fn next_reach(&self, all: bool) -> Vec<Rect> {
+        let mut keys = self.cov.dirty.clone();
+        keys.extend(self.dual.iter().flat_map(|d| d.dirty.iter().copied()));
+        if all {
+            self.keys_into(&mut keys);
+        }
+        let mut generator = self.generator.clone();
+        let (mut dabs, mut duals) = (Vec::new(), Vec::new());
+        generator.finish(&mut dabs, &mut duals);
+        let tail = dabs.iter().map(|d| self.ctx.dab_rect(d, false)).chain(duals.iter().map(|d| self.ctx.dab_rect(d, true)));
+        keys.into_iter()
+            .map(|(tx, ty)| Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE))
+            .chain(tail)
+            .map(|r| self.clip.map_or(r, |c| r.intersect(&c)))
+            .filter(|r| !r.is_empty())
+            .collect()
+    }
+
     /// What finishing the stroke now would add (the smoothing catch-up tail to the last point, or
     /// a lone first dab), for live previews: a renderer holding copies of the coverage tiles the
     /// tail touches with the tail rendered in, so its `composite` draws exactly those tiles as
@@ -2070,9 +2092,11 @@ impl StrokeRenderer {
                             let d = to_rgba(&fmt, px);
                             let sr = to_rgba(&fmt, &src[..n]);
                             // Below full strength the special eight scale the brush colour before
-                            // the blend, as a layer's Fill (#31888). A 32-bit target fades the
-                            // finished blend in these modes too, as measured.
-                            let o = match (fmt.sample == SampleType::F32, lock_transparency) {
+                            // the blend, as a layer's Fill (#31888). A 32-bit target, and
+                            // Difference on a 16-bit target (#34331), fade the finished blend
+                            // instead, as measured.
+                            let fade_blend = fmt.sample == SampleType::F32 || (fmt.sample == SampleType::U16 && b.mode == BlendMode::Difference);
+                            let o = match (fade_blend, lock_transparency) {
                                 (false, false) => blend::composite_fill(b.mode, d, sr, k),
                                 (false, true) => blend::composite_fill_atop(b.mode, d, sr, k),
                                 (true, false) => blend::composite(b.mode, d, sr, k),
