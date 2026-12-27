@@ -117,6 +117,13 @@ fn pasted_opacity_arithmetic_and_absolute_flow_and_smoothing_plus_work() {
 }
 
 #[test]
+fn pasted_opacity_arithmetic_and_absolute_flow_plus_work() {
+    let mut h = bar(Tool::Brush);
+    paste_into(&mut h, "Flow", "+4");
+    assert!((h.state().session.tools.brush.flow * 100.0 - 4.0).abs() < 1e-5, "a pasted leading plus is a sign, as a typed one is (#28392)");
+}
+
+#[test]
 fn bucket_tolerance_still_adds_to_the_previous_value() {
     let mut h = bar(Tool::PaintBucket);
     type_into(&mut h, "Tolerance", "+4");
