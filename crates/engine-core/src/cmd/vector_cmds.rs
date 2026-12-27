@@ -53,6 +53,9 @@ fn has_selection(s: &Session) -> std::result::Result<(), String> {
 // Specs
 // ---------------------------------------------------------------------------
 
+/// The commands that turn a path into a selection.
+pub(crate) const MAKE_SELECTION_IDS: [&str; 4] = ["path.toSelection", "path.addToSelection", "path.subtractFromSelection", "path.intersectWithSelection"];
+
 /// Params of the Layer › Combine Shapes operations.
 const COMBINE_PARAMS: &str = r##"{"layer":id?,"subpath":index? (default all but the first)} (no layer/subpath and two or more shape layers selected: merges them into the top-most, whose components above the bottom layer's take the operation)"##;
 
@@ -126,7 +129,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Edit Shape",
             [],
             leak(format!(
-                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"historyName":str? ("Edit Shape" forces the generic label. Omission or null uses the normal label.),"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"scaleLength":{{"factor":n,"keep":"from|to|middle"}}? (makes a live line factor times as long along its own direction, keeping that point; weight and arrowhead width stay, an arrowhead length scales with it; stops at 1 px or the arrowheads' minimum; not with geometry params or path),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"gradientStop":{{"paint":"fill|stroke","index":n,"color":[r,g,b]}}? (one stop by location, RGB channels 0..1),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths|Transform Path|Modify Color Fill Layer"? (History step name; Path Selection sends Drag Paths when it drags the whole shape, the Line tool's end handles Transform Path with `scaleLength`, which a locked position refuses, Layer Content Options' colour picker "Modify Color Fill Layer" with a `fill`; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
+                r##"{{"layer":id?,"path":{{…}}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"cornerRadius":px?,"historyName":str? ("Edit Shape" forces the generic label. Omission or null uses the normal label.),"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"arrowStart":bool?,"arrowEnd":bool?,"arrowWidth":px?,"arrowLength":px?,"arrowConcavity":-50..50? (line arrows),"scaleLength":{{"factor":n,"keep":"from|to|middle"}}? (makes a live line factor times as long along its own direction, keeping that point; weight and arrowhead width stay, an arrowhead length scales with it; stops at 1 px or the arrowheads' minimum; not with geometry params or path),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,{fill}?,{stroke}? (merged into the current stroke),"gradientStop":{{"paint":"fill|stroke","index":n,"color":[r,g,b]}}? (one stop by location, RGB channels 0..1),"useAlignedRendering":bool?,"name":str?,"stepName":"Drag Paths|Transform Path|Modify Color Fill Layer|Freeform Pen"? (History step name; Path Selection sends Drag Paths when it drags the whole shape, the Line tool's end handles Transform Path with `scaleLength`, which a locked position refuses, Layer Content Options' colour picker "Modify Color Fill Layer" with a `fill`, a Freeform Pen stroke that continues the shape "Freeform Pen" with a `path`; default "Edit Shape" or the edit's own name; any other value is refused)}} → shape.info"##
             )),
             has_layer,
             shape_edit
@@ -191,7 +194,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "path.transform",
             "Free Transform Path",
             [],
-            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","layer":id? (with layer target),"vectorMask":bool=false (with the layer target: its vector mask's path, not a shape layer's path),"anchors":[[subpath,knot]×…] (Free Transform Points: only these anchors, each with its own handles, follow the map, and translate/scale/angle and the Distort/Warp frame use their bounds; one "Transform Points" step),"matrix":[a,b,c,d,e,f] | "quad":[[x,y]×4] (Distort/Perspective: where the frame's corners go, clockwise from top-left) | "style"|"mesh"|"warp":… (Warp, as edit.transform.warp) | "translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?,"rect":[x0,y0,x1,y1]? (the quad's or warp's frame; default = the bounds of what is transformed),"stepName":"Rotate"? (History step name of a whole path's rotation; default "Transform Path"; any other value is refused)} (numeric transforms pivot on those bounds' center)"##,
+            r##"{"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"|"layer"="work","layer":id? (with layer target),"vectorMask":bool=false (with the layer target: its vector mask's path, not a shape layer's path),"anchors":[[subpath,knot]×…] (Free Transform Points: only these anchors, each with its own handles, follow the map, and translate/scale/angle and the Distort/Warp frame use their bounds; one "Transform Points" step unless `stepName` names it),"matrix":[a,b,c,d,e,f] | "quad":[[x,y]×4] (Distort/Perspective: where the frame's corners go, clockwise from top-left) | "style"|"mesh"|"warp":… (Warp, as edit.transform.warp) | "translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?,"rect":[x0,y0,x1,y1]? (the quad's or warp's frame; default = the bounds of what is transformed),"stepName":"Rotate"|"Transform Path"? (History step name: "Rotate" for a whole path's rotation, "Transform Path" also with `anchors`, as for a whole component; default "Transform Path", with `anchors` "Transform Points"; any other value is refused)} (numeric transforms pivot on those bounds' center)"##,
             has_doc,
             path_transform
         ),
@@ -358,7 +361,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.vectorMask.currentPath",
             "Vector Mask: Current Path",
             [],
-            r##"{"layer":id?,"name":str|"work"="work","hide":bool=false (Hide All: the path inverted; the Layers panel's Alt-click)}"##,
+            r##"{"layer":id?,"saved":bool=false (with name "layer": a saved path called layer),"name":str|"work"="work","hide":bool=false (Hide All: the path inverted; the Layers panel's Alt-click)}"##,
             has_layer,
             |s, p| { vector_mask_add(s, p, true) }
         ),
@@ -447,6 +450,9 @@ mod make_selection_subpaths_tests;
 
 #[cfg(test)]
 mod triangle_history_names_tests;
+
+#[cfg(test)]
+mod make_selection_off_canvas_tests;
 
 #[cfg(test)]
 mod line_arrowhead_history_names_tests;

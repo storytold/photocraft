@@ -109,3 +109,17 @@ fn automation_gets_the_question_and_a_refusal_once_the_workspace_is_gone() {
     let late = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}));
     assert!(late["ok"] == false && chosen(&h).is_some(), "{late}");
 }
+
+#[test]
+fn no_with_nothing_left_to_delete_names_the_message_it_opens() {
+    let mut h = harness(&["Comics"]);
+    let builtin: Vec<String> = h.state().workspaces.set.builtin.iter().map(|w| w.name.clone()).filter(|name| name != "Essentials").collect();
+    let dialog = control(&mut h, "ui.menu.invoke", json!({"id": "window.workspace.deleteWorkspace"}))["result"]["dialog"].clone();
+    let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}))["result"]["dialog"].clone();
+    for name in builtin.iter().map(String::as_str).chain(["Comics"]) {
+        invoke(&mut h, "window.workspace.deleteWorkspace", json!({"name": name})).unwrap();
+    }
+    let message = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "no"}))["result"]["dialog"].clone();
+    let open: Vec<Value> = alerts::alerts(h.state()).iter().map(|id| json!(id.value().to_string())).collect();
+    assert_eq!(open, [message]);
+}

@@ -484,6 +484,10 @@ pub(super) fn stage_pref(s: &Session, candidate: &mut Candidate, path: &str, val
     } else {
         next.set_inner(path, value, true)?;
     }
+    // The live list is the shell's, and a deletion is judged as its own command: a write here would skip both.
+    if next.deleted_workspaces != candidate.prefs.deleted_workspaces {
+        return Err("`deletedWorkspaces` is read-only: use `window.workspace.deleteWorkspace` and `workspace.restoreDefaults`".into());
+    }
     if next.actions.create_single_history_state != candidate.prefs.actions.create_single_history_state && crate::action_history::history_policy_in_use(s) {
         return Err("cannot change action history settings during playback".into());
     }

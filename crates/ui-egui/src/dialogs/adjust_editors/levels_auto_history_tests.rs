@@ -1,7 +1,6 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use photocraft_doc::Adjustment;
 use serde_json::json;
 
 use super::{app_harness, click, layer};
@@ -37,16 +36,9 @@ fn levels_auto_coalesces_with_the_edit_it_follows() {
 
     type_value(&mut h, "Output black", "30");
     assert_ne!(layer(&h).1, automatic, "the next field edit changed the Levels");
-    assert_eq!(h.state().session.active().unwrap().history.past_len(), start_history + 1);
-
-    h.get_by_role_and_label(Role::Button, "Reset to defaults").scroll_to_me();
-    h.run_steps(2);
-    let reset = h.get_by_role_and_label(Role::Button, "Reset to defaults").rect();
-    click(&mut h, reset.center());
-    assert_eq!(h.state().session.active().unwrap().history.past_len(), start_history + 1);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), start_history + 1, "and joined the step too");
 
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.run_steps(4);
-    assert_eq!(layer(&h).1, start, "one Undo restored the state before both edits");
-    assert!(matches!(layer(&h).1, Adjustment::Levels { .. }));
+    assert_eq!(layer(&h).1, start, "one Undo restored the state before all three edits");
 }

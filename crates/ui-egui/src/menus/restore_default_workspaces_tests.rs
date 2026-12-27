@@ -375,6 +375,9 @@ fn a_restore_while_the_deleted_workspace_is_in_use_keeps_its_floating_options_ba
         prefs.workspace_extras.remove("motion");
     });
     super::adopt_deleted(&mut app);
+    // Also when a restart comes between the two.
+    let mut app = restarted(&app);
+    assert!(app.workspaces.options_place.floating);
     invoke(&mut app, "workspace.restoreDefaults", json!({})).unwrap();
     for id in ["essentials", "motion"] {
         invoke(&mut app, &format!("window.workspace.{id}"), json!({})).unwrap();

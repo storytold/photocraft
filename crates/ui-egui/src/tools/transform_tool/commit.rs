@@ -296,7 +296,7 @@ pub fn commit(app: &mut PhotocraftApp) {
 }
 
 /// Edit › Transform Points › Rotate or Flip with no box open (#16902): while ⌘T would transform
-/// the selected anchors of Direct Selection or Add Anchor Point, the preset turns only them, about the centre of the frame
+/// the selected anchors of Direct Selection, Add or Delete Anchor Point, the preset turns only them, about the centre of the frame
 /// the box would open over. A straight component's frame isn't widened to the box's one pixel, so its
 /// anchors stay on the line (#20496). A live shape asks the live-shape question first. `None` when
 /// the menu reads Transform (no eligible anchors): the preset then runs on the layer as before.
@@ -1108,8 +1108,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         i if i.starts_with("edit.transform.") && t.content_aware.is_some() => Some(false),
         "edit.undo" => Some(t.session.can_undo() && !undo_leaves_opening_warp(app)),
         "edit.redo" => Some(t.session.can_redo()),
-        // No Toggle Last State or history jump under the box, and one box at a time.
-        "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
+        // No Toggle Last State, history jump or Content Credentials switch (#27779) under the box, and one box at a time.
+        "edit.toggleLastState" | "history.selectState" | "file.setContentCredentials" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
         // Save for Web exports the committed document and would ignore the pending box (#6737).
         // Copy CSS and Copy SVG, likewise, would copy the layers' bounds from before the box.
         SAVE_FOR_WEB | COPY_CSS | COPY_SVG | SHARE_MENU | SHARE => Some(false),
@@ -1141,6 +1141,7 @@ fn box_command(id: &str) -> bool {
         "edit.undo"
             | "edit.redo"
             | "edit.toggleLastState"
+            | "file.setContentCredentials"
             | "edit.contentAwareScale"
             | "edit.puppetWarp"
             | SAVE_FOR_WEB
@@ -1165,6 +1166,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
         "edit.redo" => Some(Ok(step(app, true))),
         "edit.toggleLastState"
         | "history.selectState"
+        | "file.setContentCredentials"
         | "edit.contentAwareScale"
         | "edit.puppetWarp"
         | SAVE_FOR_WEB
@@ -1204,7 +1206,7 @@ pub(crate) const TASK_BAR_CLICK: &str = "_taskBar";
 /// upright and both side edges level (a quarter turn either way), Flip Vertical mirrors along the
 /// box's own X axis and Flip Horizontal along its Y; other angles, and a skewed or distorted box
 /// with any edge off that shape (#20787), flip along the box's own axes as before.
-pub(super) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
+pub(crate) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
     let q = &b.quad;
     // The edge's angle off the horizontal, folded into 0..=90 degrees; `None` for a collapsed edge.
     let tilt = |from: usize, to: usize| {

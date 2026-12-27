@@ -1343,7 +1343,7 @@ fn driver_printable(p: &Value) -> Option<Value> {
 }
 
 /// The document's tab title without a view (#14142): "name (Layer 1, RGB/8)", the name, the active layer unless it
-/// is the Background, and the mode and depth, as the tab shows them for a document at the given zoom.
+/// is the Background, and the mode or the targeted channel with the depth, as the tab shows them.
 fn headless_title(d: &crate::DocState) -> String {
     let doc = &d.doc;
     let layer = d.active_layer.and_then(|id| doc.layer(id)).filter(|l| !doc.is_background(l.id)).map(|l| format!("{}, ", l.name)).unwrap_or_default();
@@ -1357,7 +1357,7 @@ fn label_text(d: &crate::DocState, p: &Value) -> Option<String> {
         return None;
     }
     let title = p.get("labelText").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| headless_title(d), str::to_string);
-    Some(if d.is_dirty() { format!("{title} *") } else { title })
+    Some(if !d.at_saved_revision() { format!("{title} *") } else { title })
 }
 
 /// Lays out and renders the print page as a PDF for `cmd` and, when the params ask for it, sends

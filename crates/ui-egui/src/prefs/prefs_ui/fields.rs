@@ -628,11 +628,14 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, path_rows::PATH_WIDTH, |r| r.hidden());
     tweak(&mut rules, path_rows::CONTROL_COLOR, |r| r.group("Controls").custom_rows());
 
-    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
-    // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the recent
-    // files' open times show on Home.
-    // Canvas Color draws its own dropdown, whose Select Custom Color… sets the custom colour (#25946).
-    tweak(&mut rules, "interface.canvasColor", |r| r.custom());
+    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers,
+    // and the recent files' open times show on Home.
+    // The canvas colour of Standard Screen Mode draws the whole Color / Border grid, a row per screen mode and one for
+    // artboards (#25948); Select Custom Color… in a colour list sets that row's custom colour (#25946). The label is
+    // what the search reads, as one run of text, so it holds both settings' names whole.
+    tweak(&mut rules, super::custom_rows::CANVAS_COLOR, |r| {
+        r.label("Canvas Color, Canvas Border: Standard Screen Mode, Full Screen with Menus, Full Screen, Artboards").custom_rows()
+    });
     for path in [
         "interface.theme",
         "interface.canvasCustomColor",
@@ -642,12 +645,19 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "interface.fullScreenCanvasCustomColor",
         "interface.artboardsCanvasColor",
         "interface.artboardsCanvasCustomColor",
+        "interface.canvasBorder",
+        "interface.fullScreenWithMenusCanvasBorder",
+        "interface.fullScreenCanvasBorder",
+        "interface.artboardsCanvasBorder",
         "interface.lightTheme",
         "interface.darkTheme",
         "interface.favoriteThemes",
         "interface.density",
         "unitsAndRulers.showRulers",
         "rawDefaults.ignoreXmpSidecars",
+        // The Content Credentials (Beta): Document Settings group (#16838) is drawn by a later part of the issue; until
+        // then prefs.set and Reset Section reach it.
+        "historyLog.contentCredentials",
         // #17388: Tooltips is one row on the Notifications page; these two settings stay in the file for
         // the shell's readers and for files written before the move.
         "interface.showTooltips",
@@ -676,7 +686,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.multithreadedCompositing", |r| r.hidden());
     }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
-        r.label("Foreground Composite Caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
+        r.label("Foreground Composite Caching").help("Cache layers above the active layer, for potentially improved compositing performance.")
     });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
@@ -1169,11 +1179,8 @@ fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
 }
 
 /// The English hover text of the Interface rows the window draws, by key (#25954).
-const INTERFACE_HELP: [(&str, &str); 19] = [
+const INTERFACE_HELP: [(&str, &str); 16] = [
     ("highlightColor", "The colour of the selected rows in lists and panels; Blue changes only the Pro (Medium Gray) theme."),
-    ("canvasColor", "The colour around the document in the standard screen mode."),
-    ("canvasCustomColor", "The colour Custom uses for the area around the document."),
-    ("canvasBorder", "How the edge of the document is marked against the area around it."),
     ("language", "The language of menus, panels and dialogs; Auto follows the system."),
     ("uiFontSize", "The size of the text in menus, panels and dialogs."),
     ("uiScale", "Makes the whole interface larger or smaller."),
@@ -1233,7 +1240,10 @@ fn interface_group(key: &str) -> &'static str {
         | "fullScreenCanvasCustomColor"
         | "artboardsCanvasColor"
         | "artboardsCanvasCustomColor"
-        | "canvasBorder" => "Appearance",
+        | "canvasBorder"
+        | "fullScreenWithMenusCanvasBorder"
+        | "fullScreenCanvasBorder"
+        | "artboardsCanvasBorder" => "Appearance",
         "language" | "uiFontSize" | "uiScale" => "Presentation",
         _ => "Options",
     }

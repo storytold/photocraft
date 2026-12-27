@@ -149,6 +149,7 @@ mod smart_svg_ui;
 mod smart_svg_ui;
 mod text;
 mod tools;
+mod view_pixel_aspect_correction_note;
 
 pub(crate) use app::adjustment_layer_active;
 #[cfg(test)]
@@ -492,7 +493,8 @@ pub struct PhotocraftApp {
     full_screen_bars: bool,
     last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
-    /// Its pen tilt is `Stylus::stroke_end_tilt`.
+    /// Its pen tilt is `Stylus::stroke_end_tilt`. After an Undo the Brush and the History Brush start from
+    /// `History::stroke_ends` instead.
     last_stroke_end: Option<(DocId, [f64; 3])>,
     /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
     /// (`eraser_ui::track_history_option`).
@@ -504,8 +506,9 @@ pub struct PhotocraftApp {
     /// The keyboard's Alt as the window that has the keyboard last had it, every injected change included.
     block_eraser_keyboard_alt: bool,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
-    /// `History::stroke_end` as the last Brush stroke left it: another one now means that Undo or Redo moved it (#31941).
-    brush_history_end: Option<[f64; 3]>,
+    /// `History::stroke_ends` as the last stroke of each tool left its own: another one now means that Undo or Redo
+    /// moved it (#31941, #33985).
+    history_stroke_ends: photocraft_engine::StrokeEnds,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
     /// The layer a canvas click picked the Move tool way (its Auto-Select, or a ⌘-click from another
@@ -719,6 +722,10 @@ pub struct PhotocraftApp {
     /// (`histogram_panel::update` refreshes it once per frame; the hash walks every tile of the
     /// selection mask, while any change to the selection arrives as a new document revision).
     pub(crate) hist_sel_key: Option<(DocId, u64, u64)>,
+    /// The (document, its admission serial, selected layer) the Histogram panel last saw, to tell a layer
+    /// change in the same opening of a document from a document switch or a reopened file
+    /// (`histogram_panel::keep_source_fallback`).
+    pub(crate) hist_layer: Option<(DocId, Option<u64>, Option<photocraft_doc::LayerId>)>,
     /// Free Transform preview (document without the moving pixels + their texture).
     pub(crate) transform_preview: Option<transform_tool::OpenPreview>,
     /// The canvas area the last Free Transform box's preview changes (`transform_tool::damage`).
@@ -905,8 +912,8 @@ pub struct PhotocraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// Close, Revert or Exit parked behind the unsaved-changes prompt (see `discard_ui`).
     pub(crate) discard: Option<discard_ui::Prompt>,
-    /// Original active document while an answered close resumes; outer None means no override.
-    pub(crate) close_request_active: Option<Option<photocraft_doc::DocId>>,
+    /// The active document and tool the request found, while an answered or saved close resumes; None means no override.
+    pub(crate) close_request_active: Option<discard_ui::CloseOrigin>,
     /// Set while the document tab's menu runs Close All or Close Others, which go through the documents in another
     /// order than the File menu's (see `discard_ui`).
     pub(crate) close_from_tab_menu: bool,
@@ -921,6 +928,8 @@ pub struct PhotocraftApp {
     /// Each document's own file as it was when the document was opened from it or saved to it
     /// (see [`FileStamp`]).
     pub(crate) disk_stamps: HashMap<photocraft_doc::DocId, (String, FileStamp)>,
+    /// The open documents a save has still to hear about: are they bound to the file it wrote?
+    pub(crate) other_files: app::other_files::OtherFiles,
     /// Open documents whose own file another app changes ([`doc_watch`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) doc_watch: doc_watch::DocWatch,
@@ -1042,6 +1051,8 @@ mod filter_dialogs_follow_scripts_tests;
 #[cfg(test)]
 mod filter_other_menu_order_tests;
 #[cfg(test)]
+mod filter_slider_scales_tests;
+#[cfg(test)]
 mod gaussian_blur_radius_rounding_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
@@ -1052,7 +1063,11 @@ mod layer_content_options_enable_tests;
 #[cfg(test)]
 mod layer_harmonize_enable_tests;
 #[cfg(test)]
+mod layer_new_submenu_separator_tests;
+#[cfg(test)]
 mod layer_style_submenu_separator_tests;
+#[cfg(test)]
+mod load_selection_fresh_values_tests;
 #[cfg(test)]
 mod load_selection_operation_labels_tests;
 #[cfg(test)]
@@ -1072,11 +1087,15 @@ mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
 mod panel_tab_menu_tests;
 #[cfg(test)]
+mod paragraph_styles_flyout_tests;
+#[cfg(test)]
 mod patch_click_deselects_tests;
 #[cfg(test)]
 mod patch_rasterize_prompt_tests;
 #[cfg(test)]
 mod patch_shift_constrain_tests;
+#[cfg(test)]
+mod path_blur_row_name_tests;
 #[cfg(test)]
 mod paths_scroll_tests;
 #[cfg(test)]
@@ -1092,9 +1111,15 @@ mod per_tool_fill_options_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
+mod shape_blur_dialog_ok_tests;
+#[cfg(test)]
+mod shape_blur_reset_tests;
+#[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
+#[cfg(test)]
+mod smart_sharpen_noise_unit_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
@@ -1276,7 +1301,14 @@ pub(crate) mod testing {
 mod navigator_gpu_tests;
 
 #[cfg(test)]
+mod character_styles_buttons_tests;
+#[cfg(test)]
 mod character_styles_modifier_click_tests;
+#[cfg(test)]
+mod character_styles_new_in_edit_tests;
+#[cfg(test)]
+mod paragraph_styles_new_in_edit_tests;
+
 #[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
@@ -1285,6 +1317,8 @@ mod color_picker_position_memory_tests;
 mod color_swatch_tests;
 #[cfg(test)]
 mod crystallize_slider_whole_numbers_tests;
+#[cfg(test)]
+mod deinterlace_scripted_values_tests;
 #[cfg(test)]
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
@@ -1316,6 +1350,8 @@ mod pen_variants_tests;
 mod adjustment_icon_define_tests;
 #[cfg(test)]
 mod character_styles_delete_confirm_tests;
+#[cfg(test)]
+mod character_styles_multi_select_tests;
 #[cfg(test)]
 mod color_replacement_digit_keys_tests;
 #[cfg(test)]
@@ -1371,7 +1407,11 @@ mod pixel_aspect_tests;
 #[cfg(test)]
 mod edit_clear_targeted_path_tests;
 #[cfg(test)]
+mod edit_copy_empty_area_tests;
+#[cfg(test)]
 mod edit_paste_no_document_tests;
+#[cfg(test)]
+mod edit_paste_text_attributes_menu_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
@@ -1449,6 +1489,8 @@ mod transform_several_tests;
 #[cfg(test)]
 mod transform_selection_rules_tests;
 
+#[cfg(test)]
+mod content_credentials_save_tests;
 #[cfg(test)]
 mod psd_open_tests;
 #[cfg(test)]
@@ -1611,7 +1653,12 @@ mod options_bar_preset_picker_row_tooltip_tests;
 mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
+mod options_bar_popup_focus_tests;
+
+#[cfg(test)]
 mod character_styles_redefine_tests;
+#[cfg(test)]
+mod paragraph_styles_override_marker_tests;
 
 #[cfg(test)]
 mod type_options_style_wheel_tests;
@@ -1673,6 +1720,9 @@ mod single_line_marquee_move_tests;
 
 #[cfg(test)]
 mod guide_cursor_tests;
+
+#[cfg(test)]
+mod guide_flip_selection_tests;
 
 #[cfg(test)]
 mod guide_lock_deselect_tests;
@@ -1868,6 +1918,9 @@ mod clone_source_label_tests;
 mod edit_presets_submenu_tests;
 
 #[cfg(test)]
+mod migrate_presets_menu_item_tests;
+
+#[cfg(test)]
 mod edit_menu_free_transform_path_label_tests;
 
 #[cfg(test)]
@@ -1925,10 +1978,34 @@ mod view_pixel_aspect_order_tests;
 mod view_pixel_aspect_correction_state_tests;
 
 #[cfg(test)]
+mod view_pixel_aspect_correction_note_tests;
+
+#[cfg(test)]
 mod pattern_stamp_reset_defaults_tests;
+
+#[cfg(test)]
+mod lens_blur_shape_menu_tests;
 
 #[cfg(test)]
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod character_style_options_dialog_tests;
+
+#[cfg(test)]
+mod character_style_options_preview_tests;
+
+#[cfg(test)]
+mod polar_coordinates_radio_tests;
+
+#[cfg(test)]
 mod view_pixel_aspect_label_tests;
+
+#[cfg(test)]
+mod view_pixel_aspect_check_tests;
+
+#[cfg(test)]
+mod guide_layout_preset_memory_tests;
+
+#[cfg(test)]
+mod warp_session_undo_tests;
