@@ -585,6 +585,9 @@ fn a_refused_path_fill_leaves_a_floating_selection_floating() {
         // A target that does not exist: no Quick Mask is made, and the document has no alpha channel.
         json!({"path": path, "target": "quickMask"}),
         json!({"path": path, "target": {"channel": 3}}),
+        // A layer mask the layer does not have, and a filter mask a pixel layer cannot have.
+        json!({"path": path, "target": "mask"}),
+        json!({"path": path, "target": "filterMask"}),
         // The points form takes no `historyName`, with `path` absent or null.
         json!({"points": TRIANGLE, "historyName": "Ellipse Tool"}),
         json!({"points": TRIANGLE, "historyName": "Ellipse Tool", "path": null}),

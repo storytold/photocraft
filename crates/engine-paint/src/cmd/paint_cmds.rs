@@ -544,7 +544,21 @@ fn path_shape_plan(s: &Session, p: &Value) -> Result<PathShape> {
         crate::channel_cmds::Target::Alpha(_) | crate::channel_cmds::Target::QuickMask => {}
         _ => {
             let id = layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-            doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            // What `paint_surface` refuses for the layer, in its order, without mutating the document.
+            if crate::commands::is_mask_target(p) {
+                crate::commands::check_all_unlocked(doc, id)?;
+            } else {
+                crate::commands::check_pixels_unlocked(doc, id)?;
+            }
+            let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            match crate::channel_cmds::target_of(p) {
+                crate::channel_cmds::Target::FilterMask => photocraft_engine_core::smart_cmds::filter_mask_paintable(l).map_err(EngineError::Other)?,
+                crate::channel_cmds::Target::Mask if l.mask.is_none() => return Err(EngineError::Other("layer has no mask".into())),
+                crate::channel_cmds::Target::Mask => {}
+                _ if l.generative.is_some() => return Err(EngineError::Other(photocraft_engine_core::generative_cmds::PAINT_REFUSAL.into())),
+                _ if l.surface().is_none() => return Err(EngineError::Other("not a pixel layer".into())),
+                _ => {}
+            }
         }
     }
     let shape = photocraft_vector::fill_rasterizer(&path, photocraft_vector::DEFAULT_TOLERANCE);

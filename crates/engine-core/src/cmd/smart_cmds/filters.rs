@@ -22,7 +22,7 @@ pub(super) fn smart_mut(doc: &mut Document, id: LayerId) -> Result<&mut SmartObj
 /// Whether `l`'s filter mask can be painted (`"target":"filterMask"`): a smart object with smart
 /// filters. Its filter mask need not exist yet: painting starts it white (Reveal All), the mask
 /// Photoshop adds with the first smart filter.
-pub(crate) fn filter_mask_paintable(l: &Layer) -> std::result::Result<(), String> {
+pub fn filter_mask_paintable(l: &Layer) -> std::result::Result<(), String> {
     match &l.content {
         LayerContent::Smart(sm) if !sm.smart_filters.is_empty() => Ok(()),
         LayerContent::Smart(_) => Err(format!("smart object \"{}\" has no smart filters, so no filter mask", l.name)),
