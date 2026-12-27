@@ -307,6 +307,34 @@ fn adjusted_with_transfer(
     transfer: adjust::Transfer,
 ) -> Vec<f32> {
     let fmt = s.format();
+    // #13572: the colour on the display cannot recover the original four inks or an
+    // out-of-gamut Lab pixel. Use the same channel tables as the adjustment layer.
+    if fmt.mode == mode
+        && let Some(changed) = native_tone_channels(adj, mode)
+    {
+        if mode == photocraft_color::ColorMode::Cmyk {
+            let tables = adjust::tone_luts_depth(adj, Some(fmt.sample));
+            return adjusted_channels(s, r, selection, |ch| {
+                for ((v, table), edit) in ch.iter_mut().zip(&tables).zip(changed) {
+                    if edit {
+                        *v = adjust::ink_through(table, *v);
+                    }
+                }
+            });
+        }
+        if let Some(op) = adjust::lab_stored_op(adj, Some(fmt.sample)) {
+            return adjusted_channels(s, r, selection, |ch| {
+                let [l, a, b] = ch else { return };
+                let mut lab = [*l, *a, *b];
+                op(&mut lab);
+                for ((v, value), edit) in ch.iter_mut().zip(lab).zip(changed) {
+                    if edit {
+                        *v = value;
+                    }
+                }
+            });
+        }
+    }
     let own_channels = adjust::stored_channel_adjustment(adj) || (mode == photocraft_color::ColorMode::Cmyk && adjust::cmyk_mixer(adj));
     if fmt.mode == mode && matches!(mode, photocraft_color::ColorMode::Lab | photocraft_color::ColorMode::Cmyk) && own_channels {
         return adjusted_channels(s, r, selection, |ch| adjust::stored_channels(adj, fmt.mode, Some(fmt.sample), ch));
@@ -344,6 +372,28 @@ fn adjusted_with_transfer(
     };
     adjust::apply_in(adj, &mut buf, transfer, depth, mode);
     mix_through_selection(&fmt, r, &orig.px, &buf.px, selection)
+}
+
+/// The channels a native Levels or Curves record edits. Even a lookup through an
+/// identity table can round a 16-bit sample. Lab ignores the composite record.
+fn native_tone_channels(adj: &Adjustment, mode: photocraft_color::ColorMode) -> Option<[bool; 4]> {
+    use photocraft_doc::adjust::{LevelsChannel, ToneSpace, is_identity_curve};
+    let space = crate::adjust_params::default_space(mode);
+    if space == ToneSpace::Rgb {
+        return None;
+    }
+    match adj {
+        Adjustment::Levels { master, per_channel, space: target, black } if *target == space => {
+            let identity = LevelsChannel::default();
+            let all = space == ToneSpace::Cmyk && *master != identity;
+            Some(std::array::from_fn(|i| all || *per_channel.get(i).unwrap_or(black) != identity))
+        }
+        Adjustment::Curves { master, per_channel, space: target, black, .. } if *target == space => {
+            let all = space == ToneSpace::Cmyk && !is_identity_curve(master);
+            Some(std::array::from_fn(|i| all || !is_identity_curve(per_channel.get(i).unwrap_or(black))))
+        }
+        _ => None,
+    }
 }
 
 /// An adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
