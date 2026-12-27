@@ -695,6 +695,12 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name New Workspace opens with: "Untitled-1", or the first numbered one no workspace has.
+fn untitled(set: &WorkspaceSet<String>) -> String {
+    let base = tl!("Untitled");
+    (1..).map(|n| format!("{base}-{n}")).find(|name| matches!(set.check_name(name), Ok((_, None)))).unwrap_or_default()
+}
+
 /// The question New Workspace… asks before it replaces the saved workspace that has the name. Holds the dialog's answer.
 pub(crate) struct ReplaceAsk(NewWorkspace);
 
@@ -768,7 +774,9 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     panel_docking::keep_layers_name(app, before);
     match ask {
         Some(WorkspaceAsk::Name) => {
-            let id = open_new(app, NewWorkspace::default());
+            let mut value = NewWorkspace::default();
+            value.name = untitled(&app.workspaces.set);
+            let id = open_new(app, value);
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(WorkspaceAsk::Which) => {
@@ -1202,14 +1210,14 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let view_id = save_par(&mut app.ui.shell, c);
     store_pars(app);
     let ratio = crate::view_cmds::pixel_aspect_ratio(&view_id);
-    app.ui.view.pixel_aspect = view_id;
+    crate::view_cmds::choose_pixel_aspect(app, view_id);
     Ok(json!({"pixelAspectRatio": ratio, "name": name}))
 }
 
 /// Gives the view the ratio of `entry`, one the user named.
 fn select_par(app: &mut PhotocraftApp, entry: ParEntry) -> Value {
     let ratio = crate::view_cmds::pixel_aspect_ratio(&entry.view_id);
-    app.ui.view.pixel_aspect = entry.view_id;
+    crate::view_cmds::choose_pixel_aspect(app, entry.view_id);
     json!({"pixelAspectRatio": ratio, "name": entry.saved.unwrap_or_default()})
 }
 
@@ -1699,6 +1707,10 @@ mod workspace_core_tools_tests;
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]
 mod workspace_id_clash_tests;
+
+#[cfg(test)]
+#[path = "workspace_default_name_tests.rs"]
+mod workspace_default_name_tests;
 
 #[cfg(test)]
 #[path = "workspace_replace_question_tests.rs"]

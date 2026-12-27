@@ -437,9 +437,11 @@ fn automation_reads_sets_confirms_and_cancels_the_dialog() {
     let listed = call(&mut h, "ui.inspect", json!({}))["result"]["dialogs"].clone();
     assert!(listed.to_string().contains("Strong"), "the dialog and its values are listed: {listed}");
     let bad = [("name", json!("  ")), ("page", json!("none")), ("attrs", json!({"size_pt": -1.0})), ("attrs", json!({"nothing": 1})), ("other", json!(1))];
+    let opening = fields(&h);
     for (field, value) in bad {
         let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
         assert!(reply.get("error").is_some(), "{field} {value}: {reply}");
+        assert_eq!(fields(&h), opening, "{field} {value}: a refused value changes nothing");
     }
     let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "name", "value": "Loud"}));
     assert!(reply.get("error").is_none(), "{reply}");
@@ -448,6 +450,21 @@ fn automation_reads_sets_confirms_and_cancels_the_dialog() {
     assert!(!is_open(&h));
     let after = state(&h, layer);
     assert_eq!((&after.0["character"][0]["name"], after.2), (&json!("Loud"), before.2 + 1));
+}
+
+#[test]
+fn a_refused_options_request_opens_neither_the_panel_nor_the_dialog() {
+    let (mut h, _, style) = window(false);
+    let app = h.state_mut();
+    crate::panel_docking::show_panel(app, "characterStyles", Some(false)).unwrap();
+    let mut ask = |id: u32| {
+        let ctx = app.ctx().clone();
+        let reply = crate::menus::invoke(app, &ctx, "window.panel.characterStyles", json!({"options": id}));
+        (reply.is_ok(), crate::panel_docking::is_shown(app, "characterStyles"), options_dialog::current(app).is_some())
+    };
+    assert_eq!(ask(99), (false, false, false), "an unknown style");
+    assert_eq!(ask(style), (true, true, true));
+    assert_eq!(ask(99), (false, true, true), "the open dialog stays");
 }
 
 #[test]
@@ -479,3 +496,5 @@ fn paragraph_styles_keep_their_form_and_a_step_per_edit() {
     }
     assert_eq!(state(&h, layer).2, before + 2);
 }
+
+mod name_alert;
