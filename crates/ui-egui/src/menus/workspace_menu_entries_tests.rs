@@ -30,15 +30,16 @@ fn the_built_in_workspaces_are_listed_by_name_with_essentials_as_the_default() {
     let entries = entries(&app);
     let shown: Vec<(&str, &str)> = entries.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
     assert_eq!(
-        shown[..8],
+        shown[..9],
         [
+            ("window.workspace.coreTools", "Core Tools"),
             ("window.workspace.essentials", "Essentials (Default)"),
             ("window.workspace.graphicAndWeb", "Graphic and Web"),
             ("window.workspace.motion", "Motion"),
             ("window.workspace.painting", "Painting"),
             ("window.workspace.photography", "Photography"),
             ("window.workspace.pixelArt", "Pixel Art"),
-            (shown[6].0, "---"),
+            (shown[7].0, "---"),
             ("workspace.reset", "Reset Essentials"),
         ]
     );
@@ -74,8 +75,8 @@ fn a_saved_workspace_stands_above_the_built_in_ones() {
     let mut app = new_app();
     crate::workspace_ui::save(&mut app, "My Layout").unwrap();
     let labels: Vec<String> = entries(&app).into_iter().map(|(_, label)| label).collect();
-    assert_eq!(labels[..3], ["My Layout", "---", "Essentials (Default)"]);
-    assert_eq!(labels[7..10], ["Pixel Art", "---", "Reset Workspace"]);
+    assert_eq!(labels[..4], ["My Layout", "---", "Core Tools", "Essentials (Default)"]);
+    assert_eq!(labels[8..11], ["Pixel Art", "---", "Reset Workspace"]);
 }
 
 /// The Keyboard Shortcuts and Menus lists name commands, not the state of the window.

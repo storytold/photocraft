@@ -386,7 +386,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Window › Workspace: saved workspaces form a block above the presets, by name, checked while current.
     let set = &app.workspaces.set;
     if !set.saved.is_empty()
-        && let Some(first) = rows.iter().position(|i| i.command.id == "window.workspace.essentials")
+        && let Some(first) = rows.iter().position(|i| i.path == ["Window", "Workspace"])
     {
         let wp = ["Window", "Workspace"];
         let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
