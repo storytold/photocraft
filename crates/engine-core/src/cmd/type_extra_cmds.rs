@@ -1896,6 +1896,14 @@ pub fn default_styles_load_replaces(s: &Session, p: &Value) -> bool {
     s.job_conflict_reason(LOAD_DEFAULTS).is_none() && matches!(plan_load(s, p), Ok(Planned::Load(plan)) if plan.replace_paragraph || plan.replace_character)
 }
 
+/// Whether Load Default Type Styles with the parameters `p` adds or replaces any style; an error when it is refused.
+pub fn default_styles_load_changes(s: &Session, p: &Value) -> Result<bool> {
+    Ok(match plan_load(s, p)? {
+        Planned::Nothing(_) => false,
+        Planned::Load(plan) => plan.replace_paragraph || plan.replace_character || !plan.accepted.character.is_empty() || !plan.accepted.paragraph.is_empty(),
+    })
+}
+
 /// Why Load Default Type Styles with the parameters `p` is refused for what it would do to the active document: a
 /// missing answer, text the saved styles make too large to draw, a type layer under Lock All whose text a Replace would
 /// change, or no free style id. The session checks it before a
@@ -1936,7 +1944,7 @@ fn takes_styles(s: &Session, doc: &Document) -> bool {
 ///
 /// For the names the document already has, `paragraph` and `character` say what happens ([`Clash`], #28285). Without
 /// the answer for a kind that needs one, the load is refused with the counts and changes nothing (a step of a playing
-/// action, recorded before the answers or read from an ATN file, keeps the document's styles as Skip does); so it is for text a
+/// action, recorded before the answers or where no name clashed, or read from an ATN file, keeps the document's styles as Skip does); so it is for text a
 /// Replace makes too large to draw, for a type layer under Lock All (its own or a group's) whose text a Replace would
 /// change, and for a stored state with no free style id (`plan_load`, which the session also
 /// asks before a floating selection drops). Replace is one history state per kind; names left alone are listed under
@@ -1952,10 +1960,13 @@ fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let Plan { saved, paragraph, character, accepted, replace_paragraph, replace_character } = plan;
     let own = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles;
-    let chars_had: Vec<&str> = saved.character.iter().map(|d| d.name.as_str()).filter(|n| own.character.iter().any(|o| o.name == *n)).collect();
-    let paras_had: Vec<&str> = saved.paragraph.iter().map(|d| d.name.as_str()).filter(|n| own.paragraph.iter().any(|o| o.name == *n)).collect();
-    let (char_new, char_kept): (Vec<&str>, Vec<&str>) = chars_had.iter().partition(|n| character == Some(Clash::Replace) && **n != NO_CHARACTER_STYLE);
-    let (para_new, para_kept): (Vec<&str>, Vec<&str>) = paras_had.iter().partition(|n| paragraph == Some(Clash::Replace) && **n != BASIC_PARAGRAPH);
+    // The implicit entries are never asked about, so the reply does not list them either.
+    let chars_had: Vec<&str> =
+        saved.character.iter().map(|d| d.name.as_str()).filter(|n| *n != NO_CHARACTER_STYLE && own.character.iter().any(|o| o.name == *n)).collect();
+    let paras_had: Vec<&str> =
+        saved.paragraph.iter().map(|d| d.name.as_str()).filter(|n| *n != BASIC_PARAGRAPH && own.paragraph.iter().any(|o| o.name == *n)).collect();
+    let (char_new, char_kept): (Vec<&str>, Vec<&str>) = chars_had.iter().partition(|_| character == Some(Clash::Replace));
+    let (para_new, para_kept): (Vec<&str>, Vec<&str>) = paras_had.iter().partition(|_| paragraph == Some(Clash::Replace));
     let adds = !accepted.character.is_empty() || !accepted.paragraph.is_empty();
     let loaded = adds || !char_new.is_empty() || !para_new.is_empty();
     let mut out = json!({
@@ -2010,8 +2021,8 @@ enum Planned {
 /// before the load runs (the session, before a floating selection drops; the editor, before an empty Type Mask ends)
 /// asks the same code.
 fn plan_load(s: &Session, p: &Value) -> Result<Planned> {
-    // A step of a playing action with no answer is one recorded before the answers existed or read from an ATN file,
-    // where the load kept the document's styles and added the new ones: it still does (Skip).
+    // A step of a playing action with no answer was recorded before the answers existed or on a document where no name
+    // clashed, or was read from an ATN file: it keeps the document's styles and adds the new ones (Skip).
     let unanswered = if s.recording.playing > 0 { Some(Clash::Skip) } else { None };
     let paragraph = clash_choice(p, "paragraph")?.or(unanswered);
     let character = clash_choice(p, "character")?.or(unanswered);
@@ -2403,7 +2414,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.loadDefaultTypeStyles",
             "Load Default Type Styles",
             &["Type"],
-            r##"{"paragraph":"replace"|"skip"|"cancel"?,"character":"replace"|"skip"|"cancel"?} (adds the saved styles to the document's style lists, which changes no layer and no history state. Each parameter is for the saved styles of its kind whose names the document has, and is needed only when there are some: replace gives the document's styles the saved attributes, as one history state per kind; skip keeps them; cancel loads nothing of the kind, also when the document has no such name. Without it the load is refused with the counts, except in a step of a playing action, which skips). A replace that would change the text of a type layer under Lock All, its own or a group's, refuses the whole load"##,
+            r##"{"paragraph":"replace"|"skip"|"cancel"?,"character":"replace"|"skip"|"cancel"?} (adds the saved styles to the document's style lists, which changes no layer and no history state. Each parameter is for the saved styles of its kind whose names the document has, and is needed only when there are some: replace gives the document's styles the saved attributes, as one history state per kind; skip keeps them; cancel loads nothing of the kind, also when the document has no such name. Without it the load is refused with the counts, except in a step of a playing action, which skips). A replace that would change the text of a type layer under Lock All, its own or a group's, or make text too large to draw, refuses the whole load"##,
             has_doc,
             load_defaults
         ),

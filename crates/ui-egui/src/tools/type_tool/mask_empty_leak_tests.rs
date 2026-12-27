@@ -241,6 +241,27 @@ fn a_style_toggle_in_an_empty_mask_still_leaves_no_layer_behind() {
     }
 }
 
+/// #28285: a Load that replaces a style of the document records a step, so the empty mask ends before it and leaves no
+/// working layer behind.
+#[test]
+fn a_load_that_replaces_styles_ends_an_empty_mask() {
+    for (tool, paragraph) in cases() {
+        let what = format!("{tool:?}, paragraph={paragraph}");
+        let mut app = new_app(tool);
+        app.run("type.characterStyle.new", json!({"name": "Big", "attrs": {"size": 48}, "fromSelection": false})).unwrap();
+        app.run("type.saveDefaultTypeStyles", json!({})).unwrap();
+        app.run("type.create", json!({"x": 500, "y": 300, "text": "Own"})).unwrap();
+        app.ui.tool = tool;
+        let (before, states) = (layers(&app), history(&app));
+        empty_mask(&mut app, paragraph);
+        app.run("type.loadDefaultTypeStyles", json!({"character": "replace"})).unwrap();
+        assert!(app.ui.text_edit.is_none(), "{what}: the mask ends");
+        assert_eq!(layers(&app), before, "{what}: no working layer stays behind");
+        let now = history(&app);
+        assert_eq!((&now[..states.len()], now.len()), (&states[..], states.len() + 1), "{what}: only the load's step is added: {now:?}");
+    }
+}
+
 /// #27923: Save and Load Default Type Styles record no step, so they leave the empty mask open,
 /// and ending it, by Cancel or by another command, keeps the loaded styles.
 #[test]

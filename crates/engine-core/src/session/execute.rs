@@ -167,7 +167,7 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
-        // Load Default Type Styles refused for its answers, text too large to draw or no free style id likewise (#28285).
+        // Load Default Type Styles refused for its answers, a locked layer, text too large to draw or no free style id likewise (#28285).
         if id == "type.loadDefaultTypeStyles" && crate::float_cmds::drops_for(self, id) {
             crate::type_extra_cmds::load_defaults_refusal(self, &run_params)?;
         }

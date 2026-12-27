@@ -1004,8 +1004,8 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// session's own commands (its coalesce key) and the History steps (Undo / Redo, Step Backward /
 /// Forward, Toggle Last State and the History panel's states), which reach the session's step
 /// themselves, keep it open; ending it first would spend one of their steps. So do the commands
-/// that leave the document alone (queries, the tool colours) and Save and Load Default Type Styles,
-/// which record no step (#27923). A mask with text keeps today's behaviour. The command also learns
+/// that leave the document alone (queries, the tool colours), Save Default Type Styles and a Load of
+/// them that replaces nothing, which record no step (#27923, #28285). A mask with text keeps today's behaviour. The command also learns
 /// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
     note_mask_layer(app);

@@ -412,6 +412,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     {
         return Some(command);
     }
+    // The question of Load Default Type Styles likewise; its Cancel can still load the other kind.
+    if let Some(command) = crate::dialogs::type_styles_clash_prompt::held_command(app, id, answers_cancel(app, id)) {
+        return Some(command);
+    }
     let key = key_of(app, id)?;
     // Merge to HDR Pro's source dialog is no command, but its OK reads the files it lists (#14013): it is judged as
     // the merge it collects the sources for, with those files as `paths`.

@@ -57,6 +57,12 @@ fn look(s: &Session, layer: LayerId) -> (f32, f32) {
     (t.char_runs()[0].style.size_pt, t.paragraph_runs()[0].style.start_indent_pt)
 }
 
+/// The pixels the text shows.
+fn cache(s: &Session, layer: LayerId) -> Option<photocraft_raster::Surface> {
+    let LayerContent::Text(t) = &s.active().unwrap().doc.layer(layer).unwrap().content else { panic!("type") };
+    t.cache.clone()
+}
+
 /// The type layer that uses none of the styles.
 fn imported(s: &Session) -> TextLayer {
     let doc = &s.active().unwrap().doc;
@@ -84,12 +90,21 @@ fn each_kind_follows_its_own_answer() {
     ] {
         let what = format!("{paragraph}, {character}");
         let (mut s, layer) = session();
-        let (before, unrelated) = (past(&s), imported(&s));
+        let (before, unrelated, drawn) = (past(&s), imported(&s), cache(&s, layer));
         // A caller's coalesce key does not join the two states.
         let r = s.execute(LOAD, json!({"paragraph": paragraph, "character": character, "coalesce": "k"})).unwrap();
         assert_eq!(look(&s, layer), expected, "{what}: {r}");
         assert_eq!((past(&s) - before, has(&s, "Fresh"), has(&s, "New")), (states, fresh, new), "{what}: {r}");
         assert!(imported(&s) == unrelated, "{what}: text that uses none of the styles keeps its pixels and runs");
+        // The implicit names are not asked about, so they are not reported as kept either.
+        assert!(!r["skipped"].to_string().contains(NO_CHARACTER_STYLE) && !r["skipped"].to_string().contains(BASIC_PARAGRAPH), "{what}: {r}");
+        assert_eq!(cache(&s, layer) != drawn, states > 0, "{what}: the text is drawn again when its style changed");
+        let labels: Vec<&str> = [(paragraph, "Modify named Paragraph Style"), (character, "Modify named Character Style")]
+            .into_iter()
+            .filter_map(|(answer, label)| (answer == "replace").then_some(label))
+            .collect();
+        let entries = s.active().unwrap().history.entries();
+        assert_eq!(entries[entries.len() - states..], labels[..], "{what}: {entries:?}");
         for _ in 0..states {
             assert!(s.undo());
         }
@@ -165,8 +180,8 @@ fn a_replace_that_cannot_be_drawn_changes_nothing() {
     let (doc, states) = (s.active().unwrap().doc.clone(), past(&s));
     let answers = json!({"paragraph": "replace", "character": "replace"});
     assert!(!crate::type_extra_cmds::default_styles_load_replaces(&s, &answers), "an open type mask must not end for it");
-    let refused = s.execute(LOAD, answers);
-    assert!(refused.is_err(), "{refused:?}");
+    let error = s.execute(LOAD, answers).unwrap_err().to_string();
+    assert!(error.contains("too large to draw") && error.contains("Abc"), "{error}");
     assert_eq!((&s.active().unwrap().doc, past(&s)), (&doc, states));
 }
 
@@ -256,6 +271,18 @@ fn a_refused_load_leaves_a_floating_selection_floating() {
         assert!(st.floating.is_some(), "{answers}: the piece dropped");
         assert_eq!((&st.doc, past(&s)), (&doc, states), "{answers}");
     }
+}
+
+/// Cancel for both kinds loads nothing, so the piece stays and no history state is added.
+#[test]
+fn a_cancelled_load_leaves_a_floating_selection_floating() {
+    let (mut s, _) = session();
+    float(&mut s);
+    let (doc, states) = (s.active().unwrap().doc.clone(), past(&s));
+    let reply = s.execute(LOAD, json!({"paragraph": "cancel", "character": "cancel"})).unwrap();
+    assert_eq!(reply["loaded"], false, "{reply}");
+    assert!(s.active().unwrap().floating.is_some(), "the piece dropped");
+    assert_eq!((&s.active().unwrap().doc, past(&s)), (&doc, states));
 }
 
 /// A load that can run still drops the piece, as every command does.

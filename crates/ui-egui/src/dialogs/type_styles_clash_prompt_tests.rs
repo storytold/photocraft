@@ -33,10 +33,15 @@ fn the_menu_item_asks_per_kind_and_loads_with_both_answers() {
     assert!(paragraph);
     // The control channel answers with this set; the second question must come all the same.
     app.automation_input = true;
+    assert!(held_command(&app, question, true).is_none(), "Cancel only opens the next question");
     crate::dialogs::cancel(&mut app, &ctx, question).unwrap();
     let (question, paragraph) = asked(&app).expect("the character question comes after Cancel too");
     assert!(!paragraph);
     assert_eq!(sizes(&app), (Some(10.0), Some(20.0)), "nothing loads while a question is open");
+    // Automation that answers is judged as the load it runs, with the answers so far.
+    let (command, params) = crate::control::dialogs::hosted_command(&app, question).expect("the question stands for the load");
+    assert_eq!((command.as_str(), &params["paragraph"]), (COMMAND, &json!("cancel")));
+    assert!(held_command(&app, question, true).is_none(), "Cancel twice loads nothing");
     crate::dialogs::confirm(&mut app, &ctx, question).unwrap();
     assert!(asked(&app).is_none());
     assert_eq!(sizes(&app), (Some(10.0), Some(48.0)), "Replace is the default answer");
