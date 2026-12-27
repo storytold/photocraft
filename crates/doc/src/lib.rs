@@ -1226,9 +1226,8 @@ pub struct Document {
     /// Content Credentials are on for this document (Preferences › History & Content Credentials, #16838): File ›
     /// New starts a document with them on when the preference says so. Saving one cannot attach them yet (#1050).
     pub content_credentials: bool,
-    /// Top-level layers of a temporary document (Merge Group, export) that were taken out of an
-    /// artboard. The render still lays their effects out as inside one (see
-    /// [`Document::in_artboard`]). Empty in a document being edited.
+    /// Top-level layers taken out of artboards, in temporary documents and native Smart Object
+    /// contents. Their effects retain their artboard frame (see [`Document::in_artboard`]).
     pub from_artboard: Vec<LayerId>,
     /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
     pub canvas_state: CanvasState,
