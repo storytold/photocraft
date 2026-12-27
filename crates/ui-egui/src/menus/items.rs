@@ -722,15 +722,18 @@ fn settle(node: &mut Node) -> bool {
 /// While a text edit is open in the active document the Layer menu greys the submenus of whole-layer commands (New Fill
 /// Layer, Arrange, Align, ...) row by row (#32918). The native menu reads only each submenu's own state, so it would keep
 /// such a submenu open with every row greyed inside: grey each Layer submenu that has no row available, as the in-window
-/// bar does by itself.
+/// bar does by itself. Layer Mask is greyed as a whole outside a text edit too (#30512).
 fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
-    if !super::enable_rules::editing_here(app) {
-        return;
-    }
+    let editing = super::enable_rules::editing_here(app);
+    let no_masks = super::enable_rules::layer_mask_menu_blocks(app, "layer.layerMask.");
     let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Layer") else { return };
     for node in &mut menu.children {
-        if matches!(node, Node::Submenu { .. }) {
-            settle(node);
+        match node {
+            // Show All Menu Items, listed while one of its rows is hidden, does not hold the entry open.
+            Node::Submenu { label, enabled, .. } if no_masks && label == "Layer Mask" => *enabled = false,
+            // Greyed too when every row is off for another cause, as with no document open.
+            Node::Submenu { label, .. } if editing || label == "Layer Mask" => _ = settle(node),
+            _ => {}
         }
     }
 }
