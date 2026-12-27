@@ -58,8 +58,16 @@ fn a_taken_name_replaces_the_workspace_only_after_yes() {
     let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}))["result"]["dialog"].clone();
     assert!(question.is_string() && asked(&h), "{question}");
     let listed = control(&mut h, "ui.inspect", json!({}))["result"]["dialogs"].as_array().and_then(|dialogs| dialogs.last().cloned()).unwrap();
-    assert_eq!(listed["id"], question);
+    assert_eq!((&listed["id"], &listed["title"]), (&question, &json!("New Workspace")));
     assert!(listed["message"].as_str().is_some_and(|text| text.contains("“MMM”")), "{listed}");
+    // The automation policy judges Yes as the save: refused, the question stays open.
+    h.state_mut().services.automation_command = Some(Box::new(|id, _| {
+        assert_eq!(id, "window.workspace.newWorkspace");
+        Err(photocraft_engine::EngineError::Other("refused".into()))
+    }));
+    let refused = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "yes"}));
+    assert!(refused["ok"] == false && asked(&h) && saved(&h) == [("mmm", false)], "{refused}");
+    h.state_mut().services.automation_command = None;
     let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "no"}));
     assert!(reply["result"]["dialog"].is_string() && !asked(&h), "{reply}");
     assert_eq!(fields(&h), filled);

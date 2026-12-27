@@ -88,7 +88,7 @@ fn notices(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     Value::Array(all)
 }
 
-/// Adds the open prompt's `title` and `message`, as it shows them, to its entry in `dialogs`.
+/// Adds the open prompt's `title`, `message` and `paragraphs`, as it shows them, to its entry in `dialogs`.
 fn describe_prompt(app: &PhotocraftApp, dialogs: &mut Value) {
     let Some(prompt) = app.framework.dialogs.get::<StandardPrompt>() else { return };
     let id = prompt.id().value().to_string();
@@ -96,6 +96,7 @@ fn describe_prompt(app: &PhotocraftApp, dialogs: &mut Value) {
     let host = app.framework.host();
     entry["title"] = json!(prompt.shown_title(host));
     entry["message"] = json!(prompt.shown_message(host));
+    entry["paragraphs"] = json!(prompt.shown_paragraphs(host));
 }
 
 /// Snapshot of everything on screen, addressable by id.
