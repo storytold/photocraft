@@ -33,34 +33,38 @@ pub(crate) struct PhotoGlyphs {
 /// does not hold up the pass.
 const READS: usize = 32;
 
-/// The alternates read so far in one face: the panel asks for every shown cell in every pass.
+/// The alternates of the characters of one face read so far.
+type FaceAlternates = HashMap<char, Arc<Vec<Alternate>>>;
+
+/// The alternates read so far: the panel asks for every shown cell in every pass, the recent glyphs each in the face
+/// it was picked from.
 #[derive(Default)]
 struct KnownAlternates {
-    /// The face, and the source's revision it was read at.
-    face: (String, String),
+    /// The source's revision they were read at.
     revision: u64,
-    of: HashMap<char, Arc<Vec<Alternate>>>,
+    /// By family and style.
+    faces: HashMap<(String, String), FaceAlternates>,
 }
 
 static KNOWN: LazyLock<Mutex<KnownAlternates>> = LazyLock::new(Mutex::default);
 
-/// Runs `read` on the known alternates of the face, emptied when they are another face's or the fonts changed.
-fn known<T>(source: &PhotoGlyphs, family: &str, style: &str, read: impl FnOnce(&mut KnownAlternates) -> T) -> T {
+/// Runs `read` on the known alternates of the face. All are forgotten when the fonts or the listed character changed.
+fn known<T>(source: &PhotoGlyphs, family: &str, style: &str, read: impl FnOnce(&mut FaceAlternates) -> T) -> T {
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let revision = source.revision();
-    if known.revision != revision || known.face.0 != family || known.face.1 != style {
-        *known = KnownAlternates { face: (family.into(), style.into()), revision, of: HashMap::new() };
+    if known.revision != revision {
+        *known = KnownAlternates { revision, faces: HashMap::new() };
     }
-    read(&mut known)
+    read(known.faces.entry((family.into(), style.into())).or_default())
 }
 
 impl PhotoGlyphs {
     /// The style that selects the face: the selected character's own while its alternates show, whose names need not
-    /// say all of it (a weight, a font the family lacks).
+    /// say all of it (a weight, a font the family lacks). A recent glyph of another face keeps that one.
     fn face_style(&self, family: &str, style: &str) -> CharStyle {
         match &self.selected {
-            Some((_, st)) => CharStyle { features: Vec::new(), caps: Default::default(), ..st.clone() },
-            None => char_style_for(family, style),
+            Some((_, st)) if face_of(st) == (family.to_owned(), style.to_owned()) => CharStyle { features: Vec::new(), caps: Default::default(), ..st.clone() },
+            _ => char_style_for(family, style),
         }
     }
 
@@ -71,13 +75,13 @@ impl PhotoGlyphs {
                 let st = self.face_style(family, style);
                 Arc::new(photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.alternate_glyphs(&st, c))
             };
-            Arc::clone(known.of.entry(c).or_insert_with(read))
+            Arc::clone(known.entry(c).or_insert_with(read))
         })
     }
 
     /// Whether `c` has alternates in the face, for its cell's mark. No, for now, when the pass may not read them.
     fn has_alternates(&self, family: &str, style: &str, c: char) -> bool {
-        if let Some(all) = known(self, family, style, |known| known.of.get(&c).cloned()) {
+        if let Some(all) = known(self, family, style, |known| known.get(&c).cloned()) {
             return !all.is_empty();
         }
         // Only the check waits for no lock; a job that takes the engine right after it is as rare as short.
@@ -94,7 +98,7 @@ impl PhotoGlyphs {
     fn owner_of_glyph(&self, family: &str, style: &str, gid: u32) -> Option<(char, Arc<Vec<Alternate>>)> {
         let selected = self.selected.as_ref().map(|(c, _)| *c);
         known(self, family, style, |known| {
-            let owners = known.of.iter().filter(|(_, all)| all.iter().any(|a| a.glyph == gid));
+            let owners = known.iter().filter(|(_, all)| all.iter().any(|a| a.glyph == gid));
             owners.min_by_key(|(c, _)| (Some(**c) != selected, **c)).map(|(c, all)| (*c, Arc::clone(all)))
         })
     }
@@ -281,7 +285,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.status_error = false;
     }
     let Some(cell) = out.activated else { return };
+    // A recent glyph with a font of its own is inserted like any other, also where it is the listed character.
     if let Some((at, c, st)) = listed
+        && !out.recent
         && (matches!(cell, GlyphCell::Glyph(_)) || cell == GlyphCell::Char(c))
     {
         let alternates = source.alternates_of(&family, &style, c);

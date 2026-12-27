@@ -83,3 +83,12 @@ fn a_double_click_on_an_alternate_sets_its_feature_on_the_selected_character_onl
     double_click(&mut h, "1, U+0031");
     assert_eq!(text_and_styles(&h), ("11$".into(), vec![(Vec::new(), false), plain.clone(), plain]));
 }
+
+#[test]
+fn while_a_character_is_listed_a_recent_glyph_keeps_its_own_face() {
+    let listed = CharStyle { font_family: "Inter".into(), size_pt: 77.0, ..Default::default() };
+    let source = PhotoGlyphs { selected: Some(('1', listed.clone())), ..Default::default() };
+    let (family, style) = face_of(&listed);
+    assert_eq!(source.face_style(&family, &style).size_pt, listed.size_pt, "the listed character's face is its own style");
+    assert_eq!(source.face_style("Another Family", "Regular").font_family, "Another Family");
+}
