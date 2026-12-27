@@ -201,10 +201,7 @@ fn note(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docume
     let selected = super::selected_note(app);
     match selected {
         None => app.ui.analysis.restore_note_defaults(),
-        // Another document's note, or a note selected without loading it: show this one.
-        Some(i) if app.ui.analysis.note_shown != app.session.active().map(|d| (d.doc.id.0, i)) => super::show_note_options(app, i),
-        // The same note, changed since the bar read it (undo, redo): show what it holds now.
-        Some(i) => super::refresh_note_options(app, i),
+        Some(i) => super::sync_note_options(app, i),
     }
     // The field's draft belongs to the note and the author the bar loaded: once either moves on (another note, an undo),
     // a later Enter commits what the bar shows, never text the field kept from before.
