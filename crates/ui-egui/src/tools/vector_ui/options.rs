@@ -282,10 +282,12 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     // selection, so every entry stays greyed, as measured with no path or a single component.
     path_alignment_menu(app, ui);
     path_arrangement_menu(app, ui);
-    if tool == Tool::Pen {
+    if matches!(tool, Tool::Pen | Tool::CurvaturePen) {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
         let _ = path_options_gear(app, ui, &mut open.path_options);
+    }
+    if tool == Tool::Pen {
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
     let enter = crate::shortcuts::pretty("Enter");
