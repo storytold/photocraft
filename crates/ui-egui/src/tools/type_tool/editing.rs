@@ -671,6 +671,7 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.text_edit = None;
             app.ui.text_edit_return_tool = None;
             app.ui.type_mask_layer_changes = None;
+            app.ui.type_mask_start = None;
         }
     }
     // Most commit paths end the edit and discard its caret-only style. A refused in-place glyph
@@ -798,6 +799,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         .is_some_and(|(key, rows)| key == ed.session && app.session.active().is_some_and(|st| rows.iter().any(|&id| st.history.row_of(id).is_some())))
         || latest_step_matches(app, &ed.session);
     app.ui.type_mask_layer_changes = None;
+    let mask_start = app.ui.type_mask_start.take();
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -829,7 +831,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         // hidden working layer when an edit of the layer kept active (Properties) ended its
         // history run and the undo stopped short of it.
         if current_text(app, LayerId(ed.layer)).is_some() {
-            cancel_mask(app, &ed);
+            cancel_mask(app, &ed, mask_start.as_ref());
         }
         super::chosen_preset::new_text_gone(app, &ed.session);
         return;
@@ -1091,6 +1093,92 @@ fn steps_history(id: &str) -> bool {
     )
 }
 
+/// The open Type Mask that made its working layer, as [`end_undone_mask`] takes it: the session,
+/// the document's id, the working layer and the document the mask started from. Read before a
+/// command runs.
+pub(crate) struct OpenMask {
+    session: String,
+    doc: photocraft_doc::DocId,
+    worker: LayerId,
+    start: Option<std::sync::Arc<photocraft_doc::Document>>,
+}
+
+pub(crate) fn open_mask(app: &PhotocraftApp) -> Option<OpenMask> {
+    let ed = app.ui.text_edit.as_ref().filter(|ed| ed.mask && ed.created)?;
+    let home = edit_home(app, ed).and_then(|i| app.session.documents().get(i))?;
+    Some(OpenMask { session: ed.session.clone(), doc: home.doc.id, worker: LayerId(ed.layer), start: app.ui.type_mask_start.clone() })
+}
+
+/// The document the mask `worker` started from, if `start` is it: one of `st` that lacks the layer.
+fn mask_start(
+    st: &photocraft_engine::DocState,
+    worker: LayerId,
+    start: Option<&std::sync::Arc<photocraft_doc::Document>>,
+) -> Option<std::sync::Arc<photocraft_doc::Document>> {
+    start.filter(|doc| doc.id == st.doc.id && doc.layer(worker).is_none()).cloned()
+}
+
+/// A command that took the Type Mask `mask` ([`open_mask`] before it ran) its working layer away (an
+/// Undo, a click on an earlier History state) has undone the whole session: it ends here, and no
+/// redo brings that layer back as a text layer (#33252). The edit may already have ended during the
+/// command (a Type transform dropped with the layer it lost): the undone states are seen to all the
+/// same.
+pub(crate) fn end_undone_mask(app: &mut PhotocraftApp, mask: Option<OpenMask>) {
+    let Some(OpenMask { session, doc, worker, start }) = mask else { return };
+    let Some(st) = app.session.documents().iter().find(|st| st.doc.id == doc) else { return };
+    if st.doc.layer(worker).is_some() {
+        return;
+    }
+    // What the edit left goes with it, unless another edit began during the command.
+    if app.ui.text_edit.as_ref().is_none_or(|ed| ed.session == session && ed.layer == worker.0) {
+        crate::type_box_preview::discard(app);
+        crate::type_font_preview::clear(app);
+        crate::type_transform::reset(app);
+        app.ui.text_edit = None;
+        app.ui.text_edit_return_tool = None;
+        app.ui.type_mask_layer_changes = None;
+        app.ui.type_mask_start = None;
+        app.ui.type_insertion_style = None;
+    }
+    if let Some(st) = app.session.document_mut(doc) {
+        strip_undone(st, worker, start.as_ref());
+    }
+}
+
+/// Take the mask's working layer `worker` out of every undone state, so no redo or click on a later
+/// History state brings it back (#33252): a state whose step changed that layer and nothing
+/// [`changes_more_than`] sees (the session's own) goes, another command's step made while the mask
+/// was open (Canvas Size, Select All, a new guide) stays without it, unless that leaves the document
+/// without a layer: then it goes too. A state of the session's own that is the History Brush's source
+/// stays the source, without the layer. The state that made the layer is compared with the document
+/// the mask started from (`start`), not with the state listed before it: in non-linear History that
+/// can be a later state the mask's step moved behind it. Returns whether an undone state held the layer.
+fn strip_undone(st: &mut photocraft_engine::DocState, worker: LayerId, start: Option<&std::sync::Arc<photocraft_doc::Document>>) -> bool {
+    use photocraft_engine::UndoneState;
+    let current = st.doc.clone();
+    let start = mask_start(st, worker, start);
+    st.history.rework_undone(&current, |before, state| {
+        if state.layer(worker).is_none() {
+            return UndoneState::Keep;
+        }
+        let before = match &start {
+            Some(start) if before.layer(worker).is_none() => &**start,
+            _ => before,
+        };
+        let mut doc = state.clone();
+        doc.remove(worker);
+        if doc.layers.is_empty() {
+            // The worker was the only layer left (the step deleted the others): no redo may
+            // bring back a document without a layer.
+            UndoneState::Discard
+        } else if before.layer(worker) != state.layer(worker) && !changes_more_than(before, state, worker) {
+            UndoneState::DiscardUnlessSource(std::sync::Arc::new(doc))
+        } else {
+            UndoneState::Replace(std::sync::Arc::new(doc))
+        }
+    })
+}
+
 /// Cancel the editing session: undo it back to where it started (removes a new layer).
 pub fn cancel(app: &mut PhotocraftApp) {
     app.ui.type_insertion_style = None;
@@ -1105,13 +1193,14 @@ pub fn cancel(app: &mut PhotocraftApp) {
         app.ui.tool = tool;
     }
     app.ui.type_mask_layer_changes = None;
+    let start = app.ui.type_mask_start.take();
     if ed.mask {
-        cancel_mask(app, &ed);
+        cancel_mask(app, &ed, start.as_ref());
     } else {
         if let Some((_, rows)) = recorded.filter(|(key, _)| *key == ed.session) {
             undo_recorded_steps(app, &ed, &rows);
         }
-        undo_session(app, &ed);
+        undo_session(app, &ed, None);
     }
     if ed.created {
         super::chosen_preset::new_text_gone(app, &ed.session);
@@ -1136,7 +1225,7 @@ fn undo_recorded_steps(app: &mut PhotocraftApp, ed: &TextEdit, rows: &[u64]) {
 
 /// Remove only this mask's hidden worker in its owning document. An unrelated retained-layer
 /// edit may have ended its coalesced history run, so undo alone cannot always remove it.
-fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
+fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit, start: Option<&std::sync::Arc<photocraft_doc::Document>>) {
     let current = app.session.active_index();
     let Some(home) = edit_home(app, ed) else { return };
     let used = app.session.use_order();
@@ -1144,7 +1233,7 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
         app.session.set_active(home);
     }
     let chosen = app.session.active().map(|st| (st.active_layer, st.selected_layers.clone(), st.layer_anchor));
-    undo_session(app, ed);
+    undo_session(app, ed, start);
     let worker = LayerId(ed.layer);
     if ed.created && app.session.active().is_some_and(|st| st.doc.layer(worker).is_some_and(|layer| !layer.visible && text_layer(&st.doc, worker).is_some())) {
         let _ = app.run("layer.delete", json!({"layer": ed.layer}));
@@ -1161,42 +1250,129 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
     }
 }
 
+/// Did the step from `before` to `after` change the canvas (its size or resolution), the selection,
+/// or a layer other than `layer` (a group's own fields too)? Showing or hiding a layer need not be a
+/// step of its own, so a difference in visibility does not count, nor does a group being expanded.
+pub(super) fn changes_more_than(before: &photocraft_doc::Document, after: &photocraft_doc::Document, layer: LayerId) -> bool {
+    let others = |doc: &photocraft_doc::Document| {
+        let rest = doc.walk().into_iter().filter(|(_, _, l)| l.id != layer);
+        rest.map(|(_, _, l)| {
+            let mut own = photocraft_doc::Layer { visible: true, ..l.clone() };
+            // A group is compared by its own fields: its layers are listed by the walk too.
+            if let photocraft_doc::LayerContent::Group(group) = &mut own.content {
+                group.children.clear();
+                group.expanded = true;
+            }
+            (l.id, own)
+        })
+        .collect::<Vec<_>>()
+    };
+    before.size != after.size || before.resolution_dpi != after.resolution_dpi || before.selection != after.selection || others(before) != others(after)
+}
+
+/// Take back the step that made the mask's working layer with `Session::rollback`, when it is still
+/// the latest record, made from `start`, and the listed state before it is not `start`: non-linear
+/// History moved later states in between, which the rollback puts back where they were, so the image
+/// is the one the mask started from. Returns whether it did.
+fn rollback_first_step(app: &mut PhotocraftApp, start: Option<&photocraft_doc::Document>) -> bool {
+    let Some(start) = start else { return false };
+    let moved = app.session.active().is_some_and(|st| {
+        let h = &st.history;
+        h.recorded_before().is_some_and(|before| *before == *start)
+            && h.past_len().checked_sub(1).and_then(|i| h.state(i)).is_some_and(|listed| *listed != *start)
+    });
+    moved && app.session.rollback()
+}
+
+/// The mask's first step was taken back with Undo steps, not by [`rollback_first_step`] (a step of its
+/// own came after it, so it was no longer the latest record), and the state listed before it is not
+/// the document the mask started from: return to the nearest earlier state that is, as a click on it
+/// in the History panel does. The states stepped back over stay to redo. Does nothing when the
+/// working layer is still there, the document is the start already, or no state holds the start (the
+/// state limit dropped it).
+fn select_start_state(app: &mut PhotocraftApp, start: Option<&photocraft_doc::Document>, layer: LayerId) {
+    let Some(start) = start else { return };
+    let row = app.session.active().filter(|st| st.doc.layer(layer).is_none() && *st.doc != *start).and_then(|st| {
+        let h = &st.history;
+        (0..h.past_len()).rev().find(|&i| h.state(i).is_some_and(|doc| *doc == *start))
+    });
+    if let Some(row) = row {
+        let _ = app.run("history.selectState", json!({"state": row}));
+    }
+}
+
 /// Undo the session's history step, if it is still the latest. A Type Mask session can own more
 /// than one: its ⇧⌘ character toggles are steps of their own ([`session_step_key`]) after the
 /// "New Type Layer" step that made the working layer (#12089). They go newest first, back to the
 /// newest state without that layer; the states before the session don't have it, so they stay. A
-/// step that left the working layer as it was is another command's (a Properties edit of the layer
-/// that stayed active): the undo stops there, so Cancel keeps that edit, and [`cancel_mask`]
-/// deletes the working layer instead.
-fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
+/// step that left the working layer as it was, or changed more than it, is another command's (a
+/// Properties edit of the layer that stayed active, Canvas Size): the undo stops there, so Cancel
+/// keeps that edit, and [`cancel_mask`] deletes the working layer instead. The step that made the
+/// working layer is compared with the document the mask started from (`start`), not with the state
+/// listed before it: with Allow Non-Linear History that is a later state the step moved behind it.
+/// When that step is still the latest record and the listed state before it is not the start, it is
+/// taken back with `Session::rollback`, which puts the moved states back where they were.
+fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit, start: Option<&std::sync::Arc<photocraft_doc::Document>>) {
     if ed.mask {
-        if !latest_step_matches(app, &ed.session) {
+        let layer = LayerId(ed.layer);
+        let start = app.session.active().and_then(|st| mask_start(st, layer, start));
+        // The session leaves nothing to redo that holds the working layer (#33252): its own states
+        // go (the History Brush's source stays, without the layer), another command's keep their
+        // step without the layer. With any of them undone, no other command has recorded a step
+        // since, so what is left goes too.
+        let forget = |app: &mut PhotocraftApp| {
+            let start = start.as_ref();
+            app.session.active_mut().is_some_and(|st| strip_undone(st, layer, start))
+        };
+        let stepped_back = forget(app);
+        if !stepped_back && !latest_step_matches(app, &ed.session) {
             return;
         }
-        let layer = LayerId(ed.layer);
-        let steps = app.session.active().map_or(0, |st| {
+        // The steps to take back, whether the last of them is the one that made the working layer, and
+        // whether the state listed before that one is not the document the mask started from.
+        let (steps, first_is_last, listed_before_differs) = app.session.active().map_or((0, false, false), |st| {
             let h = &st.history;
             let doc_at = |i: usize| if i == h.past_len() { Some(st.doc.clone()) } else { h.state(i) };
             let mut steps = 0;
             for after in (1..=h.past_len()).rev() {
                 let (Some(after_doc), Some(before_doc)) = (doc_at(after), doc_at(after - 1)) else { break };
-                if text_layer(&before_doc, layer).is_none() {
-                    // The step that made the working layer: the session's first.
-                    steps += 1;
+                let made = text_layer(&before_doc, layer).is_none();
+                let compared = match &start {
+                    Some(start) if made => &**start,
+                    _ => &*before_doc,
+                };
+                if changes_more_than(compared, &after_doc, layer) {
                     break;
+                }
+                if made {
+                    // The step that made the working layer: the session's first.
+                    let differs = start.as_ref().is_some_and(|start| !std::sync::Arc::ptr_eq(start, &before_doc) && **start != *before_doc);
+                    return (steps + 1, true, differs);
                 }
                 if before_doc.layer(layer) == after_doc.layer(layer) {
                     break;
                 }
                 steps += 1;
             }
-            steps
+            (steps, false, false)
         });
-        for _ in 0..steps {
-            if app.run("edit.undo", json!({})).is_err() {
+        let mut completed = true;
+        let mut rolled_back = false;
+        for i in 0..steps {
+            if first_is_last && i + 1 == steps && rollback_first_step(app, start.as_deref()) {
+                rolled_back = true;
+                continue;
+            }
+            // Not Undo: with the legacy undo shortcuts a second Undo is a redo.
+            if app.run("history.stepBackward", json!({})).is_err() {
+                completed = false;
                 break;
             }
         }
+        if completed && !rolled_back && first_is_last && listed_before_differs {
+            select_start_state(app, start.as_deref(), layer);
+        }
+        forget(app);
         return;
     }
     let coalesced = app.session.active().is_some_and(|s| s.coalesce.as_deref() == Some(ed.session.as_str()));

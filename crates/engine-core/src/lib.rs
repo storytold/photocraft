@@ -77,6 +77,8 @@ use serde_json::Value;
 
 pub use commands::{CommandSpec, command_specs};
 pub use photocraft_doc as doc;
+/// What a frontend that goes over the undone states ([`History::rework_undone`]) does with each.
+pub use photocraft_ops::UndoneState;
 pub use photocraft_paint as paint;
 pub use photocraft_paint::BrushSettings;
 #[cfg(not(target_arch = "wasm32"))]
@@ -528,6 +530,8 @@ mod save_selection_name_text_tests;
 mod save_selection_soft_edge_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
+#[cfg(test)]
+mod surface_blur_script_values_tests;
 #[cfg(test)]
 mod vanishing_point_selection_tests;
 

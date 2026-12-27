@@ -38,6 +38,9 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // A scripted Dust & Scratches past the dialog's range runs with the closest allowed value (#29584).
     ("filter.noise.dustAndScratches", "radius"),
     ("filter.noise.dustAndScratches", "threshold"),
+    // A scripted Surface Blur goes past the dialog's range (#32145), see `run_filter` and `validate_stored_params`.
+    ("filter.blur.surfaceBlur", "radius"),
+    ("filter.blur.surfaceBlur", "threshold"),
     // A scripted Minimum past the dialog's range runs with the closest allowed radius (#30894).
     ("filter.other.minimum", "radius"),
     // A scripted Maximum past the dialog's range runs with the closest allowed value (#30774).
@@ -123,6 +126,21 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
         }
         if id == crate::lens_cmds::RAW {
             crate::adjust_params::check_raw_develop_parts(id, key, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Surface Blur keeps to its documented ranges where the filter command adds a smart filter or a filter layer is made, so
+/// these do not store a value its dialog could not show (#32145). Editing a stored filter with `layer.smartFilter.setParams`
+/// merges its values without this check, as it did before.
+pub(crate) fn validate_stored_params(id: &str, params: &Value) -> Result<()> {
+    let Some(schema) = crate::commands::find(id).filter(|_| id == "filter.blur.surfaceBlur").and_then(crate::param_schema::of) else { return Ok(()) };
+    for key in ["radius", "threshold"] {
+        if let (Some(value), Some(param)) = (params.get(key), schema.param(key))
+            && !param.accepts(value)
+        {
+            return Err(EngineError::BadParams { cmd: id.into(), msg: format!("`{key}` must be {}, not {value}", param.expected()) });
         }
     }
     Ok(())
