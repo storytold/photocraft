@@ -721,9 +721,7 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     }
     let mut out = json!({ "id": id, "name": name });
     // A character style does not take them.
-    if paragraph {
-        warn_kinsoku_mojikumi(p.get("attrs").unwrap_or(&Value::Null), &mut out);
-    }
+    warn_kinsoku_mojikumi(p.get("attrs").filter(|_| paragraph).unwrap_or(&Value::Null), &mut out);
     Ok(out)
 }
 

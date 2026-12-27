@@ -1894,14 +1894,11 @@ pub fn rebuild_tysh(layer: &TextLayer, dpi: f32) -> Option<Vec<u8>> {
     let old = parse_tysh(layer.psd_raw.as_deref()?)?;
     let mut new = parse_tysh(&build_tysh(layer, dpi, None)?)?;
     for key in ["bounds", "boundingBox"] {
-        match old.text.items.iter().find(|(k, _)| k.is(key)) {
-            Some((_, kept)) => {
-                if let Some((_, value)) = new.text.items.iter_mut().find(|(k, _)| k.is(key)) {
-                    *value = kept.clone();
-                }
-            }
-            // The new ones are empty, as nothing was measured.
-            None => new.text.items.retain(|(k, _)| !k.is(key)),
+        let kept = old.text.items.iter().find(|(k, _)| k.is(key));
+        // The new ones are empty, as nothing was measured.
+        new.text.items.retain(|(k, _)| !k.is(key) || kept.is_some());
+        if let (Some((_, kept)), Some((_, value))) = (kept, new.text.items.iter_mut().find(|(k, _)| k.is(key))) {
+            *value = kept.clone();
         }
     }
     new.bounds = old.bounds;
