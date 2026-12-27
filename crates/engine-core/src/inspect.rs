@@ -76,6 +76,7 @@ fn document_with(d: &DocState, detail: bool) -> Value {
         "revision": d.revision,
         "channels": crate::channel_cmds::channels_json(d),
         "quickMask": doc.quick_mask.is_some(),
+        "contentCredentials": doc.content_credentials,
         "symmetry": d.symmetry.as_ref().map(|s| s.inspect()),
         "layerMaskView": crate::mask_view_cmds::view_json(d),
         "layerComps": doc.layer_comps.iter().map(|c| json!({"id": c.id, "name": c.name})).collect::<Vec<_>>(),
@@ -124,10 +125,12 @@ fn layer_sel(
     meta: Option<&photocraft_doc::Metadata>,
     detail: bool,
 ) -> Value {
-    let bounds = l.surface().map(|s| {
-        let r = s.content_bounds();
-        [r.x0, r.y0, r.width() as i32, r.height() as i32]
-    });
+    // A pixel layer by what it shows, as `layer.list` and the transform box measure it (#27071): none when that is nothing.
+    let bounds = match &l.content {
+        LayerContent::Raster(s) => Some(photocraft_compose::bounds::painted_bounds(s)).filter(|r| !r.is_empty()),
+        _ => l.surface().map(|s| s.content_bounds()),
+    };
+    let bounds = bounds.map(|r| [r.x0, r.y0, r.width() as i32, r.height() as i32]);
     let mut v = json!({
         "id": l.id.0,
         "name": l.name,
