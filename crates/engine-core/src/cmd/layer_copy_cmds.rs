@@ -853,6 +853,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // the way a whole document does.
     let mut copies = Document::new("", sdoc.size, sdoc.mode, sdoc.depth);
     copies.icc_profile = sdoc.icc_profile.clone();
+    // A widened Grayscale source's colours are still in its gray from before (#29778).
+    copies.gray_before_linear.clone_from(&sdoc.gray_before_linear);
     // Type re-lays out at the source's resolution, so it keeps its size in pixels.
     copies.resolution_dpi = sdoc.resolution_dpi;
     copies.text_styles.clone_from(&sdoc.text_styles);

@@ -39,6 +39,8 @@ mod convert_profile_same_tests;
 mod duotone_to_grayscale_tests;
 mod extract_channel;
 pub mod gradient_projection;
+#[cfg(test)]
+mod gray32_to_rgb_fill_tests;
 mod profile_dither;
 #[cfg(test)]
 mod working_profile_file_tests;
@@ -1414,6 +1416,28 @@ fn drawn_type_color(c: &mut Color, from: ColorMode) {
     }
 }
 
+/// A Grayscale document widened to 32 bits that leaves Grayscale for `dst`: its fill, text, shape
+/// and effect colours are still in the gray it had before widening (`Document::gray_before_linear`),
+/// not in the linear tag its pixels are in, so they convert from that gray, as narrowing reads them
+/// ([`crate::image_cmds`]'s `convert_gray_model_colours`) and as they would without the step through
+/// 32 bits (#29778). The record ends here: the document no longer holds gray colours for it to
+/// describe. `None` (the pixels' transform converts them, as before) for every other document, a
+/// gray destination, and a linear destination, whose colours were not measured.
+fn widened_gray_colour_transform(doc: &mut Document, dst: &Profile, intent: Intent, bpc: bool) -> Result<Option<Transform>> {
+    if space_mode(dst.color_space) == Some(ColorMode::Grayscale) {
+        return Ok(None);
+    }
+    let Some(before) = doc.gray_before_linear.take() else { return Ok(None) };
+    let linear_dst = dst.trc.as_ref().is_some_and(|t| t.iter().all(craft_cms::Curve::is_identity));
+    if doc.mode != ColorMode::Grayscale || doc.depth != SampleType::F32 || doc.icc_profile.as_ref() != Some(&before.linear) || linear_dst {
+        return Ok(None);
+    }
+    // A record that is not a gray profile: narrowing's stand-in, the default transfer's Dot Gain 20%.
+    let own = Profile::parse(&before.own).ok().filter(|p| p.color_space == ColorSpace::Gray);
+    let source = own.as_ref().unwrap_or_else(|| Builtin::DotGain20Compat.profile());
+    Transform::new(source, dst, intent, bpc).map(Some).map_err(cms_err)
+}
+
 fn convert_fill(f: &mut Fill, from: ColorMode, separation: Option<&Separation>, cc: &mut dyn FnMut(&mut Color)) {
     match f {
         Fill::Solid(c) => cc(c),
@@ -1590,7 +1614,8 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
         let f = PixelFormat { alpha: surf.format().alpha, ..fmt };
         *surf = convert_surface(surf, from_mode, f, &t);
     });
-    convert_model_colors(doc, from_mode, to_mode, &t);
+    let widened = widened_gray_colour_transform(doc, dst, intent, bpc)?;
+    convert_model_colors(doc, from_mode, to_mode, widened.as_ref().unwrap_or(&t));
     doc.mode = to_mode;
     doc.icc_profile = Some(dst.to_bytes());
     // Leaving Indexed / Duotone: the palette and inks no longer apply.

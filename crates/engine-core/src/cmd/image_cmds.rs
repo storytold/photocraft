@@ -2249,10 +2249,14 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
     }
     if current != SampleType::F32 && to_linear {
         // Widening a gray document: remember the gray its model colours are in.
+        // An untagged one was decoded through the default transfer, so the Dot Gain 20% that
+        // narrowing reads it with then stands in (`convert_gray_model_colours`): with it, a later
+        // conversion to RGB reads the colours in it too (#29778).
         doc.gray_before_linear = match (&next_icc, &doc.icc_profile) {
-            (Some(linear), Some(own)) if doc_mode == ColorMode::Grayscale => {
-                Some(photocraft_doc::GrayBeforeLinear { linear: linear.clone(), own: own.clone() })
-            }
+            (Some(linear), own) if doc_mode == ColorMode::Grayscale => Some(photocraft_doc::GrayBeforeLinear {
+                linear: linear.clone(),
+                own: own.clone().unwrap_or_else(|| craft_cms::Builtin::DotGain20Compat.profile().to_bytes()),
+            }),
             _ => None,
         };
     } else if current == SampleType::F32 && !to_linear {
