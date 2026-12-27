@@ -4,6 +4,7 @@
 /// Cancel and a refused run change nothing, and OK sets what a run without values uses.
 mod dialog {
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
     use serde_json::{Value, json};
 
     use crate::PhotocraftApp;
@@ -92,9 +93,7 @@ mod dialog {
         );
         // The seed of the run is not remembered.
         let after = shown(&mut app);
-        for key in ["seed"] {
-            assert_eq!(after[key], before[key], "{key} is not remembered");
-        }
+        assert_eq!(after["seed"], before["seed"], "the seed is not remembered");
         run_in_background(
             &mut app,
             json!({"type": "blocks", "size": 12, "depth": 40, "depthMode": "random", "solidFrontFaces": true, "maskIncompleteBlocks": false}),
@@ -103,6 +102,24 @@ mod dialog {
             &mut app,
             &json!({"type": "blocks", "size": 12, "depth": 40, "depthMode": "random", "solidFrontFaces": true, "maskIncompleteBlocks": false}),
             "after a background job",
+        );
+        // A played action counts too.
+        app.session
+            .actions_mut()
+            .list
+            .push(Action::new(
+                "Step",
+                vec![ActionStep::new(
+                    COMMAND,
+                    json!({"type": "pyramids", "size": 16, "depth": 20, "depthMode": "levelBased", "solidFrontFaces": false, "maskIncompleteBlocks": true}),
+                )],
+            ))
+            .unwrap();
+        app.run("actions.play", json!({"action": "Step"})).unwrap();
+        assert_opens_with(
+            &mut app,
+            &json!({"type": "pyramids", "size": 16, "depth": 20, "depthMode": "levelBased", "solidFrontFaces": false, "maskIncompleteBlocks": true}),
+            "after a played action",
         );
     }
 

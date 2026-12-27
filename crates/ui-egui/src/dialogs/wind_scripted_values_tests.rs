@@ -70,6 +70,7 @@ fn a_refused_run_changes_nothing_and_a_played_step_without_settings_keeps_the_de
 /// Cancel and a refused run change nothing, and OK sets what a run without values uses.
 mod dialog {
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
     use serde_json::{Value, json};
 
     use crate::PhotocraftApp;
@@ -146,11 +147,17 @@ mod dialog {
         assert_opens_with(&mut app, &json!({"method": "stagger", "direction": "fromLeft"}), "after a script");
         // The seed of the run is not remembered.
         let after = shown(&mut app);
-        for key in ["seed"] {
-            assert_eq!(after[key], before[key], "{key} is not remembered");
-        }
+        assert_eq!(after["seed"], before["seed"], "the seed is not remembered");
         run_in_background(&mut app, json!({"method": "blast", "direction": "fromRight"}));
         assert_opens_with(&mut app, &json!({"method": "blast", "direction": "fromRight"}), "after a background job");
+        // A played action counts too.
+        app.session
+            .actions_mut()
+            .list
+            .push(Action::new("Step", vec![ActionStep::new(COMMAND, json!({"method": "stagger", "direction": "fromLeft"}))]))
+            .unwrap();
+        app.run("actions.play", json!({"action": "Step"})).unwrap();
+        assert_opens_with(&mut app, &json!({"method": "stagger", "direction": "fromLeft"}), "after a played action");
     }
 
     #[test]

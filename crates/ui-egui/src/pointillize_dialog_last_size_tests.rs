@@ -4,6 +4,7 @@
 /// Cancel and a refused run change nothing, and OK sets what a run without values uses.
 mod dialog {
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
     use serde_json::{Value, json};
 
     use crate::PhotocraftApp;
@@ -89,6 +90,10 @@ mod dialog {
         }
         run_in_background(&mut app, json!({"cellSize": 25}));
         assert_opens_with(&mut app, &json!({"cellSize": 25}), "after a background job");
+        // A played action counts too.
+        app.session.actions_mut().list.push(Action::new("Step", vec![ActionStep::new(COMMAND, json!({"cellSize": 7}))])).unwrap();
+        app.run("actions.play", json!({"action": "Step"})).unwrap();
+        assert_opens_with(&mut app, &json!({"cellSize": 7}), "after a played action");
     }
 
     #[test]
