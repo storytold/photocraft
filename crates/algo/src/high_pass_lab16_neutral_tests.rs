@@ -24,7 +24,7 @@ fn high_pass(s: &Surface, radius: f32) -> Surface {
 
 /// Every pixel of `s` is `want`.
 fn assert_flat(s: &Surface, want: [f32; 3], what: &str) {
-    for (i, p) in s.read_region(AREA).chunks_exact(3).enumerate() {
+    for (i, p) in s.read_region(AREA).as_chunks::<3>().0.iter().enumerate() {
         assert!(p.iter().zip(want).all(|(v, w)| (v - w).abs() < STEP16), "{what}, pixel {i}: {p:?}");
     }
 }
