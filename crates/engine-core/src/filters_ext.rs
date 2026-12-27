@@ -569,6 +569,8 @@ impl Remembered {
 const REMEMBERED: &[(&str, &[(&str, Remembered)])] = &[
     // #27720
     ("filter.pixelate.crystallize", &[("cellSize", Remembered::Int(10))]),
+    // #32465
+    ("filter.stylize.wind", &[("method", Remembered::Text("wind")), ("direction", Remembered::Text("fromRight"))]),
 ];
 
 /// Fills in the values of [`REMEMBERED`] a call of filter `id` leaves out: each from the filter's last run, or the

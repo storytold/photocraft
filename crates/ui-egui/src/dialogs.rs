@@ -1375,3 +1375,5 @@ mod convert_profile_adjustment_alert_tests;
 pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
+#[cfg(test)]
+mod wind_scripted_values_tests;
