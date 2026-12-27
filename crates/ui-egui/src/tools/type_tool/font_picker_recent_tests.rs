@@ -99,6 +99,9 @@ fn picks_by_click_right_click_and_enter_head_the_reopened_list_newest_first() {
     open(&mut h);
     let shown = rows(&h);
     assert_eq!(shown[..2], ["JetBrains Mono", "Inter"], "an Enter pick moves its family to the top: {shown:?}");
+    // The recent family is listed again with all families, found by scrolling down from the head rows above (the
+    // list draws only the rows in view, so no whole-list count is taken).
+    find_below_the_recents(&mut h, "Inter");
 }
 
 #[test]

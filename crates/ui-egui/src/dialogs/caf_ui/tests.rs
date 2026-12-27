@@ -758,10 +758,10 @@ fn custom_sampling_erased_again_hints_and_apply_and_ok_do_not_run_the_fill() {
 /// error colour, and an earlier Apply's error gives way to it (#10621).
 #[test]
 fn custom_apply_and_ok_with_nothing_painted_show_the_translated_hint_not_an_error() {
-    let ja = crate::i18n::Lang::from_code("ja").unwrap();
-    // The catalogs live in craft-i18n: the hint shows in Japanese once it is translated there, and in English until
-    // then; either way it is the hint, not an error.
+    // A catalog of its own: the app's live in craft-i18n, and a build without them has no Japanese.
+    let ja = crate::i18n::fixture_lang("ja", "\tPaint with the Sampling Brush to add a sampling area.\tサンプリングブラシで領域を追加してください。\n");
     let hint = crate::i18n::tr(ja, CUSTOM_HINT).to_string();
+    assert_ne!(hint, CUSTOM_HINT, "the fixture translates the hint");
     let mut app = app_with_selection();
     open(&mut app).unwrap();
     ui(&mut app, json!({"sampling": "custom"})).unwrap();

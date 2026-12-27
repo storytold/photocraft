@@ -19,6 +19,7 @@ fn vibrance_properties_show_signed_unitless_values_and_describe_both_controls() 
             session.execute("file.new", json!({"width": 96, "height": 64})).unwrap();
             session.execute("layer.newAdjustmentLayer.vibrance", json!({"vibrance": values[0], "saturation": values[1]})).unwrap();
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
+            app.use_en_us_number_region();
             crate::panel_docking::apply(&mut app, vec![Action::resize_group("properties".to_owned(), Some(560.0))]).unwrap();
             app
         });

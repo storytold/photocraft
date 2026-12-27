@@ -1123,6 +1123,16 @@ impl PhotocraftApp {
     /// Gives a raw UI harness the same host-backed number format a full app frame receives.
     pub(crate) fn use_en_us_number_region_in_raw_ui(&mut self) {
         self.use_en_us_number_region();
+        self.use_host_in_raw_ui();
+    }
+
+    /// [`Framework::use_number_region`] for a raw UI harness.
+    pub(crate) fn use_number_region_in_raw_ui(&mut self, tag: &str) {
+        self.framework.use_number_region(tag);
+        self.use_host_in_raw_ui();
+    }
+
+    fn use_host_in_raw_ui(&self) {
         let input = FrameInput::new(RootEnv::default()).host(Arc::clone(self.framework.host()));
         craft::ui::runtime::frame::set_input(self.ctx(), input);
     }

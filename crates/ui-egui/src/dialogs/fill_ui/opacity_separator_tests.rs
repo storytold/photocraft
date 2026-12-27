@@ -1,8 +1,8 @@
 //! #17484: the Opacity row that Edit › Fill and Edit › Stroke share drops every typed character that is neither a digit
 //! nor the region's decimal symbol, so the other separator is ignored ("12.3" on a comma region reads 123), and a second
 //! decimal symbol ends the number, dropping the fraction read so far ("1,5,3" is 1, with the integer alert). Letters
-//! alone bring the previous value back without an alert. The dialog cases type the decimal symbol the app reads and
-//! the other one, so they pass on any machine region; the reading itself is checked with both symbols set here.
+//! alone bring the previous value back without an alert. The dialog cases run in a point and in a comma region of their
+//! own, so they pass on any machine region; the reading itself is checked with both symbols set here.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -15,9 +15,10 @@ use crate::dialogs::blend_options::opacity_typed;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// A white document with a selection and the dialog `open` opens, hosted with its alerts.
-fn dialog(open: fn(&mut PhotocraftApp)) -> H {
+/// A white document with a selection and the dialog `open` opens, hosted with its alerts, in the number region `locale`.
+fn dialog(open: fn(&mut PhotocraftApp), locale: &str) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_number_region_in_raw_ui(locale);
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.run("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
     crate::theme::install_fonts(app.ctx());
@@ -44,8 +45,8 @@ fn stroke(app: &mut PhotocraftApp) {
 }
 
 /// The decimal symbol the app's number fields read, and the other of `,` and `.`.
-fn symbols() -> (char, char) {
-    let format = crate::i18n::framework_i18n().format();
+fn symbols(h: &H) -> (char, char) {
+    let format = h.state().framework.host().i18n_shared().expect("the app's number format").format();
     let decimal = format.number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or('.');
     (decimal, if decimal == ',' { '.' } else { ',' })
 }
@@ -90,9 +91,10 @@ fn dismiss(h: &mut H, command: &str) {
 }
 
 fn check(open: fn(&mut PhotocraftApp), command: &str, title: &str, locale: &str) {
-    let (d, o) = symbols();
     let title = &format!("{title} ({locale})");
-    let mut h = dialog(open);
+    let mut h = dialog(open, locale);
+    let (d, o) = symbols(&h);
+    assert_eq!(d, if locale == "de-DE" { ',' } else { '.' }, "{title}");
     // (typed, kept, alerts)
     let rows = [
         (format!("12{o}3"), 100.0, true),
@@ -120,25 +122,93 @@ fn check(open: fn(&mut PhotocraftApp), command: &str, title: &str, locale: &str)
     assert_eq!((value(&h), alert(&h)), (Some(40.0), None), "{title}: letters alone bring the value back");
 }
 
-/// Puts the app's number format back to the machine's when a test ends, also by panic.
-struct ResetFormat;
-
-impl Drop for ResetFormat {
-    fn drop(&mut self) {
-        crate::i18n::framework_i18n().reset_format();
+/// Both dialogs in both regions, each with the other symbol as the thousands mark. The region is each app's own, not the
+/// shared catalog's, which the other tests of this binary read at the same time.
+#[test]
+fn fill_and_stroke_opacity_ignore_the_other_separator_in_both_regions() {
+    for locale in ["en-US", "de-DE"] {
+        check(fill, super::COMMAND, "Fill", locale);
+        check(stroke, crate::dialogs::stroke_ui::COMMAND, "Stroke", locale);
     }
 }
 
-/// One test for both dialogs and both regions: the number format is the app's shared one, set before each dialog opens
-/// (its codec takes the decimal symbol then) with the other symbol as the thousands mark.
+/// A normal full app frame with a host for `locale`: the app's own number format reaches both dialogs through the
+/// shared Blending rows.
+///
+/// Scope of the number-region route: there is no in-app preference for it. The region enters only at startup, from
+/// the operating system's regional format, through the shared framework i18n (`Region::system()`); changing the
+/// interface-language preference changes the words, not the separators. A test process cannot change its OS
+/// region (read once, then cached), so `use_number_region` substitutes exactly that startup value, through the
+/// same `I18n::set_region` the startup catalogues are built with. Everything after it — `frame_input` carrying
+/// the host, the real `menus::invoke` command opening the dialog, and the typed reading — is the production
+/// path. The startup segment itself (OS region → framework i18n) is covered by launching the built app under a
+/// comma-region system locale and under a point-region one, not by a unit test.
+fn app_frame(command: &str, locale: &str) -> H {
+    let command = command.to_owned();
+    let locale = locale.to_owned();
+    let mut h = Harness::builder().with_size(vec2(1200.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
+        app.framework.use_number_region(&locale);
+        app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+        app.run("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+        app
+    });
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, &command, json!({})).unwrap();
+    h.run_steps(4);
+    h
+}
+
+/// The Opacity field inside the dialog titled `title`; the app frame also shows the options bar's fields.
+fn dialog_opacity<'a>(h: &'a H, title: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(Role::Dialog, title)
+        .query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Opacity"))
+        .unwrap_or_else(|| panic!("the {title} dialog's Opacity field"))
+}
+
+/// Types `text` over the dialog `title`'s Opacity field and leaves it with Tab, as `type_over` does in a
+/// dialog-only harness.
+fn type_over_dialog(h: &mut H, title: &str, text: &str) {
+    let at = dialog_opacity(h, title).rect().center();
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.run_steps(1);
+    }
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+}
+
 #[test]
-fn fill_and_stroke_opacity_ignore_the_other_separator_in_both_regions() {
-    let _reset = ResetFormat;
-    for locale in ["en-US", "de-DE"] {
-        crate::i18n::framework_i18n().set_format(craft::i18n::Format::from_tag(locale));
-        assert_eq!(symbols().0, if locale == "de-DE" { ',' } else { '.' }, "{locale}");
-        check(fill, super::COMMAND, "Fill", locale);
-        check(stroke, crate::dialogs::stroke_ui::COMMAND, "Stroke", locale);
+fn the_app_frame_number_region_reaches_fill_and_stroke() {
+    use craft::ui::runtime::env::Env;
+
+    // A comma region and a point region: whichever the machine itself writes, the other host differs from the shared
+    // system format, so the dialogs' reading proves the app's host format reaches them.
+    for (locale, decimal, other) in [("de-DE", ',', '.'), ("en-US", '.', ',')] {
+        for (command, title) in [(super::COMMAND, "Fill"), (crate::dialogs::stroke_ui::COMMAND, "Stroke")] {
+            let what = format!("{title} ({locale})");
+            let mut h = app_frame(command, locale);
+            assert_eq!(Env::of_root(&h.ctx).format().separators().0, decimal, "{what}: the app frame reads the host");
+            // The other mark is dropped: "1.5" in the comma region and "1,5" in the point region are 15, with no alert.
+            type_over_dialog(&mut h, title, &format!("1{other}5"));
+            assert_eq!(dialog_opacity(&h, title).accesskit_node().numeric_value(), Some(15.0), "{what}: typed 1{other}5");
+            assert_eq!(alert(&h), None, "{what}: 1{other}5 is 15 % with no alert");
+            // The region's mark is the decimal: "1,5" is 1.5 %, rounded to 2 with the integer alert.
+            type_over_dialog(&mut h, title, &format!("1{decimal}5"));
+            assert_eq!(dialog_opacity(&h, title).accesskit_node().numeric_value(), Some(2.0), "{what}: typed 1{decimal}5");
+            let message = alert(&h).unwrap_or_else(|| panic!("{what}: 1{decimal}5 raises the integer alert"));
+            assert!(message.contains("integer between 1") && message.contains("100"), "{what}: {message}");
+        }
     }
 }
 

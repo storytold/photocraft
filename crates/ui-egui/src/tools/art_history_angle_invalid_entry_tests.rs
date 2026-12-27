@@ -20,6 +20,7 @@ fn bar(angle: f32) -> H {
 
 fn bar_in_mode(angle: f32, mode: &str) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 80, "height": 80, "mode": mode, "depth": 8})).unwrap();
     crate::theme::install_fonts(app.ctx());
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
@@ -58,8 +59,7 @@ fn replace_draft(h: &mut H, text: &str) {
     if text.is_empty() {
         h.key_press(Key::Backspace);
     } else {
-        let decimal = craft::i18n::Region::system().decimal.filter(|mark| *mark == ',').unwrap_or('.');
-        h.event(egui::Event::Text(text.replace('.', &decimal.to_string())));
+        h.event(egui::Event::Text(text.into()));
     }
 }
 

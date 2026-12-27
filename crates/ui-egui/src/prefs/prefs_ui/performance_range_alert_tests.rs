@@ -17,6 +17,7 @@ fn window() -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 1000.0)).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.use_en_us_number_region();
         open_preferences(&mut app, "performance");
         app
     });

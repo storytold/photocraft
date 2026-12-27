@@ -20,6 +20,7 @@ const RANGE_ALERT: &str = "An integer between -180 ° and 180 ° is required. Cl
 /// dialog host its alerts open on.
 fn bar() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
     app.ui.tool = Tool::QuickSelection;
     crate::paint_mouse::sync_tool_brush(&mut app);
@@ -57,13 +58,6 @@ fn type_angle(h: &mut H, text: &str) {
     h.run_steps(3);
 }
 
-/// `whole` and `fraction` written with the decimal symbol the app's number fields read ("12,5" on a comma region).
-fn decimal(whole: &str, fraction: &str) -> String {
-    let format = crate::i18n::framework_i18n().format();
-    let symbol: String = format.number_ungrouped(0.5, 1).chars().filter(|c| !c.is_ascii_digit()).collect();
-    format!("{whole}{symbol}{fraction}")
-}
-
 /// The messages of the open framework alerts.
 fn alerts(h: &H) -> Vec<String> {
     h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
@@ -82,11 +76,9 @@ fn the_angle_field_follows_the_brush_chip_at_0_before_sample_all_layers() {
 #[test]
 fn typed_angles_are_whole_degrees_and_out_of_range_ones_take_the_closest_with_the_alert() {
     // (typed, kept, alerts)
-    for (typed, kept, alerted) in
-        [("400".to_owned(), 180.0, true), ("-200".to_owned(), -180.0, true), (decimal("12", "5"), 13.0, false), ("45".to_owned(), 45.0, false)]
-    {
+    for (typed, kept, alerted) in [("400", 180.0, true), ("-200", -180.0, true), ("12.5", 13.0, false), ("45", 45.0, false)] {
         let mut h = bar();
-        type_angle(&mut h, &typed);
+        type_angle(&mut h, typed);
         assert_eq!(h.state().session.tools.brush.angle, kept, "{typed}: the kept value");
         let shown = alerts(&h);
         if !alerted {

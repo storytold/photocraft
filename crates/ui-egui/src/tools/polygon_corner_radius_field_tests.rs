@@ -19,6 +19,7 @@ use crate::state::Tool;
 /// An 800 × 600 document with the Polygon tool current.
 fn new_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.ui.tool = Tool::Polygon;
     app

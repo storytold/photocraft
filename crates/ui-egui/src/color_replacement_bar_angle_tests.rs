@@ -20,6 +20,7 @@ pub(super) const INVALID_ALERT: &str = "Invalid numeric entry. An integer betwee
 
 fn bar() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
     crate::theme::install_fonts(app.ctx());
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
@@ -59,12 +60,6 @@ fn type_angle(h: &mut H, text: &str) {
     h.run_steps(1);
     h.key_press(Key::Enter);
     h.run_steps(4);
-}
-
-/// `number` with the system's decimal mark, which the field reads.
-fn local(number: &str) -> String {
-    let mark = craft::i18n::Region::system().decimal.filter(|c| *c == ',').unwrap_or('.');
-    number.replace('.', &mark.to_string())
 }
 
 /// The messages of the open alerts.
@@ -131,7 +126,7 @@ fn typed_angles_are_clamped_and_truncated_with_the_reference_alerts() {
         dismiss(&mut h);
         assert_eq!(h.state().session.tools.brush.angle, kept, "{typed}: the value stays after OK");
     }
-    type_angle(&mut h, &local("45.5"));
+    type_angle(&mut h, "45.5");
     assert_eq!(h.state().session.tools.brush.angle, 45.0, "a fraction is truncated");
     assert!(alerts(&h).is_empty(), "45.5 is in range: no alert");
 

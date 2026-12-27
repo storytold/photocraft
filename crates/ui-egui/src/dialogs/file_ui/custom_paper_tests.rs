@@ -67,11 +67,13 @@ pub(super) fn assert_no_system_listing() {
     assert_eq!(photocraft_engine::print_cmds::system_printer_listings(), 0, "a test asked the system spooler for its printers");
 }
 
-/// One pass of the dialogs, then the app's result takers, as the app's frame runs them.
+/// One pass of the dialogs, then the app's result takers, as the app's frame runs them. The spooler is held around the
+/// takers, where the printer list is asked for, so another print test of this binary holding it cannot leave the dialog
+/// without its list and Print unavailable.
 fn show(ui: &mut egui::Ui, app: &mut Box<PhotocraftApp>) {
     crate::dialogs::run(app, ui);
     let ctx = ui.ctx().clone();
-    super::take(app, &ctx);
+    photocraft_engine::print_cmds::with_spooler(|| super::take(app, &ctx));
 }
 
 pub(super) fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {

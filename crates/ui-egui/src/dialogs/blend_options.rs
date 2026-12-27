@@ -80,8 +80,8 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold
     let reader = craft::ui::runtime::env::Env::of_root(app.ctx()).units().reader(None);
     // The app's own number format, not only the root env's: a dialog opened before the first frame reads the fallback
     // env, which knows no region.
-    let decimal =
-        crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
+    let format = app.framework.host().i18n_shared().map_or_else(|| crate::i18n::framework_i18n().format(), |i18n| i18n.format());
+    let decimal = format.number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
     // The typed-character filter of `numeric_only` reads the reader's decimal symbol, so the reader takes the app's too.
     let opacity_codec = craft::behavior::NumberCodec::new(reader.decimal(decimal), 0).parse_with(move |text| opacity_typed(text, decimal));
     vec![
