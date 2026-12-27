@@ -340,12 +340,18 @@ pub fn preview(app: &PhotocraftApp, doc: &Document) -> Option<(Guides, Color32)>
     }
     let dialog = app.framework.dialogs.get_by_id::<HostedGuideLayoutDialog>(id)?;
     let mut guides = Guides::default();
+    let unstored_rgb = crate::canvas::rulers::unstored_guide_rgb(app, doc);
     for line in dialog.preview()? {
         let vertical = line.along == Axis::Y;
         if vertical { &mut guides.vertical } else { &mut guides.horizontal }.push(line.position);
-        if let Some(Rgba([r, g, b, _])) = line.color {
-            guides.colors.push(photocraft_doc::GuideColor { vertical, position: line.position, rgb: [r, g, b] });
-        }
+        // A guide without a stored colour (read from a file that has none) is drawn in its look's colour today (the
+        // Guides preference's, or the Artboard one's on an artboard), so the preview states that colour: the dialog's
+        // colour is for the layout's own guides only.
+        let rgb = match line.color {
+            Some(Rgba([r, g, b, _])) => [r, g, b],
+            None => unstored_rgb(vertical, line.position),
+        };
+        guides.colors.push(photocraft_doc::GuideColor { vertical, position: line.position, rgb });
     }
     let [r, g, b, _] = dialog.values().color.rgba().0;
     Some((guides, Color32::from_rgb(r, g, b)))
