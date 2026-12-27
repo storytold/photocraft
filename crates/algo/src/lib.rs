@@ -2176,3 +2176,5 @@ mod tiles_grid_tests;
 
 #[cfg(test)]
 mod clouds_cmyk_tests;
+#[cfg(test)]
+mod twirl_mapping_tests;
