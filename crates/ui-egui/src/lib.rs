@@ -1950,4 +1950,6 @@ mod view_pixel_aspect_label_tests;
 #[cfg(test)]
 mod guide_layout_preset_memory_tests;
 #[cfg(test)]
+mod pointillize_dialog_last_size_tests;
+#[cfg(test)]
 mod tiles_scripted_values_tests;

@@ -558,7 +558,7 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209), Displace (#29517), Pinch (#31643),
 /// Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846), Lens Flare
-/// (#30718), Wave (#32453), Wind (#32465) and Extrude (#29822). A dialog run remembers its values itself on OK.
+/// (#30718), Wave (#32453), Wind (#32465), Extrude (#29822) and Pointillize (#31661). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
     "filter.distort.displace",
@@ -573,11 +573,12 @@ const STICKY_RUNS: &[&str] = &[
     "filter.distort.shear",
     "filter.stylize.wind",
     "filter.stylize.extrude",
+    "filter.pixelate.pointillize",
     super::stroke_ui::COMMAND,
 ];
 
-/// Commands of [`STICKY_RUNS`] whose dialog keeps its own seed after a run: only their settings follow (#32465, #29822).
-const SEED_NOT_REMEMBERED: &[&str] = &["filter.stylize.wind", "filter.stylize.extrude"];
+/// Commands of [`STICKY_RUNS`] whose dialog keeps its own seed after a run: only their settings follow (#32465, #29822, #31661).
+const SEED_NOT_REMEMBERED: &[&str] = &["filter.stylize.wind", "filter.stylize.extrude", "filter.pixelate.pointillize"];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
