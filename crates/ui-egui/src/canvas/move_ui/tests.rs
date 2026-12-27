@@ -471,6 +471,45 @@ fn the_estimate_is_capped_by_what_the_content_reaches() {
     assert_eq!(super::shift_bytes(&s), 4 * tile, "it reaches (1 + 1) × (1 + 1) target tiles, not the nine blocks round its tiles");
 }
 
+#[test]
+fn the_estimate_counts_only_imported_fill_pixels_that_move() {
+    use craft_psd::descriptor::{Descriptor, Value, VersionedDescriptor};
+    use photocraft_doc::{ColorMode, Document, Fill, FillCache, Layer, LayerContent, LayerMask, SampleType, Size};
+
+    let mut doc = Document::new("Imported", Size::new(16, 16), ColorMode::Rgb, SampleType::U8);
+    let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
+    surface.fill_rect(Rect::new(2, 2, 6, 6), &[1.0, 0.0, 0.0, 1.0]);
+    let cost = super::shift_bytes(&surface);
+    assert!(cost > 0);
+    // The imported gradient has no readable stops. Its placeholder ramp needs the cached pixels.
+    let data = VersionedDescriptor::new(Descriptor::new("null").with("Grad", Value::Descriptor(Descriptor::new("Grdn")))).to_bytes();
+    for linked in [true, false] {
+        let pattern = Fill::Pattern { name: "Missing".into(), id: "missing".into(), scale: 1.0, angle: 0.0, link: linked, phase: (0.0, 0.0) };
+        let mut gradient = photocraft_io::blocks::parse_fill(b"GdFl", &data).unwrap();
+        let Fill::Gradient { align, .. } = &mut gradient else { panic!("expected a gradient") };
+        *align = linked;
+        for fill in [pattern, gradient, Fill::Solid(photocraft_color::Color::BLACK)] {
+            let mut child = Layer::new("Fill", LayerContent::Fill(fill.clone()));
+            child.psd_blocks.push((*b"GdFl", data.clone().into()));
+            child.fill_cache = Some(FillCache { fill: fill.clone(), surface: surface.clone() });
+            let mut mask = LayerMask::hide_all();
+            mask.surface.fill_rect(Rect::new(1, 1, 4, 4), &[1.0]);
+            let mask_cost = super::shift_bytes(&mask.surface);
+            assert!(mask_cost > 0);
+            child.mask = Some(mask);
+            let id = child.id;
+            let group = Layer::group("Group", vec![child]);
+            let root = group.id;
+            doc.layers = vec![group];
+            let expected = if linked && !matches!(fill, Fill::Solid(_)) { cost } else { 0 };
+            assert_eq!(super::live_bytes(&doc, &[root], super::MoveAim::Layer), mask_cost + expected);
+            doc.layer_mut(id).unwrap().mask.as_mut().unwrap().linked = false;
+            assert_eq!(super::live_bytes(&doc, &[id], super::MoveAim::Mask), mask_cost);
+            assert_eq!(super::live_bytes(&doc, &[id], super::MoveAim::Layer), expected);
+        }
+    }
+}
+
 /// `shift_smart` shifts a smart object's filter mask with it: the estimate counts it.
 #[test]
 fn the_estimate_counts_a_smart_filter_mask() {

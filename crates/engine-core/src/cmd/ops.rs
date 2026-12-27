@@ -351,27 +351,50 @@ fn needs_fill_pixels(doc: &Document, fill: &photocraft_doc::Fill, blocks: &[([u8
     }
 }
 
+enum FillMotion {
+    Redraw,
+    Canvas,
+    Layer,
+}
+
+fn fill_motion(doc: &Document, layer: &Layer, cache: &photocraft_doc::FillCache) -> FillMotion {
+    use photocraft_doc::Fill;
+
+    let LayerContent::Fill(fill) = &layer.content else { return FillMotion::Redraw };
+    if cache.fill != *fill || !needs_fill_pixels(doc, fill, &layer.psd_blocks) {
+        return FillMotion::Redraw;
+    }
+    match fill {
+        Fill::Pattern { link: true, .. } | Fill::Gradient { align: true, .. } => FillMotion::Layer,
+        _ => FillMotion::Canvas,
+    }
+}
+
+/// Imported pixels a whole-layer drag will shift, for the live preview's memory budget.
+pub fn moving_fill_surface<'a>(doc: &Document, layer: &'a Layer) -> Option<&'a photocraft_raster::Surface> {
+    let cache = layer.fill_cache.as_ref()?;
+    matches!(fill_motion(doc, layer, cache), FillMotion::Layer).then_some(&cache.surface)
+}
+
 /// Both drag and commit redraw beyond the old import bounds (#34353), unless the cache is
 /// the only rendering we have. Only a layer-relative fill follows the linked mask.
 pub(super) fn move_fill_cache(doc: &Document, layer: &mut Layer, dx: i32, dy: i32, wrap: Option<photocraft_geom::Rect>) {
-    use photocraft_doc::Fill;
-
     if dx == 0 && dy == 0 {
         return;
     }
-    let LayerContent::Fill(fill) = &layer.content else { return };
-    let Some(cache) = &mut layer.fill_cache else { return };
-    if cache.fill != *fill || !needs_fill_pixels(doc, fill, &layer.psd_blocks) {
-        layer.fill_cache = None;
-        return;
-    }
-    // An unlinked pattern or an unaligned gradient is anchored to the canvas.
-    // Its mask can still move independently over the original samples.
-    if matches!(fill, Fill::Pattern { link: true, .. } | Fill::Gradient { align: true, .. }) {
-        cache.surface = match wrap {
-            Some(tile) => crate::layer_multi_cmds::wrap_surface(&cache.surface, dx, dy, tile),
-            None => crate::layer_multi_cmds::shift_surface(&cache.surface, dx, dy),
-        };
+    let Some(cache) = &layer.fill_cache else { return };
+    match fill_motion(doc, layer, cache) {
+        FillMotion::Redraw => layer.fill_cache = None,
+        FillMotion::Canvas => {}
+        FillMotion::Layer => {
+            let surface = match wrap {
+                Some(tile) => crate::layer_multi_cmds::wrap_surface(&cache.surface, dx, dy, tile),
+                None => crate::layer_multi_cmds::shift_surface(&cache.surface, dx, dy),
+            };
+            if let Some(cache) = &mut layer.fill_cache {
+                cache.surface = surface;
+            }
+        }
     }
 }
 
@@ -619,6 +642,35 @@ mod tests {
         super::translate_layer(&doc, &mut unlinked.layers[0], 0, 8);
         assert!(unlinked.layer(id).unwrap().fill_cache.is_none(), "the fill moved even though its mask stayed put");
         assert_eq!(alpha(&unlinked, 13), visible, "an unlinked mask stays put");
+    }
+
+    #[test]
+    fn a_whole_tile_preview_keeps_the_import_only_when_the_whole_group_wraps() {
+        use photocraft_doc::{ColorMode, Document, Fill, FillCache, SampleType, Size};
+
+        let mut doc = Document::new("Tile", Size::new(16, 16), ColorMode::Rgb, SampleType::U8);
+        let fill = Fill::Solid(photocraft_color::Color::BLACK);
+        let mut layer = Layer::new("Imported", LayerContent::Fill(fill.clone()));
+        layer.fill_cache = Some(FillCache { fill, surface: photocraft_raster::Surface::new(doc.pixel_format()) });
+        let id = layer.id;
+        let mut sibling = Layer::raster("Pixels", doc.pixel_format());
+        let other = sibling.id;
+        doc.layers.push(Layer::group("Group", vec![layer.clone(), sibling.clone()]));
+        let preview = |d: &Document, wrap| crate::layer_multi_cmds::moved_wrapping(d, &[d.layers[0].id], -16, 16, false, wrap).unwrap();
+        let tile = Some(doc.bounds());
+        assert!(preview(&doc, tile).layer(id).unwrap().fill_cache.is_some());
+        assert!(preview(&doc, None).layer(id).unwrap().fill_cache.is_none(), "a free move uses the raw delta");
+
+        sibling.effects.reference = Some((3.0, 2.0));
+        doc.layers = vec![Layer::group("Mixed", vec![layer, sibling])];
+        let mut session = crate::session();
+        let root = doc.layers[0].id;
+        session.add_document(doc.clone(), None);
+        session.execute("layer.translate", json!({"layer":root, "dx":-16, "dy":16, "wrap":true})).unwrap();
+        for mixed in [&preview(&doc, tile), &session.active().unwrap().doc] {
+            assert_eq!(mixed.layer(other).unwrap().effects.reference, Some((-13.0, 18.0)));
+            assert!(mixed.layer(id).unwrap().fill_cache.is_none(), "the mixed group still moves");
+        }
     }
 
     #[test]
