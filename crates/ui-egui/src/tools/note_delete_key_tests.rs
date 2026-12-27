@@ -1,22 +1,19 @@
 //! #11788: with the Note tool, ⌫/Delete on a selected note asks "Delete this note?" and deletes
 //! the note, never the layer.
 
-use egui_kittest::Harness;
 use serde_json::json;
 
 use super::*;
-use crate::lifecycle_tests::app_harness;
 
-/// The whole app with a second layer and one note, the Note tool on and the note selected.
-fn harness() -> Harness<'static, Box<PhotocraftApp>> {
-    let (mut h, _transport) = app_harness(crate::Services::default(), 1);
-    let app = h.state_mut();
+/// A document with a second layer and one note, the Note tool on and the note selected.
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
     app.run("layer.new.layer", json!({"name": "Ink"})).unwrap();
     app.run("notes.add", json!({"x": 10, "y": 12, "text": "fix this"})).unwrap();
     app.ui.tool = Tool::Note;
     app.ui.analysis.note_selected = Some(0);
-    h.run_steps(3);
-    h
+    app
 }
 
 fn layers(app: &PhotocraftApp) -> usize {
@@ -34,11 +31,8 @@ fn prompt(app: &PhotocraftApp) -> Option<egui::Id> {
 /// The app on its own context, driven by the canvas test driver: a key reaches the canvas through the window host, and
 /// the Delete the Note tool claimed is run by the key route in the pass after its claim.
 fn driven() -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
-    app.run("layer.new.layer", json!({"name": "Ink"})).unwrap();
-    app.run("notes.add", json!({"x": 10, "y": 12, "text": "fix this"})).unwrap();
-    app.ui.tool = Tool::Note;
+    let mut app = app();
+    app.ui.analysis.note_selected = None;
     app.sync_views();
     crate::canvas::testing::frame(&mut app);
     // A click on the note selects it and focuses the canvas, where a Delete reaches the tool.
@@ -53,8 +47,10 @@ fn driven() -> Box<PhotocraftApp> {
 
 #[test]
 fn delete_with_a_note_selected_asks_and_deletes_the_note_not_the_layer() {
+    let mut app = driven();
     for key in [egui::Key::Delete, egui::Key::Backspace] {
-        let mut app = driven();
+        app.ui.analysis.note_selected = Some(0);
+        crate::canvas::testing::frame(&mut app);
         let steps = app.session.active().unwrap().history.past_len();
         crate::canvas::testing::key(&mut app, key, egui::Modifiers::NONE);
         let id = prompt(&app).unwrap_or_else(|| panic!("{key:?}: the alert"));
@@ -66,14 +62,14 @@ fn delete_with_a_note_selected_asks_and_deletes_the_note_not_the_layer() {
         assert_eq!(st.history.past_len(), steps + 1);
         assert_eq!(st.history.undo_label(), Some("Delete Note"));
         assert_eq!(app.ui.analysis.note_selected, None, "nothing selected after");
+        app.run("edit.undo", json!({})).unwrap();
     }
 }
 
 #[test]
 fn confirming_delete_does_not_remove_the_note_that_replaced_its_index() {
-    let mut h = harness();
-    let ctx = h.ctx.clone();
-    let app = h.state_mut();
+    let app = &mut *app();
+    let ctx = app.ctx().clone();
     app.run("notes.add", json!({"x": 30, "y": 30, "text": "keep this"})).unwrap();
     ask_delete_note(app, 0);
     let id = prompt(app).expect("the alert");
@@ -93,9 +89,8 @@ fn confirming_delete_does_not_remove_the_note_that_replaced_its_index() {
 
 #[test]
 fn confirming_delete_removes_the_note_after_an_unrelated_edit() {
-    let mut h = harness();
-    let ctx = h.ctx.clone();
-    let app = h.state_mut();
+    let app = &mut *app();
+    let ctx = app.ctx().clone();
     ask_delete_note(app, 0);
     let id = prompt(app).expect("the alert");
 
@@ -110,9 +105,8 @@ fn confirming_delete_removes_the_note_after_an_unrelated_edit() {
 
 #[test]
 fn dont_show_again_skips_the_alert_next_time() {
-    let mut h = harness();
-    let ctx = h.ctx.clone();
-    let app = h.state_mut();
+    let app = &mut *app();
+    let ctx = app.ctx().clone();
     app.run("notes.add", json!({"x": 30, "y": 30})).unwrap();
     ask_delete_note(app, 0);
     let id = prompt(app).expect("the alert");
@@ -127,17 +121,19 @@ fn dont_show_again_skips_the_alert_next_time() {
 
 #[test]
 fn without_a_selected_note_delete_keeps_its_usual_route() {
-    let mut h = harness();
-    h.state_mut().ui.analysis.note_selected = None;
-    h.key_press(egui::Key::Delete);
-    h.run_steps(3);
-    assert!(prompt(h.state()).is_none());
-    assert_eq!(notes(h.state()), 1, "the note stays");
+    let mut app = driven();
+    let key = |app: &mut PhotocraftApp| crate::canvas::testing::key(app, egui::Key::Delete, egui::Modifiers::NONE);
+    app.ui.analysis.note_selected = None;
+    crate::canvas::testing::frame(&mut app);
+    key(&mut app);
+    assert!(prompt(&app).is_none());
+    assert_eq!((layers(&app), notes(&app)), (1, 1), "the layer goes, the note stays");
     // Another tool with a note still selected: the note isn't asked about.
-    let mut other = harness();
-    other.state_mut().ui.tool = Tool::Move;
-    other.key_press(egui::Key::Delete);
-    other.run_steps(3);
-    assert!(prompt(other.state()).is_none());
-    assert_eq!(notes(other.state()), 1);
+    app.run("edit.undo", json!({})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.analysis.note_selected = Some(0);
+    crate::canvas::testing::frame(&mut app);
+    key(&mut app);
+    assert!(prompt(&app).is_none());
+    assert_eq!((layers(&app), notes(&app)), (1, 1), "the layer goes, the note stays");
 }

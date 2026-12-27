@@ -163,11 +163,28 @@ fn refuses_masks(id: &str) -> bool {
     matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE | crate::vp_cmds::VP)
 }
 
+/// The Blur Gallery and Last Filter on the mask of an adjustment layer (#30210): it takes no Blur Gallery filter,
+/// and Last Filter where the filter it repeats is available. None for other commands and layers.
+fn adjustment_mask_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    let blur_gallery = id.starts_with("filter.blurGallery.");
+    if !blur_gallery && id != "filter.lastFilter" || !addressed_layer(s, p).is_ok_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_))) {
+        return None;
+    }
+    if blur_gallery {
+        return Some(Err("the Blur Gallery is not available on an adjustment layer's mask".into()));
+    }
+    match crate::filters::last_filter(s) {
+        Some((last, _)) => mask_target_enabled(s, &last, p),
+        None => Some(Err("no filter applied yet".into())),
+    }
+}
+
 /// The precondition of `id` for the target in `p` (named by the caller or filled in from the
 /// Channels panel), when the target decides it: Lens Correction, Adaptive Wide Angle and Vanishing
 /// Point refuse any mask or channel; what edits a smart object's filter mask needs one; and what
 /// edits a targeted layer mask (`"target":"mask"`) needs the layer to have a mask, whatever its
-/// content, plus an RGB or Grayscale document for the Camera Raw Filter; and Liquify and Camera
+/// content (but see [`adjustment_mask_enabled`]), plus an RGB or Grayscale document for the Camera
+/// Raw Filter; and Liquify and Camera
 /// Raw on an alpha channel or the Quick Mask need that channel, not a pixel layer. None when the
 /// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
 /// filter mask itself, a layer mask included (#14406, #14749).
@@ -251,6 +268,7 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
             Some(addressed_layer(s, p).and_then(crate::smart_cmds::filter_mask_paintable))
         }
         Target::Mask if id == "select.float" => Some(crate::float_cmds::can_float_with(s, true)),
+        Target::Mask if let Some(r) = adjustment_mask_enabled(s, id, p) => Some(r),
         Target::Mask if edits_mask(id) => Some(has_mask(s, p)),
         // The Camera Raw Filter filters a targeted mask too (#10457), in the document modes it
         // takes on a layer.

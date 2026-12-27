@@ -77,6 +77,8 @@ use serde_json::Value;
 
 pub use commands::{CommandSpec, command_specs};
 pub use photocraft_doc as doc;
+/// What a frontend that goes over the undone states ([`History::rework_undone`]) does with each.
+pub use photocraft_ops::UndoneState;
 pub use photocraft_paint as paint;
 pub use photocraft_paint::BrushSettings;
 #[cfg(not(target_arch = "wasm32"))]
@@ -312,7 +314,8 @@ pub struct Session {
     /// The image the next `filter.vanishingPoint` pastes in place of [`Self::clipboard`] for a
     /// paste with no `layer` (a workspace given back after a cancelled commit keeps the image it
     /// showed, though the clipboard changed meanwhile). The command takes it; `None` reads the
-    /// clipboard.
+    /// clipboard. Whatever a call leaves is dropped when its dispatch ends, so a refused call
+    /// (including one refused before the command runs) leaves nothing for the next one.
     pub vanishing_paste: Option<photocraft_raster::Surface>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
     /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
@@ -462,6 +465,8 @@ mod blur_filter_kernel_tests;
 #[cfg(test)]
 mod box_blur_empty_layer_tests;
 #[cfg(test)]
+mod clear_guides_greyed_tests;
+#[cfg(test)]
 mod clone_source_closed_document_tests;
 #[cfg(test)]
 mod diffuse_lock_transparency_tests;
@@ -478,7 +483,11 @@ mod fill_layer_mode_tests;
 #[cfg(test)]
 mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
+mod filters_adjustment_mask_tests;
+#[cfg(test)]
 mod filters_empty_layer_tests;
+#[cfg(test)]
+mod gallery_step_names_tests;
 #[cfg(test)]
 mod group_layers_starts_open_tests;
 #[cfg(test)]
@@ -496,11 +505,19 @@ mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
+mod minimum_lock_transparency_tests;
+#[cfg(test)]
+mod minimum_radius_limits_tests;
+#[cfg(test)]
 mod new_group_name_counter_tests;
 #[cfg(test)]
 mod new_group_open_group_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
+#[cfg(test)]
+mod offset_background_fill_tests;
+#[cfg(test)]
+mod offset_lock_transparency_tests;
 #[cfg(test)]
 mod path_blur_no_paths_tests;
 #[cfg(test)]
@@ -510,9 +527,13 @@ mod quick_mask_history_name_tests;
 #[cfg(test)]
 mod reduce_noise_empty_layer_tests;
 #[cfg(test)]
+mod save_selection_name_text_tests;
+#[cfg(test)]
 mod save_selection_soft_edge_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
+#[cfg(test)]
+mod surface_blur_script_values_tests;
 #[cfg(test)]
 mod vanishing_point_selection_tests;
 
@@ -528,6 +549,8 @@ mod second_keys_zoom_actions_tests;
 mod sharpen_edges_32_bit_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wave_script_clamp_tests;
 
 #[cfg(test)]
 mod box_blur_script_radius_tests;
@@ -553,6 +576,8 @@ mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod color_halftone_script_radius_tests;
+#[cfg(test)]
 mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
@@ -561,7 +586,13 @@ mod maximum_radius_clamp_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
+#[cfg(test)]
+mod solarize_lab_tests;
+#[cfg(test)]
+mod vanishing_point_modes_tests;
 
+#[cfg(test)]
+mod place_bitmap_refused_tests;
 #[cfg(test)]
 mod place_menu_mode_tests;
 #[cfg(test)]
