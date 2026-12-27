@@ -72,6 +72,10 @@ pub struct SaveOpts {
     /// A profile that didn't resolve is kept as its error, raised only when the target is a PDF:
     /// another format never reads these options.
     pub pdf: Option<std::result::Result<PdfRequest, String>>,
+    /// The working RGB and gray an untagged file is opened in by the session, set from Color
+    /// Settings by [`Self::from_params`] ([`photocraft_io::ExportOptions::untagged_rgb`]); unset,
+    /// the built-in defaults.
+    pub untagged: (Option<Arc<craft_cms::Profile>>, Option<Arc<craft_cms::Profile>>),
 }
 
 impl Default for SaveOpts {
@@ -97,6 +101,7 @@ impl Default for SaveOpts {
             psd_maximize_compatibility: true,
             pcraft_full_composite: false,
             pdf: None,
+            untagged: (None, None),
         }
     }
 }
@@ -135,6 +140,7 @@ impl SaveOpts {
                 Some(pdf) => PdfRequest::resolve(s.color(), &pdf).map_err(|e| e.to_string()).transpose(),
                 None => None,
             },
+            untagged: (Some(s.color().working(ColorMode::Rgb)), Some(s.color().working(ColorMode::Grayscale))),
         })
     }
 
@@ -613,6 +619,8 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         opts.encode.png_interlaced = interlaced;
     }
     opts.encode.dds = save.dds;
+    opts.untagged_rgb = save.untagged.0.clone();
+    opts.untagged_gray = save.untagged.1.clone();
     // As the exporter decides it: `path` is a file name or, for batch outputs, the format name.
     let pdf_target = photocraft_io::extension(path) == "pdf";
     if let Some(pdf) = save.pdf.as_ref().filter(|_| pdf_target) {

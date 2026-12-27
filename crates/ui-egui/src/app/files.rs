@@ -708,6 +708,12 @@ impl PhotocraftApp {
             // Save and Save As say when a document's Content Credentials could not be attached (#16838); Save a Copy
             // turns this off (`ParkedSave::settings`, `write_copy`).
             document_save: true,
+            // A flat file that can't hold the document's profile reopens in these spaces, so a
+            // profile with their colours is left out instead of converted (#27810).
+            untagged: (
+                Some(self.session.color().working(photocraft_doc::ColorMode::Rgb)),
+                Some(self.session.color().working(photocraft_doc::ColorMode::Grayscale)),
+            ),
             ..ExportSettings::default()
         };
         if let Some(st) = self.session.active() {

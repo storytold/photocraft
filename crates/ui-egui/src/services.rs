@@ -188,6 +188,9 @@ pub struct ExportSettings {
     /// never painted as white with a zero alpha, from the layer's own geometry (#14990). Off for
     /// whole-document exports, which keep their RGB file for an opaque composite.
     pub layer_alpha: bool,
+    /// The working RGB and gray an untagged file is opened in here, from Color Settings
+    /// ([`photocraft_io::ExportOptions::untagged_rgb`]); the built-in defaults when unset.
+    pub untagged: (Option<std::sync::Arc<craft::cms::Profile>>, Option<std::sync::Arc<craft::cms::Profile>>),
 }
 
 impl Default for ExportSettings {
@@ -219,6 +222,7 @@ impl Default for ExportSettings {
             read_linked_files: true,
             document_save: false,
             layer_alpha: false,
+            untagged: (None, None),
         }
     }
 }
@@ -261,6 +265,8 @@ impl ExportSettings {
         opts.read_linked_files = self.read_linked_files;
         opts.document_save = self.document_save;
         opts.layer_alpha = self.layer_alpha;
+        opts.untagged_rgb = self.untagged.0.clone();
+        opts.untagged_gray = self.untagged.1.clone();
         opts
     }
 }

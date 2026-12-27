@@ -2181,7 +2181,7 @@ pub fn export_flat_with_renderer(
                 ctl.check().map_err(|_| IoError::Cancelled)?;
                 ctl.progress(composite_share(format));
                 strip_xmp(&mut img.meta, opts);
-                let mut img = prepare_flat(img, format, &mut warnings)?;
+                let mut img = prepare_flat(img, format, untagged_space(doc, opts), &mut warnings)?;
                 if format == Format::Tga {
                     img = tga_image(doc, img, opts.tga_bits, opts.preserve_alpha, &mut warnings)?;
                 }
@@ -2235,7 +2235,7 @@ pub fn export_flat_with_renderer(
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(composite_share(format));
     strip_xmp(&mut img.meta, opts);
-    let mut img = prepare_flat(img, format, &mut warnings)?;
+    let mut img = prepare_flat(img, format, untagged_space(doc, opts), &mut warnings)?;
     if format == Format::Tga {
         img = tga_image(doc, img, opts.tga_bits, opts.preserve_alpha, &mut warnings)?;
     }
@@ -2363,10 +2363,23 @@ pub fn untagged_file_keeps_colors(doc: &Document) -> bool {
     }
 }
 
+/// The space an untagged file of `doc` is opened in when the session that writes it says so
+/// ([`ExportOptions::untagged_rgb`], [`ExportOptions::untagged_gray`]); `None` for the built-in
+/// defaults, and for every mode but RGB and Grayscale.
+fn untagged_space<'a>(doc: &Document, opts: &'a ExportOptions) -> Option<&'a craft_cms::Profile> {
+    match doc.mode {
+        ColorMode::Rgb => opts.untagged_rgb.as_deref(),
+        ColorMode::Grayscale => opts.untagged_gray.as_deref(),
+        _ => None,
+    }
+}
+
 /// `img` made storable as `format`: matted over white without alpha support, CMYK converted for a
 /// format without CMYK, colours converted to what an untagged file means. Pixel by pixel, so a
-/// band of rows gets what the whole image would (and the same warnings).
-fn prepare_flat(mut img: Image, format: Format, warnings: &mut Vec<String>) -> Result<Image, IoError> {
+/// band of rows gets what the whole image would (and the same warnings). `untagged` is the space
+/// an untagged file of the document is opened in ([`untagged_space`]); a profile with its colours
+/// is left out instead of converted, since the file reopens in the same colours.
+fn prepare_flat(mut img: Image, format: Format, untagged: Option<&craft_cms::Profile>, warnings: &mut Vec<String>) -> Result<Image, IoError> {
     use craft_cms::{Builtin, Intent};
     if img.layout().has_alpha() && !format.caps().alpha {
         // Flattened over white, as saving a transparent document without transparency does.
@@ -2389,10 +2402,14 @@ fn prepare_flat(mut img: Image, format: Format, warnings: &mut Vec<String>) -> R
         // Untagged files read back as sRGB/sGray. Even an ICC-capable format like WebP loses a
         // gray profile when the codec expands gray to RGB. Convert first (as Quick Export does)
         // rather than write values that only mean something under the dropped profile. Gray in the
-        // default working gray stays as it is in a format that stores gray: that is the space the
+        // working gray stays as it is in a format that stores gray, and so does a profile with the
+        // colours of the working space the session opens untagged files in: that is the space the
         // untagged file is opened in, so converting would shift it on every save (#27810).
         let stores_gray = format.caps().layouts.iter().any(|l| l.is_gray());
-        if img.layout().is_gray() && stores_gray && img.icc.as_deref().is_some_and(|b| icc_means(b, Builtin::DotGain20Compat.profile())) {
+        let keeps = |space: &craft_cms::Profile| img.icc.as_deref().is_some_and(|b| icc_means(b, space));
+        if (img.layout().is_gray() && stores_gray && keeps(untagged.unwrap_or(Builtin::DotGain20Compat.profile())))
+            || (img.layout().is_rgb() && untagged.is_some_and(keeps))
+        {
             img.icc = None;
         } else if let Some(srgb) = convert_rgb(&img, Builtin::Srgb.profile(), Intent::Perceptual, true, img.sample_type())? {
             img = srgb;
@@ -2572,7 +2589,9 @@ fn stream_png_with_renderer(
         v.resize(v.capacity(), 0);
         v
     })?;
-    let first = prepare_flat(Image::from_raw(w, 1, src.layout(alpha), src.sample, row)?.with_icc(src.icc.clone()).with_meta(meta), format, &mut warnings)?;
+    let untagged = untagged_space(doc, opts);
+    let first =
+        prepare_flat(Image::from_raw(w, 1, src.layout(alpha), src.sample, row)?.with_icc(src.icc.clone()).with_meta(meta), format, untagged, &mut warnings)?;
     let mut fidelity: Vec<String> = Vec::new();
     let mut note = |img: &Image| -> Result<(), IoError> {
         for f in codecs::fidelity_warnings_with(img, format, &encode) {
@@ -2597,7 +2616,8 @@ fn stream_png_with_renderer(
         }
         ctl.check().map_err(|_| IoError::Cancelled)?;
         let mut band_warnings = Vec::new();
-        let band = prepare_flat(Image::from_raw(w, rows, src.layout(alpha), src.sample, data)?.with_icc(src.icc.clone()), format, &mut band_warnings)?;
+        let band =
+            prepare_flat(Image::from_raw(w, rows, src.layout(alpha), src.sample, data)?.with_icc(src.icc.clone()), format, untagged, &mut band_warnings)?;
         note(&band)?;
         png.push(&band)?;
         done += u64::from(rows);
