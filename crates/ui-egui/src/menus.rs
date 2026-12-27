@@ -18,6 +18,8 @@ pub(crate) mod facts;
 mod fade_label_tests;
 #[cfg(test)]
 mod image_assets_location_tests;
+#[cfg(test)]
+mod image_mode_label_tests;
 pub(crate) mod invoke;
 mod items;
 pub mod native_menu;

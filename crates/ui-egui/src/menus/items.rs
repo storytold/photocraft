@@ -275,6 +275,33 @@ fn name_rasterize_layer_row(app: &PhotocraftApp, rows: &mut [Row]) {
     }
 }
 
+/// Whether the Image › Mode entry `id` opens a dialog in the active document, as the reference application's does (#30419).
+/// Only the measured states: RGB 8 asks for Indexed Color; Grayscale 8 for Bitmap and Duotone, and for Indexed Color
+/// only while it still opens its dialog (a document with more than one layer); Duotone for Bitmap and Duotone. The
+/// others keep their plain label, as do the states not measured. Color Table carries its ellipsis in the catalogue.
+fn image_mode_opens_dialog(doc: &photocraft_doc::Document, id: &str) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    let u8 = doc.depth == SampleType::U8;
+    match id {
+        "image.mode.indexedColor" => u8 && (doc.mode == ColorMode::Rgb || (doc.mode == ColorMode::Grayscale && doc.layers.len() > 1)),
+        "image.mode.bitmap" | "image.mode.duotone" => (u8 && doc.mode == ColorMode::Grayscale) || doc.mode == ColorMode::Duotone,
+        _ => false,
+    }
+}
+
+/// Image › Mode shows the ellipsis on exactly the entries that open a dialog in the active document (#30419).
+fn name_image_mode_rows(app: &PhotocraftApp, rows: &mut [Row]) {
+    let Some(st) = app.session.active() else { return };
+    for id in ["image.mode.indexedColor", "image.mode.bitmap", "image.mode.duotone"] {
+        if image_mode_opens_dialog(&st.doc, id)
+            && let Some(item) = find(rows, id)
+            && !item.label.ends_with('…')
+        {
+            item.label.push('…');
+        }
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -348,6 +375,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     }
     name_delete_row(app, &mut rows);
     name_rasterize_layer_row(app, &mut rows);
+    name_image_mode_rows(app, &mut rows);
     // Edit › Fade names the step it fades (#13803).
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
