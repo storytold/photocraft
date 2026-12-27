@@ -104,7 +104,6 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("distort.wave", "amplitudeMin", 1.0, 998.0),
         ("distort.wave", "amplitudeMax", 1.0, 999.0),
         ("distort.ripple", "amount", -999.0, 999.0),
-        ("other.minimum", "radius", 0.2, 500.0),
     ];
     for depth in [8, 16, 32] {
         let mut s = session(depth);

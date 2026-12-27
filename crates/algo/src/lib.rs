@@ -69,6 +69,8 @@ pub mod magnetic;
 pub mod matting;
 mod noise;
 pub mod nonlocal;
+#[cfg(test)]
+mod ntsc_colors_result_tests;
 mod oil;
 mod other;
 mod other2;
@@ -1927,6 +1929,9 @@ const RESULT_BUDGET: usize = 256 << 20;
 mod tests;
 
 #[cfg(test)]
+mod wave_wrap_seam_tests;
+
+#[cfg(test)]
 mod wave_triangle_square_tests;
 
 /// The current upstream sampler through the identical source/selection/tile pipeline.
@@ -2024,6 +2029,8 @@ mod dust_and_scratches_whole_pixel_tests;
 mod extrude_grid_tests;
 #[cfg(test)]
 mod extrude_level_height_tests;
+#[cfg(test)]
+mod extrude_side_shade_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
