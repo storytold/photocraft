@@ -9,12 +9,28 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 #[cfg(test)]
 #[path = "paste_enabled_by_clipboard_tests.rs"]
 mod paste_enabled_by_clipboard_tests;
+
+#[cfg(test)]
+#[path = "close_others_enabled_tests.rs"]
+mod close_others_enabled_tests;
+#[cfg(test)]
+#[path = "transform_type_selection_tests.rs"]
+mod transform_type_selection_tests;
+#[cfg(test)]
+#[path = "type_load_default_styles_tests.rs"]
+mod type_load_default_styles_tests;
 #[cfg(test)]
 #[path = "type_menu_editing_greyed_tests.rs"]
 mod type_menu_editing_greyed_tests;
 #[cfg(test)]
+#[path = "type_opentype_pixel_selection_tests.rs"]
+mod type_opentype_pixel_selection_tests;
+#[cfg(test)]
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
+#[cfg(test)]
+#[path = "view_fit_enabled_tests.rs"]
+mod view_fit_enabled_tests;
 
 /// What the host's clipboard probes said, and for which state of the app's own clipboard.
 #[derive(Clone, Copy)]
@@ -113,6 +129,11 @@ pub(crate) fn zoom_out_at_minimum(app: &PhotocraftApp) -> bool {
     minimum > scheme.rungs[0] && app.current_zoom() <= minimum as f32
 }
 
+/// Whether View › Zoom In has stopped at the greatest zoom, the same for every document (#32393).
+pub(crate) fn zoom_in_at_maximum(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some() && app.current_zoom() >= ZoomScheme::PHOTOSHOP.max as f32
+}
+
 /// The layer-opacity History name belongs in Edit > Undo only when Undo reaches that document step.
 pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     if crate::vector_ui::pen_can_undo(app)
@@ -149,29 +170,16 @@ pub(crate) fn type_convert_command(app: &PhotocraftApp) -> &'static str {
 }
 
 fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
-    let active = active_type_converts_to_paragraph(app);
-    // No point or paragraph type layer is active: greyed, keeping this document's last label.
+    let active = photocraft_engine::type_extra_cmds::converts_to_paragraph(&app.session);
+    // No point or paragraph type layer is selected: greyed, keeping this document's last label.
     let to_paragraph = active.or_else(|| last_type_convert(app)).unwrap_or(true);
-    (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, active.is_some())
+    let (label, command) =
+        if to_paragraph { ("Convert to Paragraph Text", "type.convertToParagraphText") } else { ("Convert to Point Text", "type.convertToPointText") };
+    // The engine's own rule greys a locked type layer (#27912).
+    (label, active.is_some() && app.session.is_enabled(command))
 }
 
-/// Whether the active layer is point type (`Some(true)`, it converts to paragraph) or paragraph type
-/// (`Some(false)`). `None` for anything else, path and area type included.
-fn active_type_converts_to_paragraph(app: &PhotocraftApp) -> Option<bool> {
-    use photocraft_doc::LayerContent;
-    use photocraft_doc::text::TextShape;
-    let st = app.session.active()?;
-    match &st.doc.layer(st.active_layer?)?.content {
-        LayerContent::Text(t) => match &t.shape {
-            TextShape::Point => Some(true),
-            TextShape::Box { .. } => Some(false),
-            TextShape::Path { .. } | TextShape::Area { .. } => None,
-        },
-        _ => None,
-    }
-}
-
-/// The last point or paragraph type layer of each open document, as [`active_type_converts_to_paragraph`] read it.
+/// The last point or paragraph type layer of each open document, as `converts_to_paragraph` read it.
 type TypeConvertMemory = std::collections::HashMap<(photocraft_doc::DocId, u64), bool>;
 
 fn type_converts_id() -> egui::Id {
@@ -181,7 +189,7 @@ fn type_converts_id() -> egui::Id {
 /// Records the active type layer for the Type convert slot's greyed label (#18338), and drops closed or replaced
 /// documents.
 pub(crate) fn remember_type_convert(app: &PhotocraftApp) {
-    let active = transform_document(app).zip(active_type_converts_to_paragraph(app));
+    let active = transform_document(app).zip(photocraft_engine::type_extra_cmds::converts_to_paragraph(&app.session));
     app.ctx().data_mut(|data| {
         let memory = data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id());
         memory.retain(|(document, source), _| app.session.tracked(*document).is_some_and(|live| live.source() == *source));
@@ -208,10 +216,10 @@ fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
 }
 
-/// The first rules of [`is_enabled`], ahead of the history and layer rules: a pending Perspective Crop, the shortcut-only
-/// and tool ids, and the items whose own state decides.
+/// The first rules of [`is_enabled`], ahead of the history and layer rules: a pending Perspective Crop, waiting Remove
+/// strokes, the shortcut-only and tool ids, and the items whose own state decides.
 fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    if crate::perspective_crop_ui::blocks_menu(app, id) {
+    if crate::perspective_crop_ui::blocks_menu(app, id) || crate::retouch_ui::wait::blocks(app, id) {
         return Some(false);
     }
     if id == "type.convertTextShape" {
@@ -226,9 +234,13 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if crate::tool_shortcuts::tool(id).is_some() {
         return Some(true);
     }
-    // Fit Artboard on Screen needs a board to fit (the bridged view command carries no engine rule).
+    // Fit Artboard on Screen needs a selected board or a selected layer inside one, and Fit Layer(s) on Screen any
+    // selected layer (#32389; the bridged view commands carry no engine rule).
     if id == "view.fitArtboardOnScreen" {
-        return Some(app.session.active().is_some_and(|d| d.doc.has_artboards()));
+        return Some(app.session.active().is_some_and(|d| d.selected_layers().iter().any(|l| d.doc.artboard_of(*l).is_some())));
+    }
+    if id == "view.fitLayersOnScreen" && app.session.active().is_some_and(|d| d.selected_layers().is_empty()) {
+        return Some(false);
     }
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::can_transform(app));
@@ -241,8 +253,26 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id)
+}
+
+/// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and Pixel Aspect Ratio Correction also while its
+/// row is greyed at a factor of 1, where the command still changes the stored switch (#27926).
+pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
+    !crate::transform_tool::greys_layer_menu(app, id) && !crate::view_cmds::opentype_greyed_by_pixel_layer(app, id) && is_enabled_after_transform(app, id)
+}
+
+/// [`is_enabled`] for a control that applies an open transform box before it runs `id` (a double-click on a Layers
+/// panel row, #4821), so the box does not hold it; and for the Character panel's OpenType buttons, which format the
+/// selected type layers also while a pixel layer selected beside them greys the menu's rows (#32344).
+pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool {
     if let Some(on) = leading_rule(app, id) {
         return on;
+    }
+    // Close Others has something to close only with more than one document open, as in the reference (#29985).
+    // The engine's own check, which recorded and automated steps go through, stays as it is.
+    if id == "file.closeOthers" && app.session.documents().len() < 2 {
+        return false;
     }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
@@ -250,7 +280,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         return on;
     }
     // Waiting Remove strokes can be taken back even when the document has no History entries (#12544).
-    if id == "edit.undo" && app.ui.tool == crate::state::Tool::Remove && !app.remove_pending.is_empty() {
+    if crate::retouch_ui::wait::takes_back_stroke(id) && crate::retouch_ui::bar::strokes_wait(app) {
         return true;
     }
     if id == "edit.undo" && crate::actions::library::edit_undo_label(app).is_some() {
@@ -266,22 +296,25 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     }
     // These commands already dispatch to the editor's working layer. A Type Mask keeps that
     // layer inactive, so checking the selected pixel layer would disable its formatting controls.
-    if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask) && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id)) {
-        return crate::type_tool::target_text(app).is_some()
-            && app.session.active_job().is_none()
-            && (id != "type.loadDefaultTypeStyles" || app.session.type_defaults.is_some());
+    if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask)
+        && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id) || id == "type.resetParagraph")
+    {
+        return crate::type_tool::target_text(app).is_some() && app.session.active_job().is_none();
     }
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;
     }
+    // Pattern Preview is greyed in a document with artboards (#32399). While it is on it can still be turned off there.
+    if id == "view.patternPreview" && !app.ui.view.pattern_preview && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
+        return false;
+    }
     // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
     if crate::view_cmds::needs_document(id) {
         return app.session.active().is_some();
     }
-    // Liquify and Camera Raw take an adjustment layer's mask in the engine, but their dialogs
-    // preview the layer's pixels and can't open there yet (#10457).
-    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_can_open(app, id).is_err() {
+    // The full-window preview needs a readable source, which can be a mask on a layer without pixels.
+    if matches!(id, photocraft_engine::distort_cmds::LIQUIFY | photocraft_engine::lens_cmds::RAW) && crate::distort_ui::dialog_source(app, id).is_err() {
         return false;
     }
     // Grid, Guides and Show Extras Options… are not `view_cmds::handles` ids (#18528).
@@ -330,7 +363,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         | "window.panel.closeOthers"
         | "window.panel.minimize"
         | "window.panel.iconic" => !app.workspaces.set.locked,
-        "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" => true,
+        "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" | "updates.status" => true,
+        "help.performanceReport" => cfg!(not(target_arch = "wasm32")),
         "help.checkForUpdates" => app.updates_rt.available(),
         crate::agent_panel::COMMAND => crate::agent_panel::offered(app),
         i if i.starts_with("file.openRecent.") => true,
@@ -365,8 +399,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         // it, and the session's copy is stale.
         "edit.paste" if app.ui.text_edit.is_some() => type_edit_paste_enabled(app),
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
-        // Path components selected or copied last (#7321): Copy and Paste act on them.
-        "edit.copy" if crate::path_components::copies(app) => true,
+        // Path components selected or copied last (#7321): Copy, Cut and Paste act on them.
+        "edit.copy" | "edit.cut" if crate::path_components::takes(app, id) => true,
         "edit.paste" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
         // on an explicit paste. The two Edit commands require an open document; New from Clipboard
@@ -384,6 +418,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         // and of the Selection Brush's own tip (#20341).
         "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => app.ui.tool.is_brushlike() || app.ui.tool == crate::state::Tool::SelectionBrush,
         "view.zoomOut" => app.session.active().is_some() && !zoom_out_at_minimum(app),
+        "view.zoomIn" => app.session.active().is_some() && !zoom_in_at_maximum(app),
         i if (i.starts_with("view.zoom") || (i.starts_with("view.") && crate::shortcut_dispatch::is_bridged(i))) || i == "window.newWindowForDocument" => {
             app.session.active().is_some()
         }
@@ -397,6 +432,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
             Some(t) => t.session.warp().is_none(),
             None => app.session.active().and_then(|s| s.active_layer).is_some(),
         },
+        // `enable_rules::disabled` greys it with no Warp grid drawn.
+        "edit.transform.toggleWarpGuides" => true,
         "edit.defineCustomShape" => define_custom_shape_enabled(app),
         // A targeted layer mask enables what edits it (Invert on an adjustment layer's mask).
         i => app.session.is_enabled_with(i, &app.with_mask_target(i, Value::Null)),
@@ -452,6 +489,18 @@ pub(super) fn last_transform_mode(app: &PhotocraftApp) -> Option<String> {
     app.ctx().data_mut(|data| data.get_temp_mut_or_default::<TransformModeMemory>(transform_modes_id()).get(&document).cloned())
 }
 
+/// The layout a Type › Convert to Dynamic Text row names.
+fn dynamic_layout(name: &str) -> Option<photocraft_doc::text::DynamicLayout> {
+    use photocraft_doc::text::DynamicLayout as L;
+    Some(match name {
+        "block" => L::Block,
+        "circle" => L::Circle,
+        "arch" => L::Arch,
+        "bow" => L::Bow,
+        _ => return None,
+    })
+}
+
 /// Is a UI-level toggle currently on (for checkmarks)?
 pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_doc::{ColorMode, LayerContent, SampleType, StackMode};
@@ -490,6 +539,11 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let last = last_transform_mode(app);
         let free_controls = last.is_none() && crate::canvas::transform_controls_frame(app).is_some();
         return Some(last.is_some_and(|command| command == id) || (free_controls && id == "edit.freeTransform"));
+    }
+    // Type › Convert to Dynamic Text checks the layout the active type layer has.
+    if let Some(layout) = id.strip_prefix("type.dynamicText.").and_then(dynamic_layout) {
+        let active = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
+        return Some(active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if t.dynamic.is_some_and(|d| d.layout == layout))));
     }
     // Edit › Transform › Warp is checked while its Warp session is open (#18200).
     if id == "edit.transform.warp" {
@@ -566,6 +620,12 @@ pub(crate) fn reveal_label() -> &'static str {
     } else {
         "Show in Folder"
     }
+}
+
+/// Window › Workspace's reset entry for the built-in workspace with the English `name`: the switcher's text around the
+/// name, both translated, not the command id's Reset Workspace (#27190).
+pub(super) fn translated_reset_label(lang: crate::i18n::Lang, name: &str) -> String {
+    crate::i18n::tr(lang, "Reset {}").replacen("{}", crate::i18n::tr(lang, name), 1)
 }
 
 /// Translate the fixed command label and substitute the currently configured export format.
@@ -716,3 +776,11 @@ fn define_custom_shape_enabled(app: &PhotocraftApp) -> bool {
 #[cfg(test)]
 #[path = "transform_mode_check_tests.rs"]
 mod transform_mode_check_tests;
+
+#[cfg(test)]
+#[path = "view_pattern_preview_artboards_tests.rs"]
+mod view_pattern_preview_artboards_tests;
+
+#[cfg(test)]
+#[path = "layer_menu_transform_greying_tests.rs"]
+mod layer_menu_transform_greying_tests;

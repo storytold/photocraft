@@ -121,6 +121,97 @@ fn a_held_letter_gives_the_previous_tool_back() {
 }
 
 #[test]
+fn a_brush_preset_survives_a_held_letter_but_not_a_tap() {
+    let mut h = harness(Tool::Brush);
+    let name = "Spring highlight Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    down(&mut h, Key::E);
+    wait(&mut h, LONG_HOLD_SECS);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
+    down(&mut h, Key::E);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+}
+
+/// Puts the pen's eraser end (or its tip) in and lets the canvas take it.
+fn pen_end(h: &mut Harness<'static, Box<PhotocraftApp>>, eraser: bool) {
+    h.state_mut().stylus.feed.set(Some(crate::stylus::PenSample { eraser, ..Default::default() }));
+    h.run_steps(2);
+}
+
+/// #27037: two temporary tools at once. The held letter gives back the Eraser, and the pen tip then the Brush.
+#[test]
+fn a_brush_preset_survives_a_letter_held_with_the_pen_eraser_end() {
+    let mut h = harness(Tool::Brush);
+    let name = "Pen highlight Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    pen_end(&mut h, true);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    down(&mut h, Key::G);
+    wait(&mut h, LONG_HOLD_SECS);
+    assert_eq!(h.state().ui.tool, Tool::Gradient);
+    assert!(h.state().ui.presets_ui.selected.contains_key("toolPresets"), "held over the eraser end");
+    up(&mut h, Key::G);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    pen_end(&mut h, false);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert!(h.state().ui.presets_ui.selected.contains_key("toolPresets"), "back on the Brush");
+}
+
+/// The pen tip comes back before the letter is released: the letter gives back the Brush, not the Eraser.
+#[test]
+fn a_letter_held_over_the_pen_eraser_end_gives_the_brush_back_after_the_tip_returns() {
+    let mut h = harness(Tool::Brush);
+    let name = "Pen tip Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    pen_end(&mut h, true);
+    down(&mut h, Key::G);
+    wait(&mut h, LONG_HOLD_SECS);
+    pen_end(&mut h, false);
+    assert_eq!(h.state().ui.tool, Tool::Gradient, "the letter is still held");
+    up(&mut h, Key::G);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert!(h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+}
+
+/// Flipping the pen ends the letter's hold, so the letter's tool stays and the Brush preset is no longer the chosen one.
+#[test]
+fn flipping_the_pen_while_a_letter_is_held_keeps_its_tool_and_clears_the_brush_preset() {
+    let mut h = harness(Tool::Brush);
+    let name = "Pen flip Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    down(&mut h, Key::G);
+    pen_end(&mut h, true);
+    pen_end(&mut h, false);
+    up(&mut h, Key::G);
+    assert_eq!(h.state().ui.tool, Tool::Gradient);
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+}
+
+#[test]
+fn starting_a_type_edit_while_the_letter_is_held_clears_the_brush_preset() {
+    let mut h = harness(Tool::Brush);
+    let name = "Type edit highlight Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    down(&mut h, Key::T);
+    click(&mut h, 200.0, 150.0, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.state().ui.text_edit.is_some());
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+    up(&mut h, Key::T);
+    assert_eq!(h.state().ui.tool, Tool::Type);
+}
+
+#[test]
 fn hold_z_click_zooms_then_a_quick_release_restores() {
     let mut h = harness(Tool::Brush);
     let z0 = h.state().ui.views[0].zoom;
@@ -465,3 +556,27 @@ fn birds_eye_floating_status_keeps_raw_zoom_for_only_the_gesture_host() {
 
 #[path = "../spring_timing_pref_tests.rs"]
 mod spring_timing_pref_tests;
+
+/// #33029: the held tool's key coming up does not drop Remove strokes that wait; the previous tool returns once they
+/// are applied.
+#[test]
+fn a_held_remove_tool_keeps_its_waiting_strokes_when_its_letter_comes_up() {
+    let mut h = harness(Tool::Brush);
+    h.state_mut().ui.tool_options.remove_after_each_stroke = false;
+    h.state_mut().ui.group_tools.insert(0, Tool::Remove);
+    down(&mut h, Key::J);
+    wait(&mut h, LONG_HOLD_SECS);
+    assert_eq!(h.state().ui.tool, Tool::Remove, "J holds Remove");
+    for (x, y) in [(40.0, 40.0), (40.0, 80.0)] {
+        crate::canvas::tool_event(h.state_mut(), crate::canvas::ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+        crate::canvas::tool_event(h.state_mut(), crate::canvas::ToolEvent::Up { x: x + 60.0, y }, Modifiers::NONE);
+    }
+    assert_eq!(h.state().remove_pending.len(), 2, "two strokes wait");
+    up(&mut h, Key::J);
+    h.run_steps(4);
+    assert_eq!((h.state().ui.tool, h.state().remove_pending.len()), (Tool::Remove, 2), "the strokes still wait on the held tool");
+    assert!(crate::retouch_ui::remove_pending_commit(h.state_mut()));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "the previous tool comes back once nothing waits");
+    assert_eq!(h.state().ui.spring, None);
+}

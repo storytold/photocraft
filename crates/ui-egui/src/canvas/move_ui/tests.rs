@@ -543,14 +543,14 @@ fn enter(app: &mut PhotocraftApp) {
     crate::canvas::testing::key(app, egui::Key::Enter, egui::Modifiers::NONE);
 }
 
-/// #578: with a selection the Move tool drags the selected pixels (from anywhere, without an
+/// #578: a Move drag that starts inside the selection drags the selected pixels (without an
 /// Auto-Select pick), not the layer; ↩ drops them as one "Move" step that one undo takes back.
 #[test]
 fn with_a_selection_the_move_tool_moves_only_the_selected_pixels() {
     for depth in [8, 16, 32] {
         let (mut app, id) = selected_pixels(depth);
         let steps = app.session.active().unwrap().history.past_len();
-        drag(&mut app, [50.0, 40.0], [60.0, 45.0], egui::Modifiers::NONE);
+        drag(&mut app, [16.0, 16.0], [26.0, 21.0], egui::Modifiers::NONE);
         assert_eq!(offset(&app), Some((10, 5)), "{depth}-bit: floating");
         let shown = super::display_doc(&mut app, 0).unwrap().0;
         let shown_alpha = |x, y| shown.layer(id).unwrap().surface().unwrap().rgba(x, y)[3];
@@ -606,17 +606,18 @@ fn dragging_selected_pixels_shrinks_the_ants_to_them() {
     }
 }
 
-/// ⌘-drag with a painting tool drags the selected pixels as the Move tool does, also when ⌘
-/// comes with the event (control channel, MCP) rather than as the held-key override.
+/// ⌘-drag with a painting tool, from inside the selection, drags the selected pixels as the Move tool does, also when
+/// ⌘ comes with the event (control channel, MCP) rather than as the held-key override.
 #[test]
 fn command_drag_with_a_painting_tool_moves_only_the_selected_pixels() {
     let (mut app, id) = selected_pixels(8);
     app.ui.tool = Tool::Brush;
     app.ui.tool_options.move_auto_select = false;
     let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
-    drag(&mut app, [50.0, 40.0], [60.0, 45.0], cmd);
+    drag(&mut app, [16.0, 16.0], [26.0, 21.0], cmd);
     assert_eq!(offset(&app), Some((10, 5)), "the selected pixels float");
-    drag(&mut app, [50.0, 40.0], [60.0, 45.0], cmd);
+    // The piece now shows at (18..34, 13..29): a press there is inside the selection.
+    drag(&mut app, [26.0, 21.0], [36.0, 26.0], cmd);
     assert_eq!(offset(&app), Some((20, 10)), "a second drag moves the same floating piece");
     app.run("select.drop", json!({})).unwrap();
     assert!(alpha(&app, id, 10, 10) == 0.0 && alpha(&app, id, 40, 30) == 1.0, "the red square moved");
@@ -785,6 +786,19 @@ fn layer_above_band(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) 
     app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
 }
 
+/// Paints the layer below the band under the top band, so the band shows there, and Auto-Select
+/// picks it, once it is clipped to that layer.
+fn paint_layer_below_band(app: &mut PhotocraftApp) {
+    app.session
+        .edit("base", |doc, a| {
+            let at = doc.layers.iter().position(|l| Some(l.id) == *a).unwrap();
+            let below = doc.layers[at - 1].id;
+            doc.layer_mut(below).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4096, 128), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+}
+
 /// A snapshot is the layers rendered alone and drawn over the canvas with plain alpha, so it can't
 /// show a Multiply layer darkening what lies under it, a clipped layer cut by its base, an
 /// adjustment or a Multiply layer above it applying to it, or layers clipped to it (#16770): such
@@ -802,6 +816,7 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
                 .unwrap();
         }),
         ("clipped to the layer below", |app| {
+            paint_layer_below_band(app);
             app.session
                 .edit("clip", |doc, a| {
                     doc.layer_mut(a.unwrap()).unwrap().clipped = true;
@@ -817,6 +832,7 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
         ("under a Multiply layer", |app| layer_above_band(app, |l| l.blend = photocraft_doc::BlendMode::Multiply)),
         ("the base of a layer clipped to it", |app| layer_above_band(app, |l| l.clipped = true)),
         ("in a group clipped to the layer below", |app| {
+            paint_layer_below_band(app);
             let band = app.session.active().unwrap().active_layer.unwrap();
             app.session.execute("layer.groupLayers", json!({})).unwrap();
             app.session
@@ -1452,4 +1468,143 @@ fn vector_masked(linked: bool) -> (Box<PhotocraftApp>, photocraft_doc::Path) {
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     (app, path)
+}
+
+#[test]
+fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+    app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint mask", |doc, _| {
+            doc.layer_mut(id).unwrap().mask.as_mut().unwrap().surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    app.ui.mask_target = true;
+    app.ui.tool = Tool::RectMarquee;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    assert!(super::moves_selected_pixels_with(&app, Tool::Move), "Move floats selected mask on adjustment layer");
+    let mask_at = |doc: &photocraft_doc::Document, x, y| doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+    // Ctrl+Alt-drag inside the selection copies the selected mask patch instead of snapping back.
+    let copy_mods = egui::Modifiers { command: true, mac_cmd: true, alt: true, ..Default::default() };
+    drag(&mut app, [20.0, 20.0], [50.0, 20.0], copy_mods);
+    assert_eq!(offset(&app), Some((30, 0)), "copied mask patch floats at dragged offset");
+    let shown = super::display_doc(&mut app, 0).expect("live preview of floating mask").0;
+    assert_eq!(mask_at(&shown, 15, 15), 0.0, "preview keeps original mask patch");
+    assert_eq!(mask_at(&shown, 45, 15), 0.0, "preview shows copied mask patch at offset");
+    app.run("select.drop", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(mask_at(&st.doc, 15, 15), 0.0, "original mask patch kept");
+    assert_eq!(mask_at(&st.doc, 45, 15), 0.0, "copied mask patch committed");
+    assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 10, 60, 30), "selection moved with copy");
+    // Ctrl-drag inside the selection moves (cuts) the selected mask patch cleanly.
+    let cut_mods = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    drag(&mut app, [50.0, 20.0], [50.0, 45.0], cut_mods);
+    assert_eq!(offset(&app), Some((0, 25)), "cut mask patch floats at dragged offset");
+    app.run("select.drop", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(mask_at(&st.doc, 45, 40), 0.0, "cut mask patch landed");
+    assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 35, 60, 55), "selection moved with cut");
+}
+
+/// A drag with a selection on every kind of layer without pixels of its own (#27066): a targeted mask gives up its
+/// selected part, and with the layer itself targeted the layer moves whole, its linked mask with it.
+#[test]
+fn a_selection_drag_moves_part_of_the_mask_only_when_the_mask_is_targeted() {
+    let ctrl = egui::Modifiers { command: true, mac_cmd: true, ..Default::default() };
+    for kind in ["adjustment", "fill", "type", "shape", "smart"] {
+        for (mask_target, tool, mods) in
+            [(true, Tool::Move, egui::Modifiers::NONE), (true, Tool::RectMarquee, ctrl), (false, Tool::Move, egui::Modifiers::NONE)]
+        {
+            let what = format!("{kind}, mask targeted: {mask_target}, {tool:?}");
+            let (mut app, id) = masked_layer_without_pixels(kind);
+            app.ui.mask_target = mask_target;
+            // Targeting a mask brings back its own swatches; the area a patch leaves takes the background colour.
+            app.sync_mask_targets();
+            app.session.tools.background = [1.0; 4];
+            app.ui.tool = tool;
+            let steps = app.session.active().unwrap().history.past_len();
+            let mask = |app: &PhotocraftApp, x, y| app.session.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(x, y, 0);
+            drag(&mut app, [20.0, 20.0], [50.0, 20.0], mods);
+            assert_eq!(offset(&app).is_some(), mask_target, "{what}: a piece floats");
+            if mask_target {
+                app.run("select.drop", json!({})).unwrap();
+                let selection = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+                assert_eq!(selection, Rect::new(40, 10, 60, 30), "{what}: the outline goes with it");
+            }
+            assert_eq!(mask(&app, 45, 15), 0.0, "{what}: the selected patch moved");
+            assert!(mask(&app, 15, 15) > 0.5, "{what}: and left its place");
+            let (stays, lands) = (mask(&app, 15, 55), mask(&app, 45, 55));
+            assert_eq!((stays, lands), if mask_target { (0.0, 1.0) } else { (1.0, 0.0) }, "{what}: the patch outside the selection");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "{what}: one step");
+            app.run("edit.undo", json!({})).unwrap();
+            assert_eq!((mask(&app, 15, 15), mask(&app, 45, 15), mask(&app, 15, 55)), (0.0, 1.0, 0.0), "{what}: one undo puts the mask back");
+        }
+    }
+}
+
+/// An adjustment layer's unlinked mask stays put, in the preview and after the release, when the layer itself is dragged
+/// with a selection; targeted, the mask gives up its selected part (#27066).
+#[test]
+fn a_selection_drag_of_an_adjustment_layer_leaves_its_unlinked_mask_in_place() {
+    for mask_target in [false, true] {
+        let (mut app, id) = masked_layer_without_pixels("adjustment");
+        app.run("layer.layerMask.linked", json!({"linked": false})).unwrap();
+        app.ui.mask_target = mask_target;
+        app.ui.tool = Tool::Move;
+        let landed = |doc: &photocraft_doc::Document| doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(45, 15, 0) == 0.0;
+        let m = egui::Modifiers::NONE;
+        crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
+        crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 50.0, y: 20.0, pressure: 1.0 }, m);
+        let shown = super::display_doc(&mut app, 0).expect("a live preview").0;
+        assert_eq!(landed(&shown), mask_target, "preview, mask targeted: {mask_target}");
+        crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 20.0 }, m);
+        assert_eq!(offset(&app).is_some(), mask_target, "mask targeted: {mask_target}: a piece floats");
+        if mask_target {
+            app.run("select.drop", json!({})).unwrap();
+        }
+        assert_eq!(landed(&app.session.active().unwrap().doc), mask_target, "release, mask targeted: {mask_target}");
+    }
+}
+
+/// A 100 × 80 document whose active layer is of `kind`, with a linked white mask holding two black patches,
+/// (10..30)² and one 40 px below it, and the upper one selected.
+fn masked_layer_without_pixels(kind: &str) -> (Box<PhotocraftApp>, photocraft_doc::LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+    app.sync_views();
+    let (command, params) = match kind {
+        "adjustment" => ("layer.newAdjustmentLayer.invert", json!({})),
+        "fill" => ("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})),
+        "type" => ("type.create", json!({"text": "Hi", "x": 10, "y": 60})),
+        "shape" => ("shape.create", json!({"kind": "rect", "rect": [5, 5, 60, 70], "fill": "#ff0000"})),
+        _ => ("layer.new.layer", json!({})),
+    };
+    app.session.execute(command, params).unwrap();
+    if kind == "smart" {
+        app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    }
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.surface.fill_rect(Rect::new(10, 10, 30, 30), &[0.0]);
+            mask.surface.fill_rect(Rect::new(10, 50, 30, 70), &[0.0]);
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.sync_views();
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    (app, id)
 }

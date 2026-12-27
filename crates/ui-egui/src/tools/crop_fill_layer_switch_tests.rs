@@ -1,6 +1,6 @@
 //! #17687: Fill: Content-Aware Fill goes back to the default entry once a layer that can't use it becomes active (a
 //! smart object, an adjustment layer, the Background among other layers, #17686), and stays there when a pixel layer is
-//! active again. Switching between pixel layers keeps it; several selected layers keep today's behaviour.
+//! active again. Switching between pixel layers keeps it; several selected layers reset it too (#28492).
 
 use craft::draw::ui::crop::CropFill;
 use photocraft_doc::{Color, ColorMode, Document, SampleType, Size};
@@ -91,12 +91,12 @@ fn the_only_background_keeps_content_aware_fill() {
     assert_eq!(fill(&app), CropFill::ContentAware);
 }
 
-/// Several selected layers are not measured: Fill keeps its entry, as before.
+/// Several selected layers can't use the entry either (#28492).
 #[test]
-fn several_selected_layers_keep_content_aware_fill() {
+fn several_selected_layers_reset_fill() {
     let mut app = content_aware_on_a();
     let smart = id(&app, "Smart");
     app.run("layer.select", json!({"layer": smart, "mode": "add"})).unwrap();
     assert!(app.session.active().unwrap().selected_layers().len() > 1);
-    assert_eq!(fill(&app), CropFill::ContentAware);
+    assert_eq!(fill(&app), CropFill::Background);
 }

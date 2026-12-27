@@ -68,8 +68,9 @@ fn character_style_lifecycle() {
     let l = s.execute("type.characterStyle.list", json!({})).unwrap();
     assert_eq!(l["styles"].as_array().unwrap().len(), 2);
 
-    // Each command is one undo step.
+    // Rename, duplicate and delete are no undo steps (#27593): Undo takes back Clear Override.
     s.execute("edit.undo", json!({})).unwrap();
+    assert!(run_at(&layer(&s, id), 6).italic);
     assert_eq!(run_at(&layer(&s, id), 7).style_sheet, Some(cs as u32));
 }
 
@@ -333,4 +334,31 @@ fn character_style_refuses_sizes_outside_the_type_range() {
     }
     assert_eq!(s.active().unwrap().history.entries().len(), before);
     assert!(s.execute("type.characterStyle.new", json!({"attrs": {"size": 0.01}, "fromSelection": false})).is_ok());
+}
+
+/// A paragraph style refuses a hyphenation limit outside its range under the model's field names too, as
+/// `type.setStyle` does for the panel keys (#29151).
+#[test]
+fn paragraph_style_refuses_hyphenation_limits_outside_their_ranges() {
+    let (mut s, _) = session("Hello");
+    let before = s.active().unwrap().history.entries().len();
+    let bad_attrs = [
+        json!({"hyphenation_zone": -5}),
+        json!({"hyphenationZone": -5}),
+        json!({"hyphenation_zone": 1e39}),
+        json!({"hyphenate_word_size": 4_294_967_295u32}),
+        json!({"hyphenate_word_size": 2}),
+        json!({"hyphenate_after_first": 0}),
+        json!({"hyphenate_before_last": 16}),
+        json!({"hyphenate_limit": 26}),
+    ];
+    for attrs in bad_attrs {
+        for cmd in ["type.paragraphStyle.new", "type.paragraphStyle.set"] {
+            let r = s.execute(cmd, json!({"id": 1, "attrs": attrs, "fromSelection": false}));
+            assert!(matches!(r, Err(EngineError::BadParams { cmd: ref c, .. }) if c == cmd), "{cmd} {attrs}");
+        }
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), before);
+    let ok = json!({"hyphenation_zone": 0, "hyphenate_word_size": 26, "hyphenate_after_first": 1, "hyphenate_limit": 25});
+    assert!(s.execute("type.paragraphStyle.new", json!({"attrs": ok, "fromSelection": false})).is_ok());
 }

@@ -11,7 +11,7 @@ use super::document_display::CanvasHost;
 use super::filter_preview::{ensure_adjust_proxy, ensure_filter_preview, ensure_proxy_preview, filter_preview_display_doc};
 use super::textures::{ensure_gpu, preview_bounds, redraw_focus};
 use super::{Document, PhotocraftApp, viewport_pages};
-use crate::gpu_canvas::ViewParams;
+use crate::gpu_canvas::{CheckerUnder, ViewParams};
 use photocraft_geom::Rect as DRect;
 
 #[cfg(test)]
@@ -153,13 +153,14 @@ impl GpuPicture {
 
     /// The picture as the app's paint of a framework `RasterDisplay`, which calls it once for the document and once
     /// for each View › Pattern Preview copy, with the view shifted to the copy. Each call is its own draw, keyed by
-    /// its place in the pass, so the copies reuse the same few uniform buffers as the view pans.
-    pub(crate) fn into_paint<'a>(self) -> AppPaint<'a, CanvasView> {
+    /// its place in the pass, so the copies reuse the same few uniform buffers as the view pans. `checker` is the one
+    /// checkerboard under them all.
+    pub(crate) fn into_paint<'a>(self, checker: Option<CheckerUnder>) -> AppPaint<'a, CanvasView> {
         let mut n = 0u64;
         AppPaint::new(move |cx, view: CanvasView| {
             let key = if n == 0 { self.params.view_key } else { egui::Id::unique((self.params.view_key, "copy", n)).value() };
             n += 1;
-            crate::gpu_canvas::GpuCanvas::paint(&cx.painter, view.rect, ViewParams { view_key: key, ..self.params(&view) });
+            crate::gpu_canvas::GpuCanvas::paint_over(&cx.painter, view.rect, ViewParams { view_key: key, ..self.params(&view) }, checker);
         })
     }
 }

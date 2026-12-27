@@ -16,7 +16,7 @@ use craft::ui::style::TypeRole;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
 use super::defaults::{apply, apply_defaults, formatting_params, opentype_props, target, target_text};
-use super::editing::edit_home;
+use super::editing::{edit_home, name_edit_history};
 use super::{PhotocraftApp, fonts, json, values};
 
 /// The Character panel's OpenType buttons, in Photoshop's order: (feature tag, command id,
@@ -49,13 +49,14 @@ pub(crate) fn opentype_command(tag: &str) -> Option<&'static str> {
 
 /// [`EAST_ASIAN_OPENTYPE_BUTTONS`] as the Character controls draw them, pressed and enabled as the Type menu shows the
 /// same rows: Kana and Roman Italics need Japanese text in a font with the feature, Proportional Metrics is always on
-/// and greyed. A greyed button's tooltip says why.
+/// and greyed. A greyed button's tooltip says why. A pixel layer selected beside the type layers greys only the menu's
+/// rows (#32344).
 fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
     EAST_ASIAN_OPENTYPE_BUTTONS
         .iter()
         .map(|&(tag, id, name, icon)| {
             let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(crate::view_cmds::checked(app, id).unwrap_or(false)));
-            if crate::menus::is_enabled(app, id) {
+            if crate::menus::is_enabled_after_transform(app, id) {
                 row
             } else if id == PROPORTIONAL_METRICS_COMMAND {
                 row.disabled(tl!("Proportional Metrics is always on"))
@@ -89,6 +90,7 @@ pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool)
 /// Properties panel sections for a type layer: Character, Paragraph and Type Options (#155).
 pub fn type_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     type_sections(app, ui, true, true, false);
+    super::dynamic_text::section(app, ui);
     type_options(app, ui);
 }
 
@@ -115,7 +117,7 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
     let shown = values::character_values(app);
-    let families = fonts::families();
+    let families = fonts::families_unless_scanning();
     let styles = values::style_names(app, &shown);
     let face = values::face_axes(app);
     let mut font_state = fonts::font_state(app);
@@ -187,8 +189,7 @@ fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
     let shown = if standalone_panel { values::paragraph_panel_values(app) } else { values::paragraph_values(app) };
     let vertical = values::orientation(app) == TextOrientation::Vertical;
-    // PhotoCraft's layout does not hyphenate (#6710): the check box stays hidden.
-    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).hyphenate(false).show(ui);
+    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).show(ui);
     values::apply_paragraph_events(app, &out.edits);
     if standalone_panel {
         list_buttons(app, ui);
@@ -201,7 +202,7 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
 /// kind, as in the reference application. Without a type target it sets the list of new type.
 fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let shown = values::paragraph_panel_list(app);
-    Text::new(tl!("Lists")).role(TypeRole::BodyStrong).show(ui);
+    Text::new(tl!("Bullets and Numbering")).role(TypeRole::BodyStrong).show(ui);
     let buttons =
         [(values::ListKind::Bulleted, tl!("Bulleted list"), "list", "bullet"), (values::ListKind::Numbered, tl!("Numbered list"), "list_numbered", "numbered")];
     let mut picked = None;
@@ -231,6 +232,7 @@ fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         None => apply(app, json!({ "list": list }), None),
     }
+    name_edit_history(app);
 }
 
 /// Type Options: anti-aliasing and orientation of the whole layer (the Type menu's commands).

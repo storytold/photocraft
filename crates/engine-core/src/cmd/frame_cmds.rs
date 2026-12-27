@@ -70,6 +70,16 @@ fn check_lock(doc: &Document, id: LayerId) -> Result<()> {
     let locks = doc.effective_locks(id);
     if locks.all || locks.position { Err(bad("the frame or its containing group is locked")) } else { Ok(()) }
 }
+/// Whether a lock keeps layer `id` out of a new frame, as measured in the reference (#33938): its
+/// own position lock doesn't when it is a pixel layer or smart object. The kinds and the group
+/// position lock that weren't measured still do.
+pub fn locked_out_of_new_frame(doc: &Document, id: LayerId) -> bool {
+    let Some(path) = doc.path_of(id) else { return false };
+    let locks = doc.locks_at(&path);
+    let image = doc.layer_at(&path).is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)));
+    let position = if image { path.split_last().is_some_and(|(_, parent)| doc.locks_at(parent).position) } else { locks.position };
+    locks.all || position
+}
 /// The largest corner radius a frame takes, in pixels (#13875).
 pub const MAX_FRAME_RADIUS: f64 = 150_000.0;
 
@@ -205,7 +215,9 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
         let child = match content {
             None => None,
             Some(id) => {
-                check_lock(doc, id)?;
+                if locked_out_of_new_frame(doc, id) {
+                    return Err(bad("the layer or its containing group is locked"));
+                }
                 let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
                 if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
                     || doc.is_background(id)
@@ -216,6 +228,10 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
                     return Err(bad("that layer is already a frame's image"));
                 }
                 let mut child = if matches!(l.content, LayerContent::Smart(_)) { l.clone() } else { crate::smart_cmds::layer_to_smart(doc, l)? };
+                if matches!(l.content, LayerContent::Raster(_)) {
+                    // A framed pixel layer loses its locks; a smart object keeps them (#33938).
+                    child.locks = Default::default();
+                }
                 child.id = id;
                 Some(child)
             }
@@ -288,7 +304,7 @@ fn from_layers_source(s: &Session, p: &Value) -> Result<(Option<(LayerId, bool)>
     let bounds = ids
         .iter()
         .filter_map(|id| st.doc.layer(*id))
-        .map(|l| crate::transform_cmds::content_frame(&st.doc, l))
+        .map(|l| crate::transform_cmds::shown_frame(&st.doc, l))
         .reduce(|a, b| a.union(&b))
         .filter(|b| !b.is_empty())
         .unwrap_or(st.doc.bounds());
@@ -485,16 +501,25 @@ fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
 fn step_unchanged(st: &crate::DocState) -> bool {
     st.history.current_label() == SET_FRAME_STROKE && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
 }
+/// The outline Convert to Frame clips with: a shape's path or the type's glyphs.
+fn outline(doc: &Document, layer: &Layer) -> Option<Path> {
+    match &layer.content {
+        LayerContent::Shape(sh) => Some(sh.path.clone()),
+        LayerContent::Text(t) => Some(crate::type_extra_cmds::text_path(doc, t)),
+        _ => None,
+    }
+}
+/// The width and height Convert to Frame gives `layer` when it is sent no size.
+pub fn convert_size(doc: &Document, layer: &Layer) -> Option<(f64, f64)> {
+    let (_, t) = normalized(&outline(doc, layer)?).ok()?;
+    Some((t.m[0], t.m[3]))
+}
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::vector_cmds::layer_id(s, p)?;
     s.edit("Convert to Frame", |doc, active| {
         check_lock(doc, id)?;
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        let outline = match &l.content {
-            LayerContent::Shape(sh) => sh.path.clone(),
-            LayerContent::Text(t) => crate::type_extra_cmds::text_path(doc, t),
-            _ => return Err(bad("select a shape or type layer")),
-        };
+        let outline = outline(doc, l).ok_or_else(|| bad("select a shape or type layer"))?;
         let (path, transform) = normalized(&outline)?;
         let mut f = Frame { path, transform, stroke: None };
         if p.get("width").is_some() || p.get("height").is_some() {
@@ -606,9 +631,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     // Transparent margins belong to the image. Reading the Smart Object's source canvas
     // keeps repeated fitting from zooming an image in on its painted pixels each time.
     let smart_source = match &child.content {
-        LayerContent::Smart(smart) if smart.warp.is_none() && smart.perspective.is_none() => {
-            crate::smart_cmds::source_box(&st.doc, smart).map(|bounds| (smart, bounds))
-        }
+        LayerContent::Smart(smart) if smart.warp.is_none() && smart.perspective.is_none() => crate::smart_cmds::pixel_transform_and_box(&st.doc, smart),
         _ => None,
     };
     // A selected portion of a raster layer already has its own transform semantics.
@@ -619,7 +642,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
                 let b = crate::transform_cmds::whole_layer_bounds(&st.doc, child);
                 ([b.x0, b.y0, b.x1, b.y1].map(f64::from), None)
             },
-            |(smart, bounds)| (bounds, Some(smart.transform)),
+            |(pose, bounds)| (bounds, Some(pose)),
         );
         let child_id = child.id;
         return fit_rectangular_image(s, mode, id, child_id, &f, bounds, source_pose);
@@ -627,20 +650,20 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
     if mode == Some("centerContent") {
         return Err(bad("centerContent requires an image in a rectangle frame"));
     }
-    if let Some((smart, [x0, y0, x1, y1])) = smart_source {
+    if let Some((pose, [x0, y0, x1, y1])) = smart_source {
         let (w, h) = (x1 - x0, y1 - y0);
         if w <= 0.0 || h <= 0.0 {
             return Err(bad("the frame image has no canvas"));
         }
         match mode {
             Some("frameToContent") => {
-                let transform = smart.transform.mul(&Affine { m: [w, 0.0, 0.0, h, x0, y0] });
+                let transform = pose.mul(&Affine { m: [w, 0.0, 0.0, h, x0, y0] });
                 return set(s, &json!({"layer":id.0,"transform":transform.m}));
             }
             Some("contentToFrame") => {
                 let transform = proportional_pose(&f, x0, y0, w, h);
                 let child_id = child.id;
-                let relative = transform.mul(&smart.transform.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?);
+                let relative = transform.mul(&pose.inverse().ok_or_else(|| bad("the frame image has a degenerate transform"))?);
                 // The same path as `edit.transform`, so the image's linked masks and Smart Filter
                 // mask move with it.
                 return s.edit("Fit Content to Frame", |doc, _| {
@@ -651,7 +674,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad("mode must be contentToFrame or frameToContent")),
         }
     }
-    let b = crate::transform_cmds::content_frame(&st.doc, child);
+    let b = crate::transform_cmds::shown_frame(&st.doc, child);
     if b.is_empty() {
         return Err(bad("the frame content is empty"));
     }
