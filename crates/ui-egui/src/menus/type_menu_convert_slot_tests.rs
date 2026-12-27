@@ -277,9 +277,11 @@ fn a_pending_crop_greys_the_convert_slot() {
     a.ui.tool = crate::state::Tool::Crop;
     a.ui.extras.snap = false;
     crate::canvas::testing::frame(&mut a);
+    // Draws a frame from inside the default one. A handle drag moves the view with the frame, so its release at the same
+    // document point would be back at the press on screen.
     for e in [
-        ToolEvent::Move { x: 5.0, y: 5.0, pressure: 1.0 },
-        ToolEvent::Down { x: 5.0, y: 5.0, pressure: 1.0 },
+        ToolEvent::Move { x: 20.0, y: 15.0, pressure: 1.0 },
+        ToolEvent::Down { x: 20.0, y: 15.0, pressure: 1.0 },
         ToolEvent::Move { x: 40.0, y: 30.0, pressure: 1.0 },
         ToolEvent::Up { x: 40.0, y: 30.0 },
     ] {
