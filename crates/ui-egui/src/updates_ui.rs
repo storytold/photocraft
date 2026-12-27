@@ -435,6 +435,7 @@ mod tests {
         let started = call(&mut app, "ui.menu.invoke", serde_json::json!({"command": "help.checkForUpdates"}));
         assert_eq!(started["ok"], true, "{started}");
         assert_eq!(started["result"]["supported"], true);
+        assert_eq!(call(&mut app, "ui.inspect", serde_json::json!({}))["result"]["updates"]["supported"], true, "with a checker, as updates.status says");
         show(&mut app, &ctx);
         assert!(app.dialog_open(), "UpdateCheckDialog opens on the next pass");
 
