@@ -143,9 +143,10 @@ fn an_edit_previews_and_changes_only_the_carets_paragraph() {
     assert_eq!(shown(&mut app), None);
     ok(&mut app, dialog);
     assert_eq!((history(&app).0, stored(&app, id)), (before, untouched));
+    assert!(app.ui.status_error, "the refusal is reported");
 
     let dialog = open_dialog(&mut app);
-    assert_eq!(word(&app, dialog), [80.0, 100.0, 133.0], "the cancelled values are gone");
+    assert_eq!(word(&app, dialog), [80.0, 100.0, 133.0], "the refused values are gone");
     set(&mut app, dialog, WORD[1], 120).unwrap();
     ok(&mut app, dialog);
     assert_eq!(stored(&app, id), changed);
@@ -163,10 +164,26 @@ fn without_a_type_layer_it_sets_the_next_types_values() {
     ok(&mut app, id);
     assert_eq!(history(&app), before, "no history state");
 
+    // A type layer made active under the open dialog is not what it was opened on: OK changes neither.
+    let id = open_dialog(&mut app);
+    set(&mut app, id, WORD[1], 90).unwrap();
+    let layer = text(&mut app);
+    let untouched = stored(&app, layer);
+    ok(&mut app, id);
+    assert_eq!((app.ui.status_error, stored(&app, layer)), (true, untouched));
+    app.run("layer.delete", json!({"layer": layer.0})).unwrap();
+
     let id = open_dialog(&mut app);
     assert_eq!((word(&app, id), fields(&app, id).number(AUTO_LEADING)), ([80.0, 120.0, 133.0], Some(170.0)), "it opens on them again");
     let new = defaults::default_style_params(&app, &app.ui.tool_options);
     assert_eq!((&new["wordSpacing"]["desired"], &new[AUTO_LEADING]), (&json!(120.0), &json!(170.0)));
+}
+
+#[test]
+fn auto_leading_past_the_dialogs_limit_is_left_out_of_ok() {
+    let style = ParagraphStyle { auto_leading: 6.0, ..Default::default() };
+    let stored = stored_values(&[style]);
+    assert!(!props(&fields_of(&stored), &Value::Object(stored.clone())).contains_key(AUTO_LEADING));
 }
 
 /// What the alert `id` says.

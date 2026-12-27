@@ -4,10 +4,10 @@
 //! in one history state; without a type layer to the Type tool's own options, which new text takes.
 //!
 //! The nine grid fields open on the first paragraph's values, as in the reference application. Auto leading that
-//! differs between the paragraphs shows blank, and left blank it stays as it is per paragraph. Of several type layers
-//! the dialog shows one, and OK gives its values to all. Preview works while text is edited: the canvas shows the
-//! paragraphs with the dialog's values and the document stays as it is until OK. With only layers selected, and in a
-//! Type Mask, it is greyed.
+//! differs between the paragraphs or is past 500 % shows blank, and left blank it stays as it is per paragraph. Of
+//! several type layers the dialog shows one, and OK gives its values to all. Preview works while text is edited: the
+//! canvas shows the paragraphs with the dialog's values and the document stays as it is until OK. With only layers
+//! selected, and in a Type Mask, it is greyed.
 
 use craft::behavior::{ColumnWidth, EditEvent, NumberCodec};
 use craft::ui::choice::Checkbox;
@@ -314,7 +314,7 @@ fn stored_values(paragraphs: &[ParagraphStyle]) -> Map<String, Value> {
     stored
 }
 
-/// The dialog's values for `stored`: whole percents, and a blank auto leading where the paragraphs differ.
+/// The dialog's values for `stored`: whole percents, and a blank auto leading where `stored` has none.
 fn fields_of(stored: &Map<String, Value>) -> DialogFields {
     let mut fields = DialogFields::new();
     for (key, value) in stored {
@@ -389,7 +389,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let captured = params::captured(app, &result.key);
     if !still_there(app, &captured) {
-        alerts::report_error(app, "the text the dialog was opened on is no longer the one being worked on");
+        alerts::report_error(app, "the text or selection the dialog was opened on has changed");
         return;
     }
     let props = props(&result.fields, captured.get("stored").unwrap_or(&Value::Null));
@@ -412,14 +412,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
 }
 
 /// Whether the text the dialog was opened on is still the one worked on. Automation can show another document, end the
-/// edit or move its caret while the dialog is open.
+/// edit, move its caret or select other layers while the dialog is open.
 fn still_there(app: &PhotocraftApp, captured: &Value) -> bool {
-    let aimed = captured.get("target");
-    document(captured) == app.session.active().map(|st| st.doc.id)
-        && match app.ui.text_edit {
-            Some(_) => aimed == Some(&target(app)),
-            None => aimed.and_then(|target| target.get("coalesce")).is_none(),
-        }
+    document(captured) == app.session.active().map(|st| st.doc.id) && captured.get("target") == Some(&target(app))
 }
 
 /// After a pass of the dialogs: opens the alert a field left, and keeps the canvas on the open dialog's values while
