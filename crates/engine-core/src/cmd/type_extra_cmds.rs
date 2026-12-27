@@ -2260,7 +2260,7 @@ fn plan_load(s: &Session, p: &Value) -> Result<Planned> {
 
 /// Whether the styles of `accepted` can be added to the active document and to every stored state
 /// [`add_styles_outside_history`] changes: an error when one of them has no free style id.
-fn check_ids_free(s: &Session, accepted: &TextStyles) -> Result<()> {
+pub fn check_ids_free(s: &Session, accepted: &TextStyles) -> Result<()> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let stored = st.history.documents().chain(st.type_steps.documents()).chain(crate::action_history::documents(s, st.doc.id));
     for styles in std::iter::once(&st.doc.text_styles).chain(stored.map(|doc| &doc.text_styles)) {
