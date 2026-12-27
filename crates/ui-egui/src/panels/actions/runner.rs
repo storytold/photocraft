@@ -290,6 +290,14 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         form.set_field("center", FieldValue::Point(center));
     }
+    // The Bitmap dialog has no row for the grain seed a Diffusion Dither step can name: its preview and OK keep it.
+    if id == crate::bitmap_dialog::COMMAND
+        && values.get("method").and_then(Value::as_str).unwrap_or("diffusion") == "diffusion"
+        && let Some(seed) = values.get("seed").and_then(Value::as_f64)
+        && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+    {
+        form.set_field("seed", FieldValue::Number(seed));
+    }
     Ok(dialog)
 }
 

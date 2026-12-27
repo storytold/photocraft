@@ -1426,7 +1426,7 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
         ("filter.gallery.graphicPen", json!({})),
         ("filter.gallery.stainedGlass", json!({"cellSize": 10})),
         ("image.mode.indexedColor", json!({"colors": 16})),
-        ("image.mode.bitmap", json!({"method": "diffusion"})),
+        ("image.mode.bitmap", json!({"method": "diffusion", "seed": 37})),
     ] {
         let doc = if cmd == "image.mode.bitmap" { &gray } else { &doc };
         let bg = doc.layers[0].id;
