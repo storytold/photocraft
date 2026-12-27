@@ -1690,8 +1690,13 @@ fn open_as(
                 fields.remove(key);
             }
             // A step on the text being edited stays part of that edit, so cancelling the edit takes it back too.
-            let edited = app.session.edited_text_layer.map(|id| id.0);
-            if edited.is_none() || own.get("layer").and_then(Value::as_u64) != edited {
+            let active = app.session.active().and_then(|st| st.active_layer);
+            let on_edited = app.session.edited_text_layer.is_some_and(|edited| match (own.get("layer"), own.get("layers")) {
+                (Some(layer), _) => *layer == json!(edited.0),
+                (None, Some(layers)) => *layers == json!([edited.0]),
+                (None, None) => active == Some(edited),
+            });
+            if !on_edited {
                 fields.remove("coalesce");
             }
             overlay(&params, &own, &mut fields);

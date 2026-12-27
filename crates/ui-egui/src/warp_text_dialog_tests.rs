@@ -353,20 +353,20 @@ fn a_played_step_on_the_edited_text_previews_and_stays_in_the_edit() {
         step.as_object_mut().unwrap().extend(target.as_object().unwrap().clone());
         let shown = crate::filter_dialog::preview_document(&doc, Some(layer), "type.warpText", &step, 1).expect("a preview");
         assert!(warp_of(&shown, layer).is_some(), "{target}");
+
+        let name = target.to_string();
+        let mut action = Action::new(&name, vec![ActionStep::new("type.warpText", step)]);
+        action.dialogs.insert(0);
+        app.session.actions_mut().list.push(action).unwrap();
+        let ctx = app.ctx().clone();
+        crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+        app.run("actions.play", json!({"action": name})).unwrap();
+        let id = app.framework.dialogs.stack().top().expect("the step's editor");
+        confirm(&mut app, id);
+        assert!(warp(&app).is_some(), "{target}");
+        crate::type_tool::cancel(&mut app);
+        assert_eq!(warp(&app), None, "{target}");
     }
-    let ctx = app.ctx().clone();
-    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
-    let session = app.ui.text_edit.as_ref().unwrap().session.clone();
-    let mut step = flag();
-    step["layer"] = json!(layer.0);
-    let mut action = Action::new("Edited", vec![ActionStep::new("type.warpText", step)]);
-    action.dialogs.insert(0);
-    app.session.actions_mut().list.push(action).unwrap();
-    app.run("actions.play", json!({"action": "Edited"})).unwrap();
-    let id = app.framework.dialogs.stack().top().expect("the step's editor");
-    confirm(&mut app, id);
-    assert!(warp(&app).is_some());
-    assert_eq!(app.session.active().unwrap().coalesce.as_deref(), Some(session.as_str()), "a state of the edit");
 }
 
 /// #32434: the status line shows the refusal in the interface language, also as a played step's failure.
