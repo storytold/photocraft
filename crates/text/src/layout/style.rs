@@ -257,16 +257,47 @@ pub(super) fn first_ascent(line: &parley::Line<'_, RunBrush>) -> Option<f32> {
     best
 }
 
+/// The type size of a resolved style in points: superscript and subscript are resolved to the size
+/// they are drawn at.
+pub(super) fn type_size(st: &CharStyle) -> f32 {
+    if st.baseline == FontBaseline::Normal { st.size_pt } else { st.size_pt / SCRIPT_SIZE }
+}
+
+/// The top of a line without a font to ask, in ems above the baseline.
+pub(super) const DEFAULT_TOP_EM: f32 = 0.88;
+
+/// How far above `line`'s baseline Top-to-Top leading takes its top to be: the greatest
+/// [`em_top`] of its runs. Measured on the reference application (#31473): the letters, baseline
+/// shift, vertical scale, small capitals and superscript don't count, so each run counts at its
+/// type size, not the size it is drawn at. `None` for a line without runs.
+pub(super) fn leading_top(line: &parley::Line<'_, RunBrush>, styles: &[CharStyle], k: f32) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for item in line.items() {
+        let parley::PositionedLayoutItem::GlyphRun(gr) = item else { continue };
+        let Some(st) = styles.get(gr.style().brush.0 as usize) else { continue };
+        let size = type_size(st) * k;
+        let run = gr.run();
+        let fd = run.font();
+        let coords: Vec<skrifa::instance::NormalizedCoord> = run.normalized_coords().iter().map(|&c| skrifa::instance::NormalizedCoord::from_bits(c)).collect();
+        let top = skrifa::FontRef::from_index(fd.data.as_ref(), fd.index).map_or(size * DEFAULT_TOP_EM, |font| em_top(&font, &coords, size));
+        best = Some(best.map_or(top, |b: f32| b.max(top)));
+    }
+    best
+}
+
+/// The top of an em box of `size` px centred on the font's capitals, above the baseline: half the
+/// em plus half the capital height the font states, or [`DEFAULT_TOP_EM`] when it states none.
+fn em_top(font: &skrifa::FontRef<'_>, coords: &[skrifa::instance::NormalizedCoord], size: f32) -> f32 {
+    use skrifa::MetadataProvider;
+    let m = font.metrics(skrifa::instance::Size::new(size), skrifa::instance::LocationRef::new(coords));
+    m.cap_height.filter(|cap| *cap > 0.0).map_or(size * DEFAULT_TOP_EM, |cap| (size + cap) / 2.0)
+}
+
 /// What a font of `size` px takes up above the first baseline of box text: the height of its 'd'.
-/// Measured on the reference application (#27108): a font without a 'd' takes half its em plus half
-/// the capital height it states (an em box centred on the capitals), or 0.88 em when it states none.
+/// Measured on the reference application (#27108): a font without a 'd' takes its [`em_top`].
 /// Its other metrics and its glyphs don't count.
 fn first_line_height(font: &skrifa::FontRef<'_>, coords: &[skrifa::instance::NormalizedCoord], size: f32) -> f32 {
-    use skrifa::MetadataProvider;
-    d_height(font, coords, size).unwrap_or_else(|| {
-        let m = font.metrics(skrifa::instance::Size::new(size), skrifa::instance::LocationRef::new(coords));
-        m.cap_height.filter(|cap| *cap > 0.0).map_or(size * 0.88, |cap| (size + cap) / 2.0)
-    })
+    d_height(font, coords, size).unwrap_or_else(|| em_top(font, coords, size))
 }
 
 /// The height of the ascenders ('d') of a font at `size` px.

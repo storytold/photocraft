@@ -183,6 +183,32 @@ pub(super) fn edited_object(object: &E, text: &str) -> Option<E> {
     Some(object)
 }
 
+/// The leading type of a paragraph run of a `Txt2` text model, 1 for Top-to-Top; `None` when its
+/// settings don't name one.
+pub(super) fn leading_type_of(run: &E) -> Option<i64> {
+    Some(i64::from(run.path(&["0", "0", "5", "8"])?.as_f64() == Some(1.0)))
+}
+
+/// The leading type each paragraph of `text` (`\r` breaks) has in the paragraph runs of the `Txt2`
+/// text model `model`; `None` for one whose run does not say.
+pub(super) fn txt2_leading_types(model: &E, text: &str) -> Vec<Option<i64>> {
+    let runs = model.path(&["5", "0"]).and_then(E::as_array).unwrap_or(&[]);
+    let mut ends = runs.iter().scan(0usize, |end, r| {
+        *end = end.saturating_add(r.get("1").and_then(E::as_i64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
+        Some((*end, leading_type_of(r)))
+    });
+    let (mut current, mut at) = (ends.next(), 0usize);
+    text.split_inclusive('\r')
+        .map(|p| {
+            while current.is_some_and(|(end, _)| end <= at) {
+                current = ends.next();
+            }
+            at += p.encode_utf16().count();
+            current.and_then(|(_, value)| value)
+        })
+        .collect()
+}
+
 /// The older Photoshop's `Txt2` text object `object` (`<< /Model << /Text … /ParagraphRun … >>
 /// /View … >>`) for the changed engine text `text` (`\r` breaks, trailing `\r`): the model's text
 /// replaced and every run array of the model refitted the way [`edited_object`] refits the
