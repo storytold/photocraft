@@ -7,7 +7,8 @@
 use std::collections::HashSet;
 
 use photocraft_algo::selection as sel;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartSource};
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartObject, SmartSource};
 use photocraft_geom::Rect;
 use photocraft_raster::{from_rgba_into, to_rgba};
 use serde_json::{Value, json};
@@ -1007,6 +1008,12 @@ enum LastLayer {
     Keep,
 }
 
+/// Whether [`LastLayer::Keep`] applies to the document: not to 32-bit, Lab and Indexed documents nor to documents
+/// with artboards, which keep the [`LastLayer::Refuse`] behaviour (#30025).
+fn keeps_last_layer(doc: &Document) -> bool {
+    doc.depth != SampleType::F32 && !matches!(doc.mode, ColorMode::Lab | ColorMode::Indexed) && !doc.has_artboards()
+}
+
 /// With [`LastLayer::Keep`]: when `doomed` covers every top-level layer, the topmost one is spared.
 fn spare_last(doc: &Document, doomed: &mut Vec<LayerId>) {
     if !doc.layers.is_empty()
@@ -1020,6 +1027,11 @@ fn spare_last(doc: &Document, doomed: &mut Vec<LayerId>) {
 /// Remove every layer `find` names (whole subtrees), keeping at least one layer. When no active layer is left
 /// `next` becomes active, or the top layer when that is `None` or gone too.
 fn delete_where(s: &mut Session, label: &str, find: fn(&Document) -> Vec<LayerId>, last: LastLayer, next: Option<LayerId>) -> Result<Value> {
+    // 32-bit, Lab and Indexed documents and documents with artboards keep today's last-layer rule.
+    let last = match s.active() {
+        Some(st) if last == LastLayer::Keep && !keeps_last_layer(&st.doc) => LastLayer::Refuse,
+        _ => last,
+    };
     if last == LastLayer::Keep
         && let Some(st) = s.active()
     {
@@ -1099,8 +1111,15 @@ fn has_nothing(l: &Layer) -> bool {
     match &l.content {
         LayerContent::Raster(s) => s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
         LayerContent::Group(g) => g.children.iter().all(has_nothing),
+        LayerContent::Smart(so) => has_no_render(so),
         _ => false,
     }
+}
+
+/// An embedded smart object whose render has no pixels (#30024). No render at all is "unknown", and linked
+/// objects and ones with smart filters keep today's behaviour.
+fn has_no_render(so: &SmartObject) -> bool {
+    matches!(so.source, SmartSource::Embedded { .. }) && so.smart_filters.is_empty() && so.cache.as_ref().is_some_and(|c| c.content_bounds().is_empty())
 }
 
 /// Nothing in the layer, and no Lock All that keeps it (#30018). A group without any layer goes even when locked.
@@ -1108,14 +1127,7 @@ fn is_empty_layer(l: &Layer) -> bool {
     match &l.content {
         LayerContent::Raster(s) => !l.locks.all && s.content_bounds().is_empty() && l.mask.is_none() && l.effects.items.is_empty(),
         LayerContent::Group(g) => g.children.is_empty() || (!l.locks.all && g.children.iter().all(is_empty_layer)),
-        // An embedded smart object whose render has no pixels (#30024). No render at all is "unknown", and linked
-        // objects and ones with smart filters keep today's behaviour.
-        LayerContent::Smart(so) => {
-            !l.locks.all
-                && matches!(so.source, SmartSource::Embedded { .. })
-                && so.smart_filters.is_empty()
-                && so.cache.as_ref().is_some_and(|c| c.content_bounds().is_empty())
-        }
+        LayerContent::Smart(so) => !l.locks.all && has_no_render(so),
         _ => false,
     }
 }

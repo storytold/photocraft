@@ -156,3 +156,41 @@ fn delete_hidden_layers_still_refuses_when_every_layer_is_hidden() {
     assert_eq!(count(&s), 1);
     assert_eq!(past(&s), before);
 }
+
+#[test]
+fn a_32_bit_or_lab_document_keeps_refusing_when_every_layer_is_empty() {
+    for (mode, depth) in [("rgb", 32), ("lab", 8)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
+        let before = (count(&s), past(&s));
+        let err = s.execute(DELETE_EMPTY, json!({})).unwrap_err().to_string();
+        assert!(err.contains("a document must keep at least one layer"), "{mode} {depth}: {err}");
+        assert_eq!((count(&s), past(&s)), before, "{mode} {depth}");
+    }
+}
+
+#[test]
+fn a_lone_locked_empty_embedded_smart_object_changes_nothing_and_adds_no_history_state() {
+    use photocraft_doc::{Layer, LayerContent, SmartObject, SmartSource};
+    use photocraft_geom::Affine;
+    use photocraft_raster::Surface;
+
+    let (mut s, ids) = transparent(&["only"]);
+    only_roots(&mut s, &ids);
+    let fmt = s.active().unwrap().doc.layers[0].surface().unwrap().format();
+    let source = SmartSource::Embedded { file_name: "contents.png".into(), bytes: std::sync::Arc::new(vec![0]) };
+    let mut layer = Layer::new("smart", LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, Some(Surface::new(fmt)))));
+    layer.locks.all = true;
+    let id = layer.id;
+    s.edit("test setup", |doc, _| {
+        doc.layers.clear();
+        doc.layers.push(layer);
+        Ok(())
+    })
+    .unwrap();
+    let before = past(&s);
+    let r = s.execute(DELETE_EMPTY, json!({})).unwrap();
+    assert_eq!(r["deleted"], 0);
+    assert!(has(&s, id));
+    assert_eq!(past(&s), before);
+}
