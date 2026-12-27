@@ -34,6 +34,21 @@ pub(crate) fn harness(s: Session) -> H {
     h
 }
 
+/// The Layers panel alone on `s`, 600 x 800, for tests that look only at its rows and controls: far cheaper than
+/// [`harness`], but no menu, dock, canvas or shortcut is there, and no frame settles the filter's selection.
+pub(crate) fn panel_harness(s: Session) -> H {
+    let app = PhotocraftApp::new(s, crate::Services::default());
+    PhotocraftApp::setup_context(app.ctx(), Default::default());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(600.0, 800.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(64)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::region_versions::show_panel(app, ui, "layers"), app);
+    h.run_steps(4);
+    h
+}
+
 /// The real window on a 64 x 64 document with a Background and a layer at 70 % opacity and fill,
 /// that layer active, and the Move tool, for the Layers panel's Opacity and Fill fields.
 pub(crate) fn opacity_fill_harness() -> H {
