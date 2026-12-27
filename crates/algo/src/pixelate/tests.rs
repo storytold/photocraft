@@ -77,7 +77,7 @@ fn halftone_cache_matches_scalar_screen_angles_radii_and_models() {
             for pattern in 0..5 {
                 let src = fixture(ctx.bounds, &ctx, pattern);
                 for (i, radius) in [1.0, 2.0, 3.75, 8.0, 64.0].into_iter().enumerate() {
-                    let angles = if (i + pattern as usize) % 2 == 0 { [108.0, 162.0, 90.0, 45.0] } else { [0.0, -17.5, 359.99, 720.0] };
+                    let angles = if (i + pattern as usize).is_multiple_of(2) { [108.0, 162.0, 90.0, 45.0] } else { [0.0, -17.5, 359.99, 720.0] };
                     assert_bits(&color_halftone(&src, out, &ctx, radius, angles), &reference::halftone(&src, out, &ctx, radius, angles));
                 }
             }
@@ -190,8 +190,8 @@ fn cell_filters_match_scalar_models_edges_and_fractional_cells() {
             for pattern in 0..5 {
                 for halo in [0, 7] {
                     let src = fixture(bounds.inflate(halo), &ctx, pattern);
-                    let seed = if (pattern as usize + mi) % 2 == 0 { 0 } else { u32::MAX };
-                    let bg = if (pattern as usize + ai + halo as usize) % 2 == 0 { [1.0; 4] } else { [0.1, 0.8, 0.4, 0.25] };
+                    let seed = if (pattern as usize + mi).is_multiple_of(2) { 0 } else { u32::MAX };
+                    let bg = if (pattern as usize + ai + halo as usize).is_multiple_of(2) { [1.0; 4] } else { [0.1, 0.8, 0.4, 0.25] };
                     for out in [bounds, Rect::new(-23, -15, 37, 31), Rect::new(-7, 2, 18, 13)] {
                         // Retain every mode/alpha pair and all four cell sizes for each mode.
                         for (ci, cell) in [2.0, 3.75, 10.0, 300.0].into_iter().enumerate() {
