@@ -1070,6 +1070,9 @@ impl PhotocraftApp {
         vector_ui::cancel_stale(self);
         // Object Selection's analysis put aside by an Adjustment Brush hover goes with its document (#17619).
         crate::object_finder::drop_stale_kept(self);
+        // Before anything draws, each document has its own Snap To targets and Pattern Preview, also one reopened under a
+        // closed one's id (#19610, #32397).
+        crate::view_cmds::sync_snap_to(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
         // Tracked sources identify open instances even when close/reopen preserves the document ID.
         let documents = self.session.documents();

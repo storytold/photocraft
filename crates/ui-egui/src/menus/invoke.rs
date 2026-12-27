@@ -1781,6 +1781,9 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
                 id.strip_prefix(DOCUMENT_ITEM).ok_or("no such document")?.parse::<usize>().ok().filter(|index| *index < count).ok_or("no such document")?;
             let before = crate::view_cmds::BeforeActivation::capture(app);
             app.session.set_active(next);
+            // A file opened next, with no frame in between, starts with this document's Snap To targets and Pattern
+            // Preview (#19610, #32397).
+            crate::view_cmds::sync_snap_to(app);
             crate::view_cmds::limit_activated_tab(app, &before);
             crate::canvas::document_windows::request_raise(app, ctx, true);
             app.jobs.focus = None;

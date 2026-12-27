@@ -64,3 +64,34 @@ fn turning_it_on_leaves_the_tile_bounds_of_other_documents_alone() {
     menu(&mut app, "window.document.1");
     assert_eq!(checked(&app, TILE_BOUNDS), Some(false));
 }
+
+/// No frame runs between the steps, as when a script clicks a document's Window entry and opens a file next.
+#[test]
+fn a_document_opened_right_after_a_switch_starts_with_the_document_switched_to() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    new_document(&mut app);
+    menu(&mut app, PATTERN_PREVIEW);
+    new_document(&mut app);
+    menu(&mut app, PATTERN_PREVIEW);
+    menu(&mut app, "window.document.0");
+    app.session.add_document(
+        photocraft_doc::Document::new("opened", photocraft_geom::Size::new(8, 8), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8),
+        None,
+    );
+    app.sync_views();
+    assert_eq!(shown(&app), [true, false, true]);
+}
+
+#[test]
+fn a_document_reopened_under_a_closed_ones_id_starts_with_the_active_documents() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    new_document(&mut app);
+    menu(&mut app, PATTERN_PREVIEW);
+    new_document(&mut app);
+    menu(&mut app, PATTERN_PREVIEW);
+    let copy = (*app.session.documents()[0].doc).clone();
+    drop(app.session.close(0));
+    app.session.add_document(copy, None);
+    app.sync_views();
+    assert_eq!(shown(&app), [false, false]);
+}

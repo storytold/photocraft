@@ -143,9 +143,10 @@ pub struct ViewOptions {
     /// The active document's View › Pattern Preview; the last one's when no document is open. Like [`Self::snap_to`] it
     /// belongs to the document [`Self::snap_to_doc`] names, and a new document starts with it (#32397).
     pub pattern_preview: bool,
-    /// Pattern Preview of the other open documents, by document id.
+    /// Pattern Preview of the other open documents, by document id, each with the tracked source of the opening it was
+    /// set in ([`DocInstance`]): a document reopened under its id doesn't take it.
     #[serde(skip)]
-    pub pattern_preview_docs: BTreeMap<u64, bool>,
+    pub pattern_preview_docs: BTreeMap<u64, (u64, bool)>,
     /// The documents whose View › Show › Pattern Preview Tile Bounds is unchecked; every other document shows it
     /// while Pattern Preview is on. Turning Pattern Preview on checks it for that document again (#18315). A closed
     /// document's entry goes in `sync_views`.
@@ -211,7 +212,7 @@ impl ViewOptions {
     /// which a new document starts with.
     pub(crate) fn pattern_preview_of(&self, doc: Option<DocId>) -> bool {
         match doc {
-            Some(doc) if self.snap_to_doc != Some(doc) => self.pattern_preview_docs.get(&doc.0).copied().unwrap_or(self.pattern_preview),
+            Some(doc) if self.snap_to_doc != Some(doc) => self.pattern_preview_docs.get(&doc.0).map_or(self.pattern_preview, |(_, on)| *on),
             _ => self.pattern_preview,
         }
     }
@@ -267,13 +268,19 @@ pub(crate) fn pattern_preview_on(app: &PhotocraftApp) -> bool {
 pub(crate) fn sync_snap_to(app: &mut PhotocraftApp) {
     let Some(doc) = active_doc(app) else { return };
     let open: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    let sources: BTreeMap<u64, u64> = app.session.documents().iter().map(|st| (st.doc.id.0, st.source())).collect();
     let v = &mut app.ui.view;
+    v.pattern_preview_docs.retain(|d, (source, _)| sources.get(d) == Some(source));
     // A document opened but not yet active (several files opened together) takes the targets held
     // now, so a later change to the active document's targets does not reach it.
     for d in &open {
         if v.snap_to_doc != Some(*d) {
             v.snap_to_docs.entry(*d).or_insert(v.snap_to);
-            v.pattern_preview_docs.entry(d.0).or_insert(v.pattern_preview);
+        }
+    }
+    for (d, source) in &sources {
+        if v.snap_to_doc != Some(DocId(*d)) {
+            v.pattern_preview_docs.entry(*d).or_insert((*source, v.pattern_preview));
         }
     }
     if v.snap_to_doc != Some(doc) {
@@ -281,14 +288,16 @@ pub(crate) fn sync_snap_to(app: &mut PhotocraftApp) {
         let pattern_now = v.pattern_preview_of(Some(doc));
         if let Some(prev) = v.snap_to_doc {
             v.snap_to_docs.insert(prev, v.snap_to);
-            v.pattern_preview_docs.insert(prev.0, v.pattern_preview);
+            if let Some(source) = sources.get(&prev.0) {
+                v.pattern_preview_docs.insert(prev.0, (*source, v.pattern_preview));
+            }
         }
         v.snap_to = now;
         v.pattern_preview = pattern_now;
         v.snap_to_doc = Some(doc);
     }
     v.snap_to_docs.retain(|d, _| *d != doc && open.contains(d));
-    v.pattern_preview_docs.retain(|d, _| *d != doc.0 && open.contains(&DocId(*d)));
+    v.pattern_preview_docs.remove(&doc.0);
 }
 
 /// Run a View, Window or Type item ([`dispatch::invoke`]) on the active document's Snap To targets.
