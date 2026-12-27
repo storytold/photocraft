@@ -1140,6 +1140,25 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     build_txt2_counting(objects, previous, dpi).map(|(block, _)| block)
 }
 
+/// Gives each empty slot of a PhotoCraft-native block the object of an empty text. It is the slot of a deleted layer,
+/// whose number no layer has now, and the reference can refuse a block with an empty slot (#29964). More than
+/// [`MAX_FILLED_SLOTS`] of them are a crafted file's, and stay empty.
+fn fill_empty_slots(slots: &mut [E], fonts: &mut Vec<E>, dpi: f32) -> Result<(), Txt2Error> {
+    let empty = |slot: &E| matches!(slot, E::Dict(items) if items.is_empty());
+    if slots.iter().filter(|s| empty(s)).count() > MAX_FILLED_SLOTS {
+        return Ok(());
+    }
+    let blank = TextLayer::default();
+    for (at, slot) in slots.iter_mut().enumerate().filter(|(_, s)| empty(s)) {
+        let mut object = fresh_text_object(at, "\r", &blank, dpi);
+        if let (Some(model), Some(runs)) = (object.get_mut("0"), txt2_style_runs(&blank, &minimal_txt2_style_run(), fonts, dpi, true)?) {
+            model.set("6", E::Dict(vec![("0".into(), E::Array(runs))]));
+        }
+        *slot = object;
+    }
+    Ok(())
+}
+
 /// [`build_txt2_at`], and the number of layers whose hyphenation settings the block could not take
 /// ([`Txt2Error::ParagraphRunTooLarge`]): their objects are written without those settings, the
 /// other layers' as usual, so one layer's refusal never costs another its object (Optical
@@ -1328,18 +1347,8 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
             *slot = object;
         }
     }
-    // The slot of a deleted layer, whose number no layer has now, gets the object of an empty text: the reference can
-    // refuse a block with an empty slot (#29964). Many such slots are a crafted file's, and stay empty.
-    let empty = |slot: &E| matches!(slot, E::Dict(items) if items.is_empty());
-    if native && slots.iter().filter(|s| empty(s)).count() <= MAX_FILLED_SLOTS {
-        let blank = TextLayer::default();
-        for (at, slot) in slots.iter_mut().enumerate().filter(|(_, s)| empty(s)) {
-            let mut object = fresh_text_object(at, "\r", &blank, dpi);
-            if let (Some(model), Some(runs)) = (object.get_mut("0"), txt2_style_runs(&blank, &minimal_txt2_style_run(), &mut fonts, dpi, true)?) {
-                model.set("6", E::Dict(vec![("0".into(), E::Array(runs))]));
-            }
-            *slot = object;
-        }
+    if native {
+        fill_empty_slots(&mut slots, &mut fonts, dpi)?;
     }
     // The outer dictionary keeps whatever the block held (`/98` version, block extras, …), and
     // `/1` whatever it holds beside the text objects. A PhotoCraft-native block gets a frame list
