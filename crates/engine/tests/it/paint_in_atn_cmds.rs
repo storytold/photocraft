@@ -65,7 +65,8 @@ mod fade_step_tests {
         assert_eq!(imported(desc("null")), ("edit.fade".into(), 100.0, "Normal".into()));
         assert_eq!(imported(desc("null").with("Opct", pct(40.0))), ("edit.fade".into(), 40.0, "Normal".into()));
         assert_eq!(imported(desc("null").with("Md  ", enm("BlnM", "Mltp"))), ("edit.fade".into(), 100.0, "Multiply".into()));
-        for depth in [8, 16, 32] {
+        // Invert is greyed in 32-bit RGB (#30388).
+        for depth in [8, 16] {
             assert_eq!(played(depth, desc("null")), faded(depth, json!({"opacity":100,"mode":"normal"})));
             assert_eq!(played(depth, desc("null").with("Md  ", enm("BlnM", "Mltp"))), faded(depth, json!({"opacity":100,"mode":"multiply"})));
         }
@@ -94,7 +95,8 @@ mod fade_step_tests {
             assert_eq!(opacity, expected, "{recorded}");
             assert!(opacity.is_sign_positive(), "{recorded}");
         }
-        for depth in [8, 16, 32] {
+        // Invert is greyed in 32-bit RGB (#30388).
+        for depth in [8, 16] {
             let recorded = desc("null").with("Opct", pct(150.0)).with("Md  ", enm("BlnM", "Nrml"));
             assert_eq!(played(depth, recorded), faded(depth, json!({"opacity":50,"mode":"normal"})));
         }
@@ -319,7 +321,8 @@ mod selection_tests {
     /// Zero-opacity Fade restores the preceding pixels; no previous edit fails without mutation.
     #[test]
     fn fade_action_consumes_the_previous_edit_and_fails_without_it() {
-        for depth in [8, 16, 32] {
+        // Invert is greyed in 32-bit RGB (#30388).
+        for depth in [8, 16] {
             let mut s = image(depth);
             let before = s.execute("document.pixel", json!({"x":3,"y":3})).unwrap();
             s.execute("image.adjustments.invert", json!({})).unwrap();

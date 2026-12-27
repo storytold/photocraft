@@ -57,7 +57,8 @@ fn count_picks(base: &[f32], top: &[f32], faded: &[f32], n: usize, what: &str) -
 
 #[test]
 fn dissolve_picks_the_base_or_the_inverted_pixel_at_every_depth() {
-    for depth in [8, 16, 32] {
+    // Invert is greyed in 32-bit RGB (#30388).
+    for depth in [8, 16] {
         let mut s = blocks_session(depth);
         let (base, n) = active_pixels(&s);
         s.execute("image.adjustments.invert", json!({})).unwrap();
@@ -73,7 +74,8 @@ fn dissolve_picks_the_base_or_the_inverted_pixel_at_every_depth() {
 
 #[test]
 fn dissolve_at_100_is_normal_at_100_and_at_0_leaves_the_base() {
-    for depth in [8, 16, 32] {
+    // Invert is greyed in 32-bit RGB (#30388).
+    for depth in [8, 16] {
         let faded = |opacity: u32, mode: &str| {
             let mut s = blocks_session(depth);
             let (base, _) = active_pixels(&s);

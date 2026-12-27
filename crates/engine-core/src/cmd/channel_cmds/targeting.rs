@@ -463,8 +463,9 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
-    // Desaturate and Equalize grey a smart object, a named one included (#30386).
-    if let Some(r) = crate::adjust_cmds::desaturate_equalize_enabled_with(s, id, p) {
+    // Invert, Desaturate and Equalize grey some modes and depths (#30388); Desaturate and Equalize
+    // also a smart object, a named one included (#30386).
+    if let Some(r) = invert_desaturate_equalize_target_enabled(s, id, p) {
         return Some(r);
     }
     match target_of(p) {
@@ -525,6 +526,24 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
         Target::Alpha(i) if INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
         _ => None,
     }
+}
+
+/// Invert's, Desaturate's and Equalize's precondition for the target in `p`
+/// ([`invert_desaturate_equalize_enabled_with`](crate::adjust_cmds::invert_desaturate_equalize_enabled_with)).
+/// A layer mask or filter mask that [`mask_target_enabled`]'s own rules don't take keeps
+/// `has_adjustable`: the commands' own precondition judges the Channels panel's target, which can
+/// be the pixels the call does not edit (#30388).
+fn invert_desaturate_equalize_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::adjust_cmds::{DESATURATE_ID, EQUALIZE_ID, INVERT_ID};
+    if !matches!(id, INVERT_ID | DESATURATE_ID | EQUALIZE_ID) {
+        return None;
+    }
+    let kept = match target_of(p) {
+        Target::Mask => !edits_mask(id),
+        Target::FilterMask => !follows_filter_mask(id),
+        _ => return crate::adjust_cmds::invert_desaturate_equalize_enabled_with(s, id, p),
+    };
+    kept.then(|| crate::adjust_cmds::has_adjustable(s))
 }
 
 /// The mask receiver resolved by the same layer selector as the eventual edit.

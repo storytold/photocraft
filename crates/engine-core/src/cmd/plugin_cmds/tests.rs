@@ -94,7 +94,8 @@ fn example_invert_matches_builtin_invert_and_round_trips_the_registry() {
     let list = crate::session().execute("plugin.list", json!({})).unwrap();
     assert!(list["plugins"].as_array().unwrap().iter().any(|p| p["id"] == INVERT_ID));
 
-    for depth in [8, 16, 32] {
+    // The built-in Invert is greyed in 32-bit RGB (#30388).
+    for depth in [8, 16] {
         for with_selection in [false, true] {
             let mut a = doc(depth);
             let mut b = doc(depth);

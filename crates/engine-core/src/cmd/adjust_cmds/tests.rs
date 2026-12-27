@@ -1417,7 +1417,8 @@ fn invert_turns_the_black_of_quick_mask_and_alpha_channels_white() {
 
 #[test]
 fn equalize_smart_filter_uses_selected_pixels_for_its_histogram() {
-    for depth in DEPTHS {
+    // Equalize is greyed in 32-bit RGB (#30388), so there is no destructive result to compare with.
+    for depth in [8, 16] {
         let mut plain = session(depth, "rgb");
         let mut smart = session(depth, "rgb");
         smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();

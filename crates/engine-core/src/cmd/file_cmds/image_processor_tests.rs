@@ -37,7 +37,8 @@ fn image_processor_current_uses_unsaved_edits_at_several_depths_without_changing
         st.path = Some(path.to_string_lossy().into_owned());
         st.saved_revision = st.revision;
         let source_bytes = std::fs::read(&path).unwrap();
-        s.execute("image.adjustments.invert", json!({})).unwrap();
+        // Red turned cyan; Hue/Saturation rather than Invert, which is greyed in 32-bit RGB (#30388).
+        s.execute("image.adjustments.hueSaturation", json!({"hue": 180})).unwrap();
         s.execute("select.all", json!({})).unwrap();
         let st = s.active().unwrap();
         let before = st.doc.clone();

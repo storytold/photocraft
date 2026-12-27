@@ -438,7 +438,8 @@ mod tests_2 {
     /// depth, in the dialog's preview as on OK.
     #[test]
     fn fade_in_a_blend_mode_stays_inside_the_steps_selection() {
-        for depth in [8, 16, 32] {
+        // Invert is greyed in 32-bit RGB (#30388).
+        for depth in [8, 16] {
             let mut s = session(depth);
             s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
             s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
