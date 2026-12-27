@@ -88,6 +88,8 @@ fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
         app.session.set_saved_prefs(merged);
         crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
         app.prefs_rt.saved_rev = app.session.prefs.rev();
+        // After the line above: what this drops of a deleted workspace is a change to save.
+        crate::workspace_ui::adopt_deleted(app);
     }
     result.next_deadline
 }
@@ -147,6 +149,8 @@ pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
         app.session.set_saved_prefs(merged);
         crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
         app.prefs_rt.saved_rev = app.session.prefs.rev();
+        // After the line above: what this drops of a deleted workspace is a change to save.
+        crate::workspace_ui::adopt_deleted(app);
     }
     saved(app);
     Ok(())
