@@ -796,8 +796,19 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
         PickTarget::Foreground => set_tool_color(app, "foreground", picked, profile),
         PickTarget::Background => set_tool_color(app, "background", picked, profile),
         PickTarget::Command { command, params, document, domain } => {
-            if *domain != PickerDomain::Legacy && *document != app.session.active().map(|st| st.doc.id) {
+            // The Count swatch's OK can make a first group (#33358), so it stays on its document at any depth.
+            let bound = *domain != PickerDomain::Legacy || command == "count.setGroup";
+            if bound && *document != app.session.active().map(|st| st.doc.id) {
                 return Err(tl!("The Color Picker's document is no longer active.").to_string());
+            }
+            // The swatch opened with no group asks for the first one, and one opened for a group asks for that group: a group
+            // made or removed since is not what it was opened for (`count.setGroup` would recolour another, or make a new one).
+            if command == "count.setGroup" {
+                let has_groups = app.session.active().is_some_and(|st| !st.doc.measurement.count_groups.is_empty());
+                let for_a_group = params.get("group").is_some();
+                if has_groups != for_a_group {
+                    return Err(tl!("The document's count groups changed, so the Color Picker's colour was not applied.").to_string());
+                }
             }
             let shown = crate::color_picker_preview::shown_for(app, &target, picked);
             let mut p = if params.is_object() { params.clone() } else { json!({}) };

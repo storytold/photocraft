@@ -41,12 +41,40 @@ pub fn takes_path_mask(id: &str) -> bool {
 pub fn selected_document_path(app: &PhotocraftApp) -> Option<String> {
     let st = app.session.active()?;
     let sel = app.ui.selected_path.as_deref()?;
-    let listed = path_rows(&st.doc, st.active_layer).iter().any(|r| match r.kind {
-        PathRow::Work => sel == "work",
-        PathRow::Saved => r.name == sel,
-        PathRow::Layer => false,
-    });
+    // Asked on every frame for the menus, so it copies no path (`path_rows` does).
+    let listed = (sel == "work" && st.doc.work_path.is_some()) || st.doc.paths.iter().any(|p| p.name == sel);
     listed.then(|| sel.to_string())
+}
+
+/// The params with which Layer › Vector Mask › Current Path names its path (#30657): the work or saved path selected
+/// in the Paths panel, else the Work Path the Pen is drawing. `None` greys the entry. A layer's own path is none, also
+/// when a saved path is called "layer" too.
+pub(crate) fn current_path_params(app: &PhotocraftApp) -> Option<Value> {
+    let selected = selected_document_path(app).and_then(|name| match name.as_str() {
+        "layer" => app.ui.selected_path_saved.then(|| json!({"name": name, "saved": true})),
+        _ => Some(json!({ "name": name })),
+    });
+    let drawn = || {
+        let live = app.ui.pen.as_ref().is_some_and(|pen| pen.live_path && pen.owner.as_ref().is_some_and(|owner| owner.valid(app)));
+        (live && app.session.active()?.doc.work_path.is_some()).then(|| json!({"name": "work"}))
+    };
+    selected.or_else(drawn)
+}
+
+/// The `params` of the command `id`: Current Path gets the path of [`current_path_params`], unless the caller names one
+/// or gives a path; every other command keeps its own.
+pub(crate) fn with_current_path(app: &PhotocraftApp, id: &str, params: Value) -> Value {
+    if id != "layer.vectorMask.currentPath" || params.get("path").is_some() || params.get("name").is_some_and(|name| !name.is_null()) {
+        return params;
+    }
+    let Some(Value::Object(named)) = current_path_params(app) else { return params };
+    let mut all = match params {
+        Value::Object(given) => given,
+        Value::Null => serde_json::Map::new(),
+        other => return other,
+    };
+    all.extend(named);
+    Value::Object(all)
 }
 
 /// New fill and adjustment layers take the path selected in the Paths panel as their vector mask,
@@ -502,7 +530,7 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
     EditPath::new(key, subpaths).copies(copies)
 }
 
-/// Edit › Free Transform Path (⌘T with Path Selection, Direct Selection or Add Anchor Point's selected anchors): the path the
+/// Edit › Free Transform Path (⌘T with Path Selection, Direct Selection, or the anchors selected with Add or Delete Anchor Point): the path the
 /// box transforms (the one Path Selection edits) and `path.transform`'s params that name it.
 ///
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
@@ -511,8 +539,8 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 /// anchors of a work or saved path, of a shape layer's path or of a vector mask, in one subpath or
 /// across several (#16902). A selection spanning no area (one straight anchor, anchors on one line)
 /// frames its whole component and moves only those anchors (#19684). A segment on its own and no
-/// selection keep today's whole-path transform. The Add Anchor Point tool transforms the anchors it has
-/// selected the same way (#33087); without any, its ⌘T stays on the layer.
+/// selection keep today's whole-path transform. The Add and Delete Anchor Point tools transform the anchors
+/// they have selected the same way (#33087, #33464); without any, their ⌘T stays on the layer.
 pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) && !free_transform_points(app) {
         return None;
@@ -526,9 +554,10 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
     Some((params, path))
 }
 
-/// The tools whose selected anchors Free Transform Points transforms: Direct Selection and Add Anchor Point (#33087).
+/// The tools whose selected anchors Free Transform Points transforms: Direct Selection, Add Anchor Point (#33087) and
+/// Delete Anchor Point (#33464).
 fn transforms_points(tool: Tool) -> bool {
-    matches!(tool, Tool::DirectSelection | Tool::AddAnchorPoint)
+    matches!(tool, Tool::DirectSelection | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint)
 }
 
 /// Whether ⌘T would open Free Transform Points (#16902): the tool ([`transforms_points`]) has anchors selected that
