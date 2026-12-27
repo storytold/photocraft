@@ -158,8 +158,10 @@ fn overrides_of(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<Stri
             None => alternates_without(&main, default.alternates.iter().cloned()),
         };
         let keys: Vec<String> = main.into_iter().chain(further).collect();
-        // A command without engine defaults (a UI-only default key) keeps an entry even when it holds no key.
-        if keys != default.keys() || !defaults.contains_key(id.as_str()) {
+        // A command without engine defaults (a UI-only default key) keeps its main key's entry even when that is empty.
+        // Without one, cleared further keys say nothing about the main key.
+        let removed = shortcuts.contains_key(id) && !defaults.contains_key(id.as_str());
+        if keys != default.keys() || removed {
             out.insert(id.clone(), keys);
         }
     }
@@ -225,6 +227,11 @@ mod tests {
         let (set, alternates) = overrides_to_prefs(&overrides);
         assert_eq!(set.get("layers.lockLayersDialog").map(String::as_str), Some(""));
         assert!(alternates.is_empty());
+
+        // Only the further keys are cleared: the main key the app gives the command stays.
+        prefs.shortcuts.clear();
+        prefs.alternate_shortcuts.insert("layers.lockLayersDialog".into(), Vec::new());
+        assert_eq!(prefs_overrides(&prefs).get("layers.lockLayersDialog"), None);
     }
 
     #[test]
