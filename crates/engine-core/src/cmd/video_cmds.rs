@@ -102,11 +102,104 @@ fn active_video(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn replace_footage_enabled(s: &Session) -> std::result::Result<(), String> {
+/// Replace Footage, Hide Altered Video and Rasterize need one selected layer, a video layer.
+fn one_video(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|st| st.selected_layers().len() > 1) {
         return Err("select only one video layer".into());
     }
     active_video(s)
+}
+
+/// The one selected video layer's stack, for the entries that depend on its frames (#30678).
+fn one_stack(s: &Session) -> std::result::Result<Stack<'_>, String> {
+    one_video(s)?;
+    let st = s.active().ok_or("no document")?;
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("select a video layer")?;
+    let video = layer.video.as_ref().ok_or("select a video layer")?;
+    // As in `store`: the layer's content is the frame at the playhead, with paint that is not in the stack yet.
+    let shown = match &layer.content {
+        LayerContent::Raster(content) if video.show_altered || video.original_frames.is_none() => Some(content),
+        _ => None,
+    };
+    let playhead = st.doc.timeline.as_ref().map_or(0, |t| t.current);
+    Ok(Stack { video, shown, at: playhead.min(video.frames.len().saturating_sub(1)) })
+}
+
+struct Stack<'a> {
+    video: &'a VideoData,
+    /// The frame at the playhead as the layer shows it; `None` while it shows the original footage.
+    shown: Option<&'a Surface>,
+    /// The index of the frame at the playhead.
+    at: usize,
+}
+
+impl Stack<'_> {
+    fn is_footage(&self) -> bool {
+        matches!(self.video.source, photocraft_doc::VideoSource::File { .. })
+    }
+
+    /// Whether Restore Frame would change frame `i`: it differs from its footage, or is not blank in a layer without any.
+    fn painted(&self, i: usize) -> bool {
+        let Some(frame) = self.shown.filter(|_| i == self.at).or_else(|| self.video.frames.get(i)) else { return false };
+        match &self.video.original_frames {
+            Some(footage) => footage.get(i).map_or_else(|| !is_blank(frame), |original| pixels_differ(frame, original)),
+            // A file layer saved before footage frames were stored: nothing says what its frames were.
+            None => self.is_footage() || !is_blank(frame),
+        }
+    }
+}
+
+fn is_blank(frame: &Surface) -> bool {
+    *frame == blank_of(frame.format())
+}
+
+/// Whether two frames hold different pixels. The menu asks often. Frames that share their tiles compare fast, but an
+/// edit of the whole stack (Image Size, a move) makes separate copies, so an answer is kept for the two pixel states.
+fn pixels_differ(a: &Surface, b: &Surface) -> bool {
+    const KEPT: usize = 1 << 14;
+    thread_local! {
+        static ANSWERS: std::cell::RefCell<std::collections::HashMap<(u64, u64), bool>> = std::cell::RefCell::default();
+    }
+    let key = (a.generation(), b.generation());
+    if key.0 == key.1 {
+        return false;
+    }
+    if let Some(answer) = ANSWERS.with_borrow(|answers| answers.get(&key).copied()) {
+        return answer;
+    }
+    let answer = a != b;
+    ANSWERS.with_borrow_mut(|answers| {
+        if answers.len() >= KEPT {
+            answers.clear();
+        }
+        answers.insert(key, answer);
+    });
+    answer
+}
+
+/// Insert Blank Frame and Delete Frame: not on footage, whose frames are the file's.
+fn change_frames_enabled(s: &Session) -> std::result::Result<(), String> {
+    if one_stack(s)?.is_footage() { Err("the frames of this layer come from its footage".into()) } else { Ok(()) }
+}
+
+fn duplicate_frame_enabled(s: &Session) -> std::result::Result<(), String> {
+    change_frames_enabled(s)?;
+    let stack = one_stack(s)?;
+    if stack.painted(stack.at) { Ok(()) } else { Err("the current frame is not painted".into()) }
+}
+
+fn restore_frame_enabled(s: &Session) -> std::result::Result<(), String> {
+    let stack = one_stack(s)?;
+    if stack.painted(stack.at) { Ok(()) } else { Err("the current frame is not painted".into()) }
+}
+
+fn restore_all_enabled(s: &Session) -> std::result::Result<(), String> {
+    let stack = one_stack(s)?;
+    if (0..stack.video.frames.len()).any(|i| stack.painted(i)) { Ok(()) } else { Err("no frame is painted".into()) }
+}
+
+fn reload_frame_enabled(s: &Session) -> std::result::Result<(), String> {
+    if one_stack(s)?.is_footage() { Ok(()) } else { Err("this layer has no file source to reload".into()) }
 }
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -979,24 +1072,24 @@ pub fn specs() -> Vec<CommandSpec> {
     let vl = &["Layer", "Video Layers"] as &[&str];
     vec![
         spec!("layer.videoLayers.newBlankVideoLayer", "New Blank Video Layer", vl, blank_video_enabled, |s, p| new_blank(s, p)),
-        spec!("layer.videoLayers.insertBlankFrame", "Insert Blank Frame", vl, active_video, |s, p| insert_blank(s, p)),
-        spec!("layer.videoLayers.duplicateFrame", "Duplicate Frame", vl, active_video, |s, p| duplicate_frame(s, p)),
-        spec!("layer.videoLayers.deleteFrame", "Delete Frame", vl, active_video, |s, p| delete_frame(s, p)),
-        spec!("layer.videoLayers.restoreFrame", "Restore Frame", vl, active_video, |s, p| restore_frame(s, p)),
-        spec!("layer.videoLayers.restoreAllFrames", "Restore All Frames", vl, active_video, |s, p| restore_all(s, p)),
-        spec!("layer.videoLayers.showAlteredVideo", "Show Altered Video", vl, active_video, |s, p| show_altered(s, p)),
-        spec!("layer.videoLayers.rasterize", "Rasterize", vl, active_video, |s, p| rasterize(s, p)),
+        spec!("layer.videoLayers.insertBlankFrame", "Insert Blank Frame", vl, change_frames_enabled, |s, p| insert_blank(s, p)),
+        spec!("layer.videoLayers.duplicateFrame", "Duplicate Frame", vl, duplicate_frame_enabled, |s, p| duplicate_frame(s, p)),
+        spec!("layer.videoLayers.deleteFrame", "Delete Frame", vl, change_frames_enabled, |s, p| delete_frame(s, p)),
+        spec!("layer.videoLayers.restoreFrame", "Restore Frame", vl, restore_frame_enabled, |s, p| restore_frame(s, p)),
+        spec!("layer.videoLayers.restoreAllFrames", "Restore All Frames", vl, restore_all_enabled, |s, p| restore_all(s, p)),
+        spec!("layer.videoLayers.showAlteredVideo", "Show Altered Video", vl, one_video, |s, p| show_altered(s, p)),
+        spec!("layer.videoLayers.rasterize", "Rasterize", vl, one_video, |s, p| rasterize(s, p)),
         spec!("layer.rasterize.video", "Video", &["Layer", "Rasterize"], active_video, |s, p| rasterize(s, p)),
         spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, has_doc, |s, p| new_from_file(s, p)),
         CommandSpec {
             params: r#"{"path":file} → {frames, warnings?}"#,
-            ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, replace_footage_enabled, |s, p| replace_footage(s, p))
+            ..spec!("layer.videoLayers.replaceFootage", "Replace Footage…", vl, one_video, |s, p| replace_footage(s, p))
         },
         CommandSpec {
             params: r#"{"fps":number? (omitted or null keeps the current frame rate)} → {frames}"#,
             ..spec!("layer.videoLayers.interpretFootage", "Interpret Footage…", vl, active_video, |s, p| interpret_footage(s, p))
         },
-        spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, active_video, |s, p| reload_frame(s, p)),
+        spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, reload_frame_enabled, |s, p| reload_frame(s, p)),
         CommandSpec {
             params: r#"{"path":str (media file or image sequence folder)} → {layers,warnings}"#,
             ..spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], has_doc, |s, p| frames_to_layers(s, p))
@@ -1010,6 +1103,8 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod blank_modes_tests;
+#[cfg(test)]
+mod enabled_states_tests;
 #[cfg(test)]
 mod render_video_range_tests;
 #[cfg(test)]
