@@ -180,7 +180,7 @@ fn a_jump_in_the_history_to_another_style_of_the_id_closes_the_options() {
     let kind = Kind::Paragraph;
     let (mut app, id) = fixture(kind, 8);
     let past = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
-    let mut jump = |app: &mut PhotocraftApp, target: usize| {
+    let jump = |app: &mut PhotocraftApp, target: usize| {
         options_dialog::open_kind(app, kind, id).unwrap();
         app.run("history.selectState", json!({"state": target})).unwrap();
         options_dialog::check(app, &ctx);
