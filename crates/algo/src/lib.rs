@@ -50,6 +50,8 @@ pub mod faces;
 pub mod features;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
+#[cfg(test)]
+mod filter_gallery_stained_glass_cells_tests;
 mod fxutil;
 mod gallery;
 pub mod hdr;
@@ -856,7 +858,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::Mezzotint { .. } | FilterParams::HsbHsl { .. } | FilterParams::ColorToAlpha { .. } | FilterParams::NtscColors => Halo::Radius(0),
         FilterParams::Diffuse { .. } => r(1.0),
         FilterParams::Extrude { size, depth, .. } => r(stylize2::extrude_reach(*depth) + size.clamp(2.0, 255.0) * 3.0 + 1.0),
-        FilterParams::OilPaint { stylization, scale, .. } => r(oil::reach(*stylization, *scale)),
+        FilterParams::OilPaint { stylization, cleanliness, scale, .. } => r(oil::reach(*stylization, *cleanliness, *scale)),
         FilterParams::Tiles { .. } => Halo::Bounds,
         FilterParams::TraceContour { .. } => r(1.0),
         FilterParams::Wind { method, .. } => r(stylize2::wind_reach(*method)),
@@ -1995,11 +1997,17 @@ mod selected_alpha_tests {
 }
 
 #[cfg(test)]
+mod artistic_film_grain_tests;
+#[cfg(test)]
+mod artistic_highlights_tests;
+#[cfg(test)]
 mod custom_rounding_tests;
 #[cfg(test)]
 mod custom_zero_matrix_tests;
 #[cfg(test)]
 mod deinterlace_duplication_tests;
+#[cfg(test)]
+mod deinterlace_interpolation_tests;
 #[cfg(test)]
 mod dust_and_scratches_feather_tests;
 #[cfg(test)]
@@ -2008,6 +2016,8 @@ mod dust_and_scratches_threshold_tests;
 mod dust_and_scratches_whole_pixel_tests;
 #[cfg(test)]
 mod extrude_grid_tests;
+#[cfg(test)]
+mod extrude_level_height_tests;
 #[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
@@ -2023,11 +2033,12 @@ mod filter_gallery_photocopy_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
 #[cfg(test)]
+mod oil_edges_tests;
+#[cfg(test)]
 mod oil_relief_tests;
 #[cfg(test)]
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
-
 #[cfg(test)]
-mod deinterlace_interpolation_tests;
+mod pinch_profile_tests;
