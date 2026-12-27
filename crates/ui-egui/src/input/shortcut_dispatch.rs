@@ -460,8 +460,7 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
 fn key_held_elsewhere<'a>(app: &PhotocraftApp, rows: impl Iterator<Item = &'a CommandDef>, own: &str, key: &Binding) -> bool {
     let prefs = app.session.prefs();
     let is_key = |text: &str| binding(text).as_ref() == Some(key);
-    let assigned = prefs.shortcuts.iter().any(|(id, text)| id != own && is_key(text))
-        || prefs.alternate_shortcuts.iter().any(|(id, list)| id != own && list.iter().any(|text| is_key(text)));
+    let assigned = user_keys(prefs).any(|(id, text)| id != own && is_key(text));
     assigned
         || rows.filter(|row| row.command.id != own).any(|row| {
             let id = row.command.id.as_str();
@@ -743,7 +742,7 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
     // no other key would keep its default: the composite its ⌘2, which is Green's here.
     let reserved = craft::keymap::reserved::system(craft::ui::runtime::windows::os_of(app.ctx()));
     // Every key the user assigned: the table never takes one of them from its command.
-    let user: Vec<Chord> = prefs.shortcuts.values().chain(prefs.alternate_shortcuts.values().flatten()).filter_map(|k| chord(k)).collect();
+    let user: Vec<Chord> = user_keys(prefs).filter_map(|(_, key)| chord(key)).collect();
     let ids = RUNTIME_COMMANDS.iter().map(|(id, _)| *id).chain(rows.iter().map(|row| row.command.id.as_str()));
     for id in ids.filter(|id| replaced_by_legacy_channel_keys(id)) {
         let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
@@ -803,11 +802,19 @@ pub(crate) fn legacy_undo_defaults(rows: &mut [CommandDef], legacy: bool) {
 }
 
 /// Whether `key` is one of the chords the actions hold.
+/// Commands that are gone. Keys saved for them stay in the settings and hold no chord (#32326).
+const REMOVED_COMMANDS: &[&str] = &["type.languageOptions.middleEasternAndSouthAsianComposer"];
+
+/// The saved keys (main and alternate) as (command id, key), without those of [`REMOVED_COMMANDS`].
+fn user_keys(prefs: &photocraft_engine::prefs::Preferences) -> impl Iterator<Item = (&str, &str)> {
+    let main = prefs.shortcuts.iter().map(|(id, key)| (id.as_str(), key.as_str()));
+    let alternates = prefs.alternate_shortcuts.iter().flat_map(|(id, keys)| keys.iter().map(move |key| (id.as_str(), key.as_str())));
+    main.chain(alternates).filter(|(id, _)| !REMOVED_COMMANDS.contains(id))
+}
+
 /// The chords the user bound in Keyboard Shortcuts (main and alternate keys) to any command but `id`.
 fn user_chords_except(prefs: &photocraft_engine::prefs::Preferences, id: &str) -> Vec<Chord> {
-    let main = prefs.shortcuts.iter().filter(|(other, _)| other.as_str() != id).map(|(_, key)| key.as_str());
-    let alternates = prefs.alternate_shortcuts.iter().filter(|(other, _)| other.as_str() != id).flat_map(|(_, keys)| keys.iter().map(String::as_str));
-    main.chain(alternates).filter(|key| !key.is_empty()).filter_map(|key| Chord::parse(key).ok()).collect()
+    user_keys(prefs).filter(|(other, _)| *other != id).filter_map(|(_, key)| Chord::parse(key).ok()).collect()
 }
 
 fn held_by_action(taken: &[Chord], key: &str) -> bool {
@@ -930,6 +937,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
+            _ if crate::enable_rules::layer_mask_menu_blocks(app, id) => "the Layer Mask menu needs one selected layer without Lock All".into(),
             _ => "not available in the current state".into(),
         },
     )
@@ -1292,7 +1300,7 @@ fn tool_step(app: &PhotocraftApp, fired: &Fired) -> PickStep {
 
 /// Whether unfinished work on the canvas takes a key's command, which then runs nothing.
 fn held_by_canvas(app: &PhotocraftApp, f: &Fired) -> bool {
-    held_by_perspective_crop(app, f) || held_by_dropped_patch(app, f) || held_by_remove_strokes(app, f) || held_by_stroke(app, f)
+    held_by_perspective_crop(app, f) || held_by_dropped_patch(app, f) || held_by_remove_strokes(app, f) || held_by_drawing(app, f)
 }
 
 /// A pending Perspective Crop quad takes Undo's key and the tool letters (plain or with their Shift step) and runs
@@ -1349,10 +1357,24 @@ fn held_by_remove_strokes(app: &PhotocraftApp, f: &Fired) -> bool {
 
 /// A painting stroke being drawn takes the command keys and runs nothing for them, as in the reference application
 /// (#31184): run now, Delete, Undo or Merge Down would change the layer under the stroke, which then lands on another
-/// one. A key-up still runs, so a tool letter or the erase key held since before the stroke is let go. Escape is the
-/// canvas's own key, and the brush size and hardness steps have their own rule ([`run_pressed`]).
-fn held_by_stroke(app: &PhotocraftApp, f: &Fired) -> bool {
-    f.source == FireSource::Key && f.phase != FirePhase::Release && !brush_tip_step(f.command.id.as_str()) && crate::canvas::tools::stroke_held(app)
+/// one. A Lasso outline takes them too ([`held_by_lasso`]). A key-up still runs, so a tool letter or the erase key held
+/// since before the stroke is let go. Escape is the canvas's own key, and the brush size and hardness steps have their
+/// own rule in a stroke ([`run_pressed`]).
+fn held_by_drawing(app: &PhotocraftApp, f: &Fired) -> bool {
+    f.source == FireSource::Key
+        && f.phase != FirePhase::Release
+        && ((!brush_tip_step(f.command.id.as_str()) && crate::canvas::tools::stroke_held(app)) || held_by_lasso(app, f))
+}
+
+/// A Lasso outline drawn with the button held takes every command key that runs here, and one that Alt keeps open between
+/// straight segments takes the Undo keys, as in the reference application (#34063). With Alt down, Undo's key is Toggle
+/// Last State's, or Step Backward's with the legacy undo keys. The canvas runs its view keys (zoom, fit, rotate) itself.
+fn held_by_lasso(app: &PhotocraftApp, f: &Fired) -> bool {
+    if app.ui.tool != Tool::Lasso || !app.canvas_tools.selection.lasso_open() {
+        return false;
+    }
+    let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
+    crate::canvas::tools::gesture_held(app) || matches!(id, "edit.undo" | "edit.toggleLastState" | "history.stepBackward")
 }
 
 /// Selects the tool the key `letter` picks. The group is the tools that have that letter ([`crate::tool_shortcuts::picks`]), in the
@@ -1573,7 +1595,7 @@ fn paste_text_attributes(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// attributes while type is being edited ([`pastes_text_attributes`]).
 pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, declined: &[Fired]) {
     for f in declined {
-        if held_by_stroke(app, f) {
+        if held_by_drawing(app, f) {
             continue;
         }
         let command = bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id));

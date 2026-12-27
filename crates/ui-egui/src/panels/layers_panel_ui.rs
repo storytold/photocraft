@@ -377,22 +377,16 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         states.push((CommandRef::new(DUPLICATE), duplicate));
     }
     // Merge Layers reads as the Layer menu's (#18480): Merge Group with just a group selected (#3832), Merge Clipping
-    // Mask with just the base of a clipping group (#18481).
-    if let Some(st) = app.session.active()
-        && st.selected_layers().len() <= 1
-        && let Some(id) = st.active_layer
-    {
-        let group = st.doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Group(_)));
-        let title = if photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id) {
-            Some(tl!("Merge Clipping Mask"))
-        } else if group {
-            Some(tl!("Merge Group"))
-        } else {
-            None
+    // Mask with just the base of a clipping group (#18481). Any other selection says Merge Layers, so a title read
+    // before a selection change (`ui.inspect` in the same pass as `layer.select`) is not kept.
+    if let Some(st) = app.session.active() {
+        let single = (st.selected_layers().len() <= 1).then_some(st.active_layer).flatten();
+        let title = match single {
+            Some(id) if photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id) => tl!("Merge Clipping Mask"),
+            Some(id) if st.doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Group(_))) => tl!("Merge Group"),
+            _ => tl!("Merge Layers"),
         };
-        if let Some(title) = title {
-            states.push((CommandRef::new("layer.mergeLayers"), CommandState::new().enabled(crate::menus::is_enabled(app, "layer.mergeLayers")).title(title)));
-        }
+        states.push((CommandRef::new("layer.mergeLayers"), CommandState::new().enabled(crate::menus::is_enabled(app, "layer.mergeLayers")).title(title)));
     }
     // The other Layer menu rows grey as they do there (#24209): New Layer… in Indexed Color would only show an error.
     for row in panel_rows(app) {

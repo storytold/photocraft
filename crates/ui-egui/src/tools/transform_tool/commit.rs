@@ -296,7 +296,7 @@ pub fn commit(app: &mut PhotocraftApp) {
 }
 
 /// Edit › Transform Points › Rotate or Flip with no box open (#16902): while ⌘T would transform
-/// the selected anchors of Direct Selection or Add Anchor Point, the preset turns only them, about the centre of the frame
+/// the selected anchors of Direct Selection, Add or Delete Anchor Point, the preset turns only them, about the centre of the frame
 /// the box would open over. A straight component's frame isn't widened to the box's one pixel, so its
 /// anchors stay on the line (#20496). A live shape asks the live-shape question first. `None` when
 /// the menu reads Transform (no eligible anchors): the preset then runs on the layer as before.
