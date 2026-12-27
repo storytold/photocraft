@@ -68,12 +68,31 @@ fn the_menu_item_asks_per_kind_and_loads_with_both_answers() {
     assert_eq!(sizes(&app), (Some(10.0), Some(48.0)), "Replace is the default answer");
 }
 
+/// Cancel for both kinds loads nothing, so the policy is not asked.
+#[test]
+fn cancelling_both_questions_is_no_load() {
+    let mut app = app(crate::Services::default());
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+    app.services.automation_command = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("load denied".into()))));
+    for _ in 0..2 {
+        let (question, ..) = asked(&app).expect("a question");
+        let reply = call(&mut app, "ui.dialog.confirm", json!({"dialog": question, "choice": "cancel"}));
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    assert!(asked(&app).is_none());
+    assert_eq!(sizes(&app), (Some(10.0), Some(20.0)));
+}
+
 /// Over the control channel each answer's reply names the next question; the last one is judged as the load it runs,
 /// with both answers, and a refusal is the reply's error.
 #[test]
 fn an_answer_over_the_control_channel_is_judged_as_the_load_it_runs() {
-    for (denied, character, expected) in [(true, "skip", 10.0), (true, "cancel", 10.0), (false, "skip", 40.0)] {
-        let what = format!("denied={denied}, {character}");
+    // `by_user`: the person at the window gives the second answer.
+    for (denied, character, by_user, expected) in
+        [(true, "skip", false, 10.0), (true, "cancel", false, 10.0), (true, "cancel", true, 10.0), (false, "skip", false, 40.0)]
+    {
+        let what = format!("denied={denied}, {character}, by_user={by_user}");
         let mut app = app(crate::Services::default());
         let ctx = app.ctx().clone();
         crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
@@ -86,8 +105,12 @@ fn an_answer_over_the_control_channel_is_judged_as_the_load_it_runs() {
         let (next, paragraph, _) = asked(&app).expect("the character question");
         assert!(!paragraph);
         assert_eq!(reply["result"]["dialog"], next.value().to_string(), "{what}: {reply}");
-        let reply = call(&mut app, "ui.dialog.confirm", json!({"dialog": next, "choice": character}));
-        assert_eq!(reply["error"].as_str().is_some_and(|error| error.contains("load denied")), denied, "{what}: {reply}");
+        if by_user {
+            crate::dialogs::cancel(&mut app, &ctx, next).unwrap();
+        } else {
+            let reply = call(&mut app, "ui.dialog.confirm", json!({"dialog": next, "choice": character}));
+            assert_eq!(reply["error"].as_str().is_some_and(|error| error.contains("load denied")), denied, "{what}: {reply}");
+        }
         assert!(asked(&app).is_none(), "{what}");
         assert_eq!(sizes(&app), (Some(expected), Some(20.0)), "{what}");
     }

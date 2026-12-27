@@ -63,31 +63,31 @@ pub(crate) struct StylesClash {
     doc: u64,
     kind: StyleKind,
     params: Value,
+    /// Whether automation gave one of the answers: the load is then judged as its own.
+    automated: bool,
 }
 
 pub(crate) fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<Result<Value, String>> {
     if command != COMMAND || app.automation_input || app.programmatic_playback {
         return None;
     }
-    ask(app, params)
+    ask(app, params, false)
 }
 
-/// Whether automation may run the load with `params`: an answer it gives, Cancel included, is judged as the load it runs.
-fn authorized(app: &PhotocraftApp, params: &Value) -> Result<(), String> {
+/// Whether automation may run the load with `params`, asked when it gave one of the answers (`automated`).
+fn authorized(app: &PhotocraftApp, params: &Value, automated: bool) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
-    if app.automation_input
-        && let Some(authorize) = app.services.automation_command.as_ref()
-    {
+    if automated && let Some(authorize) = app.services.automation_command.as_ref() {
         authorize(COMMAND, params).map_err(|error| error.to_string())?;
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (app, params);
+    let _ = (app, params, automated);
     Ok(())
 }
 
 /// Opens the next question `params` has no answer for. `None` when there is none left, or when a job on the document
 /// refuses the load whatever the answer.
-fn ask(app: &mut PhotocraftApp, params: &Value) -> Option<Result<Value, String>> {
+fn ask(app: &mut PhotocraftApp, params: &Value, automated: bool) -> Option<Result<Value, String>> {
     if app.session.job_conflict_reason(COMMAND).is_some() {
         return None;
     }
@@ -97,8 +97,12 @@ fn ask(app: &mut PhotocraftApp, params: &Value) -> Option<Result<Value, String>>
     let (kind, n) = asks(StyleKind::Paragraph, counts.paragraph).or_else(|| asks(StyleKind::Character, counts.character))?;
     let doc = app.session.active()?.doc.id.0;
     let effect = tl!("Replace gives the document's styles the saved settings. Skip leaves them as they are. Cancel loads none of these styles.");
-    let prompt =
-        question(tl!("Load Default Type Styles"), duplicates_text(kind, n.existing), n.new, effect).tag(StylesClash { doc, kind, params: params.clone() });
+    let prompt = question(tl!("Load Default Type Styles"), duplicates_text(kind, n.existing), n.new, effect).tag(StylesClash {
+        doc,
+        kind,
+        params: params.clone(),
+        automated,
+    });
     Some(match alerts::open_prompt(app, prompt) {
         Ok(id) => Ok(json!({"dialog": id.value(), "confirmationPending": true})),
         Err(_) => Err(tl!("Answer the open question first, then load the type styles again.").to_owned()),
@@ -108,7 +112,7 @@ fn ask(app: &mut PhotocraftApp, params: &Value) -> Option<Result<Value, String>>
 /// The `PROMPTS` entry: keeps the answer, then asks about the other kind or loads. The second question comes also when
 /// the control channel answered the first. `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
-    let Some(StylesClash { doc, kind, mut params }) = answer.take_tag::<StylesClash>() else { return false };
+    let Some(StylesClash { doc, kind, mut params, automated }) = answer.take_tag::<StylesClash>() else { return false };
     let choice = match answer.choice {
         PromptChoice::Proceed => "replace",
         PromptChoice::Alternate => "skip",
@@ -118,8 +122,9 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         params = json!({});
     }
     params[kind.param()] = json!(choice);
-    // Only Cancel so far: there is nothing to report when the load can't go on.
-    let cancelled = [StyleKind::Paragraph, StyleKind::Character].iter().all(|kind| params[kind.param()].is_null() || params[kind.param()] == "cancel");
+    let automated = automated || app.automation_input;
+    // Cancel for both kinds loads nothing: there is nothing to judge, or to report when the load can't go on.
+    let cancelled = [StyleKind::Paragraph, StyleKind::Character].iter().all(|kind| params[kind.param()] == "cancel");
     if app.session.active().is_none_or(|st| st.doc.id.0 != doc) {
         if !cancelled {
             alerts::report_error(app, tl!("The document changed. Please load the type styles again."));
@@ -129,8 +134,8 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     if cancelled && app.session.job_conflict_reason(COMMAND).is_some() {
         return true;
     }
-    let next = ask(app, &params);
-    let result = next.unwrap_or_else(|| authorized(app, &params).and_then(|()| app.run_command(COMMAND, params)));
+    let next = ask(app, &params, automated);
+    let result = next.unwrap_or_else(|| authorized(app, &params, automated && !cancelled).and_then(|()| app.run_command(COMMAND, params)));
     alerts::report(app, result);
     true
 }
