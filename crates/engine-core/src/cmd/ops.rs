@@ -329,8 +329,9 @@ fn needs_fill_pixels(doc: &Document, fill: &photocraft_doc::Fill, blocks: &[([u8
 
     match fill {
         Fill::Solid(_) => false,
-        // With no usable tile the compositor would paint transparent pixels.
-        Fill::Pattern { id, name, .. } => photocraft_doc::pattern::find(&doc.patterns, id, name).is_none_or(|p| !p.is_paintable()),
+        // Only an id match survives pattern.rename. A tile found by name alone can
+        // disappear on the next rename, leaving no way to reproduce the imported pixels.
+        Fill::Pattern { id, .. } => photocraft_doc::pattern::find(&doc.patterns, id, "").is_none_or(|p| !p.is_paintable()),
         Fill::Gradient { stops, .. } => {
             if stops.as_slice() != [(0.0, Color::BLACK), (1.0, Color::WHITE)] {
                 return false;
@@ -685,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn pattern_pixels_are_needed_only_when_the_tile_cannot_be_painted() {
+    fn a_missing_pattern_tile_needs_its_pixels_until_its_id_can_be_painted() {
         use photocraft_doc::{ColorMode, Document, Fill, FillCache, Pattern, SampleType, Size};
 
         let mut doc = Document::new("Patterns", Size::new(16, 16), ColorMode::Rgb, SampleType::U8);
@@ -717,6 +718,47 @@ mod tests {
         doc.patterns.push(tile);
         super::translate_layer(&doc, &mut layer, 2, 3);
         assert!(layer.fill_cache.is_none());
+    }
+
+    #[test]
+    fn moving_a_pattern_found_only_by_name_keeps_its_pixels_after_a_rename() {
+        use photocraft_doc::{ColorMode, Document, Fill, FillCache, LayerMask, Pattern, SampleType, Size};
+
+        let mut doc = Document::new("Patterns", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let green = [0.0, 1.0, 0.0, 1.0];
+        let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
+        surface.fill_rect(Rect::new(0, 0, 1, 1), &green);
+        surface.fill_rect(Rect::new(1, 0, 2, 1), &red);
+        let tile = Pattern::new("Imported", surface, 2, 1);
+        doc.patterns.push(tile.clone());
+
+        // The one-pixel phase puts red, green, red under the old and new mask bounds.
+        let mut samples = photocraft_raster::Surface::new(doc.pixel_format());
+        samples.fill_rect(Rect::new(0, 0, 3, 1), &red);
+        samples.fill_rect(Rect::new(1, 0, 2, 1), &green);
+        let mut mask = LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(0, 0, 2, 1), &[1.0]);
+
+        for (id, link) in [("missing", true), ("", false), (tile.id.as_str(), true)] {
+            let fill = Fill::Pattern { name: tile.name.clone(), id: id.into(), scale: 1.0, angle: 0.0, link, phase: (1.0, 0.0) };
+            let mut layer = Layer::new("Pattern", LayerContent::Fill(fill.clone()));
+            layer.fill_cache = Some(FillCache { fill, surface: samples.clone() });
+            layer.mask = Some(mask.clone());
+            doc.layers = vec![layer];
+            let expected = if link { [red, green] } else { [green, red] };
+            for moved in preview_and_commit(&doc, 1, None) {
+                assert_eq!(moved.layers[0].fill_cache.is_none(), id == tile.id.as_str(), "only a stable tile can redraw");
+                let mut s = crate::session();
+                s.patterns.items.push(tile.clone());
+                s.add_document(moved, None);
+                s.execute("pattern.rename", json!({"pattern": tile.id, "name": "Renamed"})).unwrap();
+                let after = &s.active().unwrap().doc;
+                assert_eq!(after.patterns[0].name, "Renamed");
+                let pixels = photocraft_compose::render(after, Rect::new(0, 0, 3, 1));
+                assert_eq!(pixels.px, [[0.0; 4], expected[0], expected[1]], "old position, overlap and new edge for id {id:?}, link {link}");
+            }
+        }
     }
 
     /// A 40 × 200 canvas whose artboard holds a group (a gradient stroke) over a white rectangle at
