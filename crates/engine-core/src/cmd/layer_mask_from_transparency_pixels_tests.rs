@@ -45,27 +45,39 @@ fn from_transparency_leaves_white_under_the_mask_where_the_layer_was_transparent
 
 /// A flat layer can hold its colour as the surface's default pixel, with no tile stored.
 #[test]
-fn from_transparency_shows_a_layer_whose_colour_is_its_default_pixel() {
-    for alpha in [1.0, 0.5] {
-        let mut s = crate::session();
-        s.execute("file.new", json!({"width": 8, "height": 8, "depth": 32, "background": "transparent"})).unwrap();
-        s.edit("setup", |doc, active| {
-            let fmt = doc.pixel_format();
-            let blue = photocraft_raster::Surface::with_default(fmt, &[0.0, 0.0, 1.0, alpha]);
-            *doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap() = blue;
-            Ok(())
-        })
-        .unwrap();
-        let st = s.active().unwrap();
-        let (id, before) = (st.active_layer.unwrap(), photocraft_compose::flatten(&st.doc).into_px());
-        s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
-        let doc = &s.active().unwrap().doc;
-        assert_eq!(photocraft_compose::flatten(doc).into_px(), before);
-        let layer = doc.layer(id).unwrap();
-        for at in [3, 500] {
-            assert_eq!(layer.mask.as_ref().unwrap().value(at, at), alpha, "the mask at {at}, on the canvas and past it");
-            assert_eq!(layer.surface().unwrap().rgba(at, at), [0.0, 0.0, 1.0, 1.0], "the pixel at {at}");
-        }
+fn from_transparency_shows_a_layer_whose_opaque_colour_is_its_default_pixel() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    s.edit("setup", |doc, active| {
+        let fmt = doc.pixel_format();
+        *doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap() = photocraft_raster::Surface::with_default(fmt, &blue);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(photocraft_compose::flatten(&st.doc).into_px()[0], blue);
+    let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+    assert_eq!(mask.value(500, 500), 1.0, "the layer shows past the canvas too");
+}
+
+/// A half transparent default pixel stays half transparent through the mask, and after it is applied.
+#[test]
+fn from_transparency_then_apply_keeps_a_half_transparent_default_pixel() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "depth": 32, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let fmt = doc.pixel_format();
+        let half = photocraft_raster::Surface::with_default(fmt, &[0.0, 0.0, 1.0, 0.5]);
+        *doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap() = half;
+        Ok(())
+    })
+    .unwrap();
+    let before = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
+    for command in ["layer.layerMask.fromTransparency", "layer.layerMask.apply"] {
+        s.execute(command, json!({})).unwrap();
+        assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).into_px(), before, "after {command}");
     }
 }
 

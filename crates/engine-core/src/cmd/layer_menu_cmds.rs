@@ -264,25 +264,20 @@ fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
         // Masks are attached to layer coordinates, including pixels temporarily off-canvas.
         // Clipping to document bounds loses their alpha permanently when moved back (#3043).
         let mut r = surf.content_bounds();
-        let fmt = surf.format();
-        // A default pixel that is not clear is content too, although no tile stores it.
-        let mut default = surf.default_pixel();
-        let mut outside = 0.0;
-        if !surf.default_is_clear() {
+        // An opaque default pixel is content too, although no tile stores it.
+        let outside = if surf.default_is_clear() {
+            LayerMask::hide_all()
+        } else {
             r = r.union(&canvas);
-            outside = default.last_mut().filter(|_| fmt.alpha).map_or(1.0, |a| std::mem::replace(a, 1.0));
-        }
+            LayerMask::reveal_all()
+        };
+        let fmt = surf.format();
         // The samples and the mask's coverage as f32: distant tiles span the gaps between them.
         crate::allocation::check_dense(r, (fmt.channels() as u64).saturating_mul(4).saturating_add(4), "adding the layer mask")?;
-        let mut mask = crate::commands::mask_at_depth(LayerMask::hide_all(), depth)?;
-        mask.surface = photocraft_raster::Surface::with_default(mask.surface.format(), &[outside]);
+        let mut mask = crate::commands::mask_at_depth(outside, depth)?;
         let white = photocraft_raster::from_rgba(&fmt, [1.0; 4]);
         // The layer's own channels, so that no colour goes through RGB and back.
         let mut px = surf.read_region(r);
-        if !surf.default_is_clear() {
-            // `r` holds every stored pixel and is written back below.
-            *surf = photocraft_raster::Surface::with_default(fmt, &default);
-        }
         if !keep_bounds {
             surf.fill_rect(canvas, &white);
         }
