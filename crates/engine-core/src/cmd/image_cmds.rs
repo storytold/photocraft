@@ -2295,12 +2295,16 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 /// `image.duplicate` with the History Brush source its copy starts on (#12845). `add_document` took
 /// an open snapshot holding the document the copy was made from, so the open-snapshot default names
 /// that row; the copy's own baseline is the "Duplicate Image" state, so that state is its source.
+/// The copy, full or merged, also keeps the source's Color Sampler points, which lie beside the
+/// document in [`crate::DocState`].
 /// A wrapper, so the pin stays out of `duplicate`: main's #14680 fix ends that function, and a line
 /// inside it would conflict when main is merged in.
 fn duplicate_with_source(s: &mut Session, p: &Value) -> Result<Value> {
+    let samplers = s.active().map(|d| d.color_samplers.clone()).unwrap_or_default();
     let out = duplicate(s, p)?;
     if let Some(st) = s.active_mut() {
         st.source_state_id = st.history.row_id(0);
+        st.color_samplers = samplers;
     }
     Ok(out)
 }

@@ -9,6 +9,30 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
     let cc = ncol(ctx, n);
     let r = radius.clamp(0.1, 100.0);
     let t = threshold.clamp(0.1, 100.0) / 255.0;
+    if mode != SmartBlurMode::Normal {
+        let only = mode == SmartBlurMode::EdgeOnly;
+        let mut res = if only { src.crop(out) } else { smart_blur_oracle(src, out, ctx, radius, threshold, quality, SmartBlurMode::Normal) };
+        let (white, black) = (native(ctx, [1.0, 1.0, 1.0, 1.0]), native(ctx, [0.0, 0.0, 0.0, 1.0]));
+        for (i, px) in res.chunks_exact_mut(n).enumerate() {
+            let (x, y) = xy(out, i);
+            let mut edge = false;
+            for (dx, dy) in [(1, 0), (0, 1)] {
+                for c in 0..cc {
+                    edge |= (src.get(x + dx, y + dy, c) - src.get(x, y, c)).abs() > t;
+                }
+            }
+            for c in 0..cc {
+                px[c] = if edge {
+                    white[c]
+                } else if only {
+                    black[c]
+                } else {
+                    px[c]
+                };
+            }
+        }
+        return res;
+    }
     let ri = r.ceil() as i32;
     let target = match quality {
         BlurQuality::Low => 4,
@@ -21,8 +45,6 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
         .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
         .filter(|(dx, dy)| ((dx * dx + dy * dy) as f32) <= r * r + 0.5)
         .collect();
-    let white = native(ctx, [1.0, 1.0, 1.0, 1.0]);
-    let black = native(ctx, [0.0, 0.0, 0.0, 1.0]);
     let mut res = src.crop(out);
     let mut q = [0.0f32; MAXC];
     let mut acc = [0.0f32; MAXC];
@@ -30,28 +52,6 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
         let (x, y) = xy(out, i);
         let me: [f32; MAXC] = std::array::from_fn(|c| if c < n { px[c] } else { 0.0 });
         let differs = |q: &[f32]| (0..cc).any(|c| (q[c] - me[c]).abs() > t);
-        if mode != SmartBlurMode::Normal {
-            let mut edge = false;
-            for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                for (c, v) in q.iter_mut().enumerate().take(n) {
-                    *v = src.get(x + dx, y + dy, c);
-                }
-                if differs(&q[..n]) {
-                    edge = true;
-                    break;
-                }
-            }
-            let a = if ctx.alpha { px[n - 1] } else { 1.0 };
-            if edge {
-                px[..cc].copy_from_slice(&white[..cc]);
-            } else if mode == SmartBlurMode::EdgeOnly {
-                px[..cc].copy_from_slice(&black[..cc]);
-            }
-            if ctx.alpha {
-                px[n - 1] = a;
-            }
-            continue;
-        }
         acc[..n].fill(0.0);
         let mut wsum = 0.0f32;
         for &(dx, dy) in &offs {
