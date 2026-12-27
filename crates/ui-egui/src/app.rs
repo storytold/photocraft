@@ -298,6 +298,7 @@ impl PhotocraftApp {
             held_memory_prompts: Default::default(),
             prompt_order: Default::default(),
             held_record_again: None,
+            convert_smart_reply: None,
             held_insert_menu: None,
             allow_close: false,
             framework,
