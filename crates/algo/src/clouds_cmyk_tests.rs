@@ -45,25 +45,22 @@ fn every_ink_is_mixed_by_the_same_fraction_between_the_two_colours_inks() {
         let c = ctx(ColorMode::Cmyk, true, 64);
         let (nf, nb) = (native(&c, fg), native(&c, bg));
         let out = render(&c, fg, bg, false, [0.5, 0.5, 0.5, 1.0]);
+        // The cloud fraction of each pixel (0 at the foreground, 1 at the background) comes from a matching RGB render,
+        // which this change leaves alone, so the inks are not judged by a fraction derived from themselves.
+        let rgb = render(&ctx(ColorMode::Rgb, true, 64), fg, bg, false, [0.5, 0.5, 0.5, 1.0]);
+        let fractions: Vec<f32> = rgb.as_chunks::<4>().0.iter().map(|p| (p[0] - fg[0]) / (bg[0] - fg[0])).collect();
+        assert_eq!(fractions.len(), out.len() / 5, "one fraction per pixel");
         let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
-        for px in out.as_chunks::<5>().0 {
-            // Each ink as a fraction of the way from the background's to the foreground's; an ink the two colours
-            // share stays as it is.
-            let mut t = Vec::new();
+        for (px, &t) in out.as_chunks::<5>().0.iter().zip(&fractions) {
+            // Each ink lies at `fg ink + (bg ink - fg ink) * t`; an ink the two colours share stays as it is.
             for k in 0..4 {
-                if (nf[k] - nb[k]).abs() < 1e-6 {
-                    assert!((px[k] - nf[k]).abs() < 1e-5, "{fg:?} {bg:?}: shared ink {k} moved to {}", px[k]);
-                } else {
-                    t.push((px[k] - nb[k]) / (nf[k] - nb[k]));
-                }
+                let expected = nf[k] + (nb[k] - nf[k]) * t;
+                assert!((px[k] - expected).abs() < 1e-3, "{fg:?} {bg:?}: ink {k} is {} where the fraction {t} gives {expected}", px[k]);
             }
-            for v in &t {
-                assert!((v - t[0]).abs() < 2e-3, "{fg:?} {bg:?}: inks at {t:?}");
-            }
-            assert!((-1e-3..=1.0 + 1e-3).contains(&t[0]), "between the two colours: {t:?}");
+            assert!((-1e-3..=1.0 + 1e-3).contains(&t), "between the two colours: {t}");
             assert_eq!(px[4], 1.0, "the layer becomes opaque");
-            lowest = lowest.min(t[0]);
-            highest = highest.max(t[0]);
+            lowest = lowest.min(t);
+            highest = highest.max(t);
         }
         assert!(highest - lowest > 0.2, "the clouds vary: {lowest}..{highest}");
     }
