@@ -78,6 +78,9 @@ fn from_transparency_then_apply_keeps_a_half_transparent_default_pixel() {
     for command in ["layer.layerMask.fromTransparency", "layer.layerMask.apply"] {
         s.execute(command, json!({})).unwrap();
         assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).into_px(), before, "after {command}");
+        let st = s.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        assert_eq!(surf.rgba(500, 500)[3], 0.5, "the default pixel is still half transparent past the canvas after {command}");
     }
 }
 
@@ -153,4 +156,28 @@ fn from_transparency_refuses_an_area_past_the_memory_budget() {
     s.execute("layer.layerMask.fromTransparency", json!({})).unwrap_err();
     let st = s.active().unwrap();
     assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().mask.is_none());
+}
+
+/// On a canvas too large for Apply Layer Mask to bake, the white stays within the layer's bounds, so
+/// that the new mask can still be applied.
+#[test]
+fn from_transparency_keeps_the_layer_one_apply_layer_mask_can_bake() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 14_000, "height": 14_000, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let fmt = doc.pixel_format();
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for x in [10, 20] {
+            surf.fill_rect(Rect::from_xywh(x, 10, 4, 4), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(layer.mask.is_some());
+    assert_eq!(layer.surface().unwrap().rgba(16, 11), [1.0; 4], "white within the layer's bounds");
+    assert_eq!(layer.surface().unwrap().rgba(13_000, 13_000)[3], 0.0, "the canvas past them is not filled");
+    s.execute("layer.layerMask.apply", json!({})).unwrap();
 }

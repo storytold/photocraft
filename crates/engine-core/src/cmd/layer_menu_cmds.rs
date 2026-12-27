@@ -250,8 +250,9 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque,
 /// over the whole canvas. Fully transparent pixels turn white, whatever the background colour (#30516).
-/// With an effect laid out over the bounds of the layer or a group around it, only the pixels within
-/// the layer's bounds change.
+/// With an effect laid out over the bounds of the layer or a group around it, or when the canvas
+/// would take the layer past what Apply Layer Mask can bake, only the pixels within the layer's
+/// bounds change.
 fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     s.edit("Add Layer Mask", |doc, _| {
@@ -272,13 +273,18 @@ fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
             LayerMask::reveal_all()
         };
         let fmt = surf.format();
-        // The samples and the mask's coverage as f32: distant tiles span the gaps between them.
-        crate::allocation::check_dense(r, (fmt.channels() as u64).saturating_mul(4).saturating_add(4), "adding the layer mask")?;
+        // The layer must stay one Apply Layer Mask can bake, so the area is held to its budget
+        // (distant tiles span the gaps between them). A white canvas that would take the layer
+        // past it is not filled: the layer turns white only within its own bounds, as with a
+        // spanning effect.
+        let per_px = (fmt.channels() as u64).saturating_mul(8).saturating_add(20);
+        crate::allocation::check_dense(r, per_px, "adding the layer mask")?;
+        let fill_canvas = !keep_bounds && crate::allocation::check_dense(r.union(&canvas), per_px, "adding the layer mask").is_ok();
         let mut mask = crate::commands::mask_at_depth(outside, depth)?;
         let white = photocraft_raster::from_rgba(&fmt, [1.0; 4]);
         // The layer's own channels, so that no colour goes through RGB and back.
         let mut px = surf.read_region(r);
-        if !keep_bounds {
+        if fill_canvas {
             surf.fill_rect(canvas, &white);
         }
         if !r.is_empty() {
