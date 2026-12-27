@@ -318,6 +318,31 @@ fn bitmap_disables_new_channel_in_the_panel_menu_and_refuses_creation() {
     assert!(alpha_names(&app).is_empty());
 }
 
+/// #32128: the panel menu greys New Spot Channel in Bitmap and 32-bit documents, where neither the menu nor
+/// automation opens its dialog, and Merge Spot Channel in Grayscale.
+#[test]
+fn the_mode_greys_the_spot_channel_commands_in_the_panel_menu() {
+    use ChannelsCommands::{MergeSpot, NewChannel, NewSpotChannel};
+    let ctx = app_with("rgb").ctx().clone();
+    for (params, new_channel) in [(json!({"mode": "bitmap", "depth": 1}), false), (json!({"mode": "rgb", "depth": 32}), true)] {
+        let mut app = app_with("rgb");
+        assert!(enabled(&app, NewSpotChannel));
+        let mut new = json!({"width": 32, "height": 24});
+        new.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        app.run("file.new", new).unwrap();
+        assert_eq!((enabled(&app, NewSpotChannel), enabled(&app, NewChannel)), (false, new_channel), "{params}");
+        fire(&mut app, &ctx, NewSpotChannel);
+        assert!(crate::menus::invoke(&mut app, &ctx, "channel.newSpot", json!({})).is_err());
+        assert!(!app.dialog_open(), "{params}");
+    }
+    for (mode, merges) in [("rgb", true), ("cmyk", true), ("grayscale", false)] {
+        let mut app = app_with(mode);
+        app.run("channel.newSpot", json!({"name": "Ink"})).unwrap();
+        app.run("channel.target", json!({"channel": 0})).unwrap();
+        assert_eq!((enabled(&app, MergeSpot), enabled(&app, NewSpotChannel)), (merges, true), "{mode}");
+    }
+}
+
 /// Merge Spot Channel prints the targeted spot channel into the image and removes it: a solid blue ink over the left
 /// half turns those pixels blue and leaves the rest white.
 #[test]

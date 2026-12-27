@@ -445,7 +445,9 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                 Ok(())
             })
             .unwrap();
-            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))] {
+            // New Spot Channel is not available in 32-bit documents (#32128).
+            let spot = depth != 32;
+            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))].into_iter().skip(usize::from(!spot)) {
                 s.execute(command, params).unwrap();
                 let channel = &doc(&s).channels.last().unwrap().surface;
                 assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
@@ -464,9 +466,11 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                 assert!(s.undo());
                 assert!(doc(&s).channels.is_empty());
             }
-            s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
-            assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
-            assert!(s.undo());
+            if spot {
+                s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
+                assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
+                assert!(s.undo());
+            }
         }
     }
 }

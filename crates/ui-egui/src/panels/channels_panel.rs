@@ -652,7 +652,7 @@ pub(super) fn shown_panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 }
 
 /// The state of each command of the set: the framework's rule over the rows, with engine
-/// preconditions for New Channel… and Merge Channels….
+/// preconditions for New Channel…, New Spot Channel…, Merge Spot Channel and Merge Channels….
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let merge = crate::menus::is_enabled(app, "channel.merge");
     let rows = rows(app);
@@ -666,6 +666,8 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         .map(|(command, state)| {
             let state = match command {
                 ChannelsCommands::NewChannel => CommandState::new().enabled(app.session.is_enabled(crate::channel_options_ui::NEW_CHANNEL)),
+                ChannelsCommands::NewSpotChannel => CommandState::new().enabled(app.session.is_enabled(crate::channel_options_ui::NEW_SPOT)),
+                ChannelsCommands::MergeSpot if !app.session.is_enabled("channel.mergeSpot") => CommandState::new().enabled(false),
                 ChannelsCommands::MergeChannels => CommandState::new().enabled(merge),
                 ChannelsCommands::Duplicate if composite_of_several || several_targeted => CommandState::new().enabled(false),
                 _ => state,
