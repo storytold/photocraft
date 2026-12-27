@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::tests::open_read;
 use super::{PhotocraftApp, describe, filmstrip, menu};
 
 /// An app that opens raws into the open-time dialog's filmstrip, and a small raw file.
@@ -147,4 +148,26 @@ fn a_file_saved_with_a_note_says_so() {
     assert!(dir.path().join("one.jpg").is_file(), "the file is written");
     let noted = app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.starts_with("one.jpg")));
     assert!(noted, "the unmet size limit is shown: {:?}", app.ui.notices.iter().map(|n| (&n.title, &n.lines)).collect::<Vec<_>>());
+}
+
+/// The crop comes from the same read of the sidecar as the settings: one put there since is not mixed with them.
+#[test]
+fn a_crop_put_in_the_sidecar_since_the_raw_joined_is_not_taken() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    let dir = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for name in ["one.nef", "two.nef"] {
+        let path = dir.path().join(name).to_string_lossy().into_owned();
+        std::fs::write(&path, &dng).unwrap();
+        open_read(&mut app, &path, &dng);
+        paths.push(path);
+    }
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let sidecar = photocraft_io::camera_raw_xmp::save_sidecar(&super::CameraRaw::default(), Some(crop), &Default::default());
+    std::fs::write(super::sidecar_path(&paths[1]), sidecar).unwrap();
+    let inputs = super::save_images::inputs(&app, &[0, 1]);
+    assert_eq!(inputs.len(), 2);
+    assert!(inputs.iter().all(|input| input.crop.is_none()), "as Open develops them");
 }
