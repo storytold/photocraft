@@ -846,7 +846,9 @@ fn marquee_drag_after_hiding_extras_shows_only_the_selection() {
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(3);
     assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the pointer drag created a selection");
-    let ants = |h: &Harness<'static, Box<PhotocraftApp>>| crate::canvas::document_display::ants_shown(h.state(), 0, None).is_some();
+    let ants = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        crate::canvas::document_display::ants_shown(h.state(), crate::canvas::document_display::CanvasHost::main(0)).is_some()
+    };
     assert!(ants(&h), "a new marquee must become visible after hiding Extras (#5597)");
     assert!(!h.state().ui.view.extras, "Extras stays off (#21684)");
     for on in [true, false] {
