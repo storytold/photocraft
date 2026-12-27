@@ -99,15 +99,14 @@ pub fn path_to_selection(app: &mut PhotocraftApp, params: Value) -> Result<Value
 /// the commit would have made (with a vector mask targeted, only the drawn path, and the mask
 /// stays), see [`super::pen::make_shape_from_draft`]. A shape layer's own path or vector mask
 /// isn't copied. The Work Path becomes the shape's path, so it is no longer selected in the Paths
-/// panel. With the Freeform Pen in an Indexed Color document Photoshop refuses with an alert and
-/// changes nothing (#12840); the Pen and the Curvature Pen there weren't measured.
+/// panel. With a pen in an Indexed Color document it is refused with an alert and changes nothing
+/// (#12840, #12910, #33443).
 pub fn make_shape(app: &mut PhotocraftApp) -> Result<Value, String> {
-    // #12910 measured: with the Pen in an Indexed Color document the reference application shows this
-    // alert with OK and changes nothing, so return before the draft is touched or any command runs.
-    // The alert names the tool; #12840 measures the Freeform Pen with its own wording. The Curvature
-    // Pen, which shares this button, was not measured and keeps today's behaviour. The engine's
-    // `path.toShape` is left alone, as the issue's alert is the button's.
-    if app.ui.tool == Tool::Pen && indexed_document(app) {
+    // Measured for the Pen (#12910) and the Curvature Pen (#33443): in an Indexed Color document the
+    // reference application shows this alert with OK and changes nothing, so return before the draft is
+    // touched or any command runs. The alert says "pen tool" for both; #12840 measures the Freeform Pen
+    // with its own wording. The engine's `path.toShape` is left alone, as the alert is the button's.
+    if matches!(app.ui.tool, Tool::Pen | Tool::CurvaturePen) && indexed_document(app) {
         let message = crate::i18n::fmt(tl!(crate::tools::brush_refusal::INDEXED), &[("tool", tl!("pen tool"))]);
         crate::dialogs::alerts::alert(app, message);
         return Ok(Value::Null);
@@ -137,7 +136,7 @@ pub fn make_shape(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 /// Whether the active document is Indexed Color: the colour mode the reference application refuses the
-/// Pen for (#12910; the Freeform Pen's own wording is #12840). Bitmap, Duotone and Multichannel were
+/// pens for (#12910, #33443; the Freeform Pen's own wording is #12840). Bitmap, Duotone and Multichannel were
 /// not measured and keep today's behaviour.
 pub(super) fn indexed_document(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
