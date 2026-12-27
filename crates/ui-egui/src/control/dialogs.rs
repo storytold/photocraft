@@ -291,6 +291,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::purge_prompt::PurgeAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::delete_layer_prompt::MenuDelete, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_character_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
@@ -384,6 +385,12 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     // question holds (a choice the request gave is set by now, one it left out is the one set before).
     if !answers_cancel(app, id)
         && let Some(command) = crate::dialogs::warp_grid_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
+    // Yes on the menu's Delete Layer / Delete Hidden Layers question is judged as the delete command it runs.
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::delete_layer_prompt::held_command(app, id)
     {
         return Some(command);
     }
