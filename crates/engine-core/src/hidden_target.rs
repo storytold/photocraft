@@ -250,8 +250,11 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     let visible = if edit { layer.visible } else { shown(&st.doc, layer.id) || (eraser && eraser_ignores_hidden_parents(layer, target)) };
     if visible || (DRAWS_OVER_NON_PIXELS.contains(&id) && !matches!(layer.content, LayerContent::Raster(_))) {
         // Shown, but a video layer past the end of its clip has no pixels to change (#27131). Its masks have no frames
-        // and stay editable.
-        let pixels = target == Target::Pixels || (edit && !uses_channel_target(id)) || id == "edit.cut";
+        // and stay editable, by Stroke too, which only a channel target sends to the layer. Move shifts every frame of
+        // the clip, so it works there.
+        let moves = matches!(id, "layer.translate" | "layer.setPosition");
+        let strokes_mask = id == "edit.stroke" && crate::commands::is_mask_target(&params);
+        let pixels = !moves && !strokes_mask && (target == Target::Pixels || (edit && !uses_channel_target(id)) || id == "edit.cut");
         return (pixels && crate::video_cmds::past_clip_end(&st.doc, layer)).then_some(crate::video_cmds::PAST_CLIP_END);
     }
     // `altSwap`: a stroke of the other tool with ⌥ held, which was not measured.
@@ -288,8 +291,8 @@ fn tones_in_hidden_group(layer: &photocraft_doc::Layer, target: Target) -> bool 
     layer.visible && target == Target::Pixels && pixel_layer
 }
 
-/// Why Stroke Path with `params` must not run: the pixels of a layer whose own eye is off (#29335), with
-/// every tool. Only that was measured. A layer hidden by its group, and a targeted mask, alpha channel
+/// Why Stroke Path with `params` must not run: the pixels of a layer whose own eye is off (#29335), or of a video
+/// layer past the end of its clip (#27131), with every tool. Only the eye was measured. A layer hidden by its group, and a targeted mask, alpha channel
 /// or Quick Mask, are not refused here: the tools that run their own command follow [`refusal`] for it
 /// (Dodge and Burn work on a layer in a hidden group), and the Brush, Pencil and Eraser paint.
 fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
@@ -297,8 +300,25 @@ fn path_stroke_hidden(s: &Session, params: &Value) -> Option<&'static str> {
     if target_of(&params) != Target::Pixels {
         return None;
     }
-    let layer = s.active()?.doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
-    (!layer.visible).then_some(HIDDEN)
+    let doc = &s.active()?.doc;
+    let layer = doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
+    if !layer.visible {
+        return Some(HIDDEN);
+    }
+    crate::video_cmds::past_clip_end(doc, layer).then_some(crate::video_cmds::PAST_CLIP_END)
+}
+
+/// Why the adjustment `id` with `params` (its target filled in) must not run: the pixels of a video layer past the end
+/// of its clip (#27131). The adjustment refuses them itself; `Session::admit` asks first while a selection floats, so
+/// that the refusal leaves it floating. HDR Toning takes the whole image.
+pub(crate) fn adjustment_past_clip_end(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let adjusts = id.starts_with("image.adjustments.") && id != "image.adjustments.hdrToning";
+    if !(adjusts || crate::edit_cmds::is_auto_item(id)) || target_of(params) != Target::Pixels {
+        return None;
+    }
+    let doc = &s.active()?.doc;
+    let layer = doc.layer(crate::commands::layer_param(s, params).ok()?)?;
+    crate::video_cmds::past_clip_end(doc, layer).then_some(crate::video_cmds::PAST_CLIP_END)
 }
 
 /// Whether the Art History Brush's measured mask texts (#18337) apply to `layer`'s raster mask: an enabled mask on a

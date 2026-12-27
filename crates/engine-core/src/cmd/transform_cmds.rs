@@ -1694,6 +1694,11 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
     if !listed {
         ids = box_targets(&st.doc, &ids);
     }
+    // A transform changes only the frame a video layer shows. Past the end of its clip it shows none, so only a linked
+    // mask would change (#27131). A mask or channel transformed by itself has no ids here.
+    if ids.iter().filter_map(|id| st.doc.layer(*id)).any(|l| crate::video_cmds::past_clip_end(&st.doc, l)) {
+        return Err(EngineError::Other(crate::video_cmds::PAST_CLIP_END.into()));
+    }
     let rect = match p.get("rect").and_then(Value::as_array) {
         Some(r) if r.len() == 4 => {
             let v: Vec<f64> = r.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();

@@ -255,6 +255,7 @@ pub use adjust_params::{adjustment_from_params, adjustment_kind};
 pub use enabled::GROUP_LOCKED;
 pub use enabled::always;
 pub use enabled::check_all_unlocked;
+pub(crate) use enabled::check_pixel_locks;
 pub use enabled::check_pixels_unlocked;
 pub(crate) use enabled::fill_several_layers_refusal;
 pub use enabled::has_pixel_or_channel;

@@ -314,8 +314,13 @@ fn show_altered(s: &mut Session, _p: &Value) -> Result<Value> {
     })
 }
 
-/// Rasterize: drop the frame stack, keeping the current frame as a normal pixel layer.
+/// Rasterize: drop the frame stack, keeping the current frame as a normal pixel layer. Past the end of the clip there
+/// is no current frame, and every frame would be lost: it is refused (#27131).
 fn rasterize(s: &mut Session, _p: &Value) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| past_clip_end(&st.doc, l)) {
+        return Err(EngineError::Other(PAST_CLIP_END.into()));
+    }
     s.edit("Rasterize Video", |doc, active| {
         let id = active.ok_or(EngineError::NoDocument)?;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;

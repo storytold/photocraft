@@ -146,3 +146,107 @@ fn pixel_edits_are_refused_past_the_end_of_the_clip_and_work_on_its_last_frame()
         assert!(!s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().content_bounds().is_empty() || id == "edit.clear");
     }
 }
+
+/// The playhead past the end of the clip, with everything selected.
+fn past_the_end() -> (Session, LayerId) {
+    let (mut s, layer, _) = short_clip();
+    s.execute("select.all", json!({})).unwrap();
+    go_to(&mut s, CLIP);
+    (s, layer)
+}
+
+fn steps(s: &Session) -> usize {
+    s.active().unwrap().history.past_len()
+}
+
+/// `id` is refused with the reason and leaves the document and its history alone.
+fn refuses(s: &mut Session, id: &str, params: Value) {
+    let (before, doc) = (steps(s), s.active().unwrap().doc.clone());
+    let refused = s.execute(id, params).expect_err(id).to_string();
+    assert!(refused.contains(PAST_CLIP_END), "{id}: {refused}");
+    assert_eq!(steps(s), before, "{id}: no history step");
+    assert!(s.active().unwrap().doc == doc, "{id}: nothing changed");
+}
+
+/// Move shifts every frame of the clip, so nothing is lost and it works, for one layer and for several.
+#[test]
+fn a_move_past_the_end_of_the_clip_moves_every_frame() {
+    for several in [false, true] {
+        let (mut s, id) = past_the_end();
+        if several {
+            s.execute("layer.new.layer", json!({})).unwrap();
+            let other = s.active().unwrap().active_layer.unwrap().0;
+            s.execute("layer.select", json!({"layers": [id.0, other]})).unwrap();
+            assert_eq!(s.active().unwrap().selected_layers().len(), 2, "setup: both layers are selected");
+        }
+        let before = video(&s, id).frames.clone();
+        s.execute("layer.translate", json!({"dx": 2, "dy": 0})).unwrap();
+        for (moved, was) in video(&s, id).frames.iter().zip(&before) {
+            assert_eq!(moved.pixel(1, 3)[3], 0.0, "uncovered by the move");
+            assert!(same(&moved.pixel(4, 3), &was.pixel(2, 3)));
+        }
+        let moved = video(&s, id).frames.clone();
+        go_to(&mut s, CLIP - 1);
+        assert!(video(&s, id).frames == moved && shown(&s, id) == moved[CLIP - 1], "the clip keeps the move");
+    }
+}
+
+/// Rasterize would leave an empty layer, and Free Transform would change only a linked mask.
+#[test]
+fn rasterize_and_transform_are_refused_past_the_end_of_the_clip() {
+    let edits =
+        [("layer.videoLayers.rasterize", json!({})), ("layer.rasterize.video", json!({})), ("edit.transform", json!({"rect": [0, 0, 8, 6], "scaleX": 50}))];
+    for (id, params) in edits {
+        let (mut s, layer) = past_the_end();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        refuses(&mut s, id, params.clone());
+        go_to(&mut s, CLIP - 1);
+        s.execute(id, params).unwrap_or_else(|e| panic!("{id} on the last frame: {e}"));
+        let l = s.active().unwrap().doc.layer(layer).unwrap();
+        assert!(!l.surface().unwrap().content_bounds().is_empty(), "{id}: the frame is still shown");
+    }
+}
+
+#[test]
+fn stroke_path_is_refused_past_the_end_of_the_clip() {
+    for tool in ["brush", "pencil", "eraser"] {
+        let (mut s, _) = past_the_end();
+        s.execute("select.deselect", json!({})).unwrap();
+        s.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[1, 1], [6, 4]]}]}})).unwrap();
+        refuses(&mut s, "path.stroke", json!({"tool": tool}));
+        go_to(&mut s, CLIP - 1);
+        s.execute("path.stroke", json!({"tool": tool})).unwrap_or_else(|e| panic!("{tool} on the last frame: {e}"));
+    }
+}
+
+/// The mask has no frames: Stroke, like the other edits, still reaches it.
+#[test]
+fn a_mask_is_stroked_past_the_end_of_the_clip() {
+    let (mut s, id) = past_the_end();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let mask = |s: &Session| s.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.clone();
+    let before = mask(&s);
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.stroke", json!({"target": "mask", "color": "#000000", "width": 1, "location": "inside"})).unwrap();
+    assert!(mask(&s) != before, "the mask was stroked");
+    refuses(&mut s, "edit.stroke", json!({"target": "pixels", "color": "#000000"}));
+}
+
+/// It cuts photos out of the whole image, whatever the selected layer shows.
+#[test]
+fn crop_and_straighten_photos_stays_available_past_the_end_of_the_clip() {
+    let (s, _) = past_the_end();
+    assert!(s.is_enabled("file.automate.cropAndStraightenPhotos"));
+}
+
+/// A refused adjustment leaves a floating selection floating, without a history step.
+#[test]
+fn a_refused_adjustment_keeps_a_floating_selection_past_the_end_of_the_clip() {
+    let (mut s, _) = past_the_end();
+    s.execute("select.float", json!({"dx": 1, "dy": 1})).unwrap();
+    assert!(crate::float_cmds::drops_for(&s, "image.adjustments.invert"), "setup: a selection floats");
+    for id in ["image.adjustments.invert", "image.autoTone"] {
+        refuses(&mut s, id, json!({}));
+        assert!(crate::float_cmds::drops_for(&s, id), "{id}: it still floats");
+    }
+}
