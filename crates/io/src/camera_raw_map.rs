@@ -213,6 +213,28 @@ fn validate_splits(params: &J) -> Result<(), String> {
     Ok(())
 }
 
+/// PSD stores whole percentages. Rounding two nearby splits to the same level
+/// makes the filter unreadable on reopen (#9507). For each possible middle
+/// split, the nearest legal outer splits give the least squared movement.
+fn rounded_splits(splits: [f32; 3]) -> [f32; 3] {
+    let [lo, mid, hi] = splits.map(f32::round);
+    if lo < mid && mid < hi {
+        return [lo, mid, hi];
+    }
+    let mut best = [0.0; 3];
+    let mut least = f32::INFINITY;
+    for m in 1..100 {
+        let m = m as f32;
+        let candidate = [lo.min(m - 1.0), m, hi.max(m + 1.0)];
+        let error = candidate.iter().zip(splits).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
+        if error < least {
+            best = candidate;
+            least = error;
+        }
+    }
+    best
+}
+
 fn supported_param(key: &str) -> bool {
     SCALARS.iter().any(|(p, _)| p.split('.').next() == Some(key)) || ARRAYS.iter().any(|(p, _)| *p == key) || CURVES.iter().any(|(p, _)| *p == key)
 }
@@ -283,13 +305,14 @@ pub(super) fn export_item(params: &J) -> Result<Descriptor, String> {
     };
     let typed: CameraRaw = serde_json::from_value(params.clone()).map_err(|e| format!("bad Camera Raw parameters: {e}"))?;
     typed.validate()?;
-    let normalized = serde_json::to_value(typed).map_err(|e| e.to_string())?;
+    let mut normalized = serde_json::to_value(&typed).map_err(|e| e.to_string())?;
     for (key, value) in normalized.as_object().ok_or("cannot encode Camera Raw parameters")? {
         if !supported_param(key) && defaults.get(key) != Some(value) {
             return Err(format!("Camera Raw setting `{key}` has no verified PSD mapping"));
         }
     }
     validate_splits(&normalized)?;
+    normalized["curveSplits"] = json!(rounded_splits(typed.curve_splits));
     let mut d = get_desc(&item, "Fltr").cloned().ok_or("Camera Raw PSD template has no filter settings")?;
     let original = descriptor_params(&d).ok_or("unsupported Camera Raw processing version or settings")?;
     for (param, key) in SCALARS {
