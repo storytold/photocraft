@@ -72,13 +72,18 @@ fn run(s: &Surface, params: &FilterParams) -> Surface {
     apply(s, params, AREA, AREA, None)
 }
 
+/// The mean difference between two sets of samples, in levels of 255.
+fn change(before: &[f32], after: &[f32]) -> f32 {
+    mean(&before.iter().zip(after).map(|(a, b)| (a - b).abs() * 255.0).collect::<Vec<_>>())
+}
+
 #[test]
 fn the_full_setting_amplifies_the_noise_as_measured() {
     let before = picture();
     assert!((noise(&before) - 17.5).abs() < 1.0, "the measured picture has 17.5: {}", noise(&before));
     let after = run(&before, &filter(100.0));
     assert!((noise(&after) - 98.7).abs() < 5.0, "{}, not 98.7", noise(&after));
-    let change = mean(&before.read_region(AREA).iter().zip(after.read_region(AREA)).map(|(a, b)| (a - b).abs() * 255.0).collect::<Vec<_>>());
+    let change = change(&before.read_region(AREA), &after.read_region(AREA));
     assert!((change - 69.11).abs() < 10.0, "the image changes by {change} levels, not 69.11");
 }
 
@@ -131,6 +136,12 @@ fn transparent_neighbours_draw_no_rim() {
     let area = Rect::new(0, 0, 60, 60);
     let after = apply(&s, &filter(100.0), area, area, None);
     assert_eq!(after.read_region(shape), s.read_region(shape));
+    // The same black, opaque, does draw one: the shape stayed flat because of its alpha.
+    let mut opaque = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    opaque.fill_rect(area, &[0.0, 0.0, 0.0, 1.0]);
+    opaque.fill_rect(shape, &[0.5, 0.5, 0.5, 1.0]);
+    let rimmed = apply(&opaque, &filter(100.0), area, area, None);
+    assert_ne!(rimmed.read_region(shape), opaque.read_region(shape));
 }
 
 #[test]
@@ -167,5 +178,9 @@ fn the_size_of_the_tiles_does_not_show() {
     let widest =
         FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: 100.0, sharpen_details: 100.0, remove_jpeg_artifact: true };
     let tiled = |tile: i32| apply_tiled(&before, &widest, AREA, AREA, None, tile, Some(AREA)).read_region(AREA);
-    assert!(tiled(64).iter().zip(tiled(256)).all(|(a, b)| (a - b).abs() < 1.5 / 255.0));
+    let (small, large) = (tiled(64), tiled(256));
+    // A filter that fails hands back its input, which would agree at any tile size.
+    let changed = change(&before.read_region(AREA), &small);
+    assert!(changed > 10.0, "the picture is filtered: {changed} levels");
+    assert!(small.iter().zip(large).all(|(a, b)| (a - b).abs() < 1.5 / 255.0));
 }
