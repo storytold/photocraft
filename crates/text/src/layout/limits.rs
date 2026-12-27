@@ -108,7 +108,7 @@ fn squeezed_room(text: &[Give], room: f32, width: f32) -> f32 {
 
 /// Whether `text` holds only characters without a width, whatever letter spacing the shaper gave them.
 pub(super) fn zero_width(text: &str) -> bool {
-    let zero = |c| matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let zero = |c| matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
     !text.is_empty() && text.chars().all(zero)
 }
 

@@ -925,7 +925,10 @@ impl Para<'_> {
         // What much kerning adds can't make a word space narrower than nothing.
         let narrowest = inside()
             .filter(|(j, s)| is_space(*j, s))
-            .filter_map(|(j, s)| limits.get(j).map(|l| s.advance - widened(s) + l.iter().zip(used).map(|(limit, used)| limit * used).sum::<f32>()))
+            .filter_map(|(j, s)| {
+                let own = s.advance - widened(s) + kern_px.get(j).copied().unwrap_or(0.0);
+                limits.get(j).map(|l| own + l.iter().zip(used).map(|(limit, used)| limit * used).sum::<f32>())
+            })
             .fold(f32::INFINITY, f32::min);
         let rest = if spaces > 0 { (left / spaces as f32).max(-narrowest.max(0.0)) } else { 0.0 };
         for (j, (s, (kern, limit))) in slots.iter().zip(kern_px.iter_mut().zip(&limits)).enumerate() {

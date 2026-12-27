@@ -615,13 +615,20 @@ impl<'a> Para<'a> {
             let room = self.line_room(line, slot);
             let hyphen = width.unwrap_or(0.0);
             let (text, hyphen) = if squeezes {
-                (self.least_width(line) / self.break_scale, hyphen * (1.0 + self.least.glyph))
+                (self.least_width(line) / self.break_scale, hyphen * self.squeezed_hyphen(point))
             } else {
                 (m.advance - m.trailing_whitespace, hyphen)
             };
             text + hyphen <= room + HYPHEN_ROOM_SLACK
         };
         Some(LineEnd { at: point, width, fits })
+    }
+
+    /// The share of its shaped width that the hyphen at `point` takes of a squeezed line's room, which is divided by the
+    /// paragraph's largest horizontal scale.
+    fn squeezed_hyphen(&self, point: usize) -> f32 {
+        let scale = self.env.styles.get(self.env.style_at(point)).map_or(1.0, effective_horizontal_scale);
+        (1.0 + self.least.glyph) * scale / self.break_scale
     }
 
     /// The width `line` (area type: in `slot`) may be, shaped px.
@@ -654,7 +661,7 @@ impl<'a> Para<'a> {
                 return Some(TightLine { line: li, narrower, no_room: None });
             }
             // A squeezed line needs less room for its hyphen.
-            let width = end.width.map(|w| w * if squeezes { 1.0 + self.least.glyph } else { 1.0 });
+            let width = end.width.map(|w| w * if squeezes { self.squeezed_hyphen(end.at) } else { 1.0 });
             if let Some(width) = width.filter(|w| no_room && !end.fits && tight_room(tight, li) < *w) {
                 return Some(TightLine { line: li, narrower: width, no_room: Some(end.at) });
             }
