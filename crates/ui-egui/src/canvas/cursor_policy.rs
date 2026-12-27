@@ -496,7 +496,7 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     // The Magic Eraser refuses a pixel, adjustment or fill layer's mask, an alpha channel alone and
     // Quick Mask (#19627): the not-allowed cursor instead of its icon. That was measured in 8-bit RGB
     // documents; other modes and depths (#20162), a group's mask, a smart filter mask, a vector mask
-    // and colour channels were not and keep the icon.
+    // and colour channels were not and keep the icon, also where the click is refused (#34062, #34065).
     if tool == Tool::MagicEraser {
         let Some(state) = app.session.active() else { return false };
         if !rgb8(state) {
