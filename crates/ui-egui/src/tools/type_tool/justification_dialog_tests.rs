@@ -31,7 +31,7 @@ fn text(app: &mut PhotocraftApp) -> LayerId {
 fn open_dialog(app: &mut PhotocraftApp) -> DialogId {
     let entry = crate::panels::registry::entry("paragraph").unwrap();
     let command = CommandRef::from(ParagraphMenuCommand::Justification);
-    assert!((entry.rows)(app).contains(&PanelRow::Command(command.clone())));
+    assert!((entry.rows)(app).iter().any(|row| matches!(row, PanelRow::Command(shown) if *shown == command)));
     let ctx = app.ctx().clone();
     assert!((entry.run)(app, &ctx, &command));
     top(app)
