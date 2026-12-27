@@ -666,7 +666,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     if !app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>() {
-        let remaining = app.discard.as_ref().map_or(1, |p| p.docs.len());
+        let remaining = app.discard.as_ref().map_or(1, answered_together);
         // Apply to All is offered while several documents are left or the command closes several, and never for a
         // revert: the dialog decides from these and the scope.
         let closes_several = app.discard.as_ref().is_some_and(closes_several);
@@ -682,6 +682,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// its questions offers Apply to All then, the last one too (#29990).
 fn closes_several(prompt: &Prompt) -> bool {
     matches!(prompt.id.as_str(), "file.closeAll" | "file.closeOthers") && prompt.order.len() > 1
+}
+
+/// How many documents Apply to All would answer for: the ones left to ask about, but on Exit just this one, as each
+/// document is asked about by itself there (#29991).
+fn answered_together(prompt: &Prompt) -> usize {
+    if prompt.id == EXIT { 1 } else { prompt.docs.len() }
 }
 
 /// What the question's wording and Cancel cover: Revert for `file.revert`, Quit for `file.exit`,
@@ -785,7 +791,7 @@ pub(crate) fn describe(app: &PhotocraftApp, dialogs: &mut Value) {
     let Some(p) = app.discard.as_ref() else { return };
     let name = p.docs.first().and_then(|&doc| index_of(app, doc)).and_then(|i| app.session.documents().get(i)).map(|d| d.doc.name.clone());
     let reverts = p.id == "file.revert";
-    let choices: &[&str] = match (reverts, p.docs.len() > 1 || closes_several(p)) {
+    let choices: &[&str] = match (reverts, answered_together(p) > 1 || closes_several(p)) {
         (true, _) => &["dontSave", "cancel"],
         (false, false) => &["save", "dontSave", "cancel"],
         (false, true) => &["save", "saveAll", "dontSave", "dontSaveAll", "cancel"],
