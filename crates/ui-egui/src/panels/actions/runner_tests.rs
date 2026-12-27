@@ -2923,6 +2923,50 @@ fn a_paused_action_keeps_its_own_missing_shape_report() {
     assert!(shown.contains("Gone"), "{shown}");
 }
 
+/// Each preset step's notice stays in one Play's report: a later one, in the same action or a later action of the set,
+/// also across a pause at a step dialog, never replaces it, and a repeated one is said once.
+#[test]
+fn a_played_set_keeps_every_preset_steps_notice() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("tool.presets.new", json!({"name": "Old", "tool": "customShape", "options": {"customShape": {"name": "Gone"}}})).unwrap();
+    app.run("tool.presets.new", json!({"name": "Damaged", "tool": "ellipseShape", "options": {"toolOptions": "x"}})).unwrap();
+    let unreadable = app.run("tool.presets.select", json!({"preset": "Damaged"})).unwrap()["warning"].as_str().unwrap().to_owned();
+    let select = |name: &str| ("tool.presets.select".to_owned(), json!({"preset": name}));
+    let blur = || ("filter.blur.boxBlur".to_owned(), json!({"radius": 1}));
+    let both = |shown: &str| {
+        let (shape, options) = (shown.find("Gone").expect(shown), shown.find(&unreadable).expect(shown));
+        assert!(shape < options, "in the order of the steps: {shown}");
+        assert_eq!((shown.matches("Gone").count(), shown.matches(&unreadable).count()), (1, 1), "{shown}");
+    };
+
+    let first = app.session.actions().list.actions().len();
+    add_action(&mut app, new_action("Steps", vec![select("Old"), select("Damaged"), select("Old"), select("Damaged")]));
+    add_action(&mut app, new_action("Shape", vec![select("Old")]));
+    add_action(&mut app, new_action("Options", vec![select("Damaged")]));
+    let mut paused = new_action("Paused options", vec![select("Damaged"), blur()]);
+    paused.dialogs.insert(1);
+    add_action(&mut app, paused);
+    let mut paused = new_action("Paused shape", vec![select("Old"), blur()]);
+    paused.dialogs.insert(1);
+    add_action(&mut app, paused);
+    let [steps, shape, options, paused_options, paused_shape] = [0, 1, 2, 3, 4].map(|n| first + n);
+
+    for targets in [vec![steps], vec![shape, options]] {
+        let played = runner::play_targets(&mut app, &targets, 0, 0).unwrap().unwrap();
+        report_play(&mut app, &played);
+        both(&app.ui.status);
+    }
+    // Paused in the later action, then in the earlier one.
+    for targets in [vec![shape, paused_options], vec![paused_shape, options]] {
+        let played = runner::play_targets(&mut app, &targets, 0, 0).unwrap().unwrap();
+        let dialog = played["paused"]["dialog"].as_u64().expect("waits at the blur dialog");
+        // The helper returns a warning in the status bar as an error.
+        both(&answer_ok(&mut app, dialog).unwrap_err());
+    }
+}
+
 /// A step dialog of Image Processor that asks for the first RAW's settings must not continue the paused
 /// action: the processor would run later, outside it. The step fails, the preview closes, nothing runs.
 #[test]
