@@ -123,10 +123,11 @@ fn mixed_dimensions_preference_overrides_and_linked_placement_keep_their_rules()
     assert_placement(&placed, 200.0, [0.0, 50.0, 400.0, 250.0]);
     let st = session.active().unwrap();
     let container = st.doc.layer(frame).unwrap();
-    assert_eq!(container.name, "Original frame");
-    assert_eq!(st.active_layer, Some(frame));
-    assert_eq!(st.history.past_len(), history + 1);
+    // #31357: a linked placement names the frame after the file and selects the new content, as an embedded one does.
+    assert_eq!(container.name, "linked Frame");
     let child = &container.children().unwrap()[0];
+    assert_eq!(st.active_layer, Some(child.id));
+    assert_eq!(st.history.past_len(), history + 1);
     assert!(matches!(&child.content, LayerContent::Smart(object) if matches!(&object.source, SmartSource::Linked { .. })));
 }
 
