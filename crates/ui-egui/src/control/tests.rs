@@ -1318,6 +1318,29 @@ fn preferences_apply_respects_the_automation_command_policy() {
 }
 
 #[test]
+fn confirming_delete_styles_over_a_replaced_style_is_refused_and_keeps_the_question_open() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.run("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 12}, "fromSelection": false})).unwrap();
+    let id = app.session.active().unwrap().doc.text_styles.paragraph[0].id;
+    crate::dialogs::delete_text_styles_prompt::request(&mut app, true, &[u64::from(id)]);
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    // The highest id is free again, and the same name is taken by another style.
+    app.session.execute("type.paragraphStyle.delete", json!({"id": id})).unwrap();
+    app.session.execute("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 40}, "fromSelection": false})).unwrap();
+    let replaced = app.session.active().unwrap().doc.text_styles.paragraph.clone();
+    assert_eq!(replaced[0].id, id, "the replacement has the id the question asked about");
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "yes"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "The document changed. Please request deletion again.");
+    assert_eq!(app.session.active().unwrap().doc.text_styles.paragraph, replaced, "the replacement is kept");
+    assert!(app.dialog_open(), "the question stays open");
+    assert!(!crate::dialogs::alerts::dismissed(&app, "type.paragraphStyle.delete.confirmation"));
+}
+
+#[test]
 fn synthetic_shortcuts_use_the_automation_command_policy() {
     let services = crate::Services {
         automation_command: Some(Box::new(|id, _| {

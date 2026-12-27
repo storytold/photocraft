@@ -621,6 +621,13 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     {
         return err(refusal);
     }
+    // Yes on a Delete Styles question deletes only the styles it asked about: styles renamed or made again since leave
+    // the question open with the refusal as the reply, and nothing is kept of a ticked "Don't show again".
+    if !answers_cancel(app, id)
+        && let Some(refusal) = crate::dialogs::delete_text_styles_prompt::refusal(app, id)
+    {
+        return err(refusal);
+    }
     // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
     // and the window stays open with it, instead of an OK that saved nothing (#26500). A window with a dialog open over
     // it cannot close, so it writes nothing either.

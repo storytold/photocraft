@@ -70,6 +70,26 @@ fn a_style_renamed_meanwhile_is_kept() {
 }
 
 #[test]
+fn a_style_made_again_with_the_same_id_and_name_is_kept() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let (mut h, _) = launch(&Arc::new(MemoryFiles::new()), "paragraphStyles");
+    // "Plain" has the highest id, so its id is free again once it is deleted.
+    pick(&mut h, &["Plain"]);
+    trash(&mut h);
+    let id = h.state().session.active().unwrap().doc.text_styles.paragraph[2].id;
+    h.state_mut().session.execute("type.paragraphStyle.delete", json!({"id": id})).unwrap();
+    h.state_mut().session.execute("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 40}, "fromSelection": false})).unwrap();
+    let replaced = h.state().session.active().unwrap().doc.text_styles.paragraph.clone();
+    assert_eq!(replaced[2].id, id, "the replacement has the id the question asked about");
+    click(&mut h, Role::CheckBox, SKIP);
+    press(&mut h, Key::Enter);
+    assert!(!h.state().dialog_open());
+    assert_eq!(h.state().session.active().unwrap().doc.text_styles.paragraph, replaced);
+    assert_eq!((h.state().ui.status.as_str(), h.state().ui.status_error), ("The document changed. Please request deletion again.", true));
+    assert!(!crate::dialogs::alerts::dismissed(h.state(), "type.paragraphStyle.delete.confirmation"), "a refused Yes keeps no \"Don't show again\"");
+}
+
+#[test]
 fn dont_show_again_is_the_panels_own_until_the_warnings_are_reset() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let files = Arc::new(MemoryFiles::new());

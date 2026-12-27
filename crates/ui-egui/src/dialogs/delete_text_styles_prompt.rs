@@ -2,8 +2,9 @@
 //! themselves stay immediate.
 
 use craft::behavior::IconId;
-use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::Document;
+use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
 use photocraft_engine::Session;
 use serde_json::json;
 
@@ -15,15 +16,32 @@ fn pref(paragraph: bool) -> &'static str {
     if paragraph { "type.paragraphStyle.delete.confirmation" } else { "type.characterStyle.delete.confirmation" }
 }
 
-/// The styles the question asked about, each with its name. A style id means something only in its document, and Yes
-/// applies only to the styles the user saw. The document's revision is no measure of that: a playing timeline and an
-/// arriving font move it too.
+/// A paragraph or character style as the user saw it. Its id alone does not name it: a style deleted and made again
+/// can get the same id and name, with other attributes.
+#[derive(Clone, PartialEq)]
+enum StyleDef {
+    Paragraph(ParagraphStyleDef),
+    Character(CharacterStyleDef),
+}
+
+impl StyleDef {
+    fn name(&self) -> &str {
+        match self {
+            Self::Paragraph(style) => &style.name,
+            Self::Character(style) => &style.name,
+        }
+    }
+}
+
+/// The styles the question asked about, each as the user saw it. A style id means something only in its document, and
+/// Yes applies only to the styles the user saw. The document's revision is no measure of that: a playing timeline and
+/// an arriving font move it too.
 pub(crate) struct DeleteStyles {
     /// The tracked source of the document: a file closed and opened again has the same id, not the same source.
     source: u64,
     /// Whether they are paragraph styles, not character styles.
     paragraph: bool,
-    styles: Vec<(u64, String)>,
+    styles: Vec<(u64, StyleDef)>,
 }
 
 impl DeleteStyles {
@@ -31,18 +49,30 @@ impl DeleteStyles {
         pref(self.paragraph)
     }
 
-    /// Whether the document of the question is in front and still has its styles, with the names the user read.
+    /// Whether the document of the question is in front and still has its styles, as the user saw them.
     fn hold(&self, session: &Session) -> bool {
         let Some(state) = session.active_tracked() else { return false };
-        state.source() == self.source && self.styles.iter().all(|(id, name)| style_name(&state.doc, self.paragraph, *id) == Some(name.as_str()))
+        state.source() == self.source && self.styles.iter().all(|(id, def)| style_def(&state.doc, self.paragraph, *id).as_ref() == Some(def))
     }
 }
 
-/// The name of the paragraph or character style `id`, or `None` when `doc` has no such style.
-fn style_name(doc: &Document, paragraph: bool, id: u64) -> Option<&str> {
+/// The paragraph or character style `id`, or `None` when `doc` has no such style.
+fn style_def(doc: &Document, paragraph: bool, id: u64) -> Option<StyleDef> {
     let id = u32::try_from(id).ok()?;
     let styles = &doc.text_styles;
-    if paragraph { styles.para_style(id).map(|style| style.name.as_str()) } else { styles.char_style(id).map(|style| style.name.as_str()) }
+    if paragraph { styles.para_style(id).cloned().map(StyleDef::Paragraph) } else { styles.char_style(id).cloned().map(StyleDef::Character) }
+}
+
+fn changed_refusal() -> String {
+    tl!("The document changed. Please request deletion again.").to_owned()
+}
+
+/// Why Yes on the open question `id` could not delete now: the document or a style is not as the question asked about
+/// it. The control channel refuses the answer with it, so the question stays open and no success is reported for
+/// styles that were not deleted. `None` for another dialog or styles that still match.
+pub(crate) fn refusal(app: &PhotocraftApp, id: DialogId) -> Option<String> {
+    let asked = alerts::prompt_tag::<DeleteStyles>(app).filter(|_| alerts::prompt_tagged::<DeleteStyles>(app) == Some(id))?;
+    (!asked.hold(&app.session)).then(changed_refusal)
 }
 
 /// Delete the paragraph or character styles `ids` once the user agrees, or at once after "Don't show again".
@@ -51,7 +81,7 @@ pub(crate) fn request(app: &mut PhotocraftApp, paragraph: bool, ids: &[u64]) {
     // "None" and "Basic Paragraph" (id 0) are never deleted.
     let ids: Vec<u64> = ids.iter().copied().filter(|id| *id != 0).collect();
     let source = state.source();
-    let styles: Vec<(u64, String)> = ids.iter().filter_map(|id| Some((*id, style_name(&state.doc, paragraph, *id)?.to_owned()))).collect();
+    let styles: Vec<(u64, StyleDef)> = ids.iter().filter_map(|id| Some((*id, style_def(&state.doc, paragraph, *id)?))).collect();
     let question = match styles.as_slice() {
         [] => {
             // A row picked in another document can name a style this one lacks: nothing to ask about, the command refuses it.
@@ -60,9 +90,9 @@ pub(crate) fn request(app: &mut PhotocraftApp, paragraph: bool, ids: &[u64]) {
             }
             return;
         }
-        [(_, name)] => {
+        [(_, style)] => {
             let question = if paragraph { tl!("Delete the paragraph style \"{name}\"?") } else { tl!("Delete the character style \"{name}\"?") };
-            crate::i18n::fmt(question, &[("name", name)])
+            crate::i18n::fmt(question, &[("name", style.name())])
         }
         _ if paragraph => tl!("Delete selected paragraph styles?").to_owned(),
         _ => tl!("Delete selected character styles?").to_owned(),
@@ -92,7 +122,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     }
     let ids: Vec<u64> = asked.styles.iter().map(|(id, _)| *id).collect();
     if !asked.hold(&app.session) {
-        alerts::report_error(app, tl!("The document changed. Please request deletion again."));
+        alerts::report_error(app, changed_refusal());
     } else if delete(app, asked.paragraph, &ids) && answer.skip {
         alerts::remember_skip(app, asked.pref());
     }
