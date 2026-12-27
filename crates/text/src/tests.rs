@@ -2197,6 +2197,41 @@ fn style_only_edit_restyles_the_kept_txt2_object() {
     assert!(runs.iter().all(|run| run.path(&["0", "0", "6", "36"]).and_then(E::as_f64) == Some(0.5)), "{runs:?}");
 }
 
+/// The tsume in a `Txt2` object's style runs is read over EngineData's, so a block that is kept (a
+/// restyle refused) or restyled holds the layer's, not the file's old one, down to a share the
+/// other numbers' tolerance would have let pass (#32330).
+#[test]
+fn the_txt2_tsume_follows_the_layer_in_a_kept_block_too() {
+    use crate::engine_data::Value as E;
+    let utf16 = |s: &str| format!("(\u{fe}\u{ff}{})", s.chars().map(|c| format!("\0{c}")).collect::<String>());
+    let block = |tsume: &str| {
+        let text = format!(
+            "\n\n/98 << /0 14 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 {} /2 1 >> >> >> ] >> >> /1 << /1 [ << /0 << /0 {} /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /2 false /3 false /11 1 /36 {tsume} >> >> >> /1 3 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> >> ] >>",
+            utf16("ArialMT"),
+            utf16("AV\r"),
+        );
+        text.chars().map(|c| c as u32 as u8).collect::<Vec<u8>>()
+    };
+    let style = CharStyle { postscript_name: Some("ArialMT".into()), size_pt: 12.0, ..Default::default() };
+    let tsume_of = |bytes: &[u8]| {
+        let out = crate::psd::parse_txt2(bytes).unwrap();
+        let runs = out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "6", "0"]).and_then(E::as_array).unwrap();
+        runs.iter().map(|run| run.path(&["0", "0", "6", "36"]).and_then(E::as_f64)).collect::<Vec<_>>()
+    };
+
+    let file = block(".8");
+    let same = styled("AV", CharStyle { tsume: 0.8, ..style.clone() });
+    assert_eq!(crate::psd::keep_txt2(&[(0, &same)], Some(&file)), file, "an unedited tsume keeps the block's bytes");
+    let edited = styled("AV", CharStyle { tsume: 0.3, ..style.clone() });
+    assert_eq!(tsume_of(&crate::psd::keep_txt2(&[(0, &edited)], Some(&file))), [Some(0.3)], "a kept block holds the edited tsume");
+
+    // A share the 1e-6 tolerance of the other numbers would take for 0 is still not 0.
+    let file = block(".0000001");
+    let reset = styled("AV", CharStyle { tsume: 0.0, ..style });
+    assert_eq!(tsume_of(&crate::psd::keep_txt2(&[(0, &reset)], Some(&file))), [Some(0.0)]);
+    assert_eq!(tsume_of(&crate::psd::build_txt2(&[(0, &reset)], Some(&file))), [Some(0.0)]);
+}
+
 /// A type layer the file's `Txt2` has no object for (one added before the save, #7698) gets an
 /// object shaped like the file's own, with a view naming its own frame and a frame in `/0 /8 /0`,
 /// instead of a bare stub: Photoshop and Photopea refused the file when the frames ran out.

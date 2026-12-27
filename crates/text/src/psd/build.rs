@@ -458,10 +458,31 @@ fn td_font_name(fonts: &[E], index: i64) -> Option<&str> {
     fonts.get(usize::try_from(index).ok()?)?.path(&["Resource", "Identifier", "Name"])?.as_str()
 }
 
-/// Whether the file's tsume, brought inside 0 to 1 as opening does, is that of `s`. As a share of 1 it needs a finer
-/// comparison than the other numbers.
+/// Whether the file's tsume, brought inside 0 to 1 and to `f32` as opening does, is that of `s`. Exactly, without the
+/// other numbers' tolerance: a share is far smaller than they are, and one the tolerance let pass would stay in the
+/// file over the edited value, which opening reads over EngineData's.
 fn same_tsume(value: Option<&E>, s: &CharStyle) -> bool {
-    (value.and_then(E::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) - f64::from(s.tsume)).abs() < 1e-6
+    value.and_then(E::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) as f32 == s.tsume
+}
+
+/// The tsume all of `layer`'s characters have, `None` when it differs along the text: a block's style runs are not the
+/// layer's, so only a value that holds everywhere can stand in them.
+fn uniform_tsume(layer: &TextLayer) -> Option<f32> {
+    let runs = layer.char_runs();
+    runs.first().map(|r| r.style.tsume).filter(|v| runs.iter().all(|r| r.style.tsume == *v))
+}
+
+/// Gives the `Txt2` style runs `runs` the layer's tsume `tsume` (`/36`), or takes it out of them (`None`) so that
+/// EngineData's, which holds it for every character, is read. The old one would win over the edited one on opening.
+fn put_txt2_tsume(runs: &mut [E], tsume: Option<f32>) {
+    for run in runs {
+        let Some(style) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("6")) else { continue };
+        match (tsume, style) {
+            (Some(tsume), style) => style.set(TXT2_TSUME, real(tsume)),
+            (None, E::Dict(style)) => style.retain(|(key, _)| key != TXT2_TSUME),
+            _ => {}
+        }
+    }
 }
 
 /// Whether one legacy `Features` dictionary agrees with `s`: [`txt2_style_agrees`] for the named
@@ -1003,9 +1024,9 @@ pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec
 }
 
 /// The block `previous` for a save that could not rewrite it ([`build_txt2_at`] refused): as it
-/// was, but with the hyphenation settings of `objects` (#29151). The layers' own type data is
-/// written anew, and a block still holding the settings from before an edit would be read over
-/// it. An object whose text is no longer its layer's is left as it is: the import ignores it too.
+/// was, but with the hyphenation settings and the tsume of `objects` (#29151). The layers' own type
+/// data is written anew, and a block still holding the settings from before an edit would be read
+/// over it. An object whose text is no longer its layer's is left as it is: the import ignores it too.
 /// A layer whose settings cannot be written ([`Txt2Error::ParagraphRunTooLarge`]) is counted by
 /// [`keep_txt2_counting`]; the other layers are brought up to date all the same.
 pub fn keep_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<u8> {
@@ -1047,6 +1068,14 @@ fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (
         if text.strip_suffix('\r').unwrap_or(text).replace('\r', "\n") != layer.text {
             refused += usize::from(holds_capitalized_off(layer));
         } else {
+            // The tsume in the object's style runs is read over the layer's own (EngineData's), so an
+            // edit of it is made here too, as in a rewritten block: a run that says another one is
+            // given the layer's, or loses it where the layer's differs along the text.
+            if let Some(E::Array(runs)) = model.get_mut("6").and_then(|r| r.get_mut("0"))
+                && !style_runs_match(layer, runs.as_slice(), "1", &["0", "0", "6"], |s, style| same_tsume(style.get(TXT2_TSUME), s))
+            {
+                put_txt2_tsume(runs, uniform_tsume(layer));
+            }
             // A refused layer leaves the other layers' objects alone, and its own settings are
             // taken out of the block rather than left to be read over the layer's new ones.
             let mut updated = model.clone();
@@ -1235,16 +1264,8 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
                 })
                 .and_then(|runs| with_modes(runs, &modes))
                 .map(|mut runs| {
-                    // The old tsume would win over the edited one in EngineData on opening. The runs are not the
-                    // layer's, so only a value all of it has can stand in them.
-                    let tsume = layer.char_runs().first().map(|r| r.style.tsume).filter(|v| layer.char_runs().iter().all(|r| r.style.tsume == *v));
-                    for run in runs.iter_mut().filter(|_| !unchanged) {
-                        let Some(style) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("6")) else { continue };
-                        match (tsume, style) {
-                            (Some(tsume), style) => style.set(TXT2_TSUME, real(tsume)),
-                            (None, E::Dict(style)) => style.retain(|(key, _)| key != TXT2_TSUME),
-                            _ => {}
-                        }
+                    if !unchanged {
+                        put_txt2_tsume(&mut runs, uniform_tsume(layer));
                     }
                     runs
                 })
