@@ -27,12 +27,18 @@ pub(crate) struct Unrasterize {
     pub typed_layer: Option<(DocId, LayerId)>,
     /// The action being recorded and whether it was automation's.
     pub provenance: Option<(usize, bool)>,
+    /// The revision of the actions list once the rasterizing was recorded: a later one means the list was edited since.
+    pub list_revision: u64,
 }
 
 impl Unrasterize {
-    /// Takes the rasterizing back, unless the document was closed or changed meanwhile. The view and the layer selection
-    /// stay as they are now: the user could change them while the job ran.
+    /// Takes the rasterizing back, unless the document was closed or changed meanwhile, or the recorded action took the
+    /// rasterizing in (an edit of its steps or Stop did, and the action can't give a step back). The view and the layer
+    /// selection stay as they are now: the user could change them while the job ran.
     pub fn restore(&self, s: &mut Session) {
+        if self.provenance.is_some() && !s.recording.target.is_some_and(|(start, _)| start <= self.journal) {
+            return;
+        }
         let Some(st) = s.docs.iter_mut().find(|st| Arc::ptr_eq(&st.doc, &self.rasterized)) else { return };
         let damage = crate::damage::step_damage(&self.before.doc, &st.doc);
         // States purged while the job ran stay purged.
@@ -66,7 +72,9 @@ impl Unrasterize {
         // Nothing else was journaled since: the typing and the recording go on where they were.
         if s.journal.len() == self.journal {
             s.typed_layer = self.typed_layer;
-            if let Some((index, automation)) = self.provenance.filter(|(index, _)| s.recording.target.is_some_and(|(_, at)| at == *index)) {
+            // Only while the action is as the rasterizing left it: an edit of it meanwhile may have marked it for its own sake.
+            let unedited = s.actions().list.revision() == self.list_revision;
+            if let Some((index, automation)) = self.provenance.filter(|(index, _)| unedited && s.recording.target.is_some_and(|(_, at)| at == *index)) {
                 let _ = s.actions_mut().list.set_automation(index, automation);
             }
         }

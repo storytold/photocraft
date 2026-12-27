@@ -359,7 +359,7 @@ pub(crate) fn pixel_layer_filterable(s: &Session) -> std::result::Result<(), Str
 /// as the reference application's Rasterize answer does. Both are their own journal entries, so a recorded action
 /// replays them as two steps, and their own history steps, except for Last Filter on a type layer: that is one step
 /// named after the filter, and a filter that fails or is cancelled brings the type layer back, unless the document was
-/// closed or changed meanwhile (#30213). Any other filter refused right after the rasterize step
+/// closed or changed meanwhile, or a recorded action took the rasterize step in (#30213). Any other filter refused right after the rasterize step
 /// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
 /// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
 /// before anything is rasterized.
@@ -429,7 +429,8 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     let result = s.dispatch(id, params, background);
     s.shared_step = shared;
     if let (true, Ok(crate::jobs::Started::Job(job)), Some((_, state)), Some(rasterized)) = (one_step, &result, &checkpoint, rasterized) {
-        let before = one_step::Unrasterize { before: (**state).clone(), rasterized, journal, typed_layer, provenance };
+        let list_revision = crate::actions_cmds::ActionsExt::actions(s).list.revision();
+        let before = one_step::Unrasterize { before: (**state).clone(), rasterized, journal, typed_layer, provenance, list_revision };
         s.unrasterize_unless_applied(*job, before);
     }
     if result.is_err()

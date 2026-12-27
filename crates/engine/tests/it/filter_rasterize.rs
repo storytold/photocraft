@@ -278,3 +278,50 @@ fn last_filter_on_a_type_layer_is_one_step_or_none() {
     s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
     assert!(repeated.is_some() && repeated == pixels(&s), "the same pixels as the filter itself");
 }
+
+/// An action that took the rasterizing in as a step can't give it back: a cancelled job then leaves the layer rasterized,
+/// so the document, the journal and the action agree (#30213).
+#[test]
+fn a_cancelled_last_filter_leaves_a_step_the_action_took_in() {
+    use photocraft_engine::jobs::Started;
+    for stop in [false, true] {
+        let mut s = blob();
+        s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+        s.execute("type.create", json!({"x": 300, "y": 100, "text": "Hi", "size": 60})).unwrap();
+        let text = s.active().unwrap().active_layer.unwrap();
+        s.actions_mut().list.push(Action::new("A", vec![])).unwrap();
+        s.execute("actions.record", json!({"action": "A"})).unwrap();
+        let Started::Job(job) = s.start("filter.lastFilter", json!({"rasterize": true})).unwrap() else { panic!("the filter runs as a job") };
+        // Stop, or an edit of the action's steps, takes the pending rasterizing into the action.
+        if stop {
+            s.execute("actions.stop", json!({})).unwrap();
+        } else {
+            s.execute("actions.dialog", json!({"action": "A", "step": 0})).unwrap();
+        }
+        assert!(s.cancel_job(job));
+        let in_action = s.actions().list.actions().iter().find(|a| a.name == "A").unwrap().steps.iter().any(|step| step.command == "layer.rasterize.type");
+        assert!(in_action, "stop {stop}: the action did not take the rasterizing in");
+        let rasterized = !matches!(s.active().unwrap().doc.layer(text).unwrap().content, LayerContent::Text(_));
+        let journaled = s.journal.iter().any(|(id, _)| id == "layer.rasterize.type");
+        assert_eq!((rasterized, journaled), (true, true), "stop {stop}: the document and the journal went back, the action did not");
+    }
+}
+
+/// Fade after Last Filter on a type layer blends towards the layer as the step started, also without a cached rendering.
+#[test]
+fn fade_after_last_filter_on_a_type_layer_without_a_cached_rendering() {
+    let mut s = blob();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+    s.execute("type.create", json!({"x": 300, "y": 100, "text": "Hi", "size": 60})).unwrap();
+    let text = s.active().unwrap().active_layer.unwrap();
+    s.edit("Drop rendering", |doc, _| {
+        if let LayerContent::Text(t) = &mut doc.layer_mut(text).unwrap().content {
+            t.cache = None;
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("filter.lastFilter", json!({"rasterize": true})).unwrap();
+    let r = s.execute("edit.fade", json!({"opacity": 50}));
+    assert!(r.is_ok(), "{r:?}");
+}
