@@ -236,6 +236,23 @@ fn other_files_open_through_the_whole_image() {
     assert!(streamed(&upright).unwrap().is_some());
 }
 
+/// #9611: a multi-segment profile survives the fallback from banded decoding, and
+/// that fallback still honours the caller's byte limit even with orientation 6.
+#[test]
+fn jpeg_fallback_keeps_the_profile_and_decode_budget() {
+    let icc = vec![39u8; 80_000];
+    let jpeg = Jpeg { app: vec![(1, exif(6))], icc: Some(icc.clone()), ..Jpeg::new(300, 200, ColorType::Rgb) };
+    let bytes = jpeg.bytes();
+    for min in [0, STREAM_MIN_BYTES] {
+        let mut opts = crate::ImportOptions { flat_max_pixel_bytes: 300 * 200 * 3 - 1, ..Default::default() };
+        assert!(import_flat_impl_with_options("t", &bytes, &opts, &Interrupt::NONE, Some(min)).is_err());
+        opts.flat_max_pixel_bytes = 0;
+        let result = import_flat_impl_with_options("t", &bytes, &opts, &Interrupt::NONE, Some(min)).unwrap();
+        assert_eq!(result.document.size, Size::new(200, 300));
+        assert!(result.document.icc_profile.as_deref().is_some_and(|profile| profile.as_slice() == icc.as_slice()));
+    }
+}
+
 /// A file cut short opens with the truncation warning the whole image gives it; one cut before
 /// it holds image data is refused by both.
 #[test]
