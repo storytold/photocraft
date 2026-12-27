@@ -571,6 +571,18 @@ const REMEMBERED: &[(&str, &[(&str, Remembered)])] = &[
     ("filter.pixelate.crystallize", &[("cellSize", Remembered::Int(10))]),
     // #32465
     ("filter.stylize.wind", &[("method", Remembered::Text("wind")), ("direction", Remembered::Text("fromRight"))]),
+    // #29822
+    (
+        "filter.stylize.extrude",
+        &[
+            ("type", Remembered::Text("blocks")),
+            ("size", Remembered::Int(30)),
+            ("depth", Remembered::Int(30)),
+            ("depthMode", Remembered::Text("random")),
+            ("solidFrontFaces", Remembered::Flag(false)),
+            ("maskIncompleteBlocks", Remembered::Flag(false)),
+        ],
+    ),
 ];
 
 /// Fills in the values of [`REMEMBERED`] a call of filter `id` leaves out: each from the filter's last run, or the
