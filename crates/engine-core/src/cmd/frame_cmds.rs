@@ -81,7 +81,7 @@ pub const MAX_FRAME_RADIUS: f64 = 150_000.0;
 /// 1 %: 1 % of the apothem is below that (0.8 % of the radius on five sides, 0.5 % on three).
 /// The sharp star is stretched to the box first and rounded there, in document pixels, so the arcs
 /// stay circular and `radius` is the radius drawn on a frame that isn't square.
-/// With `smooth` the inner points become curves between the outer ones ([`smooth_indents`]).
+/// With `smooth` the inner points become curves between the outer ones (see `smooth_indents`).
 pub fn star_path(sides: u64, percent: f64, radius: f64, smooth: bool, w: f64, h: f64) -> Result<Path> {
     let sides = sides.clamp(3, 100);
     let inner = percent / 100.0 * (std::f64::consts::PI / sides as f64).cos();
