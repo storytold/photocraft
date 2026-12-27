@@ -186,13 +186,18 @@ pub(crate) fn reset(app: &mut PhotocraftApp) {
 /// field is scrubbed. The fit makes even an untouched frame a pending crop, so any other change (an overlay, the same
 /// ratio again) leaves the frame alone.
 pub(crate) fn refit(app: &mut PhotocraftApp, before: &CropSettings, editing: bool) {
-    let now = &app.ui.tool_options.crop;
-    if now.ratio == before.ratio && now.ratio_fields == before.ratio_fields && now.size == before.size {
+    if same_ratio(app, before) {
         return;
     }
     let Some(document) = document(app) else { return };
     let (settings, units) = (settings(app), units(app));
     fit(app, |tool| tool.refit(&settings, &document, &units, editing));
+}
+
+/// The options still have the ratio, its fields and the size of `before`.
+fn same_ratio(app: &PhotocraftApp, before: &CropSettings) -> bool {
+    let now = &app.ui.tool_options.crop;
+    now.ratio == before.ratio && now.ratio_fields == before.ratio_fields && now.size == before.size
 }
 
 /// Runs a ratio or size choice of the tool, and keeps the frame it makes from an unedited one in [`CropHost::chosen`].
@@ -228,8 +233,12 @@ pub(crate) fn shown_options(app: &PhotocraftApp) -> CropSettings {
     shown
 }
 
-/// Turns the frame, or fits it to the canvas anew, after the bar's swap button swapped the two sides (#32929).
-pub(crate) fn swap_frame(app: &mut PhotocraftApp) {
+/// Turns the frame, or fits it to the canvas anew, after the bar's swap button swapped the two sides of `before`'s ratio
+/// or size (#32929). Two equal sides stay as they are, and so does the frame.
+fn swap_frame(app: &mut PhotocraftApp, before: &CropSettings) {
+    if same_ratio(app, before) {
+        return;
+    }
     let Some(document) = document(app) else { return };
     let (settings, units) = (settings(app), units(app));
     fit(app, |tool| tool.swap_frame(&settings, &document, &units));

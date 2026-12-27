@@ -91,7 +91,7 @@ fn preset_outputs(app: &mut PhotocraftApp, before: &CropSettings, ratio: Option<
     match ratio {
         // The stored ratio is back in the options: the selection's frame stays, not fitted to it.
         Some(change) if change.cancelled => cancel_refit(app),
-        Some(change) if change.swapped => swap_frame(app),
+        Some(change) if change.swapped => swap_frame(app, before),
         Some(change) => refit(app, before, change.editing),
         None => {}
     }
