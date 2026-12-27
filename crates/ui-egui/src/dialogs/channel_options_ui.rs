@@ -333,3 +333,7 @@ mod layer_mask_display_options_open_values_tests;
 #[cfg(test)]
 #[path = "channel_options_open_values_tests.rs"]
 mod channel_options_open_values_tests;
+
+#[cfg(test)]
+#[path = "spot_channel_picker_title_tests.rs"]
+mod spot_channel_picker_title_tests;
