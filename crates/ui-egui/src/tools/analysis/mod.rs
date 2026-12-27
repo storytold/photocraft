@@ -132,7 +132,7 @@ pub struct AnalysisUi {
     /// The Note tool's own default colour for new notes, which a selected note's never overwrites (#11790).
     pub note_default_color: [f32; 3],
     /// The (document, note) whose author and colour the bar shows. When the active document or the selection has
-    /// moved on, the bar loads the note now selected (#11790).
+    /// moved on, the bar, or a new note made without it, loads the note now selected (#11790).
     #[serde(skip)]
     pub note_shown: Option<(u64, usize)>,
     /// The author and colour the shown note had when the bar last read them, so a change made elsewhere (undo, redo, a
@@ -379,9 +379,12 @@ pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Res
 /// After `notes.add` succeeds, select the note and open the Notes panel. Enable Show Notes
 /// while leaving the master Extras switch alone.
 pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Value, String> {
-    // With Window > Options hidden, the bar never gets a chance to drop a deselected note's values (#13164).
-    if app.ui.analysis.note_shown.is_some() && selected_note(app).is_none() {
-        app.ui.analysis.restore_note_defaults();
+    // With Window > Options hidden, the bar never gets a chance to drop a deselected note's values (#13164), or to load
+    // the note now selected, as after a switch to another document.
+    match selected_note(app) {
+        Some(i) => sync_note_options(app, i),
+        None if app.ui.analysis.note_shown.is_some() => app.ui.analysis.restore_note_defaults(),
+        None => {}
     }
     let a = &app.ui.analysis;
     let params = json!({"x": x.round(), "y": y.round(), "author": a.note_author, "color": a.note_color});
@@ -419,6 +422,17 @@ pub(crate) fn show_note_options(app: &mut PhotocraftApp, i: usize) {
     app.ui.analysis.note_author = author;
     app.ui.analysis.note_color = color;
     app.ui.analysis.note_shown = app.session.active().map(|d| (d.doc.id.0, i));
+}
+
+/// Brings the Note tool's options up to date with the selected note `i`.
+pub(crate) fn sync_note_options(app: &mut PhotocraftApp, i: usize) {
+    if app.ui.analysis.note_shown != app.session.active().map(|d| (d.doc.id.0, i)) {
+        // Another document's note, or a note selected without loading it: show this one.
+        show_note_options(app, i);
+    } else {
+        // The same note, changed since it was read (undo, redo): show what it holds now.
+        refresh_note_options(app, i);
+    }
 }
 
 /// Whether the Note tool's bar holds an Author typed over the selected note's and not committed yet (see

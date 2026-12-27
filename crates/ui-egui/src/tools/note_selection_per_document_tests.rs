@@ -33,3 +33,26 @@ fn each_document_keeps_its_own_selected_note() {
     }
     assert_eq!(selected_note(&app), None);
 }
+
+/// With Window › Options hidden no bar loads the selected note, so a new note has to.
+#[test]
+fn a_new_note_takes_this_documents_selected_note_options_without_the_bar() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for authors in [&["Ann"][..], &["Cat", "Bob"]] {
+        app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.sync_views();
+        for (author, x) in authors.iter().zip([10, 50]) {
+            app.run("notes.add", json!({"x": x, "y": 20, "author": author})).unwrap();
+        }
+    }
+    let select = |app: &mut PhotocraftApp, document: usize, i: usize| {
+        assert!(app.session.set_active(document));
+        select_note(app, Some(i));
+        show_note_options(app, i);
+    };
+    select(&mut app, 0, 0);
+    select(&mut app, 1, 1);
+    assert!(app.session.set_active(0));
+    create_note(&mut app, 120.0, 60.0).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.notes[1].author, "Ann");
+}
