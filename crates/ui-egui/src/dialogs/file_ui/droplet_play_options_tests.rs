@@ -55,8 +55,9 @@ fn save(h: &mut H, id: DialogId, path: &str) -> [Value; 4] {
 }
 
 #[test]
-fn the_play_checkboxes_sit_under_set_and_action_in_order_and_start_off() {
-    let (h, _) = open_dialog();
+fn the_play_checkboxes_start_off_in_order_and_are_saved_in_the_droplet() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut h, id) = open_dialog();
     let top = |label: &str| h.get_by_label(label).rect().top();
     let action = top("Action");
     assert!(top("Set") < action, "Set comes before Action");
@@ -67,12 +68,6 @@ fn the_play_checkboxes_sit_under_set_and_action_in_order_and_start_off() {
     for label in PLAY {
         assert!(!ticked(&h, label), "{label} starts off");
     }
-}
-
-#[test]
-fn ticking_the_play_checkboxes_saves_them_in_the_droplet() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut h, id) = open_dialog();
     // Tick all but the first, then (in a second dialog) the first alone, so each click lands on its own checkbox.
     for label in &PLAY[1..] {
         h.get_by_role_and_label(Role::CheckBox, label).click();

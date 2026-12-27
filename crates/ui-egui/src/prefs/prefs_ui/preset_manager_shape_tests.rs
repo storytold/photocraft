@@ -102,3 +102,43 @@ fn a_manager_rename_or_delete_of_the_selected_tool_preset_updates_the_panel_sele
     run_event(&mut app, "tools", PresetEvent::Delete(0));
     assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id), None, "the selection is cleared by the delete");
 }
+
+/// Two tool presets named "Ink": a Preset Manager rename of the selected one, the first or the second, moves the
+/// selection to the renamed row; a delete of it clears the selection, though the other "Ink" is still there.
+#[test]
+fn a_manager_rename_or_delete_of_the_selected_same_named_tool_preset_follows_the_row() {
+    use crate::panels::preset_browser::TOOL_PRESETS;
+    use crate::panels::preset_panels::tool_presets::{remember_selection, row_key};
+    use photocraft_engine::presets::{PresetsExt as _, tools::ToolPreset};
+    let app_two = || {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.session.presets_mut().tool_presets =
+            [20, 80].map(|size| ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": size}) }).into();
+        app
+    };
+    let selected = |app: &PhotocraftApp| app.ui.presets_ui.selected.get(TOOL_PRESETS.id).cloned();
+    let sizes = |app: &PhotocraftApp| app.session.presets().tool_presets.iter().map(|p| (p.name.clone(), p.options["size"].clone())).collect::<Vec<_>>();
+
+    let mut app = app_two();
+    remember_selection(&mut app, &row_key("Ink", 1));
+    run_event(&mut app, "tools", PresetEvent::rename(1, "Fog"));
+    assert_eq!(sizes(&app), [("Fog".into(), json!(80)), ("Ink".into(), json!(20))], "a rename moves the row to its name's place");
+    assert_eq!(selected(&app).as_deref(), Some("Fog"), "the second Ink's selection follows its rename");
+
+    let mut app = app_two();
+    remember_selection(&mut app, &row_key("Ink", 0));
+    run_event(&mut app, "tools", PresetEvent::rename(0, "Fog"));
+    assert_eq!(sizes(&app), [("Fog".into(), json!(20)), ("Ink".into(), json!(80))]);
+    assert_eq!(selected(&app).as_deref(), Some("Fog"), "the first Ink's selection follows its rename");
+
+    let mut app = app_two();
+    remember_selection(&mut app, &row_key("Ink", 1));
+    run_event(&mut app, "tools", PresetEvent::rename(0, "Fog"));
+    crate::panels::preset_panels::tool_presets::reconcile_selection(&mut app);
+    assert_eq!(selected(&app).as_deref(), Some("Ink"), "a rename of the other Ink leaves the selection on the second");
+
+    let mut app = app_two();
+    remember_selection(&mut app, &row_key("Ink", 1));
+    run_event(&mut app, "tools", PresetEvent::Delete(1));
+    assert_eq!(selected(&app), None, "the delete of the selected Ink clears the selection, though the other Ink stays");
+}
