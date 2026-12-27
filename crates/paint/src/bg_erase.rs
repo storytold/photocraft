@@ -370,7 +370,7 @@ fn keep_connected(weight: &mut [f32], w: usize, h: usize, sx: usize, sy: usize) 
 /// Like [`keep_connected`], but each kept weight becomes the strength of the strongest path to it:
 /// the largest, over all such paths, of the smallest weight on the path, its own included. The
 /// start pixel itself is not a barrier: it becomes infinite, so it caps nothing.
-fn strongest_paths(weight: &mut [f32], w: usize, h: usize, sx: usize, sy: usize) {
+pub(crate) fn strongest_paths(weight: &mut [f32], w: usize, h: usize, sx: usize, sy: usize) {
     use std::collections::BinaryHeap;
     let n = w * h;
     let mut best = vec![0.0f32; n];
@@ -468,8 +468,9 @@ fn near_side_of_edges(weight: &[f32], orig: &Region, fill: EdgeFill, sx: usize, 
                 if jump > min_jump && jump > behind * 1.5 + min_jump {
                     return;
                 }
-                // Noise: small jumps with a high matched Laplacian. Larger ramp steps skip this.
-                if jump < 20.0 / 255.0 && matched_laplacian(orig, weight, &fill, nx, ny, j) > 6.0 / 255.0 {
+                // Noise: small colour changes with a high matched Laplacian. On a flat run, the
+                // neighbour across the edge alone can raise it on the last pixel before the step.
+                if jump > 0.0 && jump < 20.0 / 255.0 && matched_laplacian(orig, weight, &fill, nx, ny, j) > 6.0 / 255.0 {
                     return;
                 }
                 near[j] = true;
