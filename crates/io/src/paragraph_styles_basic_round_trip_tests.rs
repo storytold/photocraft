@@ -71,7 +71,7 @@ fn basic_paragraph_keeps_what_it_sets() {
     }
 }
 
-/// A named style comes back without its face name, so Basic Paragraph's must not take its place.
+/// A named style that names a face comes back without the name, so Basic Paragraph's must not take its place.
 #[test]
 fn the_face_name_of_basic_paragraph_does_not_replace_a_styles_font() {
     let font = |name: &str| attrs(json!({"font_family": name, "postscript_name": name}));

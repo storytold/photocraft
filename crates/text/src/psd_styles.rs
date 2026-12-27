@@ -182,7 +182,7 @@ fn valid_attrs(entry: Option<&E>, applied: impl Fn(&StyleAttrs) -> Option<StyleA
 /// Our own entry of a named sheet: the names of the attributes the style sets and the data can hold
 /// (the direction and the list of a paragraph style are in [`MORE_ATTRS`]). The data
 /// alone does not tell them: one font name holds family, weight and slant, whichever are set. A style
-/// that names an exact face lists those three too.
+/// that names an exact face lists those three too, and `postscript_name` though its value is not read back.
 const SET_ATTRS: &str = "PhotoCraftSetAttributes";
 
 /// Our own entry of a character sheet that only holds the character attributes of a paragraph
@@ -236,7 +236,8 @@ fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts:
     let read = char_attrs(&char_style(&[], &data, fonts, k));
     // An attribute without an entry can be named too when it reads as the value the style sets.
     // Optical kerning has no value in a sheet: left out, as naming it would set another mode.
-    // The face name itself is not kept when the file is opened, only that one is set; a style that names one sets all of
+    // The face name itself is not kept when the file is opened, only that one is set, and that only next to a Basic
+    // Paragraph that names a face; a style that names one sets all of
     // what the name gives (family, weight and slant, the regular, upright or default-family ones
     // too), as layout takes all three from the named face.
     let set = attrs.iter().filter(|(attr, v)| match attr.as_str() {
