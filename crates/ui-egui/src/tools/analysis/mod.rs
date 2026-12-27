@@ -56,6 +56,9 @@ mod log_row_menu_tests;
 mod data_points_submenu_tests;
 
 #[cfg(test)]
+mod log_columns_enabled_points_tests;
+
+#[cfg(test)]
 mod scale_submenu_tests;
 
 #[cfg(test)]
