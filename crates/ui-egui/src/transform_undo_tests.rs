@@ -503,6 +503,7 @@ fn cancelling_a_multi_layer_transform_leaves_every_layer() {
             Ok(())
         })
         .unwrap();
+    assert_eq!(h.state().session.active().unwrap().selected_layers().len(), 2, "both layers are still selected");
     let ctx = h.ctx.clone();
     assert!(crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).is_err());
     assert!(h.state().ui.transform.is_none());

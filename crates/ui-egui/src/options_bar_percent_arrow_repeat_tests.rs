@@ -96,6 +96,7 @@ fn brush_opacity_flow_and_smoothing_step_on_every_press() {
     type_into(&mut h, "Opacity", "50");
     press(&mut h, Key::ArrowUp, Modifiers::SHIFT, 2);
     assert_eq!(shown(&h, "Opacity"), 70.0, "50, Shift+Up x2");
+    assert_eq!((h.state().session.tools.brush.opacity * 100.0).round(), 70.0, "the brush holds 70 %");
 
     h.state_mut().session.tools.brush.opacity = 0.51_f32;
     h.run_steps(3);

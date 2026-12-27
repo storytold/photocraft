@@ -186,6 +186,7 @@ fn the_picker_stays_under_the_icon_between_its_default_size_and_the_window() {
     drag(&mut h, grip(opened_at), vec2(-230.0, -100.0));
     let after = picker(&h).expect("the picker stays open after the drag");
     assert!(after.width() >= least.x - 1.0 && after.height() >= least.y - 1.0, "no smaller than its default: {opened_at:?} -> {after:?}");
+    assert!(after.width() < opened_at.width() - 40.0, "the grip shrank it: {opened_at:?} -> {after:?}");
     drag(&mut h, grip(after), vec2(-60.0, -60.0));
     let again = picker(&h).expect("the picker stays open after the drag");
     assert!(

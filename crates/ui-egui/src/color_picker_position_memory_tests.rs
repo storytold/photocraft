@@ -75,9 +75,9 @@ fn the_foreground_and_background_pickers_open_where_the_last_one_was_closed() {
     let reopened = picker(&h, &title);
     assert!(near(reopened.min, moved.min), "the foreground picker opens where Cancel left the background one");
     assert!(!near(reopened.min, first.min), "the place changed from the first opening");
-    close(&mut h, "OK");
 
-    // A picker for another colour keeps its own placement.
+    // A picker for another colour keeps its own placement, also beside an open one that was moved.
+    drag(&mut h, &title, vec2(50.0, 40.0));
     let stop = "Color Picker (Preset Stop)";
     crate::color_picker_ui::open_for_command(h.state_mut(), stop, [0.0; 3], "gradient.presets.stop", json!({"layer": 1}));
     h.run_steps(8);

@@ -120,6 +120,10 @@ fn after_shift_tab_the_right_edge_reveals_the_dock_in_standard() {
     h.state_mut().run("prefs.set", json!({"path": "workspace.autoShowHiddenPanels", "value": false})).unwrap();
     rest(&mut h, right_edge(), 1.5);
     assert!(!dock_shown(&h), "the preference off keeps the dock hidden at the edge");
+    h.state_mut().run("prefs.set", json!({"path": "workspace.autoShowHiddenPanels", "value": true})).unwrap();
+    rest(&mut h, on_canvas(), 0.2);
+    rest(&mut h, right_edge(), 1.5);
+    assert!(dock_shown(&h), "turned on again, the edge reveals the dock");
 }
 
 #[test]

@@ -63,6 +63,10 @@ fn a_32_bit_document_greys_bicubic_and_shows_bilinear() {
     let mut h = harness(16, Some(Interpolation::Bicubic));
     open(&mut h);
     assert_eq!(session_interpolation(&h), Interpolation::Bicubic, "16 bit keeps it");
+    assert_eq!(shown(&h).as_deref(), Some("Bicubic"), "and shows it");
+    assert_eq!(h.state().ui.tool_options.transform.interpolation, Some(Interpolation::Bicubic), "and stores nothing else");
+    let enabled = entries_enabled(&mut h);
+    assert!(enabled.iter().all(|(_, on)| *on), "16 bit can use every method: {enabled:?}");
 
     let mut h = harness(32, Some(Interpolation::Bicubic));
     open(&mut h);
@@ -95,6 +99,10 @@ fn a_choice_picked_on_a_32_bit_document_is_kept_for_the_next_document() {
     h.get_by_role_and_label(Role::ListBoxOption, "Nearest Neighbor").click();
     h.run_steps(4);
     assert_eq!(session_interpolation(&h), Interpolation::NearestNeighbor);
+    let _ = entries_enabled(&mut h);
+    h.get_by_role_and_label(Role::ListBoxOption, "Bicubic Smoother").click();
+    h.run_steps(4);
+    assert_eq!(session_interpolation(&h), Interpolation::NearestNeighbor, "a greyed entry changes no pick");
     crate::transform_tool::cancel(h.state_mut());
     h.run_steps(2);
 

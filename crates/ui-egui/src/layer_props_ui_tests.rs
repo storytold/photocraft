@@ -99,13 +99,19 @@ fn a_control_channel_lock_all_click_commits_a_new_type_name_first() {
 /// command-only automation policy refuses it.
 #[test]
 fn a_refused_lock_all_click_keeps_the_type_session() {
+    thread_local!(static REFUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
     fn deny_props(id: &str, _: &serde_json::Value) -> Result<(), photocraft_engine::EngineError> {
-        if id == "layer.setProps" { Err(photocraft_engine::EngineError::Other("refused".into())) } else { Ok(()) }
+        if id != "layer.setProps" {
+            return Ok(());
+        }
+        REFUSED.set(REFUSED.get() + 1);
+        Err(photocraft_engine::EngineError::Other("refused".into()))
     }
     let mut h = app();
     craft::ui::runtime::windows::WindowHost::of(&h.ctx).keep_access_trees();
     let id = typing_hi(&mut h);
     for gate in [true, false] {
+        REFUSED.set(0);
         let services = &mut h.state_mut().services;
         services.automation_authorize = if gate { Some(deny_props) } else { None };
         services.automation_command = if gate { None } else { Some(Box::new(deny_props)) };
@@ -113,7 +119,10 @@ fn a_refused_lock_all_click_keeps_the_type_session() {
 
         let state = h.state();
         let layer = state.session.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap();
-        assert!(state.ui.text_edit.is_some(), "gate {gate}: the refused lock ends no Type session");
+        assert!(REFUSED.get() > 0, "gate {gate}: the click asked for the lock");
+        assert_eq!(state.ui.text_edit.as_ref().map(|edit| edit.layer), Some(id), "gate {gate}: the refused lock ends no Type session");
+        let photocraft_doc::LayerContent::Text(text) = &layer.content else { panic!("a type layer") };
+        assert_eq!(text.text, "Hi", "gate {gate}: the session keeps its text");
         assert!(!layer.locks.all, "gate {gate}: the refused lock does not apply");
     }
 }

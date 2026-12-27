@@ -104,6 +104,7 @@ fn the_pickers_keys_step_and_apply_presets_and_close_it() {
     assert_ne!(second, first, "and applies it");
     key(&mut h, Key::ArrowDown);
     let third = crop(&h);
+    assert_ne!(third, second, "Down applies the last preset too");
     let ran = h.state().session.journal.len();
     key(&mut h, Key::ArrowDown);
     assert_eq!(selected(&h).as_deref(), Some(PRESETS[2].0), "Down on the last row stays there");
@@ -146,6 +147,7 @@ fn the_pickers_keys_step_and_apply_presets_and_close_it() {
     assert!(!is_open(&h), "Escape closes it");
 
     open(&mut h);
+    assert_eq!(selected(&h).as_deref(), Some(PRESETS[1].0), "the preset applied before Escape stays selected");
     key(&mut h, Key::B);
     h.run_steps(3);
     assert_eq!(h.state().ui.tool, Tool::Brush, "B goes on to the app");

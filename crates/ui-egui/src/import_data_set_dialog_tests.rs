@@ -214,7 +214,7 @@ fn web_contents_import_and_late_picker_answers_use_the_correct_opening() {
 }
 
 #[test]
-fn parameterized_path_import_stays_direct_and_a_utf16_file_needs_its_encoding() {
+fn parameterized_path_import_stays_direct_and_a_utf16_file_imports_with_its_encoding() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.csv");
     std::fs::write(&path, CSV).unwrap();
@@ -226,11 +226,11 @@ fn parameterized_path_import_stays_direct_and_a_utf16_file_needs_its_encoding() 
     assert!(files.requests().is_empty());
 
     let id = open(&mut h);
-    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(b"Flag\ntrue\n".iter().flat_map(|&b| u16::from(b).to_le_bytes())).collect();
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(b"Flag\ntrue\nfalse\ntrue\n".iter().flat_map(|&b| u16::from(b).to_le_bytes())).collect();
     choose(&mut h, &files, Picked::Contents(vec![("wide.csv".into(), utf16)]));
     set(&mut h, id, "encoding", json!("utf16"));
     confirm(&mut h, id);
-    assert_eq!(count(&h), 1, "the UTF-16 file's row replaces the two data sets");
+    assert_eq!(count(&h), 3, "the UTF-16 file's rows replace the two data sets");
     let id = open(&mut h);
     assert_eq!(field(&h, id, "encoding"), json!("utf16"), "the choice is remembered for the session");
 }
@@ -253,8 +253,11 @@ fn unreadable_files_are_refused_at_ok_change_nothing_and_are_remembered() {
     let id = open(&mut h);
     assert_eq!(field(&h, id, "path"), json!("broken.csv"));
 
-    choose(&mut h, &files, Picked::Paths(vec![path]));
+    choose(&mut h, &files, Picked::Paths(vec![path.clone()]));
+    set(&mut h, id, "encoding", json!("automatic"));
     confirm(&mut h, id);
     assert_eq!(dismiss_alert(&mut h), "Could not parse the file contents as a data set. The name 'flag' is not a variable in the current document.");
     assert_eq!((count(&h), history(&h)), (0, before));
+    let id = open(&mut h);
+    assert_eq!(field(&h, id, "path"), json!(path));
 }

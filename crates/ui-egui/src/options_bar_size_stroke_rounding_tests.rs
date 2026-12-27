@@ -60,13 +60,31 @@ fn alerts(h: &H) -> usize {
     crate::dialogs::alerts::alerts(h.state()).len()
 }
 
+/// Every tool in every region, each region with its decimal mark.
+fn cases<const N: usize>(tools: [Tool; N]) -> impl Iterator<Item = (Tool, &'static str, char)> {
+    tools.into_iter().flat_map(|tool| REGIONS.into_iter().map(move |(region, mark)| (tool, region, mark)))
+}
+
+/// Shows the bar of `tool` in Shape mode, reading numbers as `region` does.
+fn show(h: &mut H, region: &str, tool: Tool) {
+    let app = h.state_mut();
+    app.framework.use_number_region(region);
+    app.ui.tool = tool;
+    let options = &mut app.ui.tool_options;
+    options.vector_mode = VectorMode::Shape;
+    (options.stroke_width, options.corner_radius, options.line_weight) = (10.0, 10.0, 10.0);
+    h.run_steps(4);
+}
+
 #[test]
 fn a_type_size_is_rounded_to_two_decimals_before_its_range_is_checked() {
     for (region, mark) in REGIONS {
-        let mut h = bar(region, Tool::Type, |app| app.ui.tool_options.type_size = 50.0);
+        let mut h = bar(region, Tool::Type, |_| {});
         // (typed, stored, alerts); the alert last, it stays open.
         for (typed, stored, alert) in [("12.345", 12.35, 0), ("0.006", 0.01, 0), ("0", 0.01, 1)] {
             let typed = typed.replace('.', &mark.to_string());
+            h.state_mut().ui.tool_options.type_size = 50.0;
+            h.run_steps(2);
             enter(&mut h, "Set font size", &typed);
             assert_eq!(h.state().ui.tool_options.type_size, stored, "{typed}: the size stored");
             assert_eq!(alerts(&h), alert, "{typed}: alerts");
@@ -76,13 +94,11 @@ fn a_type_size_is_rounded_to_two_decimals_before_its_range_is_checked() {
 
 #[test]
 fn a_stroke_width_in_pixels_is_stored_with_two_decimals() {
+    let mut h = bar(REGIONS[0].0, Tool::Rectangle, |_| {});
     // The Pen's Shape mode shows the same field, which applies as it is typed.
-    for ((region, mark), tool) in REGIONS.into_iter().zip([Tool::Rectangle, Tool::Pen]) {
-        let typed = "2.345".replace('.', &mark.to_string());
-        let mut h = bar(region, tool, |app| {
-            app.ui.tool_options.vector_mode = VectorMode::Shape;
-            app.ui.tool_options.stroke_width = 10.0;
-        });
+    for (tool, region, mark) in cases([Tool::Rectangle, Tool::Line, Tool::Pen]) {
+        show(&mut h, region, tool);
+        let typed = format!("2{mark}345");
         enter(&mut h, "Stroke width", &typed);
         assert_eq!(h.state().ui.tool_options.stroke_width, 2.35, "{tool:?} {typed}: the width stored");
         assert_eq!(alerts(&h), 0, "{tool:?} {typed}: no alert");
@@ -91,11 +107,13 @@ fn a_stroke_width_in_pixels_is_stored_with_two_decimals() {
 
 #[test]
 fn a_radius_and_a_weight_keep_every_decimal_typed() {
-    let [(en, dot), (de, comma)] = REGIONS;
-    let mut h = bar(en, Tool::Rectangle, |app| app.ui.tool_options.vector_mode = VectorMode::Shape);
-    enter(&mut h, "Radius", &format!("2{dot}3456"));
-    assert_eq!(h.state().ui.tool_options.corner_radius, 2.3456, "the radius stored");
-    let mut h = bar(de, Tool::Line, |app| app.ui.tool_options.vector_mode = VectorMode::Shape);
-    enter(&mut h, "Weight", &format!("2{comma}3456"));
-    assert_eq!(h.state().ui.tool_options.line_weight, 2.3456, "the weight stored");
+    let mut h = bar(REGIONS[0].0, Tool::Rectangle, |_| {});
+    for (tool, region, mark) in cases([Tool::Rectangle, Tool::Line]) {
+        show(&mut h, region, tool);
+        let typed = format!("2{mark}3456");
+        enter(&mut h, if tool == Tool::Line { "Weight" } else { "Radius" }, &typed);
+        let options = &h.state().ui.tool_options;
+        let stored = if tool == Tool::Line { options.line_weight } else { options.corner_radius };
+        assert_eq!(stored, 2.3456, "{tool:?} {typed}: the value stored");
+    }
 }

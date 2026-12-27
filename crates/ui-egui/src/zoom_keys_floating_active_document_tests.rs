@@ -346,8 +346,7 @@ mod key_window {
         windows.click(0);
         windows.click(1);
         // Both canvases had the focus; each window in turn, so neither place in the window order wins by luck.
-        // Every command once; which window gets it is decided before the command is known.
-        for (index, count) in [(1, 7), (0, 1), (1, 1)] {
+        for (index, count) in [(1, 7), (0, 7), (1, 1)] {
             windows.click(index);
             windows.assert_keys_stay_in(index, count);
         }
@@ -358,7 +357,7 @@ mod key_window {
         let mut windows = Windows::new(true);
         windows.click(0);
         windows.click(1);
-        // Every command once; which window gets it is decided before the command is known.
+        // Every command in one window, one in the other; which window gets it is decided before the command is known.
         for (index, count) in [(1, 7), (0, 1), (1, 1)] {
             windows.click(index);
             windows.assert_keys_stay_in(index, count);
@@ -382,7 +381,7 @@ mod key_window {
             windows.steps(4);
         }
         let after = windows.views();
-        assert_ne!(after[1], before[1]);
+        assert!(after[1].0 > before[1].0, "zoomed in: {before:?} to {after:?}");
         assert_eq!(after[0], before[0]);
     }
 }

@@ -140,6 +140,7 @@ fn the_delete_key_and_a_selected_filter() {
         }
         h.run_steps(20);
         assert_eq!(filters(&h, a).len(), 2, "{case}: taken back");
+        assert!(!h.ctx.text_edit_focused(), "{case}: no rename field is left open");
     }
 }
 
@@ -169,6 +170,7 @@ fn delete_removes_a_filter_row_listed_from_a_closed_group() {
         h.run_steps(4);
         assert_eq!(h.state().ui.layer_filter.by, by, "{filter}: the filter mode is active");
 
+        assert!(!selected(&h, "Gaussian Blur"), "{filter}: selecting the group left no filter row selected");
         let p = at(&h, "Gaussian Blur");
         click_at(&mut h, p);
         let doc = &h.state().session.active().unwrap().doc;
