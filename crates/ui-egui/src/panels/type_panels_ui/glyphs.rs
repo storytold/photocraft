@@ -85,18 +85,28 @@ pub(crate) fn panel_key(app: &PhotocraftApp) -> ((String, String), bool) {
     (face(app), can_insert(app))
 }
 
-/// Font family and style the panel shows: a choice made during the running text edit, else the font of the type
-/// being edited or of the type layer a choice would change, else the Type tool's font.
+/// The family and style of `st`, as the panel names them.
+fn font_of(st: &photocraft_doc::text::CharStyle) -> (String, String) {
+    let family = if st.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY } else { &st.font_family };
+    (family.into(), type_tool::selected_style(st))
+}
+
+/// Font family and style the panel shows: a choice made during the running text edit, else the font at the
+/// caret or the selection's start, else the first one of the type layer a choice would change, else the Type tool's.
 /// The style is the face's own name, never translated: a choice hands it to the engine.
 fn face(app: &PhotocraftApp) -> (String, String) {
+    face_named(app, &mut font_of)
+}
+
+/// [`face`], with `name` giving the family and style a text style has.
+fn face_named(app: &PhotocraftApp, name: &mut impl FnMut(&photocraft_doc::text::CharStyle) -> (String, String)) -> (String, String) {
     if let (Some(ed), Some((session, face))) = (&app.ui.text_edit, &app.ui.type_panels.glyph_edit_face)
         && ed.session == *session
     {
         return face.clone();
     }
-    if let Some(r) = type_tool::target_text(app).and_then(|t| t.char_runs().into_iter().next()) {
-        let family = if r.style.font_family.is_empty() { photocraft_text::fonts::DEFAULT_FAMILY.to_string() } else { r.style.font_family.clone() };
-        return (family, type_tool::selected_style(&r.style));
+    if let Some((st, _)) = type_tool::styles_at(app) {
+        return name(&st);
     }
     let or = |name: &str, default: &str| if name.is_empty() { default.to_string() } else { name.to_string() };
     let tool = &app.ui.tool_options;
@@ -106,11 +116,18 @@ fn face(app: &PhotocraftApp) -> (String, String) {
 /// Applies a font chosen in the panel, `was` being the face it showed before: to the selected type layers as one
 /// history state, which new type keeps too, or without one to the Type tool (#30291). While text is edited it only
 /// changes what the panel shows.
-fn choose_face(app: &mut PhotocraftApp, was: &(String, String), (family, style): (String, String)) {
+fn choose_face(app: &mut PhotocraftApp, was: &(String, String), (family, mut style): (String, String)) {
     if family != was.0 {
         photocraft_text::served::request(&family);
     }
     if let Some(ed) = &app.ui.text_edit {
+        // The panel keeps the style's name when the family changes; a glyph must not take one the family has not.
+        let styles = type_tool::styles_unless_scanning(&family);
+        if !styles.contains(&style)
+            && let Some(other) = styles.iter().find(|s| *s == "Regular").or(styles.first())
+        {
+            style.clone_from(other);
+        }
         app.ui.type_panels.glyph_edit_face = Some((ed.session.clone(), (family, style)));
         return;
     }
@@ -135,14 +152,12 @@ fn choose_face(app: &mut PhotocraftApp, was: &(String, String), (family, style):
     }
 }
 
-/// Whether a glyph has somewhere to go: a text edit, or an active type layer.
+/// Whether a glyph has somewhere to go: a text edit in the active document, or its active type layer.
 fn can_insert(app: &PhotocraftApp) -> bool {
-    app.ui.text_edit.is_some()
-        || app
-            .session
-            .active()
-            .and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)))
-            .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
+    if app.ui.text_edit.is_some() {
+        return !type_tool::edit_is_elsewhere(app);
+    }
+    app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)))
 }
 
 /// The `glyphs` registry body.
@@ -177,16 +192,79 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer.
-/// Returns whether it was inserted.
+/// Whether a glyph in the font `family` and `style` must bring it along (#30288). Not where the text has that font: the
+/// glyph takes it with its other settings (a weight slider value). Nor over a selection with several fonts, where it
+/// takes the first one.
+fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str), name: &mut impl FnMut(&photocraft_doc::text::CharStyle) -> (String, String)) -> bool {
+    let mut fonts = styles_replaced(app).into_iter().map(|st| name(&st));
+    fonts.next().is_some_and(|first| (first.0.as_str(), first.1.as_str()) != (family, style) && fonts.all(|other| other == first))
+}
+
+/// `name`, asked once for each font: the same family, face name, PostScript name and slant give the one answer it gave
+/// first (what [`font_of`] reads of a style is only these four).
+fn resolved_once(
+    mut name: impl FnMut(&photocraft_doc::text::CharStyle) -> (String, String),
+) -> impl FnMut(&photocraft_doc::text::CharStyle) -> (String, String) {
+    type Key = (String, String, Option<String>, bool);
+    let mut seen: Vec<(Key, (String, String))> = Vec::new();
+    move |st| {
+        let key = (st.font_family.clone(), st.font_style.clone(), st.postscript_name.clone(), st.italic);
+        if let Some((_, known)) = seen.iter().find(|(k, _)| *k == key) {
+            return known.clone();
+        }
+        let known = name(st);
+        seen.push((key, known.clone()));
+        known
+    }
+}
+
+/// The styles of the runs a glyph inserted now replaces: those of the selection; at a caret the one before it, at the
+/// start the one after it, as `type.insertText` takes them.
+fn styles_replaced(app: &PhotocraftApp) -> Vec<photocraft_doc::text::CharStyle> {
+    let Some(text) = type_tool::target_text(app) else { return Vec::new() };
+    let len = text.text.len();
+    let byte = |chars: usize| text.text.char_indices().nth(chars).map_or(len, |(at, _)| at);
+    let (a, b) = app.ui.text_edit.as_ref().map_or((len, len), |ed| (byte(ed.caret.min(ed.anchor)), byte(ed.caret.max(ed.anchor))));
+    let (a, b) = if a < b { (a, b) } else { (a.saturating_sub(1), a.max(1)) };
+    let mut end = 0;
+    text.char_runs()
+        .into_iter()
+        .filter_map(|run| {
+            let start = end;
+            end += run.len;
+            // Empty text has one empty run: the style of what is typed first.
+            (len == 0 || (start < b && end > a)).then_some(run.style)
+        })
+        .collect()
+}
+
+/// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer, in the
+/// font the panel shows (over a selection with several fonts: the first one there) and with the size, baseline shift and
+/// character toggles set at a bare caret. Returns whether it was inserted: not while the edit is in another document,
+/// where the command would write to a layer of the active one.
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
-    let p = if let Some(ed) = app.ui.text_edit.clone() {
+    if type_tool::edit_is_elsewhere(app) {
+        return false;
+    }
+    // One resolution per font: the style names depend on whether the font engine is free, which can change in between.
+    let mut name = resolved_once(font_of);
+    let (family, style) = face_named(app, &mut name);
+    let brings_font = brings_font(app, (&family, &style), &mut name);
+    let settings = type_tool::insertion_style::pending_settings(app);
+    let mut p = if let Some(ed) = app.ui.text_edit.clone() {
         let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
         // A glyph in a text edit is part of the edit's one state, named like typing (#30295).
         json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session, "label": "Edit Type Layer" })
     } else {
         json!({ "text": g })
     };
+    if brings_font {
+        p["font"] = json!(family);
+        p["fontStyle"] = json!(style);
+    }
+    if let Some(settings) = settings {
+        p["style"] = settings;
+    }
     let Some(r) = run(app, "type.insertText", p) else { return false };
     if let (Some(e), Some(c)) = (app.ui.text_edit.as_mut(), r["caret"].as_u64()) {
         e.caret = c as usize;
@@ -194,6 +272,10 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "glyphs_insert_font_tests.rs"]
+mod insert_font_tests;
 
 #[cfg(test)]
 #[path = "glyphs_font_choice_tests.rs"]

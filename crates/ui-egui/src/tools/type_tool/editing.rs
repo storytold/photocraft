@@ -712,6 +712,11 @@ pub(super) fn edit_home(app: &PhotocraftApp, ed: &TextEdit) -> Option<usize> {
     }
 }
 
+/// Whether the open text edit is in another document than the active one, where its layer id may name another layer.
+pub(crate) fn edit_is_elsewhere(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.as_ref().is_some_and(|ed| edit_home(app, ed).is_none_or(|home| Some(home) != app.session.active_index()))
+}
+
 /// The live Type edit in this document, on the layer still being worked on.
 pub(crate) fn active_edit(app: &PhotocraftApp) -> Option<&TextEdit> {
     let ed = app.ui.text_edit.as_ref()?;

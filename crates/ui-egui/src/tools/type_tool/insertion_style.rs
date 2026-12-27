@@ -14,6 +14,20 @@ pub(in crate::tools) fn pending(app: &PhotocraftApp) -> Option<&TypeInsertionSty
         .then_some(p)
 }
 
+/// The size, baseline shift and character toggles the user set at a bare caret, which the next inserted character takes
+/// as a typed one does ([`pending_run`]), as character keys. `None` without any waiting here.
+pub(crate) fn pending_settings(app: &PhotocraftApp) -> Option<serde_json::Value> {
+    let p = pending(app)?;
+    let mut settings = p.toggles.clone();
+    if p.size_explicit {
+        settings.insert("size".into(), json!(p.style.size_pt));
+    }
+    if p.baseline_shift_explicit {
+        settings.insert("baselineShift".into(), json!(p.style.baseline_shift_pt));
+    }
+    (!settings.is_empty()).then_some(serde_json::Value::Object(settings))
+}
+
 /// Backspace/Delete select the removed character before replacing it; the typing font survives that.
 fn pending_across_deletion(app: &PhotocraftApp, start: usize, end: usize, kind: EditKind) -> Option<TypeInsertionStyle> {
     if kind != EditKind::Deleted {
