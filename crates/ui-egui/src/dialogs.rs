@@ -707,9 +707,9 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     type_styles_clash_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
-    delete_character_styles_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
+    delete_text_styles_prompt::answer,
     delete_layer_prompt::answer_menu,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
@@ -1211,9 +1211,9 @@ mod define_pattern_empty_name_tests;
 #[cfg(test)]
 mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
-pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
+pub(crate) mod delete_text_styles_prompt;
 #[cfg(test)]
 mod diffuse_preview_remembered_tests;
 #[cfg(test)]
