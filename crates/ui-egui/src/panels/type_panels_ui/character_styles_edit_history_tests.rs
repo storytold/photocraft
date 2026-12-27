@@ -117,12 +117,15 @@ fn a_style_clicked_without_an_edit_is_its_own_state() {
     assert_eq!(entries(&h)[before..], ["Apply named Character Style"]);
 }
 
-/// Not measured: None in the list, and the Paragraph Styles panel.
+/// Not measured: None in the list, and Basic Paragraph.
 #[test]
-fn none_and_paragraph_styles_keep_the_names_they_had_in_an_edit() {
-    for (paragraph, row, name) in [(false, "None", "Apply Character Style"), (true, "Centered", "Apply Paragraph Style")] {
+fn none_and_basic_paragraph_keep_the_names_they_had_in_an_edit() {
+    for (paragraph, row, name) in [(false, "None", "Apply Character Style"), (true, "Basic Paragraph", "Apply Paragraph Style")] {
         let mut h = harness(paragraph);
         let layer = add_type(&mut h);
+        if paragraph {
+            click(&mut h, "Centered");
+        }
         let before = entries(&h).len();
         edit(&mut h, layer, 0, 5);
         click(&mut h, row);

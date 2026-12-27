@@ -1402,6 +1402,7 @@ dependencies = [
  "craft-palette",
  "craft-platform",
  "craft-print",
+ "craft-proof",
  "craft-quit",
  "craft-review",
  "craft-settings",
@@ -2439,6 +2440,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-proof"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=61f972ce2eca0e39c71fc90b1098c52d3a1fb974#61f972ce2eca0e39c71fc90b1098c52d3a1fb974"
+dependencies = [
+ "log",
+ "miniz_oxide 0.9.1",
+ "toml",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "craft-ps"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=61f972ce2eca0e39c71fc90b1098c52d3a1fb974#61f972ce2eca0e39c71fc90b1098c52d3a1fb974"
@@ -2969,6 +2981,7 @@ dependencies = [
  "craft-behavior",
  "craft-host",
  "craft-settings",
+ "craft-wayland",
  "craft-win32",
  "egui",
  "muda",
@@ -5974,8 +5987,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "naga"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a616d2fb8c89516ac2723a581f69d6c18576046bed761bd6b305e5618e6ae130"
+source = "git+https://github.com/storytold/wgpu?rev=d8d7971acc8cf7b42f2f45c0bbea5b089b00274e#d8d7971acc8cf7b42f2f45c0bbea5b089b00274e"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
@@ -6000,8 +6012,7 @@ dependencies = [
 [[package]]
 name = "naga-types"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "590afbf58a6f4f62873cd5cff4468061844bafa1cdf399cc954537c22d768d49"
+source = "git+https://github.com/storytold/wgpu?rev=d8d7971acc8cf7b42f2f45c0bbea5b089b00274e#d8d7971acc8cf7b42f2f45c0bbea5b089b00274e"
 dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
@@ -7119,6 +7130,7 @@ dependencies = [
  "photocraft-io",
  "photocraft-raster",
  "photocraft-raw",
+ "photocraft-text",
  "serde",
  "serde_json",
  "tempfile",
@@ -7143,6 +7155,7 @@ name = "photocraft-compose"
 version = "0.24.6"
 dependencies = [
  "craft-cms",
+ "craft-develop",
  "criterion",
  "flate2",
  "photocraft-algo",
@@ -7194,6 +7207,7 @@ dependencies = [
  "photocraft-geom",
  "photocraft-io",
  "photocraft-paint",
+ "photocraft-plugins",
  "photocraft-raster",
  "photocraft-testkit",
  "photocraft-text",
@@ -7201,6 +7215,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "tempfile",
+ "winsafe",
 ]
 
 [[package]]
@@ -7371,6 +7386,7 @@ name = "photocraft-io"
 version = "0.24.6"
 dependencies = [
  "blake3",
+ "chrono",
  "craft",
  "craft-affinity",
  "craft-cms",
@@ -7414,6 +7430,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "ttf-parser",
+ "web-time",
  "winapi-util",
  "zune-core",
  "zune-jpegxl",
@@ -7525,6 +7542,7 @@ name = "photocraft-text"
 version = "0.24.6"
 dependencies = [
  "base64 0.23.1",
+ "craft",
  "craft-font-catalog",
  "craft-font-manager",
  "craft-image-codecs",
@@ -7539,6 +7557,18 @@ dependencies = [
  "photocraft-raster",
  "rayon",
  "skrifa 0.47.0",
+]
+
+[[package]]
+name = "photocraft-ui-base"
+version = "0.24.6"
+dependencies = [
+ "craft",
+ "craft-i18n",
+ "egui",
+ "log",
+ "photocraft-text",
+ "sys-locale",
 ]
 
 [[package]]
@@ -7577,6 +7607,7 @@ dependencies = [
  "photocraft-raw",
  "photocraft-testkit",
  "photocraft-text",
+ "photocraft-ui-base",
  "photocraft-vector",
  "rayon",
  "robius-share",
@@ -10554,8 +10585,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6b7fb58561a792bc237628ba0792e332de418fefe145f13b5ed8201e6d52f58"
+source = "git+https://github.com/storytold/wgpu?rev=d8d7971acc8cf7b42f2f45c0bbea5b089b00274e#d8d7971acc8cf7b42f2f45c0bbea5b089b00274e"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -10610,8 +10640,7 @@ dependencies = [
 [[package]]
 name = "wgpu-naga-bridge"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f62e73117bb7a62bfd9c5a5841438a823f6566c6442a808ee269d2d055c081"
+source = "git+https://github.com/storytold/wgpu?rev=d8d7971acc8cf7b42f2f45c0bbea5b089b00274e#d8d7971acc8cf7b42f2f45c0bbea5b089b00274e"
 dependencies = [
  "naga",
  "wgpu-types",
@@ -10620,8 +10649,7 @@ dependencies = [
 [[package]]
 name = "wgpu-types"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99dad6f1fbdbbdb4c278a6508b059d44688f5cebddf78d005a46a31340269286"
+source = "git+https://github.com/storytold/wgpu?rev=d8d7971acc8cf7b42f2f45c0bbea5b089b00274e#d8d7971acc8cf7b42f2f45c0bbea5b089b00274e"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
