@@ -272,11 +272,36 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|list| -> Result<Vec<Effect>> {
             list.iter()
                 .map(|e| {
-                    let kind = e.get(0).and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect is [kind, params]"))?;
+                    let kind = e.get(0).and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect is [kind, params] or [kind, params, snapshot]"))?;
+                    let params = e.get(1).unwrap_or(&Value::Null);
                     // Malformed gradient stops are refused here as the style commands refuse them, not built as a default.
-                    crate::layer_style::check_gradient_params(e.get(1).unwrap_or(&Value::Null), CMD)?;
-                    crate::layer_style::check_glow_opacity_stops(kind, e.get(1).unwrap_or(&Value::Null), false, CMD)?;
-                    effect_from_params(kind, e.get(1).unwrap_or(&Value::Null)).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))
+                    crate::layer_style::check_gradient_params(params, CMD)?;
+                    match e.get(2) {
+                        // The effect as the layer stores it, with the params present laid over it: a
+                        // value the dialog left out keeps what the layer has, outside the page's
+                        // typed ranges included (#21668), as the dialog's OK does.
+                        Some(snapshot) => {
+                            // A number past f32 in the snapshot would parse as infinity and be saved.
+                            crate::commands::check_f32_values(CMD, snapshot)?;
+                            let mut fx: Effect = serde_json::from_value(snapshot.clone()).map_err(|err| bad(CMD, format!("bad effect snapshot: {err}")))?;
+                            if crate::layer_style::kind_of(&fx) != kind {
+                                return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", crate::layer_style::kind_of(&fx))));
+                            }
+                            // Transparency alone is fine on a glow that already is a gradient.
+                            let stored_gradient =
+                                matches!(&fx, Effect::OuterGlow(g) | Effect::InnerGlow(g) if matches!(g.paint, photocraft_doc::FxPaint::Gradient(_)));
+                            crate::layer_style::check_glow_opacity_stops(kind, params, stored_gradient, CMD)?;
+                            // A value past f32 is refused here: the overlay would skip it silently
+                            // and save the snapshot as it was.
+                            crate::commands::check_f32_values(CMD, params)?;
+                            crate::layer_style::overlay_effect(&mut fx, params);
+                            Ok(fx)
+                        }
+                        None => {
+                            crate::layer_style::check_glow_opacity_stops(kind, params, false, CMD)?;
+                            effect_from_params(kind, params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))
+                        }
+                    }
                 })
                 .collect()
         })
@@ -396,7 +421,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Style…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str="Style","group":name?,"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects),"blend":str?,"fillOpacity":0..100?,"opacity":0..100? (override the layer's blending options)}"##,
+            params: r##"{"name":str="Style","group":name?,"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params, effect?]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects; `effect` is a stored effect the params are applied over),"blend":str?,"fillOpacity":0..100?,"opacity":0..100? (override the layer's blending options)}"##,
             enabled: has_layer,
             run: new_preset,
             journal: true,
