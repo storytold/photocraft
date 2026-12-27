@@ -4,7 +4,7 @@
 use craft::color_ui::ui::{SampleSize, SampleSource};
 use photocraft_engine::DocState;
 use photocraft_engine::channel_cmds::ChannelTarget;
-use photocraft_engine::sample_cmds::{SampleLayers, sample_cmyk_at, sample_color_at};
+use photocraft_engine::sample_cmds::{SampleLayers, sample_channel_at, sample_cmyk_at, sample_color_at};
 use serde_json::json;
 
 use super::PhotocraftApp;
@@ -150,9 +150,10 @@ fn inactive_pick_from(
     zoom: f64,
     keep_inks_for_rgb: bool,
 ) -> Option<([f32; 3], Option<[f32; 4]>)> {
-    let mask_source = matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow);
-    let source = SampleLayers::parse(source.id())?;
     let view = &st.channel_view;
+    // A layer mask is read in every Sample mode (#32942), a shown filter mask in the two layer modes only.
+    let mask_source = matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow) || !view.layer_mask.is_some_and(|v| v.filter);
+    let source = SampleLayers::parse(source.id())?;
     let shown_mask = view.shown_layer_mask(&st.doc);
     let plane = if view.quick_mask_targeted(&st.doc)
         && let Some(channel) = &st.doc.quick_mask
@@ -172,6 +173,9 @@ fn inactive_pick_from(
     }
     if matches!(view.target, ChannelTarget::Alpha(_) | ChannelTarget::VectorMask) {
         return None;
+    }
+    if let Some(channel) = single_color_channel(st) {
+        return sample_channel_at(&st.doc, st.active_layer, at, size, Some(zoom), source, channel).map(|gray| ([gray; 3], None));
     }
     let composite = view.target == ChannelTarget::Composite && shown_mask.is_none();
     if composite && let Some((rgb, inks)) = native_color_in(st, at, size, zoom, source) {
@@ -216,18 +220,19 @@ fn picks_in_colour(app: &PhotocraftApp) -> bool {
 /// What the Eyedropper picks at document point `at`: the targeted raster mask's value when the mask
 /// source applies, else the colour (grey unless [`picks_in_colour`]).
 pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
-    let eyedropper = app.ui.tool == Tool::Eyedropper;
-    pick_for(app, at, size, source, eyedropper)
-}
-
-/// [`pick`] for a pick that is the Eyedropper's (`eyedropper`) whatever tool is selected, as Fill's pick is.
-/// Only the Eyedropper's pick reads a targeted mask.
-pub fn pick_for(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource, eyedropper: bool) -> Option<[f32; 3]> {
     if let Some(target) = inactive_source(app) {
         return scoped_pick(app, target, at, size, source).map(|(rgb, _)| rgb);
+    } else if let Some(st) = app.session.active()
+        && let Some(surface) = targeted_channel(st)
+    {
+        return sample_gray_plane(surface, st.doc.bounds(), at, size.pixels());
     }
-    if let Some((surface, canvas)) = eyedropper.then(|| targeted_mask_source(app, source)).flatten() {
+    if let Some((surface, canvas)) = targeted_mask_source(app) {
         return sample_gray_plane(surface, canvas, at, size.pixels());
+    } else if let Some(channel) = targeted_color_channel(app) {
+        let st = app.session.active()?;
+        let zoom = f64::from(app.current_zoom());
+        return sample_channel_at(&st.doc, st.active_layer, at, size.pixels(), Some(zoom), SampleLayers::parse(source.id())?, channel).map(|gray| [gray; 3]);
     }
     sample_color(app, at, size, source).map(|rgb| if picks_in_colour(app) { rgb } else { [photocraft_color::convert::rgb_to_gray(rgb); 3] })
 }
@@ -239,7 +244,8 @@ pub fn off_image(app: &PhotocraftApp, at: [f64; 2]) -> bool {
     at.iter().all(|v| v.is_finite()) && !((0.0..w).contains(&at[0]) && (0.0..h).contains(&at[1]))
 }
 
-/// Whether the Eyedropper's pick reads the targeted raster mask rather than the image (`pick`).
+/// Whether the Eyedropper tool's pick off the image finds nothing because a raster mask is targeted, as Current Layer and
+/// Current & Below do. The other Sample modes read the mask on the image ([`pick`]) and the pasteboard off it.
 pub fn samples_mask(app: &PhotocraftApp, source: SampleSource) -> bool {
     eyedropper_mask_source(app, source).is_some()
 }
@@ -260,7 +266,9 @@ pub(super) fn eyedropper_pick(app: &mut PhotocraftApp, at: [f64; 2], size: Sampl
     if let Some(target) = inactive_source(app) {
         return scoped_pick(app, target, at, size, source);
     }
-    if let Some((rgb, inks)) = native_pick(app, at, size, source) {
+    if targeted_color_channel(app).is_none()
+        && let Some((rgb, inks)) = native_pick(app, at, size, source)
+    {
         return Some((rgb, Some(inks)));
     }
     pick(app, at, size, source).map(|rgb| (rgb, None))
@@ -317,20 +325,20 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
     rgb.iter().all(|channel| channel.is_finite()).then_some((gray, rgb.map(|channel| channel.clamp(0.0, 1.0))))
 }
 
-/// Only the Eyedropper's Current Layer and Current & Below modes pick the targeted raster mask.
+/// The targeted raster mask of the Eyedropper tool's Current Layer and Current & Below picks ([`samples_mask`]).
 fn eyedropper_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&photocraft_raster::Surface, photocraft_geom::Rect)> {
-    if app.ui.tool != Tool::Eyedropper {
+    if app.ui.tool != Tool::Eyedropper || !matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow) {
         return None;
     }
-    targeted_mask_source(app, source)
+    targeted_mask_source(app)
 }
 
-/// The targeted raster mask a Current Layer or Current & Below pick reads, whatever tool is selected (Fill's
-/// Eyedropper pick, #14654); [`eyedropper_mask_source`] adds the selected-tool check.
-fn targeted_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&photocraft_raster::Surface, photocraft_geom::Rect)> {
+/// The targeted raster mask a pick on the image reads in every Sample mode (#32942), whatever tool is selected: a painting
+/// tool's Alt-click and the picks of Fill (#14654) and Stroke read it too.
+fn targeted_mask_source(app: &PhotocraftApp) -> Option<(&photocraft_raster::Surface, photocraft_geom::Rect)> {
     use photocraft_engine::{channel_cmds::ChannelTarget, mask_view_cmds};
 
-    if app.ui.vector_mask_target || !matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow) {
+    if app.ui.vector_mask_target {
         return None;
     }
     let st = app.session.active()?;
@@ -343,10 +351,41 @@ fn targeted_mask_source(app: &PhotocraftApp, source: SampleSource) -> Option<(&p
     Some((&mask.surface, st.doc.bounds()))
 }
 
+/// The one colour channel `st` has selected in the Channels panel; `None` for the composite, several channels, or while
+/// a layer or filter mask is shown.
+fn single_color_channel(st: &DocState) -> Option<usize> {
+    if !matches!(st.channel_view.target, ChannelTarget::Color(_)) || photocraft_engine::mask_view_cmds::current(st).is_some() {
+        return None;
+    }
+    let colors = st.channel_view.color_selection(photocraft_engine::channel_cmds::color_count(&st.doc))?;
+    if colors.len() == 1 { colors.indices().next() } else { None }
+}
+
+/// The colour channel a pick in the active document reads (#32967), unless a filter mask is targeted instead. A layer or
+/// vector mask target can coexist with a selected colour row (a new adjustment layer sets it), and the canvas still shows
+/// that channel, so the target does not hide it; a shown mask does (`single_color_channel`).
+fn targeted_color_channel(app: &PhotocraftApp) -> Option<usize> {
+    if app.filter_mask_targeted() {
+        return None;
+    }
+    single_color_channel(app.session.active()?)
+}
+
 /// Read the stored grayscale plane, including its sparse default value.
 fn sample_gray_plane(surface: &photocraft_raster::Surface, canvas: photocraft_geom::Rect, at: [f64; 2], size: u32) -> Option<[f32; 3]> {
     let rect = photocraft_engine::cmd::sample_cmds::sample_rect(at[0], at[1], size, canvas)?;
     mean_plane(surface, rect).map(|gray| [gray; 3])
+}
+
+/// The plane of the Quick Mask or the alpha channel that is the target instead of the layer: [`pick`] reads it in every
+/// Sample mode, whatever tool is selected (#32957). A spot channel stores ink, not tone, and is left out.
+fn targeted_channel(st: &DocState) -> Option<&photocraft_raster::Surface> {
+    match st.channel_view.target {
+        ChannelTarget::Composite => st.doc.quick_mask.as_ref(),
+        ChannelTarget::Alpha(i) => st.doc.channels.get(i).filter(|channel| channel.spot.is_none()),
+        _ => None,
+    }
+    .map(|channel| &channel.surface)
 }
 
 fn mean_plane(surface: &photocraft_raster::Surface, rect: photocraft_geom::Rect) -> Option<f32> {

@@ -30,8 +30,8 @@ pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
 pub use text_edit::{MaskSelectionMode, StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{
-    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY, RemoveGenerative,
-    SampleAllLayers, SelectionOverlayColor, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
+    GenerativeMode, GenerativeProcessing, MarqueeOptions, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY,
+    RemoveGenerative, SampleAllLayers, SelectionOverlayColor, ToolOptions, TypeColor, WarpGuideColor, WarpGuideOptions, WarpGuideShow,
 };
 use tool_options::{default_brush_tool, yes};
 pub(crate) use transform::TransformHint;
@@ -68,6 +68,8 @@ pub enum TaskBarContext {
     None,
     /// Free Transform's bar for one transform session.
     Transform { doc: u64, session: u64 },
+    /// The bar of the box Transform On Drop puts on a dropped patch: each drop's box is a new context (#33101).
+    DroppedPatch { doc: u64, session: u64 },
     /// The Crop tool's bar for one crop frame: `frame` counts the frames applied or discarded so far.
     Crop { doc: u64, frame: u64 },
     /// The Frame tool's bar for one frame layer.
@@ -453,6 +455,12 @@ pub struct UiState {
     /// Last explicit writer of the shared Type size, separate from the currently active tab.
     #[serde(skip)]
     pub type_size_default_choice: Option<(u64, f32)>,
+    /// The text layer whose anti-aliasing the Type tool took last (document source, layer id) and that method.
+    #[serde(skip)]
+    pub type_aa_followed: Option<(u64, u64, &'static str)>,
+    /// The layer-selection marker (`Session::active_layer_changes`) taken when the new text went away under its open edit.
+    #[serde(skip)]
+    pub type_aa_gone_changes: Option<u64>,
     /// The type tool preset chosen with type layers selected, which the type controls show instead of the layers (#31404).
     #[serde(skip)]
     pub chosen_type_preset: Option<crate::type_tool::chosen_preset::ChosenTypePreset>,
@@ -463,6 +471,11 @@ pub struct UiState {
     /// A later explicit layer choice must still end the edit (#12078).
     #[serde(skip)]
     pub type_mask_layer_changes: Option<u64>,
+    /// The document the open Type Mask started from. History may list another state before the mask's
+    /// first (non-linear History moves later states in between), so Cancel and Undo of the mask compare
+    /// with this one (#33252).
+    #[serde(skip)]
+    pub type_mask_start: Option<std::sync::Arc<photocraft_doc::Document>>,
     /// Ctrl/Cmd Type-tool gesture; never saved or restored.
     #[serde(skip)]
     pub type_transform: Option<TypeTransform>,
@@ -546,6 +559,9 @@ pub struct UiState {
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
     pub color_hud: Option<crate::color_hud::Hud>,
+    /// The hue the HUD Color Picker showed last: a grey, black or white foreground keeps it for the next opening.
+    #[serde(skip)]
+    pub color_hud_hue: f32,
     /// Selection-tool context menu opened by a plain canvas right-click.
     #[serde(default)]
     pub canvas_tool_menu: Option<crate::canvas_tool_menu::CanvasToolMenu>,
@@ -559,6 +575,13 @@ pub struct UiState {
     pub brush_tool: Tool,
     #[serde(default)]
     pub tool_brushes: Vec<(Tool, photocraft_engine::paint::BrushSettings)>,
+    /// The library pattern Reset Tool gave the Brush's texture, while that reset is the last thing that set the
+    /// Brush's texture pattern: a Brush never reset (or reset with an empty library, or by Reset All Tools) has
+    /// none, even when its texture names the library's first pattern. A replacement is seen at the next frame, control
+    /// request or brush switch, so not one that an action or script takes back within a single run. Remembered across
+    /// restarts with the tool brushes (`tool_memory`), not with the UI state.
+    #[serde(skip)]
+    pub brush_reset_pattern: Option<String>,
     /// Pen path under construction. Not saved: its `EditSubpath` has no serde.
     #[serde(skip)]
     pub pen: Option<crate::vector_ui::PenPath>,
@@ -598,6 +621,14 @@ pub struct UiState {
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
+    /// What a shape tool's last drag in Path mode left: the document, its Work Path and the first subpath the drag
+    /// added. ⌫ / Delete removes the drawn shape while the Work Path is still that one (#33236).
+    #[serde(skip)]
+    pub(crate) drawn_work_path: Option<(u64, photocraft_doc::Path, usize)>,
+    /// The document and shape layer whose path Escape put away with Add Anchor Point (#33102): see
+    /// [`crate::direct_select::escape_put_away_shape`].
+    #[serde(skip)]
+    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64)>,
     /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
     /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
     /// (Undo, Redo, another edit), leaves it alone.
@@ -842,9 +873,12 @@ impl Default for UiState {
             styled_text_clipboard: None,
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
+            type_aa_followed: None,
+            type_aa_gone_changes: None,
             chosen_type_preset: None,
             text_edit_return_tool: None,
             type_mask_layer_changes: None,
+            type_mask_start: None,
             type_transform: None,
             type_transform_pivot: None,
             layer_field_commit: None,
@@ -864,10 +898,12 @@ impl Default for UiState {
             gradient_opacity_stops: false,
             tool_preset_picker_size: None,
             color_hud: None,
+            color_hud_hue: 0.0,
             canvas_tool_menu: None,
             selected_guide: None,
             brush_tool: Tool::Brush,
             tool_brushes: Vec::new(),
+            brush_reset_pattern: None,
             clone_source: None,
             clone_offset: None,
             alt_click_grabbed: false,
@@ -908,6 +944,8 @@ impl Default for UiState {
             selected_path: None,
             selected_path_saved: false,
             hidden_work_path: None,
+            drawn_work_path: None,
+            put_away_shape: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),

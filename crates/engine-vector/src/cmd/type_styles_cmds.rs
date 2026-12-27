@@ -17,10 +17,15 @@ use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
-use crate::type_cmds::{apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker, check_size_tracking, refresh_at, type_size_in_range};
+use crate::type_cmds::{
+    KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker,
+    check_size_tracking, refresh_at, type_size_in_range,
+};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
+/// The baseline shift limit of a style, narrower than the one of `type.setStyle`.
+const STYLE_BASELINE_SHIFT_MAX_PT: f64 = 1296.0;
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -129,6 +134,12 @@ fn perturbed_para() -> ParagraphStyle {
         auto_leading: -1.0,
         direction: TextDirection::Rtl,
         hyphenate: true,
+        hyphenate_word_size: 0,
+        hyphenate_after_first: 0,
+        hyphenate_before_last: 0,
+        hyphenate_limit: u32::MAX,
+        hyphenation_zone: -1.0,
+        hyphenate_capitalized: false,
         style_sheet: None,
         list: Some(photocraft_doc::text::ListStyle {
             tier: 7,
@@ -150,6 +161,44 @@ fn touched<T: serde::Serialize + Default + Clone>(perturbed: T, apply: impl Fn(&
     };
     let all_b = obj(&b);
     obj(&a).into_iter().filter(|(k, v)| k != "style_sheet" && all_b.get(k) == Some(v)).collect()
+}
+
+/// Refuses size, tracking, kerning, leading, baseline shift and scales outside the ranges of the
+/// character style options (#28057), under the panel spelling and the model spelling.
+fn check_ranges(cmd: &str, obj: &Map<String, Value>) -> Result<()> {
+    // `type.setStyle` refuses a size outside the type size range; a style does the same instead of clamping it.
+    if let Some(x) = obj.get("size") {
+        check_size_tracking(&serde_json::json!({ "size": x })).map_err(|m| bad(cmd, m))?;
+    }
+    if let Some(x) = obj.get("size_pt")
+        && !x.as_f64().is_some_and(type_size_in_range)
+    {
+        return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
+    }
+    // These panel keys have the same ranges as in `type.setStyle`.
+    for key in ["tracking", "leading", "horizontalScale", "verticalScale"] {
+        if let Some(x) = obj.get(key) {
+            check_size_tracking(&Value::Object(std::iter::once((key.to_string(), x.clone())).collect())).map_err(|m| bad(cmd, m))?;
+        }
+    }
+    // Only numbers: the kerning words and `null` / `"auto"` leading keep their own handling.
+    let leading = (f64::from(LEADING_MIN_PT), f64::from(LEADING_MAX_PT));
+    for (key, (min, max)) in [
+        ("kerning", (KERN_MIN, KERN_MAX)),
+        ("kern", (KERN_MIN, KERN_MAX)),
+        ("leading_pt", leading),
+        ("baselineShift", (-STYLE_BASELINE_SHIFT_MAX_PT, STYLE_BASELINE_SHIFT_MAX_PT)),
+        ("baseline_shift_pt", (-STYLE_BASELINE_SHIFT_MAX_PT, STYLE_BASELINE_SHIFT_MAX_PT)),
+        ("vertical_scale", (0.0, SCALE_MAX_PERCENT / 100.0)),
+        ("horizontal_scale", (0.0, SCALE_MAX_PERCENT / 100.0)),
+    ] {
+        if let Some(x) = obj.get(key).and_then(Value::as_f64)
+            && !(min..=max).contains(&x)
+        {
+            return Err(bad(cmd, format!("{key} must be between {min} and {max}")));
+        }
+    }
+    Ok(())
 }
 
 /// Largest indent or paragraph space of a style, either side of zero, in points.
@@ -232,16 +281,21 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     let char_keys: HashSet<String> = ts::char_attrs(&CharStyle::default()).keys().cloned().collect();
     let para_keys: HashSet<String> = ts::para_attrs(&ParagraphStyle::default()).keys().cloned().collect();
     let (mut c, mut pa, mut friendly) = (Map::new(), Map::new(), Map::new());
-    // `type.setStyle` refuses a size outside the type size range; a style does the same instead of clamping it.
-    if let Some(x) = obj.get("size") {
-        check_size_tracking(&serde_json::json!({ "size": x })).map_err(|m| bad(cmd, m))?;
-    }
-    if let Some(x) = obj.get("size_pt")
-        && !x.as_f64().is_some_and(type_size_in_range)
-    {
-        return Err(bad(cmd, "size_pt must be between 0.01 and 1296 pt"));
-    }
+    check_ranges(cmd, obj)?;
     check_style_values(obj).map_err(|m| bad(cmd, m))?;
+    // The hyphenation limits under their model names get the range check `type.setStyle` gives the panel
+    // spelling: a negative or huge zone or word size would reach layout and the saved document.
+    for (model, panel) in [
+        ("hyphenate_word_size", "hyphenateWordSize"),
+        ("hyphenate_after_first", "hyphenateAfterFirst"),
+        ("hyphenate_before_last", "hyphenateBeforeLast"),
+        ("hyphenate_limit", "hyphenateLimit"),
+        ("hyphenation_zone", "hyphenationZone"),
+    ] {
+        if let Some(x) = obj.get(model) {
+            check_size_tracking(&serde_json::json!({ panel: x })).map_err(|m| bad(cmd, m))?;
+        }
+    }
     for (k, x) in obj {
         // Names shared by the model and the panels (`color`, `align`, `caps`, …) are read as
         // model values when they parse as such, else as panel values ("#ff0000", "center").
@@ -259,6 +313,12 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
         } else {
             friendly.insert(k.clone(), x.clone());
         }
+    }
+    // `apply_char_props` ignores a 0 % vertical scale (#17962); a style stores it, as it does
+    // for `vertical_scale: 0`.
+    if friendly.get("verticalScale").and_then(Value::as_f64) == Some(0.0) {
+        friendly.remove("verticalScale");
+        c.insert("vertical_scale".into(), Value::from(0.0));
     }
     if !friendly.is_empty() {
         let f = Value::Object(friendly.clone());
@@ -328,6 +388,47 @@ struct Op {
     clear_para: bool,
 }
 
+/// The paragraphs of `t`: byte range, style, and whether a paragraph change to `range` (`None` = the whole layer)
+/// reaches it. A caret reaches the paragraph it is in; at the end of the text that is every paragraph that ends there.
+fn reached_paragraphs(t: &TextLayer, range: Option<(usize, usize)>) -> Vec<(std::ops::Range<usize>, ParagraphStyle, bool)> {
+    let (a, b) = range.unwrap_or((0, t.text.len()));
+    let runs = t.paragraph_runs();
+    let starts: Vec<usize> = runs
+        .iter()
+        .scan(0, |acc, r| {
+            let s = *acc;
+            *acc += r.len;
+            Some(s)
+        })
+        .collect();
+    photocraft_text::layout::split_paragraphs(&t.text)
+        .into_iter()
+        .map(|pr| {
+            let style = runs[starts.iter().rposition(|&s| s <= pr.start).unwrap_or(0)].style.clone();
+            let reached = range.is_none() || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || pr.end == t.text.len()));
+            (pr, style, reached)
+        })
+        .collect()
+}
+
+/// Whether every paragraph that a change to `target` reaches has the paragraph style `id` (`None` = Basic) already. A
+/// deleted line break can leave runs of two styles in one paragraph, which the change makes one: all of them count.
+fn paragraph_style_in_use(doc: &Document, target: &[Target], id: Option<u32>) -> bool {
+    let has = |style: &ParagraphStyle| style.style_sheet.filter(|i| *i != 0) == id;
+    target.iter().all(|&(layer, range)| {
+        let Some(t) = text_of(doc, layer) else { return false };
+        let mut at = 0;
+        let mut others = Vec::new();
+        for run in t.paragraph_runs() {
+            if !has(&run.style) {
+                others.push(at..at + run.len);
+            }
+            at += run.len;
+        }
+        reached_paragraphs(t, range).iter().all(|(pr, style, reached)| !reached || (has(style) && !others.iter().any(|o| o.start < pr.end && o.end > pr.start)))
+    })
+}
+
 /// Re-resolves every run and paragraph of `t` against `new` (keeping overrides made against
 /// `old`), applying `op` to bytes `a..b`. Returns whether anything changed.
 fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> bool {
@@ -336,20 +437,8 @@ fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<
     let (a, b) = range.unwrap_or((0, text.len()));
     let whole = range.is_none();
     // Paragraphs.
-    let old_paras = t.paragraph_runs();
-    let starts: Vec<usize> = old_paras
-        .iter()
-        .scan(0, |acc, r| {
-            let s = *acc;
-            *acc += r.len;
-            Some(s)
-        })
-        .collect();
-    let para_at = |off: usize| old_paras[starts.iter().rposition(|&s| s <= off).unwrap_or(0)].style.clone();
     let mut paras: Vec<(std::ops::Range<usize>, ParagraphStyle, Option<u32>)> = Vec::new(); // range, new style, old ref
-    for pr in photocraft_text::layout::split_paragraphs(&text) {
-        let old_p = para_at(pr.start);
-        let touches = whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || pr.end == text.len()));
+    for (pr, old_p, touches) in reached_paragraphs(t, range) {
         let new_ref = match op.set_para {
             Some(r) if touches => r,
             _ => old_p.style_sheet,
@@ -939,6 +1028,10 @@ fn apply(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let target = target_ranges(s, p)?;
     let clear = p.get("clearOverrides").and_then(Value::as_bool).unwrap_or(false);
     let r = Some(id).filter(|i| *i != 0);
+    // The style in use takes no step, as in the reference application: local attributes stay unless `clearOverrides` asks (#31485).
+    if paragraph && !clear && s.active().is_some_and(|d| paragraph_style_in_use(&d.doc, &target, r)) {
+        return Ok(json!({ "id": id, "layers": 0, "current": current(s, p) }));
+    }
     let op = if paragraph {
         Op { set_para: Some(r), clear_para: clear, clear_char: clear, ..Op::default() }
     } else {
@@ -1143,6 +1236,10 @@ mod character_styles_history_names_tests;
 mod tests;
 
 #[cfg(test)]
+#[path = "../character_style_set_ranges_tests.rs"]
+mod character_style_set_ranges_tests;
+
+#[cfg(test)]
 #[path = "../paragraph_style_set_invalid_values_tests.rs"]
 mod paragraph_style_set_invalid_values_tests;
 
@@ -1157,6 +1254,10 @@ mod character_styles_list_history_tests;
 #[cfg(test)]
 #[path = "../paragraph_styles_duplicate_tests.rs"]
 mod paragraph_styles_duplicate_tests;
+
+#[cfg(test)]
+#[path = "../paragraph_styles_click_in_use_tests.rs"]
+mod paragraph_styles_click_in_use_tests;
 
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]

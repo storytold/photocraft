@@ -1013,6 +1013,22 @@ fn replace_contents_picks_a_file_for_every_instance() {
     assert!(matches!(smart_source(&app, ids[1]), photocraft_doc::SmartSource::Embedded { ref file_name, .. } if file_name == "art.png"));
 }
 
+#[test]
+fn replace_contents_opens_no_picker_for_several_selected_smart_objects() {
+    let (mut app, files, _, [a, b]) = smart_app();
+    let ctx = egui::Context::default();
+    app.run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+    let before = ids_sources(&app, [a, b]);
+    let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap_err();
+    assert!(err.to_string().contains("one smart object"), "{err}");
+    assert_eq!(files.open(), 0, "no picker is opened");
+    assert_eq!(ids_sources(&app, [a, b]), before);
+}
+
+fn ids_sources(app: &PhotocraftApp, ids: [u64; 2]) -> [photocraft_doc::SmartSource; 2] {
+    ids.map(|id| smart_source(app, id))
+}
+
 /// Layer › Smart Objects › Relink to File… (and the layer context menu item) asks for a file and
 /// links every instance to its path; it ran without a path before, so it always failed.
 #[test]
@@ -1855,6 +1871,18 @@ fn export_start_dir_prefers_an_existing_remembered_folder() {
     assert_eq!(export_start_dir(Some(""), doc.clone(), all_exist), doc);
     assert_eq!(export_start_dir(None, None, all_exist), None);
     assert_eq!(export_start_dir(Some("/renders"), None, none_exist), None);
+}
+
+/// A start folder on a server that is off holds up its dialog only for the limit.
+#[test]
+fn a_folder_that_does_not_answer_counts_as_gone() {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let exists = answers_yes_within(std::time::Duration::from_millis(10), move || {
+        let _ = released.recv_timeout(std::time::Duration::from_secs(5));
+        true
+    });
+    assert!(!exists, "the check waited for the answer");
+    drop(release);
 }
 
 /// #10192: exports start in the last successfully exported folder, across documents; a failed or
