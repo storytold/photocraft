@@ -120,3 +120,41 @@ fn a_step_from_the_dialog_draws_new_grain_on_each_replay() {
     assert_eq!(app.session.active().unwrap().doc.mode, photocraft_color::ColorMode::Bitmap, "Record Again converts");
     assert!(replays_differ(&mut app), "recorded again from the dialog");
 }
+
+/// A step recorded from a call with its own `seed` keeps it, also when Record Again confirms it unchanged, and the
+/// editor previews that grain.
+#[test]
+fn a_step_with_its_own_seed_repeats_its_grain_after_record_again() {
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+
+    let pixels = |doc: &photocraft_doc::Document| doc.layers[0].surface().unwrap().read_region(doc.bounds());
+    let shown = |app: &PhotocraftApp| pixels(&app.session.active().unwrap().doc);
+    let seed = |app: &PhotocraftApp| {
+        let list = &app.session.actions().list;
+        list.actions().iter().find(|a| a.name == "Dither").unwrap().steps[0].params["seed"].clone()
+    };
+    let mut app = app(72.0, 8);
+    app.run("edit.fill", json!({"contents": "color", "color": "#808080"})).unwrap();
+    app.run("actions.record", json!({"name": "Dither"})).unwrap();
+    app.run(COMMAND, json!({"method": "diffusion", "seed": 37})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    let grain = shown(&app);
+    assert_eq!(seed(&app), json!(37));
+
+    app.run("edit.undo", json!({})).unwrap();
+    let at = app.session.actions().list.actions().iter().position(|a| a.name == "Dither").unwrap();
+    crate::actions::record_again::open(&mut app, at, 0).unwrap();
+    let id = app.framework.dialogs.stack().top().unwrap();
+    crate::canvas::testing::frame(&mut app);
+    let params = crate::filter_dialog::command_params(COMMAND, app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields());
+    let st = app.session.active().unwrap();
+    let preview = crate::filter_dialog::preview_document(&st.doc, st.active_layer, COMMAND, &params, 1).unwrap();
+    assert!(pixels(&preview) == grain, "the preview shows the step's grain");
+    confirm(&mut app, id);
+    assert!(shown(&app) == grain, "OK applies the step's grain");
+    assert_eq!(seed(&app), json!(37));
+
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("actions.play", json!({"action": "Dither"})).unwrap();
+    assert!(shown(&app) == grain, "a replay repeats the step's grain");
+}

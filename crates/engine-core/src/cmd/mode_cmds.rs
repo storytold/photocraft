@@ -885,6 +885,8 @@ pub(crate) fn forget_bitmap_dialog_seed(id: &str, params: &mut Value) {
 fn bitmap(s: &mut Session, p: &Value) -> Result<Value> {
     let given = |key: &str| p.get(key).filter(|value| !value.is_null());
     let seed = match given("seed").or_else(|| given(BITMAP_DIALOG_SEED)) {
+        // Only Diffusion Dither has grain; the other methods ignore the key.
+        _ if str_or(p, "method", "diffusion") != "diffusion" => 0,
         None => crate::filters_ext::fresh_seed(),
         Some(value) => value
             .as_f64()

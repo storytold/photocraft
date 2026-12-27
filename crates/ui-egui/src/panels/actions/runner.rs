@@ -273,6 +273,13 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         form.set_field("center", FieldValue::Point(center));
     }
+    // A Bitmap step with a grain seed of its own keeps it on OK, so the preview shows that grain.
+    if id == crate::bitmap_dialog::COMMAND
+        && let Some(seed) = values.get("seed").and_then(Value::as_f64)
+        && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+    {
+        form.set_field(photocraft_engine::mode_cmds::BITMAP_DIALOG_SEED, FieldValue::Number(seed));
+    }
     Ok(dialog)
 }
 

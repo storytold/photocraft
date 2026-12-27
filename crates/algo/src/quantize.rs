@@ -800,7 +800,7 @@ impl<'a> BitmapStrips<'a> {
     }
 }
 
-/// How much noise [`BitmapMethod::GrainDiffusion`] adds, peak to peak (gray 0..=1).
+/// How much noise [`BitmapMethod::GrainDiffusion`] and [`BitmapMethod::SeededGrainDiffusion`] add, peak to peak (gray 0..=1).
 const DIFFUSION_GRAIN: f32 = 0.5;
 
 /// One Floyd–Steinberg row, in place: each pixel takes its error from the left (7/16), and

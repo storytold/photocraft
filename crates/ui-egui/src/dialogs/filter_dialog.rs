@@ -457,11 +457,13 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard. A Convert to Frame step can name the layer it converts.
+/// background still makes that artboard. A Convert to Frame step can name the layer it converts, and a Bitmap step the
+/// seed of its grain.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     let hidden: &[&str] = match command {
         "layer.new.artboardFromLayers" => &["background", "color"],
         "layer.frame.convert" => &["layer"],
+        crate::bitmap_dialog::COMMAND => &["seed"],
         _ => &[],
     };
     hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()

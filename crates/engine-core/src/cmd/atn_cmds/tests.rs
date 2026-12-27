@@ -1015,6 +1015,9 @@ fn bits32_discard_choice_is_not_exported_as_a_plain_depth() {
     assert!(export_item("image.mode.bits32", &json!({"flatten": false}), "S").is_none());
     assert!(export_item("image.mode.bits32", &json!({"flatten": true}), "S").is_none());
     assert!(export_item("image.mode.bits32", &json!({}), "S").is_some());
+    // A Bitmap step's own grain seed has no field either; only Diffusion Dither uses it.
+    assert!(export_item("image.mode.bitmap", &json!({"method": "diffusion", "seed": 37}), "S").is_none());
+    assert!(export_item("image.mode.bitmap", &json!({"method": "threshold", "seed": 37}), "S").is_some());
 }
 
 #[test]

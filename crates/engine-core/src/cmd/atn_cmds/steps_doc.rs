@@ -330,6 +330,10 @@ fn bitmap_from(options: Option<&Descriptor>) -> Mapped {
 
 fn bitmap_to(p: &Value) -> Option<Descriptor> {
     let method = lookup_back(BITMAP_METHOD, jstr(p, "method").unwrap_or("diffusion"))?;
+    // The event has no field for a chosen grain: without it the step would draw other dots on each replay.
+    if method == "DfnD" && p.get("seed").is_some_and(|seed| !seed.is_null()) {
+        return None;
+    }
     Some(desc("null").with("T   ", D::Descriptor(desc("BtmM").with("Mthd", enm("Mthd", method)))))
 }
 
