@@ -141,6 +141,26 @@ fn a_deleted_layers_slot_holds_an_empty_text() {
     }
 }
 
+/// More vacant places than one save fills stay empty, and the save counts them, so the export can say so; at the limit, all are filled.
+#[test]
+fn vacant_places_past_the_fill_limit_are_counted() {
+    let set = layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::Set1)));
+    let full = |index: i32| crate::psd::build_txt2_full(&[(index, &set)], None, 72.0).unwrap();
+    let (_, _, unfilled) = full(1024);
+    assert_eq!(unfilled, 0, "1024 vacant places are filled");
+    let (block, _, unfilled) = full(1025);
+    assert_eq!(unfilled, 1025, "one more than the limit stays empty");
+    let e = parse_txt2(&block).unwrap();
+    assert!(e.path(&["1", "1"]).and_then(E::as_array).unwrap().iter().take(1025).all(|o| matches!(o, E::Dict(items) if items.is_empty())));
+    // A file's own block (one with more than PhotoCraft writes) keeps its empty places as they are and counts none.
+    let mut file = parse_txt2(&block).unwrap();
+    file.set("77", E::Int(1));
+    let E::Dict(items) = file else { panic!("block") };
+    let file = crate::engine_data::write_bare(&items);
+    let (_, _, unfilled) = crate::psd::build_txt2_full(&[(1025, &set)], Some(&file), 72.0).unwrap();
+    assert_eq!(unfilled, 0);
+}
+
 /// An index past the file's list, of a paragraph or of the normal sheet, names no set after a pick made the list longer.
 #[test]
 fn an_index_to_no_set_stays_none_after_a_pick_elsewhere() {

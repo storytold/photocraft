@@ -1275,11 +1275,16 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
 
 /// Gives each empty slot of a PhotoCraft-native block the object of an empty text. It is the slot of a deleted layer,
 /// whose number no layer has now, and the reference can refuse a block with an empty slot (#29964). More than
-/// [`MAX_FILLED_SLOTS`] of them are a crafted file's, and stay empty.
-fn fill_empty_slots(slots: &mut [E], native: bool, fonts: &mut Vec<E>, dpi: f32) -> Result<(), Txt2Error> {
+/// [`MAX_FILLED_SLOTS`] of them (a layer numbered far past the others) stay empty, to bound the copies: the number of slots
+/// left empty in a block of ours is returned, for the export to say so ([`build_txt2_full`]).
+fn fill_empty_slots(slots: &mut [E], native: bool, fonts: &mut Vec<E>, dpi: f32) -> Result<usize, Txt2Error> {
     let empty = |slot: &E| matches!(slot, E::Dict(items) if items.is_empty());
-    if !native || slots.iter().filter(|s| empty(s)).count() > MAX_FILLED_SLOTS {
-        return Ok(());
+    if !native {
+        return Ok(0);
+    }
+    let vacant = slots.iter().filter(|s| empty(s)).count();
+    if vacant > MAX_FILLED_SLOTS {
+        return Ok(vacant);
     }
     let blank = TextLayer::default();
     for (at, slot) in slots.iter_mut().enumerate().filter(|(_, s)| empty(s)) {
@@ -1289,7 +1294,7 @@ fn fill_empty_slots(slots: &mut [E], native: bool, fonts: &mut Vec<E>, dpi: f32)
         }
         *slot = object;
     }
-    Ok(())
+    Ok(0)
 }
 
 /// [`build_txt2_at`], and the number of layers whose hyphenation settings the block could not take
@@ -1298,6 +1303,13 @@ fn fill_empty_slots(slots: &mut [E], native: bool, fonts: &mut Vec<E>, dpi: f32)
 /// kerning and the other settings only the block holds). The settings are then read from the
 /// layer's own type data on reopen, but for capitalized words, which only the block can hold.
 pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<(Vec<u8>, usize), Txt2Error> {
+    build_txt2_full(objects, previous, dpi).map(|(block, refused, _)| (block, refused))
+}
+
+/// [`build_txt2_counting`], and the number of slots of a block PhotoCraft wrote from nothing that stay empty because more
+/// than [`MAX_FILLED_SLOTS`] of them were vacant (a layer numbered far past the others): the reference can refuse such a
+/// block (#29964). 0 for a file's own block.
+pub fn build_txt2_full(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<(Vec<u8>, usize, usize), Txt2Error> {
     let mut refused = 0usize;
     let prev = previous.and_then(parse_txt2).filter(|p| !is_native(p));
     let prev_objects: &[E] = prev.as_ref().and_then(|p| p.path(&["1", "1"]).and_then(E::as_array)).unwrap_or(&[]);
@@ -1319,7 +1331,7 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
     // A PhotoCraft-native block: the document had no `Txt2` of its own, or its block is one PhotoCraft wrote
     // ([`is_native`]; it counts as no previous block and is rebuilt whole, #10308). Only such a
     // block gets the fresh objects, minimal style runs, seeded font list and frame
-    // list below, and an empty text in each unused slot; a file's own block (Photoshop's, any era) is written as before (#2374, #7698).
+    // list below, and an empty text in each unused slot (up to [`MAX_FILLED_SLOTS`] of them); a file's own block (Photoshop's, any era) is written as before (#2374, #7698).
     let native = prev.is_none();
     let mut line_sets = Txt2Sets::read(prev.as_ref());
     line_sets.plan(objects.iter().map(|(_, layer)| *layer));
@@ -1481,7 +1493,7 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
             *slot = object;
         }
     }
-    fill_empty_slots(&mut slots, native, &mut fonts, dpi)?;
+    let unfilled = fill_empty_slots(&mut slots, native, &mut fonts, dpi)?;
     // The outer dictionary keeps whatever the block held (`/98` version, block extras, …), and
     // `/1` whatever it holds beside the text objects. A PhotoCraft-native block gets a frame list
     // (`/0 /8 /0`) so each object's view can name a frame (#10308, #7698); a file's block is never
@@ -1566,14 +1578,14 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
     if let (Some(bytes), Some(p)) = (previous, &prev)
         && *p == outer
     {
-        return Ok((bytes.to_vec(), refused));
+        return Ok((bytes.to_vec(), refused, unfilled));
     }
     let block = match outer {
         E::Dict(items) => ed::write_bare(&items),
         // Unreachable: `parse_txt2` and the fallback above both yield a dictionary.
         _ => ed::write_bare(&[]),
     };
-    Ok((block, refused))
+    Ok((block, refused, unfilled))
 }
 
 /// The largest EngineData `AntiAlias` number a platform-mode file keeps; the named modes are 0-4.
