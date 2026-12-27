@@ -90,6 +90,9 @@ fn every_performance_control_has_a_tooltip_and_no_caption_line() {
         if role != Role::ComboBox {
             let tip = h.get_by_role_and_label(role, label).accesskit_node().description().unwrap_or_default();
             assert!(!tip.trim().is_empty(), "{label} explains itself");
+            if label == "Foreground Composite Caching" {
+                assert_eq!(tip, "Cache layers above the active layer, for potentially improved compositing performance.");
+            }
             seen.push(tip);
         }
     }
