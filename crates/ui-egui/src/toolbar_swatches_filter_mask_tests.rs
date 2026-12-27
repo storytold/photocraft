@@ -7,9 +7,9 @@ use super::chip_colors;
 use crate::PhotocraftApp;
 
 /// A smart object with a blur, whose filter mask is the target.
-fn app() -> Box<PhotocraftApp> {
+fn app(depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 32, "height": 24, "background": "white"})).unwrap();
+    app.run("file.new", json!({"width": 32, "height": 24, "background": "white", "depth": depth})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("edit.fill", json!({"color": "#808080"})).unwrap();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
@@ -29,33 +29,42 @@ fn grey([r, g, b, _]: [f32; 4]) -> bool {
     r == g && g == b
 }
 
+fn bytes(colours: [[f32; 4]; 2]) -> [[u8; 4]; 2] {
+    colours.map(|c| c.map(|v| (v * 255.0).round() as u8))
+}
+
 #[test]
 fn a_targeted_filter_mask_draws_the_swatches_as_greys() {
-    let mut app = app();
-    target(&mut app, true);
-    app.run("tools.setColors", json!({"foreground": "#dc1e1e", "background": "#00c800"})).unwrap();
-    let stored = [app.session.tools.foreground, app.session.tools.background];
-    let drawn = chip_colors(&app);
-    assert!(drawn.into_iter().all(grey), "{drawn:?}");
-    assert_eq!([app.session.tools.foreground, app.session.tools.background], stored, "the stored colours stay");
+    // The layer mask draws another grey at 16 bit than at 8 bit (#27758).
+    for depth in [8, 16] {
+        let mut app = app(depth);
+        target(&mut app, true);
+        app.run("tools.setColors", json!({"foreground": "#dc1e1e", "background": "#00c800"})).unwrap();
+        let drawn = chip_colors(&app);
+        assert!(drawn.into_iter().all(grey), "{depth} bit: {drawn:?}");
+        let stored = bytes([app.session.tools.foreground, app.session.tools.background]);
+        assert_eq!(stored, [[0xdc, 0x1e, 0x1e, 0xff], [0, 0xc8, 0, 0xff]], "the stored colours stay");
 
-    // As with a layer mask targeted.
-    let mut layer = self::app();
-    layer.run("layer.layerMask.revealAll", json!({})).unwrap();
-    layer.ui.mask_target = true;
-    layer.sync_views();
-    layer.run("tools.setColors", json!({"foreground": "#dc1e1e", "background": "#00c800"})).unwrap();
-    assert!(layer.layer_mask_targeted());
-    assert_eq!(chip_colors(&layer), drawn);
+        // As with a layer mask targeted.
+        let mut layer = self::app(depth);
+        layer.run("layer.layerMask.revealAll", json!({})).unwrap();
+        layer.ui.mask_target = true;
+        layer.sync_views();
+        layer.run("tools.setColors", json!({"foreground": "#dc1e1e", "background": "#00c800"})).unwrap();
+        assert!(layer.layer_mask_targeted());
+        assert_eq!(chip_colors(&layer), drawn, "{depth} bit");
+    }
 }
 
 #[test]
 fn the_smart_object_itself_shows_its_colours() {
-    let mut app = app();
+    let mut app = app(8);
     app.run("tools.setColors", json!({"foreground": "#0000ff", "background": "#ffff00"})).unwrap();
     let colours = chip_colors(&app);
     assert!(!colours.into_iter().any(grey), "{colours:?}");
     target(&mut app, true);
+    app.run("tools.setColors", json!({"foreground": "#dc1e1e", "background": "#00c800"})).unwrap();
+    assert!(chip_colors(&app).into_iter().all(grey));
     target(&mut app, false);
     assert_eq!(chip_colors(&app), colours, "after a visit to the filter mask");
 }

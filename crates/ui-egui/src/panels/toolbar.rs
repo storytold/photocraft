@@ -719,8 +719,9 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     // The chips show the tone of the current swatches on a mask or an ordinary alpha channel, and in Quick Mask (#17490).
     let mask = tools.quick_mask_on || app.layer_mask_targeted() || app.filter_mask_targeted();
     if mask || crate::panels::color::alpha_target(app) {
-        // In an RGB 8-bit document a layer mask, a filter mask and Quick Mask draw the grey as the Gray working space shows it
-        // (#27758). An alpha channel and other documents were not measured and keep the plain level.
+        // In an RGB 8-bit document a layer mask and Quick Mask draw the grey as the Gray working space shows it
+        // (#27758); a filter mask follows the layer mask (#28513), its own grey was not measured. An alpha channel
+        // and other documents were not measured and keep the plain level.
         let rgb8 = app.session.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == photocraft_doc::SampleType::U8);
         if mask && rgb8 && !crate::panels::color::alpha_target(app) {
             return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
