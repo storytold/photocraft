@@ -1453,6 +1453,16 @@ fn auto_layer_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Image › Auto Color balances colour casts, so it also needs an RGB document: it is greyed in CMYK, Lab, Grayscale,
+/// Indexed Color and Multichannel (#30440). Duotone was not measured and stays as it was.
+fn auto_color_enabled(s: &Session) -> std::result::Result<(), String> {
+    use ColorMode::{Cmyk, Grayscale, Indexed, Lab, Multichannel};
+    if s.active().is_some_and(|d| matches!(d.doc.mode, Cmyk | Lab | Grayscale | Indexed | Multichannel)) {
+        return Err("Auto Color needs an RGB document".into());
+    }
+    auto_layer_enabled(s)
+}
+
 /// Image › Auto Tone, Auto Contrast and Auto Color.
 pub(crate) fn is_auto_item(id: &str) -> bool {
     matches!(id, "image.autoTone" | "image.autoContrast" | AUTO_COLOR)
@@ -2199,7 +2209,7 @@ pub fn specs() -> Vec<CommandSpec> {
             auto_tone
         ),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", auto_layer_enabled, |s, p| auto_adjust(s, "contrast", p)),
-        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", auto_layer_enabled, |s, p| auto_adjust(s, "color", p)),
+        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", auto_color_enabled, |s, p| auto_adjust(s, "color", p)),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", can_toggle_last_state, |s, _| toggle_last_state(s)),
         spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", can_transform_again, |s, _| transform_again(s)),
         spec!(
