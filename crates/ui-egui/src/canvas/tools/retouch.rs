@@ -121,15 +121,15 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut RetouchTools, _response
         // A press inside the selection is routed to the selection drag, so the lasso's own inside drag and
         // deselect events do not arise here.
         let tool = app.ui.tool;
-        // A click, or an outline of fewer than three points, reaches the app as the lasso's deselect: it selects no
-        // pixel, which the Content-Aware Move tool answers with its alert. The Patch tool deselects, as the Lasso
-        // does (#21822).
+        // A click, or an outline of fewer than three points, reaches the app as the lasso's deselect: both tools
+        // deselect, as the Lasso does (#21822). With no selection the Content-Aware Move tool shows its alert instead,
+        // in every mode; with one it deselects only in New mode, as Add, Subtract and Intersect keep the selection.
+        // (The retouch lasso is never given the options bar's mode, so it reports `Deselect` in any of them.)
         if matches!(event, SelectEvent::Deselect) {
             match tool {
-                Tool::ContentAwareMove => {
-                    retouch_ui::content_aware_move_no_pixels(app, &[]);
-                }
-                Tool::Patch => super::selection::deselect(app),
+                Tool::ContentAwareMove if retouch_ui::content_aware_move_no_pixels(app, &[]) => {}
+                Tool::ContentAwareMove if app.ui.tool_options.selection_mode(tool) != 0 => {}
+                Tool::Patch | Tool::ContentAwareMove => super::selection::deselect(app),
                 _ => {}
             }
             continue;

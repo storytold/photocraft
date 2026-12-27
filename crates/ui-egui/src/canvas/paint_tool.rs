@@ -24,7 +24,7 @@ use super::document_display::CanvasHost;
 use super::PhotocraftApp;
 use super::paint_mouse::{SecondaryUse, clears, secondary_takes, sync_tool_brush};
 use super::strokes::{
-    HOLD_REPEAT_MS, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, rebase_live_stroke, snap_aliased_tip, snap_press_tip,
+    HOLD_REPEAT_MS, aliased_point, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, rebase_live_stroke, snap_aliased_tip,
     stroke_params, stroke_wants_time, strokes_live, tap_at_peak_pressure,
 };
 use super::tools::{FamilyTool, ToolScope};
@@ -73,6 +73,9 @@ pub(crate) struct PaintStroke {
     /// The press came from a pen, by the pointer's own kind: with Windows Ink the tablet feed reads
     /// nothing, so the feed alone does not tell a pen from a mouse.
     pub(crate) pen: bool,
+    /// The brush's Build-up (Airbrush) as at the press: a tool key during the drag swaps the session
+    /// brush, but not what the stroke is, so Escape reads this and not the live brush.
+    pub(crate) build_up: bool,
     /// Where the pointer pressed, before a guide moved it (`guide_snapped`). A Pencil ⇧ constraint
     /// reads the hand's movement from here, not from the guide's.
     raw_start: [f64; 2],
@@ -108,6 +111,7 @@ impl PaintStroke {
             background_mouse_line: false,
             pointer_at: None,
             pen: false,
+            build_up: false,
             raw_start: start,
             raw_last: start,
             shift_origin: None,
@@ -142,6 +146,13 @@ impl PaintStroke {
     /// Where the Background Eraser was pressed, including when a ⇧-click line has an earlier point.
     fn constraint_start(&self) -> [f64; 2] {
         if self.tool == Tool::BackgroundEraser && self.line { self.points.get(1).map_or(self.start, |p| [p[0], p[1]]) } else { self.start }
+    }
+
+    /// Makes this Background Eraser stroke a confirmed ⇧-click: it starts at the previous stroke's end.
+    fn connect(&mut self, line: BackgroundConnection) {
+        self.points.insert(0, line.from);
+        self.line = true;
+        self.background_mouse_line = line.mouse;
     }
 
     /// The tool whose ⇧ lock the stroke takes: Erase to History paints as the History Brush but locks as the Eraser (#28497).
@@ -253,6 +264,14 @@ fn brush_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPoin
     doc_point(cx, pos)
 }
 
+/// The pointer's document point for a point of the running `stroke` as `(raw, at)`: `raw` as [`brush_doc_point`] has it,
+/// `at` where the Pencil's guides put it ([`guide_snapped`]), on the Pencil's grid like its press ([`aliased_point`]).
+fn stroke_doc_point(app: &PhotocraftApp, cx: &ToolContext<'_>, pointer: &ToolPointer, stroke: &PaintStroke) -> Option<([f64; 2], [f64; 2])> {
+    let raw = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen)?;
+    let [x, y] = guide_snapped(app, cx, stroke.tool, raw);
+    Some((raw, aliased_point(app, stroke.tool, stroke.history_params.as_ref(), x, y).into()))
+}
+
 /// `at` on the guide within View › Snap To's reach for a Pencil point, as in the reference application (#33047).
 /// Guides only: the grid and the other targets were not measured, nor were the other painting tools.
 ///
@@ -276,7 +295,7 @@ fn guide_snapped(app: &PhotocraftApp, cx: &ToolContext<'_>, tool: Tool, at: [f64
     // the last column or row and an even tip leaves on the edge.
     let (width, height) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
     let inside = |v: f64, far: f64| if v == far { v - 0.5 } else { v };
-    let (x, y) = snap_aliased_tip(app, tool, inside(p.x, width), inside(p.y, height));
+    let (x, y) = snap_aliased_tip(app, tool, None, inside(p.x, width), inside(p.y, height));
     [if on_x { x } else { p.x }, if on_y { y } else { p.y }]
 }
 
@@ -605,12 +624,16 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
     crate::eraser_ui::track_history_press(app, mods.alt);
     let previous = if mods.shift && connects { super::strokes::previous_stroke_end(app, tool) } else { None };
-    // An Eraser that erases to history paints with the session brush, not a stylus eraser's borrowed tip: it
-    // snaps with that size, though the tool is still the Eraser here.
-    let history = tool == Tool::Eraser && crate::eraser_ui::planned_drag_tool(app, tool, mods.alt, previous.is_some()) == Some(Tool::HistoryBrush);
-    let (x, y) = snap_press_tip(app, tool, history, at[0], at[1]);
+    // An Eraser that erases to history is a History Brush stroke from the press on, with the tip it keeps from here
+    // (a refused one is left to `drag_tool` below).
+    let aimed = crate::eraser_ui::planned_drag_tool(app, tool, mods.alt, previous.is_some()).unwrap_or(tool);
+    let aimed_params = crate::retouch_ui::history_params_at_press(app, aimed, mods.alt);
+    let (x, y) = aliased_point(app, aimed, aimed_params.as_ref(), at[0], at[1]);
+    let (x, y) = snap_aliased_tip(app, aimed, aimed_params.as_ref(), x, y);
     let from = previous.map(|p| {
-        let (sx, sy) = snap_press_tip(app, tool, history, p[0], p[1]);
+        // The size may have changed since: an odd size's pixel centre is that pixel's corner for an even one.
+        let (sx, sy) = aliased_point(app, aimed, aimed_params.as_ref(), p[0], p[1]);
+        let (sx, sy) = snap_aliased_tip(app, aimed, aimed_params.as_ref(), sx, sy);
         [sx, sy, p[2]]
     });
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
@@ -641,6 +664,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     }
     stroke.line = from.is_some();
     stroke.pen = pointer.kind == PointerKind::Pen;
+    stroke.build_up = app.session.tools.brush.build_up;
     stroke.automated = app.automation_input && !super::tools::person_press(app.ctx());
     // A stored Clear or Behind that the target refuses paints as Normal (#17552), so it chains
     // its Auto Erase choice like a Normal stroke. Held Clear is explicit erase.
@@ -749,9 +773,7 @@ impl CanvasTool for PaintTool<'_> {
             }
             state.discard_background_connection_on_drag(pointer.pos, cx.slop);
             let Some(stroke) = state.stroke.as_mut() else { return };
-            let Some(at) = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen) else { return };
-            let raw = at;
-            let at = guide_snapped(app, cx, stroke.tool, at);
+            let Some((raw, at)) = stroke_doc_point(app, cx, pointer, stroke) else { return };
             let now_ms = pointer.time * 1000.0;
             app.stylus.record_pointer(now_ms, Some(pointer.sample));
             stroke.track(pointer.mods);
@@ -823,16 +845,14 @@ impl CanvasTool for PaintTool<'_> {
                 crate::color_hud::release(&mut app.ui);
                 return;
             };
-            let at = brush_doc_point(app, cx, pointer, stroke.tool, stroke.pen);
+            let at = stroke_doc_point(app, cx, pointer, &stroke);
             app.stylus.record_pointer(pointer.time * 1000.0, Some(pointer.sample));
             stroke.track(pointer.mods);
             // A pen tap paints at its peak pressure; a mouse is unchanged.
             if background_connection.is_none() {
                 tap_at_peak_pressure(app, &mut stroke);
             }
-            if let Some(at) = at {
-                let raw = at;
-                let at = guide_snapped(app, cx, stroke.tool, at);
+            if let Some((raw, at)) = at {
                 let last = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
                 let zoom = app.point_zoom();
                 let start = stroke.constraint_start();
@@ -843,7 +863,7 @@ impl CanvasTool for PaintTool<'_> {
                 };
                 // The release point snaps like the press did, so a click that never moved adds no
                 // second point: it paints its one dab.
-                let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
+                let (x, y) = snap_aliased_tip(app, stroke.tool, stroke.history_params.as_ref(), x, y);
                 // The connected Selection Brush click already has an anchor and the press.
                 // Keep that endpoint for a release within the click slop of the press (at least the small
                 // movement the drag path ignores), so a wobble of a screen pixel at low zoom is still a click.
@@ -866,9 +886,7 @@ impl CanvasTool for PaintTool<'_> {
                 }
             }
             if let Some(line) = background_connection {
-                stroke.points.insert(0, line.from);
-                stroke.line = true;
-                stroke.background_mouse_line = line.mouse;
+                stroke.connect(line);
             }
             // Such a click beside the image only commits the value; the engine knows whether the stroke painted (#27170).
             if stroke.tool == Tool::ArtHistoryBrush && stroke.ended_edit && app.framework.dialogs.open_dialogs().is_empty() && stayed_beside_image(app, &stroke)
@@ -898,11 +916,16 @@ impl CanvasTool for PaintTool<'_> {
             // A mouse Eraser stroke is kept the same way (#33097); its Pencil and Block modes have no Airbrush, so a
             // setting left from Brush mode does not count. Erase to History runs as the History Brush and is discarded.
             // A mouse Color Replacement stroke is kept as the Brush's (#33310); that tool has no Airbrush either.
+            // A mouse Background Eraser stroke is kept the same way (#33096); it has no Airbrush.
+            // For the Brush and History Brush, Build-up is the stroke's, latched at the press: a mid-stroke tool switch replaces
+            // the session brush.
             let mouse = app.stylus.feed.get().is_none();
             let airbrush = app.session.tools.brush.build_up;
             let keeps = |stroke: &PaintStroke| match stroke.tool {
+                // A mouse History Brush stroke is kept (#33987). Not measured, so dropped: a pen, Airbrush and Erase to History.
+                Tool::HistoryBrush => !stroke.pen && mouse && !stroke.erase && !stroke.build_up,
                 Tool::ArtHistoryBrush => true,
-                Tool::Brush => mouse && !stroke.pen && !airbrush,
+                Tool::Brush => mouse && !stroke.pen && !stroke.build_up,
                 Tool::Pencil => !stroke.pen && mouse,
                 Tool::Eraser => {
                     let no_airbrush = crate::eraser_ui::pencil_mode(app, stroke.tool) || crate::eraser_ui::block_mode(app, stroke.tool);
@@ -911,6 +934,7 @@ impl CanvasTool for PaintTool<'_> {
                 Tool::Blur => mouse && !stroke.pen && !stroke.modifiers.alt,
                 Tool::CloneStamp => mouse && !stroke.pen,
                 Tool::ColorReplacement => mouse && !stroke.pen,
+                Tool::BackgroundEraser => mouse && !stroke.pen,
                 _ => false,
             };
             match state.stroke.take() {
@@ -920,20 +944,25 @@ impl CanvasTool for PaintTool<'_> {
                     app.trail = None;
                     crate::selection_brush_preview::clear(app);
                 }
-                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Clone Stamp or Color Replacement ⇧-click already holds its connecting point in the stroke's
-                // points (`background_connection` is only the Background Eraser's), and the live stroke stays
-                // for `finish`, whose commit reads its seed or takes its pixels.
+                // As `release` ends it. A Brush, Pencil, Eraser, Blur, Clone Stamp or Color Replacement ⇧-click already holds its
+                // connecting point in the stroke's points, the Background Eraser's is still in `background_connection`.
+                // The live stroke stays for `finish`, whose commit reads its seed or takes its pixels.
                 Some(mut stroke) if reason == CancelReason::Escape && keeps(&stroke) => {
-                    state.background_connection = None;
-                    tap_at_peak_pressure(app, &mut stroke);
+                    let background_connection = state.background_connection.take();
+                    if background_connection.is_none() {
+                        tap_at_peak_pressure(app, &mut stroke);
+                    }
                     // The release adds the pointer's end point when the last move was too small for one.
                     if let Some([x, y]) = stroke.pointer_at {
-                        let (x, y) = snap_aliased_tip(app, stroke.tool, x, y);
+                        let (x, y) = snap_aliased_tip(app, stroke.tool, stroke.history_params.as_ref(), x, y);
                         if stroke.points.last().is_none_or(|p| p[0] != x || p[1] != y) {
                             let pressure = stroke.points.last().map_or(1.0, |p| p[2]);
                             stroke.points.push([x, y, pressure]);
                             app.stylus.record_point();
                         }
+                    }
+                    if let Some(line) = background_connection {
+                        stroke.connect(line);
                     }
                     crate::panels::region_versions::finish_stroke(app, stroke);
                     app.trail = None;
