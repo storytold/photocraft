@@ -65,19 +65,19 @@ pub(super) fn freeform_enter(app: &mut PhotocraftApp) {
     }
 }
 
-/// Finish the draft as [`pen_commit`] does. Returns whether the path went into the active document's
-/// Work Path, even one the same as before. On failure the draft stays as it was, marked
-/// `commit_failed`, and the error is shown and returned.
-pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<bool, String> {
+/// Finish the draft as [`pen_commit`] does. `Some` says whether the path went into the active
+/// document's Work Path, even one the same as before; `None` when no draft was finished in this
+/// document: there was none, or a stale one was committed to another document or dropped. On failure
+/// the draft stays as it was, marked `commit_failed`, and the error is shown and returned.
+pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<Option<bool>, String> {
     // This is an explicit commit request; passive frame reconciliation never clears this flag.
     if let Some(pen) = app.ui.pen.as_mut() {
         pen.commit_failed = false;
     }
     if cancel_stale_pen(app) {
-        // Committed to another document, or dropped: nothing went into this one.
-        return if app.ui.pen.is_none() { Ok(false) } else { Err(app.ui.status.clone()) };
+        return if app.ui.pen.is_none() { Ok(None) } else { Err(app.ui.status.clone()) };
     }
-    let Some(mut pen) = app.ui.pen.take() else { return Ok(false) };
+    let Some(mut pen) = app.ui.pen.take() else { return Ok(None) };
     if app.ui.direct_selection.target == Some(crate::direct_select::PathRef::Pen) {
         // Its anchors are no longer the Pen's: the committed path is another path.
         app.ui.direct_selection = Default::default();
@@ -100,7 +100,7 @@ pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<bo
     super::host::release_draft(app);
     // Undo back to this finish gives the path back to the Pen (`pen_resume_on_undo`).
     super::pen_resume::remember_finish(app, draft, &before);
-    Ok(into_work_path)
+    Ok(Some(into_work_path))
 }
 
 /// Commit a finished Pen, Freeform Pen or Curvature Pen path, as one History step: in Shape mode a

@@ -782,7 +782,8 @@ fn end_for_other_tool(app: &mut PhotocraftApp) {
 fn submit(app: &mut PhotocraftApp) {
     // A live Work Path (#12890) already holds the finished path, down to a single anchor the commit does not write.
     let live = app.ui.pen.as_ref().is_some_and(|p| p.live_path || p.saved);
-    if pen::try_pen_commit(app, false).is_ok_and(|into_work_path| live || into_work_path) {
+    // `None`: a stale draft was dropped or went to another document, so this one's Work Path stays selected.
+    if pen::try_pen_commit(app, false).is_ok_and(|finished| finished.is_some_and(|into_work_path| live || into_work_path)) {
         pen::deselect_finished_work_path(app);
     }
 }

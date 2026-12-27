@@ -153,6 +153,33 @@ fn enter_deselects_a_new_work_path_identical_to_the_one_it_replaced() {
     }
 }
 
+/// ↩ on a refused draft that went stale drops it without a write, so the Work Path stays selected.
+#[test]
+fn enter_that_drops_a_stale_draft_keeps_the_work_path_selected() {
+    for tool in [Tool::Pen, Tool::CurvaturePen] {
+        let mut h = harness(tool);
+        draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Escape);
+        for p in [[30.0, 60.0], [150.0, 80.0]] {
+            click(&mut h, p);
+        }
+        let app = h.state_mut();
+        let pen = app.ui.pen.as_mut().expect("a path being drawn");
+        // As after a refused commit of a path that a save had put into the document. A live Work Path draft would
+        // follow its path instead of going stale.
+        pen.commit_failed = true;
+        pen.saved = true;
+        pen.live_path = false;
+        app.run("layer.new.layer", json!({})).unwrap();
+        h.run_steps(2);
+        let steps = h.state().session.active().unwrap().history.past_len();
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().ui.pen.is_none(), "{tool:?}: the draft is dropped");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "{tool:?}: nothing was written");
+        assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "{tool:?}: still selected");
+    }
+}
+
 /// #33412: ↩ with the Curvature Pen hides the Work Path as the Pen's does, and the next path replaces it.
 #[test]
 fn enter_with_the_curvature_pen_deselects_the_work_path_and_the_next_path_replaces_it() {
