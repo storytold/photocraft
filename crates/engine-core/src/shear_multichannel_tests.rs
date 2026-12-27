@@ -46,15 +46,23 @@ fn shear_is_one_step_that_one_undo_takes_back_and_every_ink_stays_targeted() {
     assert!(s.active().unwrap().channel_view.all_inks);
 }
 
-/// Not changed by the fix: one targeted channel is filtered alone. (The command takes no `target` key in its params today, so a named channel isn't pinned.)
+/// Not changed by the fix: one channel that is targeted or named is filtered alone.
 #[test]
-fn shear_on_one_targeted_channel_changes_only_that_channel() {
+fn shear_on_one_targeted_or_named_channel_changes_only_that_channel() {
     for channel in [0, 1, 3] {
-        let mut s = converted(8);
-        let before = channels(&s);
-        s.execute("channel.target", json!({"channel": channel})).unwrap();
-        s.execute(ID, params()).unwrap();
-        let changed: Vec<usize> = channels(&s).iter().zip(&before).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
-        assert_eq!(changed, [channel]);
+        for named in [false, true] {
+            let mut s = converted(8);
+            let before = channels(&s);
+            if named {
+                let mut p = params();
+                p["target"] = json!({"channel": channel});
+                s.execute(ID, p).unwrap();
+            } else {
+                s.execute("channel.target", json!({"channel": channel})).unwrap();
+                s.execute(ID, params()).unwrap();
+            }
+            let changed: Vec<usize> = channels(&s).iter().zip(&before).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+            assert_eq!(changed, [channel], "named: {named}");
+        }
     }
 }
