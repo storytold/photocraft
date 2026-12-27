@@ -447,7 +447,7 @@ fn fonts_missing(app: &PhotocraftApp, preview: Option<&Document>, chars: &[CharS
         Ok(engine) => engine,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => {
-            return LAST.with_borrow(|last| last[at].as_ref().is_some_and(|(g, styles, missing)| *g == generation && styles == chars && *missing));
+            return LAST.with_borrow(|last| last.iter().flatten().any(|(g, styles, missing)| *g == generation && styles == chars && *missing));
         }
     };
     let missing = chars.iter().all(|c| photocraft_engine::type_extra_cmds::style_font_missing(&mut engine.fonts, c));

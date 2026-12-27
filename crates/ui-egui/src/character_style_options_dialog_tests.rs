@@ -180,9 +180,14 @@ fn a_hide_with_options_hides_the_panel_and_opens_nothing() {
 #[test]
 fn attributes_sent_back_as_read_keep_one_this_build_does_not_know() {
     let (mut h, _, style) = window(false);
-    let mut doc = (*h.state().session.active().unwrap().doc).clone();
-    doc.text_styles.char_style_mut(style).unwrap().attrs.insert("fromTheFuture".into(), json!(7));
-    h.state_mut().session.active_mut().unwrap().doc = std::sync::Arc::new(doc);
+    let add = |doc: &mut photocraft_doc::Document| doc.text_styles.char_style_mut(style).unwrap().attrs.insert("fromTheFuture".into(), json!(7));
+    h.state_mut()
+        .session
+        .edit("Newer file", |doc, _| {
+            add(doc);
+            Ok(())
+        })
+        .unwrap();
     options_dialog::open(h.state_mut(), style).unwrap();
     h.run_steps(SETTLE);
     let mut attrs = fields(&h)["attrs"].clone();
@@ -190,7 +195,16 @@ fn attributes_sent_back_as_read_keep_one_this_build_does_not_know() {
     set(&mut h, "attrs", attrs.clone()).unwrap();
     assert_eq!(fields(&h)["attrs"], attrs);
     attrs["fromTheFuture"] = json!(8);
-    assert!(set(&mut h, "attrs", attrs).is_err(), "a new value of it is refused");
+    assert!(set(&mut h, "attrs", attrs.clone()).is_err(), "a new value of it is refused");
+    // The command's own key beside the stored one read before: the new value counts.
+    attrs["fromTheFuture"] = json!(7);
+    attrs["size"] = json!(50);
+    set(&mut h, "attrs", attrs).unwrap();
+    click(&mut h, "OK");
+    h.run_steps(SETTLE);
+    let styles = h.state().session.active().unwrap().doc.text_styles.clone();
+    let attrs = &styles.char_style(style).unwrap().attrs;
+    assert_eq!((&attrs["size_pt"], &attrs["fromTheFuture"]), (&json!(50.0), &json!(7)), "OK applies the one and keeps the other");
 }
 
 /// A style panel's reveal that follows the dialog's opening can be refused: the dialog opened for that call then closes
