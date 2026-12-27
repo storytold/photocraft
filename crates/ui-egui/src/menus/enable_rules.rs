@@ -169,6 +169,16 @@ fn background_blocks(doc: &Document, id: &str) -> bool {
     )
 }
 
+/// Layer › Vector Mask has nothing for a shape layer, whose path is its vector mask, nor for a solid colour fill layer
+/// with a vector mask, which counts as one (#30656). Gradient and Pattern fills were not measured and keep their state.
+fn shape_to_vector_mask_menu(l: &Layer) -> bool {
+    match l.content {
+        LayerContent::Shape(_) => true,
+        LayerContent::Fill(Fill::Solid(_)) => l.vector_mask.is_some(),
+        _ => false,
+    }
+}
+
 /// The Vector Mask entries that work on the Background: they turn it into "Layer 0" with the mask (#30651). Not in Bitmap
 /// and Indexed Color, which hold only a Background, with Lock All (the command refuses), or in Multichannel and Quick
 /// Mask (not measured).
@@ -183,6 +193,9 @@ fn adds_vector_mask_to_background(doc: &Document, layer: &Layer, id: &str) -> bo
 
 /// Commands that only apply to some layer kinds.
 fn kind_blocks(id: &str, l: &Layer) -> bool {
+    if id.starts_with("layer.vectorMask.") && shape_to_vector_mask_menu(l) {
+        return true;
+    }
     let c = &l.content;
     match id {
         "layer.rasterize.type" | "layer.rasterize.rasterizeType" => !matches!(c, LayerContent::Text(_)),
@@ -1127,6 +1140,10 @@ mod quick_mask_menus_greyed_tests;
 #[cfg(test)]
 #[path = "quick_mask_select_menu_tests.rs"]
 mod quick_mask_select_menu_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_shape_layer_menu_tests.rs"]
+mod vector_mask_shape_layer_menu_tests;
 
 #[cfg(test)]
 #[path = "quick_export_adjustment_tests.rs"]
