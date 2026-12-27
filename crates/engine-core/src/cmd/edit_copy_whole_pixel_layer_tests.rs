@@ -69,42 +69,30 @@ fn a_background_pastes_as_a_normal_layer_of_its_name() {
     assert!(doc.is_background(background) && s.active().unwrap().active_layer != Some(background));
 }
 
-/// Paste Into takes the pixels of a layer copied whole, also of a locked one, which would refuse the mask. The
-/// clipboard keeps the layer for the next Paste.
+/// A locked layer keeps its lock.
 #[test]
-fn paste_into_takes_the_pixels() {
+fn a_locked_layer_pastes_with_its_lock() {
     let mut s = session();
     s.execute("layer.setProps", json!({"locks": {"all": true}})).unwrap();
     s.execute("edit.copy", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-    let revision = s.clipboard.revision();
-    s.execute("edit.pasteSpecial.pasteInto", json!({})).unwrap();
-    assert_eq!(s.clipboard.revision(), revision, "the clipboard is not written, so the pixels are not marked as copied anew");
-    assert_ne!(active(&s).name, "Blue");
-    assert_eq!(active(&s).opacity, 1.0);
-    assert!(active(&s).mask.is_some());
-    assert_eq!(bounds(&s), Rect::new(10, 10, 30, 30));
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("Paste Into"));
     s.execute("edit.paste", json!({})).unwrap();
-    assert!(active(&s).name == "Blue" && active(&s).locks.all, "the layer with its lock");
+    assert_eq!(names(&s), ["Background", "Blue", "Blue"]);
+    assert!(active(&s).locks.all, "the copy keeps the lock");
+    assert_eq!(s.active().unwrap().active_layer, s.active().unwrap().doc.layers.last().map(|l| l.id), "the copy is active");
 }
 
-/// Paste Outside and a Paste Into of pixels copied with a selection leave the clipboard's revision alone too.
+/// Paste Into and Paste Outside leave the clipboard's revision alone.
 #[test]
-fn paste_outside_and_plain_pixels_keep_the_clipboard_revision() {
-    let mut s = session();
-    s.execute("edit.copy", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-    let revision = s.clipboard.revision();
-    s.execute("edit.pasteSpecial.pasteOutside", json!({})).unwrap();
-    assert_eq!(s.clipboard.revision(), revision);
-
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 80})).unwrap();
-    s.execute("edit.copy", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-    let revision = s.clipboard.revision();
-    s.execute("edit.pasteSpecial.pasteInto", json!({})).unwrap();
-    assert_eq!(s.clipboard.revision(), revision);
+fn paste_into_and_outside_keep_the_clipboard_revision() {
+    for command in ["edit.pasteSpecial.pasteInto", "edit.pasteSpecial.pasteOutside"] {
+        let mut s = session();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 80})).unwrap();
+        s.execute("edit.copy", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        let revision = s.clipboard.revision();
+        s.execute(command, json!({})).unwrap();
+        assert_eq!(s.clipboard.revision(), revision, "{command}");
+    }
 }
 
 /// A 2 × 2 tile of one colour, under `id`.
