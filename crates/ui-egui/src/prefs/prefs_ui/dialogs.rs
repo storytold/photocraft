@@ -8,13 +8,14 @@
 
 use std::sync::Arc;
 
+use craft::behavior::IconId;
 use craft::host::Host;
 use craft::i18n::matcher::Matcher;
 use craft::i18n::{Collator, Folder, Lang};
 use craft::theme::variant::Tone;
 use craft::theme::{Rgba, Srgba};
 use craft::ui::contract::Bind;
-use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, PromptChoice, StackDialog, StandardPrompt, dialog_id};
 use craft::ui::patterns::preferences::{
     Closed, PageArrangement, PageInfo, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow,
     RowKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage, Suggestion, results,
@@ -186,9 +187,21 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
         // Photoshop has no dialog: the menu opens the scale box (with params: the engine).
         crate::cas_transform::COMMAND => Some(crate::cas_transform::begin(app, ctx)),
         "edit.presets.presetManager" => Some(Ok(json!({"dialog": super::presets::open_manager(app).value().to_string()}))),
+        "edit.presets.migratePresets" => dialog(open_nothing_to_migrate(app)),
         "edit.presets.exportImportPresets" => Some(Ok(json!({"dialog": super::presets::open_io(app).value().to_string()}))),
         _ => None,
     }
+}
+
+/// Migrate Presets without a file: installed versions share one settings folder, so an upgrade leaves nothing to bring
+/// over, and an information box says so (#30854); no other folder is searched. No `PROMPTS` row takes
+/// its answer: OK and Escape only close it.
+fn open_nothing_to_migrate(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    let prompt = StandardPrompt::custom(tl!("There are no presets to migrate from an earlier version."))
+        .title(tl!("PhotoCraft"))
+        .icon(IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("OK"));
+    crate::dialogs::alerts::open_prompt(app, prompt).map_err(|_| tl!("Another question is open.").to_owned())
 }
 
 // ------------------------------------------------------------------ the window
@@ -751,7 +764,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
         && let Some(doc) = dialog.doc.as_mut()
     {
-        use super::custom_rows::{CANVAS_COLOR, CANVAS_CUSTOM, grid_color_picked, grid_pair_for};
+        use super::custom_rows::{grid_color_picked, grid_pair_for, screen_mode_canvas};
 
         let next = match grid_pair_for(doc.draft(), &key) {
             Some(shown) => {
@@ -763,9 +776,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 // Custom colour rows use the same `#rrggbb` text as the window's own colour rows.
                 let [r, g, b, _] = Rgba::from(color).0;
                 doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
-                // Select Custom Color… (#25946): the picked colour is the one Custom applies, and Custom is chosen.
-                if key == CANVAS_CUSTOM {
-                    doc.draft_mut().set(CANVAS_COLOR, &"custom");
+                // Select Custom Color… (#25946): the picked colour is the one Custom applies, and that row chooses Custom.
+                if let Some(slot) = screen_mode_canvas::slot_of_custom(&key) {
+                    doc.draft_mut().set(slot.color_key(), &"custom");
                 }
                 None
             }

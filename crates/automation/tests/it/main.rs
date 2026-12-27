@@ -23,6 +23,7 @@ mod openraster;
 mod pdf_x_save;
 mod raw_defaults;
 mod read_roots;
+mod render_video;
 mod renderer_save;
 mod save_over_open_file;
 mod save_snapshot;

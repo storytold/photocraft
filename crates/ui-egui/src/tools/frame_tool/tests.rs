@@ -196,6 +196,77 @@ fn star_drag_previews_the_outline_it_commits() {
     }
 }
 
+/// A click that slips by up to 3 screen pixels makes no frame, whether it ends with a release or Escape; the limit
+/// is the pointer's way on screen (#33942).
+#[test]
+fn a_slipped_click_makes_no_frame() {
+    let cases = [
+        (1.0, 1.0, false, [3., 3.], false),
+        (1.0, 1.0, false, [5., 4.], true),
+        // Long one way only.
+        (1.0, 1.0, false, [20., 2.], true),
+        // 3 screen pixels, whose box rounds to 2 document pixels (4 on screen), and 8.
+        (2.0, 1.0, false, [1.5, 1.5], false),
+        (4.0, 1.0, false, [2., 2.], true),
+        // 3 and 3.5 screen pixels.
+        (0.5, 1.0, false, [6., 6.], false),
+        (0.5, 1.0, false, [7., 7.], false),
+        // A scaled display: the limit is in its own pixels, not in points.
+        (1.0, 2.0, false, [3., 3.], false),
+        (1.0, 2.0, false, [5., 4.], true),
+        // Document pixels shown twice as wide: 6 x 2 screen pixels.
+        (1.0, 1.0, true, [3., 2.], true),
+    ];
+    for (zoom, ppp, wide, [w, h], makes) in cases {
+        for escape in [false, true] {
+            let mut app = app();
+            crate::canvas::testing::shown(&mut app);
+            app.canvas_tools.frames.as_mut().unwrap().pixels_per_point(ppp);
+            if wide {
+                app.ui.view.pixel_aspect = "anamorphic2To1".into();
+                app.ui.view.pixel_aspect_correction = true;
+            }
+            crate::canvas::testing::shown(&mut app);
+            let v = &mut app.ui.views[0];
+            v.zoom = zoom;
+            v.center = [200., 150.];
+            v.clear_pending();
+            let steps = app.session.active().unwrap().history.past_len();
+            crate::canvas::testing::shown(&mut app);
+            assert_eq!((app.current_zoom(), app.canvas_ppp()), (zoom, ppp));
+            let m = egui::Modifiers::NONE;
+            tool_event(&mut app, ToolEvent::Down { x: 200., y: 150., pressure: 1. }, m);
+            tool_event(&mut app, ToolEvent::Move { x: 200. + w, y: 150. + h, pressure: 1. }, m);
+            if escape {
+                crate::canvas::testing::key(&mut app, egui::Key::Escape, m);
+            } else {
+                tool_event(&mut app, ToolEvent::Up { x: 200. + w, y: 150. + h }, m);
+            }
+            let frame = selected(&app).map(|l| l.frame.as_ref().unwrap().transform.m);
+            assert_eq!(frame, makes.then_some([w, 0., 0., h, 200., 150.]), "{w} x {h} at {zoom}, display {ppp}, wide: {wide}, Escape: {escape}");
+            assert_eq!(app.session.active().unwrap().history.past_len(), steps + usize::from(makes), "{w} x {h} at {zoom}, display {ppp}, wide: {wide}");
+        }
+    }
+}
+
+/// A view that scrolls under a nearly still pointer draws the frame on: it is no slipped click.
+#[test]
+fn a_view_scrolled_under_the_held_pointer_draws_a_frame() {
+    let mut app = app();
+    crate::canvas::testing::shown(&mut app);
+    let m = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 200., y: 150., pressure: 1. }, m);
+    tool_event(&mut app, ToolEvent::Move { x: 203., y: 153., pressure: 1. }, m);
+    let v = &mut app.ui.views[0];
+    v.center = [v.center[0] + 40., v.center[1] + 30.];
+    v.clear_pending();
+    crate::canvas::testing::shown(&mut app);
+    // The document point now under the pointer, which has not moved on screen.
+    tool_event(&mut app, ToolEvent::Up { x: 243., y: 183. }, m);
+    let size = selected(&app).map(|l| l.frame.as_ref().unwrap().transform.m[0]);
+    assert!(size.is_some_and(|w| w > 20.), "{size:?}");
+}
+
 /// Dragging the Frame-target box's bottom-right corner resizes the frame as one step and creates no layer.
 #[test]
 fn markers_survive_release_and_handles_resize_the_frame_without_creating_another() {
@@ -366,6 +437,12 @@ fn hidden_frame_ancestors_hide_placeholders_and_handles() {
     assert!(h.query_all_by_label("Frame").next().is_none(), "no box for a hidden frame");
 }
 
+/// The bottom right handle of the image in `frame`: a press there opens its transform box.
+fn image_corner(app: &PhotocraftApp, frame: LayerId) -> [f64; 2] {
+    let corner = child_box(app, frame).expect("an image").quad[2];
+    [corner.x, corner.y]
+}
+
 /// Esc during a frame's content drag ends its automatic transform: a Free Transform started
 /// afterwards waits for Enter instead of committing on its first pointer release.
 #[test]
@@ -376,7 +453,8 @@ fn cancelling_a_frame_content_drag_clears_its_auto_commit() {
     let frame = selected(&app).unwrap().id;
     select(&mut app, frame, Target::Frame);
     double_click(&mut app, [65., 65.]);
-    tool_event(&mut app, ToolEvent::Down { x: 70., y: 75., pressure: 1.0 }, egui::Modifiers::NONE);
+    let corner = image_corner(&app, frame);
+    tool_event(&mut app, ToolEvent::Down { x: corner[0], y: corner[1], pressure: 1.0 }, egui::Modifiers::NONE);
     assert!(app.ui.frame_tool.auto_transform, "a content drag transforms automatically");
     crate::transform_tool::cancel(&mut app);
     assert!(app.ui.transform.is_none());
@@ -395,8 +473,9 @@ fn filtered_frame_content_drag() -> (egui_kittest::Harness<'static, Box<Photocra
     let st = app.session.active().unwrap();
     assert_eq!(st.active_layer, Some(child));
     assert!(photocraft_engine::transform_cmds::smart_filtered_among(&st.doc, &[child]));
+    let [x, y] = image_corner(&app, frame);
     let mut h = harness(app);
-    let (from, to) = (screen_at(&h, 70., 75.), screen_at(&h, 95., 90.));
+    let (from, to) = (screen_at(&h, x, y), screen_at(&h, x + 25., y + 15.));
     let modifiers = egui::Modifiers::NONE;
     h.event(egui::Event::PointerMoved(from));
     h.step();

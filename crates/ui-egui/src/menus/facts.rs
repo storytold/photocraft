@@ -63,7 +63,7 @@ struct Documents<'a> {
     fade: Option<(DocId, u64)>,
     /// The proof setups (View › Proof Colors, Gamut Warning, the simulations).
     proofs: Revision,
-    /// File › Generate › Image Assets and View › Lock Slices.
+    /// File › Automate › Generator Plug-Ins › Image Assets and View › Lock Slices.
     image_assets: &'a Tracked<Vec<DocId>>,
     slices_locked: bool,
 }
@@ -137,6 +137,7 @@ struct UiRuleFacts<'a> {
     modal: (usize, bool, Option<&'static str>, bool, bool, bool),
     selected_guide: bool,
     zoom_out_at_minimum: bool,
+    zoom_in_at_maximum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
     /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
@@ -154,11 +155,14 @@ struct UiRuleFacts<'a> {
     document_windows: (usize, usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
-    /// Edit › Copy: path components are selected, so it copies them.
-    components_selected: bool,
+    /// Edit › Copy and Cut, in this order: anchors or components of a path are selected, so they act on it. A
+    /// selected segment counts for Cut alone.
+    path_selected: (bool, bool),
     /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
+    /// Layer › Vector Mask › Current Path: a work or saved path is selected or drawn (#30657).
+    current_path: bool,
     pin_warp: bool,
 }
 
@@ -187,7 +191,7 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
-    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902) or Add Anchor Point.
+    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902), Add or Delete Anchor Point.
     free_transform_points: bool,
     /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
     /// document revision moves with (#19685).
@@ -313,6 +317,7 @@ impl<'a> RuleFacts<'a> {
                 ),
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
+                zoom_in_at_maximum: super::state::zoom_in_at_maximum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
                 clipboard_kinds: super::state::clipboard_kinds(app),
                 type_edit_paste: ui.text_edit.is_some() && super::state::type_edit_paste_enabled(app),
@@ -321,8 +326,9 @@ impl<'a> RuleFacts<'a> {
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len(), crate::canvas::tabs::view_count(app)),
                 batch_action: crate::actions::selected_action(app).is_some(),
-                components_selected: crate::path_components::copies(app),
+                path_selected: crate::path_components::copies_and_cuts(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
+                current_path: crate::vector_ui::current_path_params(app).is_some(),
                 pin_warp: app.distort.puppet.is_some(),
             },
         }

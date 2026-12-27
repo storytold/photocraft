@@ -197,9 +197,18 @@ pub(super) fn type_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
 
 /// Once per frame: the Type tool's stored anti-aliasing method becomes the active text layer's when that layer
 /// becomes active, with any tool, or its method changes (#28616). Leaving the layer keeps the method, and a pick, a
-/// tool preset or a reset stays until the next such change. Measured with one selected horizontal point text layer;
-/// others leave the stored method alone, and so does the working text of an Indexed or Bitmap document.
+/// tool preset or a reset stays until the next such change; activating the same layer again is one. Measured with one
+/// selected horizontal point text layer; others leave the stored method alone, and so does new text whose commit leaves
+/// no layer (in Indexed and Bitmap documents, and as ink in Multichannel ones).
 pub(crate) fn follow_anti_alias(app: &mut PhotocraftApp) {
+    // New text that went away under its open edit (Undo by key, this frame): the layer from before it is only active
+    // again. The next frame's `end_if_left` ends the edit and keeps the tool's method; the selection marker taken here
+    // lets it tell a layer chosen after this point from the restored one.
+    if new_text_gone_under_open_edit(app) {
+        app.ui.type_aa_gone_changes = Some(app.session.active_layer_changes());
+        return;
+    }
+    app.ui.type_aa_gone_changes = None;
     let active = active_anti_alias(app);
     if active == app.ui.type_aa_followed {
         return;
@@ -212,17 +221,32 @@ pub(crate) fn follow_anti_alias(app: &mut PhotocraftApp) {
     }
 }
 
+/// The active text layer is active again without the user's choice, after new text that left no layer: the tool keeps
+/// its method.
+pub(super) fn keep_anti_alias(app: &mut PhotocraftApp) {
+    app.ui.type_aa_followed = active_anti_alias(app);
+}
+
+/// Is the open edit's new text gone from its (active) document, with the edit still open?
+fn new_text_gone_under_open_edit(app: &PhotocraftApp) -> bool {
+    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.created) else { return false };
+    edit_home(app, ed).is_some_and(|home| Some(home) == app.session.active_index())
+        && app.session.active().is_some_and(|st| text_layer(&st.doc, LayerId(ed.layer)).is_none())
+}
+
 /// The layer [`follow_anti_alias`] follows, with its document source and method.
-pub(super) fn active_anti_alias(app: &PhotocraftApp) -> Option<(u64, u64, &'static str)> {
+fn active_anti_alias(app: &PhotocraftApp) -> Option<(u64, u64, &'static str)> {
     let st = app.session.active_tracked()?;
     let id = st.active_layer.filter(|id| st.selected_layers() == [*id])?;
-    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask && ed.layer == id.0) {
+    let editing = app.ui.text_edit.as_ref().filter(|ed| ed.layer == id.0);
+    if editing.is_some_and(|ed| ed.mask) {
         return None;
     }
     let t = text_layer(&st.doc, id)?;
     let measured = matches!(t.shape, photocraft_doc::text::TextShape::Point) && t.orientation == photocraft_doc::text::Orientation::Horizontal;
-    (measured && !photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t))
-        .then(|| (st.source(), id.0, photocraft_engine::type_extra_cmds::aa_name(t.antialias)))
+    let leaves_no_layer = editing.is_some_and(|ed| ed.created)
+        && (photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t) || photocraft_engine::type_cmds::commits_as_ink_fill(st, id));
+    (measured && !leaves_no_layer).then(|| (st.source(), id.0, photocraft_engine::type_extra_cmds::aa_name(t.antialias)))
 }
 
 /// Style numbers become f32 in the engine. JSON itself permits finite f64 values too large
@@ -347,6 +371,17 @@ pub(crate) fn apply_defaults(app: &mut PhotocraftApp, props: &serde_json::Value)
     }
 }
 
+/// Reset Character with no type to format (#32336): the character settings of new type go back to the tool's defaults,
+/// and no document changes. The tool's size, which a reset type layer gets too, stays, and so do the language, the
+/// colour and the paragraph settings.
+pub(super) fn reset_character_defaults(app: &mut PhotocraftApp) {
+    app.ui.type_insertion_style = None;
+    let fresh = crate::state::ToolOptions::default();
+    let o = &mut app.ui.tool_options;
+    (o.type_font, o.type_style, o.type_aa) = (fresh.type_font, fresh.type_style, fresh.type_aa);
+    o.type_style_defaults.retain(|key, value| key == "language" || is_paragraph_setting(key, value));
+}
+
 /// A toggle uses dedicated fields for ligatures and the feature map for the other tags.
 pub(super) fn opentype_props(tag: &str, on: bool) -> serde_json::Value {
     match tag {
@@ -381,7 +416,11 @@ pub(crate) fn remember_opentype_result(app: &mut PhotocraftApp, result: &serde_j
 fn kept_for_new_type(key: &str, value: &serde_json::Value) -> bool {
     !matches!(key, "color" | "metricsAsShown" | "leadingBy" | "baselineShiftBy" | "trackingBy")
         && !(key == "verticalScale" && value.as_f64() == Some(0.0))
-        && !photocraft_engine::type_cmds::apply_para_props(&mut photocraft_doc::text::ParagraphStyle::default(), &json!({ (key): value }))
+        && !is_paragraph_setting(key, value)
+}
+
+fn is_paragraph_setting(key: &str, value: &serde_json::Value) -> bool {
+    photocraft_engine::type_cmds::apply_para_props(&mut photocraft_doc::text::ParagraphStyle::default(), &json!({ (key): value }))
 }
 
 /// The character settings a change gave a type target also become the Type tool's, so the next

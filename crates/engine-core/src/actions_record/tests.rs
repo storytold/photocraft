@@ -375,6 +375,18 @@ fn workspace_filters_on_pixels_record_no_target() {
     assert_eq!(super::portable(&s, "edit.fill", other.clone(), &before), other, "other commands keep theirs");
 }
 
+/// A drop on an artboard is recorded without the board, which only its own document has (#22469).
+#[test]
+fn a_place_recorded_from_an_artboard_plays_in_another_document() {
+    let s = crate::session();
+    let before = super::Before::capture(&s);
+    let step = super::portable(&s, "file.placeEmbedded", json!({"path": "a.png", "frame": false, "artboard": 7, "center": [900.0, 900.0]}), &before);
+    assert_eq!(step, json!({"path": "a.png", "frame": false}));
+    // A centre given without a board is the caller's own.
+    let centred = json!({"path": "a.png", "center": [9.0, 9.0]});
+    assert_eq!(super::portable(&s, "file.placeEmbedded", centred.clone(), &before), centred);
+}
+
 #[test]
 fn a_recorded_calculation_follows_the_document_it_replays_on() {
     let mut s = session();
@@ -457,4 +469,63 @@ fn a_recorded_calculation_mask_follows_the_document_it_replays_on() {
         let plane = doc.channels.last().unwrap().surface.read_region(doc.bounds());
         assert!(plane[4] > plane[24], "nested {nested}: the mask is the replay document's own");
     }
+}
+
+#[test]
+fn a_recorded_edit_of_several_artboards_finds_them_by_name_on_another_document() {
+    let mut s = session();
+    let board = |s: &mut Session, name: &str, x: i32| {
+        s.execute("layer.new.artboard", json!({"name": name, "rect": [x, 0, 20, 20]})).unwrap()["layer"].as_u64().unwrap()
+    };
+    // An ordinary layer of a board's name neither keeps the name out of the recording nor is taken for the board.
+    new_layer(&mut s, "Left");
+    let ids = [board(&mut s, "Left", 0), board(&mut s, "Right", 40)];
+    s.execute("actions.record", json!({"name": "Size boards"})).unwrap();
+    s.execute("layer.artboard.set", json!({"layers": ids, "width": 30, "resizeLayers": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    new_layer(&mut s, "Unrelated");
+    new_layer(&mut s, "Another");
+    let ids = [board(&mut s, "Left", 0), board(&mut s, "Right", 40)];
+    new_layer(&mut s, "Left");
+    let played = s.execute("actions.play", json!({"action": "Size boards"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let doc = &s.active().unwrap().doc;
+    for id in ids {
+        assert_eq!(doc.layer(LayerId(id)).and_then(photocraft_doc::Layer::artboard).unwrap().rect.width(), 30);
+    }
+}
+
+#[test]
+fn a_recorded_edit_of_artboards_that_share_a_name_finds_the_same_ones_on_another_document() {
+    let mut s = session();
+    let boards = |s: &mut Session, names: [&str; 3]| {
+        let mut x = -40;
+        names.map(|name| {
+            x += 40;
+            s.execute("layer.new.artboard", json!({"name": name, "rect": [x, 0, 20, 20]})).unwrap()["layer"].as_u64().unwrap()
+        })
+    };
+    let [_, middle, top] = boards(&mut s, ["Card", "Card", "Card"]);
+    s.execute("actions.record", json!({"name": "Size cards"})).unwrap();
+    s.execute("layer.artboard.set", json!({"layers": [top, middle], "width": 30, "resizeLayers": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let widths = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        doc.walk().iter().filter_map(|(_, _, l)| l.artboard()).map(|a| a.rect.width()).collect::<Vec<_>>()
+    };
+
+    // The same layers in the same order, so an id would find a board too, but the boards have other names.
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    boards(&mut s, ["Other", "Other", "Other"]);
+    let played = s.execute("actions.play", json!({"action": "Size cards"}));
+    assert!(!played.is_ok_and(|p| p.get("failed").is_none()), "the step is refused");
+    assert_eq!(widths(&s), [20, 20, 20], "no board of that name is there");
+
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    new_layer(&mut s, "Unrelated");
+    boards(&mut s, ["Card", "Card", "Card"]);
+    s.execute("actions.play", json!({"action": "Size cards"})).unwrap();
+    assert_eq!(widths(&s), [20, 30, 30]);
 }
