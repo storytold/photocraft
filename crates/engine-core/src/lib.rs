@@ -492,6 +492,8 @@ mod clone_source_closed_document_tests;
 #[cfg(test)]
 mod compare_before_image_tests;
 #[cfg(test)]
+mod deinterlace_empty_layer_tests;
+#[cfg(test)]
 mod deinterlace_modes_tests;
 #[cfg(test)]
 mod difference_clouds_lab_tests;
