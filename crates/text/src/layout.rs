@@ -30,6 +30,7 @@ mod area;
 pub(crate) mod block;
 mod hanging;
 mod hyphen;
+mod limits;
 pub(crate) mod lines;
 mod navigate;
 mod paragraphs;
@@ -106,6 +107,9 @@ pub struct PlacedGlyph {
     pub style: u32,
     /// Orientation of the outline (vertical type).
     pub orient: GlyphOrient,
+    /// The glyph's own width factor on top of its style's horizontal scale: a justified line can squeeze or stretch
+    /// its glyphs.
+    pub x_scale: f32,
     /// Optional line-space glyph center before rotation into text space.
     pub line_center: Option<f32>,
 }
@@ -421,6 +425,7 @@ impl Layouter {
             k,
             vertical,
             is_box,
+            dynamic: t.dynamic.is_some(),
             // Box and area text wrap, align within their lines and hide what doesn't fit.
             wraps: is_box || area.is_some(),
             box_rect,
@@ -512,6 +517,7 @@ impl Layouter {
         }
         let nlines = layout.len();
         let rtl = layout.is_rtl();
+        let limits = para.fits_to_limits(&layout);
         for (li, line) in layout.lines().enumerate() {
             // Area type: the slot the breaker gave this line.
             let slot = area_slots.get(li).copied();
@@ -523,7 +529,7 @@ impl Layouter {
                 flow.stop = true;
                 break;
             };
-            para.place_line(&mut self.optical, out, &line, &frame);
+            para.place_line(&mut self.optical, out, &line, &frame, limits);
         }
         if area_full {
             // The shape is full: later paragraphs are hidden too.
@@ -542,11 +548,13 @@ struct Env<'a> {
     run_starts: &'a [usize],
     small_caps: &'a [SmallCapsMode],
     /// The width of each run's space (px), which paragraph word and letter spacing are shares of; empty when no
-    /// paragraph sets either.
+    /// paragraph sets either or is justified.
     space_px: &'a [f32],
     k: f32,
     vertical: bool,
     is_box: bool,
+    /// Whether the layer has Dynamic Text settings.
+    dynamic: bool,
     /// Box and area text wrap, align within their lines and hide what doesn't fit.
     wraps: bool,
     box_rect: (f32, f32, f32, f32),
