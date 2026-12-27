@@ -9,7 +9,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Map, Value, json};
 use std::ops::Range;
 
-use super::{EngineError, RDF_NS as RDF, Result, xml_escape};
+use super::{EngineError, RDF_NS as RDF, Result, valid_xml_text, xml_escape};
 
 const DM: &str = "http://ns.adobe.com/xmp/1.0/DynamicMedia/";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
@@ -122,9 +122,7 @@ pub(super) struct Edit {
 
 fn checked_text<'a>(key: &str, value: &'a Value) -> Result<&'a str> {
     let text = value.as_str().ok_or_else(|| bad(key, "expected a string"))?;
-    if text.len() > MAX_FIELD_BYTES
-        || text.chars().any(|c| !matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'))
-    {
+    if text.len() > MAX_FIELD_BYTES || !valid_xml_text(text) {
         return Err(bad(key, "text exceeds the field limit or contains invalid XML characters"));
     }
     Ok(text)

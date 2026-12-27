@@ -15,6 +15,10 @@ const INFO_FIELDS: [(&str, &str, &str); 6] = [
     ("authorTitle", "photoshop:AuthorsPosition", ""),
 ];
 
+fn valid_xml_text(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'))
+}
+
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -758,6 +762,18 @@ fn prepare_file_info(xmp: Option<&str>, p: &Value) -> Result<Option<String>> {
             (!unchanged).then(|| (key.to_owned(), value.clone()))
         })
         .collect();
+    // Validate the text actually emitted by the Basic writer before either edit.
+    // Otherwise an invalid Basic value can make the whole media packet unreadable.
+    for (key, _, kind) in INFO_FIELDS {
+        if let Some(value) = basic.get(key)
+            && field_values(kind, value).iter().any(|text| !valid_xml_text(text))
+        {
+            return Err(EngineError::BadParams { cmd: "file.fileInfo".into(), msg: format!("{key}: contains invalid XML characters") });
+        }
+    }
+    if basic.get("copyrightUrl").and_then(Value::as_str).is_some_and(|text| !valid_xml_text(text)) {
+        return Err(EngineError::BadParams { cmd: "file.fileInfo".into(), msg: "copyrightUrl: contains invalid XML characters".into() });
+    }
     let media_packet = media::rewrite(xmp.unwrap_or_default(), &media)?;
     if basic.is_empty() { Ok(media_packet) } else { Ok(Some(write_file_info(media_packet.as_deref().or(xmp), &Value::Object(basic)))) }
 }

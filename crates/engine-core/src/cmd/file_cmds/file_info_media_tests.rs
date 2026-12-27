@@ -108,6 +108,58 @@ fn file_info_media_rejects_hostile_values_without_admitting_other_edits() {
 }
 
 #[test]
+fn file_info_media_rejects_invalid_basic_xml_atomically() {
+    let before = packet();
+    let mut s = with_packet(Some(&before));
+    let history = s.active().unwrap().history.past_len();
+    for (key, value) in [
+        ("author", json!("bad\u{0}XML")),
+        ("authorTitle", json!("bad\u{1}XML")),
+        ("description", json!("bad\u{fffe}XML")),
+        ("keywords", json!("fine; bad\u{0}XML")),
+        ("copyrightUrl", json!("bad\u{ffff}XML")),
+        ("author", json!(["fine", "bad\u{0}XML"])),
+        ("keywords", json!(["fine", "bad\u{0}XML"])),
+    ] {
+        let mut edit = json!({"artist": "Must not be saved"});
+        edit[key] = value;
+        let preview = checked_file_info_preview(Some(&before), &edit);
+        assert!(matches!(preview, Err(EngineError::BadParams { msg, .. }) if msg.starts_with(key)));
+        let accepted = s.execute("file.fileInfo", edit);
+        assert!(matches!(accepted, Err(EngineError::BadParams { msg, .. }) if msg.starts_with(key)));
+        assert_eq!(document(&s).metadata.xmp.as_deref(), Some(before.as_str()));
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+}
+
+#[test]
+fn file_info_media_keeps_valid_basic_text_arrays_and_clearing() {
+    let before = packet();
+    let mut s = with_packet(Some(&before));
+    let edit = json!({
+        "artist": "New & Artist",
+        "author": ["Ada & Co", "B < C"],
+        "authorTitle": "Director",
+        "description": "First\nSecond < third & fourth",
+        "keywords": ["one & two", "three < four"],
+        "copyrightUrl": "https://example.invalid/?a=1&b=2",
+    });
+    let preview = checked_file_info_preview(Some(&before), &edit).unwrap();
+    let info = s.execute("file.fileInfo", edit.clone()).unwrap();
+    assert_eq!(document(&s).metadata.xmp.as_deref(), Some(preview.as_str()));
+    assert_eq!(info["author"], "Ada & Co; B < C");
+    for key in ["artist", "authorTitle", "description", "keywords", "copyrightUrl"] {
+        assert_eq!(info[key], edit[key]);
+    }
+    let later = s.execute("file.fileInfo", json!({"artist": "Later artist", "author": null, "keywords": null, "copyrightUrl": null})).unwrap();
+    assert_eq!(later["artist"], "Later artist");
+    assert_eq!(later["author"], "");
+    assert_eq!(later["keywords"], json!([]));
+    assert_eq!(later["copyrightUrl"], "");
+    assert_eq!(later["description"], edit["description"]);
+}
+
+#[test]
 fn file_info_media_noop_does_not_create_xmp_and_edit_works_without_packet() {
     let mut s = with_packet(None);
     let absent = s.execute("file.fileInfo", json!({"album": "", "title": "", "loop": true})).unwrap();
