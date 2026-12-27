@@ -11,6 +11,10 @@ mod place_locked_frame_tests;
 #[path = "place_into_frame_tests.rs"]
 mod place_into_frame_tests;
 
+#[cfg(test)]
+#[path = "place_linked_into_frame_tests.rs"]
+mod place_linked_into_frame_tests;
+
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
     let binding = s.batch_open.as_ref()?;
@@ -784,7 +788,8 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
     } else {
         label
     };
-    let frame_name = embedded_frame.map(|_| format!("{layer_name} Frame"));
+    // The frame is named after the file and the new content is active for a linked placement too (#31357).
+    let frame_name = frame.filter(|_| matches!(&content, LayerContent::Smart(_))).map(|_| format!("{layer_name} Frame"));
     let layer = Layer::new(layer_name, content);
     let id = layer.id;
     s.edit(label, move |doc, active| {
