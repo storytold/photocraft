@@ -35,7 +35,7 @@ impl Defaults {
 
 /// The Layers panel menu's Lock Layers…, which opens the dialog, and its default key (#28590). The app builds the
 /// command, so it has no row in [`command_defs`]; its default is known here so that a removed key is saved.
-pub const LOCK_LAYERS_DIALOG: (&str, &str) = ("layers.lockLayersDialog", "Cmd+Shift+/");
+pub const LOCK_LAYERS_DIALOG: (&str, &str) = ("layers.lock_layers_dialog", "Cmd+Shift+/");
 
 /// The default keys of every bindable id, and of the app's own [`LOCK_LAYERS_DIALOG`].
 fn defaults() -> HashMap<&'static str, Defaults> {
@@ -153,7 +153,15 @@ fn overrides_of(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<Stri
     let mut out = Overrides::new();
     let ids: BTreeSet<&String> = shortcuts.keys().chain(alternates.keys()).collect();
     for id in ids {
-        let default = defaults.get(id.as_str()).cloned().unwrap_or_default();
+        let mut default = defaults.get(id.as_str()).cloned().unwrap_or_default();
+        // The app gives the Lock Layers dialog its key only while no other command has it.
+        if id == LOCK_LAYERS_DIALOG.0 {
+            let others = shortcuts.iter().filter(|(other, _)| *other != id).map(|(_, key)| key);
+            let further = alternates.iter().filter(|(other, _)| *other != id).flat_map(|(_, keys)| keys);
+            if others.chain(further).any(|key| normalize_shortcut(key) == default.main) {
+                default.main = None;
+            }
+        }
         let main = match shortcuts.get(id) {
             Some(key) => normalize_shortcut(key),
             None => default.main.clone(),
@@ -234,6 +242,13 @@ mod tests {
         prefs.shortcuts.clear();
         prefs.alternate_shortcuts.insert(id.into(), Vec::new());
         assert_eq!(prefs_overrides(&prefs).get(id), None);
+
+        // A further key does not bring back a main key that another command has.
+        prefs.alternate_shortcuts.insert(id.into(), vec!["F9".into()]);
+        let keys = |prefs: &Preferences| prefs_overrides(prefs).get(id).map(<[String]>::to_vec);
+        assert_eq!(keys(&prefs), Some(vec![LOCK_LAYERS_DIALOG.1.to_owned(), "F9".to_owned()]));
+        prefs.shortcuts.insert("image.duplicate".into(), LOCK_LAYERS_DIALOG.1.into());
+        assert_eq!(keys(&prefs), Some(vec!["F9".to_owned()]));
     }
 
     #[test]
