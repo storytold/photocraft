@@ -5,7 +5,7 @@ use craft::draw::ui::crop::{CropBar, CropPresetList, CropRatioChange, CropSettin
 use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::runtime::env::Env;
 
-use super::{cancel_refit, document, handle_event, refit, reset, shown_options, toggle_straighten, words};
+use super::{cancel_refit, document, handle_event, refit, reset, shown_options, swap_frame, toggle_straighten, words};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -91,6 +91,7 @@ fn preset_outputs(app: &mut PhotocraftApp, before: &CropSettings, ratio: Option<
     match ratio {
         // The stored ratio is back in the options: the selection's frame stays, not fitted to it.
         Some(change) if change.cancelled => cancel_refit(app),
+        Some(change) if change.swapped => swap_frame(app),
         Some(change) => refit(app, before, change.editing),
         None => {}
     }

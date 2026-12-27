@@ -192,9 +192,14 @@ pub(crate) fn refit(app: &mut PhotocraftApp, before: &CropSettings, editing: boo
     }
     let Some(document) = document(app) else { return };
     let (settings, units) = (settings(app), units(app));
+    fit(app, |tool| tool.refit(&settings, &document, &units, editing));
+}
+
+/// Runs a ratio or size choice of the tool, and keeps the frame it makes from an unedited one in [`CropHost::chosen`].
+fn fit(app: &mut PhotocraftApp, choose: impl FnOnce(&mut CropTool) -> Option<CropEvent>) {
     let edited = edited(app);
     let host = &mut app.canvas_tools.crop;
-    let event = host.tool.refit(&settings, &document, &units, editing);
+    let event = choose(&mut host.tool);
     if !edited
         && event.is_some()
         && let Some(frame) = host.tool.frame()
@@ -221,6 +226,13 @@ pub(crate) fn shown_options(app: &PhotocraftApp) -> CropSettings {
         shown.clear();
     }
     shown
+}
+
+/// Turns the frame, or fits it to the canvas anew, after the bar's swap button swapped the two sides (#32929).
+pub(crate) fn swap_frame(app: &mut PhotocraftApp) {
+    let Some(document) = document(app) else { return };
+    let (settings, units) = (settings(app), units(app));
+    fit(app, |tool| tool.swap_frame(&settings, &document, &units));
 }
 
 /// The Straighten button.
