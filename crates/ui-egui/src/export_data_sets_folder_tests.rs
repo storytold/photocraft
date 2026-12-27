@@ -6,6 +6,8 @@ use std::sync::Arc;
 use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use craft::ui::runtime::env::RootEnv;
+use craft::ui::runtime::frame::{FrameInput, set_input};
 use egui::accesskit::Role;
 use egui::{Key, vec2};
 use egui_kittest::Harness;
@@ -26,6 +28,7 @@ fn opened(saved: Option<PathBuf>) -> (H, DialogId, Arc<ScriptedFiles>) {
     app.run("image.variables.dataSets", json!({"dataSets": [{"name": "Example", "values": []}]})).unwrap();
     app.session.active_mut().unwrap().path = saved.as_ref().map(|path| path.to_string_lossy().into_owned());
     app.sync_views();
+    let host = Arc::clone(app.framework.host());
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
             crate::dialogs::run(app, ui);
@@ -34,6 +37,8 @@ fn opened(saved: Option<PathBuf>) -> (H, DialogId, Arc<ScriptedFiles>) {
         app,
     );
     PhotocraftApp::setup_context(&h.ctx, Default::default());
+    // The folder row asks the host of the frame for its picker.
+    set_input(&h.ctx, FrameInput::new(RootEnv::default()).host(host));
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
     let id = h.state().framework.dialogs.open_dialogs().into_iter().find(|dialog| dialog.key.as_deref() == Some(COMMAND)).unwrap().id;
