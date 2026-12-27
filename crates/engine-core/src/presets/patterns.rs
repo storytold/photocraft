@@ -6,12 +6,13 @@
 
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
-use photocraft_doc::{Fill, LayerContent};
+use photocraft_color::BlendMode;
+use photocraft_doc::{Document, Effect, Fill, FxCommon, LayerContent, LayerId, Pattern};
 use serde_json::{Value, json};
 
 use super::{Group, always, bad, edit_groups, group_index, req_str, str_param};
 use crate::commands::CommandSpec;
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 const UNGROUPED: &str = "Patterns";
 
@@ -92,25 +93,140 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true)
         && let Some(id) = active_pattern_fill(s)
     {
-        s.edit("Change Pattern Fill", |doc, _| {
-            crate::pattern_cmds::ensure_in_doc(doc, &pat);
-            if let Some(l) = doc.layer_mut(id)
-                && let LayerContent::Fill(Fill::Pattern { name, id: pid, .. }) = &mut l.content
-            {
-                *name = pat.name.clone();
-                *pid = pat.id.clone();
-            }
-            Ok(())
-        })?;
+        s.edit("Change Pattern Fill", |doc, _| replace_pattern(doc, id, &pat))?;
         out["layer"] = json!(id.0);
     }
     Ok(out)
 }
 
+/// Gives the Pattern Fill layer `id` the pattern `pat`, placed as the old one.
+fn replace_pattern(doc: &mut Document, id: LayerId, pat: &Pattern) -> Result<()> {
+    crate::pattern_cmds::ensure_in_doc(doc, pat);
+    if let Some(l) = doc.layer_mut(id)
+        && let LayerContent::Fill(Fill::Pattern { name, id: pid, .. }) = &mut l.content
+    {
+        *name = pat.name.clone();
+        *pid = pat.id.clone();
+    }
+    Ok(())
+}
+
+const APPLY: &str = "pattern.presets.apply";
+
+/// What a pattern dropped on the canvas does to the layer under the pointer (#31572, measured).
+enum Drop {
+    /// A new Pattern Fill layer directly above it, clipped to it or, above the Background and a fully locked layer, not.
+    NewFill { clipped: bool },
+    /// The Pattern Fill layer takes the pattern.
+    Replace,
+    /// The shape is filled with the pattern.
+    ShapeFill,
+    /// The type layer gets a Pattern Overlay.
+    Overlay,
+}
+
+/// What a drop on layer `id` does, `None` where that was not measured: any other kind of layer, and a locked shape, type
+/// or fill layer. The command then works on the active layer, as without a drop point.
+fn drop_effect(doc: &Document, id: LayerId) -> Option<Drop> {
+    let locks = doc.effective_locks(id);
+    let locked = locks.all || locks.pixels;
+    match &doc.layer(id)?.content {
+        LayerContent::Raster(_) => Some(Drop::NewFill { clipped: !doc.is_background(id) && !locks.all }),
+        LayerContent::Fill(Fill::Pattern { .. }) if !locked => Some(Drop::Replace),
+        LayerContent::Shape(_) if !locked => Some(Drop::ShapeFill),
+        LayerContent::Text(_) if !locked => Some(Drop::Overlay),
+        _ => None,
+    }
+}
+
+/// The document pixel `at` names.
+fn drop_point(at: &Value) -> Result<(i32, i32)> {
+    let pixel = |coord: &Value| coord.as_i64().and_then(|n| i32::try_from(n).ok());
+    match at.as_array().map(Vec::as_slice) {
+        Some([x, y]) => pixel(x).zip(pixel(y)),
+        _ => None,
+    }
+    .ok_or_else(|| bad(APPLY, "`at` must be [x, y] in whole document pixels"))
+}
+
+/// Whether `pattern.presets.apply` with `p` leaves the document alone: a drop outside the canvas, or a point it refuses.
+/// A floating selection then stays floating.
+pub(crate) fn drop_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
+    let Some(at) = p.get("at").filter(|at| id == APPLY && !at.is_null()) else { return false };
+    s.active().is_some_and(|st| drop_point(at).map_or(true, |(x, y)| !st.doc.bounds().contains(x, y)))
+}
+
+/// Applies `pat` to layer `id` as `effect` says, in one History step with the measured name.
+fn drop_on(s: &mut Session, id: LayerId, effect: &Drop, pat: &Pattern, p: &Value) -> Result<LayerId> {
+    let (scale, angle, link, phase) = crate::pattern_cmds::placement(APPLY, p)?;
+    match *effect {
+        Drop::NewFill { clipped } => {
+            let default_mask = crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
+            s.edit("New Pattern Fill Layer", |doc, active| {
+                let mut layer = crate::pattern_cmds::build_fill_layer(doc, pat, p, default_mask)?;
+                layer.clipped = clipped;
+                let anchor = if clipped { id } else { super::gradients::unclipped_drop_anchor(doc, id, &layer) };
+                let new = crate::layer_place::insert_new(doc, Some(anchor), layer, crate::layer_place::Place::Above);
+                if let Some(layer) = doc.layer_mut(new) {
+                    layer.clipped = clipped;
+                }
+                *active = Some(new);
+                Ok(new)
+            })
+        }
+        Drop::Replace => s.edit("Modify Pattern Fill Layer", |doc, _| replace_pattern(doc, id, pat)).map(|()| id),
+        Drop::ShapeFill => s.edit("Set Shape Layer Fill", |doc, _| {
+            crate::pattern_cmds::ensure_in_doc(doc, pat);
+            let Some(LayerContent::Shape(mut shape)) = doc.layer(id).map(|l| l.content.clone()) else { return Err(EngineError::NoLayer(id)) };
+            let mut fill = Fill::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale, angle, link, phase };
+            // A shape filled with a pattern keeps how that one is placed.
+            if let (Some(Fill::Pattern { scale, angle, link, phase, .. }), Fill::Pattern { scale: s, angle: a, link: l, phase: p, .. }) =
+                (&shape.fill, &mut fill)
+            {
+                (*s, *a, *l, *p) = (*scale, *angle, *link, *phase);
+            }
+            shape.fill = Some(fill);
+            crate::vector_cmds::refresh_shape(doc, &mut shape);
+            doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.content = LayerContent::Shape(shape);
+            Ok(id)
+        }),
+        Drop::Overlay => s.edit("Pattern Overlay", |doc, _| {
+            crate::pattern_cmds::ensure_in_doc(doc, pat);
+            let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let (name, pattern) = (pat.name.clone(), pat.id.clone());
+            let overlay = Effect::PatternOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), name, id: pattern, scale, angle, link, phase };
+            layer.effects.enabled = true;
+            layer.effects.psd_raw = None;
+            let items = &mut layer.effects.items;
+            match items.iter_mut().find(|effect| matches!(effect, Effect::PatternOverlay { .. })) {
+                Some(existing) => *existing = overlay,
+                None => items.push(overlay),
+            }
+            photocraft_doc::sort_effects_canonical(items);
+            Ok(id)
+        }),
+    }
+}
+
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
-    let pat = pattern_key(s, p, "pattern.presets.apply")?;
+    let pat = pattern_key(s, p, APPLY)?;
     let mut q = p.clone();
     q["pattern"] = json!(pat.id);
+    if let Some(at) = p.get("at").filter(|at| !at.is_null()) {
+        let (x, y) = drop_point(at)?;
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        if !doc.bounds().contains(x, y) {
+            return Ok(json!({"layer": null}));
+        }
+        if let Some((id, effect)) = super::gradients::drop_target(doc, x, y).and_then(|id| Some((id, drop_effect(doc, id)?))) {
+            let pat = crate::pattern_cmds::resolve_param(s, APPLY, &q)?;
+            // A new fill layer answers to the session's authorization hook like the command that makes one, as without `at`.
+            if let (Drop::NewFill { .. }, Some(gate)) = (&effect, s.authorize) {
+                gate(crate::pattern_fill_cmds::CREATE, &q)?;
+            }
+            return Ok(json!({"layer": drop_on(s, id, &effect, &pat, &q)?.0, "pattern": pat.id}));
+        }
+    }
     super::call(s, "layer.newFillLayer.pattern", q)
 }
 
@@ -214,7 +330,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Pattern Fill Layer from Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"pattern":id|name?=selected,"scale":1..1000=100,"angle":deg=0} → {layer}"##,
+            params: r##"{"pattern":id|name?=selected,"scale":1..1000=100,"angle":deg=0,"at":[x,y]? (a drop on the canvas, in document pixels: the topmost visible layer with content there takes the pattern: a pixel layer a new fill layer above it, a shape its fill, a Pattern Fill layer or a shape already filled with a pattern the pattern alone, a type layer a Pattern Overlay; outside the canvas nothing changes. A new fill layer above the active layer without `at`, and also with it where nothing visible or another kind of layer is there, or a locked shape, type or fill layer)} → {layer}"##,
             // The gate of the command it runs, so a refusal comes before a floating selection drops.
             enabled: crate::pattern_cmds::new_fill_layer_enabled,
             run: apply,
