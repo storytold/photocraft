@@ -706,7 +706,8 @@ fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
         match node {
             // Show All Menu Items, listed while one of its rows is hidden, does not hold the entry open.
             Node::Submenu { label, enabled, .. } if no_masks && label == "Layer Mask" => *enabled = false,
-            Node::Submenu { .. } if editing => _ = settle(node),
+            // Greyed too when every row is off for another cause, as with no document open.
+            Node::Submenu { label, .. } if editing || label == "Layer Mask" => _ = settle(node),
             _ => {}
         }
     }

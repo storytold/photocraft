@@ -31,6 +31,11 @@ fn opens(app: &PhotocraftApp) -> bool {
     entry.expect("the submenu is listed")
 }
 
+/// How many layers have a mask.
+fn masks(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().doc.walk().iter().filter(|(_, _, l)| l.mask.is_some()).count()
+}
+
 const REVEAL_ALL: &str = "layer.layerMask.revealAll";
 
 /// Whether the macOS menu bar holds the key of Reveal All.
@@ -42,6 +47,8 @@ fn native_key(app: &mut PhotocraftApp) -> bool {
 
 #[test]
 fn lock_all_and_no_layer_grey_the_entry_and_a_single_lock_does_not() {
+    let empty = PhotocraftApp::new(Session::new(), crate::Services::default());
+    assert!(!opens(&empty), "no document");
     let mut app = app();
     assert!(opens(&app));
     for lock in ["transparency", "pixels", "position"] {
@@ -74,10 +81,15 @@ fn several_layers_grey_the_entry_and_keep_the_panels_add_layer_mask() {
     let mut app = app();
     app.run("layer.select", json!({"name": "One", "mode": "add"})).unwrap();
     assert!(!opens(&app));
-    assert!(crate::shortcut_dispatch::disabled_reason(&app, REVEAL_ALL).contains("one selected layer"));
+    let (click, _rx) = crate::ControlRequest::new("ui.menu.invoke", json!({"id": REVEAL_ALL}));
+    let ctx = app.ctx().clone();
+    let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &click) else { panic!("an immediate reply") };
+    assert!(reply.to_string().contains("one selected layer"), "a menu click is refused: {reply}");
+    assert_eq!(masks(&app), 0);
     // Show All Menu Items, listed for a hidden row, does not open the entry.
     app.session.edit_prefs(|prefs| prefs.menus.hidden = vec![REVEAL_ALL.into()]);
     assert!(!opens(&app), "with a hidden row");
+    app.session.edit_prefs(|prefs| prefs.menus.hidden.clear());
 
     let st = app.session.active().unwrap();
     let mut target = MenuTarget::new(st.active_layer.map(LayerRowKey::Layer));
@@ -88,7 +100,7 @@ fn several_layers_grey_the_entry_and_keep_the_panels_add_layer_mask() {
     assert!(add.is_some_and(|e| e.is_enabled()), "Add Layer Mask in the row menu");
 
     app.run("layer.layerMask.revealSelection", json!({})).unwrap();
-    assert_eq!(app.session.active().unwrap().doc.walk().iter().filter(|(_, _, l)| l.mask.is_some()).count(), 2);
+    assert_eq!(masks(&app), 2);
     assert!(!opens(&app), "with masks");
 }
 
@@ -100,5 +112,8 @@ fn the_greyed_native_rows_give_up_their_keys() {
     assert!(native_key(h.state_mut()));
     h.state_mut().run("layer.select", json!({"name": "One", "mode": "add"})).unwrap();
     h.run_steps(3);
-    assert!(!native_key(h.state_mut()), "a greyed native row would swallow the key, whose command still runs");
+    assert!(!native_key(h.state_mut()), "a greyed native row would swallow the key");
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::J);
+    h.run_steps(3);
+    assert_eq!(masks(h.state()), 2, "the key still masks both layers");
 }
