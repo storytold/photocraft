@@ -137,10 +137,13 @@ pub struct ViewParams {
     pub unfiltered: bool,
 }
 
-/// The transparency checkerboard the canvas draws under a picture, for the shader to mix the picture with.
+/// The transparency checkerboard for the shader to mix the picture with: the canvas's cell size, colours and light cell
+/// at the document's corner, with the cells along the document's axes. In a turned view the cells craft-libs draws under
+/// the picture still stand upright on screen, until storytold/craft-libs#12159.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CheckerUnder {
-    /// Where a light cell's top-left corner sits, in egui points. The cells run along the document's axes.
+    /// Where a light cell's top-left corner sits, in egui points: one near the middle of the view
+    /// (`document_display::checker_origin`).
     pub origin: egui::Pos2,
     /// The side of a cell in device pixels.
     pub cell: f32,

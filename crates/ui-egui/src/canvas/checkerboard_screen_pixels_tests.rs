@@ -59,3 +59,25 @@ fn canvas_checkerboard_cells_keep_their_screen_pixel_size_at_fractional_dpi() {
     h.run_steps(4);
     assert!(painted(&h).is_none(), "turning the grid off removes the canvas checkerboard");
 }
+
+/// The GPU canvas measures each pixel from its checkerboard origin in `f32`: for a document corner billions of points off
+/// screen, the origin moves to a light cell's corner near the middle of the view, on the same cells (#34342).
+#[test]
+fn gpu_checker_origin_lies_near_the_view_on_the_same_cells() {
+    use craft::behavior::CanvasView;
+    use craft::behavior::kurbo::Point;
+    for degrees in [0.0, 30.0, 90.0, 217.0] {
+        let mut view = CanvasView::new(Rect::from_min_size(Pos2::new(40.0, 30.0), vec2(900.0, 600.0)), Point::new(2.0e7, 1.0e7), 128.0);
+        view.rotation = degrees;
+        let cell = 8.0;
+        let o = super::checker_origin(&view, Point::ZERO, cell);
+        let step = 2.0 * cell;
+        assert!(o.distance(view.rect.center()) <= step * std::f32::consts::SQRT_2, "{degrees}°: origin {o:?} is not near the view's middle");
+        // On a corner of the corner cell's own pairs of cells: an even number of cells from it along each axis.
+        let d = view.to_doc(o);
+        let cell_doc = f64::from(cell) / view.zoom;
+        for n in [d.x / cell_doc, d.y / cell_doc] {
+            assert!((n - 2.0 * (n / 2.0).round()).abs() < 1e-3, "{degrees}°: origin {o:?} at document {d:?} is {n} cells from the corner");
+        }
+    }
+}

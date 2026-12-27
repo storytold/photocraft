@@ -302,6 +302,33 @@ fn checker_cells(app: &PhotocraftApp) -> Option<(f32, [[u8; 3]; 2])> {
     grid.square().map(|square| (square, grid.colors()))
 }
 
+/// The top-left corner of a light cell near the middle of `view`, in screen points, for cells of `cell` points that run
+/// along the document's axes with a light one at document point `corner`. The GPU canvas measures every pixel from it in
+/// `f32`, which past some ten thousand pixels would turn the rounding of each pixel's distance into ragged cell edges.
+pub(crate) fn checker_origin(view: &CanvasView, corner: Point, cell: f32) -> Pos2 {
+    let a = view.affine();
+    let at = a * corner;
+    // The document's axes on screen, from the matrix itself: two points billions of points off screen would leave their
+    // difference only a few digits.
+    let [xx, xy, yx, yy, ..] = a.as_coeffs();
+    let axis = |v: craft::behavior::kurbo::Vec2| {
+        let n = v.hypot();
+        (n.is_finite() && n > 0.0).then(|| v / n)
+    };
+    let step = 2.0 * f64::from(cell);
+    let mut o = at;
+    if let (Some(x), Some(y)) = (axis(craft::behavior::kurbo::Vec2::new(xx, xy)), axis(craft::behavior::kurbo::Vec2::new(yx, yy)))
+        && step.is_finite()
+        && step > 0.0
+    {
+        let c = view.rect.center();
+        let to = Point::new(f64::from(c.x), f64::from(c.y)) - at;
+        // Whole pairs of cells along each axis keep a light cell at the corner.
+        o += x * ((to.dot(x) / step).round() * step) + y * ((to.dot(y) / step).round() * step);
+    }
+    egui::pos2(o.x as f32, o.y as f32)
+}
+
 /// The room Fit on Screen leaves around the document on each side, in screen pixels: 11, and 10 in a Bitmap document,
 /// as the reference application measures it.
 const FIT_MARGIN_PX: f32 = 11.0;
@@ -808,8 +835,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
         if let Some(picture) = &gpu {
             let under = cells.map(|(cell, [light, dark])| CheckerUnder {
-                // As the raster display places it: a light cell at the picture's top-left corner.
-                origin: space.view.to_screen(Point::new(f64::from(bounds.x0), f64::from(bounds.y0))),
+                origin: checker_origin(&space.view, Point::new(f64::from(bounds.x0), f64::from(bounds.y0)), cell / ppp),
                 cell,
                 light,
                 dark,

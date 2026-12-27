@@ -59,6 +59,23 @@ pub(super) fn tile_screen_aabb(origin: [f32; 2], scale: f32, center: [f32; 2], c
     (x0, y0, x1, y1)
 }
 
+/// The cosine and sine of `r` radians, exact at a quarter turn: there `cos` and `sin` come a rounding error off 0
+/// (cos 90° is -4e-8 in f32), which moves a pixel centre on a texel or checker cell edge into the one before it.
+fn cos_sin(r: f32) -> [f32; 2] {
+    let r = if r.is_finite() { r } else { 0.0 };
+    let turns = r / std::f32::consts::FRAC_PI_2;
+    if (turns - turns.round()).abs() < 1e-6 {
+        match (turns.round() as i64).rem_euclid(4) {
+            0 => [1.0, 0.0],
+            1 => [0.0, 1.0],
+            2 => [-1.0, 0.0],
+            _ => [0.0, -1.0],
+        }
+    } else {
+        [r.cos(), r.sin()]
+    }
+}
+
 impl CanvasCallback {
     /// Screen-pixel origin of document (0, 0) (snapped to whole pixels) and device px per doc px.
     fn placement(&self, ppp: f32) -> ([f32; 2], f32) {
@@ -124,14 +141,8 @@ impl CanvasCallback {
             g[1],
             g[2],
             inv_gamma,
-            {
-                let r = if p.rotation.is_finite() { p.rotation } else { 0.0 };
-                if r.abs() < 1e-8 { 1.0 } else { r.cos() }
-            },
-            {
-                let r = if p.rotation.is_finite() { p.rotation } else { 0.0 };
-                if r.abs() < 1e-8 { 0.0 } else { r.sin() }
-            },
+            cos_sin(p.rotation)[0],
+            cos_sin(p.rotation)[1],
             p.center[0],
             p.center[1],
         ]
