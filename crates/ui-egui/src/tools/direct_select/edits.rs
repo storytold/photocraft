@@ -403,7 +403,7 @@ fn known(key: u64, refs: &[PathRef]) -> Option<PathRef> {
 
 /// A Convert Point click on empty canvas hides the anchors of `target` (#12743): a saved path's as the first Escape
 /// does, a shape layer's as they were before the tool drew them. Both outlast an undo and end with the tool. False for
-/// any other path, whose selection keeps the hidden state.
+/// any other path; `select` then stores a shape layer's selection with its anchors shown.
 fn hide_convert_anchors(app: &mut PhotocraftApp, target: Option<PathRef>) -> bool {
     let escape_hidden = match target {
         Some(PathRef::Saved(index)) => Some(index),
@@ -436,8 +436,16 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) -> bool {
     if app.ui.direct_selection.target != target || app.ui.direct_selection.anchors != anchors {
         app.nudge_bundle.reset();
     }
-    if app.ui.tool == Tool::ConvertPoint && selection.shown.as_ref().is_some_and(Vec::is_empty) && hide_convert_anchors(app, target) {
-        return true;
+    let mut shown = selection.shown.clone();
+    if app.ui.tool == Tool::ConvertPoint && shown.as_ref().is_some_and(Vec::is_empty) {
+        if hide_convert_anchors(app, target) {
+            return true;
+        }
+        // A shape layer whose anchors cannot be hidden (several layers selected) keeps them drawn, so its next drag
+        // converts as it did before the click.
+        if matches!(target, Some(PathRef::Layer(_))) {
+            shown = None;
+        }
     }
     if super::owns(app.ui.tool)
         && let Some(PathRef::Layer(id)) = target
@@ -454,7 +462,7 @@ fn select(app: &mut PhotocraftApp, selection: &PathSelection) -> bool {
         target,
         anchors,
         segment: selection.segment.map(|k| [k.subpath, k.knot]),
-        shown: selection.shown.clone(),
+        shown,
         owner,
         editing,
         editing_mods,

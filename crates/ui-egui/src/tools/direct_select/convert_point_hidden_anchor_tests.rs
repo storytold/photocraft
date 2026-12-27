@@ -86,3 +86,21 @@ fn the_first_drag_on_a_shape_layer_moves_its_corner_and_the_next_converts() {
     assert_eq!(added(&mut app, |a| drag(a, from, to, Modifiers::NONE)), ["Change Anchor Point"]);
     assert!(knot(&app, path, corner).1, "a drawn anchor converts");
 }
+
+/// With several shape layers selected a drag converts (#33381), also after a click on empty canvas: the click hides
+/// nothing there.
+#[test]
+fn with_two_shape_layers_selected_an_empty_click_leaves_the_next_drag_converting() {
+    let (mut app, upper) = setup(Tool::ConvertPoint);
+    let lower = app.run("shape.create", json!({"kind": "rect", "rect": [450, 300, 200, 100]})).unwrap()["layer"].as_u64().unwrap();
+    app.run("layer.select", json!({"layers": [upper, lower]})).unwrap();
+    let active = app.session.active().unwrap().active_layer.unwrap().0;
+    let (from, to) = if active == upper { ([450.0, 100.0], [490.0, 70.0]) } else { ([450.0, 300.0], [490.0, 270.0]) };
+    let path = PathRef::Layer(active);
+    let corner = (0..4).find(|&k| knot(&app, path, k).0.anchor == photocraft_geom::Point::new(from[0], from[1])).unwrap();
+
+    assert!(added(&mut app, |a| click(a, EMPTY, Modifiers::NONE)).is_empty(), "no History step");
+    assert!(anchors_drawn(&app, path), "the click hides no anchors");
+    assert_eq!(added(&mut app, |a| drag(a, from, to, Modifiers::NONE)), ["Change Anchor Point"]);
+    assert!(knot(&app, path, corner).1, "the drag pulled the handles out");
+}
