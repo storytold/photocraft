@@ -24,7 +24,7 @@ use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::magnetic_lasso_ui::{self, PcEdges};
-use crate::state::Tool;
+use crate::state::{MarqueeOptions, Tool};
 
 /// The snap targets of the selection tools, as in the reference application: a drawn rectangle or ellipse marquee's
 /// corners snap to guides, the grid and the document's centre, but not to other layers' edges and centres or the canvas
@@ -547,17 +547,6 @@ fn marquee_tool(kind: MarqueeKind) -> Tool {
     }
 }
 
-/// The options bar's Style, Width and Height as the marquee's constraint.
-fn constraint(app: &PhotocraftApp) -> Constraint {
-    let o = &app.ui.tool_options;
-    let (w, h) = (f64::from(o.marquee_width), f64::from(o.marquee_height));
-    match o.marquee_style.as_str() {
-        "fixedRatio" => Constraint::Ratio(w, h),
-        "fixedSize" => Constraint::Size(w, h),
-        _ => Constraint::Free,
-    }
-}
-
 /// The selection family's tool for this pass. Before each run the options bar's operation and style are set on the
 /// tools.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, host: CanvasHost) -> FamilyTool<'a> {
@@ -571,7 +560,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
             PcSelection::of(app),
             tool,
             crate::tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true),
-            constraint(app),
+            app.ui.tool_options.marquee(tool).map_or(Constraint::Free, MarqueeOptions::constraint),
             app.current_zoom(),
             app.session.documents().get(host.idx).map(|state| (state.doc.id, host.window)),
         )
@@ -939,7 +928,7 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
     let r = |v: f64| v.round() as i64;
     match shape {
         SelectionShape::Rectangle(rect) | SelectionShape::Ellipse(rect) => {
-            let rect = if tool == Tool::RectMarquee && app.ui.tool_options.marquee_style == "fixedSize" {
+            let rect = if tool == Tool::RectMarquee && app.ui.tool_options.rect_marquee.style == "fixedSize" {
                 app.session.active().map_or(rect, |st| inside_canvas(rect, st.doc.size.width, st.doc.size.height))
             } else {
                 rect
