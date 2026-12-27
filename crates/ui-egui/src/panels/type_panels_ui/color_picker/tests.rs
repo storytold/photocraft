@@ -193,9 +193,9 @@ fn an_invalidated_character_style_picker_never_redirects() {
 #[test]
 fn inherited_colors_and_invalid_open_requests_are_atomic() {
     let (mut app, _) = fixture(Kind::Character, 8);
-    let inherited = app.run("type.characterStyle.new", json!({"fromSelection":false})).unwrap()["id"].as_u64().unwrap() as u32;
+    let inherited = app.run("type.paragraphStyle.new", json!({"fromSelection":false})).unwrap()["id"].as_u64().unwrap() as u32;
     let panels = app.ui.type_panels.clone();
-    for (kind, id) in [(Kind::Character, 0), (Kind::Character, u32::MAX), (Kind::Character, inherited), (Kind::Paragraph, 0)] {
+    for (kind, id) in [(Kind::Character, 0), (Kind::Character, u32::MAX), (Kind::Paragraph, inherited), (Kind::Paragraph, 0)] {
         assert!(open(&mut app, kind, id).is_err());
         assert_eq!(app.ui.type_panels, panels);
         assert!(app.framework.dialogs.stack().is_empty());

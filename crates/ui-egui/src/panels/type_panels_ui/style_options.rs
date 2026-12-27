@@ -9,6 +9,7 @@ use craft::text::ui::character::{
 };
 use craft::theme::Rgba;
 use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
+use photocraft_doc::text_styles::StyleAttrs;
 use serde_json::{Value, json};
 
 use super::{color_picker, run};
@@ -56,8 +57,29 @@ pub(crate) fn attribute_key(attribute: StyleAttribute) -> &'static str {
         StyleAttribute::SpaceBefore => "space_before_pt",
         StyleAttribute::SpaceAfter => "space_after_pt",
         StyleAttribute::Hyphenate => "hyphenate",
+        StyleAttribute::Kerning => "kerning",
+        StyleAttribute::Case => "caps",
+        StyleAttribute::Position => "baseline",
+        StyleAttribute::UprightRoman => "rotate_roman",
+        StyleAttribute::VerticalScale => "vertical_scale",
+        StyleAttribute::HorizontalScale => "horizontal_scale",
+        StyleAttribute::Language => "language",
         _ => "",
     }
+}
+
+/// The keys an attribute can store beside [`attribute_key`]: unsetting it clears them too.
+fn further_keys(attribute: StyleAttribute) -> &'static [&'static str] {
+    match attribute {
+        StyleAttribute::Font => &["font_style", "postscript_name", "weight", "italic"],
+        StyleAttribute::Kerning => &["kern"],
+        _ => &[],
+    }
+}
+
+/// Whether `attrs` define a font or a style of one, so that a font style can be shown for them.
+pub(super) fn sets_face(attrs: &StyleAttrs) -> bool {
+    std::iter::once(&attribute_key(StyleAttribute::Font)).chain(further_keys(StyleAttribute::Font)).any(|key| attrs.contains_key(*key))
 }
 
 fn is_paragraph_attribute(attribute: StyleAttribute) -> bool {
@@ -142,6 +164,7 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     });
     values.underline = Some(style.underline);
     values.strikethrough = Some(style.strikethrough);
+    values.upright_roman = Some(!style.rotate_roman);
     values.opentype = opentype;
     values.language = style.language.clone();
     values.digits = Some(digit_name(style.digits).to_string());
@@ -205,6 +228,24 @@ pub(crate) fn paragraph_values(style: &ParagraphStyle) -> ParagraphValues {
     values
 }
 
+/// The engine's name of a case; a later one it has no name for is Normal, the default.
+fn caps_name(caps: Caps) -> &'static str {
+    match caps {
+        Caps::AllCaps => "AllCaps",
+        Caps::SmallCaps => "SmallCaps",
+        _ => "Normal",
+    }
+}
+
+/// The engine's name of a position; a later one it has no name for is Normal, the default.
+fn position_name(position: BaselinePosition) -> &'static str {
+    match position {
+        BaselinePosition::Superscript => "Superscript",
+        BaselinePosition::Subscript => "Subscript",
+        _ => "Normal",
+    }
+}
+
 /// The attributes one field change sets, in the engine's keys; `None` for a change the rows do not offer.
 fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
     Some(match change {
@@ -216,10 +257,17 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
             CharacterChange::Leading(Leading::Fixed(v)) => json!({ "leading_pt": v }),
             CharacterChange::Tracking(v) => json!({ "tracking": v }),
             CharacterChange::BaselineShift(v) => json!({ "baseline_shift_pt": v }),
+            // The model's own fields, a share of 1: the panel's key `verticalScale` ignores 0 %.
+            CharacterChange::VerticalScale(v) => json!({ "vertical_scale": f64::from(*v) / 100.0 }),
+            CharacterChange::HorizontalScale(v) => json!({ "horizontal_scale": f64::from(*v) / 100.0 }),
+            CharacterChange::Language(tag) => json!({ "language": tag }),
             CharacterChange::FauxBold(v) => json!({ "faux_bold": v }),
             CharacterChange::FauxItalic(v) => json!({ "faux_italic": v }),
             CharacterChange::Underline(v) => json!({ "underline": v }),
             CharacterChange::Strikethrough(v) => json!({ "strikethrough": v }),
+            CharacterChange::Caps(caps) => json!({ "caps": caps_name(*caps) }),
+            CharacterChange::Position(position) => json!({ "baseline": position_name(*position) }),
+            CharacterChange::UprightRoman(upright) => json!({ "rotate_roman": !upright }),
             _ => return None,
         },
         StyleOptionsChange::Paragraph(p) => match p {
@@ -269,16 +317,20 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
                 return None;
             }
             Some(Edit::Set(if *on {
-                let value = resolved(style, paragraph, *attribute)[key].clone();
-                json!({ "attrs": { key: value } })
+                let resolved = resolved(style, paragraph, *attribute);
+                json!({ "attrs": { key: resolved[key] } })
             } else {
-                let mut clear = vec![key];
-                if *attribute == StyleAttribute::Font {
-                    clear.extend(["font_style", "postscript_name", "weight", "italic"]);
-                }
+                let clear: Vec<&str> = std::iter::once(key).chain(further_keys(*attribute).iter().copied()).collect();
                 json!({ "clear": clear })
             }))
         }
+        // The command stores a number as `kerning` and `kern`. Metrics and Optical add `kern` to the pairs, so they store
+        // 0: without it the number of a paragraph style below would still space the text.
+        StyleOptionsChange::Character(CharacterChange::Kerning(kerning)) => Some(Edit::Set(match kerning {
+            Kerning::Manual(value) => json!({ "attrs": { "kerning": value } }),
+            Kerning::Optical => json!({ "attrs": { "kerning": "Optical", "kern": 0.0 } }),
+            _ => json!({ "attrs": { "kerning": "Metrics", "kern": 0.0 } }),
+        })),
         other => change_attrs(other).map(|attrs| Edit::Set(json!({ "attrs": attrs }))),
     }
 }
@@ -298,9 +350,14 @@ pub(super) fn option_values(style: &Value, paragraph: bool, rows: &[StyleAttribu
         .copied()
         .filter(|a| {
             let attrs = if is_paragraph_attribute(*a) { para_attrs } else { char_attrs };
-            attrs.get(attribute_key(*a)).is_some()
+            // The further keys of a font do not make its row set; a lone `kern` does, so that emptying it replaces it.
+            attrs.get(attribute_key(*a)).is_some() || (*a == StyleAttribute::Kerning && attrs.get("kern").is_some())
         })
         .collect();
+    // The check is off until the style sets the alignment, although its text stands upright by default.
+    if !values.includes(StyleAttribute::UprightRoman) {
+        values.character.upright_roman = Some(false);
+    }
     (values, char_style)
 }
 

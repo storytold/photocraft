@@ -66,15 +66,20 @@ pub(crate) struct Preview {
 }
 
 fn color(doc: &Document, kind: Kind, id: u32) -> Result<Color, String> {
-    color_of(if kind.paragraph() {
-        &doc.text_styles.para_style(id).ok_or("no such paragraph style")?.char_attrs
+    if kind.paragraph() {
+        color_of(&doc.text_styles.para_style(id).ok_or("no such paragraph style")?.char_attrs)
     } else {
-        &doc.text_styles.char_style(id).ok_or("no such character style")?.attrs
-    })
+        character_color(&doc.text_styles.char_style(id).ok_or("no such character style")?.attrs)
+    }
 }
 
 fn color_of(attrs: &StyleAttrs) -> Result<Color, String> {
     serde_json::from_value(attrs.get("color").cloned().ok_or("enable the style's Color attribute first")?).map_err(|_| "invalid text style color".into())
+}
+
+/// The colour the picker of a character style starts from: white for a style that sets none (#28095).
+fn character_color(attrs: &StyleAttrs) -> Result<Color, String> {
+    if attrs.contains_key("color") { color_of(attrs) } else { Ok(Color::WHITE) }
 }
 
 /// The open options dialog of character style `id` of the document `document`.
@@ -83,7 +88,7 @@ fn options_of(app: &PhotocraftApp, document: DocId, id: u32) -> Option<&Characte
 }
 
 /// Whether the target still names what it was opened on: the same document and revision, the same style open in
-/// Style Options (a paragraph style's on the front tab of its panel), and the style still has a colour.
+/// Style Options (a paragraph style's on the front tab of its panel), and a paragraph style still has a colour.
 fn valid(app: &PhotocraftApp, t: &Target) -> bool {
     let Some(st) = app.session.active() else { return false };
     st.doc.id == t.document
@@ -91,7 +96,7 @@ fn valid(app: &PhotocraftApp, t: &Target) -> bool {
         && if t.kind.paragraph() {
             app.ui.type_panels.options == Some((true, t.id)) && panel_docking::is_front(app, t.kind.panel()) && color(&st.doc, t.kind, t.id).is_ok()
         } else {
-            options_of(app, t.document, t.id).is_some_and(|open| color_of(open.attrs()).is_ok())
+            options_of(app, t.document, t.id).is_some_and(|open| character_color(open.attrs()).is_ok())
         }
 }
 
@@ -103,7 +108,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<Dialo
     if options.is_none() && app.dialog_open() {
         return Err("close the current dialog before opening a text style color picker".into());
     }
-    let original = options.map_or_else(|| color(&st.doc, kind, id), |open| color_of(open.attrs()))?;
+    let original = options.map_or_else(|| color(&st.doc, kind, id), |open| character_color(open.attrs()))?;
     let rgb = original.to_rgb();
     if !rgb.iter().all(|v| v.is_finite()) {
         return Err("invalid text style color".into());
@@ -198,6 +203,10 @@ fn shown(app: &PhotocraftApp) -> Option<(DocId, bool, Value)> {
     match (pending, picked) {
         (Some((document, paragraph, mut params)), Some((_, picked))) => {
             params["attrs"]["color"] = picked["attrs"]["color"].clone();
+            // The command clears after it sets, so a colour the pending style dropped would hide the picked one.
+            if let Some(clear) = params["clear"].as_array_mut() {
+                clear.retain(|key| key != "color");
+            }
             Some((document, paragraph, params))
         }
         (None, Some((t, params))) => Some((t.document, t.kind.paragraph(), params)),

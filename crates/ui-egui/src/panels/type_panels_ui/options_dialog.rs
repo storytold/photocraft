@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::color_picker;
-use super::style_options::{Edit, edit_of, option_values};
+use super::style_options::{Edit, edit_of, option_values, sets_face};
 use crate::PhotocraftApp;
 use crate::type_tool::FontSourceState;
 
@@ -61,17 +61,34 @@ impl Page {
                 StyleAttribute::Font,
                 StyleAttribute::Size,
                 StyleAttribute::Leading,
+                StyleAttribute::Kerning,
                 StyleAttribute::Tracking,
+                StyleAttribute::Case,
+                StyleAttribute::Position,
                 StyleAttribute::Color,
+                StyleAttribute::Strikethrough,
+                StyleAttribute::Underline,
                 StyleAttribute::FauxBold,
                 StyleAttribute::FauxItalic,
-                StyleAttribute::Underline,
-                StyleAttribute::Strikethrough,
+                StyleAttribute::UprightRoman,
             ],
-            Page::Advanced => &[StyleAttribute::BaselineShift],
+            Page::Advanced => &[StyleAttribute::VerticalScale, StyleAttribute::HorizontalScale, StyleAttribute::BaselineShift, StyleAttribute::Language],
             Page::OpenType => &[],
         }
     }
+}
+
+/// The choices of `page`'s Language row, none for a page without one: the Character panel's, then the language the
+/// style holds, by its tag, when a command or a file set one that is not among them.
+fn languages(page: Page, held: Option<&str>) -> Vec<(String, String)> {
+    if !page.rows().contains(&StyleAttribute::Language) {
+        return Vec::new();
+    }
+    let mut entries = crate::type_tool::language_entries();
+    if let Some(tag) = held.filter(|tag| !tag.is_empty() && !entries.iter().any(|(listed, _)| listed == tag)) {
+        entries.push((tag.to_owned(), tag.to_owned()));
+    }
+    entries
 }
 
 /// The page list's rows.
@@ -248,7 +265,7 @@ impl StackDialog for CharacterStyleOptions {
             .shaped(|dialog| {
                 dialog.id(dialog_id(KEY)).resizable(true).overlay(|overlay| {
                     // design: allow[literal-size/vec2](Character Style Options' opening and minimum sizes in points: every page fits)
-                    overlay.size(egui::vec2(760.0, 480.0)).min_size(egui::vec2(640.0, 480.0))
+                    overlay.size(egui::vec2(760.0, 540.0)).min_size(egui::vec2(640.0, 540.0))
                 })
             })
             .show(ui, |ui, _, pending| {
@@ -265,11 +282,18 @@ impl StackDialog for CharacterStyleOptions {
                         |row| ListRow::new(row.title()),
                         |ui| {
                             let entry = entry(styles, pending);
-                            let (values, char_style) = option_values(&entry, false, shown_page.rows());
+                            let (mut values, char_style) = option_values(&entry, false, shown_page.rows());
+                            if !sets_face(&pending.attrs) {
+                                values.character.style = None;
+                            }
                             let (families, faces) =
                                 (crate::type_tool::families_unless_scanning(), crate::type_tool::styles_unless_scanning(&char_style.font_family));
-                            let mut editor =
-                                TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces).unit(*unit).page(shown_page.title());
+                            let languages = languages(shown_page, pending.attrs.get("language").and_then(Value::as_str));
+                            let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces)
+                                .unit(*unit)
+                                .page(shown_page.title())
+                                .languages(&languages)
+                                .blank_unset();
                             if let Some(fonts) = fonts.as_mut() {
                                 editor = editor.font_picker(fonts.source());
                             }
