@@ -420,6 +420,11 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
         s.shared_step = shared;
         return Some(Err(e));
     }
+    // The rasterizing ends its step (`compound`), so later edits can't join it: the filter does.
+    let joined = s.shared_step.clone();
+    if one_step && let Some(state) = s.active_mut() {
+        state.coalesce = joined;
+    }
     let rasterized = s.active().map(|state| state.doc.clone());
     let result = s.dispatch(id, params, background);
     s.shared_step = shared;
