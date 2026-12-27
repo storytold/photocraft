@@ -193,6 +193,13 @@ fn hdr_merge_from_synthetic_exposures() {
     assert!(r["stops"].as_f64().unwrap() > 7.0, "{r}");
     let out = r["document"].as_u64().unwrap() as usize;
     s.close(out);
+    // A dark ghost base must not give an EXIF merge the manual bracket's contrast curve (#14021).
+    let r = s.execute("file.automate.mergeToHdrPro", json!({"useOpenDocuments": true, "mode": "32", "ghostBase": 0})).unwrap();
+    assert_eq!(r["exposureSource"], "exif");
+    let l = s.active().unwrap().doc.layers[0].surface().unwrap();
+    let ratio = f64::from(l.rgba(80, 30)[1]) / f64::from(l.rgba(20, 30)[1]);
+    assert!((ratio / expect).ln().abs() < 0.3, "{ratio} vs {expect}");
+    s.close(r["document"].as_u64().unwrap() as usize);
     // 8-bit tone-mapped output with explicit EVs, by the methods no other test merges with.
     for method in ["highlightCompression", "equalizeHistogram"] {
         let r = s
