@@ -585,10 +585,10 @@ impl RedoView {
             Self::ExitQuickMask => {
                 let ink = v.before_quick_mask.take();
                 let every_ink = std::mem::take(&mut v.all_inks_before_quick_mask);
+                // Its index is checked once redo is done: a later step of the same row can still move it.
                 if let Some(ink) = ink
                     && v.target == ChannelTarget::Composite
                     && doc.mode == ColorMode::Multichannel
-                    && matches!(ink, ChannelTarget::Alpha(i) if i < doc.channels.len())
                 {
                     v.target = ink;
                     v.all_inks = every_ink;
