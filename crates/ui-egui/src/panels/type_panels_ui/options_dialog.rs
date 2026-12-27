@@ -11,13 +11,14 @@ use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{
-    ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, PromptChoice, StackDialog, StandardPrompt, dialog_id,
+    Alert, ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, PromptChoice, StackDialog, StandardPrompt, dialog_id,
 };
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{FormDialog, SectionList};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Env, Label};
+use craft::ui::text::RangeAlert;
 use photocraft_doc::text_styles::{CharacterStyleDef, StyleAttrs};
 use photocraft_doc::{DocId, TextStyles};
 use photocraft_engine::type_styles_cmds::{StyleNameFault, check_character_style_name, edited_styles};
@@ -61,12 +62,16 @@ impl Page {
                 StyleAttribute::Font,
                 StyleAttribute::Size,
                 StyleAttribute::Leading,
+                StyleAttribute::Kerning,
                 StyleAttribute::Tracking,
+                StyleAttribute::Case,
+                StyleAttribute::Position,
                 StyleAttribute::Color,
                 StyleAttribute::FauxBold,
                 StyleAttribute::FauxItalic,
                 StyleAttribute::Underline,
                 StyleAttribute::Strikethrough,
+                StyleAttribute::UprightRoman,
             ],
             Page::Advanced => &[StyleAttribute::BaselineShift],
             Page::OpenType => &[],
@@ -139,6 +144,10 @@ pub(crate) struct CharacterStyleOptions {
     fonts: Option<FontSourceState>,
     /// The Color row's swatch was pressed, until [`take`] opens the picker.
     pick_color: bool,
+    /// The number typed outside its range in this pass, until [`take`] opens its alert.
+    out_of_range: Option<(RangeAlert, Env)>,
+    /// The size's entry that was no number in this pass, until [`take`] opens its alert.
+    invalid_size: Option<(RangeAlert, Env)>,
     /// Why the last edit was refused, until [`take`] shows it in the status line.
     refusal: Option<String>,
     /// OK waits here for [`take`] to run the command, so a command that fails leaves the dialog open with its edits.
@@ -237,7 +246,7 @@ impl StackDialog for CharacterStyleOptions {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
-        let CharacterStyleOptions { styles, opening, pending, page, preview, unit, fonts, pick_color, refusal, held, .. } = self;
+        let CharacterStyleOptions { styles, opening, pending, page, preview, unit, fonts, pick_color, out_of_range, invalid_size, refusal, held, .. } = self;
         let title = Label::from(tl!("Character Style Options"));
         let shown = FormDialog::new(title.clone(), Bind::bound(pending))
             .opening(opening.clone())
@@ -248,7 +257,7 @@ impl StackDialog for CharacterStyleOptions {
             .shaped(|dialog| {
                 dialog.id(dialog_id(KEY)).resizable(true).overlay(|overlay| {
                     // design: allow[literal-size/vec2](Character Style Options' opening and minimum sizes in points: every page fits)
-                    overlay.size(egui::vec2(760.0, 480.0)).min_size(egui::vec2(640.0, 480.0))
+                    overlay.size(egui::vec2(760.0, 540.0)).min_size(egui::vec2(640.0, 540.0))
                 })
             })
             .show(ui, |ui, _, pending| {
@@ -268,13 +277,21 @@ impl StackDialog for CharacterStyleOptions {
                             let (values, char_style) = option_values(&entry, false, shown_page.rows());
                             let (families, faces) =
                                 (crate::type_tool::families_unless_scanning(), crate::type_tool::styles_unless_scanning(&char_style.font_family));
-                            let mut editor =
-                                TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces).unit(*unit).page(shown_page.title());
+                            let mut editor = TextStyleOptions::new(title.clone(), &values, shown_page.rows(), &families, &faces)
+                                .unit(*unit)
+                                .page(shown_page.title())
+                                .checked_entries();
                             if let Some(fonts) = fonts.as_mut() {
                                 editor = editor.font_picker(fonts.source());
                             }
                             let mut out = editor.show(ui);
                             *pick_color |= out.requests.take_color().is_some();
+                            if let Some(range) = out.out_of_range.take() {
+                                *out_of_range = Some((range, Env::of(ui)));
+                            }
+                            if let Some(range) = out.invalid_size.take() {
+                                *invalid_size = Some((range, Env::of(ui)));
+                            }
                             for event in &out.edits {
                                 if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
                                     edits.extend(edit_of(&entry, false, after));
@@ -418,6 +435,8 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
         unit: crate::type_tool::doc_unit(app),
         fonts: None,
         pick_color: false,
+        out_of_range: None,
+        invalid_size: None,
         refusal: None,
         held: HeldAnswer::new(),
         name_refused: None,
@@ -465,17 +484,26 @@ pub(crate) fn abandon(app: &mut PhotocraftApp) {
     take(app, &ctx);
 }
 
-/// Stores what the pass changed in the font picker, opens the colour picker the Color row asked for and runs the
-/// command of a held OK: the dialog closes once it succeeded and shows why it failed otherwise. A name
-/// the document can't take gets its message instead.
+/// Stores what the pass changed in the font picker, opens the alerts of the entries the pass committed and the colour
+/// picker the Color row asked for, and runs the command of a held OK: the dialog closes once it succeeded and shows why
+/// it failed otherwise. A name the document can't take gets its message instead.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {
         let (style, fonts, refusal) = (open.style(), open.fonts.take(), open.refusal.take());
         let pick_color = std::mem::take(&mut open.pick_color);
+        let (out_of_range, invalid_size) = (open.out_of_range.take(), open.invalid_size.take());
         if let Some(fonts) = fonts {
             crate::type_tool::finish_font_state(app, fonts);
         }
+        // Before the alerts: the picker opens only while the options are the top dialog.
         let picker = if pick_color { color_picker::open(app, color_picker::Kind::Character, style).err() } else { None };
+        let title = Label::from(tl!("Character Style Options"));
+        if let Some((range, env)) = out_of_range {
+            crate::dialogs::alerts::show(app, Alert::range(title.clone(), &range, &env));
+        }
+        if let Some((range, env)) = invalid_size {
+            crate::dialogs::alerts::show(app, Alert::restored(title, &range, &env));
+        }
         if let Some(error) = refusal.or(picker) {
             show_error(app, error);
         }

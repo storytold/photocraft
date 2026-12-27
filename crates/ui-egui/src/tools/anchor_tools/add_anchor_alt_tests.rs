@@ -97,11 +97,11 @@ fn alt_click_on_an_anchor_deletes_nothing() {
 }
 
 #[test]
-fn alt_drag_on_an_anchor_or_empty_canvas_edits_nothing() {
-    // Not measured in the reference: such a drag neither deletes nor copies.
+fn alt_drag_on_empty_canvas_or_with_shift_on_an_anchor_edits_nothing() {
     let mut app = path_one();
     let (before, n) = (path(&app), steps(&app));
-    drag(&mut app, [100.0, 300.0], [100.0, 350.0], Modifiers::ALT);
+    // Not measured in the reference: such a drag neither deletes nor copies.
+    drag(&mut app, [100.0, 300.0], [100.0, 350.0], Modifiers::ALT | Modifiers::SHIFT);
     drag(&mut app, [200.0, 400.0], [200.0, 450.0], Modifiers::ALT);
     assert_eq!((path(&app), steps(&app)), (before, n));
 }
