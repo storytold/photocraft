@@ -96,6 +96,38 @@ pub fn capture_states(doc: &Document) -> Vec<CompLayerState> {
         .collect()
 }
 
+/// Whether `now` equals what `comp` records, for the properties it restores.
+pub fn comp_matches(comp: &LayerComp, now: &[CompLayerState]) -> bool {
+    let saved: std::collections::HashMap<_, _> = comp.states.iter().map(|st| (st.layer, st)).collect();
+    now.len() == saved.len()
+        && now.iter().all(|live| {
+            saved.get(&live.layer).is_some_and(|saved| {
+                (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
+                    && (!comp.apply_position || saved.position.is_none() || saved.position == live.position)
+                    && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance)
+            })
+        })
+}
+
+/// Whether `comp` restores and records, for each layer, every property `states` holds among those
+/// selected (visibility, position, appearance).
+pub fn records_what(comp: &LayerComp, [visibility, position, appearance]: [bool; 3], states: &[CompLayerState]) -> bool {
+    states.iter().all(|held| {
+        let Some(own) = comp.state(held.layer) else { return false };
+        (!visibility || held.visible.is_none() || (comp.apply_visibility && own.visible.is_some()))
+            && (!position || held.position.is_none() || (comp.apply_position && own.position.is_some()))
+            && (!appearance || held.appearance.is_none() || (comp.apply_appearance && own.appearance.is_some()))
+    })
+}
+
+/// Whether `marked`, a comp that took the marker without being applied, may stand for the live
+/// layout `now` in place of `source`, the comp the layers came from: it matches `now` and restores
+/// and records every property `source` does. Apply and the PSD writer both decide this way.
+pub fn stands_in_for(marked: Option<&LayerComp>, source: &LayerComp, now: &[CompLayerState]) -> bool {
+    let restored = [source.apply_visibility, source.apply_position, source.apply_appearance];
+    marked.is_some_and(|comp| comp_matches(comp, now) && records_what(comp, restored, &source.states))
+}
+
 /// A fresh comp id, unique among `doc`'s comps (never 0).
 pub fn next_comp_id(doc: &Document) -> u32 {
     // Photoshop uses large pseudo-random ids; any unique non-zero value round-trips.
