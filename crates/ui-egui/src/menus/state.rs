@@ -306,7 +306,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         return true;
     }
     // Pattern Preview is greyed in a document with artboards (#32399). While it is on it can still be turned off there.
-    if id == "view.patternPreview" && !app.ui.view.pattern_preview && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
+    if id == "view.patternPreview" && !crate::view_cmds::pattern_preview_on(app) && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
         return false;
     }
     // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
