@@ -789,20 +789,16 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, ctx: &egui::Context, layer: La
 const MAX_RAW_REREAD_BYTES: u64 = 2 << 30;
 
 /// The bytes of the regular file at `path`, at most [`MAX_RAW_REREAD_BYTES`]: the opened handle
-/// must be a regular file, so a pathname swapped for a never-ending device is refused, and reading
-/// stops one byte past the cap.
+/// must be a regular file, so a pathname swapped for a pipe or a never-ending device is refused without
+/// waiting for it, and reading stops one byte past the cap.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_raw_file(path: &str) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, ErrorKind, Read};
-    let file = std::fs::File::open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
-    }
-    if metadata.len() > MAX_RAW_REREAD_BYTES {
+    let (file, len) = photocraft_format::read::open_regular_file(std::path::Path::new(path))?;
+    if len > MAX_RAW_REREAD_BYTES {
         return Err(Error::new(ErrorKind::InvalidData, "file is too large"));
     }
-    let expected = usize::try_from(metadata.len()).map_err(|_| Error::new(ErrorKind::InvalidData, "file is too large"))?;
+    let expected = usize::try_from(len).map_err(|_| Error::new(ErrorKind::InvalidData, "file is too large"))?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(expected).map_err(|_| Error::new(ErrorKind::OutOfMemory, "cannot reserve RAW read buffer"))?;
     file.take(MAX_RAW_REREAD_BYTES + 1).read_to_end(&mut bytes)?;

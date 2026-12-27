@@ -1116,6 +1116,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     let moved = (!trashed.is_empty()).then(|| crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]));
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog.
     let mut unsaved = false;
+    let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
     for (raw, p, edited, opened) in raws.iter().filter(|(raw, p, edited, _)| !to_store(raw, p, *edited) && kept.iter().any(|k| k.document == raw.document)) {
         // What is at its path is another photograph now: this one's settings are not written beside it.
         let another = another_file_there(raw);
@@ -1132,9 +1133,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     if unsaved {
         app.ui.status = tl!("Some settings could not be saved; the raws stay open").to_string();
         app.ui.status_error = true;
-        if let Some(moved) = moved {
-            app.ui.status = format!("{}; {moved}", app.ui.status);
-        }
+        app.ui.status = std::iter::once(std::mem::take(&mut app.ui.status)).chain(moved).chain(refused).collect::<Vec<_>>().join("; ");
         // A raw already in the trash must not be offered to it again.
         let stayed = |m: &RawOpen| kept.iter().any(|k| k.document == m.document);
         app.raw_after_open.marked.extend(earlier.iter().filter(|m| stayed(m)).cloned());
@@ -1143,7 +1142,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         if !gone.is_empty() {
             reopen_without(app, raw, settings, original, &gone);
         }
-        return json!({"done": false, "saved": saved, "trashed": trashed});
+        return json!({"done": false, "saved": saved, "trashed": trashed, "notTrashed": not_trashed});
     }
     app.ui.status = if !saved.is_empty() {
         crate::i18n::fmt(tl!("Saved RAW Develop settings to {file}"), &[("file", &saved.join(", "))])
@@ -1170,7 +1169,6 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         app.ui.status = std::iter::once(std::mem::take(&mut app.ui.status)).chain(refused).collect::<Vec<_>>().join("; ");
         app.ui.status_error = true;
     }
-    let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
     // The marks on the tiles this request closed go with the earlier ones.
     if automation {
         report_dropped_marks(app, kept.clone(), Dropped::Automation);

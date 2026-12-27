@@ -345,7 +345,7 @@ impl OpenedFile {
     /// The file `path` leads to now and what it holds; `None` when that is not a regular file, can't be read or changes
     /// while it is read.
     pub fn at(path: &std::path::Path) -> Option<Self> {
-        let (identity, content) = Self::digest(path).ok()??;
+        let (identity, content) = Self::digest(path, u64::MAX).ok()??;
         Some(Self { identity, content })
     }
 
@@ -359,21 +359,24 @@ impl OpenedFile {
             return Ok(true);
         }
         let may_be = now == self.identity || self.identity.only_change_time_differs(&now);
-        Ok(may_be && Self::digest(path)?.is_some_and(|(read, content)| read == now && content == self.content))
+        Ok(may_be && Self::digest(path, self.identity.len)?.is_some_and(|(read, content)| read == now && content == self.content))
     }
 
-    /// The identity and content of the file `path` leads to, both from one handle; `None` when it changes meanwhile.
-    fn digest(path: &std::path::Path) -> std::io::Result<Option<(FileIdentity, ContentDigest)>> {
-        // Not opened when it is a pipe or a device, which might never end.
-        if !std::fs::metadata(path)?.is_file() {
+    /// The identity and content of the file `path` leads to, both from one handle; `None` when it changes meanwhile or is
+    /// longer than `max` bytes, which are the most that are read.
+    fn digest(path: &std::path::Path, max: u64) -> std::io::Result<Option<(FileIdentity, ContentDigest)>> {
+        // Refused by the opened handle, without waiting, when it is a pipe or a device, which might never end.
+        let (file, len) = photocraft_format::read::open_regular_file(path)?;
+        if len > max {
             return Ok(None);
         }
-        let mut file = std::fs::File::open(path)?;
+        // One that grows meanwhile is another one by its identity below.
+        let mut bytes = std::io::Read::take(&file, max);
         let identity = FileIdentity::of_handle(&file)?;
         let mut hasher = blake3::Hasher::new();
         let mut chunk = vec![0; 1 << 16];
         loop {
-            match std::io::Read::read(&mut file, &mut chunk) {
+            match std::io::Read::read(&mut bytes, &mut chunk) {
                 Ok(0) => break,
                 Ok(read) => hasher.update(chunk.get(..read).unwrap_or_default()),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -1928,6 +1931,20 @@ mod tests {
         }
         std::fs::remove_file(&path).unwrap();
         assert!(opened.is_at(&path).is_err());
+    }
+
+    /// A pipe put at the path of a file that was read has no writer: opening it as a file would wait for one.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_at_the_path_is_refused_without_waiting() {
+        let path = std::env::temp_dir().join(format!("photocraft-opened-pipe-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+        let (done, answer) = std::sync::mpsc::channel();
+        let pipe = path.clone();
+        std::thread::spawn(move || done.send(super::OpenedFile::digest(&pipe, u64::MAX).is_err()));
+        assert_eq!(answer.recv_timeout(std::time::Duration::from_secs(60)), Ok(true));
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// The callers that fit several imports into one budget choose their option from this
