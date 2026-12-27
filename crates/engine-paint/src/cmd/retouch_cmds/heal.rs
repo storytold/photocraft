@@ -29,6 +29,17 @@ fn pad_coverage(bounds: Rect, cov: &[f32], m: i32) -> (Rect, Vec<f32>) {
     (g, out)
 }
 
+/// The part of the coverage map of `rect` that lies in `to`.
+fn clip_coverage(rect: Rect, cov: &[f32], to: Rect) -> (Rect, Vec<f32>) {
+    let r = rect.intersect(&to);
+    if r.is_empty() {
+        return (Rect::EMPTY, Vec::new());
+    }
+    let (left, width) = ((r.x0 - rect.x0) as usize, r.width() as usize);
+    let rows = cov.chunks_exact(rect.width() as usize).skip((r.y0 - rect.y0) as usize).take(r.height() as usize);
+    (r, rows.flat_map(|row| row.iter().skip(left).take(width).copied()).collect())
+}
+
 /// Seamless-clone `src` into `dst` over the mask (both regions cover the same rect). The solve runs
 /// only on the mask's bounding box plus a one-pixel Dirichlet ring; the rest is `dst`.
 pub(super) fn heal_region(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool]) -> Region {
@@ -141,6 +152,12 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
         // a seam heals as one patch and goes on wherever it repeats.
         let (bounds, cov) = coverage(CMD, &stroke)?;
         let (g, cov) = pad_coverage(bounds, &cov, 2);
+        // Heal only on the canvas, as Patch and Spot Healing do: the solve then has a free boundary at
+        // the canvas edge, where the empty pixels beyond it pulled the dab towards black (#33229).
+        let (g, cov) = if wrap || replace { (g, cov) } else { clip_coverage(g, &cov, pre.bounds()) };
+        if g.is_empty() {
+            return Ok(Rect::EMPTY);
+        }
         let fmt = source.sample_format(surf);
         // The stroke's source texture: the pattern tile laid at its placement, or the sampled
         // clone read. Both arrive in the sampling format, with a coverage channel for pixels.
@@ -1115,6 +1132,10 @@ mod heal_source_edge_tests;
 #[cfg(test)]
 #[path = "heal_replace_tests.rs"]
 mod heal_replace_tests;
+
+#[cfg(test)]
+#[path = "heal_canvas_edge_tests.rs"]
+mod heal_canvas_edge_tests;
 
 #[cfg(test)]
 #[path = "history_brush_single_layer_source_tests.rs"]

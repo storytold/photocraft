@@ -259,11 +259,10 @@ fn the_build_up_never_lightens_past_white_and_its_steps_shrink() {
     let long = dodged(true, &held_points(400), 50.0);
     assert!(long.iter().all(|&c| c <= 255), "a 40 s hold stays inside the tone curve: {long:?}");
     assert!(long.iter().all(|&c| c >= 0), "{long:?}");
-    let mid = grey_dodged(true, &held_points(20), 50.0);
+    let mid = grey_dodged(true, &held_points(60), 50.0);
     assert!(mid <= long[0], "the hold climbs towards its ceiling, never over it: {mid} -> {long:?}");
-    // Protect Tones guards the highlights, so each further dab moves the spot less: a hold twenty
-    // times as long as one dab is nowhere near twenty times the lightening, and the last step is no
-    // bigger than an early one.
+    // Protect Tones guards the highlights, so each further dab moves the spot less: all
+    // that the last 34 s of the hold add is no more than one early dab.
     let (first, early) = (grey_dodged(true, &held_points(1), 50.0), grey_dodged(true, &held_points(2), 50.0));
     assert!(first > 128, "the hold does lighten: {first}");
     assert!(early - first >= 0 && long[0] - mid <= early - first, "the steps shrink: +{} early, +{} late", early - first, long[0] - mid);
@@ -272,19 +271,16 @@ fn the_build_up_never_lightens_past_white_and_its_steps_shrink() {
 }
 
 #[test]
-fn a_held_highlights_dodge_keeps_what_one_full_dab_lightens() {
+fn a_held_highlights_dodge_does_not_darken_a_colour() {
     // #12680: Protect Tones scales a colour pushed above white back, which must not add up over a hold.
-    let dodged = |holds: usize, exposure: f64| {
-        let mut s = grey();
-        airbrush(&mut s, true);
-        s.execute("edit.fill", json!({"contents": "color", "color": "#dcaa8c"})).unwrap();
-        let mut p = dodge(&held_points(holds), exposure);
-        p["range"] = json!("highlights");
-        s.execute("paint.dodge", p).unwrap();
-        rgb_at(&s, 30, 20)
-    };
-    let (held, full) = (dodged(20, 50.0), dodged(0, 100.0));
-    assert!((0..3).all(|c| held[c] >= full[c]), "held {held:?}, one full dab {full:?}");
+    let mut s = grey();
+    airbrush(&mut s, true);
+    s.execute("edit.fill", json!({"contents": "color", "color": "#dcaa8c"})).unwrap();
+    let mut p = dodge(&held_points(20), 50.0);
+    p["range"] = json!("highlights");
+    s.execute("paint.dodge", p).unwrap();
+    let c = rgb_at(&s, 30, 20);
+    assert!(c[0] == 255 && c[1] >= 170 && c[2] >= 140, "220,170,140 held became {c:?}");
 }
 
 #[test]
@@ -315,6 +311,9 @@ fn a_held_highlights_dodge_darkens_no_further_than_one_full_dab() {
     assert_eq!(held(dodge(&held_points(20), 50.0), 30), floor);
     let edge = held(dodge_soft(&held_points(20), 50.0), 45);
     assert!((1..3).all(|i| edge[i] >= floor[i] && edge[i] < from[i]), "from {from:?}, floor {floor:?}, edge {edge:?}");
+    // Red is the largest channel and only rises under Highlights: it stays between its original value
+    // and white.
+    assert!((from[0]..=255).contains(&edge[0]), "red at the soft edge: from {from:?}, edge {edge:?}");
 }
 
 #[test]

@@ -4,9 +4,10 @@
 //!
 //! Tone curves are our own design, chosen to match the observed behaviour of Photoshop's tools:
 //! the selected range is affected most, pure black and white stay put for Midtones, and
-//! "Protect Tones" follows results measured in the reference ([`dodge_protected`], [`burn_protected`]);
-//! callers move luminance instead ([`dodge_burn_by_luma`]: RGB scaled so hue and saturation are kept,
-//! with gamut compression rather than per-channel clipping) where those results weren't measured.
+//! Protect Tones works on luminance (scaling RGB so hue and saturation are kept, with gamut
+//! compression instead of per-channel clipping) where the reference wasn't measured. Dodge's and
+//! Burn's follow results measured in the reference ([`dodge_protected`], [`burn_protected`]); callers
+//! keep moving luminance ([`dodge_burn_by_luma`]) where those results weren't measured.
 
 use serde::{Deserialize, Serialize};
 
@@ -95,8 +96,9 @@ fn compress_gamut(c: [f32; 3], l: f32) -> [f32; 3] {
 
 /// Dodge (`burn = false`) or Burn one straight-RGB colour with strength `e` (0..1).
 ///
-/// With `protect_tones`, both take their measured curves ([`dodge_protected`], [`burn_protected`]);
-/// otherwise each channel goes through the curve, which for Burn is its own measured one.
+/// With `protect_tones`, Dodge takes its measured curves ([`dodge_protected`]) and Burn its own
+/// ([`burn_protected`]); callers use [`dodge_burn_by_luma`] where those weren't measured. Without
+/// it, each channel goes through the curve, which for Burn is its own measured one.
 pub fn dodge_burn(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect_tones: bool) -> [f32; 3] {
     if e <= 0.0 {
         return c;
@@ -110,8 +112,9 @@ pub fn dodge_burn(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect_ton
 }
 
 /// Protect Tones through luma: the curve is applied to luma and the colour scaled to the new luma
-/// (hue and saturation preserved, gamut-compressed). Used where the Protect Tones curves weren't
-/// measured: 32-bit documents, outside RGB and, for Dodge, single colour channels.
+/// (hue and saturation preserved, gamut-compressed). Used wherever no measured Protect Tones curve of
+/// [`dodge_protected`] or [`burn_protected`] applies: 32-bit documents, other colour modes than RGB,
+/// masks, channels and single colour channels.
 pub fn dodge_burn_by_luma(c: [f32; 3], e: f32, range: ToneRange, burn: bool) -> [f32; 3] {
     if e <= 0.0 {
         return c;
