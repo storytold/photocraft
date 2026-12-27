@@ -52,12 +52,14 @@ pub mod prefs;
 pub mod preset_store;
 pub mod presets;
 pub mod proof_sim;
+pub mod sampler_readout;
 mod scratch;
 #[cfg(not(target_arch = "wasm32"))]
 pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
+mod silent_path;
 mod slots;
 pub mod snap;
 mod state;
@@ -330,6 +332,13 @@ pub struct Session {
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
+    /// The file each embedded smart object's contents were placed from (File › Place Embedded,
+    /// Open as Smart Object), by document and contents (ids can repeat across documents): the folder Edit Contents resolves their relative
+    /// links against (#12239). Session state only. The entry also points at the embedded bytes it was
+    /// recorded for, without keeping them in memory: Edit Contents uses it only while the object
+    /// still holds those very bytes, so Replace Contents, Relink and Convert to Linked end it, and
+    /// Undo of that step (the history holds the bytes) brings it back.
+    pub smart_origins: Vec<state::SmartOrigin>,
     /// Type › Save Default Type Styles: the named character and paragraph styles Load Default Type Styles adds
     /// to a document (#27923). New type does not start from them. Only a set no preset store has: with a store
     /// attached the set is a file (`preset_store::TYPE_STYLES_FILE`, #28284) and this is `None`, unless
@@ -455,6 +464,8 @@ mod box_blur_empty_layer_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
 #[cfg(test)]
+mod diffuse_lock_transparency_tests;
+#[cfg(test)]
 mod displace_map_depth_tests;
 #[cfg(test)]
 mod displace_map_modes_tests;
@@ -467,13 +478,21 @@ mod fill_layer_mode_tests;
 #[cfg(test)]
 mod fill_quick_mask_opacity_rounding_tests;
 #[cfg(test)]
+mod filters_empty_layer_tests;
+#[cfg(test)]
 mod group_layers_starts_open_tests;
 #[cfg(test)]
 mod group_modes_gray_lab16_tests;
 #[cfg(test)]
 mod group_modes_rgb32_lab8_tests;
 #[cfg(test)]
+mod image_assets_default_sizes_tests;
+#[cfg(test)]
+mod image_assets_duplicate_order_tests;
+#[cfg(test)]
 mod image_assets_empty_layer_tests;
+#[cfg(test)]
+mod image_assets_question_mark_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
@@ -483,6 +502,8 @@ mod new_group_open_group_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]
+mod path_blur_no_paths_tests;
+#[cfg(test)]
 mod quick_mask_exit_all_white_tests;
 #[cfg(test)]
 mod quick_mask_history_name_tests;
@@ -490,6 +511,8 @@ mod quick_mask_history_name_tests;
 mod reduce_noise_empty_layer_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
+#[cfg(test)]
+mod vanishing_point_selection_tests;
 
 #[cfg(test)]
 mod crystallize_last_size_tests;
@@ -534,3 +557,8 @@ mod maximum_radius_clamp_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
+
+#[cfg(test)]
+mod place_menu_mode_tests;
+#[cfg(test)]
+mod vector_mask_load_empty_tests;
