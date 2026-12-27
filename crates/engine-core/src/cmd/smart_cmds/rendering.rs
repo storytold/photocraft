@@ -892,20 +892,22 @@ pub(super) fn refresh_or_fail_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) 
 }
 
 pub(crate) fn refresh_modified(doc: &mut Document, id: LayerId) -> Result<bool> {
-    refresh_link(doc, id, true, &JobCtx::new())
+    refresh_link(doc, id, true, None, &JobCtx::new())
 }
 
 pub(super) fn refresh_link_or_fail(doc: &mut Document, id: LayerId, recenter: bool) -> Result<()> {
-    refresh_link_or_fail_in(doc, id, recenter, &JobCtx::new())
+    refresh_link_or_fail_in(doc, id, recenter, None, &JobCtx::new())
 }
 
-pub(super) fn refresh_link_or_fail_in(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -> Result<()> {
-    let refreshed = refresh_link(doc, id, recenter, ctx)?;
+pub(super) fn refresh_link_or_fail_in(doc: &mut Document, id: LayerId, recenter: bool, centre: Option<[f64; 4]>, ctx: &JobCtx) -> Result<()> {
+    let refreshed = refresh_link(doc, id, recenter, centre, ctx)?;
     require_refresh(doc, id, refreshed)
 }
 
-/// Refresh from one authorized snapshot so the new size describes the pixels actually shown.
-fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -> Result<bool> {
+/// Refresh from one authorized snapshot so the new size describes the pixels actually shown. With `centre`, the frame
+/// the replaced contents filled, the placement moves so that the centre of the frame of the pixels drawn here lies where
+/// its centre was: measured and drawn from the same bytes ([`super::contents::centre_on`]).
+fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, centre: Option<[f64; 4]>, ctx: &JobCtx) -> Result<bool> {
     ctx.check()?;
     let mut sm = smart(doc, id)?.clone();
     authorize_filters(&sm)?;
@@ -935,6 +937,10 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     {
         sm.transform.m[4] += (f64::from(old.width) - f64::from(new.width)) / 2.0;
         sm.transform.m[5] += (f64::from(old.height) - f64::from(new.height)) / 2.0;
+    }
+    if let (Some(old), Some(new)) = (centre, frame.filter(|r| !r.is_empty())) {
+        let new = [f64::from(new.x0), f64::from(new.y0), f64::from(new.x1), f64::from(new.y1)];
+        super::contents::centre_on(&mut sm, old, new);
     }
     super::mockup::retry_pending_calibration(doc, &mut sm, ctx, |obj| render_source(doc, obj, ctx, &name, &bytes, is_svg, prepared.as_ref()))?;
     let pixels = render_source(doc, &sm, ctx, &name, &bytes, is_svg, prepared.as_ref())?;

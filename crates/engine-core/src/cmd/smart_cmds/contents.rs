@@ -109,17 +109,20 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             if !keep_psd {
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             }
+            // A linked file is measured by the refresh below, from the bytes it draws, so the centre
+            // and the pixels can't come from two reads of a file that changes in between.
+            let centre_in_refresh = fit == Some(Fit::Centre) && matches!(new, SmartSource::Linked { .. });
             match fit {
-                Some(Fit::Centre) => keep_centre(doc, instance, frame)?,
+                Some(Fit::Centre) if !centre_in_refresh => keep_centre(doc, instance, frame)?,
+                Some(Fit::Centre) | None => {}
                 Some(fit) => warnings.extend(fit_replaced_contents(doc, instance, frame, fit)?),
-                None => {}
             }
             if kept_warp {
                 warnings.extend(kept_warp_warning(doc, instance, frame)?);
             }
             warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             if matches!(new, SmartSource::Linked { .. }) {
-                refresh_link_or_fail_in(doc, instance, false, &ctx)?;
+                refresh_link_or_fail_in(doc, instance, false, centre_in_refresh.then_some(frame).flatten(), &ctx)?;
             } else {
                 super::rendering::refresh_or_fail_in(doc, instance, &ctx)?;
             }
@@ -261,9 +264,15 @@ fn shown_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
 /// a layer keeps its placement, as does one with a frame that can't be measured.
 fn keep_centre(doc: &mut Document, id: LayerId, old: Option<[f64; 4]>) -> Result<()> {
     let (Some(old), Some(new)) = (old, contents_frame(doc, smart(doc, id)?)) else { return Ok(()) };
-    let sm = smart_mut(doc, id)?;
+    centre_on(smart_mut(doc, id)?, old, new);
+    Ok(())
+}
+
+/// Moves `sm` so that the centre of `new`, the frame of its contents now, lies where the centre of `old` was, with its
+/// scale and rotation. A warp or perspective stays as it is.
+pub(super) fn centre_on(sm: &mut SmartObject, old: [f64; 4], new: [f64; 4]) {
     if sm.perspective.is_some() || sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
-        return Ok(());
+        return;
     }
     let centre = |[x0, y0, x1, y1]: [f64; 4]| ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let ((ox, oy), (nx, ny)) = (centre(old), centre(new));
@@ -271,7 +280,6 @@ fn keep_centre(doc: &mut Document, id: LayerId, old: Option<[f64; 4]>) -> Result
     let (dx, dy) = (ox - nx, oy - ny);
     sm.transform.m[4] += a * dx + c * dy;
     sm.transform.m[5] += b * dx + d * dy;
-    Ok(())
 }
 
 /// The source-pixel frame a PSD placed layer records for its embedded file.
