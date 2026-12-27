@@ -1,6 +1,6 @@
 //! Live canvas preview for hovered fonts in the Type tool's font picker (#2315), and for the face
-//! a Match Font row shows on the selected type layers (#17510). The Hyphenation dialog previews its paragraph settings
-//! the same way (#29152).
+//! a Match Font row shows on the selected type layers (#17510). The Hyphenation (#29152) and Justification (#29164)
+//! dialogs preview their paragraph values the same way.
 //!
 //! Laying a long text out in another family and rasterizing it takes hundreds of milliseconds on a big document, and
 //! sweeping the pointer down the font list hovers a new family every frame or two (#13488). So where background jobs
@@ -48,7 +48,8 @@ pub struct TypeFontPreview {
     family: Option<String>,
     /// The keys the preview applies: the family, for Match Font also its style, or paragraph keys (`paragraphs`).
     props: Value,
-    /// `props` are paragraph keys for the paragraphs `range` touches (the Hyphenation dialog, #29152): no font to wait
+    /// `props` are paragraph keys for the paragraphs `range` touches (the Hyphenation and Justification dialogs, #29152,
+    /// #29164): no font to wait
     /// for, and `family` is empty.
     paragraphs: bool,
     key: u64,
