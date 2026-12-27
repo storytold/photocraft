@@ -63,6 +63,16 @@ fn a_drag_with_an_alpha_channel_targeted_paints_the_grey_of_the_foreground() {
     let layers = state(&app).doc.layers.len();
     drag(&mut app);
     assert_eq!(state(&app).doc.layers.len(), layers);
+    // The recorded drag replays in the colour it painted, not the foreground at playback.
+    let band = |app: &PhotocraftApp| state(app).doc.channels[0].surface.sample_channel(BAND[0], BAND[1], 0);
+    let painted = band(&app);
+    let (id, params) = app.session.journal.last().cloned().unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_ne!(band(&app), painted);
+    app.run("tools.setColors", json!({"foreground": [0, 0, 1]})).unwrap();
+    app.run(&id, params).unwrap();
+    assert_eq!(band(&app), painted);
+    app.run("tools.setColors", json!({"foreground": [1, 0, 0]})).unwrap();
     // The Pencil's grey for the same colour, painted into the ring's hole.
     let points = json!([[HOLE[0], HOLE[1]], [HOLE[0] + 1, HOLE[1]]]);
     let level = |app: &PhotocraftApp, [x, y]: [i32; 2]| state(app).doc.channels[0].surface.sample_channel(x, y, 0);

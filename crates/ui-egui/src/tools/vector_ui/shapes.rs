@@ -439,7 +439,8 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
 }
 
 /// Paints `outline` with the foreground colour into the Quick Mask or alpha channel being edited, as one step named
-/// after the tool and without a layer (#33437).
+/// after the tool and without a layer (#33437). The request carries the colour, so a recorded drag replays with the one
+/// it painted, whatever the foreground is by then.
 fn paint_into_channel(app: &mut PhotocraftApp, kind: ShapeKind, outline: &photocraft_doc::vector::Path) -> Result<Value, String> {
     let history = match kind {
         ShapeKind::Rectangle => Some("Rectangle Tool"),
@@ -448,7 +449,8 @@ fn paint_into_channel(app: &mut PhotocraftApp, kind: ShapeKind, outline: &photoc
     };
     let path = photocraft_engine::vector_cmds::path_json(outline);
     let target = crate::canvas::strokes::paint_target(app);
-    app.run("paint.outlineFill", json!({"path": path, "target": target, "historyName": history}))
+    let color = app.session.tools.foreground;
+    app.run("paint.outlineFill", json!({"path": path, "color": color, "target": target, "historyName": history}))
 }
 
 /// In Shape mode, the shared route uses the Line, Rectangle, Polygon, Triangle or Ellipse press operation first,
