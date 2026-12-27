@@ -1,5 +1,5 @@
 //! #30799: a right-click on a Measurement Log row selects that row alone and opens a menu with Export… and Delete for it.
-//! The menu opens from the keyboard too; the empty area below the rows opens none.
+//! Export… writes that row's CSV alone (save picker and writer stubbed). The menu opens from the keyboard too; the empty area below the rows opens none.
 
 use egui::accesskit::Role;
 use egui::{Modifiers, PointerButton, Pos2, vec2};
@@ -16,7 +16,11 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// An app whose log has three ruler rows, "Ruler 1" to "Ruler 3", all selected.
 fn app() -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app_over(Services::default())
+}
+
+fn app_over(services: Services) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width": 160, "height": 120})).unwrap();
     app.run("image.analysis.selectDataPoints", json!({"ruler": ["label", "length"]})).unwrap();
     let ctx = app.ctx().clone();
@@ -117,4 +121,36 @@ fn the_menu_opens_from_the_keyboard_on_the_focused_row() {
     h.run_steps(4);
     let items = menu_items(&h);
     assert!(items.iter().any(|i| i == "Delete"), "{items:?}");
+}
+
+/// A file the stubbed writer was given: its path and bytes.
+type Written = (String, Vec<u8>);
+
+/// Export… from the second row's menu writes a CSV with the header and that row alone.
+#[test]
+fn export_writes_that_rows_csv_alone() {
+    use std::sync::{Arc, Mutex};
+    let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["Measurements.csv".into()])]));
+    let written: Arc<Mutex<Vec<Written>>> = Arc::default();
+    let sink = Arc::clone(&written);
+    let write: crate::services::WriteFn = Box::new(move |path, bytes| {
+        sink.lock().unwrap().push((path.to_owned(), bytes.to_vec()));
+        Ok(())
+    });
+    let services = Services { files: Some(files), write: Some(write), ..Default::default() };
+    let mut h = panel(app_over(services));
+    let at = row_at(&h, "Ruler 2");
+    right_click(&mut h, at);
+    h.get_by_role_and_label(Role::MenuItem, "Export…").click();
+    h.run_steps(4);
+    h.state_mut().poll_file_dialog();
+    h.run_steps(2);
+    let written = written.lock().unwrap();
+    assert_eq!(written.len(), 1, "one file written");
+    assert_eq!(written[0].0, "Measurements.csv");
+    let text = String::from_utf8(written[0].1.clone()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "header and one row: {text:?}");
+    assert!(lines[1].contains("Ruler 2"), "{text:?}");
+    assert!(!text.contains("Ruler 1") && !text.contains("Ruler 3"), "{text:?}");
 }
