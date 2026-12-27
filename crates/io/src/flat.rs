@@ -1727,7 +1727,7 @@ pub fn document_to_image(doc: &Document, warnings: &mut Vec<String>) -> Result<I
 
 /// [`document_to_image`] with an optional custom [`BandRenderer`].
 pub fn document_to_image_with_renderer(doc: &Document, warnings: &mut Vec<String>, renderer: Option<&mut dyn BandRenderer>) -> Result<Image, IoError> {
-    document_to_image_for_with_renderer(doc, warnings, true, false, false, &Interrupt::NONE, renderer)
+    document_to_image_for_with_renderer(doc, warnings, None, false, &Interrupt::NONE, renderer)
 }
 
 /// Reported in the export's own warnings (not through the renderer's diagnostics, which a custom
@@ -1749,32 +1749,46 @@ fn keep_layer_alpha(asked: bool, doc: &Document) -> bool {
 fn document_to_image_for_with_renderer(
     doc: &Document,
     warnings: &mut Vec<String>,
-    cmyk_target: bool,
-    lab_target: bool,
+    format: Option<Format>,
     layer_alpha: bool,
     ctl: &Interrupt<'_>,
     renderer: Option<&mut dyn BandRenderer>,
 ) -> Result<Image, IoError> {
+    let cmyk_target = format.is_none_or(|f| f.caps().layouts.iter().any(|l| l.is_cmyk()));
+    let lab_target = format.is_some_and(|f| f.caps().layouts.iter().any(|l| l.is_lab()));
     let src = FlatSource::new(doc, warnings, cmyk_target, lab_target)?;
     if renderer.is_some() && src.native.is_some() {
         warnings.push(NATIVE_COPY_CPU_NOTICE.into());
     }
     let (w, h) = (doc.size.width, doc.size.height);
-    let keep = keep_layer_alpha(layer_alpha, doc);
+    let keep = keep_layer_alpha(layer_alpha && format.is_some_and(|f| f.caps().alpha), doc);
     // The single layer's alpha is dropped up front when it is opaque. A composite is rendered
     // with alpha, dropped afterwards, in place, when every pixel turned out opaque. A layer export
     // keeps it either way (#14816).
     let alpha = keep || src.native.is_none_or(|s| !opaque_surface(s, doc.bounds()));
     let bytes = src.sample.bytes();
-    let mut data = try_buffer((w as usize) * (h as usize), src.layout(alpha).channels() * bytes)?;
+    // JPEG cannot store alpha. Matte each band before gathering the encoder's
+    // input so an entire RGBA composite never sits beside the RGB image (#8456).
+    let matte = alpha && format == Some(Format::Jpeg);
+    let mut layout = src.layout(alpha && !matte);
+    let mut data = try_buffer((w as usize) * (h as usize), layout.channels() * bytes)?;
     let mut opaque = true;
-    src.bands(alpha, ctl, renderer, |_, band, translucent| {
+    src.bands(alpha, ctl, renderer, |rows, mut band, translucent| {
         opaque &= !translucent;
+        if matte {
+            if translucent {
+                let image = Image::from_raw(w, rows, src.layout(true), src.sample, band)?;
+                data.extend_from_slice(matte_over_white(&image)?.data());
+                return Ok(());
+            }
+            compact_alpha(&mut band, layout.color_channels() * bytes, bytes);
+        }
         data.extend_from_slice(&band);
         Ok(())
     })?;
-    let mut layout = src.layout(alpha);
-    if src.native.is_none() && opaque && !keep {
+    if matte && !opaque {
+        warnings.push("transparency composited over white for Jpeg".into());
+    } else if !matte && src.native.is_none() && opaque && !keep {
         drop_alpha(&mut data, layout.color_channels() * bytes, bytes);
         layout = src.layout(false);
     }
@@ -2154,6 +2168,12 @@ pub fn export_flat_with_renderer(
     ctl: &photocraft_raster::Interrupt,
     mut renderer: Option<&mut dyn BandRenderer>,
 ) -> Result<ExportResult, IoError> {
+    if format == Format::Jpeg
+        && let Some((max_width, max_height)) = format.max_dimensions()
+        && (doc.size.width > max_width || doc.size.height > max_height)
+    {
+        return Err(IoError::Unsupported(codecs::FidelityWarning::DimensionsExceeded { max_width, max_height }.to_string()));
+    }
     if let Some(mut r) = export_mode_specific(doc, format, opts, ctl)? {
         // Palette PNG/BMP/GIF and Duotone exports render on their own paths before the renderer
         // branch: say so, or `--gpu` would silently do nothing for them.
@@ -2174,9 +2194,7 @@ pub fn export_flat_with_renderer(
 
     if let Some(r) = renderer {
         let mut warnings = Vec::new();
-        let cmyk_target = format.caps().layouts.iter().any(|layout| layout.is_cmyk());
-        let lab_target = format.caps().layouts.iter().any(|layout| layout.is_lab());
-        match document_to_image_for_with_renderer(doc, &mut warnings, cmyk_target, lab_target, opts.layer_alpha && format.caps().alpha, ctl, Some(r)) {
+        match document_to_image_for_with_renderer(doc, &mut warnings, Some(format), opts.layer_alpha, ctl, Some(r)) {
             Ok(mut img) => {
                 ctl.check().map_err(|_| IoError::Cancelled)?;
                 ctl.progress(composite_share(format));
@@ -2229,9 +2247,7 @@ pub fn export_flat_with_renderer(
     }
 
     let mut warnings = Vec::new();
-    let cmyk_target = format.caps().layouts.iter().any(|layout| layout.is_cmyk());
-    let lab_target = format.caps().layouts.iter().any(|layout| layout.is_lab());
-    let mut img = document_to_image_for_with_renderer(doc, &mut warnings, cmyk_target, lab_target, opts.layer_alpha && format.caps().alpha, ctl, None)?;
+    let mut img = document_to_image_for_with_renderer(doc, &mut warnings, Some(format), opts.layer_alpha, ctl, None)?;
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(composite_share(format));
     strip_xmp(&mut img.meta, opts);
@@ -3296,6 +3312,74 @@ mod assumed_profile_tests {
         let mut p3 = doc(ColorMode::Rgb);
         p3.icc_profile = Some(Arc::new(Builtin::DisplayP3.profile().to_bytes().to_vec()));
         assert_eq!(embedded(&crate::export(&p3, "jpg", &opts).unwrap()).as_deref(), Some(Builtin::DisplayP3.description()));
+    }
+}
+
+#[cfg(test)]
+mod jpeg_export_tests {
+    use super::*;
+    use crate::renderer::{CpuRenderer, RenderBand};
+
+    struct ShortBands;
+    impl BandRenderer for ShortBands {
+        fn render_bands(
+            &mut self,
+            doc: &Document,
+            rect: Rect,
+            _rows: i32,
+            ctl: &Interrupt<'_>,
+            sink: &mut dyn FnMut(RenderBand) -> Result<(), IoError>,
+        ) -> Result<(), RenderError> {
+            CpuRenderer.render_bands(doc, rect, 1, ctl, sink)
+        }
+    }
+
+    #[test]
+    fn an_oversized_jpeg_is_refused_before_compositing() {
+        for size in [Size::new(65_536, 1), Size::new(1, 65_536)] {
+            let mut doc = Document::new("banner", size, ColorMode::Rgb, SampleType::U8);
+            doc.layers = vec![Layer::new("print", LayerContent::Raster(Surface::new(doc.pixel_format())))].into();
+            let rendered = std::sync::atomic::AtomicBool::new(false);
+            let progress = |_: f32| rendered.store(true, std::sync::atomic::Ordering::Relaxed);
+            let ctl = Interrupt::new(&|| false, &progress);
+            let err = export_flat_with(&doc, Format::Jpeg, &ExportOptions::default(), &ctl).expect_err("JPEG side limit");
+            assert!(err.to_string().contains("65535x65535"), "{err}");
+            assert!(!rendered.load(std::sync::atomic::Ordering::Relaxed), "finished rendering a file JPEG cannot store");
+        }
+    }
+
+    #[test]
+    fn jpeg_bands_match_the_whole_image_matte() {
+        for mode in [ColorMode::Rgb, ColorMode::Grayscale] {
+            for depth in [SampleType::U8, SampleType::U16] {
+                let mut doc = Document::new("print", Size::new(67, 801), mode, depth);
+                let mut s = Surface::new(doc.pixel_format());
+                let pixel = |a| if mode == ColorMode::Rgb { vec![0.1, 0.7, 0.3, a] } else { vec![0.25, a] };
+                s.fill_rect(doc.bounds(), &pixel(1.0));
+                s.fill_rect(Rect::new(0, 699, 51, 800), &pixel(0.4));
+                doc.layers = vec![Layer::new("Base", LayerContent::Raster(s))].into();
+                let opts = ExportOptions::default();
+                for composite in [false, true] {
+                    if composite {
+                        let top = Surface::new(doc.pixel_format());
+                        doc.layers.push(Layer::new("Top", LayerContent::Raster(top)));
+                    }
+                    let mut warnings = Vec::new();
+                    let img = document_to_image(&doc, &mut warnings).unwrap();
+                    let img = prepare_flat(img, Format::Jpeg, &mut warnings).unwrap();
+                    let whole = encode_image(&img, Format::Jpeg, &opts, warnings).unwrap();
+                    let exported = if composite {
+                        // The first bands are opaque, the last ones need the white matte.
+                        assert!(photocraft_compose::band_rows_for(67, 1) < 699);
+                        export_flat_with_renderer(&doc, Format::Jpeg, &opts, &Interrupt::NONE, Some(&mut ShortBands)).unwrap()
+                    } else {
+                        export_flat(&doc, Format::Jpeg, &opts).unwrap()
+                    };
+                    assert!(exported.bytes == whole.bytes, "{mode:?} {depth:?} composite={composite}");
+                    assert_eq!(exported.warnings, whole.warnings);
+                }
+            }
+        }
     }
 }
 
