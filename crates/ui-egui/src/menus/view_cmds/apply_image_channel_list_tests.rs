@@ -103,6 +103,15 @@ fn a_rule_separates_the_alpha_channels_in_the_popup() {
     let (mut h, dialog) = source_channel_harness(target());
     let [red, green, transparency, alpha] = source_channel_positions(&mut h, dialog, "Masked", ["Red", "Green", "Transparency", "Alpha 1"]);
     assert!(alpha - transparency > green - red + 1.0, "a separator before the alpha channel");
+
+    // Without alpha channels the list is consecutive.
+    let mut app = target();
+    app.run("channel.delete", json!({"channel": 0})).unwrap();
+    app.sync_views();
+    let (mut h, dialog) = source_channel_harness(app);
+    let [red, green, blue, transparency] = source_channel_positions(&mut h, dialog, "Top", ["Red", "Green", "Blue", "Transparency"]);
+    let step = green - red;
+    assert!((blue - green - step).abs() < 0.5 && (transparency - blue - step).abs() < 0.5, "a list without alpha is consecutive");
 }
 
 /// Only the chosen layer's row is shown, and the channel it holds is the one sent.

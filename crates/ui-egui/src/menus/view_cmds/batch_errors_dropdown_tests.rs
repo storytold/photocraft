@@ -333,6 +333,8 @@ fn recorded_batch_logging_fields_survive_unchanged_editor_confirmation() {
     for policy in [
         json!({"stopOnError":false,"includeNonImages":false,"errorLog":"recorded.txt"}),
         json!({"stopOnError":true,"includeNonImages":true,"errorLog":"recorded.txt"}),
+        json!({"stopOnError":false,"includeNonImages":true,"errorLog":"recorded.txt"}),
+        json!({"stopOnError":true,"includeNonImages":false}),
         json!({}),
         json!({"stopOnError":null,"includeNonImages":null,"errorLog":null}),
         json!({"stopOnError":true}),

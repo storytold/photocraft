@@ -196,6 +196,12 @@ fn the_mask_menus_separate_merged_from_the_layers_and_the_colours_from_the_alpha
     mask_option_positions(&mut h, "Layer", ["Background"]);
     mask_option_positions(&mut h, "Channel", ["Gray"]);
 
+    // Colour channels without an alpha channel: no separator.
+    change_mask_source(&mut h, dialog, "source");
+    let [gray, red, green, blue] = mask_option_positions(&mut h, "Channel", ["Gray", "Red", "Green", "Blue"]);
+    let step = blue - green;
+    assert!((red - gray - step).abs() < 0.5 && (green - red - step).abs() < 0.5, "a list without alpha channels is consecutive");
+
     change_mask_source(&mut h, dialog, "target");
     let [merged, masked, top, background] = mask_option_positions(&mut h, "Layer", ["Merged", "Masked", "Top", "Background"]);
     let step = background - top;

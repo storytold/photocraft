@@ -176,6 +176,26 @@ fn ok_applies_the_chosen_source_document() {
     crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
     assert_eq!(rgb(&app, 50, 50), [127, 127, 127]);
     assert_eq!(rgb(&app, 300, 50), [127, 127, 127]);
+    run(&mut app, "edit.undo", json!({}));
+    // The source document together with a mask: Alpha 1 of the target is white over (0,0)-(200,150), so the source
+    // shows there; Invert swaps the two.
+    let target = index_of(&app, "target");
+    for (invert, at_50, at_300) in [(false, [128, 128, 128], [50, 150, 250]), (true, [200, 100, 50], [255, 255, 255])] {
+        let d = open(&mut app, &ctx);
+        set(&mut app, &ctx, d, "blending", json!("normal"));
+        set(&mut app, &ctx, d, SOURCE, json!(source.to_string()));
+        // The dialog opens on the previous run's layer and invert: the whole source, not inverted.
+        set(&mut app, &ctx, d, &layer_key(source), json!("merged"));
+        set(&mut app, &ctx, d, "sourceInvert", json!(false));
+        set(&mut app, &ctx, d, "__mask", json!(true));
+        set(&mut app, &ctx, d, "__maskSource", json!(target.to_string()));
+        set(&mut app, &ctx, d, &format!("__maskChannel/{target}"), json!("Alpha 1"));
+        set(&mut app, &ctx, d, "__maskInvert", json!(invert));
+        crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
+        assert_eq!(rgb(&app, 50, 50), at_50, "invert {invert}");
+        assert_eq!(rgb(&app, 300, 50), at_300, "invert {invert}");
+        run(&mut app, "edit.undo", json!({}));
+    }
 }
 
 #[test]
