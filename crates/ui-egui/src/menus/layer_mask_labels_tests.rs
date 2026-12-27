@@ -26,4 +26,6 @@ fn the_entries_follow_the_masks_state() {
     assert_eq!(entries(&app), shows("Disable", "Link", true), "unlinked");
     app.run("layer.layerMask.enabled", json!({})).unwrap();
     assert_eq!(entries(&app), shows("Enable", "Link", true), "unlinked and disabled");
+    app.run("layer.layerMask.linked", json!({})).unwrap();
+    assert_eq!(entries(&app), shows("Enable", "Unlink", true), "linked and disabled");
 }
