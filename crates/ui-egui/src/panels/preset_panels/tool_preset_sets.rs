@@ -49,6 +49,9 @@ const AT_ONCE: f64 = f64::NEG_INFINITY;
 /// The saved sets, as (name, path).
 type Sets = Vec<(String, String)>;
 
+/// Where a reading thread puts the sets and the seconds it took.
+type Answer = Arc<Mutex<Receiver<(Sets, f64)>>>;
+
 /// The saved sets as last read from disk, and what they were read for.
 #[derive(Clone)]
 struct Reading {
@@ -57,8 +60,8 @@ struct Reading {
     folder: Option<PathBuf>,
     remembered: Vec<String>,
     sets: Arc<Sets>,
-    /// The thread at the next reading, which gives the sets and the seconds it took.
-    next: Option<Arc<Mutex<Receiver<(Sets, f64)>>>>,
+    /// The thread at the next reading.
+    next: Option<Answer>,
 }
 
 impl Reading {
@@ -94,7 +97,7 @@ fn reading_id() -> egui::Id {
 
 /// Runs `read` on a thread of its own, since a network drive that is gone can take long to say so, and asks for a frame
 /// when it is done. The web has no threads and no disk to wait for.
-fn read_in_background(ctx: &egui::Context, read: impl FnOnce() -> Sets + Send + 'static) -> Arc<Mutex<Receiver<(Sets, f64)>>> {
+fn read_in_background(ctx: &egui::Context, read: impl FnOnce() -> Sets + Send + 'static) -> Answer {
     let (answer, answered) = channel();
     let ctx = ctx.clone();
     let work = move || {
