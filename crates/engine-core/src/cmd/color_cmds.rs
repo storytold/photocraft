@@ -1421,21 +1421,26 @@ fn drawn_type_color(c: &mut Color, from: ColorMode) {
 /// not in the linear tag its pixels are in, so they convert from that gray, as narrowing reads them
 /// ([`crate::image_cmds`]'s `convert_gray_model_colours`) and as they would without the step through
 /// 32 bits (#29778). The record ends here: the document no longer holds gray colours for it to
-/// describe. `None` (the pixels' transform converts them, as before) for every other document, a
-/// gray destination, and a linear destination, whose colours were not measured.
+/// describe. It is dropped only once the transform is made, so a failure leaves the document as it
+/// was. `None` (the pixels' transform converts them, as before) for every other document, a gray
+/// destination, and a linear destination, whose colours were not measured.
 fn widened_gray_colour_transform(doc: &mut Document, dst: &Profile, intent: Intent, bpc: bool) -> Result<Option<Transform>> {
     if space_mode(dst.color_space) == Some(ColorMode::Grayscale) {
         return Ok(None);
     }
-    let Some(before) = doc.gray_before_linear.take() else { return Ok(None) };
+    let Some(before) = &doc.gray_before_linear else { return Ok(None) };
     let linear_dst = dst.trc.as_ref().is_some_and(|t| t.iter().all(craft_cms::Curve::is_identity));
-    if doc.mode != ColorMode::Grayscale || doc.depth != SampleType::F32 || doc.icc_profile.as_ref() != Some(&before.linear) || linear_dst {
-        return Ok(None);
-    }
-    // A record that is not a gray profile: narrowing's stand-in, the default transfer's Dot Gain 20%.
-    let own = Profile::parse(&before.own).ok().filter(|p| p.color_space == ColorSpace::Gray);
-    let source = own.as_ref().unwrap_or_else(|| Builtin::DotGain20Compat.profile());
-    Transform::new(source, dst, intent, bpc).map(Some).map_err(cms_err)
+    let applies = doc.mode == ColorMode::Grayscale && doc.depth == SampleType::F32 && doc.icc_profile.as_ref() == Some(&before.linear) && !linear_dst;
+    let transform = if applies {
+        // A record that is not a gray profile: narrowing's stand-in, the default transfer's Dot Gain 20%.
+        let own = Profile::parse(&before.own).ok().filter(|p| p.color_space == ColorSpace::Gray);
+        let source = own.as_ref().unwrap_or_else(|| Builtin::DotGain20Compat.profile());
+        Some(Transform::new(source, dst, intent, bpc).map_err(cms_err)?)
+    } else {
+        None
+    };
+    doc.gray_before_linear = None;
+    Ok(transform)
 }
 
 fn convert_fill(f: &mut Fill, from: ColorMode, separation: Option<&Separation>, cc: &mut dyn FnMut(&mut Color)) {
@@ -1609,12 +1614,12 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
     let src: &Profile = embedded.as_deref().unwrap_or(untagged);
     let from_mode = doc.pixel_format().mode;
     let t = Transform::new(src, dst, intent, bpc).map_err(cms_err)?;
+    let widened = widened_gray_colour_transform(doc, dst, intent, bpc)?;
     let fmt = PixelFormat::new(to_mode, doc.depth, true);
     crate::image_cmds::for_each_surface(&mut doc.layers, false, &mut |surf, _| {
         let f = PixelFormat { alpha: surf.format().alpha, ..fmt };
         *surf = convert_surface(surf, from_mode, f, &t);
     });
-    let widened = widened_gray_colour_transform(doc, dst, intent, bpc)?;
     convert_model_colors(doc, from_mode, to_mode, widened.as_ref().unwrap_or(&t));
     doc.mode = to_mode;
     doc.icc_profile = Some(dst.to_bytes());
