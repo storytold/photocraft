@@ -113,7 +113,8 @@ fn the_control_channel_reports_and_holds_what_the_waiting_strokes_hold() {
     assert_eq!(state(&app), (steps, 0), "history.undo takes back the last stroke too");
 }
 
-/// A tool preset switches the tool, which drops the strokes, so waiting strokes hold it; the other tool presets commands run.
+/// A tool preset switches the tool, which drops the strokes, so waiting strokes hold it; the other tool presets commands
+/// and the Manage Plugins window run.
 #[test]
 fn waiting_strokes_hold_the_tool_preset_choice() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -121,6 +122,7 @@ fn waiting_strokes_hold_the_tool_preset_choice() {
     wait_two_strokes(&mut app);
     assert!(crate::retouch_ui::wait::blocks(&app, "tool.presets.select"));
     assert!(!crate::retouch_ui::wait::blocks(&app, "tool.presets.list"));
+    assert!(!crate::retouch_ui::wait::blocks(&app, "plugin.manage"));
 }
 
 /// The Actions panel's Play and the steps of a playback are held too: Invert in an action does not run under the strokes.
