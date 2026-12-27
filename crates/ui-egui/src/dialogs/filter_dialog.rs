@@ -151,7 +151,7 @@ fn range_unit(command: &str, p: Param) -> Param {
 /// The range alert `command`'s dialog raised, as the user reads it: Smart Sharpen's Reduce Noise names its limits as
 /// plain numbers (0 and 100) while its field shows the percent sign (#32036). No other row of that dialog runs from 0% to
 /// 100%, so the message tells which field raised it, also when the value already stood at the limit and nothing changed.
-pub(super) fn range_alert(ctx: &egui::Context, command: &str, alert: Alert<'static>) -> Alert<'static> {
+pub(super) fn reworded_range_alert(ctx: &egui::Context, command: &str, alert: Alert<'static>) -> Alert<'static> {
     if filter_of(command) != "filter.sharpen.smartSharpen" {
         return alert;
     }
