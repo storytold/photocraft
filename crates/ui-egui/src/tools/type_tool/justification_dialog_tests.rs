@@ -87,11 +87,16 @@ fn ok_sets_every_paragraph_of_the_selected_layers_in_one_step_and_a_blank_auto_l
     set(&mut app, id, WORD[2], 90).unwrap();
     assert_eq!(word(&app, id), [70.0, 90.0, 90.0]);
     assert!(set(&mut app, id, WORD[0], 91).is_err(), "above the row's maximum");
+    set(&mut app, id, "letterMaximum", 40).unwrap();
+    set(&mut app, id, "glyphMinimum", 90).unwrap();
     ok(&mut app, id);
 
     assert_eq!(history(&app), (before + 1, "Set Paragraph Style".to_owned()));
     assert_eq!(stored(&app, layers[0]), [([70, 90, 90], 120), ([70, 90, 90], 120)]);
     assert_eq!(stored(&app, layers[1]), [([70, 90, 90], 150), ([70, 90, 90], 120)]);
+    let runs = text_layer(&app.session.active().unwrap().doc, layers[1]).unwrap().paragraph_runs();
+    let others: Vec<_> = runs.iter().map(|run| (run.style.letter_spacing, run.style.glyph_scaling)).collect();
+    assert_eq!(others, [(SpacingRange::new(0.0, 0.0, 0.4), SpacingRange::new(0.9, 1.0, 1.0)); 2]);
 }
 
 #[test]
@@ -113,6 +118,14 @@ fn an_edit_previews_and_changes_only_the_carets_paragraph() {
     crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
     assert_eq!(shown(&mut app), None, "Cancel ends the preview");
     assert_eq!((history(&app).0, stored(&app, id)), (before, untouched));
+
+    // A selection, here made backwards, takes every paragraph it touches.
+    app.ui.text_edit.as_mut().unwrap().caret = 2;
+    let dialog = open_dialog(&mut app);
+    set(&mut app, dialog, WORD[1], 120).unwrap();
+    assert_eq!(shown(&mut app), Some(vec![changed[1]; 2]));
+    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+    app.ui.text_edit.as_mut().unwrap().caret = 8;
 
     let dialog = open_dialog(&mut app);
     assert_eq!(word(&app, dialog), [80.0, 100.0, 133.0], "the cancelled values are gone");

@@ -24,7 +24,7 @@ use photocraft_doc::DocId;
 use photocraft_doc::text::{ParagraphStyle, SpacingRange};
 use serde_json::{Map, Value, json};
 
-use super::{defaults, editing, values};
+use super::{defaults, editing, insertion_style, values};
 use crate::PhotocraftApp;
 use crate::dialogs::{alerts, params};
 
@@ -139,7 +139,7 @@ fn enter(fields: &mut DialogFields, key: &str, value: f64) {
 /// The rule of a value set from outside the row (automation): a number inside the field's present range.
 fn set_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     let [lo, hi] = range_of(fields, key);
-    let number = value.as_f64().filter(|v| (lo..=hi).contains(v));
+    let number = value.as_f64().map(f64::round).filter(|v| (lo..=hi).contains(v));
     let number = number.ok_or_else(|| format!("field `{key}` takes a number from {lo} to {hi}, got {value}"))?;
     enter(fields, key, number);
     Ok(())
@@ -167,7 +167,7 @@ fn percent_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomCo
     let value = fields.number(key);
     let [lo, hi] = range_of(fields, key);
     let reader = Env::of(ui).units().reader(None);
-    let codec = NumberCodec::new(reader.clone(), 0).parse_with(move |text| read_typed(text, value, |part| reader.read(part, value).ok()));
+    let codec = NumberCodec::new(reader.clone(), 0).parse_with(move |text| read_typed(text, value, |part| reader.read(part, value).ok()).map(f64::round));
     let mut field = NumberField::new(name, Bind::given(value))
         .id_salt(key)
         .range(lo..=hi)
@@ -319,7 +319,10 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     if app.ui.text_edit.as_ref().is_some_and(|ed| editing::edit_home(app, ed) != app.session.active_index()) {
         return Err("the text being edited is in another document".into());
     }
-    let editing = app.ui.text_edit.is_some();
+    // Like the other type controls: a pending transform of the text goes in first.
+    crate::type_transform::finish(app);
+    // A Type Mask draws its glyphs from the document itself, so it has no preview.
+    let editing = app.ui.text_edit.as_ref().is_some_and(|ed| !ed.mask);
     let stored = stored_values(&shown_paragraphs(app));
     let fields = fields_of(&stored);
     let captured = json!({"document": app.session.active().map(|st| st.doc.id.0), "target": target(app), "stored": stored});
@@ -332,7 +335,11 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
                 return dialog;
             }
             dialog.footer(|ui, _| {
-                Checkbox::new(Bind::given(false)).label(tl!("Preview")).enabled(false).tooltip(tl!("Available while text is edited")).show(ui);
+                Checkbox::new(Bind::given(false))
+                    .label(tl!("Preview"))
+                    .enabled(false)
+                    .tooltip(tl!("Available while the text of a type layer is edited"))
+                    .show(ui);
             })
         })
     }))
@@ -341,8 +348,10 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 /// OK: gives the paragraphs the dialog opened on its values.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let captured = params::captured(app, &result.key);
-    if document(&captured) != app.session.active().map(|st| st.doc.id) {
-        alerts::report_error(app, "the document the dialog was opened in is no longer the active one");
+    // Automation can end the edit, or show another document, while the dialog is open.
+    let session = captured.get("target").and_then(|target| target.get("coalesce")).and_then(Value::as_str);
+    if !in_its_document(app, &captured) || session != app.ui.text_edit.as_ref().map(|ed| ed.session.as_str()) {
+        alerts::report_error(app, "the text the dialog was opened on is no longer the one being worked on");
         return;
     }
     let props = props(&result.fields, captured.get("stored").unwrap_or(&Value::Null));
@@ -350,11 +359,21 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
         defaults::apply_defaults(app, &Value::Object(props));
         return;
     };
-    target.extend(props);
+    // A font chosen at the caret and not yet typed outlives the change.
+    let kept = insertion_style::pending(app).cloned();
+    target.extend(props.clone());
     let outcome = app.run("type.setStyle", Value::Object(target));
     // While text is edited, this is part of the edit's one history state.
     super::name_edit_history(app);
+    if let Some(kept) = kept {
+        insertion_style::rebase(app, kept, &Value::Object(props));
+    }
     alerts::report(app, outcome);
+}
+
+/// Whether the document the dialog was opened in is the active one.
+fn in_its_document(app: &PhotocraftApp, captured: &Value) -> bool {
+    document(captured) == app.session.active().map(|st| st.doc.id)
 }
 
 /// After a pass of the dialogs: opens the alert a field left, and keeps the canvas on the open dialog's values while
@@ -372,11 +391,11 @@ pub(crate) fn follow(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .get::<HostedParamDialog>()
         .filter(|dialog| dialog.key() == Some(KEY) && dialog.is_previewing() && !dialog.is_comparing())
         .map(|dialog| dialog.fields().clone());
-    let Some(fields) = previewing else {
+    let captured = params::captured(app, KEY);
+    let Some(fields) = previewing.filter(|_| in_its_document(app, &captured) && !app.home_screen_up()) else {
         crate::type_font_preview::clear_paragraphs(app);
         return;
     };
-    let captured = params::captured(app, KEY);
     let target = captured.get("target").and_then(|target| {
         let at = |i: usize| target.get("range")?.get(i)?.as_u64().and_then(|v| usize::try_from(v).ok());
         Some((photocraft_doc::LayerId(target.get("layer")?.as_u64()?), [at(0)?, at(1)?]))
