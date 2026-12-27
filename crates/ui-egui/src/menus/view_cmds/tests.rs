@@ -823,14 +823,17 @@ fn batch_form_keeps_the_recorded_save_as_until_override_is_checked() {
     for redirect in [false, true] {
         let id = open_form(&mut app, &ctx, "file.automate.batch");
         assert_eq!(fields(&app, id)["format"], "jpg");
+        assert_eq!(fields(&app, id)["overrideSaveAs"], false);
+        assert!(app.framework.dialogs.set_json_field(&ctx, id, "output", json!(output.to_string_lossy())).is_err());
+        assert!(app.framework.dialogs.set_json_field(&ctx, id, "naming", json!("renamed{ext}")).is_err());
+        assert!(app.framework.dialogs.set_json_field(&ctx, id, "startingSerial", json!(2)).is_err());
         if redirect {
             set(&mut app, &ctx, id, "overrideSaveAs", json!(true));
-        } else {
-            assert_eq!(fields(&app, id)["overrideSaveAs"], false);
+            frame(&mut app, &ctx);
+            set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
+            set(&mut app, &ctx, id, "naming", json!("renamed{ext}"));
         }
         set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
-        set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
-        set(&mut app, &ctx, id, "naming", json!("renamed{ext}"));
         confirm(&mut app, &ctx, id).unwrap();
         let redirected = output.join("renamed.jpg");
         assert_eq!(redirected.exists(), redirect);
@@ -917,8 +920,9 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "pdf", "the only Save As is an explicit PDF destination");
     set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
-    set(&mut app, &ctx, id, "output", json!(first_output.to_string_lossy()));
     set(&mut app, &ctx, id, "overrideSaveAs", json!(true));
+    frame(&mut app, &ctx);
+    set(&mut app, &ctx, id, "output", json!(first_output.to_string_lossy()));
     confirm(&mut app, &ctx, id).unwrap();
     let bytes = std::fs::read(first_output.join("source.pdf")).unwrap();
     assert!(bytes.starts_with(b"%PDF-"), "the inferred format selects PDF encoding");
@@ -941,8 +945,11 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     // default and does not carry Folder-only PDF options into the sibling mode.
     let open_output = dir.path().join("open-output");
     let id = open_form(&mut app, &ctx, "file.automate.batch");
-    set(&mut app, &ctx, id, "source", json!("open"));
+    set(&mut app, &ctx, id, "overrideSaveAs", json!(true));
+    frame(&mut app, &ctx);
     set(&mut app, &ctx, id, "output", json!(open_output.to_string_lossy()));
+    assert_eq!(fields(&app, id)["format"], "pdf");
+    set(&mut app, &ctx, id, "source", json!("open"));
     confirm(&mut app, &ctx, id).unwrap();
     assert!(std::fs::read(open_output.join("source.psd")).unwrap().starts_with(b"8BPS"), "Opened Files retains Same as Source");
 
@@ -950,11 +957,15 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     set(&mut app, &ctx, id, "source", json!("folder"));
     frame(&mut app, &ctx);
+    set(&mut app, &ctx, id, "overrideSaveAs", json!(true));
+    frame(&mut app, &ctx);
     assert_eq!(fields(&app, id)["format"], "pdf", "the untouched inferred default remains recognizable");
     set(&mut app, &ctx, id, "format", json!("same"));
     cancel(&mut app, &ctx, id);
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     set(&mut app, &ctx, id, "source", json!("folder"));
+    frame(&mut app, &ctx);
+    set(&mut app, &ctx, id, "overrideSaveAs", json!(true));
     frame(&mut app, &ctx);
     assert_eq!(fields(&app, id)["format"], "pdf", "a cancelled programmatic edit does not persist Same");
     set(&mut app, &ctx, id, "format", json!("same"));
@@ -963,7 +974,6 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     assert_eq!(fields(&app, id)["format"], "same", "an explicit choice survives action reselection");
     set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
     set(&mut app, &ctx, id, "output", json!(second_output.to_string_lossy()));
-    set(&mut app, &ctx, id, "overrideSaveAs", json!(true));
     confirm(&mut app, &ctx, id).unwrap();
     assert!(std::fs::read(second_output.join("source.psd")).unwrap().starts_with(b"8BPS"), "explicit Same as Source keeps the PSD bytes");
     let id = open_form(&mut app, &ctx, "file.automate.batch");
@@ -977,6 +987,7 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     let open_pdf_output = dir.path().join("open-pdf-output");
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     set(&mut app, &ctx, id, "source", json!("open"));
+    frame(&mut app, &ctx);
     set(&mut app, &ctx, id, "format", json!("pdf"));
     set(&mut app, &ctx, id, "output", json!(open_pdf_output.to_string_lossy()));
     confirm(&mut app, &ctx, id).unwrap();
