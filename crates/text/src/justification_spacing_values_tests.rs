@@ -128,12 +128,12 @@ fn layered_files_hold_the_values_of_each_paragraph() {
     let units = (layer.text.len() + 1) as i64;
     let run = |key: &str, props: E| dict(vec![("0", dict(vec![("0", dict(vec![("0", E::String(String::new())), (key, props)]))])), ("1", E::Int(units))]);
     let runs = |run: E| dict(vec![("0", E::Array(vec![run]))]);
-    let model = dict(vec![
-        ("0", E::String(format!("{}\r", layer.text.replace('\n', "\r")))),
-        ("5", runs(run("5", dict(vec![("17", default.clone())])))),
-        ("6", runs(run("6", dict(vec![("11", E::Int(1))])))),
-    ]);
-    let previous = text_block("1", dict(vec![("1", E::Array(vec![dict(vec![("0", model)])]))]));
+    let file = |paragraphs: E| {
+        let text = E::String(format!("{}\r", layer.text.replace('\n', "\r")));
+        let model = dict(vec![("0", text), ("5", paragraphs), ("6", runs(run("6", dict(vec![("11", E::Int(1))]))))]);
+        text_block("1", dict(vec![("1", E::Array(vec![dict(vec![("0", model)])]))]))
+    };
+    let previous = file(runs(run("5", dict(vec![("17", default.clone())]))));
     let plain = TextLayer { paragraphs: Vec::new(), ..layer.clone() };
     assert_eq!(crate::psd::build_txt2(&[(0, &plain)], Some(&previous)), previous, "unedited: the file's own block");
 
@@ -148,10 +148,12 @@ fn layered_files_hold_the_values_of_each_paragraph() {
     assert_eq!(runs_of(&block), [(Some(first), set.clone().map(Some)), (Some(units - first), [Some(default.clone()), None, None])]);
     // A block that could not be rewritten is kept, but not with the values from before the edit.
     assert_eq!(runs_of(&crate::psd::keep_txt2(&[(0, &layer)], Some(&previous))), runs_of(&block));
-    // A new block has paragraph runs only for capitalized words kept whole: they hold the spacing too.
+    assert_eq!(runs_of(&crate::psd::build_txt2(&[(0, &layer)], None))[0], (Some(first), set.clone().map(Some)), "a new block");
+    // An object without paragraph runs is given them for capitalized words kept whole: they hold the spacing too.
     let mut whole = layer.clone();
     whole.paragraphs[0].style.hyphenate_capitalized = false;
-    assert_eq!(runs_of(&crate::psd::build_txt2(&[(0, &whole)], None))[0], (Some(first), set.clone().map(Some)));
+    let empty = file(dict(vec![("0", E::Array(Vec::new()))]));
+    assert_eq!(runs_of(&crate::psd::build_txt2(&[(0, &whole)], Some(&empty)))[0], (Some(first), set.clone().map(Some)));
     // Back to the defaults: the file must not keep the old values.
     let reset = crate::psd::build_txt2(&[(0, &plain)], Some(&block));
     let defaults = [default.clone(), numbers([0.0; 3]), numbers([1.0; 3])];
