@@ -209,6 +209,9 @@ fn range_unit(command: &str, p: Param) -> Param {
         // Percentages of the map's shift, shown bare and whole. They stay in the pixel list: the shift is a fixed number of
         // document pixels, so a proxy preview still divides them.
         p.decimals(0)
+    } else if command == "filter.distort.zigZag" && p.key == "amount" {
+        // Amount is a plain number without a unit (#32480).
+        p
     } else if is_pixel_param_of(command, &p.key) {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
@@ -1398,7 +1401,7 @@ enum Asks {
 }
 
 /// The number rows of the filters whose range alerts carry the filter's name and plain limits, as in the reference
-/// application (#27234, #29854, #30717, #31157, #31639, #32306, #32364): the limits, and what the sentence asks for.
+/// application (#27234, #29854, #30717, #31157, #31639, #32306, #32364, #32480): the limits, and what the sentence asks for.
 /// `None` keeps the form's own sentence.
 fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)] {
     match command {
@@ -1406,6 +1409,7 @@ fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)
         "filter.blur.motionBlur" => &[("angle", [-180.0, 180.0], Some(Asks::Integer)), ("distance", [1.0, 2000.0], Some(Asks::Integer))],
         "filter.distort.pinch" => &[("amount", [-100.0, 100.0], Some(Asks::Value))],
         "filter.distort.twirl" => &[("angle", [-999.0, 999.0], Some(Asks::Value))],
+        "filter.distort.zigZag" => &[("amount", [-100.0, 100.0], Some(Asks::Value)), ("ridges", [0.0, 20.0], Some(Asks::Value))],
         "filter.render.fibers" => &[("variance", [1.0, 64.0], Some(Asks::Value)), ("strength", [1.0, 64.0], Some(Asks::Value))],
         "filter.render.lensFlare" => &[("brightness", [10.0, 300.0], Some(Asks::Value)), ("centerX", [0.0, 1.0], None), ("centerY", [0.0, 1.0], None)],
         "filter.sharpen.unsharpMask" => {
