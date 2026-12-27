@@ -444,7 +444,8 @@ fn reverting_a_missing_file_asks_nothing_and_gives_the_reason() {
         app.session.active_mut().unwrap().path = Some(path.clone());
         let reason = format!("{path} is not a file on disk");
         let (doc, steps) = (app.session.documents()[0].doc.clone(), app.session.documents()[0].history.past_len());
-        assert!(crate::menus::is_enabled(&app, "file.revert"), "dirty {dirty}");
+        // Without a change the entry is greyed (#29981); the click and the key below still name the file.
+        assert_eq!(crate::menus::is_enabled(&app, "file.revert"), dirty, "dirty {dirty}");
 
         let (req, _rx) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "file.revert"}));
         let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("expected an immediate reply") };
