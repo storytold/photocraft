@@ -6,6 +6,8 @@ use egui_kittest::Harness;
 use photocraft_doc::Document;
 use serde_json::{Value, json};
 
+use craft::ui::runtime::commands::CommandState;
+
 use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
@@ -190,7 +192,20 @@ fn toggle_last_state_and_history_steps_are_refused_while_a_warp_is_open() {
         }
         assert_eq!(history(&h), before, "the document never moved under {command}");
 
+        // The History panel's menu and trash offer only what runs.
+        let panel_on = |h: &H, id: &str| {
+            let states = crate::panels::history_menu_ui::command_states(h.state());
+            states.iter().find(|(c, _)| c.id == id).is_some_and(|(_, state)| *state == CommandState::new().enabled(true))
+        };
+        for id in ["history.stepForward", "history.stepBackward", "history.deleteState"] {
+            assert!(!panel_on(&h, id), "the panel's {id} is off while {command} is open");
+        }
+        let key = crate::panels::history::current_key(h.state()).unwrap();
+        assert!(!crate::panels::history::can_delete(h.state(), &key), "the trash skips the current state while {command} is open");
+
         ui_call(&mut h, command, json!({"ui": {"cancel": true}}));
         assert!(enabled(&h, "history.stepBackward"), "History steps work again after {command} is cancelled");
+        assert!(panel_on(&h, "history.stepBackward"), "the panel's Step Backward is back after {command} is cancelled");
+        assert!(crate::panels::history::can_delete(h.state(), &key), "the trash works again after {command} is cancelled");
     }
 }

@@ -99,6 +99,8 @@ pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
     let Some(st) = app.session.active() else { return false };
     match *key {
         HistoryKey::Snapshot(id) => st.snapshots().iter().any(|snap| snap.id == id),
+        // An open Puppet or Perspective Warp refuses Delete State (`distort_ui::intercept`); a snapshot stays deletable.
+        HistoryKey::State(_) if crate::distort_ui::is_enabled(app, "history.deleteState") == Some(false) => false,
         HistoryKey::State(id) => match st.history.row_of(id) {
             None | Some(0) => false,
             Some(row) if row > st.history.past_len() => st.history.non_linear && app.session.is_enabled("history.deleteState"),
@@ -113,7 +115,12 @@ pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
 fn footer(app: &PhotocraftApp) -> HistoryFooter {
     let Some(st) = app.session.active() else { return HistoryFooter::default() };
     HistoryFooter::default()
-        .delete(selected_snapshot(app).is_some() || (st.history.past_len() > 0 && crate::type_tool::typing_mask_rows(app, st) == 0))
+        .delete(
+            selected_snapshot(app).is_some()
+                || (st.history.past_len() > 0
+                    && crate::type_tool::typing_mask_rows(app, st) == 0
+                    && crate::distort_ui::is_enabled(app, "history.deleteState") != Some(false)),
+        )
         .new_snapshot(app.session.is_enabled("history.newSnapshot"))
         .new_document(app.session.is_enabled("history.newDocument"))
 }
