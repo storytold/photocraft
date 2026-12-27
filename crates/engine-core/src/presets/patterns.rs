@@ -125,6 +125,18 @@ enum Drop {
     Overlay,
 }
 
+impl Drop {
+    /// The command that makes the same edit on its own.
+    fn command(&self) -> &'static str {
+        match self {
+            Self::NewFill { .. } => crate::pattern_fill_cmds::CREATE,
+            Self::Replace => crate::pattern_fill_cmds::SET,
+            Self::ShapeFill => "shape.edit",
+            Self::Overlay => "layer.layerStyle.patternOverlay",
+        }
+    }
+}
+
 /// What a drop on layer `id` does, `None` where that was not measured: any other kind of layer, and a locked shape, type
 /// or fill layer. The command then works on the active layer, as without a drop point.
 fn drop_effect(doc: &Document, id: LayerId) -> Option<Drop> {
@@ -220,9 +232,10 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some((id, effect)) = super::gradients::drop_target(doc, x, y).and_then(|id| Some((id, drop_effect(doc, id)?))) {
             let pat = crate::pattern_cmds::resolve_param(s, APPLY, &q)?;
-            // A new fill layer answers to the session's authorization hook like the command that makes one, as without `at`.
-            if let (Drop::NewFill { .. }, Some(gate)) = (&effect, s.authorize) {
-                gate(crate::pattern_fill_cmds::CREATE, &q)?;
+            // The drop answers to the session's authorization hook like the command that makes the same edit.
+            if let Some(gate) = s.authorize {
+                q["layer"] = json!(id.0);
+                gate(effect.command(), &q)?;
             }
             return Ok(json!({"layer": drop_on(s, id, &effect, &pat, &q)?.0, "pattern": pat.id}));
         }

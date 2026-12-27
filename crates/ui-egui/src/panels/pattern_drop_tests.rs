@@ -155,17 +155,29 @@ fn a_drop_that_does_nothing_leaves_a_floating_selection_alone() {
     assert!(app.session.active().unwrap().floating.is_none(), "a drop that adds a layer places the piece first");
 }
 
-/// A session that may not make fill layers gets none from a drop either.
+/// A session that may only apply presets, and not run the commands that make the same edits, changes nothing by a drop.
 #[test]
-fn a_drop_makes_no_fill_layer_where_the_command_for_one_is_denied() {
-    fn deny(id: &str, _: &Value) -> photocraft_engine::Result<()> {
-        if id == "layer.newFillLayer.pattern" { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }
+fn a_drop_makes_no_edit_whose_own_command_is_denied() {
+    fn presets_only(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id == "pattern.presets.apply" { Ok(()) } else { Err(photocraft_engine::EngineError::Other(format!("`{id}` is denied"))) }
     }
     let mut app = app();
-    let layers = order(&app);
-    app.session.authorize = Some(deny);
-    assert!(app.session.execute("pattern.presets.apply", json!({"pattern": "Dots", "at": [5, 5]})).is_err());
-    assert_eq!(order(&app), layers);
+    app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#ff0000"})).unwrap();
+    app.run("type.create", json!({"text": "MMM", "x": 80, "y": 50, "size": 30})).unwrap();
+    app.session.authorize = Some(presets_only);
+    let denied = |app: &mut PhotocraftApp, at: [i32; 2], command: &str| {
+        let before = app.session.active().unwrap().doc.clone();
+        let error = app.session.execute("pattern.presets.apply", json!({"pattern": "Dots", "at": at})).unwrap_err().to_string();
+        assert!(error.contains(command) && photocraft_engine::commands::find(command).is_some(), "{at:?}: {error}");
+        assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &before), "{at:?}");
+    };
+    denied(&mut app, [5, 100], "layer.newFillLayer.pattern");
+    denied(&mut app, [30, 30], "shape.edit");
+    denied(&mut app, [90, 40], "layer.layerStyle.patternOverlay");
+    app.session.authorize = None;
+    app.run("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"})).unwrap();
+    app.session.authorize = Some(presets_only);
+    denied(&mut app, [130, 110], "layer.fill.pattern.set");
 }
 
 /// A shape with Fill 0 % draws nothing, so the drop goes to what shows there.
