@@ -34,11 +34,15 @@ mod vertical;
 
 #[cfg(test)]
 pub(crate) use area::AREA_PASSES;
-pub use navigate::{byte_index, char_index, hit_char, line_edge, line_index, line_step, text_point_inside, word_boundary};
+pub use navigate::{
+    byte_index, char_index, hit_char, hit_char_on_line, line_edge, line_index, line_step, text_point_inside, text_point_on_line, word_boundary,
+};
 use paragraphs::next_tab_stop;
 pub use paragraphs::{DEFAULT_TAB_STOP_PT, split_paragraphs};
+pub(crate) use shaping::adopt_postscript_face;
 use shaping::{Para, resolve_run_styles, running_starts, small_caps_modes};
 use style::SmallCapsMode;
+pub(crate) use style::effective_horizontal_scale;
 #[cfg(test)]
 use style::{SMCP_PROBES, feature_list, small_caps_mode, variation_list};
 #[cfg(test)]
@@ -122,6 +126,9 @@ pub struct LineInfo {
     pub ascent: f32,
     pub descent: f32,
     pub paragraph: usize,
+    /// Where the caret goes on a line with no caret stops when that is not its end: in an empty
+    /// list item, beside its marker on the text's side (#6725). `None` on other lines.
+    pub empty_caret_x: Option<f32>,
 }
 
 /// A grapheme cluster (caret stops, hit testing, selection), in line space.
@@ -146,6 +153,8 @@ pub struct TextLayout {
     pub clusters: Vec<ClusterInfo>,
     /// Resolved character styles (one per run of the layer).
     pub styles: Vec<CharStyle>,
+    /// Byte offset in the layer text where each run of [`Self::styles`] starts.
+    pub run_starts: Vec<usize>,
     /// Pixels per point used (dpi / 72).
     pub px_per_pt: f32,
     /// Vertical type: line space is turned 90° clockwise into text space.
@@ -244,14 +253,29 @@ impl TextLayout {
     }
 
     /// Caret geometry for a byte offset: (x, top, bottom) in line space (the same as text space
-    /// for horizontal type; see [`Self::caret_segment`]).
+    /// for horizontal type; see [`Self::caret_segment`]). It is moved by [`Self::caret_shift`].
     pub fn caret(&self, offset: usize) -> (f32, f32, f32) {
+        self.caret_with_shift(offset, self.caret_shift(offset))
+    }
+
+    /// The line [`Self::caret_with_shift`] puts the caret at `offset` on (`None` without lines).
+    pub fn caret_line(&self, offset: usize) -> Option<usize> {
+        if let Some(c) = self.clusters.iter().find(|c| c.range.start == offset && self.lines.get(c.line).is_some()) {
+            return Some(c.line);
+        }
+        (!self.lines.is_empty()).then(|| self.lines.iter().position(|l| offset >= l.range.start && offset <= l.range.end).unwrap_or(self.lines.len() - 1))
+    }
+
+    /// Caret geometry with the typing style's baseline shift in line-space pixels.
+    pub fn caret_with_shift(&self, offset: usize, shift: f32) -> (f32, f32, f32) {
+        let span = |l: &LineInfo| (l.baseline - shift - l.ascent, l.baseline - shift + l.descent);
         for c in &self.clusters {
             if c.range.start == offset
                 && let Some(l) = self.lines.get(c.line)
             {
                 let x = if c.rtl { c.x + c.advance } else { c.x };
-                return (x, l.baseline - l.ascent, l.baseline + l.descent);
+                let (top, bottom) = span(l);
+                return (x, top, bottom);
             }
         }
         // End of a line (or empty line): after the last cluster of the line containing it.
@@ -264,11 +288,51 @@ impl TextLayout {
                     .filter(|c| c.line == li && c.range.end == offset)
                     .map(|c| if c.rtl { c.x } else { c.x + c.advance })
                     .next()
-                    .unwrap_or(l.x1);
-                (x, l.baseline - l.ascent, l.baseline + l.descent)
+                    .unwrap_or(l.empty_caret_x.unwrap_or(l.x1));
+                let (top, bottom) = span(l);
+                (x, top, bottom)
             }
             None => (0.0, 0.0, 0.0),
         }
+    }
+
+    /// How far baseline shift moves the glyphs of run `run` off their line (line space px; up in
+    /// horizontal type and right in vertical type, so it is subtracted from a line's baseline).
+    pub(crate) fn run_shift(&self, run: usize) -> f32 {
+        let px = self.styles.get(run).map_or(0.0, |st| st.baseline_shift_pt * self.px_per_pt);
+        if px.is_finite() { px } else { 0.0 }
+    }
+
+    /// The baseline shift of the caret at byte `offset`: that of the character before it, whose
+    /// style text typed there takes (of the first character at the start).
+    pub fn caret_shift(&self, offset: usize) -> f32 {
+        self.run_shift(run_index_at(&self.run_starts, offset.saturating_sub(1)))
+    }
+
+    /// Shift of the next typed character when the caret has an explicit shift and optionally a new type size.
+    /// Superscript and subscript come from the character the new text inherits from.
+    pub fn typing_shift(&self, offset: usize, shift_pt: f32, size_pt: Option<f32>) -> f32 {
+        let run = run_index_at(&self.run_starts, offset.saturating_sub(1));
+        let script = self.styles.get(run).map_or(0.0, |st| {
+            // Layout styles already have their superscript or subscript size reduction.
+            style::script_shift(st.baseline, size_pt.unwrap_or(st.size_pt / style::SCRIPT_SIZE))
+        });
+        let px = (shift_pt + script) * self.px_per_pt;
+        if px.is_finite() { px } else { 0.0 }
+    }
+
+    /// The baseline shift every character of `range` is drawn with, or 0.0 when they differ: where
+    /// a mark on their line (a highlight, an underline) goes. An empty range takes the caret's.
+    pub fn range_shift(&self, range: Range<usize>) -> f32 {
+        if range.is_empty() {
+            return self.caret_shift(range.start);
+        }
+        let starts = &self.run_starts;
+        let (first, last) = (run_index_at(starts, range.start), run_index_at(starts, range.end - 1));
+        let shift = self.run_shift(first);
+        // An empty run starts where the next one does and styles no character.
+        let same = (first + 1..=last).filter(|&r| starts.get(r) != starts.get(r + 1)).all(|r| self.run_shift(r) == shift);
+        if same { shift } else { 0.0 }
     }
 }
 
@@ -324,16 +388,23 @@ impl Layouter {
             box_rect,
             path_range: crate::warp::path_range_length(&t.shape).map(|n| n.min(f32::MAX as f64) as f32),
             area,
+            whole_pixel: (!t.fractional_widths).then(|| document_pixel(&t.transform, vertical)),
         };
         let mut flow = Flow::default();
-        for (pi, prange) in split_paragraphs(&t.text).into_iter().enumerate() {
+        let pranges = split_paragraphs(&t.text);
+        let pstyles: Vec<&ParagraphStyle> = pranges.iter().map(|r| &paras[run_index_at(&para_starts, r.start)].style).collect();
+        let numbers = photocraft_doc::text::list_numbers(&pstyles);
+        for (pi, prange) in pranges.iter().enumerate() {
             if flow.stop {
                 break;
             }
-            let ps = paras[run_index_at(&para_starts, prange.start)].style.clone();
-            self.layout_paragraph(fonts, &mut out, &mut flow, Para::new(&env, fonts, pi, prange, ps));
+            let ps = pstyles[pi].clone();
+            // The marker text of this paragraph only, once it is known to be laid out.
+            let marker = ps.list.as_ref().map(|l| l.marker_text(numbers.get(pi).copied().unwrap_or(0))).unwrap_or_default();
+            self.layout_paragraph(fonts, &mut out, &mut flow, Para::new(&env, fonts, pi, prange.clone(), ps, &marker));
         }
         out.styles = styles;
+        out.run_starts = run_starts;
         out
     }
 
@@ -346,6 +417,7 @@ impl Layouter {
             flow.pending_space += para.ps.space_before_pt * env.k;
         }
         let nlines = layout.len();
+        let rtl = layout.is_rtl();
         for (li, line) in layout.lines().enumerate() {
             // Area type: the slot the breaker gave this line.
             let slot = area_slots.get(li).copied();
@@ -353,7 +425,7 @@ impl Layouter {
                 flow.stop = true;
                 break;
             }
-            let Some(frame) = para.frame_line(&line, li, nlines, slot, flow) else {
+            let Some(frame) = para.frame_line(&line, li, nlines, rtl, slot, flow) else {
                 flow.stop = true;
                 break;
             };
@@ -385,6 +457,19 @@ struct Env<'a> {
     /// `None` keeps legacy alignment around the start anchor (an alignment span of zero).
     path_range: Option<f32>,
     area: Option<crate::area::AreaShape>,
+    /// Set when [`TextLayer::fractional_widths`] is off: one document pixel along the lines, in
+    /// text-space pixels, the step characters' spacing is rounded to (with the exceptions listed
+    /// on that field).
+    whole_pixel: Option<f32>,
+}
+
+/// One document pixel along the lines of text under `transform`, in text-space pixels: 1 where
+/// the transform has no usable scale.
+fn document_pixel(transform: &photocraft_geom::Affine, vertical: bool) -> f32 {
+    let [a, b, c, d, _, _] = transform.m;
+    let scale = if vertical { c.hypot(d) } else { a.hypot(b) };
+    let px = (1.0 / scale) as f32;
+    if px.is_finite() && px > 0.0 { px } else { 1.0 }
 }
 
 impl Env<'_> {
@@ -493,5 +578,23 @@ mod tests {
         assert!(feature_list(&style, real).iter().any(|feature| feature == "\"smcp\" 1"));
         assert_eq!(synthetic, SmallCapsMode::Synthetic);
         assert!(!feature_list(&style, synthetic).iter().any(|feature| feature == "\"smcp\" 1"));
+    }
+
+    #[test]
+    fn opening_marks_outside_the_spacing_list_are_still_opening_punctuation() {
+        for c in ['「', '（', '〝', '〚', '｟', '｢', '(', '['] {
+            assert!(super::shaping::is_opening_punctuation(c), "{c:?}");
+        }
+        for c in ['君', '。', '」', '\u{3000}', '〞'] {
+            assert!(!super::shaping::is_opening_punctuation(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn glue_characters_keep_the_line_from_ending_on_them() {
+        for c in ['\u{2060}', '\u{FEFF}', '\u{A0}', '\u{202F}', '\u{2011}', '\u{200D}'] {
+            assert!(super::shaping::is_no_break_glue(c), "{c:?}");
+        }
+        assert!(!super::shaping::is_no_break_glue(' '));
     }
 }

@@ -61,6 +61,30 @@ fn decode_limits(opts: &crate::ImportOptions) -> codecs::Limits {
     limits
 }
 
+/// [`decode_limits`] for a TIFF page decoded whole (extra samples, Photoshop layers): the sides
+/// a banded TIFF opens (up to 300,000 px, past 2^30 pixels: large print files, #9336), still
+/// within the same byte budget.
+fn whole_tiff_limits(opts: &crate::ImportOptions) -> codecs::Limits {
+    codecs::Limits { max_alloc: decode_limits(opts).max_alloc, ..codecs::Limits::banded() }
+}
+
+/// Refuses, from its tags and before anything is decoded, a flat TIFF page with extra samples
+/// that past the default limits would not fit in `available` bytes (see
+/// [`crate::memory::available`]). [`whole_tiff_limits`] bound only each buffer of its whole-image
+/// decode, and Linux overcommits: a decode the machine can't hold is allocated, and writing it has
+/// the process killed. So the decoded image, its extra-sample planes and the document's tiles are
+/// checked first, as [`tiff_to_document`] checks a page it streams. Sizes the default limits
+/// admit open as they did (see [`needs_memory_check`]).
+fn check_whole_tiff_fits(bands: &codecs::TiffBands<'_>, available: Option<u64>) -> Result<(), IoError> {
+    let (w, h) = bands.dimensions();
+    let (layout, sample) = (bands.layout(), bands.sample_type());
+    if !needs_memory_check(w, h, layout, sample) {
+        return Ok(());
+    }
+    let needed = flattened_import_bytes(w, h, layout, sample, bands.extra_samples(), bands.decode_scratch_bytes());
+    crate::memory::check_fits(w, h, needed, available)
+}
+
 pub fn import_flat(name: &str, bytes: &[u8]) -> Result<ImportResult, IoError> {
     import_flat_with_options(name, bytes, &crate::ImportOptions::default(), &photocraft_raster::Interrupt::NONE)
 }
@@ -113,14 +137,17 @@ fn import_flat_impl_with_options(
     }
     // A PNG whose rows come in final order is decoded straight into the tiles.
     let streamed = match stream_min {
-        Some(min) if format == Some(Format::Png) => import_png_streamed(name, bytes, opts, ctl, min)?,
+        Some(min) if format == Some(Format::Png) => {
+            import_png_streamed(name, bytes, opts, ctl, min).map_err(|e| crate::png_size::refusal(bytes, &decode_limits(opts), e))?
+        }
         _ => None,
     };
     let (mut r, img) = match streamed {
         Some(r) => (r, None),
         None => {
             let limits = decode_limits(opts);
-            let img = codecs::decode_as_with(format.ok_or(codecs::CodecError::UnknownFormat)?, bytes, &codecs::DecodeOptions { limits, ..Default::default() })?;
+            let img = codecs::decode_as_with(format.ok_or(codecs::CodecError::UnknownFormat)?, bytes, &codecs::DecodeOptions { limits, ..Default::default() })
+                .map_err(|e| if format == Some(Format::Png) { crate::png_size::refusal(bytes, &limits, e.into()) } else { e.into() })?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
             ctl.progress(0.6);
             (image_to_document_with(name, &img, ctl)?, Some(img))
@@ -655,6 +682,7 @@ pub fn import_tiff_page_with_options(
     }
     // Extra samples (alpha and spot channels) are only available from a whole-image decode.
     if bands.extra_samples() > 0 {
+        check_whole_tiff_fits(&bands, crate::memory::available())?;
         drop(bands);
         return import_tiff_with_extras(name, bytes, page, opts, ctl);
     }
@@ -689,7 +717,7 @@ fn import_tiff_layered(
     before_composite_decode();
     // The orientation is applied after the layer check: rotating the composite but not the
     // layers would misalign them, so a layered TIFF keeps its stored orientation.
-    let keep = codecs::DecodeOptions { keep_orientation: true, limits: decode_limits(opts) };
+    let keep = codecs::DecodeOptions { keep_orientation: true, limits: whole_tiff_limits(opts) };
     let (mut img, orientation) = match page {
         None => (codecs::decode_with(bytes, &keep)?, codecs::tiff_orientation(bytes)),
         Some(p) => (codecs::decode_tiff_page(bytes, p, &keep)?, codecs::tiff_page_orientation(bytes, p)),
@@ -757,13 +785,63 @@ fn import_tiff_with_extras(
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<ImportResult, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    let keep = codecs::DecodeOptions { keep_orientation: true, limits: decode_limits(opts) };
+    let keep = codecs::DecodeOptions { keep_orientation: true, limits: whole_tiff_limits(opts) };
     let (img, orientation) = match page {
         None => (codecs::decode_with(bytes, &keep)?, codecs::tiff_orientation(bytes)),
         Some(p) => (codecs::decode_tiff_page(bytes, p, &keep)?, codecs::tiff_page_orientation(bytes, p)),
     };
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    image_to_document(name, &img.oriented(orientation)?)
+    let scale = crate::annotations_map::tiff_scale_resource(img.meta.photoshop_resources.as_deref());
+    let mut r = image_to_document(name, &img.oriented(orientation)?)?;
+    crate::annotations_map::import_scale_resource(&mut r.document, scale);
+    Ok(r)
+}
+
+/// A `.tx` texture (written by OpenImageIO's `maketx` for V-Ray, Arnold, RenderMan and others): a
+/// tiled TIFF with one directory per MIP level, full resolution first. It opens as that level,
+/// read-only: Save can't write the MIP chain and tiling back, so it asks for a new name instead of
+/// replacing the texture with a plain TIFF. The smaller levels are derived from the first one, so
+/// leaving them out loses nothing and the "more pages" warning is dropped for a MIP chain.
+pub(crate) fn import_tx(name: &str, bytes: &[u8], opts: &crate::ImportOptions, ctl: &photocraft_raster::Interrupt) -> Result<ImportResult, IoError> {
+    let mut r = import_tiff_page_with_options(name, bytes, None, opts, ctl)?;
+    if let Some(info) = codecs::tiff_info(bytes).ok().filter(is_mip_chain) {
+        // The warning as the decoder words it, with or without the page count.
+        let more = |total| codecs::DecodeWarning::MorePages { total }.to_string();
+        let (counted, unknown) = (more(u32::try_from(info.page_count()).ok()), more(None));
+        r.warnings.retain(|w| *w != counted && *w != unknown);
+    }
+    r.source_read_only = true;
+    Ok(r)
+}
+
+/// Whether the page that opens starts a MIP pyramid as `maketx` writes it. From that page (the one
+/// [`codecs::TiffInfo::default_page`] picks, so a leading thumbnail is skipped) over the full-resolution
+/// main-chain pages the "more pages" warning counts: every level is tiled, each one shrinks the one
+/// before by half (rounded down or up, never below 1), and the chain ends at 1×1. Every page the
+/// warning counts ([`codecs::TiffInfo::page_count`]) must be one of those levels: none before the
+/// page that opens, none without a size. Anything less conclusive keeps the warning, so real extra
+/// pages are never left out silently.
+fn is_mip_chain(info: &codecs::TiffInfo) -> bool {
+    // A walk that stopped early (a loop or a damaged directory) hides what came after it.
+    if !info.complete {
+        return false;
+    }
+    let Some(start) = info.default_page() else { return false };
+    let counted = |p: &codecs::TiffPage| p.parent.is_none() && p.kind == codecs::TiffPageKind::Page;
+    if info.pages.iter().take(start).any(counted) {
+        return false;
+    }
+    let levels: Vec<_> = info.pages.iter().skip(start).filter(|p| counted(p)).collect();
+    if levels.len() != info.page_count() || levels.iter().any(|p| p.width == 0 || p.height == 0) {
+        return false;
+    }
+    let halves = |big: u32, small: u32| small == (big / 2).max(1) || small == big.div_ceil(2).max(1);
+    let next_level =
+        |a: &codecs::TiffPage, b: &codecs::TiffPage| (a.width, a.height) != (b.width, b.height) && halves(a.width, b.width) && halves(a.height, b.height);
+    levels.len() > 1
+        && levels.iter().all(|p| p.tiled)
+        && levels.last().is_some_and(|p| p.width == 1 && p.height == 1)
+        && levels.windows(2).all(|l| next_level(l[0], l[1]))
 }
 
 /// Whether the TIFF page that opens (`page`, else the default one) is bilevel: one 1-bit sample
@@ -837,7 +915,9 @@ fn tiff_to_document(
     let mut warnings: Vec<String> = bands.warnings.iter().map(ToString::to_string).collect();
     warnings.extend(f.warning.clone());
     let meta = std::mem::take(&mut bands.meta);
+    let scale = crate::annotations_map::tiff_scale_resource(meta.photoshop_resources.as_deref());
     let mut r = single_layer_document(name, (w, h), f, layout.has_alpha(), s, bands.icc.take(), meta, warnings);
+    crate::annotations_map::import_scale_resource(&mut r.document, scale);
     r.document.file_encoding.source_images = source_images(&bands.warnings);
     Ok(r)
 }
@@ -1405,6 +1485,10 @@ fn alloc_error(e: AllocationError, w: u32, h: u32) -> IoError {
 /// normal, fully opaque raster layer: its pixels can be written natively
 /// (keeping CMYK / depth exactly) instead of going through the compositor.
 pub(crate) fn single_layer(doc: &Document) -> Option<&Surface> {
+    // An empty Multichannel Background is a panel row, not the ink-channel composite.
+    if doc.is_multichannel_inks_only() {
+        return None;
+    }
     let [l] = &doc.layers[..] else { return None };
     match &l.content {
         LayerContent::Raster(s) if plain_layer(l, doc.mode) && s.format() == doc.pixel_format() => Some(s),
@@ -1455,7 +1539,7 @@ pub fn document_to_image(doc: &Document, warnings: &mut Vec<String>) -> Result<I
 
 /// [`document_to_image`] with an optional custom [`BandRenderer`].
 pub fn document_to_image_with_renderer(doc: &Document, warnings: &mut Vec<String>, renderer: Option<&mut dyn BandRenderer>) -> Result<Image, IoError> {
-    document_to_image_for_with_renderer(doc, warnings, true, false, &Interrupt::NONE, renderer)
+    document_to_image_for_with_renderer(doc, warnings, true, false, false, &Interrupt::NONE, renderer)
 }
 
 /// Reported in the export's own warnings (not through the renderer's diagnostics, which a custom
@@ -1463,11 +1547,23 @@ pub fn document_to_image_with_renderer(doc: &Document, warnings: &mut Vec<String
 const NATIVE_COPY_CPU_NOTICE: &str =
     "custom renderer unsupported: a single-layer export copies the document's own pixels with the CPU path; falling back to CPU";
 
+/// Whether an export keeps the document's alpha channel (#14816): the layer export paths ask for
+/// it, and it is applied only where the reference application was measured — an RGB document at 8
+/// bits. Grayscale and CMYK documents and 16- and 32-bit depths are cases that item leaves
+/// unmeasured, so they keep today's behaviour. Which of a layer's clear pixels read as white is
+/// decided where the layer itself is known (#14990: [`photocraft_engine::layer_menu_cmds::layer_document`]
+/// in the engine), not here: the flat pixels carry no provenance for a pixel whose alpha is zero,
+/// so any rule drawn from them alone guesses (#14816 review, #14990).
+fn keep_layer_alpha(asked: bool, doc: &Document) -> bool {
+    asked && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8
+}
+
 fn document_to_image_for_with_renderer(
     doc: &Document,
     warnings: &mut Vec<String>,
     cmyk_target: bool,
     lab_target: bool,
+    layer_alpha: bool,
     ctl: &Interrupt<'_>,
     renderer: Option<&mut dyn BandRenderer>,
 ) -> Result<Image, IoError> {
@@ -1476,9 +1572,11 @@ fn document_to_image_for_with_renderer(
         warnings.push(NATIVE_COPY_CPU_NOTICE.into());
     }
     let (w, h) = (doc.size.width, doc.size.height);
+    let keep = keep_layer_alpha(layer_alpha, doc);
     // The single layer's alpha is dropped up front when it is opaque. A composite is rendered
-    // with alpha, dropped afterwards, in place, when every pixel turned out opaque.
-    let alpha = src.native.is_none_or(|s| !opaque_surface(s, doc.bounds()));
+    // with alpha, dropped afterwards, in place, when every pixel turned out opaque. A layer export
+    // keeps it either way (#14816).
+    let alpha = keep || src.native.is_none_or(|s| !opaque_surface(s, doc.bounds()));
     let bytes = src.sample.bytes();
     let mut data = try_buffer((w as usize) * (h as usize), src.layout(alpha).channels() * bytes)?;
     let mut opaque = true;
@@ -1488,7 +1586,7 @@ fn document_to_image_for_with_renderer(
         Ok(())
     })?;
     let mut layout = src.layout(alpha);
-    if src.native.is_none() && opaque {
+    if src.native.is_none() && opaque && !keep {
         drop_alpha(&mut data, layout.color_channels() * bytes, bytes);
         layout = src.layout(false);
     }
@@ -1890,7 +1988,7 @@ pub fn export_flat_with_renderer(
         let mut warnings = Vec::new();
         let cmyk_target = format.caps().layouts.iter().any(|layout| layout.is_cmyk());
         let lab_target = format.caps().layouts.iter().any(|layout| layout.is_lab());
-        match document_to_image_for_with_renderer(doc, &mut warnings, cmyk_target, lab_target, ctl, Some(r)) {
+        match document_to_image_for_with_renderer(doc, &mut warnings, cmyk_target, lab_target, opts.layer_alpha && format.caps().alpha, ctl, Some(r)) {
             Ok(mut img) => {
                 ctl.check().map_err(|_| IoError::Cancelled)?;
                 ctl.progress(composite_share(format));
@@ -1908,6 +2006,7 @@ pub fn export_flat_with_renderer(
                 if format == Format::Tiff {
                     warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
                 }
+                strip_exif(&mut img, format, opts, &mut warnings);
                 // Drain only once encoding succeeded: if it fails, the queued diagnostics stay
                 // with the renderer for the caller to report alongside the error.
                 let mut res = encode_image(&img, format, opts, warnings)?;
@@ -1944,7 +2043,7 @@ pub fn export_flat_with_renderer(
     let mut warnings = Vec::new();
     let cmyk_target = format.caps().layouts.iter().any(|layout| layout.is_cmyk());
     let lab_target = format.caps().layouts.iter().any(|layout| layout.is_lab());
-    let mut img = document_to_image_for_with_renderer(doc, &mut warnings, cmyk_target, lab_target, ctl, None)?;
+    let mut img = document_to_image_for_with_renderer(doc, &mut warnings, cmyk_target, lab_target, opts.layer_alpha && format.caps().alpha, ctl, None)?;
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(composite_share(format));
     strip_xmp(&mut img.meta, opts);
@@ -1961,6 +2060,7 @@ pub fn export_flat_with_renderer(
     if format == Format::Tiff {
         warnings.extend(crate::tiff_layers::flat_transparency_and_channels(doc, &mut img, opts.tiff_transparency, opts.preserve_alpha)?);
     }
+    strip_exif(&mut img, format, opts, &mut warnings);
     encode_image(&img, format, opts, warnings)
 }
 
@@ -1968,9 +2068,92 @@ pub fn export_flat_with_renderer(
 /// one id per placed document (#647), and the free-form descriptions, which can hold the same
 /// sensitive text.
 fn strip_xmp(meta: &mut codecs::Metadata, opts: &ExportOptions) {
-    if opts.xmp == XmpEmbed::None {
-        meta.xmp = None;
-        meta.text.clear();
+    match opts.xmp {
+        XmpEmbed::All => {}
+        XmpEmbed::None => {
+            meta.xmp = None;
+            meta.text.clear();
+        }
+        XmpEmbed::Contact => {
+            meta.xmp = meta.xmp.as_deref().and_then(contact_xmp);
+            meta.text.clear();
+        }
+    }
+}
+
+const XMP_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const XMP_DC: &str = "http://purl.org/dc/elements/1.1/";
+const XMP_RIGHTS: &str = "http://ns.adobe.com/xap/1.0/rights/";
+const XMP_MM: &str = "http://ns.adobe.com/xap/1.0/mm/";
+
+/// What Copyright and Contact Info keeps of a packet, as measured in the reference application.
+const CONTACT_PROPS: [&str; 6] = ["dc:title", "dc:creator", "dc:rights", "xmpRights:WebStatement", "xmpMM:DocumentID", "xmpMM:InstanceID"];
+
+/// The packet [`XmpEmbed::Contact`] writes for the document's `xmp`: [`CONTACT_PROPS`], from
+/// elements or `rdf:Description` attributes, whatever prefixes the packet binds them to, plus an
+/// empty `xmpRights:UsageTerms`. `None` when the packet can't be read or holds none of them.
+fn contact_xmp(xmp: &str) -> Option<String> {
+    let canon = craft_xml::Canonical::new(&[("rdf", XMP_RDF), ("dc", XMP_DC), ("xmpRights", XMP_RIGHTS), ("xmpMM", XMP_MM)]);
+    let root = craft_xml::Options::canonical(&canon).parse(xmp.trim_start_matches('\u{feff}').as_bytes()).ok()?;
+    // The document's own descriptions: a standalone `rdf:Description`, or the ones directly under the
+    // packet's `rdf:RDF`. Never a description nested in another property (an ancestor's, say), whose
+    // title or id is not the document's.
+    let descriptions: Vec<&craft_xml::El> = if root.is("rdf:Description") {
+        vec![&root]
+    } else {
+        let rdf = if root.is("rdf:RDF") { Some(&root) } else { root.find("rdf:RDF") };
+        rdf.map(|r| r.children("rdf:Description").collect()).unwrap_or_default()
+    };
+    let mut body = String::new();
+    for prop in CONTACT_PROPS {
+        let el = descriptions
+            .iter()
+            .find_map(|d| d.child(prop).map(|e| contact_value(prop, e)).or_else(|| d.attr(prop).map(|v| craft_xml::El::new(prop).with_text(v))));
+        if let Some(el) = el {
+            body.push_str("   ");
+            el.write_xml(&mut body);
+            body.push('\n');
+        }
+    }
+    if body.is_empty() {
+        return None;
+    }
+    body.push_str("   <xmpRights:UsageTerms><rdf:Alt><rdf:li xml:lang=\"x-default\"/></rdf:Alt></xmpRights:UsageTerms>\n");
+    Some(format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"{XMP_RDF}\">\n  <rdf:Description rdf:about=\"\" xmlns:dc=\"{XMP_DC}\" xmlns:xmpRights=\"{XMP_RIGHTS}\" xmlns:xmpMM=\"{XMP_MM}\">\n{body}  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>"
+    ))
+}
+
+/// The allowed property `prop` rebuilt from its value alone: its text, or its `rdf:Alt` / `rdf:Seq` /
+/// `rdf:Bag` of `rdf:li` texts with their `xml:lang`. A qualified value (`rdf:value` beside other
+/// elements) keeps only the value; qualifiers and any other attribute or child are left out.
+fn contact_value(prop: &str, el: &craft_xml::El) -> craft_xml::El {
+    use craft_xml::El;
+    // A qualified value is written either as `rdf:parseType="Resource"` or as a nested
+    // `rdf:Description` holding the `rdf:value` and its qualifiers; the value is read the same.
+    let inner = |e: &'_ El| -> El { e.child("rdf:Description").cloned().unwrap_or_else(|| e.clone()) };
+    let value_of = |e: &El| -> String {
+        let e = inner(e);
+        e.child("rdf:value").map_or_else(|| e.text().trim().to_string(), |v| v.text().trim().to_string())
+    };
+    let with_lang = |mut out: El, from: &El| {
+        if let Some(l) = from.attr("xml:lang") {
+            out.set_attr("xml:lang", l);
+        }
+        out
+    };
+    let el_inner = inner(el);
+    let holder = el_inner.child("rdf:value").cloned().unwrap_or_else(|| el_inner.clone());
+    let out = with_lang(El::new(prop), el);
+    match holder.elements().find(|c| c.is("rdf:Alt") || c.is("rdf:Seq") || c.is("rdf:Bag")) {
+        Some(array) => {
+            let mut a = El::new(array.name.clone());
+            for li in array.children("rdf:li") {
+                a.push(with_lang(El::new("rdf:li"), li).with_text(value_of(li)));
+            }
+            out.with_child(a)
+        }
+        None => out.with_text(value_of(el)),
     }
 }
 
@@ -2037,7 +2220,9 @@ fn streams_png(doc: &Document) -> bool {
 /// RGB) can be written as PNG (#8456). The pixels are the ones [`export_flat`] writes for a
 /// smaller document, with these differences: Interlaced is turned off (Adam7 needs the whole
 /// image), and a composite whose bottom layer isn't an opaque pixel layer keeps its alpha even
-/// when every pixel turns out opaque (that is only known once the last row is written).
+/// when every pixel turns out opaque (that is only known once the last row is written). A layer
+/// export (`opts.layer_alpha`, #14816) keeps its alpha either way, and both paths write the same
+/// pixels for the same document (#14990).
 ///
 /// `rows`: rows per band, 0 to size them to the document.
 #[cfg(test)]
@@ -2053,11 +2238,15 @@ pub fn export_png_streamed_with_renderer(
     rows: i32,
     renderer: Option<&mut dyn BandRenderer>,
 ) -> Result<ExportResult, IoError> {
+    // A layer export (#14816) keeps its alpha channel whatever the pixels turn out to be, and
+    // stores its untouched clear pixels as white.
+    let keep = keep_layer_alpha(opts.layer_alpha, doc);
     if let Some(r) = renderer {
-        let opaque = match single_layer(doc) {
-            Some(s) => opaque_surface(s, doc.bounds()),
-            None => opaque_bottom(doc),
-        };
+        let opaque = !keep
+            && match single_layer(doc) {
+                Some(s) => opaque_surface(s, doc.bounds()),
+                None => opaque_bottom(doc),
+            };
         let mut progress = 0.0;
         let first_try = stream_png_with_renderer(doc, opts, ctl, !opaque, rows, &mut progress, Some(&mut *r));
         let attempt = match first_try {
@@ -2100,10 +2289,11 @@ pub fn export_png_streamed_with_renderer(
             Err(e) => return Err(e),
         }
     }
-    let opaque = match single_layer(doc) {
-        Some(s) => opaque_surface(s, doc.bounds()),
-        None => opaque_bottom(doc),
-    };
+    let opaque = !keep
+        && match single_layer(doc) {
+            Some(s) => opaque_surface(s, doc.bounds()),
+            None => opaque_bottom(doc),
+        };
     let mut progress = 0.0;
     match stream_png_with_renderer(doc, opts, ctl, !opaque, rows, &mut progress, None)? {
         Some(r) => Ok(r),
@@ -2161,6 +2351,9 @@ fn stream_png_with_renderer(
     // metadata (and their warnings) before anything is rendered.
     let mut meta = src.meta();
     strip_xmp(&mut meta, opts);
+    if opts.strip_exif {
+        meta.exif = None;
+    }
     let row = try_buffer(w as usize, src.layout(alpha).channels() * src.sample.bytes()).map(|mut v| {
         v.resize(v.capacity(), 0);
         v
@@ -2259,6 +2452,17 @@ fn tga_image(doc: &Document, img: Image, bits: Option<TgaBits>, preserve_alpha: 
     }
 }
 
+/// The compressions DDS Options, `ddsCompression` and `--dds-compression` take: uncompressed and
+/// BC1 to BC3. The texture codec also writes BC4 and BC5, which saves don't offer.
+pub const DDS_COMPRESSIONS: [codecs::DdsCompression; 4] =
+    [codecs::DdsCompression::None, codecs::DdsCompression::Bc1, codecs::DdsCompression::Bc2, codecs::DdsCompression::Bc3];
+
+/// The compression `name` stands for (as [`codecs::DdsCompression::from_name`] reads it) when it
+/// is one of [`DDS_COMPRESSIONS`], else `None`.
+pub fn dds_compression(name: &str) -> Option<codecs::DdsCompression> {
+    codecs::DdsCompression::from_name(name).filter(|c| DDS_COMPRESSIONS.contains(c))
+}
+
 /// The image an RGB BMP of `bits` per pixel holds: 24 composites a transparent image over white,
 /// 32 gives an opaque image an opaque alpha; `None` keeps the image (32 with transparency, else
 /// 24). Grayscale images are written as they are. 16 bits is refused: the encoder has no 16-bit
@@ -2337,6 +2541,21 @@ fn with_alpha_channel(doc: &Document, img: Image, channel: &AlphaChannel, what: 
         y0 = y1;
     }
     Ok(Image::from_raw(w, h, ChannelLayout::Rgba, sample, data)?.with_icc(img.icc.clone()).with_meta(img.meta.clone()))
+}
+
+/// Strip EXIF after the image has the channel layout the codec will actually encode.
+fn strip_exif(img: &mut Image, format: Format, opts: &ExportOptions, warnings: &mut Vec<String>) {
+    if !opts.strip_exif {
+        return;
+    }
+    img.meta.exif = None;
+    // These codec routes use EXIF for resolution and can create a new EXIF block from DPI.
+    if format == Format::WebP || (format == Format::Jpeg && img.layout() == ChannelLayout::Cmyk) {
+        let dpi = img.meta.dpi.take();
+        if opts.encode.embed_metadata && dpi.is_some_and(|dpi| dpi != (72.0, 72.0)) {
+            warnings.push("resolution (DPI) omitted because this format stores it in EXIF".into());
+        }
+    }
 }
 
 /// Encodes a flat codec image as `format`: the fidelity warnings, then the codec. The end of
@@ -2501,7 +2720,7 @@ fn gif_dropped_metadata(doc: &Document, opts: &ExportOptions) -> Vec<String> {
     if doc.icc_profile.is_some() && opts.encode.embed_icc {
         w.push("ICC profile not supported; it will be dropped".into());
     }
-    if doc.metadata.exif.is_some() {
+    if !opts.strip_exif && doc.metadata.exif.is_some() {
         w.push("EXIF not supported; it will be dropped".into());
     }
     // Export As ▸ Metadata: None already dropped these before the generic encoder got to say so.
@@ -2548,7 +2767,9 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
             })?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
             if format == Format::Bmp {
-                let bytes = codecs::encode_bmp_indexed(doc.size.width, doc.size.height, &idx, &table.colors)?;
+                // The resolution is a header field, not metadata: written whatever Metadata says.
+                let dpi = Some((doc.resolution_dpi, doc.resolution_dpi));
+                let bytes = codecs::encode_bmp_indexed_with_dpi(doc.size.width, doc.size.height, &idx, &table.colors, dpi)?;
                 let mut warnings = vec![format!("written as an 8-bit palette BMP ({} colours)", table.colors.len())];
                 if let Some(t) = table.transparent {
                     warnings.push(format!("BMP has no transparency; transparent pixels are written in the colour of palette entry {t}"));
@@ -2579,6 +2800,16 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
             }
             if opts.encode.embed_metadata && opts.xmp == XmpEmbed::All && !doc.metadata.text.is_empty() {
                 warnings.push("text metadata is not supported by the palette PNG exporter; it will be dropped".into());
+            }
+            // The palette encoder writes no XMP packet: say so rather than drop the whole packet, or
+            // Copyright and Contact Info's part of it (#13729), without a word.
+            let xmp_kept = match opts.xmp {
+                XmpEmbed::None => false,
+                XmpEmbed::All => doc.metadata.xmp.is_some(),
+                XmpEmbed::Contact => doc.metadata.xmp.as_deref().and_then(contact_xmp).is_some(),
+            };
+            if opts.encode.embed_metadata && xmp_kept {
+                warnings.push("XMP metadata is not supported by the palette PNG exporter; it will be dropped".into());
             }
             Ok(Some(ExportResult { bytes, warnings }))
         }
@@ -2739,6 +2970,47 @@ mod tiff_banded_tests {
         }
         assert_eq!(conversion_rounds(5000, 3, 1 << 20).len(), 1, "a group under the budget is one round");
     }
+
+    /// #9336: a TIFF decoded whole (extra samples, Photoshop layers) opens the sides a banded one
+    /// does, past 2^30 pixels, within the same byte budget; other formats keep the default cap.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn whole_tiff_decodes_take_gigapixel_prints() {
+        use photocraft_codecs::{ChannelLayout, SampleType};
+        let opts = crate::ImportOptions::default();
+        let whole = super::whole_tiff_limits(&opts);
+        assert!(whole.check(64_000, 41_244, ChannelLayout::Rgb, SampleType::U8).is_ok(), "2.64 GP RGB 8-bit, 7.9 GB");
+        assert!(whole.check(64_000, 41_244, ChannelLayout::Rgba, SampleType::U16).is_err(), "past the byte budget");
+        assert!(super::decode_limits(&opts).check(64_000, 41_244, ChannelLayout::Rgb, SampleType::U8).is_err(), "default cap");
+        let capped = crate::ImportOptions { flat_max_pixel_bytes: 1 << 20, ..Default::default() };
+        assert!(super::whole_tiff_limits(&capped).check(1024, 1025, ChannelLayout::Gray, SampleType::U8).is_err(), "the import's own cap");
+    }
+
+    /// An RGB8 TIFF of `w` × `h` with one unspecified extra sample: a page decoded whole.
+    fn extra_sample_tiff(w: u32, h: u32) -> Vec<u8> {
+        let n = w as usize * h as usize;
+        let mut img = Image::from_raw(w, h, ChannelLayout::Rgb, CSample::U8, vec![90; n * 3]).unwrap();
+        img.meta.extra_samples = vec![codecs::ExtraSample { kind: 0, data: vec![200; n] }];
+        codecs::encode(&img, Format::Tiff, &codecs::EncodeOptions::default()).unwrap()
+    }
+
+    /// #9336 review: a TIFF with extra samples that only the whole-TIFF limits open is checked
+    /// against free memory from its tags, before the decode; one the default limits open is not.
+    #[test]
+    fn a_whole_tiff_past_the_default_limits_is_checked_against_free_memory() {
+        // One pixel wider than the default limits' side (2^18), well inside the banded 300,000.
+        let wide = extra_sample_tiff((1 << 18) + 1, 1);
+        let bands = codecs::TiffBands::open(&wide, None, &codecs::Limits::banded()).unwrap();
+        assert_eq!(bands.extra_samples(), 1, "the page is decoded whole");
+        let e = check_whole_tiff_fits(&bands, Some(0)).unwrap_err().to_string();
+        assert!(e.contains("not enough memory to open this 262145 × 1 px image"), "{e}");
+        assert!(check_whole_tiff_fits(&bands, Some(u64::MAX)).is_ok());
+        assert!(check_whole_tiff_fits(&bands, None).is_ok(), "unknown free memory is not a refusal");
+
+        let small = extra_sample_tiff(64, 64);
+        let bands = codecs::TiffBands::open(&small, None, &codecs::Limits::banded()).unwrap();
+        assert!(check_whole_tiff_fits(&bands, Some(0)).is_ok(), "a size the default limits open opens as before");
+    }
 }
 
 #[cfg(test)]
@@ -2753,6 +3025,21 @@ mod assumed_profile_tests {
 
     fn embedded(r: &ExportResult) -> Option<String> {
         codecs::decode(&r.bytes).unwrap().icc.map(|b| Profile::parse(&b).unwrap().description)
+    }
+
+    #[test]
+    fn exif_removal_does_not_generate_cmyk_jpeg_resolution_tags() {
+        let mut doc = doc(ColorMode::Cmyk);
+        doc.resolution_dpi = 300.0;
+        let ordinary = export_flat(&doc, Format::Jpeg, &ExportOptions::default()).unwrap();
+        let scrubbed = export_flat(&doc, Format::Jpeg, &ExportOptions { strip_exif: true, ..Default::default() }).unwrap();
+        let ordinary = codecs::decode(&ordinary.bytes).unwrap();
+        let scrubbed = codecs::decode(&scrubbed.bytes).unwrap();
+        assert_eq!(ordinary.layout(), ChannelLayout::Cmyk);
+        assert!(ordinary.meta.exif.is_some());
+        assert!(scrubbed.meta.exif.is_none());
+        assert_eq!(scrubbed.data(), ordinary.data());
+        assert_eq!(scrubbed.icc, ordinary.icc);
     }
 
     #[test]
@@ -2876,6 +3163,29 @@ mod streamed_png_tests {
         }
         let r = same_as_whole(&hdr, 37, &ExportOptions::default());
         assert!(r.warnings.iter().any(|w| w.contains("clip")), "{:?}", r.warnings);
+    }
+
+    /// A layer export (#14816) keeps an opaque layer's alpha in both PNG paths, and the streamed
+    /// bands store exactly the pixels the whole-image path does (#14990) - including the white with
+    /// a zero alpha the engine stores for the area a group's children never painted.
+    #[test]
+    fn a_layer_export_streams_the_same_pixels_as_it_buffers() {
+        let opts = ExportOptions { layer_alpha: true, ..Default::default() };
+        let mut opaque = Document::new("opaque layer", Size::new(60, 40), ColorMode::Rgb, SampleType::U8);
+        opaque.layers = vec![layer(&opaque, &[(opaque.bounds(), &[0.1, 0.6, 0.9, 1.0])])].into();
+        let mut cleared = Document::new("group layer", Size::new(60, 40), ColorMode::Rgb, SampleType::U8);
+        cleared.layers = vec![layer(&cleared, &[(Rect::new(0, 0, 20, 40), &[1.0, 1.0, 0.0, 1.0]), (Rect::new(20, 0, 60, 40), &[1.0, 1.0, 1.0, 0.0])])].into();
+        for doc in [&opaque, &cleared] {
+            for rows in [1, 7, 40] {
+                let r = same_as_whole(doc, rows, &opts);
+                assert_eq!(decoded(&r.bytes).layout(), ChannelLayout::Rgba, "{}: written {rows} rows at a time", doc.name);
+            }
+        }
+        let img = decoded(&export_png_streamed(&cleared, &opts, &Interrupt::NONE, 7).unwrap().bytes);
+        let n = img.layout().channels();
+        let at = |x: usize, y: usize| (y * 60 + x) * n;
+        assert_eq!(&img.data()[at(30, 3)..at(30, 3) + n], [255, 255, 255, 0], "the empty area stays white in the streamed file");
+        assert_eq!(&img.data()[at(5, 3)..at(5, 3) + n], [255, 255, 0, 255], "and the child's own pixels are as they were");
     }
 
     /// Without an opaque bottom layer the composite keeps its alpha, even when every pixel is

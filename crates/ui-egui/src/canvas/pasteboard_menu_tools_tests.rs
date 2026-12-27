@@ -61,7 +61,8 @@ fn pasteboard_clicks_preserve_erase_and_shift_mode_gestures() {
 
 #[test]
 fn tools_outside_the_pasteboard_change_keep_their_context_picker() {
-    let mut h = harness(app(Tool::Pencil));
+    // The Healing Brush's pasteboard right-click is not measured (#25076): it keeps its picker.
+    let mut h = harness(app(Tool::Healing));
     let pasteboard = h.state().last_canvas_rect.min + vec2(5.0, 5.0);
     right_click(&mut h, pasteboard, Modifiers::NONE);
 

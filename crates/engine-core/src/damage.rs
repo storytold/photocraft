@@ -93,6 +93,7 @@ fn texts_cmp(a: &photocraft_doc::TextLayer, b: &photocraft_doc::TextLayer, surf:
         && a.orientation == b.orientation
         && a.antialias == b.antialias
         && a.warp == b.warp
+        && a.fractional_widths == b.fractional_widths
         && blobs_equal(&a.psd_raw, &b.psd_raw)
         && match (&a.cache, &b.cache) {
             (None, None) => true,
@@ -136,7 +137,7 @@ fn alpha_channels_equal(a: &photocraft_doc::AlphaChannel, b: &photocraft_doc::Al
 /// compared here: the caller walks into them, so an edit inside a group damages only the
 /// edited child's extent, not the whole group's. The destructure is exhaustive, so a new
 /// `Layer` field fails to compile until it is classified: compared, or explicitly ignored
-/// (name, locks, label, `psd_blocks`, `psd_id`, link group, XMP — none of them composite; video
+/// (name, locks, label, `psd_blocks`, `psd_id`, `psd_rect`, link group, XMP — none of them composite; video
 /// bails out earlier in the walk).
 fn layer_pixels_equal(a: &Layer, b: &Layer) -> bool {
     layer_pixels_cmp(a, b, &mut |x, y, _| surfaces_equal(x, y))
@@ -163,6 +164,7 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         content,
         psd_blocks: _,
         psd_id: _,
+        psd_rect: _,
         fill_cache,
         link_group: _,
         excluded_channels,
@@ -170,6 +172,8 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         advanced,
         video: _,
         xmp: _,
+        // A generative layer draws the pixels of the variation it shows, compared as its content.
+        generative: _,
     } = a;
     *id == b.id
         && *visible == b.visible
@@ -194,6 +198,7 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
             (LayerContent::Group(x), LayerContent::Group(y)) => x.artboard == y.artboard,
             (LayerContent::Fill(x), LayerContent::Fill(y)) => x == y,
             (LayerContent::Adjustment(x), LayerContent::Adjustment(y)) => x == y,
+            (LayerContent::Filter(x), LayerContent::Filter(y)) => x == y,
             (LayerContent::Text(x), LayerContent::Text(y)) => texts_cmp(x, y, &mut |_, _, _| true),
             (LayerContent::Shape(x), LayerContent::Shape(y)) => x == y,
             (LayerContent::Smart(x), LayerContent::Smart(y)) => smarts_cmp(x, y, &mut |_, _, _| true),
@@ -238,6 +243,8 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         clipping_path: _,
         quick_mask,
         quick_mask_unselected: _,
+        // A display option: the canvas draws it from the session's copy.
+        mask_overlay: _,
         // Compared by `patterns_pixels_equal`.
         patterns: _,
         color_table,
@@ -313,7 +320,12 @@ fn patterns_pixels_equal(a: &Document, b: &Document) -> bool {
                 LayerContent::Fill(f) => fill(f),
                 LayerContent::Shape(s) => s.fill.as_ref().is_some_and(fill) || s.stroke.as_ref().is_some_and(|st| fill(&st.paint)),
                 // A smart object draws its cache; its own document holds its own patterns.
-                LayerContent::Raster(_) | LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Text(_) | LayerContent::Smart(_) => false,
+                LayerContent::Raster(_)
+                | LayerContent::Group(_)
+                | LayerContent::Adjustment(_)
+                | LayerContent::Text(_)
+                | LayerContent::Smart(_)
+                | LayerContent::Filter(_) => false,
             }
     };
     !any_layer(&b.layers, 0, &refers)
@@ -389,6 +401,9 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         clipping_path,
         quick_mask: _,
         quick_mask_unselected,
+        // Kept outside history: the session writes its live copy into the current document, so a
+        // history state can hold an older value without the step having changed it.
+        mask_overlay: _,
         patterns: _,
         color_table: _,
         // Changes only with the layer pixels or the colour table, compared there.
@@ -445,7 +460,19 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
 /// A layer whose only change is in the pixels of its surfaces (raster content, mask, type or
 /// smart-object cache, fill cache) damages only the tiles that changed ([`tile_damage`]), so
 /// undoing a brush dab on a full-canvas layer redraws the dab's tiles, not the canvas (#9329).
+///
+/// A document with a filter layer redraws everything for any change of pixels: the filter spreads
+/// a change beneath it as far as it reaches (#11408). A step that changes no pixels stays empty.
 pub fn step_damage(a: &Document, b: &Document) -> Option<Rect> {
+    let damage = layer_damage(a, b);
+    if damage.is_some_and(|d| !d.is_empty()) && (photocraft_compose::has_filter_layers(a) || photocraft_compose::has_filter_layers(b)) {
+        return None;
+    }
+    damage
+}
+
+/// [`step_damage`] by the layer walk alone.
+fn layer_damage(a: &Document, b: &Document) -> Option<Rect> {
     if !doc_pixels_equal(a, b) {
         return None;
     }
@@ -586,7 +613,7 @@ pub fn step_damage(a: &Document, b: &Document) -> Option<Rect> {
                 // everywhere when it moves (#4053), so then the whole extents.
                 let frame_moved = around.spans_frame
                     || (photocraft_compose::effects::spans_frame(y)
-                        && photocraft_compose::effects_frame(x, a.bounds()) != photocraft_compose::effects_frame(y, b.bounds()));
+                        && photocraft_compose::effects_frames(x, a.bounds()) != photocraft_compose::effects_frames(y, b.bounds()));
                 let d = match tiles {
                     Some(t) if !frame_moved => t.inflate(around.reach).intersect(&whole).intersect(&b.bounds()),
                     _ => whole,
@@ -599,7 +626,7 @@ pub fn step_damage(a: &Document, b: &Document) -> Option<Rect> {
                     // hidden at its edge) lays effects spanning that frame out again over the
                     // whole group, beyond the change (#4053).
                     let spans = photocraft_compose::effects::spans_frame;
-                    if (spans(x) || spans(y)) && photocraft_compose::effects_frame(x, a.bounds()) != photocraft_compose::effects_frame(y, b.bounds()) {
+                    if (spans(x) || spans(y)) && photocraft_compose::effects_frames(x, a.bounds()) != photocraft_compose::effects_frames(y, b.bounds()) {
                         let (Some(bx), Some(by)) = (
                             photocraft_compose::change_bounds_in(xs, xk, px, depth, near(a.bounds())),
                             photocraft_compose::change_bounds_in(ys, yk, py, depth, near(b.bounds())),
@@ -710,6 +737,10 @@ pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
     }
     let mut out = hint;
     if !hint.is_empty() {
+        // A filter layer carries a change beneath it as far as its filter reaches: anywhere.
+        if photocraft_compose::has_filter_layers(doc) {
+            return hint.union(&doc.bounds());
+        }
         walk(&doc.layers, 0, hint, &mut out);
     }
     out
@@ -842,7 +873,7 @@ fn unbounded_fill(sh: &photocraft_doc::ShapeLayer) -> bool {
 
 /// Largest area [`shape_pixel_bounds`] renders to find a shape's extent; beyond it the path and
 /// stroke bounds stand in.
-const SHAPE_BOUNDS_MAX_PX: u64 = 64 << 20;
+pub const SHAPE_BOUNDS_MAX_PX: u64 = 64 << 20;
 
 /// Pixels [`shape_pixel_bounds`] renders at a time.
 const SHAPE_BOUNDS_BAND_PX: u64 = 1 << 20;
@@ -853,7 +884,7 @@ const SHAPE_BOUNDS_BAND_PX: u64 = 1 << 20;
 /// everything it can draw (its path, stroke and feather), unclipped, and measured from that. A fill
 /// that shows everywhere (an inverted path, or below 100 % density) has no extent of its own and
 /// keeps the canvas-clipped measure (`None`).
-pub(crate) fn shape_pixel_bounds(sh: &photocraft_doc::ShapeLayer, canvas: Rect, sample: SampleType) -> Option<Rect> {
+pub fn shape_pixel_bounds(sh: &photocraft_doc::ShapeLayer, canvas: Rect, sample: SampleType) -> Option<Rect> {
     if unbounded_fill(sh) {
         return None;
     }

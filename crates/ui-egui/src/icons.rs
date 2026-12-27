@@ -29,6 +29,10 @@ pub const FOOTER_NEW_GROUP: &str = "folder";
 /// The footer's "delete" glyph.
 pub const FOOTER_DELETE: &str = "trash";
 
+/// The Type options bar's orientation toggle: the glyph of a vertical target, the caret of vertical writing. A
+/// horizontal target keeps the framework's own caret, so the button shows which way the text runs (#12061).
+pub const TYPE_ORIENTATION_VERTICAL: &str = "type-orientation-vertical";
+
 /// The icon of tool `t`: the one its command names (`ToolCommand`'s `icon` attribute), which the tool rail also draws.
 pub fn tool_icon(t: Tool) -> IconId {
     static ICONS: OnceLock<HashMap<String, Cow<'static, str>>> = OnceLock::new();
@@ -75,6 +79,27 @@ mod tests {
         }
     }
 
+    /// #8584: the Polygonal Lasso and the Polygon tool had the same pentagon; Photoshop draws the
+    /// Polygonal Lasso as a lasso in straight segments. Its glyph rasterizes, with the lasso's knot.
+    #[test]
+    fn polygonal_lasso_has_its_own_lasso_glyph() {
+        register();
+        assert_eq!(tool_icon(Tool::PolygonLasso).name().to_string(), "lasso-polygon");
+        assert_ne!(tool_icon(Tool::PolygonLasso).name().to_string(), tool_icon(Tool::Polygon).name().to_string());
+        let (_, svg) = ICONS.iter().find(|(name, _)| *name == "lasso-polygon").expect("the glyph is in the app's set");
+        let image = egui_extras::image::load_svg_bytes_with_size(
+            svg,
+            egui::load::SizeHint::Size { width: 24, height: 24, maintain_aspect_ratio: true },
+            &Default::default(),
+        )
+        .unwrap();
+        let ink = |x: usize, y: usize| image[(x, y)].a() > 64;
+        // The knot (centre 5, 16.4, radius 2) and the loop's top edge.
+        assert!(ink(3, 16) && ink(7, 16), "the knot");
+        assert!(ink(12, 3), "the loop's top segment");
+        assert!(!ink(12, 9), "the loop is open inside");
+    }
+
     fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("source dir reads").flatten() {
             let path = entry.path();
@@ -93,7 +118,8 @@ mod tests {
         register();
         let form = concat!("IconId", "::new(\"");
         let mut files = Vec::new();
-        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        sources(&std::path::Path::new(&manifest_dir).join("src"), &mut files);
         let (mut seen, mut unknown) = (0, Vec::new());
         for file in files.iter().filter(|file| !file.ends_with("icons.rs")) {
             let text = std::fs::read_to_string(file).expect("source reads");

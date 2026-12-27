@@ -143,7 +143,7 @@ fn mask_view(app: &PhotocraftApp) -> Value {
 
 pub(crate) fn canvas_px(app: &PhotocraftApp) -> Option<Vec<egui::Color32>> {
     let st = app.session.active().unwrap();
-    let look = crate::channel_view::Look::of(&app.session);
+    let look = crate::channel_view::Look::of(&app.session, st);
     crate::channel_view::render(&st.doc, &st.channel_view, photocraft_geom::Rect::new(0, 0, 200, 100), 1, look, st.active_layer)
 }
 
@@ -496,13 +496,13 @@ fn mask_and_frame_drops_follow_the_targets() {
         assert_eq!(layer(&app, masked).mask.is_some(), copy, "copy: {copy}: the original stays only with ⌥");
     }
 
-    // The panel offers no drop of a layer mask on a row that has one, or on its own row.
+    // A layer mask dropped on a row that has one asks "Replace Layer Mask?" (#16787); its own row refuses it.
     let (mut s, masked, shape) = session();
     s.execute("layer.layerMask.hideAll", json!({"layer": shape})).unwrap();
     let app = app_of(s);
     let st = app.session.active().unwrap();
     let tree = PhotoLayers::new(&app, st, &app.ui.layer_filter, false, None);
-    assert!(!tree.accepts_mask_drop(&LayerId(masked), LayerPart::LayerMask, &LayerId(shape)), "onto a masked row");
+    assert!(tree.accepts_mask_drop(&LayerId(masked), LayerPart::LayerMask, &LayerId(shape)), "onto a masked row");
     assert!(!tree.accepts_mask_drop(&LayerId(masked), LayerPart::LayerMask, &LayerId(masked)), "onto its own row");
 
     // A layer dropped into a frame becomes its content.
@@ -532,7 +532,7 @@ fn menu_pick_values_run_their_rules() {
     let on = Some(LayerRowKey::Layer(LayerId(masked)));
     let pick = |app: &mut PhotocraftApp, row: &Option<LayerRowKey<LayerId>>, command: &str| {
         let mut actions = Vec::new();
-        menu_pick(app, &ctx, row, command, &mut actions);
+        menu_pick(app, &ctx, &MenuTarget::new(row.clone()), command, &mut actions);
         actions
     };
 
@@ -570,7 +570,68 @@ fn menu_pick_values_run_their_rules() {
     assert!(app.session.active().unwrap().doc.selection.is_some());
 }
 
+/// Lock Layers… in a layer row's menu opens the Lock Layers dialog, as the panel menu's entry does, and locks nothing
+/// until OK; a lone group's Lock Group still locks at once.
+#[test]
+fn row_lock_layers_opens_the_dialog() {
+    let (s, masked, shape) = session();
+    let mut app = app_of(s);
+    let on = MenuTarget::new(Some(LayerRowKey::Layer(LayerId(masked))));
+    let steps = app.session.active().unwrap().history.past_len();
+    send(&mut app, vec![LayersEvent::menu(on, "layer.lockLayers")]);
+    let dialog = app.framework.dialogs.open_dialogs().pop().expect("a dialog opened");
+    assert!(crate::layers_panel_ui::owns(dialog.key.as_deref().unwrap_or_default()), "the Lock Layers dialog");
+    assert!(!layer(&app, masked).locks.any(), "nothing is locked before OK");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step yet");
+    crate::dialogs::testing::confirm(&mut app, dialog.id).unwrap();
+    assert!(layer(&app, masked).locks.all, "OK locks the clicked layer with All ticked");
+
+    app.run("layer.select", json!({"layer": shape})).unwrap();
+    app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
+    let group = active(&app).unwrap().0;
+    let dialogs = app.framework.dialogs.open_dialogs().len();
+    send(&mut app, vec![LayersEvent::menu(MenuTarget::new(Some(LayerRowKey::Layer(LayerId(group)))), "layer.lockLayers")]);
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), dialogs, "Lock Group opens no dialog");
+    assert!(layer(&app, group).locks.any(), "Lock Group locks the group at once");
+}
+
 // ------------------------------------------------------------------------------------ activation
+
+/// #10255: editing an existing adjustment reopens Properties in its customized tab group.
+#[test]
+fn double_clicking_an_adjustment_thumbnail_reopens_its_closed_properties_tab() {
+    use craft::behavior::dock::{Action, DockPlacement};
+    use egui_kittest::kittest::Queryable;
+
+    use crate::layers_panel_nodes;
+    use crate::panel_docking::{self, probe::group_of};
+
+    const NAME: &str = "Curves for Properties";
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    session.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    let curves = session.active().unwrap().active_layer.unwrap();
+    session.execute("layer.setProps", json!({"layer": curves.0, "name": NAME})).unwrap();
+    let mut app = app_of(session);
+    let ctx = app.ctx().clone();
+    panel_docking::apply(&mut app, vec![Action::move_beside("properties".into(), "layers".into(), DockPlacement::tab(None))]).unwrap();
+    let customized_tabs = group_of(&app, "layers");
+    assert!(customized_tabs.iter().any(|tab| tab == "properties"));
+    crate::menus::invoke(&mut app, &ctx, "window.panel.close", json!({"panel": "properties"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "window.panel.layers", json!({"show": true})).unwrap();
+
+    let mut h = crate::shortcut_dispatch::tests::app_harness(app);
+    assert!(!panel_docking::is_shown(h.state(), "properties"), "Properties starts completely closed");
+    let thumbnail = layers_panel_nodes::thumb(&h, NAME, LayerPart::Pixels).center();
+    layers_panel_nodes::click(&mut h, thumbnail, egui::Modifiers::NONE);
+    assert!(!panel_docking::is_shown(h.state(), "properties"), "one click leaves Properties closed");
+    layers_panel_nodes::click(&mut h, thumbnail, egui::Modifiers::NONE);
+
+    assert!(panel_docking::is_front(h.state(), "properties"), "the double-click opens and selects Properties");
+    assert_eq!(group_of(h.state(), "properties"), customized_tabs, "Properties returns to its customized tab group");
+    assert_eq!(active(h.state()), Some(curves));
+    assert!(h.query_by_label("Clip to layer below").is_some(), "the active Curves layer's settings are visible");
+}
 
 /// An activation opens the right editor: a filter row's Blending Options part its blending dialog, the
 /// row its own editor (also on a smart object that is not the active layer), and the effects disclosure
@@ -634,6 +695,21 @@ fn activate_and_fx_events_open_the_right_editor() {
     assert_eq!(st.active_layer, Some(LayerId(c)), "the selection is the same");
     send(&mut app, vec![LayersEvent::fx_open(LayerId(a), true, false)]);
     assert!(app.session.active().unwrap().fx_collapsed.is_empty());
+}
+
+/// #21727: with the Background active, a double click on another layer's row whose selecting click arrives in the
+/// same pass opens Layer Style on that layer; the Background's greyed Layer Style must not drop it.
+#[test]
+fn a_same_pass_select_and_row_double_click_from_the_background_opens_layer_style() {
+    let mut app = app_of(Session::new());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let layer = app.run("layer.new.layer", json!({"name": "Paint"})).unwrap()["layer"].as_u64().unwrap();
+    let background = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.select", json!({"layer": background.0})).unwrap();
+    let ctx = app.ctx().clone();
+    apply_layers_events(&mut app, &ctx, vec![select(&[layer], None), LayersEvent::activate(LayerRowKey::Layer(LayerId(layer)), ActivateOn::Row)]);
+    assert_eq!(active(&app), Some(LayerId(layer)));
+    assert_eq!(crate::layer_style::open_layer(&app), Some(LayerId(layer)), "Layer Style opened on the clicked layer");
 }
 
 // ------------------------------------------------------------------------------------ text edit

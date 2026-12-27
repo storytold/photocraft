@@ -114,7 +114,9 @@ fn strokes_that_can_write_nothing_stay_quiet() {
     let mut s = held_back_session(8);
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
     let (before, n) = (pixels(&s), steps(&s));
-    let r = stroke(&mut s, json!({})).unwrap();
+    // One dab far from the selection: a burst of generated strokes reaches across this small
+    // document (#18336).
+    let r = stroke(&mut s, json!({"points": [[40, 16]], "area": 0, "style": "dab"})).unwrap();
     assert!(r["damage"].is_null(), "{r}");
     assert_eq!(steps(&s), n, "wholly outside the selection");
     assert_eq!(pixels(&s), before);

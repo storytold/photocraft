@@ -109,7 +109,36 @@ pub(crate) fn params_command(app: &PhotocraftApp, target: &Value, command: &str,
     // An adjustment's dialog opens on all the recorded settings and may remove keys, so OK
     // replaces them: merged, a removed one stays stored and can override the edit (a stale
     // Channel Mixer `gray` is read over `red`, a stale Color Lookup `data` over `lut`).
+    if command == "filter.mockup.settings" {
+        return Ok((
+            "layer.smartFilter.setParams".into(),
+            json!({
+                "layer": layer.0, "index": index,
+                "params": {
+                    "__mockupMode": params["surface"], "__mockupDepth": params["depth"], "__mockupPerspective": params["perspective"],
+                    "__mockupLighting": params["environmentLighting"],
+                                        "__mockupTexture": params["fineTexture"],
+                    "__mockupAccent": params["accentHighlightsAndShadows"],
+                    "__mockupNormals": params["surfaceNormals"],
+                    "__mockupSegmentation": params["colorSegmentation"],
+                    "__mockupColorMask": params["colorMasking"],
+                    "__mockupMaskColor": params["color"],
+                    "__mockupColorTolerance": params["colorTolerance"]
+                }
+            }),
+        ));
+    }
     let replace = command.starts_with("image.adjustments.");
+    // A plug-in filter records `{"id", "params"}` while its dialog holds the plug-in's parameters at the top level:
+    // nest them as a run records them, all of them, so they replace the recorded ones.
+    // Nested explicitly, so a plug-in parameter named `params` is not read as the nested object.
+    if command == photocraft_engine::plugin_cmds::RUN {
+        let mut fields = params.as_object().cloned().unwrap_or_default();
+        let id = fields.remove("id").unwrap_or_default();
+        fields.retain(|k, _| !k.starts_with("__"));
+        let params = photocraft_engine::plugin_cmds::recorded_params(&json!({"id": id, "params": fields})).map_err(|e| e.to_string())?;
+        return Ok(("layer.smartFilter.setParams".into(), json!({"layer": layer.0, "index": index, "params": params, "replace": true})));
+    }
     Ok(("layer.smartFilter.setParams".into(), json!({"layer": layer.0, "index": index, "params": params, "replace": replace})))
 }
 

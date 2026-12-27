@@ -828,3 +828,19 @@ fn blank_layers_are_not_charged_for_pruned_tiles() {
     }
     assert_eq!(budget, MAX_PIXEL_BYTES);
 }
+
+#[test]
+fn an_rle_run_of_zero_length_is_an_error() {
+    // Long runs (op 127 / 128) carry a 16-bit length; zero consumes input without producing output.
+    let mut img = TestImage::rgb8(2, 1);
+    img.layers.push(TestLayer::rgba("R", 2, 1, vec![10, 20, 30, 40, 11, 21, 31, 41]));
+    let bytes = img.write();
+    assert!(open(&bytes).is_ok());
+    // The first colour plane is a two-pixel literal: [256 - 2, 10, 11].
+    let at = bytes.windows(3).position(|w| w == [254, 10, 11]).expect("the first plane's literal");
+    for op in [127, 128] {
+        let mut hostile = bytes.clone();
+        hostile[at..at + 3].copy_from_slice(&[op, 0, 0]);
+        assert!(open(&hostile).is_err(), "op {op}");
+    }
+}

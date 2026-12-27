@@ -1,0 +1,61 @@
+# Builds the community Docker recipe for the web app and serves a page from it. Only when the
+# recipe changes: the build compiles the whole web app, which ci.yml's `web` job already covers.
+name: Docker web image
+
+on:
+  push:
+    branches: [main]
+    paths: ["Dockerfile", ".dockerignore", "packaging/web/nginx.conf", ".github/workflows/docker-web.yml"]
+  pull_request:
+    paths: ["Dockerfile", ".dockerignore", "packaging/web/nginx.conf", ".github/workflows/docker-web.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: docker web image
+    # Pull requests from forks get no secrets, so they cannot pull the base images.
+    if: >-
+      github.repository == 'storytold/photocraft' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Authenticate to Docker Hardened Images
+        env:
+          DHI_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DHI_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          : "${DHI_USERNAME:?Configure DOCKERHUB_USERNAME for this repository}"
+          : "${DHI_TOKEN:?Configure DOCKERHUB_TOKEN for this repository}"
+          printf '%s' "$DHI_TOKEN" | docker login dhi.io -u "$DHI_USERNAME" --password-stdin
+      - name: Build
+        run: docker build --build-arg CARGO_BUILD_JOBS="$(nproc)" -t photocraft-web:ci .
+      # The image has no shell: its own health check (wget on /healthz) is the probe from inside.
+      - name: Serve the app from the image
+        run: |
+          docker run -d --name web -p 8080:8080 photocraft-web:ci
+          status=starting
+          for _ in $(seq 60); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' web)
+            [ "$status" = starting ] || break
+            sleep 2
+          done
+          docker logs web
+          [ "$status" = healthy ]
+          [ "$(docker inspect -f '{{.Config.User}}' web)" = 65532:65532 ]
+          curl -fsS -o index.html http://127.0.0.1:8080/
+          grep -q photocraft index.html

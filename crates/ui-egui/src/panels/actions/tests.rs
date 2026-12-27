@@ -302,3 +302,20 @@ fn save_set_on_an_empty_set_folder_opens_the_save_dialog() {
     // PLAN: assumed `ScriptedFiles::requests()` items expose `kind` and `file_name: Option<String>`
     assert!(matches!(requests.as_slice(), [r] if format!("{:?}", r.kind).contains("Save") && r.file_name.as_deref() == Some("Later.atn")), "{requests:?}");
 }
+
+/// OK in a Record Again editor on a Define Pattern step over nothing reports the error: the empty-area alert the
+/// menu dialog opens, and no pattern.
+#[test]
+fn record_again_define_pattern_over_nothing_reports_the_error() {
+    use super::record_again_tests::{confirm, harness, open};
+    use craft::ui::dialog::{HostedAlert, StackDialog};
+
+    let mut h = harness("edit.definePattern", json!({"name": "P"}));
+    h.state_mut().run("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+    let before = h.state().session.patterns.items.len();
+    let id = open(&mut h);
+    confirm(&mut h, id).unwrap();
+    let alert = h.state().framework.dialogs.get::<HostedAlert>().expect("the empty area opens an alert");
+    assert_eq!(alert.json_fields().unwrap()["message"], photocraft_engine::pattern_cmds::EMPTY_AREA_ERROR);
+    assert_eq!(h.state().session.patterns.items.len(), before);
+}

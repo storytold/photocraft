@@ -9,11 +9,11 @@ use serde_json::json;
 
 use crate::{PhotocraftApp, Tool};
 
-type H = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type H = Harness<'static, Box<PhotocraftApp>>;
 
-const PRESSURE: &str = "Always use pressure for size";
+pub(super) const PRESSURE: &str = "Always use pressure for size";
 
-fn bar() -> H {
+pub(super) fn bar() -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 160, "height": 160})).unwrap();
     crate::theme::install_fonts(app.ctx());
@@ -29,12 +29,12 @@ fn bar() -> H {
     h
 }
 
-fn select(h: &mut H, tool: Tool) {
+pub(super) fn select(h: &mut H, tool: Tool) {
     h.state_mut().ui.tool = tool;
     h.run_steps(3);
 }
 
-fn type_angle(h: &mut H, text: &str) {
+pub(super) fn type_angle(h: &mut H, text: &str) {
     h.get_by_role_and_label(Role::SpinButton, "Angle").click();
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -44,12 +44,12 @@ fn type_angle(h: &mut H, text: &str) {
     h.run_steps(3);
 }
 
-fn toggle_pressure(h: &mut H) {
+pub(super) fn toggle_pressure(h: &mut H) {
     h.get_by_role_and_label(Role::Button, PRESSURE).click();
     h.run_steps(2);
 }
 
-fn assert_controls(h: &H, degrees: f32, pressure_size: bool) {
+pub(super) fn assert_controls(h: &H, degrees: f32, pressure_size: bool) {
     let brush = &h.state().session.tools.brush;
     assert_eq!((brush.angle, brush.pressure_size), (degrees, pressure_size));
     let angle = h.get_by_role_and_label(Role::SpinButton, "Angle");
@@ -118,7 +118,7 @@ pub(super) fn check_angle_range(tool: Tool) {
     }
 }
 
-fn affected_height(app: &mut PhotocraftApp, command: &str, y: i32, force: f32) -> usize {
+pub(super) fn affected_height(app: &mut PhotocraftApp, command: &str, y: i32, force: f32) -> usize {
     app.run(command, json!({"points": [[80.5, f64::from(y) + 0.5, force]]})).unwrap();
     let state = app.session.active().unwrap();
     let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();

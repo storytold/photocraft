@@ -129,11 +129,23 @@ fn info(s: &mut Session) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     Ok(match &st.doc.timeline {
         Some(t) => {
-            json!({"timeline": {"fps": t.fps, "duration": t.duration, "current": t.current, "workStart": t.work_start, "workEnd": t.work_end, "time": t.time()}})
+            json!({"timeline": {"fps": t.fps, "duration": t.duration, "current": t.current, "workStart": t.work_start, "workEnd": t.work_end, "time": t.time(), "tracks": tracks(&st.doc)}})
         }
         None => json!({"timeline": null}),
     })
 }
+
+/// The timeline's tracks top to bottom, as the panel lists them: a video track per layer (the
+/// Background left out) with its clip, then the empty audio track.
+fn tracks(doc: &photocraft_doc::Document) -> Vec<Value> {
+    let video = photocraft_doc::layer_tracks(doc)
+        .into_iter()
+        .map(|t| json!({"kind": "video", "name": t.name, "layer": t.layer.0, "clip": {"start": t.clip_start, "length": t.clip_len}}));
+    video.chain([json!({"kind": "audio", "name": AUDIO_TRACK, "layer": null, "clip": null})]).collect()
+}
+
+/// The name of the timeline's audio track, which holds no clips.
+const AUDIO_TRACK: &str = "Audio Track";
 
 macro_rules! spec {
     ($id:expr, $label:expr, $params:expr, $en:expr, $run:expr) => {
@@ -149,9 +161,13 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("timeline.nextFrame", "Next Frame", "{} → {timeline}", has_timeline, |s, _| step(s, 1)),
         spec!("timeline.previousFrame", "Previous Frame", "{} → {timeline}", has_timeline, |s, _| step(s, -1)),
         spec!("timeline.setProps", "Timeline Settings", r#"{fps?, duration?, workStart?, workEnd?} → {timeline}"#, has_timeline, |s, p| set_props(s, p)),
-        spec!("timeline.info", "Timeline Info", "{} → {timeline}", has_doc, |s, _| info(s)),
+        spec!("timeline.info", "Timeline Info", "{} → {timeline:{…, tracks:[{kind, name, layer, clip:{start, length}}]}}", has_doc, |s, _| info(s)),
     ]
 }
+
+#[cfg(test)]
+#[path = "timeline_layer_tracks_tests.rs"]
+mod layer_tracks_tests;
 
 #[cfg(test)]
 mod tests {

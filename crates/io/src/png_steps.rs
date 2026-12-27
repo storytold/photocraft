@@ -76,7 +76,8 @@ impl PngImport {
         if crate::route(name, bytes) != Route::Flat || codecs::detect(bytes) != Some(Format::Png) {
             return Ok(None);
         }
-        let rows = PngDecodeRows::new_streaming(SharedBytes(Arc::clone(bytes)), &Limits::default())?;
+        let limits = Limits::default();
+        let rows = PngDecodeRows::new_streaming(SharedBytes(Arc::clone(bytes)), &limits).map_err(|e| crate::png_size::refusal(bytes, &limits, e.into()))?;
         let stage = if rows.streamable() {
             let stream = PngStream::for_steps(&rows.header())?;
             Stage::Stream(Box::new(Streaming { rows, stream }))

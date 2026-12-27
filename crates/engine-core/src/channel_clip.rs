@@ -53,6 +53,7 @@ pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Option<Value>> {
                 (surf, k, surf.format().mode == ColorMode::Cmyk)
             }
             ChannelTarget::Alpha(i) => {
+                d.channel_view.refuse_all_inks("edit.copy")?;
                 let c = doc.channels.get(i).ok_or_else(|| EngineError::Other(format!("no alpha channel {i} (document has {})", doc.channels.len())))?;
                 (&c.surface, 0, c.spot.is_some())
             }

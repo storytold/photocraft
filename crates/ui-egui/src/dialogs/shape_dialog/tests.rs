@@ -8,7 +8,8 @@ use super::*;
 use crate::canvas::testing;
 use crate::state::Tool;
 
-fn app() -> Box<PhotocraftApp> {
+/// A 400 × 300 white document with red and blue as the foreground and background colours.
+pub(super) fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
     app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
@@ -16,7 +17,7 @@ fn app() -> Box<PhotocraftApp> {
 }
 
 /// A click with `tool` at `at`, through the canvas pass.
-fn click(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) {
+pub(super) fn click(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) {
     app.ui.tool = tool;
     testing::click(app, at, egui::Modifiers::NONE);
 }
@@ -29,11 +30,13 @@ fn drag(app: &mut PhotocraftApp, tool: Tool, start: [f64; 2], end: [f64; 2]) {
     testing::release(app, end, egui::Modifiers::NONE);
 }
 
-fn layers(app: &PhotocraftApp) -> usize {
+/// The active document's layer count.
+pub(super) fn layers(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().doc.layers.len()
 }
 
-fn live(app: &PhotocraftApp) -> LiveShape {
+/// The active layer's live shape.
+pub(super) fn live(app: &PhotocraftApp) -> LiveShape {
     let st = app.session.active().unwrap();
     let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
     let LayerContent::Shape(sh) = &l.content else { panic!("not a shape layer") };
@@ -41,18 +44,20 @@ fn live(app: &PhotocraftApp) -> LiveShape {
 }
 
 /// Writes fields of the hosted dialog `id`, as `ui.dialog.set` does.
-fn set(app: &mut PhotocraftApp, id: DialogId, fields: Value) {
+pub(super) fn set(app: &mut PhotocraftApp, id: DialogId, fields: Value) {
     let ctx = app.ctx().clone();
     for (k, v) in fields.as_object().unwrap() {
         app.framework.dialogs.set_json_field(&ctx, id, k, v.clone()).unwrap_or_else(|e| panic!("{k}: {e}"));
     }
 }
 
-fn confirm_by_id(app: &mut PhotocraftApp, id: DialogId) {
+/// OK on dialog `id` through the app's dialog path.
+pub(super) fn confirm_by_id(app: &mut PhotocraftApp, id: DialogId) {
     crate::dialogs::testing::confirm(app, id).unwrap();
 }
 
-fn only_dialog(app: &PhotocraftApp) -> DialogId {
+/// The one open dialog, a Create Shape dialog.
+pub(super) fn only_dialog(app: &PhotocraftApp) -> DialogId {
     assert_eq!(app.framework.dialogs.stack().ids().count(), 1, "a click opens one dialog");
     app.framework.dialogs.get::<CreateShapeDialog>().expect("it is a Create Shape dialog").id()
 }
@@ -69,7 +74,7 @@ fn a_rectangle_click_opens_create_rectangle_and_ok_draws_it_at_the_click() {
     assert!(app.framework.dialogs.is_empty());
     assert_eq!(layers(&app), before + 1);
     assert_eq!(live(&app), LiveShape::Rect { rect: [20.0, 30.0, 120.0, 45.5], radii: [4.0; 4] });
-    // The options bar's fill (foreground colour) is used, as for a drag.
+    // The options bar's fill (the tool's own colour, #6695) is used, as for a drag.
     let st = app.session.active().unwrap();
     let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!() };
     assert!(sh.fill.is_some());
@@ -88,7 +93,7 @@ fn from_center_and_the_other_tools() {
     let id = only_dialog(&app);
     set(&mut app, id, json!({"width": 50, "height": 60, "sides": 7, "starRatio": 50}));
     confirm_by_id(&mut app, id);
-    assert_eq!(live(&app), LiveShape::Polygon { rect: [10.0, 10.0, 50.0, 60.0], sides: 7, star_ratio: 0.5, corner_radius: 0.0 });
+    assert_eq!(live(&app), LiveShape::Polygon { rect: [10.0, 10.0, 50.0, 60.0], sides: 7, star_ratio: 0.5, corner_radius: 0.0, fills_box: true });
 
     // Away from the polygon just drawn: its scale box, still selected, takes a press at its handles.
     click(&mut app, Tool::Triangle, [305.0, 206.0]);

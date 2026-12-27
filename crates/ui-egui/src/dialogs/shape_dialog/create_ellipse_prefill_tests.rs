@@ -1,7 +1,7 @@
 //! #13229: Create Ellipse (a click with the Ellipse tool) opens with the active ellipse layer's
 //! size, or 100 × 100 with a pixel layer active or in a new document, whatever the last OK was. From
 //! Center starts unchecked (the tool has no From Center option yet). Another shape layer active
-//! keeps today's remembered values, and the other tools' dialogs are unchanged.
+//! keeps today's remembered values. The Rectangle opens at its own defaults (#13339), not the Ellipse's.
 
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use serde_json::{Value, json};
@@ -77,14 +77,15 @@ fn another_shape_layer_keeps_the_remembered_values() {
     assert_eq!(shown(&app), (150.0, 80.0, true), "not measured: today's remembered values");
 }
 
+/// The Rectangle takes neither the active ellipse's size nor its own last OK (#13339): it opens at 100 × 100 with
+/// From Center off.
 #[test]
-fn the_rectangle_dialog_is_unchanged() {
+fn the_rectangle_dialog_takes_nothing_from_the_ellipse() {
     let mut app = app();
     let id = click(&mut app, Tool::Rectangle, [20.0, 20.0]);
     ok_with(&mut app, id, 150.0, 80.0);
-    let paint = app.session.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l).find(|l| l.name == "Paint").unwrap().id.0;
-    app.run("layer.select", json!({"layer": paint})).unwrap();
+    app.run("shape.create", json!({"kind": "ellipse", "rect": [40, 40, 200, 100], "fill": "#3366aa"})).unwrap();
     app.sync_views();
-    click(&mut app, Tool::Rectangle, [300.0, 200.0]);
-    assert_eq!(shown(&app), (150.0, 80.0, true), "the Rectangle keeps its remembered values");
+    click(&mut app, Tool::Rectangle, [330.0, 250.0]);
+    assert_eq!(shown(&app), (100.0, 100.0, false), "the Rectangle's own defaults");
 }

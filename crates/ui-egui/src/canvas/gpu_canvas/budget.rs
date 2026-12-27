@@ -158,41 +158,71 @@ pub(super) fn nvidia_video_memory(vendor: u32, device: u32) -> Option<u64> {
     parse_nvidia_smi(&String::from_utf8_lossy(&out), vendor, device)
 }
 
-/// The first 64 KiB of `cmd`'s stdout when it exits successfully within `deadline`; `None` when
-/// it can't start, fails or is still running by then. A late one is killed and reaped on a thread
-/// of its own (a process stuck in the driver may not die at once), so the caller waits about
-/// `deadline` at most.
+/// The first 64 KiB of a successful command's stdout. Launch, output and cleanup all
+/// happen off the caller thread so a stuck process operation cannot extend the caller's wait.
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn bounded_output(mut cmd: std::process::Command, deadline: std::time::Duration) -> Option<Vec<u8>> {
+pub(super) fn bounded_output(cmd: std::process::Command, deadline: std::time::Duration) -> Option<Vec<u8>> {
+    let end = std::time::Instant::now().checked_add(deadline)?;
+    output_before(end, move || collect_output(cmd, end))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn output_before(end: std::time::Instant, work: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Option<Vec<u8>> {
+    use std::time::Instant;
+
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("gpu-probe".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .ok()?;
+    let output = rx.recv_timeout(end.saturating_duration_since(Instant::now())).ok()?;
+    if Instant::now() < end { output } else { None }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn collect_output(mut cmd: std::process::Command, end: std::time::Instant) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::process::{Child, Stdio};
     use std::time::{Duration, Instant};
-    fn abandon(mut child: Child) {
+
+    // Reap on this worker even if the receiver has already returned.
+    fn stop(mut child: Child) {
         let _ = child.kill();
-        let _ = std::thread::Builder::new().name("reap".into()).spawn(move || child.wait());
+        let _ = child.wait();
     }
-    let end = Instant::now().checked_add(deadline)?;
+
+    if Instant::now() >= end {
+        return None;
+    }
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let Some(stdout) = child.stdout.take() else {
-        abandon(child);
+        stop(child);
         return None;
     };
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let reader = std::thread::Builder::new().name("child-stdout".into()).spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.take(64 << 10).read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
     if reader.is_err() {
-        abandon(child);
+        stop(child);
         return None;
     }
+
     let status = loop {
+        let remaining = end.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            stop(child);
+            return None;
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                abandon(child);
+            Ok(None) => std::thread::sleep(remaining.min(Duration::from_millis(10))),
+            Err(_) => {
+                stop(child);
                 return None;
             }
         }
@@ -200,9 +230,27 @@ pub(super) fn bounded_output(mut cmd: std::process::Command, deadline: std::time
     if !status.success() {
         return None;
     }
-    // The child has exited, so its stdout is at EOF unless it handed the pipe on to a process of
-    // its own: bounded too, rather than joining the reader.
-    rx.recv_timeout(end.saturating_duration_since(Instant::now()).max(Duration::from_millis(50))).ok()
+    // A descendant could still hold stdout open after the child exits.
+    rx.recv_timeout(end.saturating_duration_since(Instant::now())).ok()
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn probe_deadline_does_not_wait_for_a_stalled_worker() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let (release, held) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    let output = output_before(Instant::now() + Duration::from_millis(50), move || {
+        held.recv_timeout(Duration::from_secs(5)).ok()?;
+        let _ = finished.send(());
+        Some(vec![42])
+    });
+
+    assert_eq!(output, None, "a late answer is unavailable at startup");
+    release.send(()).expect("the worker stayed alive while startup continued");
+    done.recv_timeout(Duration::from_secs(5)).expect("the released worker finished");
 }
 
 /// `nvidia-smi --query-gpu=pci.device_id,memory.total --format=csv,noheader,nounits`'s own

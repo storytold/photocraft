@@ -416,11 +416,12 @@ fn a_file_over_the_limit_after_compression_is_psb() {
         let forced = document_to_psd_with(&doc, &PsdExportOptions { force_psb: true, ..Default::default() }).unwrap().0;
         let forced = forced.to_bytes().unwrap();
         assert!(bytes == forced, "{depth:?}: the promoted PSB differs from a PSB written directly");
-        assert_eq!(PsdFile::from_bytes(&bytes).unwrap(), PsdFile::from_bytes(&forced).unwrap(), "{depth:?}");
+        let back_file = PsdFile::from_bytes(&bytes).unwrap();
+        assert_eq!(back_file.header.version, Version::Psb, "{depth:?}");
         // The promoted model itself stays a consistent PSD for every reader.
         assert_eq!(file.header.version, Version::Psd);
         assert_eq!(crate::psd_to_document(&file).0.layers[0].surface().unwrap().pixel(511, 777), doc.layers[0].surface().unwrap().pixel(511, 777));
-        let (back, _) = crate::psd_to_document(&PsdFile::from_bytes(&bytes).unwrap());
+        let (back, _) = crate::psd_to_document(&back_file);
         for (x, y) in [(0, 0), (1023, 0), (511, 777), (1023, 1023)] {
             assert_eq!(back.layers[0].surface().unwrap().pixel(x, y), doc.layers[0].surface().unwrap().pixel(x, y), "{depth:?} ({x}, {y})");
         }
@@ -584,6 +585,176 @@ fn alpha_names_count_the_merged_transparency() {
     assert!((back.channels[0].opacity - 0.5).abs() < 1e-6);
 }
 
+/// A writer for `doc` with nothing else set, for testing its channel encoding on its own.
+fn writer(doc: &Document) -> Ex<'static> {
+    Ex {
+        ctl: photocraft_raster::Interrupt::NONE,
+        stage: None,
+        fmt: doc.pixel_format(),
+        dpi: 72.0,
+        document: None,
+        read_linked_files: false,
+        text_styles: Default::default(),
+        text_index: Default::default(),
+        mask_fmt: PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false),
+        cc: 3,
+        cmyk: false,
+        version: Version::Psd,
+        next_id: 0,
+        used_ids: Default::default(),
+        layer_ids: Default::default(),
+        canvas: doc.bounds(),
+        records: Vec::new(),
+        warnings: Vec::new(),
+        guides: Default::default(),
+        comps: None,
+        timeline_deleted: false,
+        smart: SmartOut::new(doc, 8),
+        patterns: Vec::new(),
+        pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
+        background: None,
+    }
+}
+
+/// #8612: a channel that can't be encoded, even raw, is an error, not a raw plane of the wrong
+/// size that this reader rejects (the layer would reopen empty without a word). A zero-sized
+/// channel and a channel of the right size still encode.
+#[test]
+fn a_channel_that_cannot_be_encoded_is_an_error_not_a_wrong_raw_plane() {
+    let doc = document(4, 4);
+    let ex = writer(&doc);
+    assert!(ex.encode(0, &[1, 2, 3], 10, 10).is_err(), "3 bytes are not a 10×10 plane");
+    assert!(ex.encode(0, &[7; 16], 4, 4).is_ok());
+    assert_eq!(ex.empty_channels().len(), 4, "transparency and three colours, each empty");
+}
+
+/// #8612: a layer wider than a PSD layer may be (the reader's 300000 px) is saved without its
+/// pixels and says so, instead of a rect the reader refuses. One within the limit keeps them.
+#[test]
+fn a_layer_past_the_psd_size_limit_is_saved_without_its_pixels() {
+    use photocraft_geom::Rect;
+    let doc = document(4, 4);
+    let ex = writer(&doc);
+    let fmt = doc.pixel_format();
+    let one = vec![1.0; fmt.channels()];
+    let mut wide = Surface::new(fmt);
+    wide.write_region(Rect::new(0, 0, 1, 1), &one);
+    wide.write_region(Rect::new(300_000, 0, 300_001, 1), &one);
+    let (rect, _, warnings) = ex.pixel_channels(&wide, None, "Wide");
+    assert_eq!(rect, PsdRect::default());
+    assert!(warnings.iter().any(|w| w.contains("\"Wide\"") && w.contains("saved without its pixels")), "{warnings:?}");
+    let mut small = Surface::new(fmt);
+    small.write_region(Rect::new(0, 0, 2, 1), &[one.clone(), one].concat());
+    let (rect, channels, warnings) = ex.pixel_channels(&small, None, "Small");
+    assert_eq!((rect.width(), rect.height(), channels.len(), warnings.len()), (2, 1, 4, 0));
+    assert!(within_psd_limit(Rect::new(0, 0, 300_000, 300_000)) && !within_psd_limit(Rect::new(0, 0, 1, 300_001)));
+}
+
+/// #8612 review: a value PSD stores as a byte survives the extremes. A broken opacity counts as
+/// full, since `as u8` turns NaN into 0, which would save the layer invisible, and the limit rect
+/// is checked at exactly 300000 px and one past it.
+#[test]
+fn a_byte_value_and_the_layer_limit_hold_at_their_extremes() {
+    use photocraft_geom::Rect;
+    assert_eq!((q255(0.0), q255(0.5), q255(1.0)), (0, 128, 255));
+    assert_eq!(q255(f32::NAN), 255, "not a number is full, never invisible");
+    assert_eq!((q255(f32::INFINITY), q255(f32::NEG_INFINITY)), (255, 0));
+    assert_eq!((q255(-1.0), q255(2.0)), (0, 255), "out of range clamps");
+    // A layer this wide or tall is still a PSD layer; one pixel more is not.
+    assert!(within_psd_limit(Rect::new(0, 0, 300_000, 1)) && within_psd_limit(Rect::new(0, 0, 1, 300_000)));
+    assert!(!within_psd_limit(Rect::new(0, 0, 300_001, 1)) && !within_psd_limit(Rect::new(0, 0, 1, 300_001)));
+    // The limit is the span, not the coordinates: a layer far from the origin fits too.
+    assert!(within_psd_limit(Rect::new(1_000_000, 0, 1_300_000, 1)));
+}
+
+/// A mask is held to the PSD size limit: one past 300000 px is an error (the caller saves the
+/// layer without the mask). A small mask still writes its channel.
+#[test]
+fn a_mask_past_the_size_limits_is_an_error() {
+    use photocraft_geom::Rect;
+    let doc = document(4, 4);
+    let ex = writer(&doc);
+    let mask = |points: &[(i32, i32)]| {
+        let mut m = photocraft_doc::LayerMask::hide_all();
+        for &(x, y) in points {
+            m.surface.write_region(Rect::new(x, y, x + 1, y + 1), &[1.0]);
+        }
+        m
+    };
+    assert!(ex.mask(&mask(&[(0, 0), (300_000, 0)]), None).is_err(), "past 300000 px");
+    let (_, channel) = ex.mask(&mask(&[(0, 0), (1, 1)]), None).unwrap();
+    assert!(channel.is_some());
+}
+
+/// autocraft-bot on #10262: a dense mask past the gather size is written band by band, as a layer
+/// is, to the bytes of one written whole. A sparse or edge-only mask (a vignette, a frame) past
+/// that size is written the same way, not refused.
+#[test]
+fn a_dense_mask_past_the_gather_size_is_written_band_by_band() {
+    use photocraft_geom::Rect;
+    let doc = document(203, 157);
+    let ex = writer(&doc);
+    let mut m = photocraft_doc::LayerMask::hide_all();
+    let r = Rect::new(0, 0, 203, 157);
+    let values: Vec<f32> = (0..203 * 157).map(|i| if (i / 40) % 3 == 0 { 0.5 } else { (i % 251) as f32 / 250.0 }).collect();
+    m.surface.write_region(r, &values);
+    let (_, whole) = ex.mask(&m, None).unwrap();
+    let whole = whole.expect("a mask channel");
+    for rows in [1usize, 7, 1000] {
+        banded::BANDS_DONE.set(0);
+        banded::BANDS_FOR_TESTS.set(Some((0, rows * 203 + 3)));
+        let banded_mask = ex.mask(&m, None);
+        banded::BANDS_FOR_TESTS.set(None);
+        let (_, channel) = banded_mask.unwrap_or_else(|e| panic!("{rows} rows a band: {e}"));
+        assert!(banded::BANDS_DONE.get() > 0, "{rows} rows a band: written in bands");
+        assert_eq!(channel.expect("a mask channel"), whole, "{rows} rows a band: the bytes of one written whole");
+    }
+}
+
+#[test]
+fn an_edge_only_mask_past_the_gather_size_is_written_band_by_band() {
+    use photocraft_geom::Rect;
+    let doc = document(600, 600);
+    let ex = writer(&doc);
+    // A frame: a reveal-all mask with only a border painted, so its tiles cover little of the box.
+    let mut m = photocraft_doc::LayerMask::reveal_all();
+    let (w, b) = (600, 8);
+    for r in [Rect::new(0, 0, w, b), Rect::new(0, w - b, w, w), Rect::new(0, b, b, w - b), Rect::new(w - b, b, w, w - b)] {
+        let n = (r.width() * r.height()) as usize;
+        m.surface.write_region(r, &vec![0.25; n]);
+    }
+    let (_, whole) = ex.mask(&m, None).unwrap();
+    banded::BANDS_DONE.set(0);
+    banded::BANDS_FOR_TESTS.set(Some((0, 50 * 600 + 3)));
+    let banded_mask = ex.mask(&m, None);
+    banded::BANDS_FOR_TESTS.set(None);
+    let (_, channel) = banded_mask.expect("a sparse mask is written, not refused");
+    assert!(banded::BANDS_DONE.get() > 0, "written in bands");
+    assert_eq!(channel, whole, "the bytes of one written whole");
+}
+
+/// The layer record of a layer whose user mask is past the limits: the mask is left out (no
+/// `-2` channel) with a warning, and the vector mask's density and feather are still written,
+/// as the parameters-only mask record.
+#[test]
+fn a_layer_whose_mask_is_left_out_keeps_its_vector_mask_parameters() {
+    use photocraft_geom::Rect;
+    let doc = document(4, 4);
+    let mut ex = writer(&doc);
+    let mut l = Layer::raster("Masked", doc.pixel_format());
+    let mut m = photocraft_doc::LayerMask::hide_all();
+    m.surface.write_region(Rect::new(0, 0, 1, 1), &[1.0]);
+    m.surface.write_region(Rect::new(300_000, 0, 300_001, 1), &[1.0]);
+    l.mask = Some(m);
+    l.vector_mask = Some(photocraft_doc::VectorMask { path: Default::default(), enabled: true, linked: true, density: 0.5, feather: 3.0 });
+    let rec = ex.record(&l, Vec::new(), None);
+    assert!(ex.warnings.iter().any(|w| w.contains("\"Masked\"") && w.contains("layer mask could not be encoded")), "{:?}", ex.warnings);
+    assert!(rec.channels.iter().all(|c| c.id != -2), "no user mask channel");
+    let MaskData::Mask(written) = &rec.mask else { panic!("a parameters-only mask record: {:?}", rec.mask) };
+    let p = written.parameters.as_ref().expect("mask parameters");
+    assert!(p.vector_density.is_some() && p.vector_feather.is_some(), "{p:?}");
+}
+
 /// A linked smart object whose path names a FIFO is not read (#8601): opening a FIFO for
 /// reading blocks until a writer appears, and a device such as `/dev/zero` never ends, so the
 /// export would hang or run out of memory. The export finishes and writes the layer as pixels,
@@ -601,6 +772,7 @@ fn a_linked_fifo_is_not_read() {
     let smart = photocraft_doc::SmartObject {
         contents_id: SmartContentsId::fresh(),
         source: photocraft_doc::SmartSource::Linked { path: fifo.to_string_lossy().into_owned() },
+        source_size: None,
         transform: photocraft_geom::Affine::IDENTITY,
         smart_filters: vec![],
         cache: Some(Surface::new(doc.pixel_format())),
@@ -609,8 +781,10 @@ fn a_linked_fifo_is_not_read() {
         filter_mask: None,
         warp: None,
         stack_mode: None,
+        interpolation: Default::default(),
         perspective: None,
         vector_preview: None,
+        svgz_as_vector: false,
     };
     doc.layers.push(Layer::new("Linked", LayerContent::Smart(smart)));
     let (tx, rx) = std::sync::mpsc::channel();
@@ -717,62 +891,80 @@ fn export_banded(doc: &Document, options: &PsdExportOptions, banded: Option<usiz
 /// #5333: a layer saved band by band (here every layer, in bands of a few rows) writes the bytes
 /// of one gathered whole (ZIP with prediction, 32-bit, the same pixels); RGB, CMYK and Lab; PSD, PSB and a PSD
 /// promoted to PSB; in memory and staged on the scratch disk (then also streamed).
-#[test]
-fn banded_layers_write_the_bytes_of_whole_ones() {
-    let dir = std::env::temp_dir().join(format!("pc-psd-banded-{}", std::process::id()));
-    let cases = [
-        (ColorMode::Rgb, SampleType::U8),
-        (ColorMode::Rgb, SampleType::U16),
-        (ColorMode::Rgb, SampleType::F32),
-        (ColorMode::Cmyk, SampleType::U8),
-        (ColorMode::Lab, SampleType::U16),
-    ];
-    for (mode, depth) in cases {
-        let doc = banding_document(mode, depth, 203, 157);
-        for force_psb in [false, true] {
-            for staged in [false, true] {
-                stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = staged.then(|| dir.clone()));
-                let options = PsdExportOptions { force_psb, stage_on_scratch_from: staged.then_some(0), ..Default::default() };
-                let (want, want_warnings) = export_banded(&doc, &options, None);
-                for rows in [1, 7, 1000] {
-                    let what = format!("{mode:?} {depth:?}, psb {force_psb}, staged {staged}, {rows} rows a band");
-                    let (file, warnings) = export_banded(&doc, &options, Some(rows));
-                    assert_eq!(warnings, want_warnings, "{what}");
-                    let layer = &file.layers()[0];
-                    assert_eq!(layer.rect, want.layers()[0].rect, "{what}");
-                    if staged {
-                        assert!(layer.channels.iter().all(|c| c.stored.is_some() && c.data.is_empty()), "{what}: banded channels are staged");
-                    }
-                    if depth == SampleType::F32 {
-                        // One zlib stream fed band by band packs differently from one fed whole
-                        // (the encoder sees a different amount of input ahead), so the ZIP
-                        // channels are compared decoded, here and as the streamed file reads back.
-                        let mut w = std::io::Cursor::new(Vec::new());
-                        file.write_to(&mut w).unwrap();
-                        let back = PsdFile::from_bytes(&w.into_inner()).unwrap();
-                        assert_eq!(decoded_channels(&back), decoded_channels(&want), "{what}: banded ZIP channels differ");
-                        assert!(back.image_data.encoded().unwrap() == want.image_data.encoded().unwrap(), "{what}");
-                        continue;
-                    }
-                    let bytes = want.to_bytes().unwrap();
-                    assert!(file.to_bytes().unwrap() == bytes, "{what}: banded bytes differ");
+///
+/// One test per mode and depth so the test runner can run them in parallel. Each needs its own
+/// scratch folder, because `cargo test` runs them as threads of one process.
+fn banded_layers_write_the_bytes_of_whole_ones(mode: ColorMode, depth: SampleType) {
+    let dir = std::env::temp_dir().join(format!("pc-psd-banded-{mode:?}-{depth:?}-{}", std::process::id()));
+    let doc = banding_document(mode, depth, 203, 157);
+    for force_psb in [false, true] {
+        for staged in [false, true] {
+            stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = staged.then(|| dir.clone()));
+            let options = PsdExportOptions { force_psb, stage_on_scratch_from: staged.then_some(0), ..Default::default() };
+            let (want, want_warnings) = export_banded(&doc, &options, None);
+            for rows in [1, 7, 1000] {
+                let what = format!("{mode:?} {depth:?}, psb {force_psb}, staged {staged}, {rows} rows a band");
+                let (file, warnings) = export_banded(&doc, &options, Some(rows));
+                assert_eq!(warnings, want_warnings, "{what}");
+                let layer = &file.layers()[0];
+                assert_eq!(layer.rect, want.layers()[0].rect, "{what}");
+                if staged {
+                    assert!(layer.channels.iter().all(|c| c.stored.is_some() && c.data.is_empty()), "{what}: banded channels are staged");
+                }
+                if depth == SampleType::F32 {
+                    // One zlib stream fed band by band packs differently from one fed whole
+                    // (the encoder sees a different amount of input ahead), so the ZIP
+                    // channels are compared decoded, here and as the streamed file reads back.
                     let mut w = std::io::Cursor::new(Vec::new());
                     file.write_to(&mut w).unwrap();
-                    assert!(w.into_inner() == bytes, "{what}: streamed banded bytes differ");
-                    if !force_psb {
-                        let (mut promoted, mut whole) = (file.clone(), want.clone());
-                        promoted.promote_to_psb().unwrap();
-                        whole.promote_to_psb().unwrap();
-                        let mut w = std::io::Cursor::new(Vec::new());
-                        promoted.write_to(&mut w).unwrap();
-                        assert!(w.into_inner() == whole.to_bytes().unwrap(), "{what}: promoted banded bytes differ");
-                    }
+                    let back = PsdFile::from_bytes(&w.into_inner()).unwrap();
+                    assert_eq!(decoded_channels(&back), decoded_channels(&want), "{what}: banded ZIP channels differ");
+                    assert!(back.image_data.encoded().unwrap() == want.image_data.encoded().unwrap(), "{what}");
+                    continue;
+                }
+                let bytes = want.to_bytes().unwrap();
+                assert!(file.to_bytes().unwrap() == bytes, "{what}: banded bytes differ");
+                let mut w = std::io::Cursor::new(Vec::new());
+                file.write_to(&mut w).unwrap();
+                assert!(w.into_inner() == bytes, "{what}: streamed banded bytes differ");
+                if !force_psb {
+                    let (mut promoted, mut whole) = (file.clone(), want.clone());
+                    promoted.promote_to_psb().unwrap();
+                    whole.promote_to_psb().unwrap();
+                    let mut w = std::io::Cursor::new(Vec::new());
+                    promoted.write_to(&mut w).unwrap();
+                    assert!(w.into_inner() == whole.to_bytes().unwrap(), "{what}: promoted banded bytes differ");
                 }
             }
         }
     }
     stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = None);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn banded_layers_write_the_bytes_of_whole_ones_rgb_8() {
+    banded_layers_write_the_bytes_of_whole_ones(ColorMode::Rgb, SampleType::U8);
+}
+
+#[test]
+fn banded_layers_write_the_bytes_of_whole_ones_rgb_16() {
+    banded_layers_write_the_bytes_of_whole_ones(ColorMode::Rgb, SampleType::U16);
+}
+
+#[test]
+fn banded_layers_write_the_bytes_of_whole_ones_rgb_32() {
+    banded_layers_write_the_bytes_of_whole_ones(ColorMode::Rgb, SampleType::F32);
+}
+
+#[test]
+fn banded_layers_write_the_bytes_of_whole_ones_cmyk_8() {
+    banded_layers_write_the_bytes_of_whole_ones(ColorMode::Cmyk, SampleType::U8);
+}
+
+#[test]
+fn banded_layers_write_the_bytes_of_whole_ones_lab_16() {
+    banded_layers_write_the_bytes_of_whole_ones(ColorMode::Lab, SampleType::U16);
 }
 
 /// #5333: a layer past the gather size is saved with its pixels (it used to be saved empty, with a
@@ -812,7 +1004,8 @@ fn a_cancelled_save_stops_between_the_bands_of_a_layer() {
     let after_two = || std::thread::current().id() == this && banded::BANDS_DONE.get() >= 2;
     let ctl = Interrupt::cancel_only(&after_two);
     for depth in [SampleType::U8, SampleType::F32] {
-        let doc = banding_document(ColorMode::Rgb, depth, 203, 157);
+        // The inset layer has 33 rows, so cancellation interrupts a multi-band write.
+        let doc = banding_document(ColorMode::Rgb, depth, 109, 38);
         let row_bytes = doc.size.width as usize * doc.pixel_format().bytes_per_pixel();
         let bands = |ctl: &Interrupt, run: &dyn Fn(&Interrupt)| {
             banded::BANDS_DONE.set(0);
@@ -827,8 +1020,7 @@ fn a_cancelled_save_stops_between_the_bands_of_a_layer() {
                 stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = staged.then(|| dir.clone()));
                 let options = PsdExportOptions { force_psb, stage_on_scratch_from: staged.then_some(0), ..Default::default() };
                 let export = |ctl: &Interrupt| drop(document_to_psd_sized(&doc, &options, 0, ctl, PSD_MAX_FILE_SIZE).unwrap());
-                let rows = doc.layers[0].surface().unwrap().content_bounds().height() as usize;
-                assert_eq!(bands(&Interrupt::NONE, &export), rows, "{what}: one band a row");
+                assert_eq!(bands(&Interrupt::NONE, &export), 33, "{what}: one band per row");
                 assert_eq!(bands(&ctl, &export), 2, "{what}: stops at the band after the cancel");
             }
         }
@@ -861,4 +1053,37 @@ fn a_type_layer_without_a_writable_tysh_drops_its_imported_block() {
     let written = file.layer_info.as_ref().unwrap().layers.iter().find(|l| l.name == b"T").unwrap();
     assert!(!written.blocks.iter().any(|b| b.key == *b"TySh"), "the stale imported TySh is dropped");
     assert!(warnings.iter().any(|w| w.contains("no TySh data")), "{warnings:?}");
+}
+
+/// `embed_icc: false` leaves the ICC profile resource out of the file (the document keeps it);
+/// on (the default), the file carries it.
+#[test]
+fn embed_icc_off_writes_no_profile_resource() {
+    let mut doc = Document::new("icc", photocraft_geom::Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
+    doc.layers.push(Layer::raster("Layer 1", doc.pixel_format()));
+    doc.icc_profile = Some(std::sync::Arc::new(craft_cms::Builtin::Srgb.profile().to_bytes().to_vec()));
+    let has = |opts: &PsdExportOptions| document_to_psd_with(&doc, opts).unwrap().0.resources.iter().any(|r| r.id == ids::ICC_PROFILE);
+    assert!(has(&PsdExportOptions::default()));
+    assert!(!has(&PsdExportOptions { embed_icc: false, ..Default::default() }));
+    assert!(doc.icc_profile.is_some());
+}
+
+/// An Indexed Color document is written over its colour table (`palette_map`): `embed_icc: false`
+/// leaves its RGB profile out there too, as PSD and as PSB (CodeRabbit on #16653).
+#[test]
+fn embed_icc_off_writes_no_profile_resource_for_an_indexed_document() {
+    let white = photocraft_color::Color::rgba(1.0, 1.0, 1.0, 1.0);
+    let mut doc = Document::with_background("indexed", photocraft_geom::Size::new(4, 4), ColorMode::Rgb, SampleType::U8, white);
+    doc.mode = ColorMode::Indexed;
+    doc.color_table = Some(photocraft_doc::ColorTable { colors: vec![[255, 255, 255], [0, 0, 0]], transparent: None });
+    doc.icc_profile = Some(std::sync::Arc::new(craft_cms::Builtin::Srgb.profile().to_bytes().to_vec()));
+    for force_psb in [false, true] {
+        let written = |embed_icc| document_to_psd_with(&doc, &PsdExportOptions { embed_icc, force_psb, ..Default::default() }).unwrap().0;
+        let on = written(true);
+        assert_eq!(on.header.color_mode, PsdMode::Indexed, "psb {force_psb}");
+        assert!(on.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: on");
+        let off = written(false);
+        assert_eq!((off.header.color_mode, off.header.version == Version::Psb), (PsdMode::Indexed, force_psb));
+        assert!(!off.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: off");
+    }
 }

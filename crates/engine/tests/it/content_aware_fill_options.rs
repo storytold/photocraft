@@ -70,11 +70,12 @@ fn oracle(s: &Session, id: LayerId, color: bool, scale: bool, mirror: bool) -> V
 #[test]
 fn geometric_options_reach_native_fill_and_undo_as_one_edit() {
     for depth in [8, 16, 32] {
+        let (reference, reference_id) = fixture(depth);
+        let default = oracle(&reference, reference_id, false, false, false);
         for (key, scale, mirror) in [("scaleAdaptation", true, false), ("mirror", false, true)] {
             let (mut s, id) = fixture(depth);
             let before = pixels(&s, id);
             let expected = oracle(&s, id, false, scale, mirror);
-            let default = oracle(&s, id, false, false, false);
             assert_ne!(expected, default, "fixture must distinguish {key} at {depth}-bit");
             let history = s.active().unwrap().history.past_len();
             let mut params = json!({"contents": "contentAware", "colorAdaptation": false, "seed": 7});
@@ -101,9 +102,10 @@ fn geometric_options_reach_native_fill_and_undo_as_one_edit() {
 #[test]
 fn omitted_false_and_null_options_keep_existing_fill_defaults() {
     for depth in [8, 16, 32] {
+        let (reference, reference_id) = fixture(depth);
+        let expected = oracle(&reference, reference_id, true, false, false);
         for value in [None, Some(json!(false)), Some(Value::Null)] {
             let (mut s, id) = fixture(depth);
-            let expected = oracle(&s, id, true, false, false);
             let mut params = json!({"contents": "contentAware", "seed": 7});
             if let Some(value) = value {
                 params["scaleAdaptation"] = value.clone();

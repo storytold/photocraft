@@ -80,6 +80,9 @@ thread_local! {
     /// and Hue, Saturation, Color and Luminosity keep values above 1 ([`generic::blend_rgb_hdr`]),
     /// as in Photoshop's 32-bit mode; integer depths clip.
     pub static HDR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while an 8-bit RGB document composites: Darker Color and Lighter Color compare
+    /// whole-level luminosities ([`generic::blend_rgb_8bit`]).
+    pub static EIGHT_BIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `f` with [`LAB_MIX`] set to `lab`, then restores the value it had (also on unwind). A
@@ -109,6 +112,19 @@ pub fn with_hdr<R>(hdr: bool, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Runs `f` with [`EIGHT_BIT`] set to `on`, then restores the value it had (also on unwind), like
+/// [`with_lab_mix`].
+pub fn with_eight_bit<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EIGHT_BIT.with(|e| e.set(self.0));
+        }
+    }
+    let _restore = Restore(EIGHT_BIT.with(|e| e.replace(on)));
+    f()
+}
+
 /// `B(Cb, Cs)` with Photoshop's variants.
 pub fn blend_rgb(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
     match mode {
@@ -116,6 +132,7 @@ pub fn blend_rgb(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
         BlendMode::HardMix => std::array::from_fn(|i| hard_mix_ps(cb[i], cs[i])),
         BlendMode::ColorBurn => std::array::from_fn(|i| color_burn(cb[i], cs[i])),
         BlendMode::ColorDodge => std::array::from_fn(|i| color_dodge(cb[i], cs[i])),
+        m @ (BlendMode::DarkerColor | BlendMode::LighterColor) if EIGHT_BIT.with(|e| e.get()) => generic::blend_rgb_8bit(m, cb, cs),
         m if HDR.with(|h| h.get()) => generic::blend_rgb_hdr(m, cb, cs),
         m => generic::blend_rgb(m, cb, cs),
     }
@@ -314,18 +331,20 @@ fn normal_rgb(backdrop: [f32; 4], source: [f32; 4], as_: f32, ao: f32) -> [f32; 
 /// mix of the encoded values (psd-tools layer_effects.psd: a 69 % edge pixel of a blue overlay
 /// over grey is 57/255 in red, an encoded mix gives 40).
 pub const TEXT_GAMMA: f32 = 1.45;
+/// The highest text blending gamma Color Settings takes (Photoshop's field runs 1.00–3.00).
+pub const MAX_TEXT_GAMMA: f32 = 3.0;
 
 static TEXT_GAMMA_SETTING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3fb9_999a); // 1.45f32
 
 /// Sets Color Settings › "Blend Text Colors Using Gamma" (1 = off). It is an application
 /// setting, not stored in documents (1 here means switched off: a plain mix of the encoded
-/// values). Values are clamped to Photoshop's 1.00–2.20.
+/// values). Values are clamped to Photoshop's 1.00–3.00.
 ///
 /// The value is process-wide: a test that changes it races every concurrently running test
 /// that composites a type layer, so such tests belong in their own test binary (see
 /// `crates/engine/tests/text_gamma.rs`).
 pub fn set_text_gamma(gamma: f32) {
-    let g = if gamma.is_finite() { gamma.clamp(1.0, 2.2) } else { TEXT_GAMMA };
+    let g = if gamma.is_finite() { gamma.clamp(1.0, MAX_TEXT_GAMMA) } else { TEXT_GAMMA };
     TEXT_GAMMA_SETTING.store(g.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 

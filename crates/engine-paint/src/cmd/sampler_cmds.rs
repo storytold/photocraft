@@ -7,6 +7,7 @@
 //! point reads one composite pixel (no averaging); its values match the Info panel's pointer
 //! readout (RGB 0–255 and colour-managed CMYK percentages, as in the Color Picker).
 
+use craft_cms::convert::CmykConverter;
 use photocraft_doc::Document;
 use serde_json::{Value, json};
 
@@ -39,6 +40,25 @@ pub fn device_cmyk(r: f32, g: f32, b: f32) -> [i32; 4] {
     photocraft_color::convert::rgb_to_cmyk([unit(r), unit(g), unit(b)]).map(|v| (unit(v) * 100.0).round() as i32)
 }
 
+/// The same working-CMYK conversion as the Color Picker. Native CMYK samples bypass it.
+pub fn working_cmyk(s: &Session) -> CmykConverter {
+    use crate::color_cmds::ColorExt;
+    CmykConverter::new(s.color().working(photocraft_doc::ColorMode::Cmyk)).ok().unwrap_or_else(|| CmykConverter::coated().clone())
+}
+
+/// Only RGB readouts use this converter. Resolving a custom working ICC reads and parses its
+/// file even when its transforms are cached, so native CMYK and the other unchanged modes must
+/// skip the factory entirely. Keep the factory deferred until the document mode is known.
+fn working_for_rgb(s: &Session, converter: impl FnOnce(&Session) -> CmykConverter) -> Option<CmykConverter> {
+    (s.active()?.doc.mode == photocraft_doc::ColorMode::Rgb).then(|| converter(s))
+}
+
+/// CMYK percentages in an explicitly selected working space, with the readout's channel clamps.
+pub fn device_cmyk_in(converter: &CmykConverter, rgb: [f32; 3]) -> [i32; 4] {
+    let unit = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    converter.from_srgb(rgb.map(unit)).map(|v| (unit(v) * 100.0).round() as i32)
+}
+
 /// The Info-panel values for a sample point at document pixel `pos`: composite RGB 0–255 and
 /// colour-managed CMYK percentages (the document's CMYK profile when it has one), averaged over
 /// the `size` × `size` box of document pixels centred on it (#11732: the Sample Size the Color
@@ -46,6 +66,10 @@ pub fn device_cmyk(r: f32, g: f32, b: f32) -> [i32; 4] {
 /// zoom never changes it. Bitmap and Multichannel documents were not measured, so they keep the
 /// Point Sample reading at every size.
 pub fn readout(doc: &Document, pos: [f64; 2], size: u32) -> ([i32; 3], [i32; 4]) {
+    readout_in(doc, pos, size, None)
+}
+
+fn readout_in(doc: &Document, pos: [f64; 2], size: u32, working: Option<&CmykConverter>) -> ([i32; 3], [i32; 4]) {
     use crate::sample_cmds::{SampleLayers, sample_cmyk_at, sample_color};
     use photocraft_color::ColorMode;
 
@@ -61,6 +85,8 @@ pub fn readout(doc: &Document, pos: [f64; 2], size: u32) -> ([i32; 3], [i32; 4])
             .unwrap_or_else(|| {
                 photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || device_cmyk(rgba[0], rgba[1], rgba[2]))
             })
+    } else if let Some(working) = working.filter(|_| doc.mode == ColorMode::Rgb) {
+        device_cmyk_in(working, [rgba[0], rgba[1], rgba[2]])
     } else {
         photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || device_cmyk(rgba[0], rgba[1], rgba[2]))
     };
@@ -70,15 +96,19 @@ pub fn readout(doc: &Document, pos: [f64; 2], size: u32) -> ([i32; 3], [i32; 4])
 
 /// One point as the list command reports it, read with Sample Size `size`.
 pub fn point_json(doc: &Document, index: usize, pos: [f64; 2], size: u32) -> Value {
-    let (rgb, cmyk) = readout(doc, pos, size);
+    point_json_in(doc, index, pos, size, None)
+}
+
+fn point_json_in(doc: &Document, index: usize, pos: [f64; 2], size: u32, working: Option<&CmykConverter>) -> Value {
+    let (rgb, cmyk) = readout_in(doc, pos, size, working);
     json!({"index": index, "number": index + 1, "position": [pos[0], pos[1]], "rgb": rgb, "cmyk": cmyk})
 }
 
-fn list_json(doc: &Document, points: &[[f64; 2]], size: u32) -> Value {
+fn list_json(doc: &Document, points: &[[f64; 2]], size: u32, working: Option<&CmykConverter>) -> Value {
     json!({
         "max": MAX_SAMPLERS,
         "size": size,
-        "samplers": points.iter().enumerate().map(|(i, p)| point_json(doc, i, *p, size)).collect::<Vec<_>>(),
+        "samplers": points.iter().enumerate().map(|(i, p)| point_json_in(doc, i, *p, size, working)).collect::<Vec<_>>(),
     })
 }
 
@@ -123,6 +153,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let x = coord(CMD, p, "x")?;
     let y = coord(CMD, p, "y")?;
     let size = crate::sample_cmds::size_param(CMD, p)?;
+    let working = working_for_rgb(s, working_cmyk);
     change(s, |st| {
         let pos = pixel(&st.doc, x, y).ok_or_else(|| EngineError::Other("the sample point is outside the canvas".into()))?;
         if st.color_samplers.len() >= MAX_SAMPLERS {
@@ -130,7 +161,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         }
         st.color_samplers.push(pos);
         let i = st.color_samplers.len() - 1;
-        Ok(json!({"index": i, "count": st.color_samplers.len(), "point": point_json(&st.doc, i, pos, size)}))
+        Ok(json!({"index": i, "count": st.color_samplers.len(), "point": point_json_in(&st.doc, i, pos, size, working.as_ref())}))
     })
 }
 
@@ -140,6 +171,7 @@ fn move_point(s: &mut Session, p: &Value) -> Result<Value> {
     let x = coord(CMD, p, "x")?;
     let y = coord(CMD, p, "y")?;
     let size = crate::sample_cmds::size_param(CMD, p)?;
+    let working = working_for_rgb(s, working_cmyk);
     change(s, |st| {
         let n = st.color_samplers.len();
         if i >= n {
@@ -147,7 +179,7 @@ fn move_point(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let pos = pixel(&st.doc, x, y).ok_or_else(|| EngineError::Other("the sample point is outside the canvas".into()))?;
         st.color_samplers[i] = pos;
-        Ok(json!({"index": i, "point": point_json(&st.doc, i, pos, size)}))
+        Ok(json!({"index": i, "point": point_json_in(&st.doc, i, pos, size, working.as_ref())}))
     })
 }
 
@@ -175,7 +207,8 @@ fn clear(s: &mut Session, _p: &Value) -> Result<Value> {
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let size = crate::sample_cmds::size_param("view.colorSamplers.list", p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    Ok(list_json(&st.doc, &st.color_samplers, size))
+    let working = working_for_rgb(s, working_cmyk);
+    Ok(list_json(&st.doc, &st.color_samplers, size, working.as_ref()))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -241,3 +274,6 @@ mod pixel_centre_tests;
 
 #[cfg(test)]
 mod sample_size_tests;
+
+#[cfg(test)]
+mod non_rgb_converter_tests;

@@ -1,4 +1,4 @@
-//! Tests that run paint commands, moved from the engine-core `float_cmds` tests: 5 test(s).
+//! Tests that run paint commands, moved from the engine-core `float_cmds` tests: 6 test(s).
 
 use photocraft_doc::{Document, LayerId};
 use photocraft_engine::Session;
@@ -137,6 +137,23 @@ fn a_command_refused_on_a_hidden_layer_leaves_the_piece_floating() {
     let refused = s.execute("paint.stroke", json!({"points": [[40, 40], [50, 50]], "color": "#00ff00"}));
     assert!(refused.unwrap_err().to_string().contains(photocraft_engine::hidden_target::HIDDEN));
     assert_still_floating(&s, id, steps, "Brush on a hidden layer");
+}
+
+/// The Patch tool's refusals (a locked layer) come before the piece drops, as the hidden-layer one does (CodeRabbit on
+/// #16178).
+#[test]
+fn a_patch_refused_on_a_locked_layer_leaves_the_piece_floating() {
+    let (mut s, id) = session();
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(id).unwrap().locks.set("pixels", true);
+        Ok(())
+    })
+    .unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let refused = s.execute("paint.patch", json!({"offset": [0, 5]}));
+    assert!(refused.unwrap_err().to_string().contains("the layer is locked"));
+    assert_still_floating(&s, id, steps, "Patch on a locked layer");
 }
 
 /// The issue's own case: the Magic Eraser in an Indexed Color document answers with its alert

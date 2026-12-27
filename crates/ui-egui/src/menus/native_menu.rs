@@ -15,22 +15,26 @@ use craft::ui::runtime::commands::{FireSource, fire, holder};
 use craft::ui::runtime::windows::WindowHost;
 
 use crate::PhotocraftApp;
+use crate::i18n::{Lang, language_scope, tr};
 use crate::menus::items;
 
 /// The name the app menu, About, Hide and Quit show.
 pub const APP_NAME: &str = "PhotoCraft";
 
-/// [`items::model`]'s menus laid out as a Mac menu bar, in the UI language.
-///
-/// The one place that lays the model out for macOS: the first install, every re-sync and the tests
-/// use it. The model itself is the one menu definition both bars read.
+/// The Mac menu layout in the saved interface language.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn laid_out(app: &mut PhotocraftApp, ctx: &egui::Context) -> Layout {
-    let lang = crate::i18n::current();
-    let label = |english: &'static str| crate::i18n::tr(lang, english).to_string();
+    let lang = Lang::from_pref(&app.session.prefs().interface.language);
+    let _language = language_scope(lang);
+    layout(items::model(app, ctx), ctx, lang)
+}
+
+fn layout(model: &items::MenuModel, ctx: &egui::Context, lang: Lang) -> Layout {
+    let label = |english: &'static str| tr(lang, english).to_string();
     // The system items give way to the command the keymap gives a key to, in a menu or not (tool keys, canvas keys).
     let keys = |chord: &craft::keymap::Chord| holder(ctx, chord);
     let options = LayoutOptions::new(APP_NAME).label(&label).keys(&keys);
-    mac_layout(items::model(app, ctx).source(), &options)
+    mac_layout(model.source(), &options)
 }
 
 /// Installs the macOS menu bar; `None` where there is none (every other platform).
@@ -65,8 +69,13 @@ pub fn sync(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let (gate, rules) = crate::menus::menu_gate(app);
     native.set_gate(gate.text_editing(WindowHost::of(ctx).typing()));
     native.set_modal_rules(rules);
-    let shown = (items::model(app, ctx).bar.revision(), app.framework.keymap_inputs());
-    for c in native.sync_with(&shown, || laid_out(app, ctx)) {
+    // The revision and layout must both use the saved language, even before drawing catches up.
+    let lang = Lang::from_pref(&app.session.prefs().interface.language);
+    let _language = language_scope(lang);
+    let keymap = app.framework.keymap_inputs();
+    let model = items::model(app, ctx);
+    let shown = (model.bar.revision(), keymap);
+    for c in native.sync_with(&shown, || layout(model, ctx, lang)) {
         log::info!("menu: {} is {} on macOS and {} in PhotoCraft; {}", c.shortcut.portable(), c.system, c.command.id, c.resolution);
     }
     app.services.native_menu = Some(native);

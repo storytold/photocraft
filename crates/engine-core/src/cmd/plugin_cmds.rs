@@ -102,11 +102,23 @@ fn plugin_by_id(cmd: &str, p: &Value) -> Result<std::sync::Arc<Plugin>> {
     registry::get(id).ok_or_else(|| err(photocraft_plugins::Error::NotFound(id.into())))
 }
 
+/// The plug-in parameters of `plugin.run` params `p`, every one resolved against the manifest.
+fn resolved_params(plugin: &Plugin, p: &Value) -> Result<Value> {
+    Ok(Value::Object(plugin.manifest().resolve_params(&plugin_params(p)).map_err(|e| bad(RUN, e.to_string()))?))
+}
+
+/// The params a smart filter records for `plugin.run` params `p`, as a run records them:
+/// `{"id", "params"}` with every plug-in parameter resolved. An editor of the filter replaces its
+/// params with these, so the re-render reads the edited values (#17074).
+pub fn recorded_params(p: &Value) -> Result<Value> {
+    let plugin = plugin_by_id(RUN, p)?;
+    Ok(json!({"id": plugin.id(), "params": resolved_params(&plugin, p)?}))
+}
+
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let plugin = plugin_by_id(RUN, p)?;
-    let params = plugin_params(p);
     // Bad parameters fail before anything is touched.
-    let resolved = Value::Object(plugin.manifest().resolve_params(&params).map_err(|e| bad(RUN, e.to_string()))?);
+    let resolved = resolved_params(&plugin, p)?;
     let layer = crate::commands::layer_param(s, p)?;
     let label = plugin.manifest().name.clone();
     let id = plugin.id().to_string();

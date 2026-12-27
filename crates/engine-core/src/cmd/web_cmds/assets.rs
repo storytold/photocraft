@@ -233,6 +233,12 @@ pub(super) fn asset_output_path(dir: &str, relative: &str) -> Result<(String, St
     Ok((output.to_string_lossy().into_owned(), reported.to_string_lossy().into_owned()))
 }
 
+/// Most distinct asset files (names x default variants) one Image Assets run may produce.
+const MAX_ASSET_FILES: usize = 4096;
+/// Most names x default variants one run looks at: a repeated file name is reported without being
+/// rendered, so it doesn't count towards [`MAX_ASSET_FILES`].
+const MAX_ASSET_REQUESTS: usize = 16 * MAX_ASSET_FILES;
+
 /// Exports every asset named by `doc`'s layers into `dir`. Returns (files, errors).
 ///
 /// Each file is written once per run (#6614): when two layers (or two default variants) name the
@@ -243,6 +249,9 @@ pub(super) fn asset_output_path(dir: &str, relative: &str) -> Result<(String, St
 /// A layer is trimmed to its visible pixels; an artboard keeps its whole board, transparent edges
 /// included, as File › Export › Artboards to Files writes it (Photoshop's Generator exports an
 /// artboard asset at the board's bounds).
+///
+/// An asset whose pixels could not be read from the scratch disk is reported in `errors` and not
+/// written; the check is per asset, so one written before the failure stands.
 pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
     let mut defaults: Option<Vec<AssetDefault>> = None;
@@ -263,25 +272,54 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
         Some(d) if !d.is_empty() => d,
         _ => vec![AssetDefault::default()],
     };
+    let relative = |spec: &AssetSpec, v: &AssetDefault| {
+        let (name_stem, ext) = spec.file.rsplit_once('.').unwrap_or((spec.file.as_str(), "png"));
+        format!("{}{}{}.{ext}", v.folder, name_stem, v.suffix)
+    };
+    let file_key = |rel: &str| Ok::<_, EngineError>(asset_path_components(rel)?.join("/").to_lowercase());
+    // Layer names multiply by the default variants into renders, encodes and writes.
+    let too_many = |max: usize, what: &str| (Vec::new(), vec![json!({"error": format!("the layer names ask for more than {max} {what} in one run")})]);
+    if jobs.len().saturating_mul(variants.len()) > MAX_ASSET_REQUESTS {
+        return too_many(MAX_ASSET_REQUESTS, "asset names");
+    }
+    let mut named = std::collections::HashSet::new();
+    for (_, spec) in &jobs {
+        named.extend(variants.iter().filter_map(|v| file_key(&relative(spec, v)).ok()));
+        if named.len() > MAX_ASSET_FILES {
+            return too_many(MAX_ASSET_FILES, "asset files");
+        }
+    }
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let mut written = std::collections::HashSet::new();
+    // A file name whose render failed is tried again for the next layer that asks for it.
+    let mut renders = 0usize;
     for (id, spec) in &jobs {
         for v in &variants {
             let r = (|| -> Result<String> {
-                let (name_stem, ext) = spec.file.rsplit_once('.').unwrap_or((spec.file.as_str(), "png"));
-                let rel = format!("{}{}{}.{ext}", v.folder, name_stem, v.suffix);
-                let key = asset_path_components(&rel)?.join("/").to_lowercase();
+                let rel = relative(spec, v);
+                let key = file_key(&rel)?;
                 if written.contains(&key) {
                     return Err(other(format!("{rel}: another layer already writes this file; rename one of the layers")));
                 }
-                let mut one = match crate::artboard_cmds::artboard_document(doc, *id)? {
+                renders += 1;
+                if renders > MAX_ASSET_FILES {
+                    return Err(other(format!("{rel}: not tried, as this run already tried {MAX_ASSET_FILES} asset files")));
+                }
+                // A tile that fails to read gives placeholder pixels, and the asset is built from a copy of the
+                // document, so neither the edit nor the export guard sees it (#15259): check before each write.
+                let scratch = crate::artboard_cmds::ScratchGuard::new(doc)?;
+                let built = match crate::artboard_cmds::artboard_document(doc, *id) {
                     // Like Photoshop's Generator, a board with nothing on it is refused rather
                     // than written as a blank file.
-                    Some(board) if !has_pixels(&board) => return Err(other("the layer is empty")),
-                    Some(board) => board,
-                    None => crate::layer_menu_cmds::layer_document(doc, *id)?,
+                    Ok(Some(board)) if !has_pixels(&board) => Err(other("the layer is empty")),
+                    Ok(Some(board)) => Ok(board),
+                    Ok(None) => crate::layer_menu_cmds::layer_document(doc, *id),
+                    Err(e) => Err(e),
                 };
+                // Unreadable tiles build as transparent placeholders, which can leave nothing visible: the
+                // failed read is the reason then, not an empty layer.
+                let mut one = built.map_err(|e| scratch.check().err().unwrap_or(e))?;
                 one.metadata = Default::default();
                 let (w0, h0) = (f64::from(one.size.width), f64::from(one.size.height));
                 // The layer's own size spec wins; default variants scale on top of it.
@@ -306,6 +344,8 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 let p = json!({"width": tw.round().max(1.0), "height": th.round().max(1.0)});
                 let (wdoc, _, _) = web_document(&one, &p, &WebSettings { convert_to_srgb: true, ..st.clone() })?;
                 if spec.format == "webp" {
+                    // Encoding reads only `wdoc`, which the export pipeline checks itself.
+                    scratch.check()?;
                     let (out, reported) = asset_output_path(dir, &rel)?;
                     crate::file_cmds::save_doc(&wdoc, &out, None)?;
                     written.insert(key);
@@ -313,6 +353,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
                 }
                 let buf = photocraft_compose::flatten(&wdoc);
                 let o = optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?;
+                scratch.check()?;
                 let (out, reported) = asset_output_path(dir, &rel)?;
                 write_file(&out, &o.bytes)?;
                 written.insert(key);

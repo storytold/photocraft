@@ -129,30 +129,35 @@ impl FilterCatalog for PcCatalog {
     }
 }
 
-/// The layer under the effects: the pixels the preview and thumbnails render from, and the
-/// picture the render job writes.
+/// The layer under the effects for the live preview, and the separate browser sample.
 pub(crate) struct PcGallerySource {
     src: Arc<Surface>,
     canvas: Rect,
     target: Value,
     foreground: [f32; 4],
     background: [f32; 4],
-    /// The middle of the layer, about 4× the thumbnail size, sampled down to the thumbnail size.
+    /// Fixed artwork used by every filter in the browser.
     thumb_src: Surface,
+    /// Keeps the shared thumbnail cache from reusing pictures from an earlier Gallery.
+    thumb_revision: Revision,
     catalog: PcCatalog,
     preview: SharedPicture,
 }
 
 impl PcGallerySource {
-    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2]) -> Self {
-        let cb = src.content_bounds().intersect(&canvas);
-        let cb = if cb.is_empty() { canvas } else { cb };
-        let k = ((cb.width() as usize / (THUMB[0] * 4)).min(cb.height() as usize / (THUMB[1] * 4))).max(1) as u32;
-        let (tw, th) = (THUMB[0] as i32 * k as i32, THUMB[1] as i32 * k as i32);
-        let (cx, cy) = ((cb.x0 + cb.x1) / 2, (cb.y0 + cb.y1) / 2);
-        let thumb_src = sample(&src, Rect::new(cx - tw / 2, cy - th / 2, cx - tw / 2 + tw, cy - th / 2 + th), k);
+    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
-        PcGallerySource { src: Arc::new(src), canvas, target, foreground: colours[0], background: colours[1], thumb_src, catalog: PcCatalog, preview }
+        PcGallerySource {
+            src: Arc::new(src),
+            canvas,
+            target,
+            foreground: colours[0],
+            background: colours[1],
+            thumb_src: thumbnail_sample(),
+            thumb_revision,
+            catalog: PcCatalog,
+            preview,
+        }
     }
 
     /// The command params for `effects`: what OK runs and what the preview renders.
@@ -213,20 +218,46 @@ impl FilterGallerySource for PcGallerySource {
 }
 
 impl ThumbSource<GalleryThumb> for PcGallerySource {
-    /// The crop and colours are fixed while the gallery is open, so a filter's thumbnail never changes.
-    fn revision(&self, key: &GalleryThumb, _request: &ThumbRequest) -> Revision {
-        Revision::of(&key.filter)
+    /// All filters use the same immutable source, and each filter has its own cache key.
+    fn revision(&self, _key: &GalleryThumb, _request: &ThumbRequest) -> Revision {
+        self.thumb_revision
     }
 
     fn render(&self, key: &GalleryThumb, _request: &ThumbRequest) -> ThumbRender {
-        let p = crate::distort_ui::with_filter_target(
-            json!({"effects": [{"filter": key.filter}], "foreground": self.foreground, "background": self.background}),
-            &self.target,
-        );
+        let p = json!({
+            "effects": [{"filter": key.filter}],
+            "foreground": [0.0, 0.0, 0.0, 1.0],
+            "background": [1.0, 1.0, 1.0, 1.0],
+        });
         let out = render(&self.thumb_src, &p);
-        let b = self.thumb_src.content_bounds();
-        ThumbRender::Ready(image(&out, b.x1.max(1) as usize, b.y1.max(1) as usize))
+        ThumbRender::Ready(image(&out, THUMB[0], THUMB[1]))
     }
+}
+
+/// An original mountain lake with flat shapes, soft gradients and sharp edges for the filters.
+fn thumbnail_sample() -> Surface {
+    let [w, h] = THUMB.map(|side| side as i32);
+    let mut pixels = Vec::with_capacity(THUMB[0] * THUMB[1] * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let ridge = (12 + (x - 22).abs() / 2).min(19 + (x - 58).abs() / 3);
+            let rgb = if y >= 37 {
+                let water = (h - y) as f32 / (h - 37) as f32;
+                [0.06 + 0.14 * water, 0.24 + 0.25 * water, 0.32 + 0.26 * water]
+            } else if y >= ridge {
+                if y < ridge + 5 { [0.84, 0.89, 0.94] } else { [0.17, 0.31, 0.27] }
+            } else if (x - 58).pow(2) + (y - 11).pow(2) <= 36 {
+                [0.98, 0.65, 0.17]
+            } else {
+                let sky = y as f32 / 37.0;
+                [0.12 + 0.48 * sky, 0.32 + 0.37 * sky, 0.66 + 0.19 * sky]
+            };
+            pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 1.0]);
+        }
+    }
+    let mut sample = Surface::new(photocraft_color::PixelFormat::RGBA8);
+    sample.write_region(Rect::new(0, 0, w, h), &pixels);
+    sample
 }
 
 /// What the app keeps of the open Filter Gallery: the dialog's id and what OK needs to run.
@@ -289,6 +320,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 }
 
 /// A nearest-neighbour copy of `r` of `surf`, every `k`-th pixel, placed at the origin.
+#[cfg(test)]
 fn sample(surf: &Surface, r: Rect, k: u32) -> Surface {
     let k = k.max(1) as i32;
     let (w, h) = ((r.width() as i32 + k - 1) / k, (r.height() as i32 + k - 1) / k);
@@ -501,7 +533,8 @@ fn open_on(
         session.effects = effects;
     }
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
-    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours));
+    let thumb_revision = Revision::new(app.texture_serials.mint());
+    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision));
     let workspace = FilterGalleryWorkspace::new(FilterGalleryOpen::new(size, layer_name, session));
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();

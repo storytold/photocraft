@@ -47,7 +47,8 @@ fn rgb_becomes_cmy_inks_and_back_exactly() {
         assert_eq!(r["channels"], json!(["Cyan", "Magenta", "Yellow"]));
         let d = doc(&s);
         assert_eq!(d.mode, ColorMode::Multichannel);
-        assert!(d.layers.is_empty());
+        assert_eq!(d.layers.len(), 1);
+        assert!(d.background().is_some());
         assert_eq!(ink_names(d), ["Cyan", "Magenta", "Yellow"]);
         // Cyan ink = the red data read as ink.
         let cyan = d.channels[0].surface.pixel(4, 3)[0];

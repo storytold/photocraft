@@ -111,6 +111,47 @@ pub fn polygon(x: f64, y: f64, w: f64, h: f64, sides: u32, star_ratio: f64) -> P
     Path::new(vec![Subpath::polygon(&pts)])
 }
 
+/// Regular polygon (or star when `star_ratio < 1`) stretched so that its tight box is the rectangle
+/// (#13298): an odd side count puts a vertex at the top centre, an even one a flat edge at the top.
+/// The anchors run clockwise from the first vertex at or right of the top centre; a star's outer
+/// points land where the polygon's vertices do, its inner points at `star_ratio` of the way in (as long as they stay
+/// inside the outer points' box; past that the box is fitted to every point). A
+/// negative size extends from the origin to the left or up, and the shape is the same.
+pub fn polygon_in_box(x: f64, y: f64, w: f64, h: f64, sides: u32, star_ratio: f64) -> Path {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let (x, w) = if w < 0.0 { (x + w, -w) } else { (x, w) };
+    let (y, h) = if h < 0.0 { (y + h, -h) } else { (y, h) };
+    let sides = sides.clamp(3, 100) as usize;
+    let star = is_star(star_ratio);
+    let count = if star { sides * 2 } else { sides };
+    let start = -FRAC_PI_2 + if sides.is_multiple_of(2) { PI / sides as f64 } else { 0.0 };
+    let unit = |i: usize, n: usize| {
+        let a = start + TAU * i as f64 / n as f64;
+        (a.cos(), a.sin())
+    };
+    // The tight box of every point the path emits, on the unit circle: a star's inner points can reach past the
+    // polygon's own box (a high ratio on few sides), and the shape must still fill the dragged box.
+    let unit_pts: Vec<(f64, f64)> = (0..count)
+        .map(|i| {
+            let (ux, uy) = unit(i, count);
+            let k = if star && i % 2 == 1 { star_ratio } else { 1.0 };
+            (k * ux, k * uy)
+        })
+        .collect();
+    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for &(ux, uy) in &unit_pts {
+        (x0, x1, y0, y1) = (x0.min(ux), x1.max(ux), y0.min(uy), y1.max(uy));
+    }
+    let (sx, sy) = (w / (x1 - x0), h / (y1 - y0));
+    let pts: Vec<(f64, f64)> = unit_pts.iter().map(|&(ux, uy)| (x + (ux - x0) * sx, y + (uy - y0) * sy)).collect();
+    Path::new(vec![Subpath::polygon(&pts)])
+}
+
+/// The sharp outline of a live polygon: [`polygon_in_box`] with `fills_box`, else [`polygon`].
+pub fn regular_polygon(x: f64, y: f64, w: f64, h: f64, sides: u32, star_ratio: f64, fills_box: bool) -> Path {
+    if fills_box { polygon_in_box(x, y, w, h, sides, star_ratio) } else { polygon(x, y, w, h, sides, star_ratio) }
+}
+
 /// Triangle filling the rectangle: the apex at the centre of the top edge, then the bottom right
 /// and the bottom left corner. A negative size extends from the origin to the left or up, and the
 /// apex stays on top.
@@ -248,6 +289,13 @@ pub fn line(a: (f64, f64), b: (f64, f64), weight: f64) -> Path {
 /// toward the tip (positive) or away from it (negative); 0 is flat. Values outside are clamped, so
 /// documents saved with the old 0..100 range still open (#13258). The shaft stops where the bent
 /// rear edge crosses the shaft's edge, so a concave head stays open after filling.
+///
+/// The result is one closed outline of corner points, the shaft joined to each head (#13260): the
+/// shaft's start side, the start head (where its rear edge meets the shaft, the outer corner, the
+/// tip, the other outer corner), the shaft's other side and the end head the same way. So a stroke
+/// follows only the outer outline. Heads that together reach past each other along the line, or a
+/// head bent so far away from its tip that its rear middle lies past the other endpoint, keep the
+/// older separate shaft and head subpaths.
 // The arguments correspond to the stored LiveShape::ArrowLine parameters.
 #[allow(clippy::too_many_arguments)]
 pub fn arrow_line(a: (f64, f64), b: (f64, f64), weight: f64, start: bool, end: bool, width: f64, length: f64, concavity: f64) -> Path {
@@ -265,16 +313,19 @@ pub fn arrow_line(a: (f64, f64), b: (f64, f64), weight: f64, start: bool, end: b
     }
     let (ux, uy) = (dx / distance, dy / distance);
     let (vx, vy) = (-uy, ux);
-    let size = (if length.is_finite() { length.max(1.0) } else { 1.0 }).min(distance * if start && end { 0.49 } else { 0.9 });
-    let half = (if width.is_finite() { width.max(1.0) } else { 1.0 }) / 2.0;
+    let size = (if length.is_finite() { length.max(0.1) } else { 1.0 }).min(distance * if start && end { 0.49 } else { 0.9 });
+    let half = (if width.is_finite() { width.max(0.1) } else { 1.0 }) / 2.0;
     // The rear edge's bend toward the tip as a fraction of `size` (negative: away from the tip).
     let notch = if concavity.is_finite() { concavity.clamp(-50.0, 50.0) / 100.0 } else { 0.0 };
-    let hw = weight.max(0.1) / 2.0;
+    // The shaft is as wide as the weight, down to 0 (a shaft only its stroke shows), as `line` draws it.
+    let hw = weight.max(0.0) / 2.0;
     // The rear edge runs straight from each outer corner to its bent middle, so where it crosses
     // the shaft's edge it is bent by `notch` times how far that edge is from the corner; a head no
     // wider than the shaft meets it at its base. A head bent away from its tip reaches past its
     // base, so the shaft is capped to never turn inside out.
-    let inner = (size * (1.0 - notch * (1.0 - (hw / half).min(1.0)))).min(if start && end { distance / 2.0 } else { distance });
+    let reach = size * (1.0 - notch * (1.0 - (hw / half).min(1.0)));
+    let cap = if start && end { distance / 2.0 } else { distance };
+    let inner = reach.min(cap);
     let shaft_a = if start { (a.0 + ux * inner, a.1 + uy * inner) } else { a };
     let shaft_b = if end { (b.0 - ux * inner, b.1 - uy * inner) } else { b };
     let side = |p: (f64, f64), d: f64| (p.0 + vx * d, p.1 + vy * d);
@@ -286,22 +337,47 @@ pub fn arrow_line(a: (f64, f64), b: (f64, f64), weight: f64, start: bool, end: b
         [tip, side(base, half), rear_middle, side(base, -half)]
     };
     let (start_head, end_head) = (start.then(|| head(a, 1.0)), end.then(|| head(b, -1.0)));
-    // A base bent toward the tip leaves a wedge between the shaft's end and the head that the
-    // reference fills: the shaft's end follows the bent base to its middle, so it fills the wedge
-    // without reaching past the head's flanks. A base bent away lies under the head already.
-    let wedge = |h: [(f64, f64); 4], from: usize, to: usize| -> Vec<(f64, f64)> {
-        if notch <= 0.0 {
-            return Vec::new();
+    // A head bent away from its tip puts its rear middle `size * (1 - notch)` behind the tip. One
+    // outline only covers the line from `a` to `b`, so it holds only while that middle stays on it.
+    let within = size * (1.0 - notch) <= distance;
+    let pieces = if reach <= cap && within {
+        // One outline. Where the shaft meets a head lies on the head's rear edge (or, for a head
+        // no wider than the shaft, at its base), so the rear edge's middle and the shaft's end
+        // under the head are inside the outline and are no anchors.
+        let mut outline = vec![side(shaft_a, hw)];
+        outline.extend(start_head.map_or_else(Vec::new, |h| vec![h[1], h[0], h[3]]));
+        outline.extend([side(shaft_a, -hw), side(shaft_b, -hw)]);
+        outline.extend(end_head.map_or_else(Vec::new, |h| vec![h[3], h[0], h[1]]));
+        outline.push(side(shaft_b, hw));
+        // A head as wide as the shaft puts its corner on the shaft's edge: one anchor, not two.
+        let same = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).abs() <= 1e-9 && (p.1 - q.1).abs() <= 1e-9;
+        outline.dedup_by(|p, q| same(*p, *q));
+        if outline.len() > 1 && outline.first().zip(outline.last()).is_some_and(|(f, l)| same(*f, *l)) {
+            outline.pop();
         }
-        let corners = hw > half;
-        [(corners, h[from]), (true, h[2]), (corners, h[to])].into_iter().filter_map(|(keep, p)| keep.then_some(p)).collect()
+        vec![Subpath::polygon(&outline)]
+    } else {
+        // Heads bent away from their tips that together reach past each other, or a head whose
+        // bent rear middle reaches past the unheaded end (not measured in the reference): keep
+        // the shaft and each head as separate subpaths.
+        // A base bent toward the tip leaves a wedge between the shaft's end and the head that the
+        // reference fills: the shaft's end follows the bent base to its middle, so it fills the
+        // wedge without reaching past the head's flanks. A base bent away lies under the head.
+        let wedge = |h: [(f64, f64); 4], from: usize, to: usize| -> Vec<(f64, f64)> {
+            if notch <= 0.0 {
+                return Vec::new();
+            }
+            let corners = hw > half;
+            [(corners, h[from]), (true, h[2]), (corners, h[to])].into_iter().filter_map(|(keep, p)| keep.then_some(p)).collect()
+        };
+        let mut shaft = vec![side(shaft_a, hw), side(shaft_b, hw)];
+        shaft.extend(end_head.map_or_else(Vec::new, |h| wedge(h, 1, 3)));
+        shaft.extend([side(shaft_b, -hw), side(shaft_a, -hw)]);
+        shaft.extend(start_head.map_or_else(Vec::new, |h| wedge(h, 3, 1)));
+        let mut pieces = vec![Subpath::polygon(&shaft)];
+        pieces.extend([start_head, end_head].into_iter().flatten().map(|h| Subpath::polygon(&h)));
+        pieces
     };
-    let mut shaft = vec![side(shaft_a, hw), side(shaft_b, hw)];
-    shaft.extend(end_head.map_or_else(Vec::new, |h| wedge(h, 1, 3)));
-    shaft.extend([side(shaft_b, -hw), side(shaft_a, -hw)]);
-    shaft.extend(start_head.map_or_else(Vec::new, |h| wedge(h, 3, 1)));
-    let mut pieces = vec![Subpath::polygon(&shaft)];
-    pieces.extend([start_head, end_head].into_iter().flatten().map(|h| Subpath::polygon(&h)));
     // Never return non-finite arrow geometry.
     // Large but valid scaled arrowheads remain unchanged.
     if pieces.iter().flat_map(|sp| &sp.knots).any(|k| !k.anchor.x.is_finite() || !k.anchor.y.is_finite()) {
@@ -315,8 +391,8 @@ pub fn live_path(s: &LiveShape) -> Path {
     match s {
         LiveShape::Rect { rect: [x, y, w, h], radii } => rounded_rect(*x, *y, *w, *h, *radii),
         LiveShape::Ellipse { rect: [x, y, w, h] } => ellipse(*x, *y, *w, *h),
-        LiveShape::Polygon { rect: [x, y, w, h], sides, star_ratio, corner_radius } => {
-            round_corners_where(polygon(*x, *y, *w, *h, *sides, *star_ratio), *corner_radius, |i| polygon_rounds_vertex(*star_ratio, i))
+        LiveShape::Polygon { rect: [x, y, w, h], sides, star_ratio, corner_radius, fills_box } => {
+            round_corners_where(regular_polygon(*x, *y, *w, *h, *sides, *star_ratio, *fills_box), *corner_radius, |i| polygon_rounds_vertex(*star_ratio, i))
         }
         LiveShape::Triangle { rect: [x, y, w, h], corner_radius } => round_corners(triangle(*x, *y, *w, *h), *corner_radius),
         LiveShape::Line { from, to, weight } => line((from[0], from[1]), (to[0], to[1]), *weight),
@@ -339,9 +415,11 @@ mod tests {
     #[test]
     fn preserves_scaled_head_dimensions_above_ui_limit() {
         let path = arrow_line((0.0, 0.0), (20000.0, 0.0), 8.0, false, true, 5200.0, 5200.0, 0.0);
-        let head = &path.subpaths[1].knots;
-        assert!((head[1].anchor.x - 14800.0).abs() < 1e-6);
-        assert!((head[1].anchor.y - 2600.0).abs() < 1e-6);
+        // One outline (#13260): the head's outer corner on the +y side follows the tip.
+        let outline = &path.subpaths[0].knots;
+        assert_eq!(outline.len(), 7);
+        assert!((outline[5].anchor.x - 14800.0).abs() < 1e-6);
+        assert!((outline[5].anchor.y - 2600.0).abs() < 1e-6);
     }
 
     #[test]
@@ -349,7 +427,7 @@ mod tests {
         let shape =
             LiveShape::ArrowLine { from: [10.0, 10.0], to: [200.0, 10.0], weight: 4.0, start: false, end: true, width: 31.0, length: 31.0, concavity: 50.0 };
         let before = live_path(&shape);
-        assert_eq!(before.subpaths.len(), 2);
+        assert_eq!(before.subpaths.len(), 1);
         let mut edited = shape;
         if let LiveShape::ArrowLine { width, .. } = &mut edited {
             *width = 60.0;
@@ -406,7 +484,7 @@ mod tests {
 
     #[test]
     fn a_star_rounds_its_outer_vertices_only() {
-        let p = live_path(&LiveShape::Polygon { rect: [0.0, 0.0, 200.0, 200.0], sides: 5, star_ratio: 0.5, corner_radius: 6.0 });
+        let p = live_path(&LiveShape::Polygon { rect: [0.0, 0.0, 200.0, 200.0], sides: 5, star_ratio: 0.5, corner_radius: 6.0, fills_box: false });
         assert_eq!(p.subpaths[0].knots.len(), 15);
     }
 
@@ -453,8 +531,16 @@ mod star_outer_corner_radius_tests;
 mod triangle_box_geometry_tests;
 
 #[cfg(test)]
+#[path = "polygon_box_geometry_tests.rs"]
+mod polygon_box_geometry_tests;
+
+#[cfg(test)]
 #[path = "line_arrow_concavity_tests.rs"]
 mod line_arrow_concavity_tests;
+
+#[cfg(test)]
+#[path = "line_arrow_outline_tests.rs"]
+mod line_arrow_outline_tests;
 
 #[cfg(test)]
 mod line_arrow_6408_tests {
@@ -474,9 +560,11 @@ mod line_arrow_6408_tests {
     }
 
     #[test]
-    fn start_end_arrowheads_add_two_vector_subpaths() {
+    fn start_end_arrowheads_join_the_shaft_in_one_outline() {
+        // #13260: the shaft and both heads are one closed outline of 10 corner points.
         let p = arrow_line((0.0, 0.0), (100.0, 0.0), 5.0, true, true, 52.0, 50.0, 25.0);
-        assert_eq!(p.subpaths.len(), 3);
+        assert_eq!(p.subpaths.len(), 1);
+        assert_eq!(p.subpaths[0].knots.len(), 10);
     }
 
     #[test]

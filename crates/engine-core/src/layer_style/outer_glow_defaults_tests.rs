@@ -60,6 +60,36 @@ fn an_outer_glow_command_without_params_makes_the_factory_effect() {
     assert_eq!(g.noise, 0.0, "noise");
 }
 
+#[test]
+fn outer_glow_rejects_unknown_keys_before_editing_the_target_layer() {
+    let mut s = session();
+    let target = s.active().unwrap().active_layer.unwrap();
+    let active = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let state = s.active().unwrap();
+    let before = state.doc.clone();
+    let steps = state.history.past_len();
+    let id = "layer.layerStyle.outerGlow";
+
+    let error = s.execute(id, json!({"layer": target.0, "antiAlais": true})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `antiAlais`"), "{error}");
+    let state = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &before));
+    assert_eq!(state.history.past_len(), steps);
+
+    s.execute(id, json!({"layer": target.0, "enabled": false, "antiAlias": true, "technique": "precise", "range": 25, "color": [0.0, 1.0, 0.0]})).unwrap();
+    let state = s.active().unwrap();
+    let [Effect::OuterGlow(glow)] = state.doc.layer(target).unwrap().effects.items.as_slice() else { panic!("expected one Outer Glow") };
+    assert!(!glow.common.enabled);
+    assert!(glow.anti_alias);
+    assert_eq!(glow.range, 0.25);
+    assert_eq!(glow.technique, GlowTechnique::Precise);
+    let FxPaint::Color(color) = &glow.paint else { panic!("expected an Outer Glow color") };
+    assert_eq!(color.to_rgb(), [0.0, 1.0, 0.0]);
+    assert_eq!(state.active_layer.unwrap().0, active);
+    assert!(state.doc.layer(state.active_layer.unwrap()).unwrap().effects.items.is_empty());
+    assert_eq!(state.history.past_len(), steps + 1);
+}
+
 /// #14944: Reset to Default reads these factory values through `layer.layerStyle.defaultFor`
 /// until a Make Default stores other ones; the saved values keep winning (the Make Default path
 /// is not re-measured, so it keeps today's behaviour).
@@ -88,23 +118,4 @@ fn a_stored_outer_glow_keeps_its_own_values_through_replace() {
     let kept = outer_glow(&s);
     assert_eq!(kept, stored, "an edited effect list left the glow's values alone");
     assert!((kept.common.opacity * 100.0 - 75.0).abs() < 1e-4 && (kept.size - 5.0).abs() < 1e-4, "kept {kept:?}");
-}
-
-/// #14944 is only about the Outer Glow page; the Inner Glow's factory values are #14917 and stay
-/// as they are today (the two glows share their fresh effect in the engine).
-#[test]
-fn an_inner_glow_still_starts_at_todays_values() {
-    let d = effect_defaults("innerGlow");
-    assert_eq!((d["opacity"].as_f64(), d["color"].as_str(), d["size"].as_f64()), (Some(75.0), Some("#ffffbe"), Some(5.0)));
-    let mut s = session();
-    s.execute("layer.layerStyle.innerGlow", json!({})).unwrap();
-    let g = match &s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().effects.items[0] {
-        Effect::InnerGlow(g) => g.clone(),
-        other => panic!("{other:?}"),
-    };
-    assert!((g.common.opacity * 100.0 - 75.0).abs() < 1e-4, "opacity {}", g.common.opacity);
-    assert_eq!(g.size, 5.0, "size");
-    let FxPaint::Color(c) = g.paint else { panic!("{:?}", g.paint) };
-    let rgb = c.to_rgb();
-    assert!((rgb[0] - 1.0).abs() < 1e-3 && (rgb[1] - 1.0).abs() < 1e-3 && (rgb[2] - 190.0 / 255.0).abs() < 1e-3, "colour {rgb:?}");
 }

@@ -130,3 +130,34 @@ fn a_properties_slider_drag_leaves_the_other_regions_settled() {
     }
     assert!(shown.windows(2).skip(3).all(|w| w[0] != w[1]), "the field changes every move: {shown:?}");
 }
+
+/// A Free Transform drag: the options bar's X field shows where the box is in the frame it moves, and each move is one
+/// pass. The bar keeps its layout through the drag (`options_bar_layout`, #21698), so this guards that its values
+/// still follow the box.
+#[test]
+fn a_free_transform_drag_updates_the_options_bar_fields_every_move() {
+    let mut h = harness(None);
+    {
+        let app = h.state_mut();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 60})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.ui.tool = Tool::Move;
+    }
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_some(), "the box is open");
+    let before = field_value(&h, "X position", Rect::EVERYTHING).expect("the options bar's X field");
+    let centre = crate::canvas::testing::to_screen(h.state(), [150.0, 130.0]);
+    let (_, moves) = drag(&mut h, centre, 4.0, 12, |h| field_value(h, "X position", Rect::EVERYTHING));
+    let shown: Vec<Option<f64>> = moves.iter().map(|m| m.read).collect();
+    // The first moves pass egui's drag threshold.
+    for (i, m) in moves.iter().enumerate().skip(3) {
+        assert_eq!(m.passes, 1, "move {i}: the move is one pass: {shown:?}");
+        assert!(m.read.is_some_and(|x| x > before), "move {i}: the X field follows the box: {before} then {shown:?}");
+        assert_ne!(m.read, moves[i - 1].read, "move {i}: the X field changes every move: {shown:?}");
+    }
+}

@@ -307,9 +307,10 @@ fn clicking_shape_with_path_selection_selects_its_layer() {
     crate::vector_ui::path_selection_finish(h.state_mut(), [50.0, 50.0], [50.0, 50.0]);
     assert_eq!(h.state().session.active().unwrap().active_layer.unwrap().0, rect_layer);
 
-    // Clicking outside does not change active layer.
+    // Clicking outside with Select: All Layers (the default) deselects every layer (#13272; Active Layers keeps them,
+    // `path_selection_select_mode_tests`).
     crate::vector_ui::path_selection_finish(h.state_mut(), [150.0, 90.0], [150.0, 90.0]);
-    assert_eq!(h.state().session.active().unwrap().active_layer.unwrap().0, rect_layer);
+    assert!(h.state().session.active().unwrap().selected_layers().is_empty());
 }
 
 /// A work path selected in the Paths panel remains visible regardless of the active tool (one that is

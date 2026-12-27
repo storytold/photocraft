@@ -72,7 +72,6 @@ fn path_and_pixels_mode_keep_snapping_with_the_greyed_checkbox_off() {
     }
     app.ui.tool_options.shape_mode = VectorMode::Shape;
     assert!(!super::shapes::snaps_to_pixels(&app, ShapeKind::Polygon), "Shape mode with Align Edges off keeps fractions");
-    assert!(super::shapes::snaps_to_pixels(&app, ShapeKind::Star), "the Star tool has no Align Edges and still snaps");
 }
 
 #[test]
@@ -96,10 +95,8 @@ fn a_path_mode_outline_snaps_with_the_checkbox_off() {
     let doc = &app.session.active().unwrap().doc;
     assert_eq!(doc.layers.len(), 1, "no shape layer in Path mode");
     let (x0, y0, x1, y1) = doc.work_path.as_ref().unwrap().control_bounds().unwrap();
-    // The pentagon in the snapped box [10, 11, 30, 20] (centre 25,21, radii 15 and 10): its top
-    // vertex on the box's whole-pixel top edge, the others at 72° steps around the centre.
-    let (sin72, cos36) = (72f64.to_radians().sin(), 36f64.to_radians().cos());
-    assert_near([x0, y0, x1, y1], [25.0 - 15.0 * sin72, 11.0, 25.0 + 15.0 * sin72, 21.0 + 10.0 * cos36], "work path");
+    // The pentagon fills the snapped box [10, 11, 30, 20] (#13298): its outline spans x 10 to 40 and y 11 to 31.
+    assert_near([x0, y0, x1, y1], [10.0, 11.0, 40.0, 31.0], "work path");
 }
 
 #[test]
@@ -132,7 +129,4 @@ fn the_bar_ends_with_align_edges_enabled_only_in_shape_mode() {
         h.run_steps(4);
         assert_eq!(h.get_by_label("Align Edges").accesskit_node().is_disabled(), greyed, "{mode:?} mode");
     }
-
-    let h = harness(Tool::Star);
-    assert!(h.query_by_label("Align Edges").is_none(), "the Star tool has no Align Edges");
 }

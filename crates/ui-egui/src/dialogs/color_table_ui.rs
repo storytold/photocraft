@@ -98,9 +98,10 @@ use crate::dialogs::alerts::report_error;
 pub fn footer_action(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId, action: &str) {
     match action {
         "load" => {
-            if let Err(e) = app.pick_file_bytes_filtered(&["act"], move |app, name, bytes| {
+            let types: [(&str, &[&str]); 3] = [(tl!("Color Table"), &["act"]), (tl!("Swatches"), &["aco"]), (tl!("Palette"), &["pal"])];
+            if let Err(e) = app.pick_file_bytes_typed(&types, move |app, name, bytes| {
                 let (colors, transparent) =
-                    photocraft_engine::swatch_cmds::act_table(&bytes).map_err(|e| format!("{}: {e}", crate::file_open::display_name(&name)))?;
+                    photocraft_engine::swatch_cmds::color_table_file(&name, &bytes).map_err(|e| format!("{}: {e}", crate::file_open::display_name(&name)))?;
                 // The dialog may close while the picker is open; then there is nothing to fill.
                 let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return Ok(Value::Null) };
                 d.set_field("table", FieldValue::Text("custom".into()));
@@ -125,7 +126,7 @@ pub fn footer_action(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId
                 Err(e) => return report_error(app, e),
             };
             let n = colors.len() as u64;
-            if let Err(e) = app.pick_save("Table.act", move |app, path| {
+            if let Err(e) = app.pick_save_unnamed("Table.act", move |app, path| {
                 let write = app.services.write.as_mut().ok_or("no writer configured")?;
                 write(&path, &bytes)?;
                 app.ui.status_error = false;
@@ -148,6 +149,47 @@ mod tests {
 
     fn app() -> Box<PhotocraftApp> {
         PhotocraftApp::new(photocraft_engine::Session::new(), Default::default())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn save_starts_blank_and_keeps_the_act_type() {
+        use craft::host::{PickKind, Picked, ScriptedFiles};
+        use craft::ui::dialog::StackDialog as _;
+        use std::sync::Arc;
+
+        let files = Arc::new(ScriptedFiles::held());
+        let services = crate::Services {
+            files: Some(files.clone()),
+            write: Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.run("file.new", json!({"width": 2, "height": 2, "background": "white"})).unwrap();
+        app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "transparency": false})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "image.mode.colorTable", json!({})).unwrap();
+        crate::dialogs::testing::show(&mut app);
+        let id = app.framework.dialogs.get::<HostedParamDialog>().unwrap().id();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("palette.act");
+
+        footer_action(&mut app, &ctx, id, "save");
+        let request = files.requests().pop().unwrap();
+        assert_eq!(request.kind, PickKind::Save);
+        assert_eq!(request.file_name, None);
+        assert_eq!(request.suggested_extension.as_deref(), Some("act"));
+        assert_eq!(request.filters.len(), 1);
+        assert_eq!(request.filters[0].extensions, ["act"]);
+        files.answer(Picked::Cancelled).unwrap();
+        app.poll_file_dialog();
+        assert!(!app.file_dialog_open());
+
+        footer_action(&mut app, &ctx, id, "save");
+        files.answer(Picked::Paths(vec![path.clone()])).unwrap();
+        app.poll_file_dialog();
+        assert_eq!(std::fs::read(path).unwrap().len(), 772);
+        assert_eq!(app.save_dirs[&app.session.active().unwrap().doc.id], dir.path());
     }
 
     fn loaded_fields(table: &str) -> DialogFields {
@@ -189,3 +231,7 @@ mod tests {
         assert_eq!(command_params(&loaded_fields("custom"), kept.clone()), kept);
     }
 }
+
+#[cfg(test)]
+#[path = "color_table_preview_tests.rs"]
+mod color_table_preview_tests;

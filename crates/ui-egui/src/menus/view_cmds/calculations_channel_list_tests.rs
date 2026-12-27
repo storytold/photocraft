@@ -256,12 +256,13 @@ fn cmyk_and_lab_sources_keep_the_list_of_today() {
     }
 }
 
-/// Select… Load Selection and Image ▸ Apply Image read the shared list: it keeps its entries, its
-/// order and its selection entry (#14521 touches only the Calculations arm).
+/// Select… Load Selection reads the shared list: it keeps its entries, its order and its selection entry (#14521
+/// touches only the Calculations arm). Image ▸ Apply Image no longer does (#14484): its Channel list is the chosen
+/// source layer's, which `apply_image_channel_list_tests` pins; here only the Merged one it opens on.
 #[test]
-fn load_selection_and_apply_image_keep_their_channel_lists() {
+fn load_selection_keeps_its_channel_list_and_apply_image_opens_on_the_merged_one() {
     let app = target();
     let want = ["RGB", "Red", "Green", "Blue", "Alpha 1", "transparency", "mask", "selection"].to_vec();
     assert_eq!(ids(&rows(&app, "select.loadSelection"), "channel"), want, "Load Selection");
-    assert_eq!(ids(&rows(&app, "image.applyImage"), "sourceChannel"), want, "Apply Image");
+    assert_eq!(ids(&rows(&app, "image.applyImage"), "sourceChannel"), ["RGB", "Red", "Green", "Blue", "Alpha 1"], "Apply Image");
 }

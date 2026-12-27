@@ -1,7 +1,7 @@
 //! Record Again executes the selected command before replacing its stored settings.
 use super::{Result, Session, Value, bad, index, json, not_playing, resolve};
 use crate::actions_cmds::ActionsExt;
-use crate::actions_cmds::{ActionStep, list_error};
+use crate::actions_cmds::{ActionStep, forget_attached_indices, list_error};
 
 const COMMAND: &str = "actions.recordAgain";
 
@@ -29,18 +29,20 @@ pub fn target(s: &Session, p: &Value) -> Result<RecordAgainTarget> {
     let step = index(p, "step", COMMAND)?.ok_or_else(|| bad(COMMAND, "select a step"))?;
     let ActionStep { command: id, params } =
         s.actions().list.action(action).and_then(|a| a.steps.get(step)).ok_or_else(|| bad(COMMAND, "step is out of range"))?;
-    let (command, params) =
+    let (command, mut params) =
         if id == crate::atn_cmds::MENU_ITEM { (crate::atn_cmds::menu_item_command(params)?.to_string(), json!({})) } else { (id.clone(), params.clone()) };
     if command.starts_with("actions.") || !crate::commands::find(&command).is_some_and(|c| c.journal) {
         return Err(bad(COMMAND, "the selected step has no editable engine command"));
     }
+    forget_attached_indices(&command, &mut params);
     Ok(RecordAgainTarget { action, step, command, params })
 }
 
 /// Keep the original definition on invalid settings, denied execution or changed ownership.
 pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let selected = target(s, p)?;
-    let params = p.get("params").filter(|p| p.is_object()).cloned().ok_or_else(|| bad(COMMAND, "supply the step's new settings in `params`"))?;
+    let mut params = p.get("params").filter(|p| p.is_object()).cloned().ok_or_else(|| bad(COMMAND, "supply the step's new settings in `params`"))?;
+    forget_attached_indices(&selected.command, &mut params);
     let original =
         s.actions().list.action(selected.action).and_then(|a| a.steps.get(selected.step)).cloned().ok_or_else(|| bad(COMMAND, "step is out of range"))?;
     let revision = s.actions().list.revision();

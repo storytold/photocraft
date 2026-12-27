@@ -164,6 +164,23 @@ pub struct ShapeDynamics {
     pub brush_projection: bool,
 }
 
+impl ShapeDynamics {
+    /// Whether this enabled section can vary a dab's size, angle, roundness, flips or projection.
+    /// Stored sliders and controls do not affect rendering while the section is disabled.
+    pub fn is_active(&self) -> bool {
+        self.enabled
+            && (self.size.control != Control::Off
+                || self.size.jitter != 0.0
+                || self.angle.control != Control::Off
+                || self.angle.jitter != 0.0
+                || self.roundness.control != Control::Off
+                || self.roundness.jitter != 0.0
+                || self.flip_x_jitter
+                || self.flip_y_jitter
+                || self.brush_projection)
+    }
+}
+
 /// Scattering.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
@@ -215,6 +232,9 @@ pub enum PatternStyle {
     Paper,
     /// Halftone-like dots.
     Dots,
+    /// A dried watercolour wash: lighter backrun blooms rimmed by darker dried lines over a gentle
+    /// mottle, with fine paper tooth and granulation specks.
+    Wash,
 }
 
 /// A texture pattern: a procedural generator or an explicit grayscale tile (tiled infinitely).
@@ -577,6 +597,11 @@ pub struct BrushSettings {
     /// Shortcut for Shape Dynamics › Size › Pen Pressure (the options-bar button).
     #[serde(alias = "pressure_size")]
     pub pressure_size: bool,
+    /// Transient Background Eraser preparation: retain its pre-Pencil-floor dab sizes.
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pencil_pressure_floor_disabled: bool,
     /// Shortcut for Transfer › Opacity › Pen Pressure.
     #[serde(alias = "pressure_opacity")]
     pub pressure_opacity: bool,
@@ -613,6 +638,11 @@ pub struct BrushSettings {
     /// ([`crate::grid_square`]), whatever its angle or roundness. The Eraser's Block mode.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub square: bool,
+    /// Opacity works as a 50 % switch: a pixel whose coverage × opacity × selection is below
+    /// 0.5 is left alone, from 0.5 up it takes the whole brush colour. Set for the Pencil in
+    /// Indexed Color and Bitmap documents (#17557).
+    #[serde(skip)]
+    pub threshold_opacity: bool,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -651,6 +681,7 @@ impl Default for BrushSettings {
             flow: 1.0,
             // Off, as the reference application leaves it after Reset Tool (#11809).
             pressure_size: false,
+            pencil_pressure_floor_disabled: false,
             pressure_opacity: false,
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,
@@ -665,6 +696,7 @@ impl Default for BrushSettings {
             flip_y: false,
             aliased: false,
             square: false,
+            threshold_opacity: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),
@@ -839,8 +871,9 @@ pub struct BrushPreset {
 }
 
 /// The New Brush Preset dialog's boxes, kept with the preset. The default is a preset made
-/// without the dialog (a built-in, an import, an older save): picking it brings its size and tool
-/// settings, as it always did, and leaves the foreground colour alone.
+/// without capture metadata (an older save or the existing scripted save default): picking it
+/// brings its size and tool settings, as it always did, and leaves the foreground colour alone.
+/// Built-ins and imports without tool options explicitly opt out of tool settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PresetCaptures {
@@ -870,17 +903,31 @@ impl BrushPreset {
     /// preset's brush ([`BrushSettings::picked_over`]), with the size and tool settings it didn't
     /// capture left as they were.
     pub fn picked_over(&self, current: &BrushSettings) -> BrushSettings {
-        let mut b = self.brush.clone().picked_over(current);
+        let mut b = self.brush.clone();
         if !self.captures.size {
             b.resize_with_dual_brush(current.size);
         }
+        // Copy the locked Dual Brush after scaling the preset's own tip.
+        let mut b = b.picked_over(current);
         if !self.captures.tool_settings {
-            b.mode = current.mode;
-            b.opacity = current.opacity;
-            b.flow = current.flow;
-            b.pressure_size = current.pressure_size;
-            b.pressure_opacity = current.pressure_opacity;
+            b.keep_tool_settings(current);
         }
         b
     }
 }
+
+impl BrushSettings {
+    /// Takes the options bar's tool settings from `current`: Mode, Opacity, Flow and the two
+    /// pressure toggles. A preset that doesn't capture tool settings leaves these as they were.
+    pub fn keep_tool_settings(&mut self, current: &BrushSettings) {
+        self.mode = current.mode;
+        self.opacity = current.opacity;
+        self.flow = current.flow;
+        self.pressure_size = current.pressure_size;
+        self.pressure_opacity = current.pressure_opacity;
+    }
+}
+
+#[cfg(test)]
+#[path = "brush_preset_keeps_tool_options_tests.rs"]
+mod brush_preset_keeps_tool_options_tests;

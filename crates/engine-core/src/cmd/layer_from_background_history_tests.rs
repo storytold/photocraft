@@ -56,3 +56,149 @@ fn a_played_action_step_keeps_the_name_when_each_step_is_its_own_state() {
     assert!(!has_background(&s), "the step converted the Background");
     assert_eq!(history(&s).last().map(String::as_str), Some("Make Layer"), "{:?}", history(&s));
 }
+
+/// Convert Background O to a layer, then a normal layer A to the Background: the new Background takes
+/// O's id, so the variable and the saved ⌥-click solo state that named A follow it (#12621).
+#[test]
+fn background_from_layer_retargets_variables_and_the_saved_solo_state() {
+    let mut s = document_with_background();
+    s.execute(CMD, json!({})).unwrap();
+    let a = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("image.variables.define", json!({"defs": [{"name": "Title", "layer": a, "type": "textReplacement"}]})).unwrap();
+    s.execute("layer.showOnly", json!({"layer": a})).unwrap();
+    s.execute("layer.new.backgroundFromLayer", json!({"layer": a})).unwrap();
+    let background = s.active().unwrap().doc.background().map(|l| l.id).expect("A became the Background");
+    assert_ne!(background.0, a, "the Background took the earlier Background's id");
+    assert_eq!(s.active().unwrap().doc.variables.defs[0].layer, background, "the variable follows the converted layer");
+    let solo = s.active().unwrap().show_only.clone().expect("the solo state is kept");
+    assert_eq!(solo.0, background, "the saved solo layer follows the conversion");
+    assert!(solo.1.iter().all(|(id, _)| id.0 != a), "no saved row names the removed id");
+}
+
+fn layer_visible(s: &Session, id: u64) -> bool {
+    s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).expect("the layer exists").visible
+}
+
+/// The saved ⌥-click solo state is view state outside history, so undo and redo bring back the layer id it named
+/// with the conversion that renamed it: undo, then ⌥-click again, still restores the visibilities from before.
+#[test]
+fn undo_and_redo_of_layer_from_background_keep_the_saved_solo_state_on_the_layer_it_names() {
+    let mut s = document_with_background();
+    let background = s.active().unwrap().doc.background().map(|l| l.id).unwrap();
+    // A visible layer keeps the Background from being alone already; the hidden one tells a restored snapshot from
+    // "every layer shown".
+    s.execute("layer.new.layer", json!({"name": "Shown"})).unwrap();
+    let hidden = s.execute("layer.new.layer", json!({"name": "Hidden"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
+    s.execute("layer.showOnly", json!({"layer": background.0})).unwrap();
+    s.execute(CMD, json!({})).unwrap();
+    let converted = s.active().unwrap().show_only.clone().expect("the solo state is kept").0;
+    assert_ne!(converted, background, "the solo state follows the converted layer");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().show_only.as_ref().map(|(id, _)| *id), Some(background), "undo: the Background is the solo layer again");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().show_only.as_ref().map(|(id, _)| *id), Some(converted), "redo: the converted layer is");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("layer.showOnly", json!({"layer": background.0})).unwrap();
+    assert!(!layer_visible(&s, hidden), "⌥-click again restores the layer that was hidden before the solo");
+}
+
+/// The same for Background from Layer, whose new Background takes the earlier Background's id.
+#[test]
+fn undo_and_redo_of_background_from_layer_keep_the_saved_solo_state_on_the_layer_it_names() {
+    let mut s = document_with_background();
+    s.execute(CMD, json!({})).unwrap();
+    let a = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap();
+    let hidden = s.execute("layer.new.layer", json!({"name": "Hidden"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
+    s.execute("layer.showOnly", json!({"layer": a})).unwrap();
+    s.execute("layer.new.backgroundFromLayer", json!({"layer": a})).unwrap();
+    let background = s.active().unwrap().doc.background().map(|l| l.id).expect("A became the Background");
+    assert_ne!(background.0, a, "the Background took the earlier Background's id");
+    assert_eq!(s.active().unwrap().show_only.as_ref().map(|(id, _)| *id), Some(background));
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().show_only.as_ref().map(|(id, _)| id.0), Some(a), "undo: layer A is the solo layer again");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().show_only.as_ref().map(|(id, _)| *id), Some(background), "redo: the new Background is");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("layer.showOnly", json!({"layer": a})).unwrap();
+    assert!(!layer_visible(&s, hidden), "⌥-click again restores the layer that was hidden before the solo");
+}
+
+/// A document with Background O, layers X and Y shown and a hidden layer H, with visibility changes not undoable
+/// (so a solo is no history step). Returns the session and the ids of X, Y and H.
+fn solo_document_without_visibility_history() -> (Session, u64, u64, u64) {
+    let mut s = document_with_background();
+    s.execute("history.options", json!({"makeLayerVisibilityChangesUndoable": false})).unwrap();
+    let x = s.execute("layer.new.layer", json!({"name": "X"})).unwrap()["layer"].as_u64().unwrap();
+    let y = s.execute("layer.new.layer", json!({"name": "Y"})).unwrap()["layer"].as_u64().unwrap();
+    let hidden = s.execute("layer.new.layer", json!({"name": "Hidden"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
+    (s, x, y, hidden)
+}
+
+fn solo_layer(s: &Session) -> Option<u64> {
+    s.active().unwrap().show_only.as_ref().map(|(id, _)| id.0)
+}
+
+/// A solo made after the conversion is not undone with it: undo keeps the current solo layer and its saved
+/// visibilities, with the ids they hold made valid for the document the undo brings back.
+#[test]
+fn undo_of_layer_from_background_keeps_a_later_solo_change() {
+    let (mut s, x, y, hidden) = solo_document_without_visibility_history();
+    s.execute("layer.showOnly", json!({"layer": x})).unwrap();
+    s.execute(CMD, json!({})).unwrap();
+    s.execute("layer.showOnly", json!({"layer": y})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(solo_layer(&s), Some(y), "Y is still the solo layer after the undo");
+    s.execute("layer.showOnly", json!({"layer": y})).unwrap();
+    assert!(!layer_visible(&s, hidden), "⌥-click on Y restores the layer that was hidden before the solo");
+}
+
+/// The same for redo: a solo made after the undo is kept.
+#[test]
+fn redo_of_layer_from_background_keeps_a_later_solo_change() {
+    let (mut s, x, y, hidden) = solo_document_without_visibility_history();
+    s.execute("layer.showOnly", json!({"layer": x})).unwrap();
+    s.execute(CMD, json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("layer.showOnly", json!({"layer": y})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(solo_layer(&s), Some(y), "Y is still the solo layer after the redo");
+    s.execute("layer.showOnly", json!({"layer": y})).unwrap();
+    assert!(!layer_visible(&s, hidden), "⌥-click on Y restores the layer that was hidden before the solo");
+}
+
+/// No solo while converting, one made after: undo still renames the solo layer back to the Background's id, so
+/// ⌥-click on the Background restores the visibilities from before.
+#[test]
+fn undo_of_layer_from_background_renames_a_solo_made_after_it() {
+    let (mut s, _x, _y, hidden) = solo_document_without_visibility_history();
+    let background = s.active().unwrap().doc.background().map(|l| l.id.0).unwrap();
+    let converted = s.execute(CMD, json!({})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.showOnly", json!({"layer": converted})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(solo_layer(&s), Some(background), "the Background is the solo layer after the undo");
+    s.execute("layer.showOnly", json!({"layer": background})).unwrap();
+    assert!(!layer_visible(&s, hidden), "⌥-click on the Background restores the layer that was hidden before the solo");
+}
+
+/// A hidden Background converted without showing it, then soloed: undo keeps the layer shown, as visibility changes
+/// are not undoable, so ⌥-click on it still restores the visibilities from before.
+#[test]
+fn undo_of_layer_from_background_keeps_a_later_visibility_of_the_converted_layer() {
+    let (mut s, x, _y, hidden) = solo_document_without_visibility_history();
+    let background = s.active().unwrap().doc.background().map(|l| l.id.0).unwrap();
+    s.execute("layer.showOnly", json!({"layer": x})).unwrap();
+    let converted = s.execute(CMD, json!({"show": false, "select": false})).unwrap()["layer"].as_u64().unwrap();
+    assert!(!layer_visible(&s, converted), "the converted layer keeps the Background's hidden state");
+    s.execute("layer.showOnly", json!({"layer": converted})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(layer_visible(&s, background), "the Background keeps the visibility its layer had");
+    s.execute("layer.showOnly", json!({"layer": background})).unwrap();
+    assert!(!layer_visible(&s, hidden), "⌥-click on the Background restores the visibilities from before");
+}

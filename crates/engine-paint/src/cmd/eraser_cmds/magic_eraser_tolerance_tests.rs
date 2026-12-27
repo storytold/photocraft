@@ -1,6 +1,7 @@
-//! #11995: on 8-bit RGB the Magic Eraser measures Tolerance by the spread of `{0, dR, dG, dB}`, so
-//! opposite changes in two channels count double. The expected values are the reference
-//! application's measurements from the issue; the stripes document is drawn at a tenth of the size.
+//! #11995: on 8-bit RGB the Magic Eraser counts opposite changes in two channels double. The
+//! expected values are the reference application's measurements from the issue; the stripes
+//! document is drawn at a tenth of the size. They still hold under the halved-pair rule that
+//! replaced the spread of `{0, dR, dG, dB}` (#18064).
 
 use photocraft_algo::selection as sel;
 use photocraft_geom::Rect;
@@ -169,29 +170,30 @@ fn stripes_non_contiguous_from_block_zero() {
     assert!(!erased(&s, 30, 15) && !erased(&s, 50, 15), "green and blue");
 }
 
-/// The fringe uses the same distance: a neighbour the spread rejects is not fully erased, even
+/// The fringe uses the same distance: a neighbour the colour rule rejects is not fully erased, even
 /// though every one of its channels is within the Tolerance.
 #[test]
-fn anti_alias_does_not_erase_a_neighbour_the_spread_rejects() {
+fn anti_alias_does_not_erase_a_neighbour_the_colour_rule_rejects() {
     let (mut s, _) = grey_patches(8);
     erase(&mut s, 0, 0, json!({"tolerance": 32, "contiguous": false, "antiAlias": true}));
     assert!(rgba(&s, 15, 15)[3] == 1.0, "the patch's inside is kept");
-    assert!(rgba(&s, 10, 15)[3] > 0.0, "(130, 100, 70) has spread 60, past Tolerance 32");
+    assert!(rgba(&s, 10, 15)[3] > 0.0, "(130, 100, 70) is 60 away, past Tolerance 32");
 }
 
-/// Depths the rule was not measured for keep comparing each channel on its own.
+/// 16-bit RGB compares the same 8-bit levels with the same rule as 8-bit (#18064).
 #[test]
-fn sixteen_bit_keeps_the_per_channel_limit() {
+fn sixteen_bit_matches_like_8_bit() {
     let (mut s, patches) = grey_patches(16);
     erase(&mut s, 0, 0, json!({"tolerance": 30, "contiguous": false}));
-    for (x, color, _) in patches {
-        assert!(erased(&s, x + 5, 15), "patch {color:?}");
+    for (x, color, metric) in patches {
+        assert_eq!(erased(&s, x + 5, 15), metric <= 30, "patch {color:?}");
     }
 }
 
-/// The Magic Wand and the Paint Bucket share the fill and keep the per-channel limit.
+/// The Magic Wand keeps the per-channel limit. The Paint Bucket, on the transparency-locked Background layer as on
+/// any other, measures two opaque colours by channel and by channel pair (#17739).
 #[test]
-fn the_magic_wand_and_paint_bucket_keep_the_per_channel_limit() {
+fn the_magic_wand_keeps_the_per_channel_limit_and_the_bucket_measures_channel_pairs() {
     let (mut s, _) = grey_patches(8);
     s.execute("select.magicWand", json!({"x": 0, "y": 0, "tolerance": 30, "contiguous": false, "antiAlias": false})).unwrap();
     let selected = sel::mask_from_surface(s.active().unwrap().doc.selection.as_ref(), Rect::new(0, 0, 90, 30));
@@ -199,15 +201,20 @@ fn the_magic_wand_and_paint_bucket_keep_the_per_channel_limit() {
 
     let (mut s, _) = grey_patches(8);
     s.execute("paint.bucket", json!({"x": 0, "y": 0, "tolerance": 30, "contiguous": false, "antiAlias": false, "color": "#ff00ff"})).unwrap();
-    let [r, g, b, _] = rgba(&s, 15, 15);
-    assert_eq!([r, g, b], [1.0, 0.0, 1.0], "the bucket fills (130, 100, 70) at 30");
+    // (130, 100, 70) and (70, 130, 100) move two channels apart: the bucket leaves them. (130, 130, 100) and
+    // (70, 70, 70) move together: it takes them, as it takes the seed's own colour.
+    for (x, color, taken) in [(10, [130u8, 100, 70], false), (30, [130, 130, 100], true), (50, [70, 130, 100], false), (70, [70, 70, 70], true)] {
+        let want: Vec<f32> = if taken { vec![1.0, 0.0, 1.0] } else { color.iter().map(|c| f32::from(*c) / 255.0).collect() };
+        assert_eq!(rgba(&s, x + 5, 15)[..3], want[..], "the bucket at 30, patch {color:?}");
+    }
+    assert_eq!(rgba(&s, 5, 25)[..3], [1.0, 0.0, 1.0][..], "the seed's own colour is filled");
 }
 
 /// A transparent seed still matches every transparent pixel, and alpha still limits the match.
 #[test]
-fn the_spread_keeps_the_transparent_and_alpha_handling() {
+fn the_colour_rule_keeps_the_transparent_and_alpha_handling() {
     let area = Rect::new(0, 0, 3, 1);
-    let run = |img: [[u8; 4]; 3], tolerance| sel::wand_region_by(&img, area, (0, 0), tolerance, false, false, None, sel::ColorDistance::Spread).unwrap();
+    let run = |img: [[u8; 4]; 3], tolerance| sel::wand_region_by(&img, area, (0, 0), tolerance, false, false, None, sel::ColorDistance::HalvedPairs).unwrap();
 
     let region = run([[10, 20, 30, 0], [200, 0, 90, 0], [9, 9, 9, 255]], 0.0);
     assert_eq!((region.at(1, 0), region.at(2, 0)), (1.0, 0.0), "hidden colours don't matter; visible pixels don't match");
@@ -217,7 +224,7 @@ fn the_spread_keeps_the_transparent_and_alpha_handling() {
     assert_eq!((region.at(1, 0), region.at(2, 0)), (0.0, 1.0), "alpha differences stay limited by the Tolerance");
 }
 
-/// The spread was measured on opaque colours only: a partly transparent seed or pixel keeps the
+/// The colour rule was measured on opaque colours only: a partly transparent seed or pixel keeps the
 /// per-channel limit, in the match and in the anti-alias fringe.
 #[test]
 fn partly_transparent_colours_keep_the_per_channel_limit() {
@@ -225,15 +232,15 @@ fn partly_transparent_colours_keep_the_per_channel_limit() {
     let run = |img: &[[u8; 4]; 3], distance, anti_alias| sel::wand_region_by(img, area, (0, 0), 30.0, false, anti_alias, None, distance).unwrap();
 
     let opaque = [[100, 100, 100, 255], [130, 100, 70, 255], [9, 9, 9, 255]];
-    assert_eq!(run(&opaque, sel::ColorDistance::Spread, false).at(1, 0), 0.0, "opaque colours use the spread");
+    assert_eq!(run(&opaque, sel::ColorDistance::HalvedPairs, false).at(1, 0), 0.0, "opaque colours use the halved pairs");
 
     for img in [
         [[100, 100, 100, 128], [130, 100, 70, 128], [160, 100, 40, 128]],
         [[100, 100, 100, 255], [130, 100, 70, 250], [160, 100, 40, 250]],
         [[100, 100, 100, 250], [130, 100, 70, 255], [160, 100, 40, 255]],
     ] {
-        assert_eq!(run(&img, sel::ColorDistance::Spread, false).at(1, 0), 1.0, "{img:?}: every channel is within 30");
-        assert!(run(&img, sel::ColorDistance::Spread, true).at(2, 0) > 0.0, "{img:?}: the third pixel gets a fringe");
-        assert_eq!(run(&img, sel::ColorDistance::Spread, true), run(&img, sel::ColorDistance::LargestChannel, true), "{img:?}: same fringe");
+        assert_eq!(run(&img, sel::ColorDistance::HalvedPairs, false).at(1, 0), 1.0, "{img:?}: every channel is within 30");
+        assert!(run(&img, sel::ColorDistance::HalvedPairs, true).at(2, 0) > 0.0, "{img:?}: the third pixel gets a fringe");
+        assert_eq!(run(&img, sel::ColorDistance::HalvedPairs, true), run(&img, sel::ColorDistance::LargestChannel, true), "{img:?}: same fringe");
     }
 }

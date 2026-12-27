@@ -234,6 +234,10 @@ pub(super) fn upsert(raw: &mut Vec<([u8; 4], Vec<u8>)>, key: &[u8; 4], data: Vec
 pub(super) fn link_group_resource(layers: &[Layer]) -> Option<Vec<u8>> {
     fn walk(layers: &[Layer], out: &mut Vec<Option<u64>>) {
         for l in layers {
+            // `emit` leaves filter layers out (PSD has none): no record, so no entry.
+            if matches!(l.content, LayerContent::Filter(_)) {
+                continue;
+            }
             if let LayerContent::Group(g) = &l.content {
                 out.push(None);
                 // `emit` writes a frame as its group around a "Frame Image" group (divider,

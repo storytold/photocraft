@@ -313,6 +313,111 @@ pub(super) fn dist_outside_by(s: &Map, m: Metric) -> Vec<f32> {
     })
 }
 
+/// How far (in pixels) around the nearest seed [`stroke_dist_outside`] measures seeds.
+const STROKE_SEED_RADIUS: i64 = 2;
+
+/// Length of the step `(dx, dy)` in metric `m`: the exact length, or the shortest path of the 5 × 5
+/// chamfer's steps (1, √2, √5) that [`chamfer_from`] propagates.
+fn metric_len(m: Metric, dx: f32, dy: f32) -> f32 {
+    match m {
+        Metric::Euclidean => dx.hypot(dy),
+        Metric::Chamfer => {
+            const S2: f32 = std::f32::consts::SQRT_2;
+            const S5: f32 = 2.236_068;
+            let (a, b) = (dx.abs().max(dy.abs()), dx.abs().min(dy.abs()));
+            if 2.0 * b <= a { b * S5 + (a - 2.0 * b) } else { (a - b) * S5 + (2.0 * b - a) * S2 }
+        }
+    }
+}
+
+/// Distance from each pixel centre outside the shape to its edge, for a stroke's outer edge, in
+/// metric `m`; inside pixels get -0.5, as for [`dist_outside_by`]. Partly covered seeds around the
+/// nearest one are measured to the edge their coverage places: a sharp edge pixel's straight edge
+/// ([`sharp_edges`]), any other along the direction to the pixel measured ([`edge_offset`]), and
+/// in exact length, as the edge of an anti-aliased curve is not a pixel step. Placing every edge
+/// pixel's edge as if it were axis-aligned (`alpha - 1/2`), in the chamfer's octagon, made the
+/// stroke around a brush dot bump along the pixel steps (#15729). Fully covered seeds keep their
+/// half pixel (less its alpha shortfall) in metric `m`, so hard-edged shapes measure exactly as
+/// [`dist_outside_by`] does.
+pub(super) fn stroke_dist_outside(s: &Map, m: Metric) -> Vec<f32> {
+    let (w, h) = (s.w, s.h);
+    let (d, near): (Vec<f32>, Vec<usize>) = match m {
+        Metric::Chamfer => {
+            let start = s.v.iter().map(|&a| if a > INSIDE_EPS { 1.0 - a.min(1.0) } else { CHAMFER_INF }).collect();
+            let (d, near) = chamfer_from(start, w, h);
+            (d.iter().zip(&near).map(|(d, &q)| d - (1.0 - s.v.get(q).map_or(1.0, |a| a.min(1.0)))).collect(), near)
+        }
+        Metric::Euclidean => {
+            let inside = covered(s, |a| a > INSIDE_EPS);
+            let (d, near) = edt_nearest(&inside, w, h);
+            (d, near.into_iter().map(|q| q as usize).collect())
+        }
+    };
+    // A partly covered seed, which the measurement below places by its coverage. The coverage is
+    // the local one, as for the inside stroke and the edge fit (`sharp_edges`): every pixel of a
+    // hard-edged shape at reduced opacity is a full seed, not a partly covered one.
+    let lc = local_coverage(s).v;
+    let partial_seed = |a: f32| !(a.is_nan() || a <= INSIDE_EPS || a >= 1.0 - INSIDE_EPS);
+    let any_partial = s.v.iter().zip(&lc).any(|(&a, &c)| a > INSIDE_EPS && partial_seed(c));
+    // Hard-edged shapes have no seed to place: skip the edge fit and the seed scan.
+    let sharp = if any_partial { sharp_edges(s) } else { SharpEdges::empty(s.w, s.h) };
+    let (wi, hi) = (w as i64, h as i64);
+    par_fill(w, h, 0.0f32, |y, row| {
+        for (x, out) in row.iter_mut().enumerate() {
+            let i = y * w + x;
+            if s.v[i] > INSIDE_EPS {
+                *out = -0.5;
+                continue;
+            }
+            let q = near.get(i).copied().unwrap_or(i);
+            let Some(&aq) = s.v.get(q).filter(|a| **a > INSIDE_EPS) else {
+                // No seed at all: far.
+                *out = d[i] - 0.5;
+                continue;
+            };
+            if !any_partial {
+                *out = d[i] - (aq.min(1.0) - 0.5);
+                continue;
+            }
+            // d[i] is the length from the nearest seed's centre; the plain field moves it to the
+            // seed's edge as if that edge were axis-aligned. Where partly covered seeds are near,
+            // every seed around the nearest one is measured to its own edge instead.
+            let (qx, qy) = ((q % w) as i64, (q / w) as i64);
+            let (mut best, mut partial) = (f32::INFINITY, false);
+            for sy in (qy - STROKE_SEED_RADIUS).max(0)..=(qy + STROKE_SEED_RADIUS).min(hi - 1) {
+                for sx in (qx - STROKE_SEED_RADIUS).max(0)..=(qx + STROKE_SEED_RADIUS).min(wi - 1) {
+                    let a = s.v[(sy * wi + sx) as usize];
+                    if a.is_nan() || a <= INSIDE_EPS {
+                        continue;
+                    }
+                    let (dx, dy) = (x as f32 - sx as f32, y as f32 - sy as f32);
+                    let len = dx.hypot(dy);
+                    let j = (sy * wi + sx) as usize;
+                    let c = lc[j];
+                    let edge = if partial_seed(c) { sharp.get(j) } else { None };
+                    best = best.min(if let Some(e) = edge {
+                        partial = true;
+                        // The same alpha correction for the shape's opacity, which the local
+                        // coverage leaves out: `a / c` is the neighbourhood's maximum alpha.
+                        let shortfall = 1.0 - (a / c).min(1.0);
+                        e.straight(dx, dy, false).unwrap_or_else(|| len - edge_offset([dx / len, dy / len], c)) + shortfall
+                    } else {
+                        // A full seed, or a partly covered one on a soft ramp (no sharp edge: its
+                        // neighbours are faint, so the shortfall would read the ramp as opacity),
+                        // keeps its alpha correction, as in `dist_outside_by` and the fallback
+                        // below: it is placed by its alpha.
+                        metric_len(m, dx, dy) - (a.min(1.0) - 0.5)
+                    });
+                }
+            }
+            if !partial {
+                best = d[i] - (aq.min(1.0) - 0.5);
+            }
+            *out = best;
+        }
+    })
+}
+
 /// Which pixels of `s` satisfy `test`, row by row in parallel.
 fn covered(s: &Map, test: impl Fn(f32) -> bool + Sync) -> Vec<bool> {
     par_fill(s.w, s.h, false, |y, row| {
@@ -325,36 +430,77 @@ fn covered(s: &Map, test: impl Fn(f32) -> bool + Sync) -> Vec<bool> {
 /// Distance from each pixel centre inside the shape to the shape's edge
 /// (≤ 0 outside).
 pub(super) fn dist_inside(s: &Map) -> Vec<f32> {
-    dist_inside_by(s, Metric::Euclidean)
-}
-
-pub(super) fn dist_inside_by(s: &Map, m: Metric) -> Vec<f32> {
-    if m == Metric::Chamfer {
-        // Partly covered edge pixels (alpha below their neighbourhood's) are seeds starting at
-        // their coverage, mirroring `dist_outside`: a 25 % edge column puts the edge 0.25 px in.
-        let cov = local_coverage(s);
-        let start =
-            s.v.iter()
-                .zip(&cov.v)
-                .map(|(&a, &c)| {
-                    if a <= INSIDE_EPS {
-                        0.0
-                    } else if c < 1.0 - INSIDE_EPS {
-                        c
-                    } else {
-                        CHAMFER_INF
-                    }
-                })
-                .collect();
-        let (d, _) = chamfer_from(start, s.w, s.h);
-        return d.iter().zip(&s.v).map(|(d, &a)| if a <= INSIDE_EPS { -0.5 } else { d - 0.5 }).collect();
-    }
     let outside = covered(s, |a| a <= INSIDE_EPS);
     let (d, _) = edt_nearest(&outside, s.w, s.h);
     par_fill(s.w, s.h, 0.0f32, |y, row| {
         for (x, out) in row.iter_mut().enumerate() {
             let i = y * s.w + x;
             *out = if outside[i] { -0.5 } else { d[i] - 0.5 };
+        }
+    })
+}
+
+/// Chamfer distance for Inside and Center strokes. A fully covered pixel near partly covered ones
+/// is measured to the edge their coverage places, as [`stroke_dist_outside`] measures, so the inner
+/// edge of a stroke inside an anti-aliased curve stays round (#15729).
+pub(super) fn stroke_inside_distance(s: &Map, raster: bool) -> Vec<f32> {
+    // Partly covered edge pixels start at their local coverage. Keep these sub-pixel
+    // distances for the antialiased outline.
+    let lc = local_coverage(s).v;
+    let mut seeds = lc.clone();
+    for (seed, &alpha) in seeds.iter_mut().zip(&s.v) {
+        *seed = if alpha <= INSIDE_EPS {
+            0.0
+        } else if *seed < 1.0 - INSIDE_EPS {
+            *seed
+        } else {
+            CHAMFER_INF
+        };
+    }
+    let (chamfer, near) = chamfer_from(seeds.clone(), s.w, s.h);
+    // Without a partly covered seed there is nothing to measure: skip the edge fit and the scan.
+    let any_partial = seeds.iter().zip(&s.v).any(|(&seed, &alpha)| !(seed >= CHAMFER_INF || alpha <= INSIDE_EPS));
+    let sharp = if any_partial { sharp_edges(s) } else { SharpEdges::empty(s.w, s.h) };
+    let (w, wi, hi) = (s.w, s.w as i64, s.h as i64);
+    // The distance of a fully covered pixel to the edge, measured from the seeds around its
+    // nearest one, or `None` when none of them is partly covered.
+    let measured = |i: usize| -> Option<f32> {
+        let q = *near.get(i)?;
+        let (x, y, qx, qy) = ((i % w) as i64, (i / w) as i64, (q % w) as i64, (q / w) as i64);
+        let (mut best, mut partial) = (f32::INFINITY, false);
+        for sy in (qy - STROKE_SEED_RADIUS).max(0)..=(qy + STROKE_SEED_RADIUS).min(hi - 1) {
+            for sx in (qx - STROKE_SEED_RADIUS).max(0)..=(qx + STROKE_SEED_RADIUS).min(wi - 1) {
+                let j = (sy * wi + sx) as usize;
+                if seeds[j] >= CHAMFER_INF {
+                    continue;
+                }
+                let (dx, dy) = ((x - sx) as f32, (y - sy) as f32);
+                best = best.min(if s.v[j] <= INSIDE_EPS {
+                    metric_len(Metric::Chamfer, dx, dy) - 0.5
+                } else {
+                    partial = true;
+                    let len = dx.hypot(dy);
+                    sharp.get(j).and_then(|e| e.straight(dx, dy, true)).unwrap_or_else(|| len + edge_offset([dx / len, dy / len], lc[j]))
+                });
+            }
+        }
+        partial.then_some(best)
+    };
+    par_fill(w, s.h, 0.0f32, |y, row| {
+        for (x, out) in row.iter_mut().enumerate() {
+            let i = y * w + x;
+            let (d, alpha) = (chamfer[i], s.v[i]);
+            *out = if alpha <= INSIDE_EPS {
+                -0.5
+            } else if raster && alpha < 1.0 && d > 1.0 {
+                // Translucent raster interiors also take the stroke. Apply the distance
+                // locally, so it cannot move the stroke boundary in nearby opaque pixels.
+                0.0
+            } else if any_partial && seeds[i] >= CHAMFER_INF {
+                measured(i).unwrap_or(d - 0.5)
+            } else {
+                d - 0.5
+            };
         }
     })
 }
@@ -410,6 +556,10 @@ pub(super) struct SharpEdge {
     pub(super) offset: f32,
     /// The edge's unit normal pointing into the shape (`[0, 0]` when the coverage gives no direction).
     pub(super) normal: [f32; 2],
+    /// A corner: neighbouring edge pixels point other ways and no line through them gives this
+    /// pixel a direction. Its line, extended by [`EDGE_REACH`], would stick out past the sides
+    /// that meet there, so strokes do not measure to it as to a straight edge ([`SharpEdge::straight`]).
+    corner: bool,
 }
 
 /// Half the spacing of the edge pixels along an edge (at most √2 / 2, along a diagonal): a pixel
@@ -422,6 +572,12 @@ impl SharpEdge {
     /// perpendicular lands within [`EDGE_REACH`] of this pixel, and to the end of that stretch
     /// beyond, so the distance to a straight edge is exact and does not follow the pixel staircase.
     /// `None` when the edge has no direction or `(dx, dy)` is on the wrong side of it.
+    /// [`SharpEdge::distance`] for strokes: `None` at a corner too, where the diagonal line of the
+    /// corner pixel would cut under the straight sides next to it.
+    fn straight(&self, dx: f32, dy: f32, inside: bool) -> Option<f32> {
+        if self.corner { None } else { self.distance(dx, dy, inside) }
+    }
+
     fn distance(&self, dx: f32, dy: f32, inside: bool) -> Option<f32> {
         let [nx, ny] = self.normal;
         if nx == 0.0 && ny == 0.0 {
@@ -559,7 +715,7 @@ pub(super) fn sharp_edges(s: &Map) -> SharpEdges {
                 let gy = (at(x - 1, y + 1) + 2.0 * at(x, y + 1) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2.0 * at(x, y - 1) + at(x + 1, y - 1));
                 let len = gx.hypot(gy);
                 let (normal, n) = if len.is_finite() && len > 1e-6 { ([gx / len, gy / len], [gx / len, gy / len]) } else { ([0.0, 0.0], [1.0, 0.0]) };
-                row.push(EdgePixel { at: i as u32, cov: c, edge: SharpEdge { offset: edge_offset(n, c), normal } });
+                row.push(EdgePixel { at: i as u32, cov: c, edge: SharpEdge { offset: edge_offset(n, c), normal, corner: false } });
             }
         },
     );
@@ -599,6 +755,7 @@ fn refine_edge_normals(pixels: &mut [EdgePixel], slot: &[u32], w: usize, h: usiz
         let (Some(pixel), Some(&e)) = (pixel.first_mut(), before.get(k)) else { return };
         let (x, y) = (pixel.at as i64 % wi, pixel.at as i64 / wi);
         let (mut n, mut sum) = (0.0f32, [0.0f32; 2]);
+        let mut bent = false;
         near.clear();
         for (dx, dy) in (-NORMAL_RADIUS..=NORMAL_RADIUS).flat_map(|dy| (-NORMAL_RADIUS..=NORMAL_RADIUS).map(move |dx| (dx, dy))) {
             let (nx, ny) = (x + dx, y + dy);
@@ -611,8 +768,12 @@ fn refine_edge_normals(pixels: &mut [EdgePixel], slot: &[u32], w: usize, h: usiz
                 near.push(p);
                 sum = [sum[0] + p[0], sum[1] + p[1]];
                 n += 1.0;
+            } else {
+                bent = true;
             }
         }
+        // Without a line to fit, a pixel among edge pixels pointing elsewhere is a corner.
+        pixel.edge.corner = bent;
         if near.len() < 3 {
             return;
         }
@@ -631,6 +792,7 @@ fn refine_edge_normals(pixels: &mut [EdgePixel], slot: &[u32], w: usize, h: usiz
         if !(along > EDGE_LINE_MIN_SPREAD && across < EDGE_LINE_MAX_OFF) {
             return;
         }
+        pixel.edge.corner = false;
         let angle = 0.5 * (2.0 * sxy).atan2(sxx - syy);
         let mut normal = [-angle.sin(), angle.cos()];
         if normal[0] * e.normal[0] + normal[1] * e.normal[1] < 0.0 {
@@ -763,13 +925,18 @@ pub enum FieldKind {
     /// `bevel_dist_inside` of the shape: the inside distance of chiselled bevels.
     BevelInside,
     /// Chamfer distance outside the shape: a narrow raster stroke's outer edge (see
-    /// [`stroke_outside_exact`]), and the spread of drop shadows and softer outer glows
-    /// ([`dilate`]); their metric is fitted to Photoshop (#224) and keeps the sub-pixel seeding.
+    /// [`stroke_outside_exact`]); its metric is fitted to Photoshop (#224), and partly covered
+    /// edge pixels place the edge along the direction measured ([`stroke_dist_outside`]).
     StrokeOutside,
+    /// Chamfer distance outside the shape with the axis-aligned sub-pixel seeding: the spread of
+    /// drop shadows and softer outer glows ([`dilate`]), fitted to Photoshop (#224).
+    Spread,
     /// Chamfer distance outside `1 - alpha`: the choke of inner shadows and softer inner glows.
     ChokeInside,
     /// Stroke distance inside the shape.
     StrokeInside,
+    /// Inside stroke distance with translucent raster pixels covered.
+    StrokeInsideRaster,
     /// Exact Euclidean distance outside the shape: a wide raster stroke's outer edge (see
     /// [`stroke_outside_exact`]). The chamfer's level sets are polygons (an ~8-fold octagon), so a
     /// wide stroke's outer boundary facets; the shadow / glow spread above keeps the chamfer (#3646).
@@ -790,12 +957,14 @@ pub fn distance_field(kind: FieldKind, alpha: Vec<f32>, w: usize, h: usize, reac
         FieldKind::Inside => dist_inside(&s),
         FieldKind::BevelOutside => bevel_dist_outside(&s, &sharp_edges(&s), reach),
         FieldKind::BevelInside => bevel_dist_inside(&s, &sharp_edges(&s), reach),
-        FieldKind::StrokeOutside => dist_outside_by(&s, Metric::Chamfer),
+        FieldKind::StrokeOutside => stroke_dist_outside(&s, Metric::Chamfer),
+        FieldKind::Spread => dist_outside_by(&s, Metric::Chamfer),
         FieldKind::ChokeInside => dist_outside_by(&s.map(|a| 1.0 - a), Metric::Chamfer),
-        FieldKind::StrokeInside => dist_inside_by(&s, Metric::Chamfer),
-        FieldKind::StrokeOutsideExact => dist_outside_by(&s, Metric::Euclidean),
-        FieldKind::StrokeOutsideVector => dist_outside_by(&local_coverage(&s), Metric::Euclidean),
-        FieldKind::StrokeOutsideVectorChamfer => dist_outside_by(&local_coverage(&s), Metric::Chamfer),
+        FieldKind::StrokeInside => stroke_inside_distance(&s, false),
+        FieldKind::StrokeInsideRaster => stroke_inside_distance(&s, true),
+        FieldKind::StrokeOutsideExact => stroke_dist_outside(&s, Metric::Euclidean),
+        FieldKind::StrokeOutsideVector => stroke_dist_outside(&local_coverage(&s), Metric::Euclidean),
+        FieldKind::StrokeOutsideVectorChamfer => stroke_dist_outside(&local_coverage(&s), Metric::Chamfer),
     }
 }
 
