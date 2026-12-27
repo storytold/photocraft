@@ -1135,7 +1135,7 @@ pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
 /// Flip turn the box itself, as in Photoshop, instead of the layer under it; committing stays
 /// with ↩ and the options bar.
 /// The commands the open box answers itself ([`is_enabled`], [`intercept`]).
-fn box_command(id: &str) -> bool {
+pub(super) fn box_command(id: &str) -> bool {
     matches!(
         id,
         "edit.undo"
@@ -1150,6 +1150,7 @@ fn box_command(id: &str) -> bool {
             | SHARE_MENU
             | SHARE
     ) || preset_for_command(id).is_some()
+        || is_image_rotation(id)
 }
 
 /// Image > Image Rotation: the canvas turns and flips.

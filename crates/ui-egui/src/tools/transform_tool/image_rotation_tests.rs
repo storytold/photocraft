@@ -61,3 +61,11 @@ fn the_image_rotation_items_work_again_once_the_box_closes() {
     crate::menus::invoke(&mut app, &ctx, "image.imageRotation.90cw", json!({})).unwrap();
     assert_eq!(size_and_steps(&app), ((size.1, size.0), steps + 1));
 }
+
+/// While the box's commit still runs, a click is refused with the commit's own message too, not run on the canvas.
+#[test]
+fn the_image_rotation_items_are_box_commands_while_the_commit_runs() {
+    for id in ITEMS {
+        assert!(super::commit::box_command(id), "{id}");
+    }
+}
