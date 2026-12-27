@@ -146,6 +146,11 @@ fn a_control_set_before_the_first_pass_shows_custom() {
     let id = open_dialog(&mut app, 0);
     dialog_set(&mut app, id, "blendTextGamma", json!(1.45));
     assert_eq!(fields(&app, id)["preset"], name);
+    // Each set runs the reconcile, which then holds a baseline: the changed value needs a dialog
+    // that has had no pass and no earlier set, so it opens again.
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    let id = open_dialog(&mut app, 0);
+    assert!(!fields(&app, id).contains_key("__presetApplied"), "the reopened dialog has no baseline yet");
     dialog_set(&mut app, id, "blendTextGamma", json!(1.8));
     assert_eq!(fields(&app, id)["preset"], CUSTOM_SETTINGS);
     show(&mut app, 2);

@@ -92,6 +92,11 @@ fn fresh_dither_is_on_with_the_measured_depth_and_mode_enabled_states() {
         assert_eq!(sent(&h, id)["flatten"], false);
         close(&mut h, id, false);
     }
+    // A layered 8-bit RGB document with nothing remembered keeps the fresh Flatten default: enabled, unchecked.
+    document(&mut h, "rgb", 8, 2);
+    let id = open(&mut h);
+    assert_eq!(checkbox(&h, "Flatten"), (true, false), "layered rgb 8");
+    close(&mut h, id, false);
 }
 
 #[test]

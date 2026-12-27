@@ -142,6 +142,16 @@ fn whole_number_fields_round_and_decimal_fields_keep_two_places() {
         type_field(&mut h, "Exposure", typed);
         assert_eq!(val(&h, id, "exposure"), want, "Exposure {typed}");
     }
+    // Typed key by key, the drafts "0" and "0." lie below Strength's minimum 0.1: nothing clamps or alerts until the field is left.
+    focus(&mut h, "Strength");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    for key in ["0", ".", "7", "3"] {
+        h.event(Event::Text(key.into()));
+        h.run_steps(1);
+    }
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    assert_eq!(val(&h, id, "strength"), 0.73, "Strength typed key by key");
     focus(&mut h, "Gamma");
     h.key_press(Key::ArrowUp);
     h.run_steps(2);
