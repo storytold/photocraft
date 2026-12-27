@@ -356,6 +356,17 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
         return rounded_radius_factor(r, k, whole);
     }
+    // A new Color Halftone call rounds its radius to a whole number (a fraction of exactly one half is left as given), so
+    // 13 px at k = 3 (4.333) would run as 4 proxy px = 12 px. Take the largest factor that divides the rounded radius into
+    // a whole proxy radius of at least 4, which the engine leaves alone; a half keeps full size.
+    if command == "filter.pixelate.colorHalftone" {
+        let Some(r) = params.get("maxRadius").and_then(Value::as_f64).filter(|r| r.is_finite()) else { return k };
+        if r.fract().abs() == 0.5 {
+            return 1;
+        }
+        let radius = r.round().clamp(4.0, 127.0) as u32;
+        return (1..=k).rev().find(|d| radius.is_multiple_of(*d) && radius / d >= 4).unwrap_or(1);
+    }
     // Mosaic and Crystallize (#27718) round their cells to whole pixels: 10 px cells at k = 4 became
     // 3 proxy px = 12 px. Divide the cell size evenly instead.
     // Crystallize runs a stored size out of 3 to 300 as the closest one: divide that size, not the stored one.
@@ -681,6 +692,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return false;
             }
             if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "background" | "color") {
+                return false;
+            }
+            // The library shape of a recorded action or a smart filter. The form would send zeros for it (#31907).
+            if command == rows::SHAPE_BLUR && rows::LIBRARY_SHAPE_KEYS.contains(&p.key.as_str()) {
                 return false;
             }
             !(matches!(
@@ -1115,10 +1130,11 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     reset
 }
 
-/// The filters whose Reset goes back to the values the dialog opened with, as in the reference application (#30274): the
+/// The filters whose Reset goes back to the values the dialog opened with, as in the reference application (#30274, #31918): the
 /// last confirmed ones, or those of the smart filter.
 const RESETS_TO_OPENING: &[&str] = &[
     "filter.blur.gaussianBlur",
+    rows::SHAPE_BLUR,
     "filter.distort.polarCoordinates",
     "filter.distort.ripple",
     "filter.distort.shear",
@@ -1232,6 +1248,18 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
     }
+}
+
+/// A recorded Shape Blur step opens through [`open_smart_edit`], on its own values and with no remember key, so that
+/// Reset gives those values back (#31918). Its OK is a use of the dialog all the same: the menu dialog opens on it
+/// next, as it does after any other recorded step. The values are saved as the dialog would, through the rows of the
+/// menu dialog: the library shape's entry has no row there and is not kept.
+fn remember_recorded_shape_blur(app: &mut PhotocraftApp, ctx: &egui::Context, result: &ParamResult) {
+    use craft::ui::runtime::memory::set_saved_value;
+    let Some(spec) = photocraft_engine::commands::find(rows::SHAPE_BLUR) else { return };
+    let params = params(app, rows::SHAPE_BLUR, spec.params);
+    let key = SaveKey::named(super::params::memory_scope(rows::SHAPE_BLUR));
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(ParamDialog::remembered(&params, &result.fields)));
 }
 
 pub(crate) const DIFFUSE: &str = "filter.stylize.diffuse";
@@ -1905,6 +1933,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         // and Scale Effects (#14994) reopen at their defaults even if an older version saved values.
         // On a Duotone document the document's own type wins over the last confirmed one (#29005).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
+    } else if command == "layer.matting.defringe" {
+        // Defringe opens at Width 1 every time, also if an older version saved a width (#30573).
+        crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
     };
@@ -2061,10 +2092,12 @@ pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'
 
 /// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
 /// parameters (a key the filter never recorded keeps its default), with the smart-filter `target`
-/// `{layer, index, guard}` as the dialog's captured value. It remembers nothing.
+/// `{layer, index, guard}` as the dialog's captured value, or a recorded Shape Blur step on the step's values (see
+/// `open_step_editor`). The dialog remembers nothing itself; [`finish`] remembers a recorded step's OK.
 pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<String, Value>, target: Value) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
-    let params = params(app, command, spec.params);
+    let mut params = params(app, command, spec.params);
+    let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
     let reset = reset_values(&params, &base);
     let mut opening = base;
@@ -2092,6 +2125,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         && let Some(center) = radial_center_percent(recorded)
     {
         opening.set("center", FieldValue::Point(center));
+    }
+    if library_shape {
+        opening.set("shape", rows::LIBRARY_SHAPE);
     }
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
@@ -2186,6 +2222,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
+    rows::library_shape_params(command, &mut map);
     apply_whole_expand_radius(command, fields, &mut map);
     apply_match_color_selection_params(command, fields, &mut map);
     // Replace Color's Selection / Image choice is the thumbnail's view, not a command param (#6281); no other
@@ -2969,6 +3006,10 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         remember_successful_dialog_options(ctx, &cmd, result);
+        // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
+        if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
+            remember_recorded_shape_blur(app, ctx, result);
+        }
         // Put back while the job runs: `remember_runs` stores the size when it lands.
         if let (Some(before), Ok(reply)) = (held_size, &outcome)
             && crate::jobs_ui::pending_job(reply).is_some()
@@ -3533,6 +3574,10 @@ mod duotone_reopen_tests;
 
 #[cfg(test)]
 mod hdr_toning_reopen_tests;
+
+#[cfg(test)]
+#[path = "defringe_width_memory_tests.rs"]
+mod defringe_width_memory_tests;
 
 #[cfg(test)]
 mod shadows_highlights_reopen_tests;

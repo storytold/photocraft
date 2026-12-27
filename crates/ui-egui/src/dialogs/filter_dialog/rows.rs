@@ -36,11 +36,14 @@ use crate::PhotocraftApp;
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
+pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
+const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
+const EXTRUDE: &str = "filter.stylize.extrude";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
@@ -69,6 +72,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        EXTRUDE => extrude(params),
         DE_INTERLACE => de_interlace(params),
         "filter.stylize.tiles" => tiles(params),
         _ if crate::blur_pins::handles(command) => {
@@ -77,6 +81,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
                 params.push(crate::blur_pins::blur_row(kind, bounds, canvas, crate::blur_pins::smart_layer_active(app), start));
             }
         }
+        MEZZOTINT => mezzotint(params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
@@ -109,6 +114,24 @@ fn row<'a>(params: &'a mut [Param], key: &str) -> Option<&'a mut Param> {
 fn retype(params: &mut [Param], key: &str, kind: impl FnOnce(&ParamKind) -> ParamKind) {
     if let Some(p) = row(params, key) {
         p.kind = kind(&p.kind);
+    }
+}
+
+// --- Extrude ---------------------------------------------------------------------------------------------------
+
+fn extrude(params: &mut [Param]) {
+    // Radio buttons, those for the heights in Depth's row, where only assistive technology names the group (#29813).
+    let radio = |options: [(&str, &str); 2]| {
+        let default = Some(options[0].0.to_owned());
+        ParamKind::radio(options.map(|(id, label)| (id.to_owned(), Label::from(label.to_owned()))).to_vec(), default)
+    };
+    retype(params, "type", |_| radio([("blocks", tl!("Blocks")), ("pyramids", tl!("Pyramids"))]));
+    retype(params, "depthMode", |_| radio([("random", tl!("Random")), ("levelBased", tl!("Level-based"))]));
+    if let Some(p) = row(params, "type") {
+        *p = p.clone().options_after_caption();
+    }
+    if let Some(p) = row(params, "depthMode") {
+        *p = p.clone().options_in_row().beside_previous();
     }
 }
 
@@ -208,6 +231,42 @@ pub(crate) fn indexed_matte_seed(colors: &MatteColors, value: &str) -> Option<[f
         "netscapeGray" => Some([192.0 / 255.0; 3]),
         "none" | "white" => Some([1.0; 3]),
         _ => Srgba::from_hex(value).map(Srgba::to_rgb_array),
+    }
+}
+
+// --- Shape Blur ------------------------------------------------------------------------------------------------
+
+/// The parameters that hold a shape of the library instead of a built-in one.
+pub(crate) const LIBRARY_SHAPE_KEYS: [&str; 4] = ["shapeId", "shapeName", "shapePath", "shapeOriginType"];
+/// The Shape menu's entry for the library shape that the edited smart filter or recorded step holds.
+pub(crate) const LIBRARY_SHAPE: &str = "__libraryShape";
+
+/// Whether the Shape Blur parameters `recorded` name a library shape, by its id, its name or its path.
+pub(crate) fn holds_library_shape(recorded: &serde_json::Map<String, Value>) -> bool {
+    ["shapeId", "shapeName", "shapePath"].iter().any(|key| recorded.get(*key).is_some_and(|value| !value.is_null()))
+}
+
+/// Adds the library shape in `recorded` to the Shape menu under its name; whether there is one.
+pub(crate) fn offer_library_shape(params: &mut [Param], recorded: &serde_json::Map<String, Value>) -> bool {
+    if !holds_library_shape(recorded) {
+        return false;
+    }
+    let name = recorded.get("shapeName").and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or(tl!("Custom Shape"));
+    if let Some(ParamKind::Choice { options, .. }) = row(params, "shape").map(|shape| &mut shape.kind) {
+        options.push((LIBRARY_SHAPE.to_owned(), Label::from(name.to_owned())));
+    }
+    true
+}
+
+/// Shape Blur's recorded library shape goes along only while the Shape menu stays on it.
+pub(crate) fn library_shape_params(command: &str, params: &mut serde_json::Map<String, Value>) {
+    if super::filter_of(command) != SHAPE_BLUR {
+        return;
+    }
+    if params.get("shape").and_then(Value::as_str) == Some(LIBRARY_SHAPE) {
+        params.remove("shape");
+    } else {
+        LIBRARY_SHAPE_KEYS.iter().for_each(|key| drop(params.remove(*key)));
     }
 }
 
@@ -882,6 +941,23 @@ fn radial_blur(params: &mut Vec<Param>) {
     // Point rows store percentages. The command uses fractions, with the same midpoint.
     let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
     params.insert(at.min(params.len()), centre);
+}
+
+// --- Mezzotint -------------------------------------------------------------------------------------------------
+
+/// Where Mezzotint's Type list starts a new group: the lines (Short Lines) and the strokes (Short Strokes). The
+/// dots come first and need no separator above them.
+const MEZZOTINT_GROUP_STARTS: [&str; 2] = ["shortLines", "shortStrokes"];
+
+/// The Type list with a separator after Coarse Dots and after Long Lines. The command's parameter text has no
+/// groups, so they are set here; the options, their order and their values stay the command's own (#30877).
+fn mezzotint(params: &mut [Param]) {
+    let Some(p) = row(params, "type") else { return };
+    let ParamKind::Choice { options, .. } = &p.kind else { return };
+    let starts: Vec<usize> = options.iter().enumerate().filter(|(_, (id, _))| MEZZOTINT_GROUP_STARTS.contains(&id.as_str())).map(|(i, _)| i).collect();
+    for index in starts {
+        *p = p.clone().separated_at(index);
+    }
 }
 
 #[cfg(test)]
