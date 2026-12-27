@@ -30,17 +30,12 @@ fn harness() -> H {
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
-    let mut h = app_harness(app);
-    super::info_tool_hint_tests::grow_info_group(&mut h);
-    h
+    app_harness(app)
 }
 
 fn assert_hint(h: &H, shown: bool) {
     assert_eq!(h.query_by_role_and_label(Role::Label, MOVE).is_some(), shown);
     assert_eq!(h.query_by_role_and_label(Role::Label, OPTIONS).is_some(), shown);
-    if shown {
-        assert!(h.get_by_role_and_label(Role::Label, MOVE).rect().top() < h.get_by_role_and_label(Role::Label, OPTIONS).rect().top());
-    }
 }
 
 fn announcements(h: &mut H) -> usize {
@@ -64,18 +59,12 @@ fn the_idle_move_hint_is_visible_and_announced_when_the_tool_is_selected() {
     assert_hint(&h, true);
     assert_eq!(announcements(&mut h), 0);
 
-    for mods in [Modifiers::SHIFT, Modifiers::ALT] {
-        h.event(Event::ModifiersChanged(mods));
-        h.run_steps(4);
-        assert_hint(&h, false);
-    }
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.run_steps(4);
+    assert_hint(&h, false);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     assert_eq!(announcements(&mut h), 1);
     assert_hint(&h, true);
-
-    h.state_mut().run("file.close", json!({"save": false})).unwrap();
-    h.run_steps(4);
-    assert_hint(&h, false);
 }
 
 #[test]

@@ -655,6 +655,16 @@ fn grain(c: vec3<f32>, p0: vec4<f32>, p1: vec4<f32>, hdr: bool) -> vec3<f32> {
     return clamp(o, vec3(0.0), vec3(1.0));
 }
 
+fn gradient_dither(p: vec2<i32>) -> f32 {
+    var h = (bitcast<u32>(p.x) * 0x8da6b343u) ^ (bitcast<u32>(p.y) * 0xd8163841u) ^ 0x9e3779b9u;
+    h = h ^ (h >> 15u);
+    h = h * 0x2c1b3c6du;
+    h = h ^ (h >> 12u);
+    let a = f32(h & 0xffffu) / 65536.0 - 0.5;
+    let b = f32((h >> 16u) & 0xffffu) / 65536.0 - 0.5;
+    return a + 0.38 * b;
+}
+
 // compose::adjust::lut3d_sample
 fn color_lookup(c: vec3<f32>, n: i32, tetra: bool) -> vec3<f32> {
     let m = f32(n - 1);
@@ -736,7 +746,7 @@ fn exposure(v: f32, p: vec4<f32>) -> f32 {
     return clamp(t_encode(lin, p.w), 0.0, 1.0);
 }
 
-// compose::adjust::exposure_encode: an RGB document's 2.2 power with a linear toe near black.
+// compose::adjust::exposure_encode: the 2.2 power with a linear toe near black.
 fn exposure_encode(v: f32) -> f32 {
     if (v < 2.44e-4) { return max(v, 0.0) * 93.4; }
     return pow(v, 1.0 / 2.2);
@@ -919,7 +929,37 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
             var t = lum(c);
             if (p0.x > 0.5) { t = 1.0 - t; }
             var o = vec3(lut(0, t), lut(1, t), lut(2, t));
-            if (p0.y > 0.5) { o = clamp(o + bayer4(adj_px) / 255.0, vec3(0.0), vec3(1.0)); }
+            if (p0.y > 1.5) {
+                o = clamp(o + bayer4(adj_px) / 255.0, vec3(0.0), vec3(1.0));
+            } else if (p0.y > 0.5) {
+                let eps = 1.0 / 255.0;
+                let t_lo = max(t - eps, 0.0);
+                let t_hi = min(t + eps, 1.0);
+                let c_lo = vec3(lut(0, t_lo), lut(1, t_lo), lut(2, t_lo));
+                let c_hi = vec3(lut(0, t_hi), lut(1, t_hi), lut(2, t_hi));
+                let span = max(t_hi - t_lo, 1e-6);
+                let diff = abs(c_hi - c_lo) / span;
+                let slope = max(diff.x, max(diff.y, diff.z));
+                // Mirrors compose::adjust::gradient_dither_amp: continuous through the same knots.
+                var amp = 8.29;
+                if (slope < 0.50) {
+                    amp = 0.50 + (1.425 - 0.50) * slope / 0.50;
+                } else if (slope < 1.00) {
+                    amp = 1.425 + (2.12 - 1.425) * (slope - 0.50) / 0.50;
+                } else if (slope < 1.45) {
+                    amp = 2.12 + (2.39 - 2.12) * (slope - 1.00) / 0.45;
+                } else if (slope < 1.75) {
+                    amp = 2.39 + (3.60 - 2.39) * (slope - 1.45) / 0.30;
+                } else if (slope < 2.20) {
+                    amp = 3.60 + (3.70 - 3.60) * (slope - 1.75) / 0.45;
+                } else if (slope < 2.454) {
+                    amp = 3.70;
+                } else if (slope < 4.05) {
+                    amp = 3.70 + (8.29 - 3.70) * (slope - 2.454) / 1.596;
+                }
+                let d = gradient_dither(adj_px) * (amp / 255.0);
+                o = clamp(o + vec3(d), vec3(0.0), vec3(1.0));
+            }
             return o;
         }
         case 15: { return selective_color(c, p0.x > 0.5); }                       // Selective color
@@ -1842,12 +1882,14 @@ fn fs_mblur(in: VOut) -> @location(0) vec4<f32> {
 }
 
 // Precise glow from a distance map (`effects::glow_map`): p0 = (solid, soft, alpha distance scale, contour).
-// Coverage is 0.5 at the edge falling to 0 at `size + 1` px centre to centre (the field is
-// 0.5 px short of that), solid within the spread / choke. For #14955, tex_b is the shape alpha.
+// Coverage is 0.5 at the spread edge falling to 0 at `size + 1` px centre to centre (the field
+// is 0.5 px short of that), solid within the spread / choke. For #14955, tex_b is the shape alpha.
+// p1.x selects a variant: 1 the Inner Glow inside translucent shapes (#14928, p1.yzw its
+// parameters), 2 the ramp continued through the spread for a higher-Range linear Outer Glow (#26288).
 @fragment
 fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
-    if (op.p1.x > 0.5) {
+    if (op.p1.x > 0.5 && op.p1.x < 1.5) {
         let a = textureLoad(tex_b, p, 0).r;
         if (a == 0.0) { return mout(0.0); }
         // Linear contour and 50% Range double the raw falloff.
@@ -1879,8 +1921,11 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
             d = (1.0 - a) * op.p0.z * (1.0 - smoothstep(0.0, 0.125, hi - a));
         }
     }
-    var m = 0.5 * clamp(1.0 - (d - op.p0.x) / op.p0.y, 0.0, 1.0);
-    if (d <= op.p0.x) { m = 1.0; }
+    let ramp = 1.0 - (d - op.p0.x) / op.p0.y;
+    var m = 0.5 * clamp(ramp, 0.0, 1.0);
+    if (op.p1.x > 1.5) {
+        m = clamp(0.5 * ramp, 0.0, 1.0);
+    } else if (d <= op.p0.x) { m = 1.0; }
     if (op.p0.w > 0.5) { m = lut(0, m); }
     return mout(m);
 }
@@ -1910,15 +1955,35 @@ fn partial_alpha_patch(p: vec2<i32>, a: f32) -> f32 {
     return (1.0 - clamp(variation, 0.0, 1.0)) * (1.0 - smoothstep(0.5, 1.0, a));
 }
 
+// Softer Gaussian Outer Glow (#15302). Match effects::paint::antialias_glow on the CPU.
+fn glow_contour(p: vec2<i32>, a: f32) -> f32 {
+    let b = mtap(p + vec2<i32>(1, 0), 0.0, 0.0);
+    let c = mtap(p + vec2<i32>(0, 1), 0.0, 0.0);
+    let d = mtap(p + vec2<i32>(1, 1), 0.0, 0.0);
+    if (a == b && a == c && a == d) { return lut(0, a); }
+    var sum = 0.0;
+    for (var y = 0; y < 2; y++) {
+        let t = (1.0 / 3.0 - 0.25) + f32(y) * 0.5;
+        let left = a + (c - a) * t;
+        let right = b + (d - b) * t;
+        for (var x = 0; x < 2; x++) {
+            let u = (1.0 / 3.0 - 0.25) + f32(x) * 0.5;
+            sum += lut(0, left + (right - left) * u);
+        }
+    }
+    return sum * 0.25;
+}
+
 // Last step of a coverage map: p0 = (|A - B| (satin), 1 - v (1: before the contour, 2: after it,
-// as a centre-source inner glow), contour (LUT row 0), × shape (`layer_tex`)).
+// as a centre-source inner glow), contour (1: LUT row 0, 2: supersampled), × shape (`layer_tex`)).
 @fragment
 fn fs_mfinish(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
     var v = textureLoad(tex_a, p, 0).r;
     if (op.p0.x > 0.5) { v = abs(v - textureLoad(tex_b, p, 0).r); }
     if (op.p0.y > 0.5 && op.p0.y < 1.5) { v = 1.0 - v; }
-    if (op.p0.z > 0.5) { v = lut(0, v); }
+    if (op.p0.z > 1.5) { v = glow_contour(p, v); }
+    else if (op.p0.z > 0.5) { v = lut(0, v); }
     if (op.p1.x > 0.5) {
         // Inner Glow: integrate the bilinear contoured falloff over a centred unit pixel.
         // Each axis contributes [1/8, 3/4, 1/8], before the original shape alpha clips it.

@@ -3,7 +3,7 @@ struct View {
     a: vec4<f32>, // screen_w, screen_h, scale (device px per doc px), checkerboard cell side (device px; 0 = none)
     b: vec4<f32>, // doc origin x, y (device px), doc w, h (doc px)
     c: vec4<f32>, // filter mode (0 trilinear, 1 bilinear, 2 sharp, 3 nearest), lod, exact doc origin - snapped origin x, y (device px)
-    d: vec4<f32>, // checkerboard origin x, y (device px), display (0 none, 1 LUT, 2 LUT + gamut, 3 matrix/shaper), output linear
+    d: vec4<f32>, // checkerboard origin x, y (device px), display (0 none, 1 LUT, 2 LUT + gamut, 3 matrix/shaper, 4 LUT + gamut mixed in linear light), output linear
     e: vec4<f32>, // light checkerboard cell rgb, gamut warning opacity
     f: vec4<f32>, // dark checkerboard cell rgb, 32-bit preview gain (2^exposure; 0 = off)
     g: vec4<f32>, // gamut warning rgb, 32-bit preview 1 / gamma
@@ -87,6 +87,15 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let hi = 1.055 * pow(max(c, vec3(1e-12)), vec3(1.0 / 2.4)) - 0.055;
     return select(hi, c * 12.92, c <= vec3(0.0031308));
+}
+
+// A display colour out of the gamut under the warning colour at the warning's opacity. The colours of an sRGB
+// monitor mix in linear light (display 4, #26000), the others as they are encoded.
+fn gamut_warned(c: vec3<f32>) -> vec3<f32> {
+    if (view.d.z > 3.5) {
+        return linear_to_srgb(mix(srgb_to_linear(c), srgb_to_linear(view.g.xyz), view.e.w));
+    }
+    return mix(c, view.g.xyz, view.e.w);
 }
 
 // --- document tiles ------------------------------------------------------------------------
@@ -204,12 +213,12 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
         // out-of-gamut colours).
         let c = clamp(col.rgb / col.a, vec3(0.0), vec3(1.0));
         var shown: vec3<f32>;
-        if (view.d.z > 2.5) {
+        if (view.d.z > 2.5 && view.d.z < 3.5) {
             shown = matrix_display(c);
         } else {
             let n = f32(textureDimensions(lut).x);
             let l = textureSampleLevel(lut, samp, (c * (n - 1.0) + 0.5) / n, 0.0);
-            shown = select(l.rgb, mix(l.rgb, view.g.xyz, view.e.w), view.d.z > 1.5 && l.a > 0.5);
+            shown = select(l.rgb, gamut_warned(l.rgb), view.d.z > 1.5 && l.a > 0.5);
         }
         col = vec4(shown * col.a, col.a);
     }
