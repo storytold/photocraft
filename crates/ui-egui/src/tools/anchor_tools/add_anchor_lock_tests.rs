@@ -44,6 +44,10 @@ fn position_combined_with_transparency_or_artboard_lock_still_allows_the_edit() 
             let (mut app, shape) = setup(tool);
             select_layer(&mut app, shape);
             app.run("layer.lockLayers", locks).unwrap();
+            if tool == Tool::DeleteAnchorPoint {
+                // The first click only shows the anchors (#33484).
+                click(&mut app, at);
+            }
             let (before, count) = (shape_path(&mut app, shape), steps(&app));
 
             click(&mut app, at);

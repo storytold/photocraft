@@ -1866,6 +1866,12 @@ fn run_point(app: &mut PhotocraftApp, menu: &CanvasToolMenu) -> Result<(), Strin
     let Some((command, params, _)) = &menu.point else { return Ok(()) };
     let adds_to = if command == POINT_ADD { direct_menu_selection(app, menu) } else { None };
     let result = app.run(command, params.clone())?;
+    // The anchor just added shows, also on a shape layer that showed only its outline (#33484).
+    if command == POINT_ADD
+        && let Some(layer) = params.get("layer").and_then(Value::as_u64)
+    {
+        crate::direct_select::mark_shape_drawn(app, layer);
+    }
     let index = |key: &str| result.get("anchor")?.get(key)?.as_u64().and_then(|i| usize::try_from(i).ok());
     if let (Some((target, _)), Some(subpath), Some(knot)) = (adds_to, index("subpath"), index("knot")) {
         select_right_clicked_anchor(app, target, [subpath, knot]);
