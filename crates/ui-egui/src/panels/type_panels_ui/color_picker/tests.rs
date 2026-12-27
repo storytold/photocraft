@@ -23,6 +23,14 @@ fn confirm_picker(app: &mut PhotocraftApp, id: DialogId) {
     crate::dialogs::testing::confirm(app, id).expect("OK is enabled");
 }
 
+/// OK in the picker, then in the options dialog it stands on.
+fn confirm_style(app: &mut PhotocraftApp, id: DialogId) {
+    confirm_picker(app, id);
+    if let Some(options) = app.framework.dialogs.stack().top() {
+        crate::dialogs::testing::confirm(app, options).expect("OK is enabled");
+    }
+}
+
 fn cancel_picker(app: &mut PhotocraftApp, id: DialogId) {
     crate::dialogs::testing::cancel(app, id).expect("Cancel is enabled");
 }
@@ -55,7 +63,7 @@ fn preview_is_cached_cancel_is_clean_and_ok_is_one_undo_step_at_all_depths() {
             let picker = open(&mut app, kind, id).unwrap();
             set(&mut app, picker, "#00ff00");
             let shown = canvas::display_doc(&mut app, 0).0;
-            confirm_picker(&mut app, picker);
+            confirm_style(&mut app, picker);
             let st = app.session.active().unwrap();
             assert_eq!(st.history.past_len(), history + 1);
             assert_eq!(serde_json::to_value(&st.doc.text_styles).unwrap(), serde_json::to_value(&shown.text_styles).unwrap());
@@ -64,7 +72,7 @@ fn preview_is_cached_cancel_is_clean_and_ok_is_one_undo_step_at_all_depths() {
             app.run("edit.undo", json!({})).unwrap();
             assert_eq!(serde_json::to_value(&app.session.active().unwrap().doc.text_styles).unwrap(), serde_json::to_value(&doc.text_styles).unwrap());
             app.run("edit.redo", json!({})).unwrap();
-            assert_eq!(color(&app.session.active().unwrap().doc, kind, id).unwrap().to_rgb(), [0.0, 1.0, 0.0]);
+            assert_eq!(color(&app.session.active().unwrap().doc.text_styles, kind, id).unwrap().to_rgb(), [0.0, 1.0, 0.0]);
         }
     }
 }
@@ -93,7 +101,7 @@ fn hdr_style_preview_and_commit_keep_exact_channels_and_cancel_keeps_the_documen
     let (mut app, id) = fixture(kind, 32);
     let original = Color::rgba(1.2, -0.2, 0.33333, 0.45678);
     let changed = Color::rgba(1.25, -0.25, 0.33334, original.alpha);
-    app.run(kind.command(), json!({"id": id, "attrs": {"color": original}})).unwrap();
+    app.run("type.characterStyle.set", json!({"id": id, "attrs": {"color": original}})).unwrap();
     let before = app.session.active().unwrap().doc.clone();
     let history = app.session.active().unwrap().history.past_len();
     assert_eq!(color_picker_ui::hex(original.to_rgb()), color_picker_ui::hex(changed.to_rgb()));
@@ -102,7 +110,7 @@ fn hdr_style_preview_and_commit_keep_exact_channels_and_cancel_keeps_the_documen
     let edited = Srgba { a: changed.alpha, ..Srgba::from_rgb_array(changed.to_rgb()) };
     app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(picker).unwrap().set_color(PickedColor::rgb(edited));
     let (shown, _) = canvas::display_doc(&mut app, 0);
-    assert_eq!(color(&shown, kind, id).unwrap(), changed);
+    assert_eq!(color(&shown.text_styles, kind, id).unwrap(), changed);
     assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
     cancel_picker(&mut app, picker);
     assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
@@ -110,44 +118,41 @@ fn hdr_style_preview_and_commit_keep_exact_channels_and_cancel_keeps_the_documen
 
     let picker = open(&mut app, kind, id).unwrap();
     app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(picker).unwrap().set_color(PickedColor::rgb(edited));
-    confirm_picker(&mut app, picker);
+    confirm_style(&mut app, picker);
     let st = app.session.active().unwrap();
-    assert_eq!(color(&st.doc, kind, id).unwrap(), changed);
+    assert_eq!(color(&st.doc.text_styles, kind, id).unwrap(), changed);
     assert_eq!(st.history.past_len(), history + 1);
 }
 
+/// The picker goes with the document and the style, as its options dialog does; an edit from outside takes only the
+/// picker.
 #[test]
-fn invalidated_targets_never_redirect() {
+fn an_invalidated_picker_never_redirects() {
     let ctx = egui::Context::default();
-    for change in 0..6 {
-        let (mut app, id) = fixture(Kind::Character, 8);
-        let picker = open(&mut app, Kind::Character, id).unwrap();
-        set(&mut app, picker, "#00ff00");
-        canvas::display_doc(&mut app, 0);
-        match change {
-            0 => {
-                app.run("file.new", json!({"width":10,"height":10})).unwrap();
+    for kind in [Kind::Character, Kind::Paragraph] {
+        for (command, params, options_stay) in
+            [("file.new", json!({"width":10,"height":10}), false), ("delete", json!({}), false), ("set", json!({"attrs":{"size":42}}), true)]
+        {
+            let (mut app, id) = fixture(kind, 8);
+            let picker = open(&mut app, kind, id).unwrap();
+            set(&mut app, picker, "#00ff00");
+            canvas::display_doc(&mut app, 0);
+            let (mut command, mut params) = (command.to_owned(), params);
+            if command != "file.new" {
+                command = format!("type.{}Style.{command}", kind.name());
+                params["id"] = json!(id);
             }
-            1 => {
-                app.run("type.characterStyle.set", json!({"id":id,"attrs":{"size":42}})).unwrap();
-            }
-            2 => {
-                app.run("type.characterStyle.delete", json!({"id":id})).unwrap();
-            }
-            3 => app.ui.type_panels.options = None,
-            4 => {
-                panel_docking::show_panel(&mut app, "characterStyles", Some(false)).unwrap();
-            }
-            // Another style open in Style Options: each styles panel is its own window, so showing the other one
-            // leaves this one in front.
-            _ => app.ui.type_panels.options = Some((false, id + 1)),
+            app.run(&command, params).unwrap();
+            let doc = app.session.active().unwrap().doc.clone();
+            options_dialog::check(&mut app, &ctx);
+            check(&mut app, &ctx);
+            crate::dialogs::take_results(&mut app, &ctx);
+            assert!(!app.framework.dialogs.stack().contains(picker), "{command}: the picker is gone");
+            assert_eq!(options_dialog::current(&app).is_some(), options_stay, "{command}: the options dialog");
+            assert!(app.ui.type_panels.color_target.is_none());
+            assert!(app.text_style_preview.is_none());
+            assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &doc));
         }
-        let doc = app.session.active().unwrap().doc.clone();
-        check(&mut app, &ctx);
-        assert!(app.framework.dialogs.stack().is_empty(), "change {change}");
-        assert!(app.ui.type_panels.color_target.is_none());
-        assert!(app.text_style_preview.is_none());
-        assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &doc));
     }
 }
 
@@ -156,7 +161,7 @@ fn inherited_colors_and_invalid_open_requests_are_atomic() {
     let (mut app, _) = fixture(Kind::Character, 8);
     let inherited = app.run("type.characterStyle.new", json!({"fromSelection":false})).unwrap()["id"].as_u64().unwrap() as u32;
     let panels = app.ui.type_panels.clone();
-    for (kind, id) in [(Kind::Character, 0), (Kind::Character, u32::MAX), (Kind::Character, inherited), (Kind::Paragraph, 0)] {
+    for (kind, id) in [(Kind::Character, 0), (Kind::Character, u32::MAX), (Kind::Character, inherited), (Kind::Paragraph, u32::MAX)] {
         assert!(open(&mut app, kind, id).is_err());
         assert_eq!(app.ui.type_panels, panels);
         assert!(app.framework.dialogs.stack().is_empty());
@@ -164,6 +169,6 @@ fn inherited_colors_and_invalid_open_requests_are_atomic() {
     app.run("type.paragraphStyle.set", json!({"id":0,"attrs":{"color":"#112233"}})).unwrap();
     let picker = open(&mut app, Kind::Paragraph, 0).unwrap();
     set(&mut app, picker, "#abcdef");
-    confirm_picker(&mut app, picker);
-    assert_eq!(color_picker_ui::hex(color(&app.session.active().unwrap().doc, Kind::Paragraph, 0).unwrap().to_rgb()), "#abcdef");
+    confirm_style(&mut app, picker);
+    assert_eq!(color_picker_ui::hex(color(&app.session.active().unwrap().doc.text_styles, Kind::Paragraph, 0).unwrap().to_rgb()), "#abcdef");
 }
