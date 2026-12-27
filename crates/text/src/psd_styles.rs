@@ -12,11 +12,13 @@
 //! Named character sheets hold only what the style sets, and name the attributes in an entry of our
 //! own ([`SET_ATTRS`]). Named paragraph sheets hold resolved paragraph attributes and name the set
 //! ones too; the character attributes a paragraph style sets are in a character sheet of its own
-//! ([`PARAGRAPH_SHEET`]), which its `DefaultStyleSheet` names.
+//! ([`PARAGRAPH_SHEET`]), which its `DefaultStyleSheet` names. What Basic Paragraph sets is an entry
+//! of our own too ([`BASIC_PARAGRAPH_ATTRS`]): the normal sheets of a file are not always the
+//! defaults, so they don't tell.
 //! How the reference application writes them was not measured.
 
 use photocraft_doc::text::{CharStyle, ParagraphStyle};
-use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs, char_attrs, diff_attrs, para_attrs};
+use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs, apply_attrs, char_attrs, para_attrs};
 use photocraft_doc::{TextLayer, TextStyles};
 
 use crate::engine_data::Value as E;
@@ -42,6 +44,8 @@ pub struct PsdStyleSheets {
     /// Per entry of `para_sheets`: the character attributes the style sets, when its
     /// `DefaultStyleSheet` says so.
     pub para_char_attrs: Vec<Option<StyleAttrs>>,
+    /// The paragraph and character attributes Basic Paragraph sets, when the data says so.
+    pub basic: Option<(StyleAttrs, StyleAttrs)>,
     /// Per `StyleRun` entry: the character sheet index it refers to, if any.
     pub run_char: Vec<Option<usize>>,
     /// Per `StyleRun` entry: its length in UTF-8 bytes of the layer text (entries don't map
@@ -115,8 +119,70 @@ fn attrs_of(key: &str) -> &'static [&'static str] {
     }
 }
 
-/// Our own entry of a named sheet: the names of the attributes the style sets. The data
-/// alone does not tell them: one font name holds family, weight and slant, whichever are set.
+/// Our own entry of the resource dictionary: the attributes Basic Paragraph sets, in a dictionary
+/// `Paragraph` and one `Character`, each value as JSON text. Left out when it sets none (#31482).
+const BASIC_PARAGRAPH_ATTRS: &str = "PhotoCraftBasicParagraph";
+
+/// Our own entry of a named paragraph sheet: the attributes the style sets that `Properties` has no
+/// place for, each value as JSON text.
+const MORE_ATTRS: &str = "PhotoCraftMoreAttributes";
+
+/// Whether the paragraph attribute `name` has no place in a sheet's `Properties`.
+fn not_in_properties(name: &str) -> bool {
+    matches!(name, "direction" | "list")
+}
+
+/// `attrs` as a dictionary, each value as JSON text ([`valid_attrs`] reads it).
+fn json_dict<'a>(attrs: impl IntoIterator<Item = (&'a String, impl ToString)>) -> E {
+    E::Dict(attrs.into_iter().map(|(name, value)| (name.clone(), E::String(value.to_string()))).collect())
+}
+
+/// What the name of a face gives: a style that names one sets all of them.
+const FACE_PARTS: [&str; 3] = ["font_family", "weight", "italic"];
+
+/// Whether `attrs` name an exact face.
+fn names_a_face(attrs: &StyleAttrs) -> bool {
+    attrs.get("postscript_name").and_then(|v| v.as_str()).is_some_and(|ps| !ps.is_empty())
+}
+
+/// The value of [`BASIC_PARAGRAPH_ATTRS`] for `basic`, `None` when it sets nothing.
+fn basic_entry(basic: &ParagraphStyleDef) -> Option<E> {
+    let set = !basic.para_attrs.is_empty() || !basic.char_attrs.is_empty();
+    set.then(|| E::Dict(vec![("Paragraph".into(), json_dict(&basic.para_attrs)), ("Character".into(), json_dict(&basic.char_attrs))]))
+}
+
+/// What [`basic_entry`] wrote into the resource dictionary `res`: the paragraph and the character attributes.
+fn basic_attrs(res: &E) -> Option<(StyleAttrs, StyleAttrs)> {
+    let entry = res.get(BASIC_PARAGRAPH_ATTRS)?;
+    let para = valid_attrs(entry.get("Paragraph"), all_para_attrs);
+    let chr = valid_attrs(entry.get("Character"), |a| apply_attrs(&CharStyle::default(), a).ok().map(|s| char_attrs(&s)));
+    Some((para, chr))
+}
+
+/// Every attribute of a paragraph style that sets `attrs`, `None` when it can't set them.
+fn all_para_attrs(attrs: &StyleAttrs) -> Option<StyleAttrs> {
+    apply_attrs(&ParagraphStyle::default(), attrs).ok().map(|s| para_attrs(&s))
+}
+
+/// The attributes in `entry` that a style has, with a value of the right type. `applied` gives all
+/// attributes of a style that sets the given ones, `None` when it can't set them.
+fn valid_attrs(entry: Option<&E>, applied: impl Fn(&StyleAttrs) -> Option<StyleAttrs>) -> StyleAttrs {
+    let Some(E::Dict(items)) = entry else { return StyleAttrs::new() };
+    let one = |(name, value): &(String, E)| {
+        let set = StyleAttrs::from_iter([(name.clone(), value.as_str()?.parse().ok()?)]);
+        let (name, given) = set.iter().next()?;
+        // A number too large for the attribute reads as infinite, which JSON writes as null.
+        let read = applied(&set)?.remove(name)?;
+        let fits = (!read.is_null() || given.is_null()) && applied(&StyleAttrs::from_iter([(name.clone(), read)])).is_some();
+        fits.then(|| (name.clone(), given.clone()))
+    };
+    items.iter().filter_map(one).collect()
+}
+
+/// Our own entry of a named sheet: the names of the attributes the style sets and the data can hold
+/// (the direction and the list of a paragraph style are in [`MORE_ATTRS`]). The data
+/// alone does not tell them: one font name holds family, weight and slant, whichever are set. A style
+/// that names an exact face lists those three too, and `postscript_name` though its value is not read back.
 const SET_ATTRS: &str = "PhotoCraftSetAttributes";
 
 /// Our own entry of a character sheet that only holds the character attributes of a paragraph
@@ -136,6 +202,15 @@ fn set_attrs(sheet: &E, fonts: &[String], k: f32) -> Option<StyleAttrs> {
     named_attrs(sheet, &char_attrs(&char_style(&[], sheet.get("StyleSheetData")?, fonts, k)))
 }
 
+/// The paragraph attributes the style of the named `sheet` sets, as [`SET_ATTRS`] and [`MORE_ATTRS`]
+/// name them; `None` for a sheet without the first.
+fn set_para_attrs(sheet: &E, k: f32) -> Option<StyleAttrs> {
+    let props = E::dict();
+    let mut set = named_attrs(sheet, &para_attrs(&para_style(&[], sheet.get("Properties").unwrap_or(&props), k)))?;
+    set.extend(valid_attrs(sheet.get(MORE_ATTRS), all_para_attrs).into_iter().filter(|(a, _)| not_in_properties(a)));
+    Some(set)
+}
+
 /// The sheet `name` of a style that sets the character attributes `attrs`, whose resolved attributes
 /// are `style`; its font is added to `fonts` when it sets one. Only what the style sets: a filled-in default would read as
 /// set by it (#27571).
@@ -144,7 +219,7 @@ fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts:
     let mut font = 0;
     if sets("Font") {
         // An inherited face name is not the face of the style's own family, weight or slant.
-        if !attrs.contains_key("postscript_name") {
+        if !names_a_face(attrs) {
             style.postscript_name = None;
         }
         let ps = postscript_for(&style);
@@ -161,43 +236,31 @@ fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts:
     let read = char_attrs(&char_style(&[], &data, fonts, k));
     // An attribute without an entry can be named too when it reads as the value the style sets.
     // Optical kerning has no value in a sheet: left out, as naming it would set another mode.
-    // The face name itself is not kept when the file is opened; a style that names one sets all of
+    // The face name itself is not kept when the file is opened, only that one is set, and that only next to a Basic
+    // Paragraph that names a face; a style that names one sets all of
     // what the name gives (family, weight and slant, the regular, upright or default-family ones
     // too), as layout takes all three from the named face.
     let set = attrs.iter().filter(|(attr, v)| match attr.as_str() {
-        "postscript_name" => false,
         "kerning" => read.get(*attr) == Some(*v),
         _ => held(attr) || read.get(*attr) == Some(*v),
     });
-    let names_a_face = attrs.get("postscript_name").and_then(|v| v.as_str()).is_some_and(|ps| !ps.is_empty());
-    let face = ["font_family", "weight", "italic"].into_iter().filter(|a| names_a_face && !attrs.contains_key(*a) && read.contains_key(*a));
+    let face = FACE_PARTS.into_iter().filter(|a| names_a_face(attrs) && !attrs.contains_key(*a) && read.contains_key(*a));
     let set = set.map(|(attr, _)| attr.as_str()).chain(face).map(|attr| E::String(attr.into())).collect();
     E::Dict(vec![("Name".into(), E::String(name.into())), ("Parent".into(), E::Int(0)), ("StyleSheetData".into(), data), (SET_ATTRS.into(), E::Array(set))])
 }
 
 /// The named sheet of the paragraph style `def`, whose resolved paragraph attributes are `style` and
 /// whose character attributes are in the character sheet `char_sheet`.
-fn named_para_sheet(def: &ParagraphStyleDef, basic: &ParagraphStyle, style: &ParagraphStyle, char_sheet: usize, k: f32) -> E {
-    let props = paragraph_properties(style, k);
-    let read = para_attrs(&para_style(&[], &props, k));
-    let held = |attr: &str| {
-        matches!(
-            attr,
-            "align" | "first_line_indent_pt" | "start_indent_pt" | "end_indent_pt" | "space_before_pt" | "space_after_pt" | "auto_leading" | "hyphenate"
-        )
-    };
-    // Basic Paragraph is not in the file (#31482): what the style takes from it stays with the style.
-    // A value it would have without Basic Paragraph needs no entry.
-    let changed = diff_attrs(basic, &ParagraphStyle::default());
-    let inherited = changed.keys().filter(|attr| !def.para_attrs.contains_key(*attr));
-    let set = def.para_attrs.iter().filter(|(attr, v)| held(attr) || read.get(*attr) == Some(*v)).map(|(attr, _)| attr);
-    let set = set.chain(inherited.filter(|attr| held(attr))).map(|attr| E::String(attr.clone())).collect();
+fn named_para_sheet(def: &ParagraphStyleDef, style: &ParagraphStyle, char_sheet: usize, k: f32) -> E {
+    let set = def.para_attrs.keys().filter(|a| !not_in_properties(a)).map(|a| E::String(a.clone())).collect();
+    let more = json_dict(def.para_attrs.iter().filter(|(a, _)| not_in_properties(a)));
     E::Dict(vec![
         ("Name".into(), E::String(def.name.clone())),
         ("DefaultStyleSheet".into(), E::Int(char_sheet as i64)),
         ("Parent".into(), E::Int(0)),
-        ("Properties".into(), props),
+        ("Properties".into(), paragraph_properties(style, k)),
         (SET_ATTRS.into(), E::Array(set)),
+        (MORE_ATTRS.into(), more),
     ])
 }
 
@@ -206,7 +269,7 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
     let t = parse_tysh(tysh)?;
     let e = engine_data(&t.text)?;
     let k = k_of(dpi);
-    let res = e.get("ResourceDict").or_else(|| e.get("DocumentResources"))?;
+    let res = resources(&e)?;
     let fonts: Vec<String> = names(res.get("FontSet"));
     let sset = res.get("StyleSheetSet").and_then(E::as_array).unwrap_or(&[]);
     let pset = res.get("ParagraphSheetSet").and_then(E::as_array).unwrap_or(&[]);
@@ -217,7 +280,7 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
     let normal_char = char_style(&[], base_data.unwrap_or(&empty), &fonts, k);
     let base_props = pset.get(normal_p).and_then(|s| s.get("Properties"));
     let normal_para = para_style(&[], base_props.unwrap_or(&empty), k);
-    let mut out = PsdStyleSheets { normal_char, normal_para, ..Default::default() };
+    let mut out = PsdStyleSheets { normal_char, normal_para, basic: basic_attrs(res), ..Default::default() };
     for (i, s) in sset.iter().enumerate() {
         if i == normal_c || s.get(PARAGRAPH_SHEET).is_some() {
             continue;
@@ -237,7 +300,7 @@ pub fn read_style_sheets(tysh: &[u8], dpi: f32) -> Option<PsdStyleSheets> {
         let char_sheet = dss.and_then(|d| sset.get(d));
         let cs = char_sheet.map(|d| char_style(&[base_data], d.get("StyleSheetData").unwrap_or(&empty), &fonts, k));
         out.para_sheets.push((i, name, para_style(&[base_props], props, k), cs));
-        out.para_attrs.push(named_attrs(s, &para_attrs(&para_style(&[], props, k))));
+        out.para_attrs.push(set_para_attrs(s, k));
         out.para_char_attrs.push(char_sheet.and_then(|d| set_attrs(d, &fonts, k)));
     }
     let snames = names(res.get("StyleSheetSet"));
@@ -261,13 +324,24 @@ fn remove_key(d: &mut E, key: &str) {
 
 /// Whether a `TySh` block carries named sheets beyond the normal ones.
 pub fn has_named_sheets(tysh: &[u8]) -> bool {
-    let Some(e) = parse_tysh(tysh).and_then(|t| engine_data(&t.text)) else {
-        return false;
-    };
-    let Some(res) = e.get("ResourceDict") else {
-        return false;
-    };
-    let n = |k: &str| res.get(k).and_then(E::as_array).map_or(0, <[E]>::len);
+    parse_tysh(tysh).and_then(|t| engine_data(&t.text)).is_some_and(|e| names_sheets(resources(&e)))
+}
+
+/// Whether a `TySh` block carries named sheets or says what Basic Paragraph sets.
+pub fn has_styles(tysh: &[u8]) -> bool {
+    parse_tysh(tysh).and_then(|t| engine_data(&t.text)).is_some_and(|e| {
+        let res = resources(&e);
+        names_sheets(res) || res.is_some_and(|r| r.get(BASIC_PARAGRAPH_ATTRS).is_some())
+    })
+}
+
+/// The dictionary of the engine data that holds the style sheets.
+fn resources(engine: &E) -> Option<&E> {
+    engine.get("ResourceDict").or_else(|| engine.get("DocumentResources"))
+}
+
+fn names_sheets(res: Option<&E>) -> bool {
+    let n = |k: &str| res.and_then(|r| r.get(k)).and_then(E::as_array).map_or(0, <[E]>::len);
     n("StyleSheetSet") > 1 || n("ParagraphSheetSet") > 1
 }
 
@@ -311,7 +385,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
                 sset.push(sheet);
             }
             para_char_sheets.push(char_sheet);
-            pset.push(named_para_sheet(d, &styles.resolve_para(None), &p, char_sheet, k));
+            pset.push(named_para_sheet(d, &p, char_sheet, k));
         }
         for (key, _) in crate::psd::OPENTYPE_KEYS {
             let on = |s: &E| s.get("StyleSheetData").and_then(|d| d.get(key)).and_then(E::as_bool) == Some(true);
@@ -325,6 +399,10 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
         rd.set("TheNormalParagraphSheet", E::Int(0));
         let fontset = crate::psd::font_set(&fonts, rd.get("FontSet"));
         rd.set("FontSet", fontset);
+        match basic_entry(&styles.basic) {
+            Some(entry) => rd.set(BASIC_PARAGRAPH_ATTRS, entry),
+            None => remove_key(rd, BASIC_PARAGRAPH_ATTRS),
+        }
     }
     let char_fonts = e.path(&["ResourceDict", "FontSet"]).or_else(|| e.path(&["DocumentResources", "FontSet"])).map(|f| names(Some(f))).unwrap_or_default();
     let char_ix = |id: Option<u32>| id.and_then(|id| styles.character.iter().position(|d| d.id == id)).map(|i| i as i64 + 1);
@@ -405,7 +483,7 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
 mod tests {
     use super::*;
     use photocraft_doc::text::{TextAlign, TextRun};
-    use photocraft_doc::text_styles::CharacterStyleDef;
+    use photocraft_doc::text_styles::{CharacterStyleDef, diff_attrs};
 
     #[test]
     fn a_negative_sheet_index_is_not_a_slot_and_infinite_dpi_uses_72() {
@@ -466,5 +544,15 @@ mod tests {
         assert!(read_style_sheets(&[0u8; 60], 72.0).is_none());
         assert!(!has_named_sheets(b"junk"));
         assert!(write_style_sheets(&[1, 2, 3], &TextLayer::default(), &TextStyles::default(), 72.0).is_none());
+        // Basic Paragraph (#31482): only known attributes with values of their type get in.
+        let set = |items: &[(&str, &str)]| E::Dict(items.iter().map(|(k, v)| (k.to_string(), E::String(v.to_string()))).collect());
+        let read = |entry: E| basic_attrs(&E::Dict(vec![(BASIC_PARAGRAPH_ATTRS.into(), entry)]));
+        assert_eq!(read(E::Int(1)), Some(Default::default()));
+        let (para, chr) = read(E::Dict(vec![
+            ("Paragraph".into(), set(&[("align", "\"Up\""), ("nope", "1"), ("style_sheet", "7"), ("hyphenate", "{")])),
+            ("Character".into(), set(&[("size_pt", "1e300"), ("leading_pt", "1e300"), ("tracking", "\"x\""), ("underline", "true")])),
+        ]))
+        .unwrap();
+        assert_eq!((para.len(), chr.keys().map(String::as_str).collect::<Vec<_>>()), (0, vec!["underline"]));
     }
 }

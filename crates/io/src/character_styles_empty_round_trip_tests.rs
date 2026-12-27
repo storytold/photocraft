@@ -101,7 +101,7 @@ fn a_style_keeps_exactly_the_font_attributes_it_sets() {
         for (name, want) in &styles {
             assert_eq!(attrs(&back, name), *want, "{name} on {basic}");
         }
-        // Basic Paragraph is not in the file; the second save starts from other inherited values.
+        // The second save starts from the text data of the first.
         back = reopened(&back);
         for (name, want) in &styles {
             assert_eq!(attrs(&back, name), *want, "{name} on {basic}, saved again");
