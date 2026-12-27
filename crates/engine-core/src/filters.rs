@@ -396,7 +396,8 @@ pub(crate) fn pixel_layer_filterable(s: &Session) -> std::result::Result<(), Str
 /// journal entries, so a recorded action replays them as two steps. A filter refused right after the rasterize step
 /// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
 /// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
-/// before anything is rasterized.
+/// before anything is rasterized. A filter the document's mode refuses (Solarize in Lab, or a Last
+/// Filter that repeats it) rasterizes nothing and gives the mode's reason, also for a locked layer.
 /// Without the flag, or with `false`, the filter runs as it would, refused on such a layer. `None`
 /// when the call has no `rasterize` param.
 pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, background: bool) -> Option<Result<crate::jobs::Started>> {
@@ -424,6 +425,8 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     // A Filter Gallery that the document's mode or depth refuses (or a Last Filter that repeats it)
     // rasterizes nothing: the dispatch below gives that reason, also for a locked layer.
     let refused = crate::gallery_cmds::mode_refusal(s, id, &crate::channel_cmds::inject_target(s, id, params.clone())).is_some();
+    // Solarize in a Lab document likewise (#30264), whether the call is Solarize or a Last Filter that repeats it; a targeted mask or channel is not refused.
+    let refused = refused || s.lab_refuses_solarize(id, &params);
     let command = if rasterize && !lists && !refused { rasterize_command(s, &params) } else { None };
     // Whether the filter can run on the target layer as it is: the precondition is checked on the
     // layer the call names, not the active one, as the filter itself resolves it.
@@ -577,6 +580,16 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     Ok(false)
 }
 
+/// The history step of a filter that has another name on a layer's own pixels than elsewhere, as in the reference
+/// application (#30460, #31528, #32088, #32198, #30203). On a smart object, a mask or a channel the step keeps the filter's name.
+fn step_on_pixels(id: &str) -> Option<&'static str> {
+    match id {
+        "filter.blurGallery.irisBlur" | "filter.blurGallery.pathBlur" | "filter.blurGallery.spinBlur" | "filter.blurGallery.tiltShift" => Some("Blur Gallery"),
+        "filter.filterGallery" => Some("Filter Gallery"),
+        _ => None,
+    }
+}
+
 pub(crate) const BOX_BLUR_ID: &str = "filter.blur.boxBlur";
 
 /// Refuses Box Blur with `p` (its target filled in) on a pixel layer with nothing on it (#27243). Also run before a
@@ -628,7 +641,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if id == BOX_BLUR_ID {
         box_blur_empty_refusal(s, p)?;
     }
-    let label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
+    let mut label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
@@ -638,6 +651,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     store_run_radius(id, &mut params);
     if requires_pixels(id) {
         empty_layer_refusal(s, p)?;
+    }
+    if let Some(name) = step_on_pixels(id)
+        && colors.is_none()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+    {
+        label = name.to_string();
     }
     let id = id.to_string();
     let p = p.clone();
@@ -751,16 +771,21 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let before = surf.clone();
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
                 let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
+                let apart = opacity_apart(&fp, surf).then_some(selection.as_ref()).flatten();
+                let within = selection.as_ref().filter(|_| apart.is_none());
                 // Monochromatic noise in Lab goes into L alone. Without L among the targets it goes into
                 // the targeted a or b, as in a mode that has no lightness channel (#27284).
                 let lab = surf.format().mode == photocraft_color::ColorMode::Lab;
                 if lab && !colors.contains(0) && matches!(fp, FilterParams::AddNoise { monochromatic: true, .. }) {
-                    let noisy = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, selection.as_ref(), extent)?;
+                    let noisy = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
                     *surf = with_mode(&noisy, photocraft_color::ColorMode::Lab);
                 } else {
-                    *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                    *surf = filter(surf, &fp, area, frame, within, extent)?;
                 }
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
+                if apart.is_some() {
+                    keep_alpha_through(&before, surf, apart, &|| ctx.cancelled())?;
+                }
                 return Ok(fp);
             }
             let content = surf.content_bounds();
@@ -774,9 +799,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer
             // pixel far off the canvas widens the frame but not what it reads.
-            *surf = filter(surf, &fp, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
+            let apart = (before.is_some() && opacity_apart(&fp, surf)).then_some(selection.as_ref()).flatten();
+            *surf = filter(surf, &fp, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))?;
             if let Some(before) = &before {
-                keep_alpha(before, surf, &|| ctx.cancelled())?;
+                keep_alpha_through(before, surf, apart, &|| ctx.cancelled())?;
             }
             if is_background {
                 // A Background can't hold clear pixels: they take the background colour (#31290), mixed with the old pixels
@@ -836,6 +862,11 @@ fn with_mode(surf: &photocraft_raster::Surface, mode: photocraft_color::ColorMod
 /// transparency is locked) a serial pass took about 400 ms that a cancelled job had to sit out
 /// (#6205). `Err(Cancelled)` leaves `new` holding all its tiles, some of them not yet fixed.
 pub(crate) fn keep_alpha(old: &photocraft_raster::Surface, new: &mut photocraft_raster::Surface, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<()> {
+    keep_alpha_through(old, new, None, cancelled)
+}
+
+/// [`keep_alpha`] after a filter that ran without the `selection`: this mixes its colours with the old ones by the coverage.
+fn keep_alpha_through(old: &Surface, new: &mut Surface, selection: Option<&Surface>, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<()> {
     use photocraft_raster::Surface;
     use rayon::prelude::*;
     if old.format() != new.format() || !new.format().alpha {
@@ -868,6 +899,20 @@ pub(crate) fn keep_alpha(old: &photocraft_raster::Surface, new: &mut photocraft_
                     *a = *b;
                 }
             }
+            if let Some(selection) = selection {
+                let (mask, channels) = (selection.read_region(*r), selection.channels().max(1));
+                for ((pn, po), k) in v.chunks_exact_mut(n).zip(o.chunks_exact(n)).zip(mask.iter().step_by(channels)) {
+                    // What is the same before and after, the opacity and other channels, keeps its bits.
+                    let k = k.clamp(0.0, 1.0);
+                    for (new, old) in pn.iter_mut().zip(po) {
+                        if k <= 0.0 || *new == *old {
+                            *new = *old;
+                        } else if k < 1.0 {
+                            *new = old * (1.0 - k) + *new * k;
+                        }
+                    }
+                }
+            }
             s.write_region(*r, &v);
             photocraft_raster::scratch::give(o);
             photocraft_raster::scratch::give(v);
@@ -882,6 +927,12 @@ pub(crate) fn keep_alpha(old: &photocraft_raster::Surface, new: &mut photocraft_
     }
     new.prune();
     Ok(())
+}
+
+/// Whether the old opacity has to be back before a soft selection mixes the colours. Maximum makes an edge transparent, and
+/// a colour counts as much as its opacity in the mix, so the locked edge would keep its old colour (#30771).
+fn opacity_apart(filter: &FilterParams, surface: &Surface) -> bool {
+    matches!(filter, FilterParams::Minimum { .. } | FilterParams::Maximum { .. }) && surface.format().alpha
 }
 
 macro_rules! filter_cmd {
