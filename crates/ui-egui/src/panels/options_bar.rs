@@ -30,6 +30,9 @@ use paint::PaintMode;
 pub(crate) mod fill;
 mod navigate;
 mod paint;
+mod popup_focus;
+pub(crate) use popup_focus::editor_asked as popup_focus_editor_asked;
+pub(crate) use popup_focus::hand_back as hand_back_popup_focus;
 pub(crate) mod selection;
 mod tool_preset_picker;
 pub(crate) use tool_preset_picker::raw_keys as tool_preset_picker_keys;
@@ -216,6 +219,7 @@ fn right_end(ui: &mut egui::Ui, searching: bool, switchable: bool, workspaces: &
     // One button with its arrow: a press on either opens the menu.
     let tip = tl!("Choose a Workspace");
     let switcher = IconButton::new(IconId::new("app_window")).label(tip.to_owned()).tooltip(tip).popup(PopupKind::Menu).popup_mark(PopupMark::Menu).show(ui);
+    popup_focus::Opener::Workspace.note(&switcher.response);
     if let Some(pick) = Menu::new(tip.to_owned()).opened_by(&switcher.response, Trigger::Press).align(Align::End).pick(ui, workspaces).picked {
         send(RightEnd::Workspace(pick));
     }
@@ -486,6 +490,7 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
             .enabled(!props.greyed && !props.repositioning)
             .preset_picker(props.picker.open())
             .show(ui);
+        popup_focus::Opener::Tool.note(&tool.response);
         if props.repositioning {
             return;
         }

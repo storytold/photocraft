@@ -4,6 +4,7 @@ mod adversarial_native;
 mod ext;
 mod mosaic;
 mod selection_mix;
+mod trace_contour_edge_sides;
 
 #[test]
 fn relight_admission_tracks_the_document_dependent_working_set() {
@@ -41,6 +42,22 @@ fn shape_blur_admission_counts_prefix_sums_and_the_retained_kernel() {
     assert_eq!(working_bytes(&custom, area, area, 4), working_bytes(&plain, area, area, 4) + kernel);
     // Unresolved, it holds no kernel yet.
     assert_eq!(working_bytes(&FilterParams::CustomShapeBlur { radius, kernel: None }, area, area, 4), working_bytes(&plain, area, area, 4));
+}
+
+/// Lens Flare holds four RGB light buffers of its tile beside the windows, even on a one-channel surface.
+#[test]
+fn lens_flare_admission_counts_its_four_light_buffers() {
+    let area = Rect::new(0, 0, 256, 256);
+    let flare = FilterParams::LensFlare { brightness: 230.0, center_x: 0.3, center_y: 0.3, lens: LensType::Zoom };
+    // Another filter with the same halo, for the windows alone.
+    let plain = FilterParams::Fibers { variance: 16.0, strength: 4.0, seed: 1, foreground: [0.0, 0.0, 0.0, 1.0], background: [1.0; 4] };
+    assert!(matches!((plain.halo_for(area), flare.halo_for(area)), (Halo::Radius(0), Halo::Radius(0))));
+    assert_eq!(working_bytes(&flare, area, area, 1), working_bytes(&plain, area, area, 1) + 256 * 256 * 48);
+    // Four tiles on two workers: each worker holds its own four buffers.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("thread pool");
+    let wide = Rect::new(0, 0, 512, 512);
+    let (with, without) = pool.install(|| (working_bytes(&flare, wide, wide, 1), working_bytes(&plain, wide, wide, 1)));
+    assert_eq!(with, without + 2 * 256 * 256 * 48);
 }
 
 /// Only as many workers as there are tiles hold a tile's windows at once: a 24 MP Shape Blur

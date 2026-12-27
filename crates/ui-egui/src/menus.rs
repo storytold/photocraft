@@ -245,6 +245,9 @@ mod smart_objects_separator_tests;
 mod view_show_extras_dash_tests;
 
 #[cfg(test)]
+mod type_opentype_mixed_mark_tests;
+
+#[cfg(test)]
 mod view_show_guides_dash_tests;
 
 #[cfg(test)]
@@ -286,6 +289,9 @@ mod bar_mnemonic_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
+
+#[cfg(test)]
+mod rasterize_shape_multi_selection_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_zoom_in_maximum_tests;

@@ -23,7 +23,7 @@ fn the_edit_menu_row_pastes_the_copied_style_onto_the_selection() {
     };
     let mut style = text(&app).char_runs()[0].style.clone();
     style.underline = true;
-    let copied = StyledTextClipboard { text: "Hi".into(), runs: vec![(2, style)], character_styles: Vec::new() };
+    let copied = StyledTextClipboard { text: "Hi".into(), runs: vec![(2, style)], character_styles: Vec::new(), paragraph: None };
     app.ui.styled_text_clipboard = Some(copied.clone());
     assert!(!enabled(&app), "a type layer is active and styled text copied, but no type is edited");
 
@@ -60,7 +60,7 @@ fn a_type_mask_edit_leaves_the_text_alone() {
         _ => panic!("the layer stays type"),
     };
     style.underline = true;
-    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "Hi".into(), runs: vec![(2, style)], character_styles: Vec::new() });
+    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "Hi".into(), runs: vec![(2, style)], character_styles: Vec::new(), paragraph: None });
     crate::menus::invoke(&mut app, &ctx, "type.editText", json!({})).unwrap();
     let edit = app.ui.text_edit.as_mut().unwrap();
     (edit.anchor, edit.caret, edit.mask) = (0, 5, true);
