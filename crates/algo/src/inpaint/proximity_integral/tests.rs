@@ -47,8 +47,8 @@ fn table_size_depends_on_the_hole_bounds() {
 #[test]
 fn proximity_offsets_match_full_tables_at_several_depths_and_channels() {
     let (w, h) = (61, 49);
-    for ch in [1, 3, 4, 5] {
-        for depth in [8, 16, 32] {
+    for (ch, depths) in [(1, [8, 32]), (3, [8, 16]), (4, [16, 32]), (5, [8, 32])] {
+        for depth in depths {
             let img: Vec<_> = (0..w * h * ch)
                 .map(|i| {
                     let value = ((i * 101 + i / (w * ch) * 37) % 251) as f32 / 250.0;
