@@ -11,7 +11,7 @@ use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
     TySh, UnicodeString, dnum, ed, engine_data, enum_value, enumv, parse_tysh, write_tysh,
 };
-use photocraft_doc::text::{DynamicLayout, DynamicText, TextRun};
+use photocraft_doc::text::{DynamicLayout, DynamicText};
 
 /// A fill colour as EngineData and `Txt2` store it: the colour type (0 gray, 1 RGB, 2 CMYK) and
 /// its values, alpha first.
@@ -1140,29 +1140,15 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     build_txt2_counting(objects, previous, dpi).map(|(block, _)| block)
 }
 
-/// Writes the font list that grew into the block `outer`. Creates `/0/1` only in a PhotoCraft-native block (`seed_empty`);
-/// otherwise leaves the file's `/0` alone (#2374).
-fn store_fonts(outer: &mut E, fonts: Vec<E>, seed_empty: bool) {
-    if let Some(doc @ E::Dict(_)) = outer.get_mut("0") {
-        match doc.get_mut("1") {
-            Some(list @ E::Dict(_)) => list.set("0", E::Array(fonts)),
-            _ if seed_empty => {
-                doc.set("1", E::Dict(vec![("0".into(), E::Array(fonts))]));
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Gives each empty slot of a PhotoCraft-native block the object of an empty text in `style`, one the block's layers use. It is the slot of a deleted layer,
+/// Gives each empty slot of a PhotoCraft-native block the object of an empty text. It is the slot of a deleted layer,
 /// whose number no layer has now, and the reference can refuse a block with an empty slot (#29964). More than
 /// [`MAX_FILLED_SLOTS`] of them are a crafted file's, and stay empty.
-fn fill_empty_slots(slots: &mut [E], style: CharStyle, fonts: &mut Vec<E>, dpi: f32) -> Result<(), Txt2Error> {
+fn fill_empty_slots(slots: &mut [E], native: bool, fonts: &mut Vec<E>, dpi: f32) -> Result<(), Txt2Error> {
     let empty = |slot: &E| matches!(slot, E::Dict(items) if items.is_empty());
-    if slots.iter().filter(|s| empty(s)).count() > MAX_FILLED_SLOTS {
+    if !native || slots.iter().filter(|s| empty(s)).count() > MAX_FILLED_SLOTS {
         return Ok(());
     }
-    let blank = TextLayer { runs: vec![TextRun { len: 0, style }], ..Default::default() };
+    let blank = TextLayer::default();
     for (at, slot) in slots.iter_mut().enumerate().filter(|(_, s)| empty(s)) {
         let mut object = fresh_text_object(at, "\r", &blank, dpi);
         if let (Some(model), Some(runs)) = (object.get_mut("0"), txt2_style_runs(&blank, &minimal_txt2_style_run(), fonts, dpi, true)?) {
@@ -1361,10 +1347,7 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
             *slot = object;
         }
     }
-    if native {
-        let style = objects.first().and_then(|(_, layer)| layer.char_runs().into_iter().next()).map(|run| run.style).unwrap_or_default();
-        fill_empty_slots(&mut slots, style, &mut fonts, dpi)?;
-    }
+    fill_empty_slots(&mut slots, native, &mut fonts, dpi)?;
     // The outer dictionary keeps whatever the block held (`/98` version, block extras, …), and
     // `/1` whatever it holds beside the text objects. A PhotoCraft-native block gets a frame list
     // (`/0 /8 /0`) so each object's view can name a frame (#10308, #7698); a file's block is never
@@ -1403,8 +1386,18 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
             }
         }
     }
-    if fonts.len() != fonts_before {
-        store_fonts(&mut outer, fonts, seed_empty);
+    // Write the font list whenever it grew. Create `/0/1` only in a PhotoCraft-native block;
+    // otherwise leave the file's `/0` alone (#2374).
+    if fonts.len() != fonts_before
+        && let Some(doc @ E::Dict(_)) = outer.get_mut("0")
+    {
+        match doc.get_mut("1") {
+            Some(list @ E::Dict(_)) => list.set("0", E::Array(fonts)),
+            _ if seed_empty => {
+                doc.set("1", E::Dict(vec![("0".into(), E::Array(fonts))]));
+            }
+            _ => {}
+        }
     }
     line_sets.store(&mut outer);
     if native && let Some(doc @ E::Dict(_)) = outer.get_mut("0") {
