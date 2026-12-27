@@ -23,7 +23,7 @@ use craft::font_manager::picker::FontPicker;
 use craft::text::ui::character::{CharacterChange, CharacterWords};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
-use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
+use craft::ui::canvas_controls::{TaskBar, TaskBarCx, TaskBarHang};
 use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, LabelScheme, PopupKind, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::display::Divider;
@@ -72,7 +72,8 @@ pub fn eligible(app: &PhotocraftApp) -> bool {
 }
 
 /// Screen rect that anchors the bar: type layer `layer`'s bounding box in document coordinates.
-/// For box text, uses the box's four corners; for point text, unions all line extents.
+/// For box text, uses the box's four corners; for area text, the bounds of its Type Path; for point text, unions all
+/// line extents.
 fn text_anchor(app: &mut PhotocraftApp, layer: u64) -> Option<[Point; 4]> {
     use photocraft_doc::text::TextShape;
 
@@ -84,7 +85,23 @@ fn text_anchor(app: &mut PhotocraftApp, layer: u64) -> Option<[Point; 4]> {
         Point::new(p.x, p.y)
     };
 
-    let shape = app.session.active().and_then(|s| super::text_layer(&s.doc, id).map(|t| t.shape.clone()));
+    let (shape, vertical) = app
+        .session
+        .active()
+        .and_then(|s| super::text_layer(&s.doc, id).map(|t| (t.shape.clone(), t.orientation == photocraft_doc::text::Orientation::Vertical)))
+        .unzip();
+    let vertical = vertical.unwrap_or(false);
+    // Area text hangs the bar from the bounds of its Type Path, as a box does: the laid-out lines can end well above the
+    // path's lower anchors, which Direct Selection must still reach. A path that layout does not accept as an area (no
+    // closed subpath, no extent, a point beyond the coordinate limit) lays out as point text, so it, like a path with no
+    // usable bounds, falls back to the lines.
+    if let Some(TextShape::Area { path }) = &shape
+        && photocraft_text::area::AreaShape::new(path, vertical).is_some()
+        && let Some((x0, y0, x1, y1)) = photocraft_text::area::path_bounds(path)
+    {
+        let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(|v| v as f32);
+        return Some([to_doc(x0, y0), to_doc(x1, y0), to_doc(x1, y1), to_doc(x0, y1)]);
+    }
 
     match shape {
         Some(TextShape::Box { x, y, width, height }) => Some([to_doc(x, y), to_doc(x + width, y), to_doc(x + width, y + height), to_doc(x, y + height)]),
@@ -127,6 +144,10 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let mut place = app.ui.panels.task_bar;
     let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place))
         .side(Side::Below, Align::Start)
+        // About as far down as the reference application's bar, which leaves room under the box for a press that turns
+        // it (#33075). The turning zone reaches further (`MOVE_REACH_PT`), so a press below the bar's top edge and within
+        // its width is the bar's: the bar is the zone's lower limit.
+        .hang_gap(TaskBarHang::ClearOfHandles)
         .leading_more_action(label(tl!("More Properties")))
         .show(ui, area, |ui, cx| {
             contents(app, ui, cx, layer);

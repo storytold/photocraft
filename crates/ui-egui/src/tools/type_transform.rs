@@ -1,7 +1,7 @@
 //! Ctrl/Cmd while typing: an oriented frame and a temporary affine drag, without ending typing.
 //! The framework's transform session and overlay do the box; this module holds Type's rules for them (no
-//! distort, legacy scaling, the move zone just outside the text) and hands the result to `type.edit` on
-//! release.
+//! distort, legacy scaling, the zone just outside the text that moves it or turns its box) and hands the
+//! result to `type.edit` on release.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -24,7 +24,9 @@ const PREVIEW_BASE: u64 = 1 << 37;
 /// How far outside the text being typed a plain press moves it, as the Move tool (#5956), in
 /// screen points. Photoshop 2025, measured at 100 %: a drag from 35 pt off the glyphs moved the
 /// text without ending typing, one from 48 pt committed it instead. Kept under 40 pt, so a press
-/// 40 pt outside a paragraph box still commits the text (#7606).
+/// 40 pt outside a paragraph box still commits the text (#7606). Beside a paragraph box the same press turns the box
+/// instead (#33075); measured at 15 and 20 pt, how much further out it still turns is not. Below a box the task bar
+/// hangs about 30 pt down and takes the presses within its width, so there the turning zone ends at the bar's top edge.
 pub(crate) const MOVE_REACH_PT: f64 = 38.0;
 /// How far outside the text's sides a press with ⌘ held rotates it, in screen points; further out the press does
 /// nothing (production `ROTATE_PX`, type_transform.rs:213-216, 310-318).
@@ -61,14 +63,44 @@ pub(crate) fn visible(app: &PhotocraftApp, mods: Mods) -> bool {
     app.ui.tool.is_type() && app.ui.text_edit.is_some() && (mods.cmd || active(app))
 }
 
-/// Whether the whole box takes the pointer, above the editor, rather than only its move reach, below it. A capture
-/// keeps the box it began on to its release, whatever modifiers change during it; otherwise ⌘ held picks the whole
-/// box.
+/// Whether the whole box takes the pointer, rather than only its reach just outside the text. A capture keeps the box it
+/// began on to its release, whatever modifiers change during it; otherwise ⌘ held picks the whole box.
 pub(crate) fn whole_box(app: &PhotocraftApp, mods: Mods) -> bool {
     match &app.ui.type_transform {
         Some(t) => !t.from_reach,
         None => mods.cmd,
     }
+}
+
+/// Where in the stack of the edit's controls the transform box stands ([`show`] is called once at each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Under the text editor: the reach just outside the text, so a press on the text is the editor's. A warped
+    /// paragraph box's too.
+    UnderEditor,
+    /// Over the editor and under the frame's handles: the reach that turns a paragraph box. The editor takes presses in
+    /// the upright bounds of a turned box, which reach past its sides.
+    OverEditor,
+    /// Over everything: the whole box.
+    Top,
+}
+
+/// Whether the edited text `id` is a paragraph box, which a press just outside turns; other text moves.
+fn turns(app: &PhotocraftApp, id: LayerId) -> bool {
+    crate::type_tool::box_shape(app, id).is_some()
+}
+
+/// Where the box stands now; `None` with no text edit.
+fn place(app: &mut PhotocraftApp, mods: Mods) -> Option<Place> {
+    let id = LayerId(app.ui.text_edit.as_ref()?.layer);
+    if whole_box(app, mods) {
+        return Some(Place::Top);
+    }
+    // Warp Text can bend glyphs out of the box, where a press is still the editor's (#9701). A stored warp that bends
+    // nothing (no bend and no distortion) is not one: the renderer draws it as absent.
+    let (layout, _, _) = crate::type_tool::layout(app, id)?;
+    let warped = photocraft_text::render::layout_warp(&layout, crate::type_tool::text_layer(&app.session.active()?.doc, id)?.warp.as_ref()).is_some();
+    Some(if turns(app, id) && !warped { Place::OverEditor } else { Place::UnderEditor })
 }
 
 /// The canvas view of the pass the control is shown in; `None` outside a canvas.
@@ -275,14 +307,22 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
     let _ = t.session.commit();
     cancel_drag(app);
     let pivot = t.session.pivot();
-    app.ui.type_transform_pivot = Some([pivot.x, pivot.y]);
+    if !t.from_reach {
+        app.ui.type_transform_pivot = Some([pivot.x, pivot.y]);
+    }
     let Some(transform) = affine(&t) else { return };
     // A move rounds the text's offset to whole pixels (#11829); the reference point goes with the text, not the box.
     let r = t.session.rect();
     let corner = transform.apply(Point::new(r.x0, r.y0));
     let [a, ..] = t.session.quad();
     let pivot = [pivot.x + corner.x - a.x, pivot.y + corner.y - a.y];
-    if pivot.iter().all(|v| v.is_finite()) {
+    if t.from_reach {
+        // The reach has no reference point of its own: one the user placed earlier goes with the text.
+        app.ui.type_transform_pivot = app.ui.type_transform_pivot.and_then(|[x, y]| {
+            let p = transform.apply(t.original.inverse()?.apply(Point::new(x, y)));
+            (p.x.is_finite() && p.y.is_finite()).then_some([p.x, p.y])
+        });
+    } else if pivot.iter().all(|v| v.is_finite()) {
         app.ui.type_transform_pivot = Some(pivot);
     }
     // Pivot-only and out-and-back gestures leave no history entry, even in an untouched session. The pointer reaches
@@ -322,15 +362,15 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
 }
 
 /// The transform box of the open edit, over the canvas `canvas`. With ⌘ held, or while a capture begun so runs, the
-/// whole box takes the pointer; otherwise only its move reach does, so a plain press just outside the text moves it
-/// without ending typing (#5956), and every other press is the editor's or the tool's. A press the box holds starts
-/// the capture at once, before any movement; the capture ends with the press. A pass applies only the box's own events
-/// of its own input: a second pass of a frame gets none, so a drag is never applied twice.
+/// whole box takes the pointer; otherwise only its reach just outside the text does, so a plain press there turns a
+/// paragraph box about its centre (#33075) or moves other text (#5956) without ending typing, and every other press is
+/// the editor's or the tool's. A press the box holds starts the capture at once, before any movement; the capture ends
+/// with the press. A pass applies only the box's own events of its own input: a second pass of a frame gets none, so a
+/// drag is never applied twice.
 ///
-/// Called twice per pass: with `drawn` false before the text editor (the move reach sits under it, so a press on the
-/// text is the editor's) and with `drawn` true after it (the whole box is above the editor). Each call does its own
-/// half; both show the one box, under one id, so a press it holds carries over.
-pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, drawn: bool) {
+/// Called once per pass at each [`Place`]; only the call at the box's place shows it. All show the one box, under one
+/// id, so a press it holds carries over.
+pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, at: Place) {
     cancel_stale(app);
     if !app.ui.tool.is_type() || app.ui.text_edit.is_none() {
         return;
@@ -338,10 +378,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let ctx = ui.ctx().clone();
     let mods = craft::ui::runtime::pointer::mods(&ctx);
     let press = craft::ui::runtime::pointer::press_state(&ctx).press;
-    if whole_box(app, mods) != drawn {
+    if place(app, mods) != Some(at) {
         return;
     }
-    let Some(frame) = frame(app) else { return };
+    let drawn = at == Place::Top;
+    let Some(mut frame) = frame(app) else { return };
+    let turning = !drawn && turns(app, frame.layer);
+    if turning && app.ui.type_transform.is_none() {
+        // About the box's centre, wherever an earlier transform left the reference point.
+        let quad = frame.state.quad;
+        frame.state = BoxState::new(quad, quad[0].midpoint(quad[2]));
+    }
     let spare;
     let session = match &app.ui.type_transform {
         Some(t) => &t.session,
@@ -351,10 +398,15 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         }
     };
     let settings = settings();
-    let reach = if drawn { TransformReach::Box } else { TransformReach::MoveOnly { points: MOVE_REACH_PT as f32 } };
+    let points = MOVE_REACH_PT as f32;
+    let (reach, zone) = match (drawn, turning) {
+        (true, _) => (TransformReach::Box, ROTATE_REACH_PT),
+        (false, true) => (TransformReach::rotate_only(points), points),
+        (false, false) => (TransformReach::MoveOnly { points }, ROTATE_REACH_PT),
+    };
     let out = TransformOverlay::new(Label::from(&*tl!("Type transform")), session, &settings)
         .reach(reach)
-        .rotate_zone(RotateZone::border(ROTATE_REACH_PT))
+        .rotate_zone(RotateZone::border(zone))
         .mods(Some(mods))
         .id_salt("type transform")
         .show_at(ui, canvas);

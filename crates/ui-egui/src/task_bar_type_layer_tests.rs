@@ -116,8 +116,47 @@ fn bar_shows_for_a_selected_type_layer_left_aligned_under_its_bounds() {
     let rect = bar(&mut h).expect("ui.inspect reports the bar");
     let layer = layer_on_screen(&mut h, id);
     assert!(rect[1] > layer[3], "below the layer: bar top {} vs layer bottom {}", rect[1], layer[3]);
+    // The turning zone reaches 38 points out, further than the bar hangs (about 30 points). The two overlap: a press
+    // from the bar's top edge down to 38 points, within the bar's width, is the bar's and does not turn the box. The
+    // bar is the zone's lower limit; this checks only that the band of presses measured to turn it (15 to 20 points) is clear.
+    assert!(rect[1] - layer[3] > 20.0, "clear of the presses that turn an edited paragraph box (#33075): {}", rect[1] - layer[3]);
     assert!(rect[1] - layer[3] < 40.0, "close under the layer: {}", rect[1] - layer[3]);
     assert!((rect[0] - layer[0]).abs() < 1.0, "left-aligned with the layer: bar left {} vs layer left {}", rect[0], layer[0]);
+}
+
+/// Area text hangs the bar from its path's bounds, but a path that encloses nothing (a saved document can hold one) lays
+/// out as point text, so its bar stays with the text.
+#[test]
+fn an_area_path_that_encloses_nothing_keeps_the_bar_with_the_text() {
+    use photocraft_doc::text::TextShape;
+    use photocraft_doc::vector::{Path, Subpath};
+
+    let (mut h, id) = harness(Tool::Move);
+    // The anchor's corners in document pixels: `[left, top, right, bottom]`.
+    let anchor = |h: &mut AppHarness| {
+        let c = super::super::text_anchor(h.state_mut(), id.0).expect("the type layer has bounds");
+        [c[0].x, c[0].y, c[2].x, c[2].y]
+    };
+    let set = |h: &mut AppHarness, path: Path| {
+        h.state_mut()
+            .session
+            .edit("area", |doc, _| {
+                if let photocraft_doc::LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content {
+                    t.shape = TextShape::Area { path };
+                }
+                Ok(())
+            })
+            .unwrap();
+        h.run_steps(3);
+    };
+    // An open path far from the text: nothing is enclosed, so the lines are the anchor.
+    set(&mut h, Path::new(vec![Subpath::polyline(&[(300.0, 200.0), (380.0, 280.0), (300.0, 280.0)])]));
+    let open = anchor(&mut h);
+    assert!(open[2] < 300.0 && open[3] < 200.0, "the lines of the text, not the open path: {open:?}");
+    // A closed path with a height and a width is the anchor.
+    set(&mut h, Path::new(vec![Subpath::polygon(&[(300.0, 200.0), (380.0, 200.0), (380.0, 280.0), (300.0, 280.0)])]));
+    let closed = anchor(&mut h);
+    assert_eq!(closed, [300.0, 200.0, 380.0, 280.0], "the path's bounds");
 }
 
 #[test]
