@@ -249,6 +249,23 @@ fn a_slipped_click_makes_no_frame() {
     }
 }
 
+/// A view that scrolls under a nearly still pointer draws the frame on: it is no slipped click.
+#[test]
+fn a_view_scrolled_under_the_held_pointer_draws_a_frame() {
+    let mut app = app();
+    crate::canvas::testing::shown(&mut app);
+    let m = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 200., y: 150., pressure: 1. }, m);
+    tool_event(&mut app, ToolEvent::Move { x: 202., y: 152., pressure: 1. }, m);
+    let v = &mut app.ui.views[0];
+    v.center = [v.center[0] + 40., v.center[1] + 30.];
+    v.clear_pending();
+    crate::canvas::testing::shown(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, m);
+    let size = selected(&app).map(|l| l.frame.as_ref().unwrap().transform.m[0]);
+    assert!(size.is_some_and(|w| w > 20.), "{size:?}");
+}
+
 /// Dragging the Frame-target box's bottom-right corner resizes the frame as one step and creates no layer.
 #[test]
 fn markers_survive_release_and_handles_resize_the_frame_without_creating_another() {
