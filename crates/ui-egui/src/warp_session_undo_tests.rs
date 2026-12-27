@@ -165,7 +165,16 @@ fn an_unfinished_pen_path_does_not_take_undo_from_an_open_warp() {
 
 #[test]
 fn toggle_last_state_and_history_steps_are_refused_while_a_warp_is_open() {
-    const MOVES: [&str; 5] = ["edit.toggleLastState", "history.stepBackward", "history.stepForward", "history.selectState", "history.selectSnapshot"];
+    const MOVES: [&str; 8] = [
+        "edit.toggleLastState",
+        "history.stepBackward",
+        "history.stepForward",
+        "history.selectState",
+        "history.selectSnapshot",
+        "history.deleteState",
+        "history.undo",
+        "history.redo",
+    ];
     for command in ["edit.puppetWarp", "edit.perspectiveWarp"] {
         let mut h = harness();
         ui_call(&mut h, command, json!({}));

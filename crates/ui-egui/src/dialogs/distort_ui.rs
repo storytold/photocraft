@@ -384,10 +384,21 @@ pub(crate) fn session_history(app: &PhotocraftApp) -> Option<(bool, bool)> {
     app.distort.perspective.as_ref().filter(|p| on_doc(app, p.document)).map(|p| (p.warp.can_undo(), p.warp.can_redo()))
 }
 
-/// The commands that move the document's History to another state: while a warp is open they are refused, so the
-/// document never changes behind the session's preview.
+/// The commands that move the document to another History state (Delete State returns it to the state before the
+/// deleted one; `history.undo` and `history.redo` are the History aliases of Undo and Redo): while a warp is open
+/// they are refused, so the document never changes behind the session's preview.
 fn moves_history(id: &str) -> bool {
-    matches!(id, "edit.toggleLastState" | "history.stepBackward" | "history.stepForward" | "history.selectState" | "history.selectSnapshot")
+    matches!(
+        id,
+        "edit.toggleLastState"
+            | "history.stepBackward"
+            | "history.stepForward"
+            | "history.selectState"
+            | "history.selectSnapshot"
+            | "history.deleteState"
+            | "history.undo"
+            | "history.redo"
+    )
 }
 
 /// Edit > Undo and Redo while a warp is open follow the session's own steps; Toggle Last State and the History
@@ -404,8 +415,8 @@ pub(crate) fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 
 /// Takes Undo and Redo for the open warp, for every caller (menus, shortcuts, the control channel): the document
 /// history never moves behind the session, also when the session has nothing left to step (#31125, #31070). Toggle
-/// Last State and the History moves (Step Backward/Forward, a state or snapshot) are refused while a warp is open on
-/// the active document, as Free Transform and Crop refuse them.
+/// Last State and the History moves (Step Backward/Forward, a state or snapshot, Delete State, `history.undo` and
+/// `history.redo`) are refused while a warp is open on the active document, as Free Transform and Crop refuse them.
 pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
     let forward = match id {
         "edit.undo" => false,
