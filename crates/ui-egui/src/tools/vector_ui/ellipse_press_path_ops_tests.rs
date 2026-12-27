@@ -3,6 +3,7 @@
 //! through the options bar is "Add Shape".
 //! The unmeasured presses are `rectangle_press_path_ops_tests`'s, for every shape.
 
+use craft::draw::ui::VectorMode;
 use egui::Modifiers;
 use photocraft_doc::{
     LayerContent, ShapeLayer,
@@ -74,7 +75,8 @@ fn the_press_modifiers_add_to_the_active_ellipse_for_one_drag() {
     for (mods, later, from, to, want) in [
         (shift, shift, [450.0, 100.0], [550.0, 180.0], [450.0, 100.0, 530.0, 180.0]),
         (alt, Modifiers::NONE, [450.0, 250.0], [550.0, 330.0], [450.0, 250.0, 550.0, 330.0]),
-        (shift | alt, shift | alt, [450.0, 250.0], [550.0, 330.0], [370.0, 170.0, 530.0, 330.0]),
+        // Starts inside the ellipse just added, clear of its box's handles (#34018): a press on one resizes it.
+        (shift | alt, shift | alt, [480.0, 270.0], [580.0, 350.0], [400.0, 190.0, 560.0, 350.0]),
     ] {
         let history = counts(&app).1;
         drag(&mut app, from, to, mods, later);
@@ -94,6 +96,30 @@ fn the_press_modifiers_add_to_the_active_ellipse_for_one_drag() {
     assert_eq!(ops, [&from_the_presses[..], &from_the_options_bar[..]].concat());
 }
 
+/// #33970: Shift joins neither a hidden nor a fully locked layer; the Ellipse and Line tools, which
+/// take separate press paths, make a new layer above it.
+#[test]
+fn shift_press_over_a_locked_or_hidden_shape_makes_a_new_layer() {
+    for (tool, name) in [(Tool::EllipseShape, "Ellipse 2"), (Tool::Line, "Line 1")] {
+        for (command, params) in [("layer.lockLayers", json!({"all": true})), ("layer.hideLayers", json!({}))] {
+            let mut app = app();
+            app.run(command, params).unwrap();
+            app.ui.tool = tool;
+            let target = app.session.active().unwrap().active_layer.unwrap();
+            let (layers, history) = counts(&app);
+            drag(&mut app, [450.0, 100.0], [550.0, 200.0], Modifiers::SHIFT, Modifiers::SHIFT);
+            assert_eq!(counts(&app), (layers + 1, history + 1), "{name} {command}");
+            assert_eq!(active(&app).0, name);
+            let state = app.session.active().unwrap();
+            let LayerContent::Shape(old) = &state.doc.layer(target).unwrap().content else { panic!("shape layer") };
+            assert_eq!(old.path.subpaths.len(), 1, "{name}: {command} leaves the old layer as it was");
+            let new = state.active_layer.unwrap();
+            assert!(state.doc.layer(new).unwrap().visible, "{name} {command}");
+            assert_eq!(state.doc.path_of(new).unwrap()[0], state.doc.path_of(target).unwrap()[0] + 1, "just above the old layer");
+        }
+    }
+}
+
 #[test]
 fn late_modifiers_keep_new_layer_and_live_shape_constraints() {
     let (rest, expected) = (Modifiers::SHIFT, [450.0, 250.0, 530.0, 330.0]);
@@ -111,4 +137,27 @@ fn late_modifiers_keep_new_layer_and_live_shape_constraints() {
     let original = state.doc.layers.iter().find(|layer| layer.name == "Ellipse 1").unwrap();
     let LayerContent::Shape(original) = &original.content else { panic!("original shape") };
     assert_eq!(original.path, before);
+}
+
+/// #33961: in Path mode Shift or Alt at the press picks the Work Path component's operation.
+#[test]
+fn path_mode_presses_choose_the_work_path_operation() {
+    for tool in [Tool::EllipseShape, Tool::Line] {
+        let mut app = app();
+        app.ui.tool = tool;
+        app.ui.tool_options.shape_mode = VectorMode::Path;
+        // The first component combines whatever the press asks for; modifiers held only later do not count.
+        // Each drag starts on its own spot: a press on a handle of the Ellipse tool's box resizes the last one (#34025).
+        for (from, press, rest) in [
+            ([200.0, 180.0], Modifiers::ALT, Modifiers::ALT),
+            ([450.0, 180.0], Modifiers::ALT, Modifiers::NONE),
+            ([200.0, 450.0], Modifiers::SHIFT, Modifiers::ALT),
+            ([450.0, 450.0], Modifiers::NONE, Modifiers::SHIFT),
+        ] {
+            drag(&mut app, from, [from[0] + 80.0, from[1] + 80.0], press, rest);
+        }
+        let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
+        let ops: Vec<PathOp> = path.subpaths.iter().map(|sub| sub.op).collect();
+        assert_eq!(ops, [PathOp::Combine, PathOp::Subtract, PathOp::Combine, PathOp::Exclude], "{tool:?}");
+    }
 }

@@ -135,10 +135,12 @@ fn the_first_page_places_the_four_controls_and_shows_them_whole() {
     let last = rect(Role::CheckBox, ROMAN);
     let below = [tracking, rect(Role::ComboBox, "Case"), rect(Role::ComboBox, "Position"), rect(Role::CheckBox, "Strikethrough"), last];
     assert!(below.windows(2).all(|pair| pair[1].top() >= pair[0].bottom()), "{below:?}");
-    let others = h.query_all_by_role(Role::CheckBox).filter(|n| !n.accesskit_node().label().is_some_and(|l| l.contains(ROMAN)));
+    let others = h.query_all_by_role(Role::CheckBox).filter(|n| !n.accesskit_node().label().is_some_and(|l| l.contains(ROMAN) || l == "Preview"));
     assert!(others.into_iter().all(|n| n.rect().bottom() <= last.top()), "Roman alignment is the last row");
     let dialog = h.query_all_by_role(Role::Dialog).next().expect("the dialog").rect();
     assert!(dialog.contains_rect(rect(Role::CheckBox, ROMAN)), "the page fits its dialog: {dialog}");
+    let preview = rect(Role::CheckBox, "Preview");
+    assert!(last.bottom() <= preview.top() && dialog.contains_rect(preview), "the page ends above Preview: {last} {preview} {dialog}");
 }
 
 #[test]

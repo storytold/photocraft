@@ -185,8 +185,8 @@ pub(crate) mod params {
             footer: Some(crate::dialogs::convert_tool_presets_dialog::footer),
             ..ParamFamily::new(crate::dialogs::convert_tool_presets_dialog::owns, crate::dialogs::convert_tool_presets_dialog::run_ok)
         },
-        ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
-        ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
+        ParamFamily { check: Some(equalize_ui::check), cancel: Some(equalize_ui::cancel), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
+        ParamFamily { check: Some(paragraph_text_size::check), ..ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run) },
         ParamFamily {
             check: Some(crate::transform_tool::check_custom_grid),
             ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)
@@ -454,7 +454,11 @@ pub(crate) mod params {
             if key == image_processor_ui::COMMAND {
                 app.forget_image_processor_source_folder(id);
             }
-            app.framework.captured.remove(&key);
+            // An OK that went on with an Action can have opened the next step's dialog under the same key: that one keeps
+            // the state it was opened with.
+            if !app.framework.dialogs.stack().contains(id) {
+                app.framework.captured.remove(&key);
+            }
         }
         answer_held(app);
         answer_requests(app, ctx);
@@ -536,13 +540,28 @@ pub(crate) mod params {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
             }
+            // Paragraph Text Size words its fields' alerts itself, invalid entries included (#29450).
+            if key.as_deref().is_some_and(paragraph_text_size::owns)
+                && let Some(alert) = paragraph_text_size::take_alert(ctx)
+            {
+                range = Some(alert);
+            }
             // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
             if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
                 let env = craft::ui::runtime::env::Env::of_root(ctx);
                 let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
                 range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
             }
+            // These filters' alerts carry their name and plain limits, from the rows that were edited last.
+            if let Some(command) = key.as_deref().filter(|command| filter_dialog::words_range_alerts(command)) {
+                let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());
+                if range.is_some() {
+                    let env = craft::ui::runtime::env::Env::of_root(ctx);
+                    range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
+                }
+            }
             if let Some(alert) = range {
+                let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
                 let _ = alerts::show(app, alert);
             }
             if let Some(request) = colour {
@@ -685,11 +704,13 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::analysis::note_alerts::answer,
     crate::analysis::no_data_points_answer,
     convert_layers_prompt::answer,
+    type_styles_clash_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
     delete_character_styles_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
+    delete_layer_prompt::answer_menu,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -710,10 +731,13 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     assign_profile_layers_alert::answer,
     convert_profile_adjustment_alert::answer,
     convert_layers_filters_prompt::answer,
+    convert_smart_filters_info::answer,
     flatten_hidden_alert::answer,
+    purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
+    layer_style::pattern_field::answer_delete,
     crate::panels::preset_browser::answer_tool_preset_delete,
     crate::panels::preset_browser::answer_append_default_gradients,
     crate::panels::preset_panels::new_tool_preset::answer,
@@ -727,12 +751,14 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
     contact_sheet_ui::answer,
+    content_credentials_prompt::answer,
     crate::jobs_ui::answer,
     crate::gpu_status::answer,
     #[cfg(not(target_arch = "wasm32"))]
     crate::perf_report::answer,
     crate::actions::library::answer,
     crate::workspace_ui::answer_reset_par,
+    crate::workspace_ui::answer_replace,
 ];
 
 /// [`prompts_take`] over the rows `rows`.
@@ -803,6 +829,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::crop_presets::take,
     crate::panels::apply_data_set_ui::take,
     crate::variables_ui::take,
+    manage_plugins::take,
     convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
     // Not a finished dialog's result: what the open Batch form's Source check boxes changed this pass.
@@ -1093,6 +1120,8 @@ fn carry_forward_shared(prefs: &mut Preferences, host: &Host) {
     }
 }
 
+#[cfg(test)]
+mod add_noise_distribution_tests;
 pub mod adjust_dialog;
 pub mod adjust_editors;
 pub mod adjust_preview;
@@ -1121,6 +1150,10 @@ mod calculations_layout_tests;
 mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
+#[cfg(test)]
+mod extrude_radio_buttons_tests;
+#[cfg(test)]
+mod filter_range_alert_tests;
 #[cfg(test)]
 mod new_brush_include_color_row_tests;
 #[cfg(test)]
@@ -1156,6 +1189,7 @@ mod color_settings_policy_greying_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
+pub(crate) mod content_credentials_prompt;
 pub mod convert_layers_prompt;
 pub(crate) mod convert_tool_presets_dialog;
 #[cfg(test)]
@@ -1208,7 +1242,11 @@ pub mod filter_dialog;
 pub(super) mod filter_preview_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod filter_preview_worker;
+#[cfg(test)]
+mod filter_reset_tests;
 pub(crate) mod find_replace_ui;
+#[cfg(test)]
+mod flame_type_order_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;
 pub mod gallery_ui;
@@ -1229,6 +1267,8 @@ mod image_size_resolution_unit_tests;
 #[cfg(test)]
 mod indexed_color_lists_tests;
 pub mod jpeg_options_ui;
+#[cfg(test)]
+mod layer_delete_menu_confirm_tests;
 pub mod layer_from_background_ui;
 pub mod layer_picker;
 pub mod layer_style;
@@ -1242,8 +1282,11 @@ mod levels_preview_alt_p_tests;
 pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
+pub(crate) mod manage_plugins;
 pub mod mask_trash_prompt;
 pub(crate) mod match_font_ui;
+#[cfg(test)]
+mod merge_channels_order_tests;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
 pub(crate) mod move_background_prompt;
@@ -1298,6 +1341,8 @@ mod scale_effects_layout_tests;
 #[cfg(test)]
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
+#[cfg(test)]
+mod mezzotint_type_list_tests;
 pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;
@@ -1318,6 +1363,7 @@ mod tests;
 #[cfg(test)]
 mod text_field_right_click_menu_tests;
 pub mod tiff_options_ui;
+pub(crate) mod type_styles_clash_prompt;
 #[cfg(test)]
 mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;
@@ -1360,6 +1406,12 @@ mod convert_layers_filters_prompt_tests;
 mod convert_profile_adjustment_alert;
 #[cfg(test)]
 mod convert_profile_adjustment_alert_tests;
+pub(crate) mod convert_smart_filters_info;
+#[cfg(test)]
+mod convert_smart_filters_info_tests;
 pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
+#[cfg(test)]
+mod purge_confirmation_tests;
+pub(crate) mod purge_prompt;

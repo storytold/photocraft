@@ -475,3 +475,93 @@ fn escape_keeps_the_color_replacement_stroke_like_a_release_there() {
     app.run("edit.undo", json!({})).unwrap();
     assert!(pixels(&app) == unpainted, "one Undo takes the kept part back");
 }
+
+/// #33996: Escape ends a Healing Brush stroke as a release there does, the rest of the drag paints nothing, one Undo takes
+/// the kept stroke back, and the next stroke paints as usual. A Build-up setting does not count: the tool has no Airbrush.
+#[test]
+fn escape_keeps_the_healing_stroke_like_a_release_there() {
+    let healing = || {
+        let mut app = app();
+        app.run("layer.select", json!({"name": "Background"})).unwrap();
+        // The texture the source gives: a blue line on white.
+        app.run("select.rect", json!({"x": 0, "y": 18, "width": 200, "height": 4})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#0000ff"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.ui.tool = Tool::Healing;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0}})).unwrap();
+        app.session.tools.brush.build_up = true;
+        crate::retouch_ui::set_source(&mut app, 30.0, 20.0);
+        press(&mut app, [30.0, 90.0], NONE);
+        move_to(&mut app, [90.0, 90.0], NONE);
+        app
+    };
+    let pixels = |app: &PhotocraftApp| {
+        let surface = app.session.active().unwrap().doc.layers[0].surface().unwrap();
+        (0..150).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| surface.rgba(x, y)).collect::<Vec<_>>()
+    };
+    let mut released = healing();
+    release(&mut released, [90.0, 90.0], NONE);
+
+    let mut app = healing();
+    let (before, unhealed) = (steps(&app), pixels(&app));
+    key(&mut app, egui::Key::Escape, NONE);
+    assert_eq!(steps(&app), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&app), "Healing Brush");
+    move_to(&mut app, [170.0, 90.0], NONE);
+    release(&mut app, [170.0, 90.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the release adds no state");
+    assert!(pixels(&app) != unhealed, "the healed pixels stay");
+    assert!(pixels(&app) == pixels(&released), "the same pixels as a release at that point");
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(pixels(&app) == unhealed, "one Undo takes the kept stroke back");
+    press(&mut app, [30.0, 90.0], NONE);
+    move_to(&mut app, [60.0, 90.0], NONE);
+    release(&mut app, [60.0, 90.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the next stroke is one state");
+    assert!(pixels(&app) != unhealed, "and paints");
+}
+
+/// #33096: Escape ends a Background Eraser stroke as a release there does, a Shift+click's line included, and the rest
+/// of the drag erases nothing.
+#[test]
+fn escape_keeps_the_background_eraser_stroke_like_a_release_there() {
+    let filled = || {
+        let mut app = app();
+        app.run("edit.fill", json!({"contents": "color", "color": "#c82828"})).unwrap();
+        app.ui.tool = Tool::BackgroundEraser;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        // Below 50 % spacing a mouse Shift+click erases no line (#18100).
+        app.run("tools.setBrush", json!({"brush": {"size": 20.0, "hardness": 1.0, "spacing": 0.5}})).unwrap();
+        app
+    };
+    let pixels = |app: &PhotocraftApp| (0..150).flat_map(|y| row(app, y)).collect::<Vec<_>>();
+    let (mut escaped, mut released) = (filled(), filled());
+    let before = steps(&escaped);
+
+    for app in [&mut escaped, &mut released] {
+        press(app, [30.0, 40.0], NONE);
+        move_to(app, [90.0, 40.0], NONE);
+    }
+    release(&mut released, [90.0, 40.0], NONE);
+    key(&mut escaped, egui::Key::Escape, NONE);
+    assert_eq!(steps(&escaped), before + 1, "Escape commits the stroke at once");
+    assert_eq!(last_name(&escaped), "Background Eraser");
+    assert!(alpha(&escaped, 60, 40) < 0.5, "what was erased stays erased");
+    move_to(&mut escaped, [170.0, 40.0], NONE);
+    release(&mut escaped, [170.0, 40.0], NONE);
+    assert_eq!(steps(&escaped), before + 1, "the release adds no state");
+    assert!(pixels(&escaped) == pixels(&released), "the same pixels as a release at that point");
+
+    // The next Shift+click, itself ended by Escape, draws its line from where Escape ended the stroke.
+    for app in [&mut escaped, &mut released] {
+        press(app, [90.0, 120.0], Modifiers::SHIFT);
+    }
+    release(&mut released, [90.0, 120.0], Modifiers::SHIFT);
+    key(&mut escaped, egui::Key::Escape, Modifiers::SHIFT);
+    assert_eq!(steps(&escaped), before + 2, "Escape commits the line at once");
+    release(&mut escaped, [90.0, 120.0], Modifiers::SHIFT);
+    assert!(alpha(&escaped, 90, 80) < 0.5, "the line starts where Escape ended the stroke");
+    assert!(pixels(&escaped) == pixels(&released), "the same line as a released Shift+click");
+}

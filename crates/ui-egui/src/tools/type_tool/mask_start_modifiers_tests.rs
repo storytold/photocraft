@@ -7,7 +7,8 @@
 //!
 //! The expected selection is the engine's own `type.createSelection` with that `operation`, run on
 //! the working layer of the same session in the same document: the combining is our own state's
-//! arithmetic, not a measured output geometry.
+//! arithmetic, not a measured output geometry. Its box is drawn with the same modifiers, because
+//! the Paragraph Text Size dialog keeps the drawn decimals a plain drag rounds away.
 
 use egui::Modifiers;
 use photocraft_algo::selection::mask_from_surface;
@@ -44,11 +45,24 @@ fn point_mask(app: &mut PhotocraftApp, at: (f64, f64), s: &str, mods: Modifiers)
     super::host::type_text(app, s);
 }
 
+/// OK the Paragraph Text Size dialog a Type Mask's ⌥+drag opened (#12090, #29448).
+fn confirm_size(app: &mut PhotocraftApp) {
+    let open = app.framework.dialogs.open_dialogs();
+    assert_eq!(open.len(), 1, "the ⌥+drag opens the Paragraph Text Size dialog");
+    let id = open[0].id;
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+}
+
 /// Start a mask with a drag from `from` to `to` holding `mods` at press and release, and type `s`.
+/// With ⌥ the box goes through the Paragraph Text Size dialog, confirmed as it opens.
 fn box_mask(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], s: &str, mods: Modifiers) {
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, mods);
+    if mods.alt {
+        confirm_size(app);
+    }
     assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "the drag starts a Type Mask session");
     super::host::type_text(app, s);
 }
@@ -92,8 +106,8 @@ fn coverage(app: &PhotocraftApp, area: Rect) -> Vec<f32> {
 
 // ---------------------------------------------------------------- the two measured start modifiers
 
-/// The mode is the press's: ⇧ or ⌥ let go before the release still adds or subtracts, for the
-/// Vertical Type Mask's dialog route too (the issue measures "⇧ down, click, ⇧ up").
+/// The mode is the press's: ⇧ or ⌥ let go before the release still adds or subtracts, through
+/// the Paragraph Text Size dialog of both Type Mask tools too (the issue measures "⇧ down, click, ⇧ up").
 #[test]
 fn a_start_modifier_let_go_before_the_release_still_counts() {
     let mut oracle_app = new_app();
@@ -106,11 +120,12 @@ fn a_start_modifier_let_go_before_the_release_still_counts() {
 
     let mut oracle_app = new_app();
     select_all(&mut oracle_app, 800.0, 400.0);
-    box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::NONE);
+    box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::ALT);
     let subtracted = combine_with(&mut oracle_app, "subtract");
     let mut app = new_app();
     select_all(&mut app, 800.0, 400.0);
     drag_changing(&mut app, [100.0, 100.0], [400.0, 300.0], Modifiers::ALT, Modifiers::NONE);
+    confirm_size(&mut app);
     super::host::type_text(&mut app, "ABCD");
     commit(&mut app, Modifiers::NONE);
     assert_eq!(selection(&app), subtracted, "⌥ at the press subtracts though it was up at the release");
@@ -121,11 +136,7 @@ fn a_start_modifier_let_go_before_the_release_still_counts() {
     let whole = bounds(&selection(&app)).expect("the whole-canvas selection");
     let before: f64 = coverage(&app, whole).iter().map(|v| f64::from(*v)).sum();
     drag_changing(&mut app, [100.0, 100.0], [400.0, 300.0], Modifiers::ALT, Modifiers::NONE);
-    let open = app.framework.dialogs.open_dialogs();
-    assert_eq!(open.len(), 1, "the ⌥ press opens the Paragraph Text Size dialog");
-    let id = open[0].id;
-    let ctx = app.ctx().clone();
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    confirm_size(&mut app);
     super::host::type_text(&mut app, "ABCD");
     commit(&mut app, Modifiers::NONE);
     let after: f64 = coverage(&app, whole).iter().map(|v| f64::from(*v)).sum();
@@ -177,12 +188,12 @@ fn alt_at_a_click_without_a_drag_still_replaces_the_selection() {
 /// ⇧ click, and the ⌥ in ⇧⌥ is not the measured ⌥+drag subtract.
 #[test]
 fn shift_with_or_without_alt_at_the_start_of_a_drag_still_replaces_the_selection() {
-    let mut oracle_app = new_app();
-    select_all(&mut oracle_app, 800.0, 400.0);
-    box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::NONE);
-    let replaced = combine_with(&mut oracle_app, "new");
-
     for mods in [Modifiers::SHIFT, Modifiers { shift: true, alt: true, ..Modifiers::NONE }] {
+        let mut oracle_app = new_app();
+        select_all(&mut oracle_app, 800.0, 400.0);
+        box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", mods);
+        let replaced = combine_with(&mut oracle_app, "new");
+
         let mut app = new_app();
         select_all(&mut app, 800.0, 400.0);
         box_mask(&mut app, [100.0, 100.0], [400.0, 300.0], "ABCD", mods);
@@ -196,7 +207,7 @@ fn shift_with_or_without_alt_at_the_start_of_a_drag_still_replaces_the_selection
 #[test]
 fn alt_at_the_start_of_a_drag_without_a_selection_still_replaces_the_selection() {
     let mut oracle_app = no_selection_app();
-    box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::NONE);
+    box_mask(&mut oracle_app, [100.0, 100.0], [400.0, 300.0], "ABCD", Modifiers::ALT);
     let replaced = combine_with(&mut oracle_app, "new");
 
     let mut app = no_selection_app();
