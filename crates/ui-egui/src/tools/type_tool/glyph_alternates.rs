@@ -184,25 +184,58 @@ fn shown_character(app: &PhotocraftApp, id: LayerId, [a, b]: [usize; 2]) -> Opti
 /// edit's history step.
 fn pick(app: &mut PhotocraftApp, at: usize, cells: &Cells, i: usize) -> Result<(), String> {
     let chosen = cells.alternates.get(i).ok_or_else(|| tl!("That alternate is not offered").to_string())?;
+    set_alternate(app, at, &cells.style, &cells.alternates, Some(chosen), json!({}))
+}
+
+/// Sets character `at` of the running edit, in `style`, to alternate `chosen` of those `offered`, or back to its own
+/// glyph with `None`: one `type.setStyle` on that character with the other properties of `props`, in the edit's
+/// history step.
+pub(crate) fn set_alternate(
+    app: &mut PhotocraftApp,
+    at: usize,
+    style: &CharStyle,
+    offered: &[FontFeature],
+    chosen: Option<&FontFeature>,
+    props: Value,
+) -> Result<(), String> {
     let mut params = super::formatting_params(app).ok_or_else(|| tl!("No text is being edited").to_string())?;
     params["range"] = json!([at, at + 1]);
-    params["features"] = Value::Object(alternate_features(&cells.style, chosen));
+    params["features"] = Value::Object(alternate_features(style, offered, chosen));
+    if let (Some(params), Value::Object(props)) = (params.as_object_mut(), props) {
+        params.extend(props);
+    }
     app.run("type.setStyle", params)?;
     super::name_edit_history(app);
     Ok(())
 }
 
+/// Whether feature `f` of a character's style picks one of its alternates `offered`: a feature made for that, or one
+/// that is a text format too (ordinals) where it reaches one of them.
+pub(crate) fn picks_alternate(f: &FontFeature, offered: &[FontFeature]) -> bool {
+    photocraft_text::glyphs::is_alternate_feature(&f.tag) || offered.iter().any(|o| o.tag == f.tag)
+}
+
 /// The `features` of a `type.setStyle` that shapes a character in `style` as alternate `chosen`: the alternate
 /// features `style` sets go off and `chosen` goes on, as [`alternate_style`] previews it.
-fn alternate_features(style: &CharStyle, chosen: &FontFeature) -> Map<String, Value> {
-    let mut features: Map<String, Value> =
-        style.features.iter().filter(|f| photocraft_text::glyphs::is_alternate_feature(&f.tag)).map(|f| (f.tag.clone(), json!(0))).collect();
-    features.insert(chosen.tag.clone(), json!(chosen.value));
+fn alternate_features(style: &CharStyle, offered: &[FontFeature], chosen: Option<&FontFeature>) -> Map<String, Value> {
+    let mut features: Map<String, Value> = style.features.iter().filter(|f| picks_alternate(f, offered)).map(|f| (f.tag.clone(), json!(0))).collect();
+    if let Some(chosen) = chosen {
+        features.insert(chosen.tag.clone(), json!(chosen.value));
+    }
     features
 }
 
-/// Character `at` of layer `id`, the style of its run, and its alternates in that style's face.
-fn read_cells(app: &PhotocraftApp, id: LayerId, at: usize) -> Option<Cells> {
+/// The one selected character of the running edit: its index, the character and the style of its run. `None` with only
+/// a caret or a longer selection.
+pub(crate) fn selected_character(app: &PhotocraftApp) -> Option<(usize, char, CharStyle)> {
+    let layer = LayerId(super::editing::active_edit(app)?.layer);
+    let [at, _] = super::selected_range(app).filter(|[a, b]| b - a == 1)?;
+    let (c, style) = character(app, layer, at)?;
+    Some((at, c, style))
+}
+
+/// Character `at` of layer `id` and the style of its run.
+fn character(app: &PhotocraftApp, id: LayerId, at: usize) -> Option<(char, CharStyle)> {
     let layer = text_layer(&app.session.active()?.doc, id)?;
     let (byte, c) = layer.text.char_indices().nth(at)?;
     let mut start = 0;
@@ -216,6 +249,12 @@ fn read_cells(app: &PhotocraftApp, id: LayerId, at: usize) -> Option<Cells> {
             inside
         })
         .map(|run| run.style.clone())?;
+    Some((c, style))
+}
+
+/// Character `at` of layer `id`, the style of its run, and its alternates in that style's face.
+fn read_cells(app: &PhotocraftApp, id: LayerId, at: usize) -> Option<Cells> {
+    let (c, style) = character(app, id, at)?;
     let alternates = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.glyph_alternates(&style, c);
     Some(Cells { c, style, alternates })
 }
@@ -276,9 +315,9 @@ fn show(ui: &mut egui::Ui, cells: &Cells, at: egui::Pos2, open: &mut bool, picks
 
 /// The style of alternate `feature` of a character in `style`: the alternate features `style` already sets give way
 /// to it.
-fn alternate_style(style: &CharStyle, feature: &FontFeature) -> CharStyle {
+pub(crate) fn alternate_style(style: &CharStyle, offered: &[FontFeature], feature: &FontFeature) -> CharStyle {
     let mut style = style.clone();
-    style.features.retain(|f| !photocraft_text::glyphs::is_alternate_feature(&f.tag));
+    style.features.retain(|f| !picks_alternate(f, offered));
     style.features.push(feature.clone());
     style
 }
@@ -294,7 +333,7 @@ impl GlyphSource for Alternates {
     fn glyph(&self, _family: &str, _style: &str, cell: GlyphCell, px: u32) -> Option<egui::ColorImage> {
         let GlyphCell::Glyph(i) = cell else { return None };
         let feature = self.0.alternates.get(i as usize)?;
-        let style = alternate_style(&self.0.style, feature);
+        let style = alternate_style(&self.0.style, &self.0.alternates, feature);
         let (n, alpha) = {
             let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
             photocraft_text::glyphs::preview(&mut engine, &style, self.0.c, px)

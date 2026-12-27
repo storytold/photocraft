@@ -67,7 +67,7 @@ pub(crate) use fonts::families_key;
 use fonts::preview_text;
 pub use fonts::{families, style_label, styles, warm_fonts};
 pub(crate) use fonts::{families_unless_scanning, finish_font_state, font_state, selected_style, styles_unless_scanning};
-pub(crate) use glyph_alternates::{selection_in_one_line, show_for_selection};
+pub(crate) use glyph_alternates::{alternate_style, picks_alternate, selected_character, selection_in_one_line, set_alternate, show_for_selection};
 pub(crate) use host::LayerHost;
 pub(crate) use keyboard_return::return_keyboard;
 pub use layout::layout;
