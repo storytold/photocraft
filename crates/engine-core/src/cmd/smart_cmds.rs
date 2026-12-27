@@ -38,7 +38,7 @@ use crate::commands::{CommandSpec, layer_param, parse_blend};
 use crate::jobs::JobCtx;
 use crate::{EngineError, Result, Session};
 
-pub use crate::state::SmartLink;
+pub use crate::state::{SmartLink, SmartOrigin};
 
 /// PSD placed-layer keys that describe the smart object's source; stale once we change it.
 const PLACED_KEYS: [&[u8; 4]; 3] = [b"SoLd", b"PlLd", b"SoLE"];
@@ -145,6 +145,11 @@ fn none_locked(s: &Session, ids: &[LayerId]) -> std::result::Result<(), String> 
 /// The run side of [`none_locked`] (#18460).
 pub(crate) fn lock_all(s: &Session, ids: &[LayerId]) -> Result<()> {
     none_locked(s, ids).map_err(other)
+}
+/// Edit Smart Filter's [`lock_all`] refusal, for the layer the call names or the active one: asked
+/// before a floating selection drops, so a refused edit leaves it floating (#31333).
+pub(crate) fn filter_edit_refusal(s: &Session, p: &Value) -> Result<()> {
+    lock_all(s, &[layer_param(s, p)?])
 }
 /// The enabled side of [`none_locked`], for the layers `targets` resolves without params; a
 /// target that does not resolve leaves the refusal to the selection check before it.
@@ -331,6 +336,13 @@ fn top_selected_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
 fn replaceable_smart(s: &Session) -> std::result::Result<(), String> {
     unmixed(s).and_then(|_| has_smart(s))?;
     targets_unlocked(s, contents::replace_targets)
+}
+fn one_relinkable_smart(s: &Session) -> std::result::Result<(), String> {
+    replaceable_smart(s)?;
+    if selected_layers(s)?.is_some_and(|layers| layers.len() > 1) {
+        return Err("select one smart object to relink to a file".into());
+    }
+    Ok(())
 }
 fn any_selected_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
     any_selected_smart(s)?;
@@ -635,7 +647,7 @@ pub fn specs() -> Vec<CommandSpec> {
             one_exportable_smart,
             export_contents
         ),
-        spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, replaceable_smart, |s, p| {
+        spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, one_relinkable_smart, |s, p| {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
             set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path }))
@@ -712,7 +724,8 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| {
                 let path = path_param("layer.smartObjects.convertToLinked", p)?.to_string();
                 let p = &selected_target(s, p, is_smart);
-                set_source(s, p, "Convert to Linked", false, true, |meta, src| {
+                // The reference names the History state "Convert Smart Object to Linked" (#26923).
+                set_source(s, p, "Convert Smart Object to Linked", false, true, |meta, src| {
                     let (_, bytes) = source_bytes(meta, src).ok_or_else(|| other("the smart object's contents are unavailable"))?;
                     crate::file_cmds::write_file(&path, &bytes)?;
                     Ok(SmartSource::Linked { path })
@@ -747,7 +760,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 }
                 edit_filters(s, p, "Delete Filter Mask", |sm| {
-                    sm.filter_mask = None;
+                    sm.drop_filter_mask();
                     Ok(())
                 })
             }
@@ -778,7 +791,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartFilter.clearSmartFilters", "Clear Smart Filters", SF, r##"{"layer":id?}"##, has_smart_filters, |s, p| {
             edit_filters(s, p, "Clear Smart Filters", |sm| {
                 sm.smart_filters.clear();
-                sm.filter_mask = None;
+                sm.drop_filter_mask();
                 Ok(())
             })
         }),
@@ -823,7 +836,11 @@ mod convert_to_linked_copies_tests;
 #[cfg(test)]
 mod document_wide_enabled_tests;
 #[cfg(test)]
+mod edit_history_name_tests;
+#[cfg(test)]
 mod export_contents_enabled_tests;
+#[cfg(test)]
+mod filter_edit_lock_all_tests;
 #[cfg(test)]
 mod history_names_tests;
 #[cfg(test)]
@@ -844,3 +861,6 @@ mod reset_transform_enabled_tests;
 mod tests;
 #[cfg(test)]
 mod update_modified_size_tests;
+
+#[cfg(test)]
+mod convert_to_linked_history_tests;

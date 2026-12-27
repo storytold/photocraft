@@ -806,6 +806,8 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
     assert_eq!(after_inks, before_inks, "Clear retains every ink plane");
 
     s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    // One ink has its own colour pair (#28469).
+    s.tools.background = [replacement, replacement, replacement, 1.0];
     s.execute("edit.clear", json!({})).unwrap();
     assert_eq!(chan(&s, 0, 2, 2), replacement, "Clear still changes an individually targeted ink");
 }

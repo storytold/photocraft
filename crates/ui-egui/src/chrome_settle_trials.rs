@@ -201,6 +201,24 @@ fn the_toolbar_footer_runs_when_what_it_shows_changes() {
     assert!(views_ran(&h, "toolbar::FooterProps<") > 0, "Quick Mask on runs the footer");
 }
 
+/// Letting a tool's key go runs no panel body, no toolbar grid and no options bar: the press already showed the tool.
+/// Before, the release counted as a command and ran them all again.
+#[test]
+fn the_release_of_a_tool_key_runs_no_panel_and_no_bar() {
+    let mut h = harness();
+    let key = |h: &mut H, pressed| h.event(Event::Key { key: Key::B, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+    key(&mut h, true);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, crate::state::Tool::Brush);
+    key(&mut h, false);
+    for step in 1..=4 {
+        h.run_steps(1);
+        let ran = [views_ran(&h, "region_versions::PanelBody<"), views_ran(&h, "tool::GridProps<"), slot_views(&h, ShellSlot::Options).0];
+        assert_eq!(ran, [0; 3], "step {step} after the release: panel bodies, toolbar grid, options bar");
+    }
+    assert!(h.state().ui.spring.is_none(), "the release was handled");
+}
+
 #[test]
 fn a_hover_over_the_canvas_runs_no_dock_chrome_and_no_title_bar() {
     let mut h = harness();
