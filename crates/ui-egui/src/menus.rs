@@ -237,6 +237,9 @@ mod altered_video_label_tests;
 mod equalize_label_tests;
 
 #[cfg(test)]
+mod language_options_text_entries_tests;
+
+#[cfg(test)]
 mod layer_style_check_marks_tests;
 
 #[cfg(test)]
