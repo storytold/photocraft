@@ -538,9 +538,6 @@ pub(super) fn in_document(app: &PhotocraftApp, pen: &PenPath) -> bool {
 /// document and not by the draft: an edit the document refused leaves the two apart.
 /// `false` with nothing taken out, also when the document refuses it, which the status bar says.
 pub(super) fn remove_live_anchors(app: &mut PhotocraftApp) -> bool {
-    // What the same pass changed before this press is a step of its own.
-    sync_live_layer_from_draft(app);
-    sync_live_path_from_draft(app);
     let Some(pen) = app.ui.pen.as_ref().filter(|p| p.curvature && (p.live_path || p.live_layer)) else { return false };
     let Some(r) = pen.resumes.as_ref() else { return false };
     // A subpath changed since the draft last wrote it is another command's.
