@@ -138,27 +138,44 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// glyph takes it with its other settings (a weight slider value). Nor over a selection with several fonts, where it
 /// takes the first one.
 fn brings_font(app: &PhotocraftApp, (family, style): (&str, &str)) -> bool {
-    let Some(text) = type_tool::target_text(app) else { return false };
-    let len = text.text.len();
-    let byte = |chars: usize| text.text.char_indices().nth(chars).map_or(len, |(at, _)| at);
-    let (a, b) = app.ui.text_edit.as_ref().map_or((len, len), |ed| (byte(ed.caret.min(ed.anchor)), byte(ed.caret.max(ed.anchor))));
-    // A caret takes the font before it, at the start the one after it, as `type.insertText` does.
-    let (a, b) = if a < b { (a, b) } else { (a.saturating_sub(1), a.max(1)) };
-    let mut end = 0;
-    let mut fonts = text.char_runs().into_iter().filter_map(|run| {
-        let start = end;
-        end += run.len;
-        // Empty text has one empty run: the font of what is typed first.
-        (len == 0 || (start < b && end > a)).then(|| font_of(&run.style))
-    });
+    let mut fonts = styles_replaced(app).into_iter().map(|st| font_of(&st));
     fonts.next().is_some_and(|first| (first.0.as_str(), first.1.as_str()) != (family, style) && fonts.all(|other| other == first))
 }
 
+/// The styles of the runs a glyph inserted now replaces: those of the selection; at a caret the one before it, at the
+/// start the one after it, as `type.insertText` takes them.
+fn styles_replaced(app: &PhotocraftApp) -> Vec<photocraft_doc::text::CharStyle> {
+    let Some(text) = type_tool::target_text(app) else { return Vec::new() };
+    let len = text.text.len();
+    let byte = |chars: usize| text.text.char_indices().nth(chars).map_or(len, |(at, _)| at);
+    let (a, b) = app.ui.text_edit.as_ref().map_or((len, len), |ed| (byte(ed.caret.min(ed.anchor)), byte(ed.caret.max(ed.anchor))));
+    let (a, b) = if a < b { (a, b) } else { (a.saturating_sub(1), a.max(1)) };
+    let mut end = 0;
+    text.char_runs()
+        .into_iter()
+        .filter_map(|run| {
+            let start = end;
+            end += run.len;
+            // Empty text has one empty run: the style of what is typed first.
+            (len == 0 || (start < b && end > a)).then_some(run.style)
+        })
+        .collect()
+}
+
+/// The size and baseline shift the user set at a bare caret (what typing there would take), where they differ from the
+/// run the glyph joins; the glyph then carries them, as the font (#30288).
+fn pending_metrics(app: &PhotocraftApp) -> (Option<f32>, Option<f32>) {
+    let (size, shift) = type_tool::insertion_style::pending_metrics(app);
+    let Some(run) = styles_replaced(app).into_iter().next() else { return (None, None) };
+    (size.filter(|size| *size != run.size_pt), shift.filter(|shift| *shift != run.baseline_shift_pt))
+}
+
 /// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer, in
-/// `font` (a family and style; default, and over a selection with several fonts: the font there). Returns whether it
-/// was inserted.
+/// `font` (a family and style; default, and over a selection with several fonts: the font there), and in the size and
+/// baseline shift set at a bare caret. Returns whether it was inserted.
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)>) -> bool {
     let font = font.filter(|font| brings_font(app, *font));
+    let (size, shift) = pending_metrics(app);
     let mut p = if let Some(ed) = app.ui.text_edit.clone() {
         let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
         json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session })
@@ -168,6 +185,12 @@ pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)
     if let Some((family, style)) = font {
         p["font"] = json!(family);
         p["fontStyle"] = json!(style);
+    }
+    if let Some(size) = size {
+        p["size"] = json!(size);
+    }
+    if let Some(shift) = shift {
+        p["baselineShift"] = json!(shift);
     }
     let Some(r) = run(app, "type.insertText", p) else { return false };
     if let (Some(e), Some(c)) = (app.ui.text_edit.as_mut(), r["caret"].as_u64()) {
@@ -215,5 +238,54 @@ mod tests {
         app.ui.text_edit = None;
         assert!(insert(&mut app, "!", None));
         assert_eq!(text_of_active(&app), "ab→€!");
+    }
+
+    fn app_with_edit(text: &str) -> (Box<PhotocraftApp>, u64) {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
+        app.run("type.create", json!({"x": 10, "y": 60, "text": text, "size": 12})).unwrap();
+        app.sync_views();
+        let layer = app.session.active().unwrap().active_layer.unwrap().0;
+        let document = app.session.active().unwrap().doc.id.0;
+        let n = text.chars().count();
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            document: Some(document),
+            caret: n,
+            anchor: n,
+            session: "glyphs".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
+        (app, layer)
+    }
+
+    #[test]
+    fn a_glyph_takes_the_size_and_baseline_shift_set_at_the_caret() {
+        let (mut app, layer) = app_with_edit("ab");
+        app.ui.text_edit.as_mut().unwrap().document = None;
+        let st = app.session.active().unwrap();
+        let mut style = photocraft_doc::text::CharStyle { size_pt: 30.0, baseline_shift_pt: 5.0, ..Default::default() };
+        style.font_family = "Inter".into();
+        app.ui.type_insertion_style = Some(crate::state::TypeInsertionStyle {
+            document: st.doc.id.0,
+            layer,
+            session: "glyphs".into(),
+            revision: st.revision,
+            caret: 2,
+            style,
+            show_run_font: false,
+            size_explicit: true,
+            baseline_shift_explicit: true,
+            toggles: serde_json::Map::new(),
+        });
+        assert!(insert(&mut app, "→", None));
+        let st = app.session.active().unwrap();
+        let Some(photocraft_doc::LayerContent::Text(t)) = st.doc.layer(photocraft_doc::LayerId(layer)).map(|l| &l.content) else { panic!("not text") };
+        let runs: Vec<_> = t.char_runs().into_iter().map(|r| (r.len, r.style.size_pt, r.style.baseline_shift_pt)).collect();
+        assert_eq!(runs.len(), 2, "the glyph is a run of its own: {runs:?}");
+        assert_eq!((runs[1].1, runs[1].2), (30.0, 5.0));
+        assert_eq!(runs[0].1, 12.0);
     }
 }

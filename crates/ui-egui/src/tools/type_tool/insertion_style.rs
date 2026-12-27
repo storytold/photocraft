@@ -14,6 +14,12 @@ pub(in crate::tools) fn pending(app: &PhotocraftApp) -> Option<&TypeInsertionSty
         .then_some(p)
 }
 
+/// The size and baseline shift (in layer points) the user set at a bare caret, which the next typed or inserted
+/// character takes, as [`shown`] applies them. `None` for a metric not set, and both without a style waiting here.
+pub(crate) fn pending_metrics(app: &PhotocraftApp) -> (Option<f32>, Option<f32>) {
+    pending(app).map_or((None, None), |p| (p.size_explicit.then_some(p.style.size_pt), p.baseline_shift_explicit.then_some(p.style.baseline_shift_pt)))
+}
+
 /// Backspace/Delete select the removed character before replacing it; the typing font survives that.
 fn pending_across_deletion(app: &PhotocraftApp, start: usize, end: usize, kind: EditKind) -> Option<TypeInsertionStyle> {
     if kind != EditKind::Deleted {
