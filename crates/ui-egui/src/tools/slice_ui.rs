@@ -3,18 +3,21 @@
 //! change is an engine command (`slice.new`, `slice.set`, `slice.promote`, `slice.divide`,
 //! `slice.delete`); this module only turns the framework's slice events into them.
 
-use craft::behavior::EditEvent;
 use craft::behavior::geometry::Constraint;
 use craft::behavior::kurbo::Rect as DocRect;
+use craft::behavior::{CancelReason, Cursor, EditEvent, PointerButton};
 use craft::draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceKind, SliceMode, SliceOptions,
     SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRules, SliceTool, SliceToolSettings,
 };
+use craft::keymap::Mods;
 use craft::theme::Srgba;
-use craft::ui::canvas::ToolHostResponse;
+use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::contract::Show as _;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
+use craft::ui::primitives::Draw;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
+use craft::ui::runtime::env::Env;
 use photocraft_doc::SliceOrigin;
 use photocraft_doc::slices::{self, ResolvedSlice};
 use serde::{Deserialize, Serialize};
@@ -155,7 +158,7 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 // ---------- the tool ----------
 
 /// The framework's `SliceTool` for this pass, with the app's snapshot set on it.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host: CanvasHost) -> FamilyTool<'a> {
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, host: CanvasHost) -> FamilyTool<'a> {
     scope.with_app(|app| {
         let mode = if app.ui.tool == Tool::SliceSelect { SliceMode::Select } else { SliceMode::Slice };
         state
@@ -167,7 +170,162 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host
             .rules(SliceRules::PHOTOSHOP)
             .color(Some(slice_color(app)));
     });
-    Box::new(state)
+    Box::new(SlicePass { scope, tool: state, host })
+}
+
+/// The pixels an arrow key moves the selected slice, and with Shift held.
+const NUDGE: f64 = 1.0;
+const NUDGE_FAR: f64 = 10.0;
+
+/// The framework's `SliceTool` for one pass, with the Slice tool's arrow keys (#26605): the framework moves a slice
+/// by the arrows only where the overlay gives it the keyboard focus, which is Slice Select.
+struct SlicePass<'a> {
+    scope: &'a ToolScope<'a>,
+    tool: &'a mut SliceTool,
+    /// The canvas this pass is for: the arrows move the active document's slice, so only its canvas takes them.
+    host: CanvasHost,
+}
+
+impl CanvasTool for SlicePass<'_> {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.tool.each_pass(cx);
+    }
+
+    fn each_pass_lent(&mut self, cx: &mut ToolContext<'_>) {
+        self.tool.each_pass_lent(cx);
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.tool.press(pointer, cx)
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.tool.drag(pointer, cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.tool.release(pointer, cx);
+    }
+
+    fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.tool.hover(pointer, cx);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.tool.cancel(reason, cx);
+    }
+
+    fn claims(&self) -> ToolClaims {
+        self.tool.claims()
+    }
+
+    fn regions(&self) -> Vec<ToolRegion> {
+        self.tool.regions()
+    }
+
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        if self.tool.key(key, cx) {
+            return true;
+        }
+        let ToolKey::Nudge { direction, mods, .. } = key else { return false };
+        // Only the plain and the Shift arrow were measured: a chord with Alt, Ctrl or Cmd stays what it was.
+        if mods.alt || mods.cmd || mods.ctrl {
+            return false;
+        }
+        // A drag in progress keeps the arrows as they were (not measured).
+        if cx.gesture_id().is_some() {
+            return false;
+        }
+        // Another document on screen (a tiled pane, a floating window) leaves the arrow to the active document's
+        // canvas, which has the view and the gesture the move goes by. With nothing focused every canvas is offered
+        // the arrow, so of the active document's views only its own canvas (the front view) takes it; another view
+        // takes the arrow routed to it, which is while it has the focus.
+        let focused = craft::ui::runtime::focus::has(self.scope.ctx(), self.host.canvas_id());
+        if self.scope.with_app(|app| app.session.active_index() != Some(self.host.idx) || !(focused || self.host.is_primary(app))) {
+            return false;
+        }
+        let Some(space) = cx.space() else { return false };
+        let doc = space.view.unmap_vec(*direction);
+        let step = if mods.shift { NUDGE_FAR } else { NUDGE } / doc.hypot().max(f64::EPSILON);
+        self.scope.with_app(|app| nudge(app, (doc.x * step).round(), (doc.y * step).round()))
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.tool.paint(draw, cx);
+    }
+
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        self.tool.cursor(cx)
+    }
+
+    fn wheel(&mut self, wheel: &craft::behavior::Wheel, pointer: egui::Pos2, cx: &mut ToolContext<'_>) -> bool {
+        self.tool.wheel(wheel, pointer, cx)
+    }
+
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        self.tool.takes(button, mods)
+    }
+
+    fn takes_over(&self, button: PointerButton, mods: Mods) -> bool {
+        self.tool.takes_over(button, mods)
+    }
+
+    fn secondary_navigates(&self, mods: Mods) -> bool {
+        self.tool.secondary_navigates(mods)
+    }
+
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        self.tool.lends(cx)
+    }
+
+    fn autoscrolls(&self) -> bool {
+        self.tool.autoscrolls()
+    }
+
+    fn pointer_autoscroll_area(&self, view: egui::Rect, env: &Env) -> Option<egui::Rect> {
+        self.tool.pointer_autoscroll_area(view, env)
+    }
+
+    fn autoscrolls_on_hover(&self) -> bool {
+        self.tool.autoscrolls_on_hover()
+    }
+
+    fn view_only(&self) -> bool {
+        self.tool.view_only()
+    }
+
+    fn takes_every_move(&self) -> bool {
+        self.tool.takes_every_move()
+    }
+
+    fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
+        self.tool.access(cx)
+    }
+
+    fn command_form(&self) -> ToolPath {
+        self.tool.command_form()
+    }
+}
+
+/// An arrow key of the Slice tool: moves the selected user slice by `(dx, dy)` document pixels through `slice.set`,
+/// one history step a press. Whether the key was used: with no slice selected, an auto or layer-based slice selected
+/// (not measured) or Lock Slices on, the arrows stay what they were.
+fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64) -> bool {
+    if app.ui.tool != Tool::Slice || app.session.file_menu.slices_locked {
+        return false;
+    }
+    let Some(number) = app.ui.slices.selected else { return false };
+    let Some(piece) = resolved(app, number).filter(|piece| piece.origin == SliceOrigin::User) else { return false };
+    // A move that an edge cannot follow (the slice ends at the last representable pixel) would change the slice's
+    // size, so it moves nothing; the key is still the slice's.
+    let stored = piece.id.and_then(|id| app.session.active()?.doc.slices.get(id)).map(|slice| slice.rect);
+    let fits = |edge: i32, by: f64| edge.checked_add(by as i32).is_some();
+    if stored.is_none_or(|r| !(fits(r.x0, dx) && fits(r.x1, dx) && fits(r.y0, dy) && fits(r.y1, dy))) {
+        return true;
+    }
+    let before = to_doc_rect(piece.rect);
+    commit_slice(app, number, Some(before), before + craft::behavior::kurbo::Vec2::new(dx, dy));
+    true
 }
 
 /// Takes the events the tool reported in the pass.
@@ -674,3 +832,6 @@ mod options_unchanged_tests;
 
 #[cfg(test)]
 mod layer_slice_shows_slices_tests;
+
+#[cfg(test)]
+mod nudge_tests;
