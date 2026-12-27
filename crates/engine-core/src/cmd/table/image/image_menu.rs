@@ -20,7 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ["Image", "Adjustments"],
         Some("Cmd+Shift+U"),
         r##"{"target":"pixels"|"mask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active}"##,
-        crate::adjust_cmds::has_adjustable,
+        crate::adjust_cmds::desaturate_enabled,
         |s, p| {
             if crate::adjust_cmds::adjust_as_smart_filter(s, "desaturate", "Desaturate", p)? {
                 return Ok(Value::Null);

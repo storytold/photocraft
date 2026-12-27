@@ -64,8 +64,9 @@ fn cancel_keeps_the_last_ok_choice() {
     assert_eq!(shown(&app, id), json!(SELECTED), "Cancel neither stores nor clears a choice");
 }
 
-/// A smart object takes only the selected area: the dialog opens on it, so OK unchanged records the smart filter, and
-/// OK with the entire image is refused with the dialog still open and nothing remembered.
+/// A smart object opens the dialog on the selected area (a script can still open it there), but Equalize is greyed on a
+/// smart object (#30386): OK with the entire image is refused with the dialog still open and nothing remembered, and
+/// so is OK with the selected area.
 #[test]
 fn a_smart_object_opens_on_the_choice_it_can_run() {
     let mut app = setup();
@@ -94,8 +95,10 @@ fn a_smart_object_opens_on_the_choice_it_can_run() {
     app.ctx().data_mut(|d| d.insert_temp(last_choice_id(), false));
     let id = open(&mut app);
     assert_eq!(shown(&app, id), json!(SELECTED));
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    assert_eq!(filters(&app), 1, "OK unchanged records the smart filter");
+    app.ui.status_error = false;
+    let _ = crate::dialogs::confirm(&mut app, &ctx, id);
+    assert_eq!(filters(&app), 0, "the selected area is refused too: nothing is recorded");
+    assert!(app.ui.status_error, "and the refusal is reported: {}", app.ui.status);
 }
 
 #[test]

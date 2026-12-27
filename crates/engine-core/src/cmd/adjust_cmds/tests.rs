@@ -922,8 +922,8 @@ fn localized_replace_color_is_refused_only_for_the_smart_objects_pixels() {
     assert_eq!(smart_filters_of(&s).len(), filters);
 }
 
-/// Equalize Entire Image Based On Selected Area needs the selection for the histogram only, which
-/// a smart filter's output mask cannot express: refused rather than recorded as "selected area only".
+/// Equalize is greyed on a smart object (#30386), so neither Entire Image Based On Selected Area
+/// nor the selected area alone records a filter, with or without a selection.
 #[test]
 fn equalize_entire_image_is_refused_on_a_smart_object_with_a_selection() {
     let mut s = smart_session();
@@ -933,11 +933,14 @@ fn equalize_entire_image_is_refused_on_a_smart_object_with_a_selection() {
     assert!(e.to_string().contains("smart object"), "{e}");
     assert!(smart_filters_of(&s).is_empty(), "nothing recorded");
     assert_eq!(s.active().unwrap().history.past_len(), steps);
-    s.execute("image.adjustments.equalize", json!({"selectedAreaOnly": true})).unwrap();
-    assert_eq!(smart_filters_of(&s).len(), 1, "the selected area itself still records a filter");
+    let e = s.execute("image.adjustments.equalize", json!({"selectedAreaOnly": true})).unwrap_err();
+    assert!(e.to_string().contains("smart object"), "the selected area is refused too: {e}");
     s.execute("select.deselect", json!({})).unwrap();
-    s.execute("image.adjustments.equalize", json!({"selectedAreaOnly": false})).unwrap();
-    assert_eq!(smart_filters_of(&s).len(), 2, "without a selection it is plain Equalize");
+    let steps = s.active().unwrap().history.past_len();
+    let e = s.execute("image.adjustments.equalize", json!({"selectedAreaOnly": false})).unwrap_err();
+    assert!(e.to_string().contains("smart object"), "and so is plain Equalize: {e}");
+    assert!(smart_filters_of(&s).is_empty(), "nothing recorded");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
 
 /// #780: a targeted mask enables Invert (and filters) on layers without pixels, such as an
@@ -973,8 +976,10 @@ fn a_targeted_mask_enables_editing_it_on_any_layer() {
     assert_eq!(rgba(&s, 23, 3), pixels);
 }
 
-/// Desaturate, Equalize and Replace Color on a smart object record a smart filter that renders
-/// what the destructive command bakes into the same pixels (they used to be refused).
+/// Replace Color on a smart object records a smart filter that renders what the destructive
+/// command bakes into the same pixels. Desaturate and Equalize are greyed there (#30386), but a
+/// filter of theirs that a document already holds (stored here directly, as an older file has it)
+/// renders the same way.
 #[test]
 fn desaturate_equalize_and_replace_color_record_smart_filters() {
     let replace = json!({"color": "#ff0000", "fuzziness": 120, "hue": 90});
@@ -986,8 +991,15 @@ fn desaturate_equalize_and_replace_color_record_smart_filters() {
         assert!(max_diff(&original, &baked) > 0.02, "{id}: the control changes the pixels");
 
         let mut s = smart_session();
-        assert!(s.is_enabled(id), "{id} runs on a smart object");
-        s.execute(id, params).unwrap();
+        if let Some(kind) = id.strip_prefix("image.adjustments.").filter(|k| *k != "replaceColor") {
+            assert!(!s.is_enabled(id), "{id} is greyed on a smart object");
+            assert!(s.execute(id, params.clone()).is_err(), "{id} is refused on a smart object");
+            assert!(smart_filters_of(&s).is_empty(), "{id}: nothing recorded");
+            assert!(adjust_as_smart_filter(&mut s, kind, kind, &params).unwrap(), "{id}: a stored filter");
+        } else {
+            assert!(s.is_enabled(id), "{id} runs on a smart object");
+            s.execute(id, params).unwrap();
+        }
         let sf = smart_filters_of(&s);
         assert_eq!(sf.len(), 1, "{id}");
         assert_eq!(sf[0].command, id);
@@ -1411,8 +1423,11 @@ fn equalize_smart_filter_uses_selected_pixels_for_its_histogram() {
         smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         for s in [&mut plain, &mut smart] {
             s.execute("select.rect", json!({"x": 0, "y": 0, "width": 12, "height": 32})).unwrap();
-            s.execute("image.adjustments.equalize", json!({})).unwrap();
         }
+        plain.execute("image.adjustments.equalize", json!({})).unwrap();
+        // Equalize is greyed on a smart object (#30386): the filter is stored as a document that
+        // already holds one has it, the selection becoming its filter mask.
+        assert!(adjust_as_smart_filter(&mut smart, "equalize", "Equalize", &json!({})).unwrap());
         assert!(max_diff(&flatten(&plain), &flatten(&smart)) < 2.0 / 255.0, "depth={depth}");
         // Disabling the filter mask changes the histogram too: no stale cached stage.
         let mut full = session(depth, "rgb");

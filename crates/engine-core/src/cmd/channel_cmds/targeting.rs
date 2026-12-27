@@ -463,6 +463,10 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Desaturate and Equalize grey a smart object, a named one included (#30386).
+    if let Some(r) = crate::adjust_cmds::desaturate_equalize_enabled_with(s, id, p) {
+        return Some(r);
+    }
     match target_of(p) {
         // Photoshop greys these out on a targeted mask or channel, so a target named in the params
         // is refused as one from the Channels panel is (#10457).

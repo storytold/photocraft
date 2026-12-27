@@ -1609,7 +1609,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Image", "Adjustments"],
             None,
             r#"{"selectedAreaOnly":bool=true (with a selection, false equalizes the layer within the canvas by the selection's histogram)}"#,
-            crate::adjust_cmds::has_adjustable,
+            crate::adjust_cmds::equalize_enabled,
             equalize
         ),
         spec!("image.revealAll", "Reveal All", &["Image"], None, "{}", reveal_all_enabled, |s, _| {

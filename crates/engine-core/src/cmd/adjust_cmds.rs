@@ -1160,6 +1160,49 @@ fn has_visible_pixels_in(s: &Surface, canvas: Rect, extends_to_canvas: bool) -> 
     Ok(false)
 }
 
+/// Image › Adjustments › Desaturate's id.
+pub(crate) const DESATURATE_ID: &str = "image.adjustments.desaturate";
+/// Image › Adjustments › Equalize's id.
+pub(crate) const EQUALIZE_ID: &str = "image.adjustments.equalize";
+
+/// Desaturate's precondition with no params: the Channels panel's target, as
+/// [`desaturate_equalize_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn desaturate_enabled(s: &Session) -> std::result::Result<(), String> {
+    desaturate_equalize_enabled(s, DESATURATE_ID)
+}
+
+/// Equalize's precondition with no params, as [`desaturate_enabled`].
+pub(crate) fn equalize_enabled(s: &Session) -> std::result::Result<(), String> {
+    desaturate_equalize_enabled(s, EQUALIZE_ID)
+}
+
+fn desaturate_equalize_enabled(s: &Session, id: &str) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, id, Value::Null);
+    desaturate_equalize_enabled_with(s, id, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Desaturate's and Equalize's precondition for a call with `p`, its target filled in from the
+/// Channels panel (#30386): greyed when they would edit a smart object's pixels (the active one or
+/// the one `"layer"` names), as in the reference application. Smart filters a document already
+/// holds still render through [`adjust_as_filter`]. Other pixel targets keep [`has_adjustable`]'s
+/// layer check, on the layer the call names; an alpha channel or Quick Mask keeps
+/// [`has_adjustable`]. `None` for any other command, and for a layer mask or a filter mask (not
+/// measured), which keep their own checks.
+pub(crate) fn desaturate_equalize_enabled_with(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    let label = match id {
+        DESATURATE_ID => "Desaturate",
+        EQUALIZE_ID => "Equalize",
+        _ => return None,
+    };
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels if matches!(smart_pixel_target(s, p), Ok(Some(_))) => Some(Err(format!("{label} is not available on a smart object"))),
+        Target::Pixels => Some(adjustable_layer_ok(s, crate::commands::layer_param(s, p).ok())),
+    }
+}
+
 /// The smart object an adjustment's pixels would go to: the layer the params resolve to (the
 /// active one by default), when the command edits its pixels and that layer is a smart object.
 /// `None` for a mask or channel target, or a layer that is not a smart object.
@@ -1972,6 +2015,9 @@ mod adjust_match_color_hidden_source_tests;
 #[path = "adjust_match_color_ignore_selection_tests.rs"]
 mod adjust_match_color_ignore_selection_tests;
 
+#[cfg(test)]
+#[path = "desaturate_equalize_smart_object_tests.rs"]
+mod desaturate_equalize_smart_object_tests;
 #[cfg(test)]
 #[path = "threshold_refusals_tests.rs"]
 mod threshold_refusals_tests;
