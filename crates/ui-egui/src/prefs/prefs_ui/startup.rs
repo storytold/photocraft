@@ -62,7 +62,7 @@ pub fn load(app: &mut PhotocraftApp) {
     app.session.prefs.launch();
     #[cfg(target_arch = "wasm32")]
     {
-        app.prefs_rt.saved_colors = Some(app.session.prefs().tool_colors.0.clone());
+        app.prefs_rt.saved_browser = Some(app.session.prefs_value());
     }
     // Ctrl+Alt held at launch (#25984): the scratch disks can be changed before anything is written to them.
     if app.services.scratch_disk_keys_held == Some(true) {

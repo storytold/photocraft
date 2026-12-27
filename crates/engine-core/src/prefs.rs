@@ -2454,9 +2454,19 @@ mod tool_colors;
 #[path = "prefs/tool_color_merge.rs"]
 mod tool_color_merge;
 
+#[path = "prefs/browser_merge.rs"]
+mod browser_merge;
+
 /// Merge browser swatches by role, retaining independent edits and recent native picks.
 pub fn merge_tool_colors(base: &Value, ours: &Value, theirs: &Value) -> Value {
     tool_color_merge::merge(base, ours, theirs)
+}
+
+/// Merge a web build's whole preferences document into what browser storage holds (#33633):
+/// only the values this tab changed since `base` (the stored document it last loaded or saved)
+/// are written, on top of `theirs`; keys of `theirs` this build does not know are kept.
+pub fn merge_browser_preferences(base: &Value, ours: &Value, theirs: &Value) -> Value {
+    browser_merge::merge_changes(base, ours, theirs)
 }
 
 /// Record recency when picks change, without making settings serialization depend on the clock.

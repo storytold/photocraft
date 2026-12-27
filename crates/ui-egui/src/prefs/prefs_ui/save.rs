@@ -164,15 +164,17 @@ pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 fn write_browser_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
-    let mut ours = app.session.prefs_value();
-    let colors = ours.get("toolColors").cloned().unwrap_or_default();
+    let ours = app.session.prefs_value();
     let stored = app.services.load_prefs.as_mut().and_then(|load| load()).and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-    if let (Some(base), Some(theirs)) = (&app.prefs_rt.saved_colors, stored.as_ref().and_then(|v| v.get("toolColors"))) {
-        ours["toolColors"] = prefs::merge_tool_colors(base, &colors, theirs);
-    }
+    // Write only what this tab changed since it last loaded or saved, over what browser storage
+    // holds now: another tab's edits and keys a newer build stored survive (#33633).
+    let merged = match (&app.prefs_rt.saved_browser, stored.as_ref()) {
+        (Some(base), Some(theirs)) if theirs.is_object() => prefs::merge_browser_preferences(base, &ours, theirs),
+        _ => ours.clone(),
+    };
     let Some(save) = app.services.save_prefs.as_mut() else { return Ok(()) };
-    save(&serde_json::to_string_pretty(&ours).map_err(|e| e.to_string())?)?;
-    app.prefs_rt.saved_colors = Some(colors);
+    save(&serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?)?;
+    app.prefs_rt.saved_browser = Some(ours);
     Ok(())
 }
 

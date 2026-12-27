@@ -28,8 +28,10 @@ pub struct Runtime {
     log_len: usize,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
+    /// The whole preferences document as this tab last loaded or saved it from browser
+    /// storage: the base for the three-way merge of the next save (#33633).
     #[cfg(target_arch = "wasm32")]
-    pub(super) saved_colors: Option<Value>,
+    pub(super) saved_browser: Option<Value>,
     /// The open Keyboard Shortcuts and Menus window.
     pub(crate) shortcuts: Option<shortcuts::ShortcutsSession>,
     /// The Shortcuts For category the keyboard shortcuts dialog last showed; the next opening
