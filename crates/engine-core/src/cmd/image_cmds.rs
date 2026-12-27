@@ -1,21 +1,23 @@
 //! Image menu: Image Size, Canvas Size, Crop, Trim, Mode (colour model and
 //! bit depth) conversions, Duplicate.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 
 use photocraft_algo::resample::{
     Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_output_bounds, resize_surface_in_canvas, scaled_rect, translate_surface,
 };
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, FxPaint, Layer, LayerContent, LayerId, Size};
+use photocraft_doc::{Adjustment, Document, Effect, Effects, Fill, FxPaint, Layer, LayerContent, LayerId, Size, SmartSource};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::before_image_cmds::CanvasStep;
 use crate::commands::CommandSpec;
+use crate::doc_path::NotFollowed;
 use crate::document_preset_cmds::MAX_RESOLUTION;
+use crate::link_watch::{MIXED_VERSIONS, Stamp};
 use crate::{EngineError, Result, Session};
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -626,6 +628,17 @@ pub(crate) fn resample_doc_with_noise(
             && let Some(stroke) = &mut sh.stroke
         {
             stroke.width *= k;
+        }
+        // Mask feather is drawn in document pixels, so its soft edge scales with them too, within
+        // the 0..1000 px the Properties panel allows.
+        let feathers = [l.mask.as_mut().map(|m| &mut m.feather), l.vector_mask.as_mut().map(|m| &mut m.feather)];
+        let content = match &mut l.content {
+            LayerContent::Shape(sh) => Some(&mut sh.feather),
+            LayerContent::Smart(so) => so.filter_mask.as_mut().map(|m| &mut m.feather),
+            _ => None,
+        };
+        for feather in feathers.into_iter().chain([content]).flatten() {
+            *feather = (*feather * k).clamp(0.0, 1000.0);
         }
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
@@ -1364,7 +1377,10 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         if content_aware {
             filled = crate::crop_fill::fill_uncovered(doc, *active, &crate::crop_fill::Coverage::crop(r, original.width, original.height), layer_0)?;
         }
-        doc.selection = None;
+        // crop_doc already translated the selection to the new origin.
+        if tool_frame || target.size.is_some() {
+            doc.selection = None;
+        }
         target.apply(doc)
     })?;
     if filled && let Some(st) = s.active_mut() {
@@ -2296,9 +2312,61 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
     crate::adjust_params::fit_light_layers(doc);
 }
 
+/// The id of the source a smart object's own placed-layer data (`SoLd`, or a CS2 `PlLd` record) names.
+fn placed_id(raw: &[u8]) -> Option<String> {
+    match photocraft_io::smart_map::parse_sold(raw) {
+        Some(placed) => Some(placed.idnt),
+        None => photocraft_io::blocks::parse_plld(raw).map(|(id, _)| id),
+    }
+}
+
+/// Points the linked smart objects of `doc`, a copy without a file of its own, straight at their files: a link stored
+/// relative to `original`, the path of the document `doc` was copied from, has no folder to start from in the copy
+/// (#32581). A path that is not followed stays as it is, as do the ids of files a PSD holds in its linked-layer
+/// blocks and the id a layer's own placed-layer data names, which a PSD with no record of the file (a missing source,
+/// or a cut-short block) still links by.
+fn follow_links_from(doc: &mut Document, original: Option<&str>) {
+    let Some(original) = original.map(std::path::Path::new) else { return };
+    let items = photocraft_io::linked::item_uuids(&doc.metadata);
+    let stamps = &mut doc.metadata.linked_stamps;
+    // What the layers last read of each file, by the path they link it by in the copy, so a file changed since still
+    // shows as out of date. Only links a layer uses count: a path no layer links any more can still have a record.
+    let mut read = BTreeMap::<String, Option<Stamp>>::new();
+    for_each_layer(&mut doc.layers, &mut |l| {
+        let LayerContent::Smart(sm) = &mut l.content else { return };
+        let SmartSource::Linked { path } = &mut sm.source else { return };
+        if items.contains(path) || sm.psd_raw.as_deref().is_some_and(|raw| placed_id(raw).as_deref() == Some(path.as_str())) {
+            return;
+        }
+        let stamp = stamps.get(path).copied();
+        // Relative: it resolves, but only from a document's folder.
+        if crate::doc_path::resolve_in(path, None) == Err(NotFollowed::NoDocumentFolder) {
+            let Ok(file) = crate::doc_path::resolve_in(path, Some(original)) else { return };
+            let Some(file) = file.to_str() else { return };
+            *path = file.to_string();
+        }
+        let kept = read.entry(path.clone()).or_default();
+        *kept = match (*kept, stamp) {
+            // Links that read different versions: whatever version were kept, the file could later come to match it
+            // (before the copy is added, or after a save and reopen) and hide that another layer reads other pixels.
+            (Some(a), Some(b)) if a != b => Some(MIXED_VERSIONS),
+            (a, b) => a.or(b),
+        };
+    });
+    for (path, stamp) in read {
+        match stamp {
+            Some(stamp) => stamps.insert(path, stamp),
+            None => stamps.remove(&path),
+        };
+    }
+}
+
 /// Image → Duplicate.
 fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    // An automation session names a document by its path inside the session's folders: a relative one does not
+    // start at the working directory, so links are not resolved from it.
+    let original = d.path.clone().filter(|path| s.authorize.is_none() || std::path::Path::new(path).is_absolute());
     let mut doc = (*d.doc).clone();
     // As Photoshop: the copy starts without a selection (the source keeps its own); alpha
     // channels, guides and paths are copied.
@@ -2329,6 +2397,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         doc.variables = photocraft_doc::Variables::default();
     }
     reidentify_copied_layers(&mut doc);
+    follow_links_from(&mut doc, original.as_deref());
     let name = doc.name.clone();
     let index = s.add_document(doc, None);
     if let Some(st) = s.active_mut() {
@@ -2444,6 +2513,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "image_cmds/duplicate_linked_files_tests.rs"]
+mod duplicate_linked_files_tests;
+
+#[cfg(test)]
 #[path = "image_cmds/duplicate_selection_tests.rs"]
 mod duplicate_selection_tests;
 
@@ -2527,3 +2600,7 @@ mod image_size_layer_edge_tests;
 
 #[cfg(test)]
 mod trim_bitmap_tests;
+
+#[cfg(test)]
+#[path = "image_crop_keeps_selection_tests.rs"]
+mod image_crop_keeps_selection_tests;
