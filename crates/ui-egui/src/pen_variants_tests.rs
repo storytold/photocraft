@@ -110,7 +110,11 @@ fn curvature_pen_clicks_make_a_smooth_path_through_every_point() {
     click(&mut app, 20.0, 150.0);
     let sp = &work_path(&app).subpaths[0];
     assert!(sp.closed && sp.knots.len() == 3);
-    assert!(!sp.knots[1].smooth && sp.knots[1].in_ctrl == sp.knots[1].anchor, "a corner point");
+    // The corner ends the curve on either side: a handle each, not in one line through it (#12699).
+    let c = &sp.knots[1];
+    let (i, o) = ([c.anchor.x - c.in_ctrl.x, c.anchor.y - c.in_ctrl.y], [c.out_ctrl.x - c.anchor.x, c.out_ctrl.y - c.anchor.y]);
+    assert!(!c.smooth && i[0].hypot(i[1]) > 10.0 && o[0].hypot(o[1]) > 10.0, "a corner point");
+    assert!((i[0] * o[1] - i[1] * o[0]).abs() > 1.0, "the curve breaks at the corner");
     assert!(sp.knots[0].smooth && sp.knots[2].smooth);
 }
 
