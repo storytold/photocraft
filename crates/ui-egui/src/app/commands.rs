@@ -348,6 +348,8 @@ impl PhotocraftApp {
         // A close here follows the layout as it is now, also when an earlier request of the same control drain,
         // or an earlier step of an action, rearranged the windows without a sync in between.
         self.refresh_neighbour_closes();
+        // The open Type Mask, which the command may undo as a whole (#33252).
+        let mask = crate::type_tool::open_mask(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
@@ -398,6 +400,7 @@ impl PhotocraftApp {
         if r.is_ok() {
             crate::type_tool::remember_history_step(self);
         }
+        crate::type_tool::end_undone_mask(self, mask);
         r
     }
 
@@ -755,6 +758,10 @@ impl PhotocraftApp {
         // Showing an overlay from View › Show turns Extras back on.
         if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
             self.ui.view.extras = true;
+        }
+        // A new layer based slice shows the slices again when View > Show > Slices or Extras hid them (#30830).
+        if id == "layer.newLayerBasedSlice" && result.is_ok() {
+            self.reveal_slices();
         }
         // Making a new selection reveals its outline while View > Extras is off (#5597), and only that: Extras and
         // what else it hides stay off (#21684).

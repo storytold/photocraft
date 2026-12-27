@@ -249,7 +249,7 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             apply_tone(buf, *space, &luts, identity, float_tone_extrapolates(adj, depth, mode));
         }
         Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
-            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth == Some(SampleType::F32)));
+            let table = (!*colorize && ranges.iter().any(|r| !r.is_neutral())).then(|| hue_range_tables(ranges, depth));
             map_rgb(buf, |c| {
                 let (dh, ds, dl) = match &table {
                     Some(t) => {
@@ -641,6 +641,9 @@ mod tone_tests;
 
 #[cfg(test)]
 mod hue_saturation_range_multiply_tests;
+
+#[cfg(test)]
+mod hue_range_edges_tests;
 
 /// Legacy Brightness/Contrast with contrast about `pivot` (0..1) instead of [`LEGACY_PIVOT`]: what
 /// the destructive Image > Adjustments command applies to an 8-bit RGB layer, with `pivot` the
