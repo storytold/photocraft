@@ -29,6 +29,17 @@ fn pad_coverage(bounds: Rect, cov: &[f32], m: i32) -> (Rect, Vec<f32>) {
     (g, out)
 }
 
+/// The part of the coverage map of `rect` that lies in `to`.
+fn clip_coverage(rect: Rect, cov: &[f32], to: Rect) -> (Rect, Vec<f32>) {
+    let r = rect.intersect(&to);
+    if r.is_empty() {
+        return (Rect::EMPTY, Vec::new());
+    }
+    let (left, width) = ((r.x0 - rect.x0) as usize, r.width() as usize);
+    let rows = cov.chunks_exact(rect.width() as usize).skip((r.y0 - rect.y0) as usize).take(r.height() as usize);
+    (r, rows.flat_map(|row| row.iter().skip(left).take(width).copied()).collect())
+}
+
 /// Seamless-clone `src` into `dst` over the mask (both regions cover the same rect). The solve runs
 /// only on the mask's bounding box plus a one-pixel Dirichlet ring; the rest is `dst`.
 pub(super) fn heal_region(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool]) -> Region {
@@ -141,10 +152,16 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
         // a seam heals as one patch and goes on wherever it repeats.
         let (bounds, cov) = coverage(CMD, &stroke)?;
         let (g, cov) = pad_coverage(bounds, &cov, 2);
+        // Heal only on the canvas, as Patch and Spot Healing do: the solve then has a free boundary at
+        // the canvas edge, where the empty pixels beyond it pulled the dab towards black (#33229).
+        let (g, cov) = if wrap || replace { (g, cov) } else { clip_coverage(g, &cov, pre.bounds()) };
+        if g.is_empty() {
+            return Ok(Rect::EMPTY);
+        }
         let fmt = source.sample_format(surf);
         // The stroke's source texture: the pattern tile laid at its placement, or the sampled
         // clone read. Both arrive in the sampling format, with a coverage channel for pixels.
-        let src = match &healed_from {
+        let mut src = match &healed_from {
             HealedSource::Pattern(tile, phase) => paint_region(tile, &pattern_placement(*phase), &fmt, g),
             HealedSource::Sampled(map) => clone_sample(pre, id, surf, which, &source, g, map, wrap, CMD)?,
         };
@@ -162,10 +179,21 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
             // source, so healing onto an empty layer matches that composite.
             let dst = if wrap { periodic::sample(pre, id, surf, which, g, CMD)? } else { super::sample(pre, id, surf, which, g) };
             let dst = if fmt.alpha && !surf.format().alpha { super::clone_sampling::opaque_alpha(dst, surf.format()) } else { dst };
-            let mask: Vec<bool> = cov.iter().zip(src.data.chunks_exact(fmt.channels())).map(|(c, pixel)| *c > 0.0 && has_source(pixel)).collect();
+            let has_src: Vec<bool> = src.data.chunks_exact(fmt.channels()).map(has_source).collect();
+            // Pixels without a sampled source bound the solve. They take the destination's colour, so
+            // the source passes unshifted there as in the reference, not pulled bright by a 0 (#33232).
+            // Transparent parts of a pattern are not measured and stay as they were.
+            if let (HealedSource::Sampled(_), Some(a)) = (&healed_from, alpha) {
+                for ((pixel, ground), has) in src.data.chunks_exact_mut(fmt.channels()).zip(dst.data.chunks_exact(fmt.channels())).zip(&has_src) {
+                    if !has {
+                        pixel[..a].copy_from_slice(&ground[..a]);
+                    }
+                }
+            }
+            let mask: Vec<bool> = cov.iter().zip(&has_src).map(|(c, has)| *c > 0.0 && *has).collect();
             let mut healed = heal_region(&fmt, &src, &dst, &mask);
-            for (pixel, sample) in healed.data.chunks_exact_mut(fmt.channels()).zip(src.data.chunks_exact(fmt.channels())) {
-                if !has_source(sample) {
+            for (pixel, has) in healed.data.chunks_exact_mut(fmt.channels()).zip(&has_src) {
+                if !has {
                     pixel.fill(0.0);
                 }
             }
@@ -1098,8 +1126,16 @@ mod history_brush_transparency_tests;
 mod heal_pattern_tests;
 
 #[cfg(test)]
+#[path = "heal_source_edge_tests.rs"]
+mod heal_source_edge_tests;
+
+#[cfg(test)]
 #[path = "heal_replace_tests.rs"]
 mod heal_replace_tests;
+
+#[cfg(test)]
+#[path = "heal_canvas_edge_tests.rs"]
+mod heal_canvas_edge_tests;
 
 #[cfg(test)]
 #[path = "history_brush_single_layer_source_tests.rs"]

@@ -86,7 +86,10 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }),
         );
-        let panel = BrushSettingsPanel::new(tl!("Brush Settings"), &rows, Bind::bound(&mut section)).link_row().strip(strip);
+        let panel = BrushSettingsPanel::new(tl!("Brush Settings"), &rows, Bind::bound(&mut section))
+            .link_row()
+            .strip(strip)
+            .new_available(crate::paint_mouse::has_brush_preset(app));
         let panel = if can_update { panel.can_update() } else { panel };
         panel.show(ui, |ui, _, section| {
             // A page the tool or mode does not use stays greyed even when it was selected before the tool or mode

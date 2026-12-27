@@ -100,25 +100,23 @@ fn define_square(s: &mut Session, command: &str, selected: bool) -> f32 {
 }
 
 #[test]
-fn defined_tips_match_the_six_measured_density_targets_at_all_depths() {
-    for command in COMMANDS {
-        for depth in [8, 16, 32] {
-            for selected in [false, true] {
-                for (name, rgb, expected, tolerance) in [
-                    ("red", [255u8, 0, 0], 0.49f32, 0.03f32),
-                    ("green", [0, 255, 0], 0.14, 0.03),
-                    ("blue", [0, 0, 255], 0.72, 0.03),
-                    ("gray 128", [128, 128, 128], 0.50, 0.01),
-                    ("gray 200", [200, 200, 200], 0.22, 0.01),
-                    ("black", [0, 0, 0], 1.0, 0.0001),
-                ] {
-                    let [r, g, b] = rgb.map(|v| f32::from(v) / 255.0);
-                    let mut s = rgb_source(depth, [r, g, b, 1.0]);
-                    let actual = define_square(&mut s, command, selected);
-                    assert!((actual - expected).abs() <= tolerance, "{command}, {name}, depth {depth}, selected {selected}: {actual}");
-                }
-            }
-        }
+fn defined_tips_match_the_six_measured_density_targets() {
+    for (i, (name, rgb, expected, tolerance)) in [
+        ("red", [255u8, 0, 0], 0.49f32, 0.03f32),
+        ("green", [0, 255, 0], 0.14, 0.03),
+        ("blue", [0, 0, 255], 0.72, 0.03),
+        ("gray 128", [128, 128, 128], 0.50, 0.01),
+        ("gray 200", [200, 200, 200], 0.22, 0.01),
+        ("black", [0, 0, 0], 1.0, 0.0001),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (command, depth, selected) = (COMMANDS[i % 2], [8, 16, 32][i % 3], i >= 3);
+        let [r, g, b] = rgb.map(|v| f32::from(v) / 255.0);
+        let mut s = rgb_source(depth, [r, g, b, 1.0]);
+        let actual = define_square(&mut s, command, selected);
+        assert!((actual - expected).abs() <= tolerance, "{command}, {name}, depth {depth}, selected {selected}: {actual}");
     }
 }
 

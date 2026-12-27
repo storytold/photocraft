@@ -244,6 +244,11 @@ fn shown_interface(app: &PhotocraftApp) -> Cow<'_, prefs::Interface> {
     }
 }
 
+/// The Highlight Color on screen: the open Preferences window's pick, else the saved one (#25950).
+pub(crate) fn shown_highlight(app: &PhotocraftApp) -> prefs::HighlightColor {
+    shown_interface(app).highlight_color
+}
+
 /// The theme to derive a saved choice from: the one on screen, or the saved one while the screen shows an unsaved pick
 /// of the open Preferences window, which must not reach the saved settings before OK or Apply (#25942).
 pub(crate) fn saved_look(app: &PhotocraftApp, ctx: &egui::Context) -> AppTheme {
