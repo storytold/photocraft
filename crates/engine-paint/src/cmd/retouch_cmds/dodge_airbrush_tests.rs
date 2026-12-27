@@ -1,12 +1,13 @@
 //! #12682: with the Dodge tool's Airbrush toggle on - the brush's Build-up, which its options bar
 //! now offers - a pointer held still over one spot keeps laying dabs, and those dabs lighten past
-//! the stroke's one-pass limit. With it off, a repeat of the same dab adds nothing.
+//! the stroke's limit (one dab at 100 % Exposure, #12681). With it off, a pointer held still adds
+//! nothing; a drag builds up to the limit either way (`dodge_build_up_tests`).
 //!
 //! The reference application's measured pixels (132 held off, 179 held for 3 s, and the 163
-//! per-stroke limit of #12681) are not pinned here: #12681 and the epic's tone-curve items are not
-//! in `main` yet, so the numbers this document would produce are not the reference's. What is
+//! per-stroke limit of #12681) are not pinned here: the epic's tone-curve items are not in `main`
+//! yet, so the numbers this document would produce are not the reference's. What is
 //! pinned is the order the issue describes - more held time is strictly lighter, the build-up never
-//! lightens past white, and off stays a one-pass stroke - and that the other retouching tools,
+//! lightens past white, and off a hold stays one dab - and that the other retouching tools,
 //! except Burn (#12665, `burn_airbrush_tests`), take none of it.
 
 use serde_json::{Value, json};
@@ -113,7 +114,7 @@ fn a_smoothed_held_stroke_stays_one_pass_with_airbrush_off() {
     for holds in [4, 16] {
         assert_eq!(grey_smoothed(false, &held_points(holds), 50.0), one, "off, {holds} smoothed repeats add nothing: {one}");
     }
-    // And a smoothed drag is the one pass it has always been.
+    // And a smoothed drag tones too.
     let mut s = grey();
     airbrush(&mut s, false);
     s.execute("paint.dodge", smoothed(dodge(&moving_points(8), 50.0))).unwrap();
@@ -168,20 +169,26 @@ fn a_hold_after_a_drag_builds_up_under_the_tool_s_own_smoothing() {
 }
 
 #[test]
-fn airbrush_on_deposits_at_its_timed_dabs_and_off_stops_at_the_cap() {
-    // With Build-up on, a dab the airbrush's clock lays still deposits where the spot is already
-    // covered - along a drag whose points carry times as well as under a held pointer. With it off
-    // the stroke's cap holds however many dabs cross the same pixel.
-    let (off4, on4, off8, on8) = (
-        grey_smoothed(false, &moving_points(4), 10.0),
-        grey_smoothed(true, &moving_points(4), 10.0),
-        grey_smoothed(false, &moving_points(8), 10.0),
-        grey_smoothed(true, &moving_points(8), 10.0),
-    );
+fn a_held_airbrush_dodge_passes_the_stroke_limit_and_a_drag_over_it_keeps_that() {
+    // Without Airbrush a stroke ends at what one dab at 100 % Exposure does (#12681). The dabs the
+    // airbrush's clock lays while the pointer is held go on past that, and dragging over the spot
+    // again in the same stroke doesn't pull it back to the limit.
+    let limit = grey_dodged(false, &held_points(0), 100.0);
+    let held = held_points(12);
+    let held_grey = grey_dodged(true, &held, 50.0);
+    assert!(held_grey > limit, "the hold passes the limit: {held_grey}, {limit}");
+    let over: Vec<Value> = held.into_iter().chain([json!([54.0, 20.0, 1.0, 0.0, 0.0, 0.0, 1200.0]), json!([6.0, 20.0, 1.0, 0.0, 0.0, 0.0, 1200.0])]).collect();
+    assert!(grey_dodged(true, &over, 50.0) >= held_grey, "a drag over the held spot takes nothing back");
+}
+
+#[test]
+fn airbrush_on_deposits_at_its_timed_dabs_along_a_drag_too() {
+    // The airbrush's clock also runs along a drag whose points carry times: its dabs come on top of
+    // the ones spacing lays.
+    let (off4, on4, on8) =
+        (grey_smoothed(false, &moving_points(4), 10.0), grey_smoothed(true, &moving_points(4), 10.0), grey_smoothed(true, &moving_points(8), 10.0));
     assert!(off4 > 128, "the drag tones the spot it crosses: {off4}");
-    assert_eq!(off4, off8, "off, twice the dabs over the spot are still one pass: {off4} vs {off8}");
     assert!(on4 > off4 && on8 > on4, "on, each further dab adds its deposit: {off4} -> {on4} -> {on8}");
-    assert!(on8 <= 255, "and the tone curve bounds it: {on8}");
 }
 
 #[test]
@@ -210,21 +217,20 @@ fn a_held_airbrush_dodge_keeps_lightening() {
 }
 
 #[test]
-fn airbrush_repeats_lighten_past_the_one_pass_limit() {
-    // One pass over the spot is what the stroke cap allows - here the single press with Build-up
-    // off. The held repeats go past it, which is the whole point of the toggle.
+fn airbrush_repeats_lighten_past_one_dab() {
+    // With Build-up off a held pointer gives one dab, the same as this single press. The held repeats go past it, which is the whole point of the toggle.
     let one_pass = grey_dodged(false, &held_points(0), 50.0);
     let held_once = grey_dodged(true, &held_points(1), 50.0);
     let held_long = grey_dodged(true, &held_points(6), 50.0);
-    assert!(held_once > one_pass, "the repeats pass the one-pass limit: {one_pass} -> {held_once}");
+    assert!(held_once > one_pass, "the repeats go past one dab: {one_pass} -> {held_once}");
     assert!(held_long > held_once, "and keep going: {held_once} -> {held_long}");
-    assert_eq!(grey_dodged(false, &held_points(6), 50.0), one_pass, "off, the same points stay at one pass");
+    assert_eq!(grey_dodged(false, &held_points(6), 50.0), one_pass, "off, the same points stay at one dab");
 }
 
 #[test]
 fn airbrush_off_a_held_pointer_adds_nothing_after_the_first_dab() {
     // Repeating the same point in one stroke tones it no further, however long the hold: that is
-    // the stroke's own cap (#12681), and with the toggle off it stays.
+    // one dab, and only a drag builds up (#12681).
     let first = grey_dodged(false, &held_points(0), 50.0);
     for holds in [1, 8, 40] {
         assert_eq!(grey_dodged(false, &held_points(holds), 50.0), first, "off, {holds} repeats add nothing");
@@ -237,7 +243,7 @@ fn airbrush_off_a_held_pointer_adds_nothing_after_the_first_dab() {
         s.execute("paint.dodge", dodge(&held_points(0), 50.0)).unwrap();
         rgb_at(&s, 30, 20)[0]
     });
-    assert_eq!(after_one, first, "the first stroke is one pass");
+    assert_eq!(after_one, first, "the first stroke is one dab");
     assert!(after_two > after_one, "a second stroke builds on the first: {after_one} -> {after_two}");
 }
 
@@ -259,13 +265,12 @@ fn the_build_up_never_lightens_past_white_and_its_steps_shrink() {
 }
 
 #[test]
-fn airbrush_off_leaves_a_moving_stroke_at_one_pass() {
-    // With the toggle off a stroke is still the capped one pass of #12681, and the times its points
-    // may carry change nothing: going back over the spot in the same stroke adds nothing, on the way
-    // through or on the way back.
-    let there = moving_points(8);
-    let scrub: Vec<Value> = there.iter().chain(there.iter().rev()).cloned().collect();
-    assert_eq!(dodged(false, &scrub, 50.0), dodged(false, &there, 50.0), "a scrub back over the spot stays one pass");
+fn airbrush_off_ignores_the_times_of_a_moving_stroke() {
+    // With the toggle off the times a drag's points may carry change nothing: the stroke is the
+    // same as one without them.
+    let timed = moving_points(8);
+    let untimed: Vec<Value> = (0..=8).map(|k| json!([12.0 + 6.0 * f64::from(k), 20.0, 1.0])).collect();
+    assert_eq!(dodged(false, &timed, 10.0), dodged(false, &untimed, 10.0));
 }
 
 /// The params for a soft tip: the same fixture with Hardness 50 %, so a dab's own coverage falls
@@ -319,11 +324,11 @@ fn a_soft_edge_redeposit_keeps_the_dab_s_own_strength() {
 #[test]
 fn more_held_dabs_deposit_more_at_the_same_exposure() {
     // The build-up follows the dabs on the spot: a longer hold lightens more, and any hold goes
-    // past the one pass - still inside the tone curve. (At Exposure 10 %, the issue's fixture: at
+    // past one dab - still inside the tone curve. (At Exposure 10 %, the issue's fixture: at
     // 50 % the curve is at its ceiling after a few passes and the 8-bit steps round away.)
     let (off, short, long) = (grey_dodged(false, &held_points(16), 10.0), grey_dodged(true, &held_points(4), 10.0), grey_dodged(true, &held_points(16), 10.0));
     assert!(off > 128, "the press itself tones the spot: {off}");
-    assert!(short > off, "a held spot goes past the stroke's one pass: {off} -> {short}");
+    assert!(short > off, "a held spot goes past one dab: {off} -> {short}");
     assert!(long > short, "and the longer it is held the more it lightens: {short} -> {long}");
     assert!(long <= 255, "inside the tone curve: {long}");
 }

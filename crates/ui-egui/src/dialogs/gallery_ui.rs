@@ -24,6 +24,7 @@ use craft::ui::dialog::HostedWorkspace;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{Param, ParamKind};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::pending::Job;
 use egui::Color32;
 use photocraft_algo::{FilterParams, GALLERY_CATEGORIES, GalleryFilter};
@@ -104,6 +105,17 @@ impl RasterSource for SharedPicture {
 /// The hosted Filter Gallery dialog.
 pub(crate) type Hosted = HostedWorkspace<FilterGalleryWorkspace>;
 
+/// A setting with the name and the unit it shows, where they differ from what the parser makes of its key (#30060).
+fn named(mut param: Param) -> Param {
+    match param.key.as_str() {
+        "lightDarkBalance" => param.label = Label::from(tl!("Light/Dark Balance")),
+        "numberOfLevels" => param.label = Label::from(tl!("Number of Levels")),
+        "scaling" => return param.unit(UnitKind::Percent),
+        _ => {}
+    }
+    param
+}
+
 /// The engine's gallery filters as the workspace's catalog.
 pub(crate) struct PcCatalog;
 
@@ -120,7 +132,7 @@ impl FilterCatalog for PcCatalog {
 
     fn filter(&self, key: &str) -> Option<CatalogFilter> {
         let f = GalleryFilter::from_key(key)?;
-        let mut params = Param::parse_list(f.params_doc());
+        let mut params: Vec<Param> = Param::parse_list(f.params_doc()).into_iter().map(named).collect();
         // The registry notation leaves colour values as `json`, which the parser drops; the effect's own colour is a
         // swatch row (the foreground and background are the session's, set by `uses_colors`).
         if f.params_doc().contains("\"glowColor\":json") {
@@ -487,8 +499,14 @@ fn colour_param(p: &Value, key: &str) -> Option<[f32; 4]> {
     Some([c(0, 0.0)?, c(1, 0.0)?, c(2, 0.0)?, c(3, 1.0)?])
 }
 
-/// Opens the dialog on the active layer, starting from the last gallery stack used.
+/// Opens the dialog on the active layer, starting from the last gallery stack used. A document the
+/// command refuses (its colour mode or bit depth) opens nothing, as OK would be refused there; a
+/// targeted mask or colour channel passes, as the engine allows it.
 pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
+    let params = photocraft_engine::channel_cmds::inject_target(&app.session, KEY, app.with_mask_target(KEY, Value::Null));
+    if let Some(why) = app.session.disabled_reason_with(KEY, &params) {
+        return Err(why);
+    }
     let (layer, src, _) = crate::distort_ui::active_filter_target(app)?;
     let last = app.session.journal.iter().rev().find(|(id, _)| id == KEY).map(|(_, p)| p.clone());
     let effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();
@@ -544,5 +562,8 @@ fn open_on(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "filter_gallery_labels_tests.rs"]
+mod filter_gallery_labels_tests;
 #[cfg(test)]
 mod tests;
