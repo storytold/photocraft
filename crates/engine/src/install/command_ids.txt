@@ -324,6 +324,7 @@ path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
 path.copyComponents
+path.cutAnchors
 path.pasteComponents
 select.quick
 select.object
@@ -451,6 +452,7 @@ paint.smudge
 paint.historyBrush
 paint.artHistoryBrush
 paint.adjustmentBrush
+paint.adjustmentBrush.addLayer
 select.brush
 paint.redEye
 image.imageSize
@@ -597,6 +599,7 @@ type.pasteLoremIpsum
 type.saveDefaultTypeStyles
 type.loadDefaultTypeStyles
 type.resetCharacter
+type.resetParagraph
 type.openType.stylisticSets.set1
 type.openType.stylisticSets.set2
 type.openType.stylisticSets.set3
@@ -750,6 +753,7 @@ view.colorSamplers.move
 view.colorSamplers.delete
 view.colorSamplers.clear
 view.colorSamplers.list
+view.colorSamplers.setReadout
 tools.decreaseBrushSize
 tools.increaseBrushSize
 tools.decreaseBrushHardness
