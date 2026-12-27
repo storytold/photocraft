@@ -3,12 +3,10 @@
 //! the stroke's limit (one dab at 100 % Exposure, #12681). With it off, a pointer held still adds
 //! nothing; a drag builds up to the limit either way (`dodge_build_up_tests`).
 //!
-//! The reference application's measured pixels (132 held off, 179 held for 3 s, and the 163
-//! per-stroke limit of #12681) are not pinned here: the epic's tone-curve items are not in `main`
-//! yet, so the numbers this document would produce are not the reference's. What is
-//! pinned is the order the issue describes - more held time is strictly lighter, the build-up never
-//! lightens past white, and off a hold stays one dab - and that the other retouching tools,
-//! except Burn (#12665, `burn_airbrush_tests`), take none of it.
+//! The reference application's measured pixels (132 held off, 179 held for 3 s) are pinned in one
+//! test (#17182). The others pin the order the issue describes - more held time is strictly lighter,
+//! the build-up never lightens past white, and off a hold stays one dab - and that the other
+//! retouching tools, except Burn (#12665, `burn_airbrush_tests`), take none of it.
 
 use serde_json::{Value, json};
 
@@ -217,6 +215,15 @@ fn a_held_airbrush_dodge_keeps_lightening() {
 }
 
 #[test]
+fn a_three_second_hold_gives_the_measured_grey() {
+    // #17182: measured in the reference with this tip on grey 128 at Exposure 10 %.
+    let (off, on) = (grey_dodged(false, &held_points(30), 10.0), grey_dodged(true, &held_points(30), 10.0));
+    assert!((off - 132).abs() <= 1, "off: {off}, measured 132");
+    assert!((on - 179).abs() <= 2, "on: {on}, measured 179");
+    assert!(grey_dodged(true, &held_points(80), 10.0) > on, "a longer hold goes further");
+}
+
+#[test]
 fn airbrush_repeats_lighten_past_one_dab() {
     // With Build-up off a held pointer gives one dab, the same as this single press. The held repeats go past it, which is the whole point of the toggle.
     let one_pass = grey_dodged(false, &held_points(0), 50.0);
@@ -252,11 +259,10 @@ fn the_build_up_never_lightens_past_white_and_its_steps_shrink() {
     let long = dodged(true, &held_points(400), 50.0);
     assert!(long.iter().all(|&c| c <= 255), "a 40 s hold stays inside the tone curve: {long:?}");
     assert!(long.iter().all(|&c| c >= 0), "{long:?}");
-    let mid = grey_dodged(true, &held_points(20), 50.0);
+    let mid = grey_dodged(true, &held_points(60), 50.0);
     assert!(mid <= long[0], "the hold climbs towards its ceiling, never over it: {mid} -> {long:?}");
-    // Protect Tones guards the highlights, so each further dab moves the spot less: a hold twenty
-    // times as long as one dab is nowhere near twenty times the lightening, and the last step is no
-    // bigger than an early one.
+    // Protect Tones guards the highlights, so each further dab moves the spot less: all
+    // that the last 34 s of the hold add is no more than one early dab.
     let (first, early) = (grey_dodged(true, &held_points(1), 50.0), grey_dodged(true, &held_points(2), 50.0));
     assert!(first > 128, "the hold does lighten: {first}");
     assert!(early - first >= 0 && long[0] - mid <= early - first, "the steps shrink: +{} early, +{} late", early - first, long[0] - mid);

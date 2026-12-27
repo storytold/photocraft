@@ -243,9 +243,9 @@ fn build_up_step(o: f32, toned: f32, limit: f32) -> (f32, f32) {
 ///
 /// `past_limit` is Dodge with Airbrush on (#12682): there a dab of the airbrush's clock on a pixel the
 /// stroke already touched tones the pixel as it stands, so a held pointer goes on past the limit. The
-/// limit moves along, so the dabs of a drag that follow don't undo it. With `held_bound`, those held
-/// dabs keep each channel between its colour when the stroke began and what `held_bound` makes of
-/// that colour.
+/// limit moves along, so the dabs of a drag that follow don't undo it. Such a dab deposits
+/// [`HELD_DODGE_SHARE`] of a full one. With `held_bound`, those held dabs keep each channel between
+/// its colour when the stroke began and what `held_bound` makes of that colour.
 fn build_up_stroke(
     fmt: PixelFormat,
     limit: BoxedTone,
@@ -341,7 +341,7 @@ fn build_up_stroke(
                         let held = (past_limit && fp.dab.timed && !first).then(|| toned(from));
                         for c in 0..3 {
                             if let Some(t) = held {
-                                let (d, left) = ((t[c] - from[c]) * add, p.limit[c] - from[c]);
+                                let (d, left) = ((t[c] - from[c]) * add * HELD_DODGE_SHARE, p.limit[c] - from[c]);
                                 // Not a number for an infinite channel, which stays as it is.
                                 if d.is_finite() && d != 0.0 {
                                     p.now[c] = from[c] + d;
@@ -436,6 +436,12 @@ const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 /// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
+
+/// The share of a full dab that each dab of the airbrush's clock deposits in Dodge on a pixel the
+/// stroke already touched, held still or in a slow drag (#17182). A pixel's first dab is a full one.
+/// Fitted to the one hold measured in the reference, at the default rate of 10 dabs a second: 3 s at
+/// Exposure 10 % take grey 128 to 179, which full dabs pass within 2 s.
+const HELD_DODGE_SHARE: f32 = 0.475;
 
 /// A tone curve of [`build_up_stroke`]: the limit of a stroke, or what sets the share of its later dabs.
 type BoxedTone = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send + Sync>;
@@ -677,9 +683,9 @@ impl DabTool {
     /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing`. A Dodge or Burn stroke
     /// builds up from dab to dab to what one dab at 100 % Exposure does (#12681, #12664). `airbrush`
     /// is the brush's Airbrush build-up, which only Dodge reads (#12682): with it on, the dabs a
-    /// pointer held still keeps laying go on past that, to the tone curve's own limit, except that
-    /// Highlights with Protect Tones on RGB colour stops darkening ([`held_highlights_dodge`]). A held
-    /// Burn stops at the 100 % dab (#12665).
+    /// pointer held still keeps laying go on past that, to the tone curve's own limit, each with
+    /// [`HELD_DODGE_SHARE`] of a full dab (#17182), except that Highlights with Protect Tones on RGB
+    /// colour stops darkening ([`held_highlights_dodge`]). A held Burn stops at the 100 % dab (#12665).
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
         match self.clone() {
