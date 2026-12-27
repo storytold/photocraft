@@ -522,7 +522,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Patch",
             menu: &[],
             shortcut: None,
-            params: r#"{"offset":[dx,dy] (how far the selection was dragged; not needed with "pattern"),"pattern":id? (Use Pattern: heal the selection in place with this tiled pattern as the texture, as a Source patch; refused with "contentAware":true),"mode":"source|destination"="source","transparent":bool=false (Normal Patch option; does not change pixels yet),"diffusion":1..7=5 (Normal Patch; accepted as a whole number, preserving the current pixels at every level),"contentAware":bool=false (fill the selection content-aware from the dragged-to place; a background job),"structure":1..7=4 (content-aware: 3..7 copy the middle exactly, 1..2 re-synthesise more of it),"color":0..10=0 (content-aware: how far the copy's level adapts to the selection's surroundings),"sampleAllLayers":bool=false (content-aware),"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target} → {"damage","offset","pattern"?}"#,
+            params: r#"{"offset":[dx,dy] (how far the selection was dragged; not needed with "pattern"),"pattern":id? (Use Pattern: heal the selection in place with this tiled pattern as the texture, as a Source patch; refused with "contentAware":true),"mode":"source|destination"="source","transparent":bool=false (Normal Patch option; does not change pixels yet),"diffusion":1..7=5 (Normal Patch; accepted as a whole number, preserving the current pixels at every level),"contentAware":bool=false (fill the whole selection from its surroundings in a background job),"structure":1..7=4 (content-aware: accepted but has no effect on the fill),"color":0..10=0 (content-aware: how far the copy's level adapts to the selection's surroundings),"sampleAllLayers":bool=false (content-aware),"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target} → {"damage","offset","pattern"?}"#,
             enabled: patch::enabled,
             run: patch::patch,
             journal: true,
@@ -543,7 +543,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","strokes":[[[x,y,pressure?],…]|{"points":[…],"size"?,"hardness"?,"spacing"?,"pressureSize"?:bool,"subtract"?},…]? (several strokes removed together, as one job and one undo step, each with its own size, hardness, spacing and pressure-size choice when given; "subtract":bool=false on an entry takes its footprint back out of the hole, as the options bar's Subtract from brushed area and an Alt-drag send it (#12543); else "points"),"closeLoops":bool=true (a stroke around an object removes what it encloses),"sampleAllLayers":bool=false,"newLayer":bool=false (the fill goes to a new layer above the target, which stays as it was; always on for a Smart Object layer) → {"damage","layer"? (a new edits layer; with "smartObject":true when it holds edits taken from a Smart Object layer, which kept its own pixels)} (a background job)"#
+                r#","strokes":[[[x,y,pressure?],…]|{"points":[…],"size"?,"hardness"?,"spacing"?,"pressureSize"?:bool,"subtract"?},…]? (several strokes removed together, as one job and one undo step, each with its own size, hardness, spacing and pressure-size choice when given; "subtract":bool=false on an entry takes its footprint back out of the hole, as the options bar's Subtract from brushed area and an Alt-drag send it (#12543); else "points"),"closeLoops":bool=true (a stroke around an object removes what it encloses),"sampleAllLayers":bool=false,"newLayer":bool=false (the fill goes to a new layer above the target, which stays as it was, and comes from the visible picture where the target is see-through; always on for a Smart Object layer) → {"damage","layer"? (a new edits layer; with "smartObject":true when it holds edits taken from a Smart Object layer, which kept its own pixels)} (a background job)"#
             ),
             enabled: remove::enabled,
             run: remove::remove,
@@ -637,7 +637,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter, and the length of each generated stroke, by its point's pressure),"pasteboardState":bool=true (false: a stroke that changes no pixel adds no History state; for a pointer that stayed beside the canvas)"#
+                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"seed":0..4294967295=0 (the random series the strokes are drawn from: the same seed paints the same strokes, for one `state` row; the tool sends a new one with every press),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter, and the length of each generated stroke, by its point's pressure),"pasteboardState":bool=true (false: a stroke that changes no pixel adds no History state; for a pointer that stayed beside the canvas)"#
             ),
             enabled: art_history::enabled,
             run: art_history::run,
@@ -684,6 +684,12 @@ mod dodge_airbrush_tests;
 
 #[cfg(test)]
 mod burn_airbrush_tests;
+
+#[cfg(test)]
+mod burn_build_up_tests;
+
+#[cfg(test)]
+mod dodge_build_up_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_history_smoothing_tests.rs"]

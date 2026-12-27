@@ -457,29 +457,71 @@ fn shift_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), vertica
     }
 }
 
-/// Distributes `slack` between the clusters of the line from `c0` (and their glyphs from `g0`, its
-/// decorations from `d0`); returns what was added to the line's length. With `px` (fractional
-/// widths off), each cluster moves by a whole number of steps of `px`, except the last, which
-/// moves by all of `slack`.
-fn justify_line(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, px: Option<f32>) -> f32 {
-    let n = out.clusters.len() - c0;
-    if n <= 1 || slack <= 0.0 || !slack.is_finite() {
+/// Justify All on the final line. Only the field after the last non-hanging tab can
+/// expand. Use the same hanging whitespace as the line measure, even on an RTL line.
+/// A field with no space and at most one visible letter or ligature has nothing to spread:
+/// nothing moves, and the line ends short of the edge.
+fn justify_last(
+    out: &mut TextLayout,
+    (c0, g0, d0): (usize, usize, usize),
+    owners: &Owners,
+    vertical: bool,
+    slack: f32,
+    px: Option<f32>,
+    (slots, hangs): (&[KernSlot], &[bool]),
+) -> f32 {
+    if slack <= 0.0 || !slack.is_finite() {
         return 0.0;
     }
-    let step = slack / (n - 1) as f32;
-    let shift: Vec<f32> = (0..n)
-        .map(|i| match px {
-            Some(px) if i + 1 < n => round_to(step * i as f32, px).min(slack),
-            Some(_) => slack,
-            None => step * i as f32,
+    let ids = &owners.clusters;
+    let Some(last_ink) = ids.iter().rposition(|&i| slots[i].ink && !slots[i].tab) else { return 0.0 };
+    // The cluster each cluster moves with: a glyphless drawn cluster is a ligature component,
+    // which follows its owner in visual order in both directions, and a zero-width one (a
+    // zero-width space) is no letter of its own, so it follows the cluster before it. None
+    // follows across the start of the final field: that would make it part of the tab.
+    let start = ids[..last_ink].iter().rposition(|&i| slots[i].tab && !hangs[i]).map_or(0, |i| i + 1);
+    let zero_width = |i: usize| slots[i].advance <= 0.0;
+    let mut head: Vec<usize> = Vec::with_capacity(ids.len());
+    for (j, &i) in ids.iter().enumerate() {
+        let follows = slots[i].ink && (slots[i].first.is_none() || zero_width(i));
+        head.push(if j > 0 && j != start && follows { head[j - 1] } else { j });
+    }
+    let last = head[last_ink];
+    // Leading spaces share the slack with interior spaces, including no-break spaces.
+    let space: Vec<bool> = ids.iter().enumerate().map(|(j, &i)| j >= start && slots[i].space && !hangs[i]).collect();
+    if space.contains(&true) {
+        return widen_spaces(out, (c0, g0, d0), owners, vertical, slack, &space);
+    }
+
+    // Spread letters only from the first ink in this field to its last. Keep shifts
+    // indexed by the entire line so glyphs and decorations follow their owners.
+    // A ligature's components move with their owner, so its glyph and the box edge agree.
+    let first = start + ids[start..=last].iter().position(|&i| slots[i].ink && !zero_width(i)).unwrap_or(0);
+    if first == last {
+        return 0.0;
+    }
+    let mut gaps = 0usize;
+    let mut rank = vec![0usize; ids.len()];
+    for j in first..=last {
+        if head[j] == j && j > first {
+            gaps += 1;
+        }
+        rank[j] = gaps;
+    }
+    let step = slack / gaps as f32;
+    let shift: Vec<f32> = (0..ids.len())
+        .map(|j| {
+            if head[j] >= last {
+                return slack;
+            }
+            let dx = if j < first { 0.0 } else { step * rank[j] as f32 };
+            px.map_or(dx, |px| round_to(dx, px).min(slack))
         })
         .collect();
-    let grow: Vec<f32> = match px {
-        Some(_) => shift.windows(2).map(|w| w[1] - w[0]).chain([0.0]).collect(),
-        None => (0..n).map(|i| if i + 1 < n { step } else { 0.0 }).collect(),
-    };
-    for (c, dx) in out.clusters[c0..].iter_mut().zip(&shift) {
+    let grow: Vec<f32> = shift.windows(2).map(|w| w[1] - w[0]).chain([0.0]).collect();
+    for ((c, dx), g) in out.clusters[c0..].iter_mut().zip(&shift).zip(&grow) {
         c.x += dx;
+        c.advance += g;
     }
     Stretch::new(owners, &shift, &grow).apply(&mut out.glyphs[g0..], &mut out.decorations[d0..], vertical);
     slack
@@ -507,6 +549,10 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
             space[..field].fill(false);
         }
     }
+    widen_spaces(out, (c0, g0, d0), owners, vertical, slack, &space)
+}
+
+fn widen_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), owners: &Owners, vertical: bool, slack: f32, space: &[bool]) -> f32 {
     let n = space.iter().filter(|s| **s).count();
     if n == 0 {
         return 0.0;
@@ -515,14 +561,14 @@ fn justify_spaces(out: &mut TextLayout, (c0, g0, d0): (usize, usize, usize), own
     // Each cluster moves by the growth of the spaces before it.
     let mut shift = Vec::with_capacity(space.len());
     let mut grown = 0.0;
-    for &s in &space {
+    for &s in space {
         shift.push(grown);
         if s {
             grown += step;
         }
     }
     let grow: Vec<f32> = space.iter().map(|&s| if s { step } else { 0.0 }).collect();
-    for ((c, &dx), &s) in out.clusters[c0..].iter_mut().zip(&shift).zip(&space) {
+    for ((c, &dx), &s) in out.clusters[c0..].iter_mut().zip(&shift).zip(space) {
         c.x += dx;
         if s {
             c.advance += step;
@@ -547,6 +593,18 @@ fn rotate_to_text_space(glyphs: &mut [PlacedGlyph], vinfo: &[VGlyph], baseline: 
             g.orient = GlyphOrient::Rotated;
         }
     }
+}
+
+/// How far right of the column's centre line the last upright letter placed on the current line has
+/// its middle (px). The line's glyphs so far are the last of `out`, with their data in `vinfo`.
+fn last_letter_middle(out: &TextLayout, vinfo: &[VGlyph], styles: &[CharStyle]) -> f32 {
+    let last = out.glyphs.iter().rev().zip(vinfo.iter().rev()).filter(|(_, v)| v.upright).find_map(|(g, v)| {
+        let f = out.faces.get(g.face as usize)?;
+        // A mark on the letter has no width of its own.
+        let own = VMetrics::new(&f.font, &f.coords, f.size_px).advance_width(g.id).filter(|own| *own > 0.0)?;
+        Some(own * styles.get(g.style as usize).map_or(1.0, effective_horizontal_scale) - v.advance)
+    });
+    last.map_or(0.0, |over| over * 0.5)
 }
 
 /// Underline and strikethrough rects of one run.
@@ -959,10 +1017,7 @@ impl Para<'_> {
         let slack = self.justify_avail(f) - (width + added(state.extra));
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
             let at = (c0, g0, d0);
-            // The word spaces take the slack, so the letters of a word keep their distances; a
-            // line without one (a single word, a script without spaces) moves its letters.
-            let spread = justify_spaces(out, at, &state.owners, env.vertical, slack, env.text);
-            state.extra += if spread > 0.0 { spread } else { justify_line(out, at, &state.owners, env.vertical, slack, env.whole_pixel) };
+            state.extra += justify_last(out, at, &state.owners, env.vertical, slack, env.whole_pixel, (&slots, &hangs));
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
         // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.
@@ -1139,7 +1194,8 @@ impl Para<'_> {
             }
             let mut id = g.id;
             let mut range = self.map_offset(source_range.start)..self.map_offset(source_range.end);
-            if self.is_soft_hyphen(&source_range) {
+            let is_hyphen = self.is_soft_hyphen(&source_range);
+            if is_hyphen {
                 // A soft hyphen draws a hyphen where it ends the line, and nothing elsewhere. The
                 // hyphen belongs to the character before it: it moves with that cluster when the
                 // line is stretched, as the soft hyphen's own slot has no cluster.
@@ -1167,6 +1223,20 @@ impl Para<'_> {
                     }
                 }
             }
+            // Under upright letters the hyphen is turned, its stroke centred under the last letter.
+            // Letters turned along the column share their baseline with it. A hyphen set upright
+            // after such a letter (its own class is the soft hyphen's, not the letter's, as with a
+            // turned halfwidth letter in an upright run) turns with the letter too.
+            let owner_turned = is_hyphen && state.vinfo.last().is_some_and(|v| !v.upright);
+            let turned = if is_hyphen && class == VClass::Upright as u8 && !owner_turned {
+                vm.as_ref().map(|v| (v, last_letter_middle(out, &state.vinfo, self.env.styles)))
+            } else {
+                None
+            };
+            let turned = turned.map(|(v, letter)| {
+                let stretch = self.env.styles.get(gr.style().brush.0 as usize).map_or(1.0, |s| s.vertical_scale);
+                v.ink_middle(id).unwrap_or(0.0) * if stretch > 0.0 { stretch } else { 1.0 } - letter
+            });
             out.glyphs.push(PlacedGlyph {
                 face,
                 id,
@@ -1179,14 +1249,14 @@ impl Para<'_> {
             out.glyph_ranges.push(range);
             state.owners.glyphs.push(slot);
             if let Some(v) = &vm {
-                let upright = class == 1 || (class == 2 && !plain.contains(&g.id));
+                let upright = turned.is_none() && !owner_turned && (class == 1 || (class == 2 && !plain.contains(&g.id)));
                 state.vinfo.push(VGlyph {
                     upright,
                     advance: g.advance * hs,
                     origin: if upright { v.origin(g.id) } else { 0.0 },
                     // Rotated text is centred on the column: its baseline sits
                     // (ascent − descent) / 2 from the centre line.
-                    centre: (rm.ascent - rm.descent) * 0.5,
+                    centre: turned.unwrap_or((rm.ascent - rm.descent) * 0.5),
                 });
             }
             state.extra += g.advance * (hs - 1.0);

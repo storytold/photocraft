@@ -612,7 +612,7 @@ fn render_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke, seed: Option<u64
     } else if let Some((cmd, mut p)) = crate::retouch_ui::dab_params(app, d.tool) {
         // The params `retouch_ui::finish_stroke` commits; Sample All Layers isn't previewed.
         crate::retouch_ui::alt_finger_painting(d.tool, d.modifiers.alt, &mut p);
-        crate::retouch_ui::alt_swap(d.tool, d.modifiers.alt, &mut p);
+        crate::retouch_ui::alt_swap(app, d.tool, d.modifiers.alt, &mut p);
         p["points"] = crate::retouch_ui::dab_points(app, d.tool, pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
@@ -829,11 +829,15 @@ fn offer_dab(app: &mut PhotocraftApp, mut live: Box<photocraft_engine::retouch_c
 
 /// A pen tap (a drag still at its one press point when released) paints its dab at the highest
 /// pressure the pen reached during the contact, not just the first sample's (#1798). A mouse is
-/// unchanged at full pressure.
+/// unchanged at full pressure. An Eraser tap also keeps the pressure it ended with, for the next ⇧-click line (#28526).
 // PLAN: the contract says `&PaintStroke`; the tap raises the stroke's one point, so this takes `&mut`.
 pub(super) fn tap_at_peak_pressure(app: &mut PhotocraftApp, stroke: &mut PaintStroke) {
     if app.stylus.sample().is_none() || stroke.points.len() != 1 {
         return;
+    }
+    // The other tools' lines still start from the peak.
+    if stroke.tool == Tool::Eraser {
+        stroke.tap_end_pressure = Some(f64::from(app.stylus.tap_end_pressure()));
     }
     let peak = f64::from(app.stylus.tap_pressure());
     let Some(p) = stroke.points.first_mut() else { return };
@@ -921,6 +925,11 @@ impl StrokeHistory {
 
 /// The endpoint both the actual Shift gesture and its cursor preview may use.
 pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f64; 3]> {
+    // After a step back through History the Dodge tool's next ⇧-click lightens a lone spot (#33522); the note
+    // on the other tools below leaves it out.
+    if tool == Tool::Dodge && app.last_stroke_history.is_some_and(|stroke| stroke.moved(app)) {
+        return None;
+    }
     let st = app.session.active()?;
     let (doc, point) = app.last_stroke_end?;
     // After a step back through History the Clone Stamp's next ⇧-click clones a lone dab too (#33271); what is said of
@@ -1053,10 +1062,11 @@ fn set_stroke_end(app: &mut PhotocraftApp, d: &PaintStroke, smoothing: Option<&p
         Some(app.stylus.stroke_point(i, last))
     };
     let end = brush_end(app, d, smoothing).or_else(released).unwrap_or_else(|| photocraft_paint::StrokePoint::new(d.start[0], d.start[1], 1.0));
-    let (x, y) = snap_aliased_tip(app, d.tool, end.x, end.y);
+    let (x, y) = snap_aliased_tip(app, d.tool, d.history_params.as_ref(), end.x, end.y);
     if let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, [x, y, f64::from(end.pressure)]));
         app.stylus.stroke_end_tilt = [end.tilt_x, end.tilt_y];
+        app.stylus.stroke_end_tap_pressure = d.tap_end_pressure;
     }
 }
 
@@ -1196,25 +1206,45 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke, coal
     (if from_live { auto_erase_background } else { r.get("autoEraseBackground").and_then(serde_json::Value::as_bool) }, from_live)
 }
 
-/// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
-/// pixel must produce the same point, or a ⇧-click line changes with the sub-pixel position.
-pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, x: f64, y: f64) -> (f64, f64) {
-    snap_press_tip(app, tool, false, x, y)
+/// The pointer's document point as a stroke of `tool` takes it: a Pencil's, or a Pencil-mode Eraser's (Erase to
+/// History too), of an even size counts from the pixel under the pointer ([`photocraft_engine::paint::pointer_on_grid`]).
+///
+/// An Eraser stroke that erases to history is a History Brush stroke from the press on: pass `Tool::HistoryBrush` with
+/// the `history_params` the stroke keeps from its press, which say whether it is Pencil-mode and its size, whatever
+/// tool and brush are current by then. Otherwise `history_params` is `None`.
+pub(super) fn aliased_point(app: &PhotocraftApp, tool: Tool, history_params: Option<&serde_json::Value>, x: f64, y: f64) -> (f64, f64) {
+    match aliased_size(app, tool, history_params) {
+        Some(size) => photocraft_engine::paint::pointer_on_grid(x, y, size),
+        None => (x, y),
+    }
 }
 
-/// [`snap_aliased_tip`] at a press, where the tool is still the Eraser though the stroke may turn into the History
-/// Brush (`history`, from `eraser_ui::planned_drag_tool`). That stroke paints with the session brush, not a stylus
-/// eraser's borrowed tip, so it snaps with the session brush's size.
-pub(super) fn snap_press_tip(app: &PhotocraftApp, tool: Tool, history: bool, x: f64, y: f64) -> (f64, f64) {
-    let pencil = tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool);
-    if !pencil {
-        return (x, y);
-    }
-    // The size the stroke paints: a stylus eraser's borrowed tip has its own, and an odd and an even size snap differently.
-    let borrowed = if tool == Tool::Eraser && !history { crate::stylus::Stylus::eraser_tip_brush(app) } else { None };
-    let size = borrowed.unwrap_or(&app.session.tools.brush).size;
+/// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
+/// pixel must produce the same point, or a ⇧-click line changes with the sub-pixel position.
+/// `tool` and `history_params` as for [`aliased_point`].
+pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, history_params: Option<&serde_json::Value>, x: f64, y: f64) -> (f64, f64) {
+    let Some(size) = aliased_size(app, tool, history_params) else { return (x, y) };
     let (cx, cy) = photocraft_engine::paint::grid_center(x, y, size);
     (f64::from(cx), f64::from(cy))
+}
+
+/// The size of the aliased tip a stroke of `tool` paints with, `None` when the stroke isn't aliased: the Pencil's, the
+/// Eraser's in Pencil mode (the projected tip's with the stylus eraser, as in its stroke patch), and the Pencil-mode
+/// Erase to History stroke's as its press saved it.
+fn aliased_size(app: &PhotocraftApp, tool: Tool, history_params: Option<&serde_json::Value>) -> Option<f32> {
+    if tool == Tool::HistoryBrush {
+        let params = history_params?;
+        if params.get("pencil").and_then(serde_json::Value::as_bool) != Some(true) {
+            return None;
+        }
+        let size = params.get("size").and_then(serde_json::Value::as_f64).map(|size| size as f32);
+        return Some(size.unwrap_or(app.session.tools.brush.size));
+    }
+    if tool != Tool::Pencil && !crate::eraser_ui::pencil_mode(app, tool) {
+        return None;
+    }
+    let projected = if tool == Tool::Eraser { crate::stylus::Stylus::eraser_tip_brush(app) } else { None };
+    Some(projected.unwrap_or(&app.session.tools.brush).size)
 }
 
 /// "mask" when the Layers panel targets (or the canvas shows) the active layer's mask, or the layer
@@ -1345,8 +1375,16 @@ mod shift_line_document_switch_tests;
 mod eraser_shift_click_undo_tests;
 
 #[cfg(test)]
+#[path = "dodge_shift_click_undo_tests.rs"]
+mod dodge_shift_click_undo_tests;
+
+#[cfg(test)]
 #[path = "eraser_shift_click_tool_switch_tests.rs"]
 mod eraser_shift_click_tool_switch_tests;
+
+#[cfg(test)]
+#[path = "shift_line_tap_pressure_tests.rs"]
+mod shift_line_tap_pressure_tests;
 
 #[cfg(test)]
 #[path = "brush_shift_click_undo_tests.rs"]

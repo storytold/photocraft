@@ -233,6 +233,34 @@ impl PhotocraftApp {
         })
     }
 
+    /// What a picked brush preset hands the tools, taken once the command that picked it has run. Every path that runs
+    /// a pick calls this when its step ends: a command, an action step of any kind, the script events the shell fires
+    /// (Start Application, Open Document, Save Document), and a background job's finishing step (Print fires its script
+    /// event there), whether a frame or a resumed action applies it. These scripts run on the session. A value left
+    /// pending would apply at a later command, under whatever tool is active then (#28230, #28241).
+    pub(crate) fn apply_picked_preset_captures(&mut self) {
+        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again. Another tool leaves
+        // the Pattern Stamp's choice alone (#28230). The pick checked that the library had the pattern. A script that
+        // deleted it since leaves the ID, as separate commands would, and the stroke falls back.
+        if let Some(pattern) = self.session.tools.picked_pattern.take()
+            && self.ui.tool == state::Tool::PatternStamp
+        {
+            self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
+        }
+        // So is the mode of a preset made with the Eraser. Block was not measured: it stays (#28241).
+        let switched = std::mem::take(&mut self.session.tools.picked_eraser_mode_switched);
+        if let Some(mode) = self.session.tools.picked_eraser_mode.take()
+            && self.ui.tool == state::Tool::Eraser
+            && !crate::eraser_ui::block_mode(self, state::Tool::Eraser)
+        {
+            // Picks of both modes changed it on the way, which ends the Shift-click line as separate picks would.
+            if switched {
+                self.last_stroke_end = None;
+            }
+            crate::canvas::strokes::set_eraser_mode(self, mode.name());
+        }
+    }
+
     /// Whether a successful `file.scripts.browse` ended the chain. Its color steps are journaled
     /// with their parameters from `journal_start` on, so setting the color it already had counts
     /// too (#17572); sampler adds are view state, not journaled, so they come from the reply.
@@ -320,17 +348,12 @@ impl PhotocraftApp {
         // A close here follows the layout as it is now, also when an earlier request of the same control drain,
         // or an earlier step of an action, rearranged the windows without a sync in between.
         self.refresh_neighbour_closes();
+        // The open Type Mask, which the command may undo as a whole (#33252).
+        let mask = crate::type_tool::open_mask(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params, target);
         self.run_depth -= 1;
-        // A preset saved with Include Pattern was picked: its pattern is the Pattern Stamp's again, if the library still
-        // has it. Another tool leaves the Pattern Stamp's choice alone (#28230).
-        if let Some(pattern) = self.session.tools.picked_pattern.take()
-            && self.ui.tool == state::Tool::PatternStamp
-            && self.session.patterns.items.iter().any(|p| p.id == pattern)
-        {
-            self.ui.tool_options.pattern_stamp_pattern = Some(pattern);
-        }
+        self.apply_picked_preset_captures();
         if all_layers {
             // A refused command did not take them; the next one is not limited by them.
             self.session.listed_layers = None;
@@ -377,6 +400,7 @@ impl PhotocraftApp {
         if r.is_ok() {
             crate::type_tool::remember_history_step(self);
         }
+        crate::type_tool::end_undone_mask(self, mask);
         r
     }
 
@@ -395,6 +419,41 @@ impl PhotocraftApp {
             (Ok(()), Some(result)) => result,
             (Err(error), _) => Err(EngineError::Other(error)),
             (Ok(()), None) => Err(EngineError::Other("no document".into())),
+        }
+    }
+
+    /// The active document and the tool in hand when closing that document commits the tool's shown Normal: the Paint
+    /// Bucket on a Background-only document (#17738), the Pencil on an Indexed one (#28572) unless only a held letter
+    /// picked the tool in hand. A Pencil the pen's eraser end stands in for is still the tool in hand. Closing an
+    /// inactive document keeps the stored mode. A close that waited (for an answer or a running save) judges the active
+    /// document, the tool and whether a Behind or Clear was stored by what its request found, not by the tab, tool or
+    /// mode at the moment it resumes.
+    fn normal_on_close(&mut self, id: &str) -> Option<(DocId, state::Tool)> {
+        if !matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
+            return None;
+        }
+        // Consume only this close's origin, so a nested action/close qualifies at its own execution.
+        let origin = self.close_request_active.take().unwrap_or_else(|| crate::discard_ui::CloseOrigin::capture(self));
+        let active = origin.active.filter(|_| origin.stored)?;
+        let st = self.session.documents().iter().find(|st| st.doc.id == active)?;
+        let commits = match origin.tool {
+            state::Tool::PaintBucket => st.doc.layers.len() == 1 && crate::panels::options_bar::fill::bucket_background_normal_for_document(self, st),
+            state::Tool::Pencil => st.doc.mode == photocraft_doc::ColorMode::Indexed && !origin.held,
+            _ => false,
+        };
+        commits.then_some((active, origin.tool))
+    }
+
+    /// Commits what [`Self::normal_on_close`] found, once the document really left the session.
+    fn commit_normal_on_close(&mut self, closing: Option<(DocId, state::Tool)>) {
+        let Some((closed, tool)) = closing else { return };
+        if self.session.documents().iter().any(|st| st.doc.id == closed) {
+            return;
+        }
+        if tool == state::Tool::Pencil {
+            crate::brush_mode_menu::set_pencil_normal(self);
+        } else {
+            self.ui.tool_options.set_bucket_normal();
         }
     }
 
@@ -575,22 +634,7 @@ impl PhotocraftApp {
             id,
             "layer.vectorMask.add" | "layer.vectorMask.fromPath" | "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath"
         ) && on_active_layer;
-        // A close commits the displayed bucket mode only after the active Background-only
-        // document really leaves the session. Closing an inactive document keeps the stored mode.
-        let bucket_background = if matches!(id, "file.close" | "file.closeAll" | "file.closeOthers") {
-            // Consume only this close's origin, so a nested action/close qualifies at its own execution.
-            let original_active = self.close_request_active.take().unwrap_or_else(|| self.session.active().map(|state| state.doc.id));
-            original_active
-                .and_then(|origin| self.session.documents().iter().find(|st| st.doc.id == origin))
-                .filter(|st| {
-                    self.ui.tool == state::Tool::PaintBucket
-                        && st.doc.layers.len() == 1
-                        && crate::panels::options_bar::fill::bucket_background_normal_for_document(self, st)
-                })
-                .map(|st| st.doc.id)
-        } else {
-            None
-        };
+        let commits_normal = self.normal_on_close(id);
         let before_paste = self.active_layer_before_paste(id);
         let before_activation = (id == "document.activate").then(|| crate::view_cmds::BeforeActivation::capture(self));
         let r = if id == "actions.play" {
@@ -603,8 +647,8 @@ impl PhotocraftApp {
             self.run_job(target, id, params)
         };
         self.target_pasted_layer(before_paste, &r);
-        if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
-            self.ui.tool_options.set_bucket_normal();
+        if r.is_ok() {
+            self.commit_normal_on_close(commits_normal);
         }
         let creates_adjustment_or_fill = id.starts_with("layer.newAdjustmentLayer.") || id.starts_with("layer.newFillLayer.");
         self.sync_command_side_effects(id, &r, creates_active_mask, creates_active_vector_mask, creates_adjustment_or_fill, path_mask);
@@ -735,6 +779,10 @@ impl PhotocraftApp {
         // Showing an overlay from View › Show turns Extras back on.
         if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
             self.ui.view.extras = true;
+        }
+        // A new layer based slice shows the slices again when View > Show > Slices or Extras hid them (#30830).
+        if id == "layer.newLayerBasedSlice" && result.is_ok() {
+            self.reveal_slices();
         }
         // Making a new selection reveals its outline while View > Extras is off (#5597), and only that: Extras and
         // what else it hides stay off (#21684).

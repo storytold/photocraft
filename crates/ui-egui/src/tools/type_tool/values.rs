@@ -19,6 +19,7 @@ use photocraft_doc::text::{CharStyle, Digits, ListMarker, ParagraphStyle};
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
 use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
+use super::editing::name_edit_history;
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
 use super::panel::{opentype_command, toggle_opentype};
@@ -26,7 +27,8 @@ use super::{LayerId, PhotocraftApp, byte_of, json, text_layer};
 use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, digit_name, paragraph_values as style_paragraph_values};
 
 /// The unit the type controls show lengths in (Preferences ▸ Units & Rulers ▸ Type); pixels follow the document's
-/// resolution. Values stay in points.
+/// resolution. Values stay in PostScript points; shown and typed points are of the size Units & Rulers ▸ Point/Pica Size
+/// sets, which the root env carries (#26009).
 pub(crate) fn doc_unit(app: &PhotocraftApp) -> DocUnit {
     let dpi = app.session.active().map_or(72.0, |d| d.doc.resolution_dpi.max(1.0));
     let kind = match app.session.prefs().units_and_rulers.type_units {
@@ -34,7 +36,7 @@ pub(crate) fn doc_unit(app: &PhotocraftApp) -> DocUnit {
         photocraft_engine::prefs::TypeUnit::Pixels => UnitKind::Pixels,
         photocraft_engine::prefs::TypeUnit::Millimeters => UnitKind::Millimetres,
     };
-    DocUnit::new(kind, f64::from(dpi))
+    DocUnit::new(kind, f64::from(dpi)).stored_points(photocraft_engine::prefs::PointSize::PostScript.per_inch())
 }
 
 /// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`.
@@ -497,13 +499,14 @@ pub(crate) fn point_text(app: &PhotocraftApp) -> bool {
     })
 }
 
-/// The target's orientation, else the tool's. The Horizontal Type Mask tool is horizontal.
+/// The target's orientation, else the tool's. The Horizontal Type Mask tool is horizontal over a selected type layer,
+/// but shows the text it edits as it runs, so the orientation button can turn a mask back (#34015).
 pub(crate) fn orientation(app: &PhotocraftApp) -> TextOrientation {
-    let vertical = app.ui.tool != crate::state::Tool::HorizontalTypeMask
-        && match target_text(app) {
-            Some(t) => t.orientation == photocraft_doc::text::Orientation::Vertical,
-            None => app.ui.tool.is_vertical_type(),
-        };
+    let tool_decides = app.ui.tool == crate::state::Tool::HorizontalTypeMask && app.ui.text_edit.is_none();
+    let vertical = match target_text(app).filter(|_| !tool_decides) {
+        Some(t) => t.orientation == photocraft_doc::text::Orientation::Vertical,
+        None => app.ui.tool.is_vertical_type(),
+    };
     if vertical { TextOrientation::Vertical } else { TextOrientation::Horizontal }
 }
 
@@ -844,12 +847,18 @@ pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEven
     super::options_bar::finish_size_gestures(app, events);
 }
 
-/// Applies the Paragraph controls' events in order, one history step per gesture.
+/// Applies the Paragraph controls' events in order, one history step per gesture. In an edit of an existing
+/// type layer they are part of its one Edit Type Layer state, also when they open it (#31465).
 pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEvent<ParagraphChange>]) {
     begin_gestures(app, events);
     let mut pending = Vec::new();
     collect(&mut pending, events, paragraph_step);
+    // Runs every frame: only a change names the edit's state.
+    let changes = !pending.is_empty();
     run(app, pending);
+    if changes {
+        name_edit_history(app);
+    }
     finish_gestures(app, events);
 }
 
@@ -914,3 +923,7 @@ mod character_panel_super_sub_tests;
 #[cfg(test)]
 #[path = "character_mixed_fields_tests.rs"]
 mod character_mixed_fields_tests;
+
+#[cfg(test)]
+#[path = "paragraph_edit_history_name_tests.rs"]
+mod paragraph_edit_history_name_tests;
