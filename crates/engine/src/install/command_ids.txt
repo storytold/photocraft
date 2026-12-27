@@ -751,6 +751,7 @@ view.colorSamplers.move
 view.colorSamplers.delete
 view.colorSamplers.clear
 view.colorSamplers.list
+view.colorSamplers.setReadout
 tools.decreaseBrushSize
 tools.increaseBrushSize
 tools.decreaseBrushHardness

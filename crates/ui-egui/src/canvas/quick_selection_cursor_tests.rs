@@ -36,14 +36,6 @@ fn ring_badge(c: &Option<Cursor>) -> Option<Option<CursorBadge>> {
     }
 }
 
-/// The ring without its centre mark and badge: the tip's shape alone.
-fn ring(c: &Option<Cursor>) -> Option<PaintedCursor> {
-    match c {
-        Some(Cursor::Painted(p @ (PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. }))) => Some(p.clone().marked(false, None)),
-        _ => None,
-    }
-}
-
 /// Quick Selection with a 100 px tip, over a document with a selection when `selected`.
 fn quick_selection(selected: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = harness(Tool::QuickSelection);
@@ -52,17 +44,6 @@ fn quick_selection(selected: bool) -> Harness<'static, Box<PhotocraftApp>> {
         h.state_mut().run("select.rect", json!({"x": 20, "y": 20, "width": 120, "height": 120})).unwrap();
     }
     h
-}
-
-#[test]
-fn alt_over_a_selection_marks_the_centre_of_the_ring() {
-    let mut h = quick_selection(true);
-    let plain = cursor(&mut h, Modifiers::NONE);
-    assert_eq!(ring_badge(&plain), Some(None), "no key: the plain ring");
-    let alt = cursor(&mut h, Modifiers::ALT);
-    assert_eq!(ring_badge(&alt), Some(Some(CursorBadge::Subtract)), "⌥: the ring with a − at its centre");
-    assert_eq!(ring(&alt), ring(&plain), "the ring itself is unchanged");
-    assert_eq!(ring_badge(&cursor(&mut h, Modifiers::NONE)), Some(None), "⌥ released: the plain ring again");
 }
 
 /// The measured table: (mode, sign with no key); with a selection ⇧ always shows "+" and ⌥ and ⇧⌥ "−", and with
