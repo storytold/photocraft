@@ -140,6 +140,8 @@ struct UiRuleFacts<'a> {
     zoom_in_at_maximum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
+    /// File › Revert is greyed with no change to take back; a bend held under an open transform box counts as one (#29981).
+    revert_changes_nothing: bool,
     /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
     clipboard_kinds: (bool, bool),
     /// Edit › Paste while editing type: on a host without a text probe it also follows what was copied last (#18977).
@@ -317,6 +319,7 @@ impl<'a> RuleFacts<'a> {
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 zoom_in_at_maximum: super::state::zoom_in_at_maximum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
+                revert_changes_nothing: super::state::revert_changes_nothing(app),
                 clipboard_kinds: super::state::clipboard_kinds(app),
                 type_edit_paste: ui.text_edit.is_some() && super::state::type_edit_paste_enabled(app),
                 updates_available: app.updates_rt.available(),

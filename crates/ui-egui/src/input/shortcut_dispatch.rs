@@ -906,6 +906,9 @@ pub(crate) fn clip_key_command(app: &PhotocraftApp, id: String) -> String {
     if id == "layer.createClippingMask" && clip_key_releases(app) { "layer.releaseClippingMask".into() } else { id }
 }
 
+/// Why File › Revert is greyed for a document without a change to take back (#29981).
+const REVERT_NOTHING: &str = "the document has no changes since it was opened or saved";
+
 /// Why `id` can't run now (the engine's reason when it has one).
 pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     if crate::transform_tool::greys_layer_menu(app, id) {
@@ -926,7 +929,7 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
         || match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
-            "file.revert" if crate::menus::revert_changes_nothing(app) => "the document has no changes since it was opened or saved".into(),
+            "file.revert" if crate::menus::revert_changes_nothing(app) => REVERT_NOTHING.into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
@@ -1600,14 +1603,14 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     // A key saved for an action that was since deleted or renamed names no action.
     let missing = action.is_some_and(|row| row.is_none());
     let action = action.flatten();
-    let outcome = if missing || !crate::menus::can_run(app, command_id) {
+    let outcome = if missing || !(crate::menus::can_run(app, command_id) || crate::menus::revert_names_missing_file(app, command_id)) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
         // With no document, Paste is quiet. A focused text editor handles its own Paste. With one document, Close
         // Others has nothing to close and is quiet too (#29985). So is Revert without a change to take back (#29981).
         let quiet = match command_id {
             "edit.paste" => app.session.active().is_none(),
             "file.closeOthers" => app.session.documents().len() == 1,
-            "file.revert" => app.session.is_enabled(command_id) && crate::menus::revert_changes_nothing(app),
+            "file.revert" => why == REVERT_NOTHING,
             _ => false,
         };
         if !quiet {

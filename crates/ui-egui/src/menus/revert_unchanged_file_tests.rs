@@ -57,7 +57,7 @@ fn a_file_that_is_gone_is_named() {
     std::fs::remove_file(folder.path().join("saved.png")).unwrap();
     assert!(!enabled(&app));
     let status = press(&mut app).1;
-    assert!(!status.is_empty() && !status.contains("no changes"), "{status}");
+    assert!(status.contains("saved.png") && !status.contains("no changes"), "{status}");
 }
 
 #[test]
