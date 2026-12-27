@@ -328,8 +328,18 @@ fn bitmap_from(options: Option<&Descriptor>) -> Mapped {
     }
 }
 
+/// Whether the step `id` with `p` is a Bitmap conversion with Diffusion Dither and a chosen grain. The event has no
+/// field for the grain: without it the step would draw other dots on each replay, so the step has no Photoshop
+/// equivalent.
+pub fn bitmap_seed_unsupported(id: &str, p: &Value) -> bool {
+    id == "image.mode.bitmap" && jstr(p, "method").unwrap_or("diffusion") == "diffusion" && p.get("seed").is_some_and(|seed| !seed.is_null())
+}
+
 fn bitmap_to(p: &Value) -> Option<Descriptor> {
     let method = lookup_back(BITMAP_METHOD, jstr(p, "method").unwrap_or("diffusion"))?;
+    if bitmap_seed_unsupported("image.mode.bitmap", p) {
+        return None;
+    }
     Some(desc("null").with("T   ", D::Descriptor(desc("BtmM").with("Mthd", enm("Mthd", method)))))
 }
 
@@ -339,6 +349,10 @@ pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "image.mode.bits8" => desc("null").with("Dpth", long(8.0)),
         "image.mode.bits16" => desc("null").with("Dpth", long(16.0)),
+        // The event has no field for an explicit 32 Bits/Channel layer choice: neither "discard the layers it
+        // cannot keep" (`"flatten": false`, which OK in the mode prompt sends) nor Flatten (`true`). `Dpth` alone
+        // replays as the merge, so a step with either choice is refused.
+        "image.mode.bits32" if p.get("flatten").is_some() => return None,
         "image.mode.bits32" => desc("null").with("Dpth", long(32.0)),
         "image.mode.bitmap" => bitmap_to(p)?,
         _ => {
@@ -543,6 +557,17 @@ pub(super) fn image_size_from(d: &Descriptor) -> Mapped {
     if p.is_empty() {
         return Mapped::Unsupported { harmless: false };
     }
+    if let Some(noise) = d.get("Nose") {
+        // The command accepts only whole percentages. Keep an unsupported step
+        // intact instead of rounding it or silently playing it without smoothing.
+        let D::UnitFloat { unit: PCT, value } = noise else {
+            return Mapped::Unsupported { harmless: false };
+        };
+        if !(0.0..=100.0).contains(value) || value.fract() != 0.0 {
+            return Mapped::Unsupported { harmless: false };
+        }
+        p.insert("noise".into(), (*value as u8).into());
+    }
     // An omitted recorded flag preserves style sizes; native calls still default to scaling.
     let scale_styles = match d.get("scaleStyles") {
         None => false,
@@ -634,6 +659,11 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     let resample = jstr(p, "resample").or_else(|| (unit == PT || keep_print_size).then_some("bicubic"));
     if let Some(i) = resample.filter(|r| *r != "none") {
         d = d.with("Intr", enm("Intp", lookup_back(INTERPOLATION, i)?));
+    }
+    // The playback document determines whether the resize enlarges pixels.
+    if let Some(noise) = p.get("noise") {
+        let amount = noise.as_u64().filter(|&amount| amount <= 100)?;
+        d = d.with("Nose", pct(amount as f64));
     }
     // A recorded step without the key keeps style sizes, so only scaling needs the key: an
     // Image Size step recorded without it saves back unchanged.

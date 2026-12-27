@@ -198,7 +198,12 @@ fn lossy_openraster_save_as_keeps_a_plain_document_unsaved() {
         assert!(crate::services::plain_raster(&editor.session.active().unwrap().doc).is_some());
         let before = identity(&editor);
         let ctx = editor.ctx().clone();
-        let result = menus::invoke(&mut editor, &ctx, "file.saveAs", json!({"path": "copy.ora"})).unwrap();
+        // Save As refuses the ORA that can't keep the guides (#26060); Save a Copy writes it.
+        let refused = menus::invoke(&mut editor, &ctx, "file.saveAs", json!({"path": "copy.ora"})).unwrap_err();
+        assert!(refused.contains("Save a Copy"), "{refused}");
+        assert!(written.borrow().is_empty(), "the refused Save As writes nothing");
+        assert_eq!(identity(&editor), before);
+        let result = editor.replay_save("file.saveACopy", &json!({"path": "copy.ora"})).unwrap();
         assert!(result["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().is_some_and(|warning| warning.contains("guides"))));
         assert_eq!(identity(&editor), before, "a lossy ORA is an export, not the document's saved file");
         assert!(editor.session.active().unwrap().is_dirty(), "edits remain protected by the close prompt");
@@ -247,9 +252,10 @@ fn web_download_and_automation_saves_use_the_same_identity_completion() {
     assert_eq!(app.session.active().unwrap().doc.name, "agent save.psd");
 }
 
-/// Save As to a flat format writes a copy when the flat file can't hold the document: its layers,
-/// or the layered file it already lives in. The document keeps its file, so Save still writes the
-/// layered original and the edits stay unsaved (#2550).
+/// Save As to a flat format never replaces the layered original. A flat file that can't keep the
+/// layers is refused (#26060); one that keeps a flat document living in a layered file is written
+/// as a copy. Either way the document keeps its file, so Save still writes the layered original
+/// and the edits stay unsaved (#2550).
 #[test]
 fn save_as_flat_keeps_the_layered_original() {
     // A layered document, and a one-layer one (the issue's case: the dialog offered a JPEG).
@@ -257,7 +263,7 @@ fn save_as_flat_keeps_the_layered_original() {
         let mut app = app();
         let ctx = app.ctx().clone();
         if !layered {
-            app.run("file.new", json!({"width": 4, "height": 4, "name": "Untitled-2"})).unwrap();
+            app.run("file.new", json!({"width": 4, "height": 4, "name": "Untitled-2", "background": "white"})).unwrap();
         }
         let written = Rc::new(RefCell::new(Vec::new()));
         let w = written.clone();
@@ -270,15 +276,18 @@ fn save_as_flat_keeps_the_layered_original() {
         let before = identity(&app);
         for flat in ["art.jpg", "art.png"] {
             // A JPEG Options answer, so the JPEG doesn't wait on the prompt.
-            menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": flat, "jpegFormat": "baseline"})).unwrap();
+            let saved = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": flat, "jpegFormat": "baseline"}));
+            assert_eq!(saved.is_err(), layered, "{flat}: only the layered document is refused: {saved:?}");
+            assert!(saved.err().is_none_or(|refused| refused.contains("Save a Copy")), "{flat}");
             assert_eq!(identity(&app), before, "{flat}, layered: {layered}");
         }
         menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
-        assert_eq!(*written.borrow(), ["art.psd", "art.jpg", "art.png", "art.psd"]);
+        let copies: &[&str] = if layered { &[] } else { &["art.jpg", "art.png"] };
+        assert_eq!(*written.borrow(), [&["art.psd"][..], copies, &["art.psd"][..]].concat());
         let st = app.session.active().unwrap();
         assert_eq!(st.saved_revision, st.revision);
     }
-    // An untitled layered document saved as a JPEG is still untitled and unsaved.
+    // An untitled layered document refused a JPEG is still untitled and unsaved.
     let mut app = app();
     let written = Rc::new(RefCell::new(Vec::new()));
     let w = written.clone();
@@ -288,8 +297,9 @@ fn save_as_flat_keeps_the_layered_original() {
     }));
     let ctx = app.ctx().clone();
     let before = identity(&app);
-    menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "flat.jpg", "jpegFormat": "baseline"})).unwrap();
-    assert_eq!(*written.borrow(), ["flat.jpg"]);
+    let refused = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "flat.jpg", "jpegFormat": "baseline"})).unwrap_err();
+    assert!(refused.contains("Save a Copy"), "{refused}");
+    assert!(written.borrow().is_empty());
     assert_eq!(identity(&app), before);
 }
 
@@ -444,8 +454,8 @@ fn unconfirmed_download_names_the_document_but_keeps_it_unsaved() {
 }
 
 /// A layered Lab (or Multichannel) document saved as TIFF is written flat, so the TIFF can't hold
-/// its layers: the save is a copy, the document keeps its file and its edits stay unsaved, as for
-/// any other flat file (#2550). An RGB document's layered TIFF keeps its layers and becomes its file.
+/// its layers: the save would be a copy, so `file.saveAs` with that path is refused (#26060) and
+/// the document keeps its file and its edits stay unsaved, as for any other flat file (#2550). An RGB document's layered TIFF keeps its layers and becomes its file.
 #[test]
 fn save_as_tiff_is_a_copy_when_the_tiff_cant_keep_the_layers() {
     for (mode, keeps) in [("lab", false), ("rgb", true)] {
@@ -454,12 +464,16 @@ fn save_as_tiff_is_a_copy_when_the_tiff_cant_keep_the_layers() {
         app.run("layer.new.layer", json!({})).unwrap();
         let ctx = app.ctx().clone();
         let before = identity(&app);
-        menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "art.tif", "tiffCompression": "none", "tiffLayers": true})).unwrap();
+        let saved = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "art.tif", "tiffCompression": "none", "tiffLayers": true}));
         let st = app.session.active().unwrap();
         if keeps {
+            saved.unwrap();
             assert_eq!((st.path.as_deref(), st.saved_revision), (Some("art.tif"), st.revision), "{mode}");
         } else {
-            assert_eq!(identity(&app), before, "{mode}: the flat TIFF is a copy");
+            // The flat TIFF would be a copy, which Save As with a path refuses (#26060).
+            let message = saved.expect_err("a TIFF can't keep a Lab document's layers");
+            assert!(message.contains("Save a Copy"), "{mode}: {message}");
+            assert_eq!(identity(&app), before, "{mode}: the document keeps its file");
         }
     }
 }

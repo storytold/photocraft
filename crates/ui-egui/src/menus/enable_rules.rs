@@ -5,16 +5,17 @@
 //! Applied on top of `menus::is_enabled`, so menus, shortcuts and the Layers context menu grey the
 //! same items Photoshop greys.
 
-use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId};
+use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId, SampleType};
 
 /// Filter items Photoshop greys while the layer's pixels are locked (measured in Photoshop
 /// 28.0.0). Lock All and Lock Image Pixels grey every filter but Render's Flame, Picture Frame and
 /// Tree, which keep their state; Lock Image Pixels also keeps Convert for Smart Filters. On a smart
-/// object (which has no pixel lock) Lock All greys them all. Last Filter, Lighting Effects, a lock
-/// held by a group, a targeted mask, channel or Quick Mask, and type, shape or fill layers were not
-/// measured, so they keep their state; the engine still refuses an edit of locked pixels.
+/// object (which has no pixel lock) Lock All greys them all. Lighting Effects was not
+/// measured by itself and follows the other filters. A lock held by a group, a targeted mask, channel
+/// or Quick Mask, and type, shape or fill layers were not measured, so they keep their state; the
+/// engine still refuses an edit of locked pixels.
 pub(crate) fn locked_layer_blocks(id: &str, l: &Layer, target: &serde_json::Value) -> bool {
-    if !id.starts_with("filter.") || matches!(id, "filter.lastFilter" | "filter.render.lightingEffects") || !edits_pixels(target) {
+    if !id.starts_with("filter.") || !edits_pixels(target) {
         return false;
     }
     let drawing = is_locked_drawing(id);
@@ -36,6 +37,13 @@ fn edits_pixels(target: &serde_json::Value) -> bool {
 /// in an alert instead of opening their dialog.
 fn is_locked_drawing(id: &str) -> bool {
     matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
+}
+
+/// Flame, Picture Frame and Tree are greyed on a group, as the rest of the Render submenu is (#30208). Only the menu
+/// state: the commands draw on a new layer there, so scripts and `newLayer: true` still run. An artboard, and a targeted
+/// mask, alpha channel or Quick Mask, were not measured and keep their state.
+fn group_blocks_drawing(id: &str, l: &Layer, target: &serde_json::Value) -> bool {
+    is_locked_drawing(id) && matches!(l.content, LayerContent::Group(_)) && l.artboard().is_none() && edits_pixels(target)
 }
 
 /// The alert `id` answers with instead of opening its dialog on the active layer: Flame, Picture
@@ -63,6 +71,9 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
 /// - several layers selected with a type layer among them: Select and Mask, Layer Via Cut, Fill,
 ///   Stroke, Content-Aware Fill, Delete and Fill Selection and the filters;
 /// - a type layer or smart object: Free Transform;
+/// - a single shape layer that is shown (it and its groups visible) and unlocked (no lock of its own
+///   or of a group), in an RGB 8 bit document, with the Rectangular Marquee or Lasso: Free Transform
+///   (#27744);
 /// - a hidden pixel layer: Select and Mask, Free Transform, Fill, Stroke, Content-Aware Fill and the
 ///   filters;
 /// - a pixel layer with its own Lock All or lock pixels: Free Transform (the filters already grey
@@ -70,9 +81,11 @@ pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Opt
 /// - a targeted layer mask: Layer Via Cut and Delete and Fill Selection.
 ///
 /// The hidden, locked and kind rules apply while the layer's own pixels are the target. States not
-/// measured keep their state: several pixel layers, a lock or visibility held by a group, hidden
-/// type, smart or adjustment layers, and the menu bar.
-pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+/// measured keep their state: several pixel or shape layers, a hidden or locked shape layer (also
+/// through a group), a shape layer in another colour mode or bit depth, a lock or visibility held by
+/// a group for other layer kinds, a shape layer in the menus of the other marquee and lasso tools,
+/// hidden type, smart or adjustment layers, and the menu bar.
+pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, tool: crate::state::Tool, id: &str) -> bool {
     const ROWS: [&str; 8] = [
         "select.selectAndMask",
         "layer.new.layerViaCopy",
@@ -106,12 +119,23 @@ pub(crate) fn selection_menu_layer_blocks(app: &crate::PhotocraftApp, id: &str) 
             filter || matches!(id, "select.selectAndMask" | "edit.freeTransform" | "edit.fill" | "edit.stroke" | "edit.contentAwareFill")
         }
         LayerContent::Raster(_) => (layer.locks.all || layer.locks.pixels) && id == "edit.freeTransform",
+        LayerContent::Shape(_) => {
+            matches!(tool, crate::state::Tool::RectMarquee | crate::state::Tool::Lasso)
+                && id == "edit.freeTransform"
+                && selected.len() == 1
+                && st.doc.mode == ColorMode::Rgb
+                && st.doc.depth == SampleType::U8
+                && st.doc.path_of(layer.id).is_some_and(|p| st.doc.shown_at(&p))
+                && st.doc.effective_locks(layer.id) == Default::default()
+        }
         _ => false,
     }
 }
 
-/// Commands Photoshop greys while the Background layer is the active layer.
-fn background_blocks(id: &str, has_selection: bool) -> bool {
+/// Commands Photoshop greys while the Background layer is the active layer. [`adds_vector_mask_to_background`] has the
+/// exception for two of the Vector Mask entries.
+fn background_blocks(doc: &Document, id: &str) -> bool {
+    let has_selection = doc.selection.is_some();
     let prefixes = ["layer.layerMask.", "layer.vectorMask.", "layer.arrange.", "layer.matting."];
     if prefixes.iter().any(|p| id.starts_with(p)) {
         return true;
@@ -127,6 +151,11 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
     {
         return true;
     }
+    // So does Puppet Warp, which an Indexed Color Background never takes (#29674). Bitmap and Multichannel were not
+    // measured and stay greyed.
+    if id == "edit.puppetWarp" {
+        return !has_selection || matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel);
+    }
     matches!(
         id,
         "layer.createClippingMask"
@@ -136,9 +165,20 @@ fn background_blocks(id: &str, has_selection: bool) -> bool {
             | "layer.new.groupFromLayers"
             | "layer.lockLayers"
             | "layer.maskAllObjects"
-            | "edit.puppetWarp"
             | "edit.perspectiveWarp"
     )
+}
+
+/// The Vector Mask entries that work on the Background: they turn it into "Layer 0" with the mask (#30651). Not in Bitmap
+/// and Indexed Color, which hold only a Background, with Lock All (the command refuses), or in Multichannel and Quick
+/// Mask (not measured).
+fn adds_vector_mask_to_background(doc: &Document, layer: &Layer, id: &str) -> bool {
+    matches!(id, "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll")
+        && doc.is_background(layer.id)
+        && layer.vector_mask.is_none()
+        && !matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel)
+        && !doc.effective_locks(layer.id).all
+        && doc.quick_mask.is_none()
 }
 
 /// Commands that only apply to some layer kinds.
@@ -149,7 +189,8 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         "layer.rasterize.shape" | "layer.rasterize.rasterizeShape" => !matches!(c, LayerContent::Shape(_)),
         "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)),
         "layer.rasterize.smartObject" => !matches!(c, LayerContent::Smart(_)),
-        "layer.rasterize.vectorMask" => l.vector_mask.is_none(),
+        // Vector Mask › Enable and Link are greyed with their labels (`items::name_vector_mask_rows`), Delete here (#30654).
+        "layer.rasterize.vectorMask" | "layer.vectorMask.delete" => l.vector_mask.is_none(),
         // What the command converts: type, shape, fill, Smart Object and generative layers, and
         // vector masks ("all vector data"). Effects stay live: Rasterize › Layer Style bakes them.
         "layer.rasterize.layer" => {
@@ -159,16 +200,63 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
+        // The menu adds a vector mask only where there is none; it never replaces one (#30650).
+        "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath" | "layer.vectorMask.add" | "layer.vectorMask.fromPath" => {
+            l.vector_mask.is_some()
+        }
         // The four Combine Shapes operations are judged on the whole selection in [`disabled`] (#18450); Merge Shape
         // Components acts on one shape layer's own components, so the active layer decides it.
         _ => id == "layer.combineShapes.mergeShapeComponents" && !matches!(c, LayerContent::Shape(_)),
     }
 }
 
+/// Commands that cannot work on a mask, which the reference greys while the document is in Quick Mask: the Select
+/// menu's image-based selections (#17794), and the colour, layer and whole-image commands of Image, Edit and
+/// Layer (#31697).
+fn quick_mask_blocks(doc: &Document, id: &str) -> bool {
+    doc.quick_mask.is_some()
+        && (["image.mode.", "layer.matting."].iter().any(|prefix| id.starts_with(prefix))
+            || matches!(
+                id,
+                "select.colorRange"
+                    | "select.focusArea"
+                    | "select.subject"
+                    | "select.sky"
+                    | "image.autoColor"
+                    | "image.applyImage"
+                    | "image.calculations"
+                    | "image.adjustments.exposure"
+                    | "image.adjustments.vibrance"
+                    | "image.adjustments.hueSaturation"
+                    | "image.adjustments.colorBalance"
+                    | "image.adjustments.blackWhite"
+                    | "image.adjustments.photoFilter"
+                    | "image.adjustments.channelMixer"
+                    | "image.adjustments.colorLookup"
+                    | "image.adjustments.gradientMap"
+                    | "image.adjustments.selectiveColor"
+                    | "image.adjustments.desaturate"
+                    | "image.adjustments.matchColor"
+                    | "edit.copyMerged"
+                    | "edit.stroke"
+                    | "edit.contentAwareScale"
+                    | "edit.puppetWarp"
+                    | "edit.perspectiveWarp"
+                    | "layer.createClippingMask"
+                    | "layer.mergeDown"
+                    | "layer.mergeGroup"
+                    | "layer.mergeLayers"
+            ))
+}
+
 /// Is `id` greyed in Photoshop for this document state, regardless of the engine's own check?
 pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     let only_background = doc.layers.len() == 1 && doc.layers.first().is_some_and(|b| crate::doc_props_ui::is_background(doc, b));
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
+        return true;
+    }
+    // Hiding a lone Background would leave nothing to show (#30569). One that is hidden already can still be shown.
+    if only_background && id == "layer.hideLayers" && doc.layers.iter().all(|l| l.visible) {
         return true;
     }
     // A lone Background has no transparency or mask to load: Load Selection waits for a saved
@@ -180,12 +268,19 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if id == "layer.delete.hiddenLayers" && doc.walk().iter().all(|(_, _, l)| l.visible) {
         return true;
     }
-    // Quick Mask greys the Select menu's image-based selections (#17794).
-    if doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
+    if active.is_some_and(|l| adds_vector_mask_to_background(doc, l, id)) {
+        return false;
+    }
+    if quick_mask_blocks(doc, id) {
+        return true;
+    }
+    // Multichannel greys the selections that read a composite image; Color Range stays (#28417). Only the menu state:
+    // the commands still run from a script or an action.
+    if doc.mode == ColorMode::Multichannel && matches!(id, "select.focusArea" | "select.subject" | "select.sky" | "select.selectAndMask") {
         return true;
     }
     let Some(l) = active else { return false };
-    if crate::doc_props_ui::is_background(doc, l) && background_blocks(id, doc.selection.is_some()) {
+    if crate::doc_props_ui::is_background(doc, l) && background_blocks(doc, id) {
         return true;
     }
     kind_blocks(id, l)
@@ -225,12 +320,23 @@ fn selection_targets(id: &str) -> Option<Targets> {
 /// runs on all of them is greyed only when none of them can take it (the active layer alone must
 /// not decide). Everything else, and a single selected layer, is judged by the active layer.
 pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Option<&Layer>, id: &str) -> bool {
+    // A type layer and a shape layer selected together grey Rasterize › Shape, whichever is active (#30596). Every other
+    // mix isn't measured and follows the rule below.
+    if id == "layer.rasterize.shape"
+        && let [a, b] = selected
+        && let (Some(a), Some(b)) = (doc.layer(*a), doc.layer(*b))
+        && matches!((&a.content, &b.content), (LayerContent::Text(_), LayerContent::Shape(_)) | (LayerContent::Shape(_), LayerContent::Text(_)))
+    {
+        return true;
+    }
     // The reference application refuses Group from Layers whenever the Background is among the
     // selected layers, not only when it is the active one.
     if id == "layer.new.groupFromLayers" && selected.iter().filter_map(|l| doc.layer(*l)).any(|l| crate::doc_props_ui::is_background(doc, l)) {
         return true;
     }
-    let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else { return disabled_for(doc, active, id) };
+    let Some(rule) = selection_targets(id).filter(|_| selected.len() > 1) else {
+        return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
+    };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
     let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || l.mask.is_none());
     let any = match rule {
@@ -238,6 +344,35 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         Targets::Any | Targets::WithoutMask => layers.into_iter().any(can),
     };
     !any
+}
+
+/// The Layer Mask menu adds a mask only to a layer without one (#30510).
+fn would_replace_mask(id: &str, layer: &Layer) -> bool {
+    layer.mask.is_some()
+        && matches!(
+            id,
+            "layer.layerMask.revealAll"
+                | "layer.layerMask.hideAll"
+                | "layer.layerMask.revealSelection"
+                | "layer.layerMask.hideSelection"
+                | "layer.layerMask.fromTransparency"
+        )
+}
+
+/// Layer › Vector Mask works on one layer, and Lock All leaves only the toggles of a mask that is there (#30653). The
+/// other locks grey nothing. A lock held by the layer's group was not measured, so only the layer's own counts.
+fn vector_mask_menu_blocks(selected: &[LayerId], active: Option<&Layer>, id: &str) -> bool {
+    id.starts_with("layer.vectorMask.")
+        && (selected.len() > 1
+            || active.is_some_and(|l| l.locks.all && (l.vector_mask.is_none() || !matches!(id, "layer.vectorMask.enabled" | "layer.vectorMask.linked"))))
+}
+
+/// Whether Layer › Layer Mask is greyed as a whole: with no layer selected, with several, and on a layer with a Lock All
+/// of its own (#30512). A Lock All held by a group was not measured, so it keeps its state. Only the menu greys: scripts,
+/// actions, shortcuts and the Layers panel go by [`crate::menus::can_run`], and still add a mask to every selected layer.
+pub(crate) fn layer_mask_menu_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+    id.starts_with("layer.layerMask.")
+        && app.session.active().is_some_and(|st| st.selected_layers().len() > 1 || st.active_layer.and_then(|a| st.doc.layer(a)).is_none_or(|l| l.locks.all))
 }
 
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
@@ -304,6 +439,8 @@ fn hidden_layer_refuses(app: &crate::PhotocraftApp, id: &str, params: &serde_jso
 /// On a pixel layer with a selection it is Lock image pixels or Lock all that refuses it, and Lock position as well
 /// when the layer has a linked vector mask, whose path moves whole (#28136). Over several layers, linked ones included,
 /// one such pixel layer is enough with a selection; without one they keep their alert. An open box keeps its own rules.
+/// Without a selection, one pixel layer's own Lock all greys them too (#29665), and so does its Lock position while the
+/// layer's pixels are the target (#29740); a lock its group holds was not measured.
 ///
 /// A linked mask that `target` names and that moves by itself has its own rule
 /// ([`photocraft_engine::transform_cmds::linked_mask_locked`]), the one the box and the command ask.
@@ -320,9 +457,10 @@ fn lock_blocks_transform(app: &crate::PhotocraftApp, target: &serde_json::Value)
         return st.doc.selection.is_some() && moved.iter().any(|id| raster(*id) && photocraft_engine::transform_cmds::locked_for_transform(&st.doc, *id));
     }
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| {
+        let pixels = || crate::canvas::paint_target(app) == "pixels" && !app.vector_mask_targeted() && crate::vector_ui::free_transform_path(app).is_none();
         let greys = match layer.content {
             LayerContent::Smart(_) => true,
-            LayerContent::Raster(_) => st.doc.selection.is_some(),
+            LayerContent::Raster(_) => st.doc.selection.is_some() || (!lone && (layer.locks.all || (layer.locks.position && pixels()))),
             _ => false,
         };
         greys
@@ -366,12 +504,27 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
+    // The two fit rows take no params, so a request that passes some is refused as the bare one is (#32389).
+    if matches!(id, "view.fitLayersOnScreen" | "view.fitArtboardOnScreen") && !crate::menus::is_enabled(app, id) {
+        return Some(
+            if id == "view.fitLayersOnScreen" {
+                tl!("Fit Layer(s) on Screen needs a selected layer.")
+            } else {
+                tl!("Fit Artboard on Screen needs a selected artboard or a selected layer inside one.")
+            }
+            .into(),
+        );
+    }
     if hidden_layer_refuses(app, id, params) {
         return Some(tl!("This command is unavailable because the target layer is hidden.").into());
     }
-    // Quick Mask refuses the Select menu's image-based selections, as `disabled_for` greys them (#17794).
-    if st.doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
-        return Some(tl!("This selection isn't available in Quick Mask mode. Leave Quick Mask first.").into());
+    // Quick Mask refuses what `disabled_for` greys in it.
+    if quick_mask_blocks(&st.doc, id) {
+        return Some(if id.starts_with("select.") {
+            tl!("This selection isn't available in Quick Mask mode. Leave Quick Mask first.").into()
+        } else {
+            tl!("This command isn't available in Quick Mask mode. Leave Quick Mask first.").into()
+        });
     }
     several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
         let name = match id {
@@ -386,9 +539,45 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
 /// Whether the Type tool's editing session is in the active document. A session records the
 /// document it was opened in (none: the active one), so an edit left open in one document does not
 /// grey commands in another.
-fn editing_here(app: &crate::PhotocraftApp) -> bool {
+pub(crate) fn editing_here(app: &crate::PhotocraftApp) -> bool {
     let active = app.session.active().map(|st| st.doc.id.0);
     app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
+}
+
+/// The Layer menu rows and submenus the reference application greys while text is being edited (#32918). New, Layer
+/// Style, Create Clipping Mask, Rasterize and New Layer Based Slice stay live there; the rows below Distribute were not
+/// measured and keep their own rules. New Filter Layer, which only PhotoCraft has, goes with the other New … Layer menus.
+const GREYED_WHILE_TYPING: [&str; 25] = [
+    "layer.copyCSS",
+    "layer.copySvg",
+    "layer.duplicate",
+    "layer.delete",
+    "layer.quickExportAsPng",
+    "layer.exportAs",
+    "layer.renameLayer",
+    "layer.smartFilter",
+    "layer.newFillLayer",
+    "layer.newAdjustmentLayer",
+    "layer.newFilterLayer",
+    "layer.blendIntoScene",
+    "layer.layerContentOptions",
+    "layer.layerMask",
+    "layer.maskAllObjects",
+    "layer.vectorMask",
+    "layer.smartObjects",
+    "layer.videoLayers",
+    "layer.groupLayers",
+    "layer.ungroupLayers",
+    "layer.hideLayers",
+    "layer.arrange",
+    "layer.combineShapes",
+    "layer.align",
+    "layer.distribute",
+];
+
+/// Whether `id` is one of [`GREYED_WHILE_TYPING`] or a row of one of its submenus.
+fn greyed_while_typing(id: &str) -> bool {
+    GREYED_WHILE_TYPING.iter().any(|row| id.strip_prefix(row).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
 }
 
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
@@ -405,8 +594,13 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
     // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.
-    if id.starts_with("filter.") && active.is_some_and(|l| locked_layer_blocks(id, l, &crate::canvas::paint_target(app))) {
-        return true;
+    if id.starts_with("filter.")
+        && let Some(l) = active
+    {
+        let target = crate::canvas::paint_target(app);
+        if locked_layer_blocks(id, l, &target) || group_blocks_drawing(id, l, &target) {
+            return true;
+        }
     }
     // Both convert commands remake the layer's text shape, which an open editing session holds the
     // caret and the selected range in: Photoshop greys them while the Type tool is editing and
@@ -415,12 +609,31 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && editing_here(app) {
         return true;
     }
+    if greyed_while_typing(id) && editing_here(app) {
+        return true;
+    }
+    // Current Path copies the path selected in the Paths panel or being drawn with the Pen, so it needs one (#30657).
+    if id == "layer.vectorMask.currentPath" && crate::vector_ui::current_path_params(app).is_none() {
+        return true;
+    }
+    // Layer Style › Copy Layer Style, Create Layer and Global Light… need a single selected layer: the first two would
+    // act on the active one only (#30520). The commands themselves still take a named layer.
+    if matches!(id, "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.createLayer" | "layer.layerStyle.globalLight") && st.selected_layers().len() > 1 {
+        return true;
+    }
+    // An adjustment layer on its own has nothing to export (#30550). With several layers selected the entry stays.
+    if id == "layer.quickExportAsPng" && st.selected_layers().len() == 1 && active.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_))) {
+        return true;
+    }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
     if id.starts_with("layer.combineShapes.") && id != "layer.combineShapes.mergeShapeComponents" {
         let sel = st.selected_layers();
         return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     }
     if several_layers_block(&st.doc, st.selected_layers(), id) || hidden_layer_blocks(app, id) {
+        return true;
+    }
+    if vector_mask_menu_blocks(st.selected_layers(), active, id) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -457,6 +670,16 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     }
     // Again repeats on the layer itself, also while its mask is targeted (#28136).
     if id == "edit.transform.again" && !target.is_object() && target != "quickMask" && lock_blocks_transform(app, &serde_json::Value::Null) {
+        return true;
+    }
+    // Again needs a selection on the Background alone, as the other entries do (#29741). A targeted path was not measured.
+    if id == "edit.transform.again"
+        && target == "pixels"
+        && st.doc.selection.is_none()
+        && st.selected_layers().len() < 2
+        && active.is_some_and(|l| st.doc.is_background(l.id))
+        && crate::vector_ui::free_transform_path(app).is_none()
+    {
         return true;
     }
     // Rotate and Flip of a targeted vector mask turn its path alone, which only Lock all refuses (`path.transform`).
@@ -539,8 +762,31 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     {
         return true;
     }
+    // The Vector Mask entries that convert the Background work on it alone; several selected layers were not measured.
+    if st.selected_layers().len() > 1 && active.is_some_and(|l| adds_vector_mask_to_background(&st.doc, l, id)) {
+        return true;
+    }
+    // One point type layer with a pixel selection in an RGB 8-bit document: the reference greys Free Transform and the
+    // whole Transform submenu, Again included (#29669), as the right-click selection menus already do. Only that was
+    // measured, for the type itself, so paragraph type, other modes and depths, a targeted mask, channel or path, several
+    // selected layers (a group and the type in it too) and a type layer linked to others keep their own rules. A box
+    // already open can still be committed or cancelled.
+    if (id == "edit.freeTransform" || id.starts_with("edit.transform."))
+        && app.ui.transform.is_none()
+        && st.doc.mode == ColorMode::Rgb
+        && st.doc.depth == photocraft_doc::SampleType::U8
+        && st.doc.selection.is_some()
+        && active.is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Point)))
+        && target == "pixels"
+        && !app.vector_mask_targeted()
+        && crate::vector_ui::free_transform_path(app).is_none()
+        && st.selected_layers().len() == 1
+        && photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()) == st.selected_layers()
+    {
+        return true;
+    }
     // Only these commands depend on the selection; skip walking the layers for the rest.
-    if selection_targets(id).is_some() || id == "layer.new.groupFromLayers" {
+    if selection_targets(id).is_some() || matches!(id, "layer.new.groupFromLayers" | "layer.layerMask.fromTransparency") {
         return disabled_for_selection(&st.doc, st.selected_layers(), active, id);
     }
     disabled_for(&st.doc, active, id)
@@ -553,6 +799,10 @@ mod fill_layer_transform_greying_tests;
 #[cfg(test)]
 #[path = "free_transform_artboard_tests.rs"]
 mod free_transform_artboard_tests;
+
+#[cfg(test)]
+#[path = "shape_selection_menu_greying_tests.rs"]
+mod shape_selection_menu_greying_tests;
 
 #[cfg(test)]
 mod tests {
@@ -739,7 +989,8 @@ mod tests {
             .collect()
     }
 
-    /// The menu item and the command agree for every selection, whichever of its layers is active:
+    /// The menu item (for Layer Mask `can_run`, which the Layers panel's row menu asks: the Layer menu greys that entry for
+    /// several layers, #30512) and the command agree for every selection, whichever of its layers is active:
     /// an enabled item runs, a greyed one would have changed nothing. (The same selection used to be
     /// greyed or not depending on which layer was active, and Rasterize Layer was enabled for layers
     /// it then refused.)
@@ -794,7 +1045,8 @@ mod tests {
                     if copied && cmd != "layer.layerStyle.pasteLayerStyle" {
                         continue;
                     }
-                    let enabled = crate::menus::is_enabled(&app, cmd);
+                    let state = if cmd.starts_with("layer.layerMask.") { crate::menus::can_run } else { crate::menus::is_enabled };
+                    let enabled = state(&app, cmd);
                     let mut s = world(&source, &ids, sel, copied);
                     let before = fingerprint(&s);
                     let r = s.execute(cmd, json!({}));
@@ -869,20 +1121,64 @@ mod tests {
 mod warp_split_enable_tests;
 
 #[cfg(test)]
+#[path = "quick_mask_menus_greyed_tests.rs"]
+mod quick_mask_menus_greyed_tests;
+
+#[cfg(test)]
 #[path = "quick_mask_select_menu_tests.rs"]
 mod quick_mask_select_menu_tests;
+
+#[cfg(test)]
+#[path = "quick_export_adjustment_tests.rs"]
+mod quick_export_adjustment_tests;
+
+#[cfg(test)]
+#[path = "layer_style_multi_select_tests.rs"]
+mod layer_style_multi_select_tests;
+
+#[cfg(test)]
+#[path = "select_menu_multichannel_tests.rs"]
+mod select_menu_multichannel_tests;
+
+#[cfg(test)]
+#[path = "hide_flat_document_tests.rs"]
+mod hide_flat_document_tests;
 
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
 mod locked_layer_filter_enable_tests;
 
 #[cfg(test)]
+#[path = "filter_locked_group_tests.rs"]
+mod filter_locked_group_tests;
+
+#[cfg(test)]
 #[path = "fill_several_layers_greyed_tests.rs"]
 mod fill_several_layers_greyed_tests;
 
 #[cfg(test)]
+#[path = "hidden_layer_edits_greyed_tests.rs"]
+mod hidden_layer_edits_greyed_tests;
+
+#[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_add_enabled_tests.rs"]
+mod vector_mask_add_enabled_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_locked_multi_tests.rs"]
+mod vector_mask_locked_multi_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_current_path_tests.rs"]
+mod vector_mask_current_path_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_delete_enabled_tests.rs"]
+mod vector_mask_delete_enabled_tests;
 
 #[cfg(test)]
 #[path = "transform_hidden_layer_enabled_tests.rs"]
@@ -893,9 +1189,37 @@ mod transform_hidden_layer_enabled_tests;
 mod transform_locked_smart_object_enabled_tests;
 
 #[cfg(test)]
+#[path = "../vector_mask_background_tests.rs"]
+mod vector_mask_background_tests;
+
+#[cfg(test)]
+#[path = "transform_again_background_tests.rs"]
+mod transform_again_background_tests;
+
+#[cfg(test)]
 #[path = "transform_locked_selection_enabled_tests.rs"]
 mod transform_locked_selection_enabled_tests;
 
 #[cfg(test)]
+#[path = "transform_items_locked_hidden_tests.rs"]
+mod transform_items_locked_hidden_tests;
+
+#[cfg(test)]
+#[path = "puppet_background_selection_tests.rs"]
+mod puppet_background_selection_tests;
+
+#[cfg(test)]
+#[path = "transform_position_locked_pixel_layer_tests.rs"]
+mod transform_position_locked_pixel_layer_tests;
+
+#[cfg(test)]
 #[path = "combine_shapes_enabled_states_tests.rs"]
 mod combine_shapes_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_existing_tests.rs"]
+mod layer_mask_existing_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_locked_multi_tests.rs"]
+mod layer_mask_locked_multi_tests;

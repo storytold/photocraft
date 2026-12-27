@@ -1,12 +1,14 @@
 //! Deleting a group with layers in it asks what to delete (#17361): the group and its contents (the
 //! default), only the group, keeping its layers in its place, or nothing. An empty group, another
-//! kind of layer and a multi-selection are deleted as before, without asking.
+//! kind of layer and a multi-selection don't open this question; a menu pick of the last two has its own
+//! (`delete_layer_prompt`).
 //!
 //! The prompt is a `StandardPrompt` on the dialog host and the held delete travels in its tag:
 //! `ui.dialog.confirm` deletes the group and its contents, `ui.dialog.set` with
 //! `"choice": "alternate"` then `ui.dialog.confirm` deletes only the group, and `ui.dialog.cancel`
 //! deletes nothing. Scripted `layer.delete` never asks, whether it comes as injected input or as the
-//! control channel's `engine.execute`; its `groupOnly` param picks Group Only.
+//! control channel's `engine.execute`; its `groupOnly` param picks Group Only. The Delete key on the canvas does not
+//! ask about a group either and says so with `deleteKey` (#30498); an artboard or a frame is still asked about.
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::{LayerContent, LayerId};
@@ -23,6 +25,8 @@ pub(crate) struct PendingGroupDelete {
     doc: u64,
     group: u64,
     selected: Vec<u64>,
+    /// The Delete key in Quick Mask asked for the colour channels to be active afterwards (#28363).
+    target_colors: bool,
 }
 
 /// The one group `params` deletes when it has layers in it, resolved the way `layer.delete`
@@ -48,9 +52,14 @@ pub fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Opti
     if app.automation_input || app.programmatic_playback || command != COMMAND || params.get("groupOnly").is_some() {
         return None;
     }
+    if params.get("deleteKey").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
     let (group, name) = target_group(app, params)?;
     let state = app.session.active()?;
-    let tag = PendingGroupDelete { doc: state.doc.id.0, group: group.0, selected: state.selected_layers().iter().map(|id| id.0).collect() };
+    let selected = state.selected_layers().iter().map(|id| id.0).collect();
+    let target_colors = params.get("targetColors").and_then(Value::as_bool).unwrap_or(false);
+    let tag = PendingGroupDelete { doc: state.doc.id.0, group: group.0, selected, target_colors };
     let prompt = StandardPrompt::custom(crate::i18n::fmt(tl!("Delete the group “{group}” and its contents or delete only the group?"), &[("group", &name)]))
         .title(tl!("Delete Group").to_owned())
         .button(PromptChoice::Proceed, tl!("Group and Contents").to_owned())
@@ -83,7 +92,11 @@ fn confirm(app: &mut PhotocraftApp, pending: PendingGroupDelete, group_only: boo
     if pending.doc != state.doc.id.0 || pending.selected != state.selected_layers().iter().map(|id| id.0).collect::<Vec<_>>() {
         return Err(tl!("The document or selected layers changed. Please request deletion again.").into());
     }
-    app.run_command(COMMAND, json!({"layer": pending.group, "groupOnly": group_only}))
+    let mut params = json!({"layer": pending.group, "groupOnly": group_only});
+    if pending.target_colors {
+        params["targetColors"] = json!(true);
+    }
+    app.run_command(COMMAND, params)
 }
 
 #[cfg(test)]

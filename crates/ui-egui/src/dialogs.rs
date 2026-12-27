@@ -30,7 +30,28 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
     use craft::theme::variant::Tone;
     use craft::ui::dialog::Alert;
     use craft::ui::runtime::env::Label;
-    if result.get("pending").and_then(Value::as_bool) == Some(true) || result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+    if result.get("pending").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
+    // What the written files could not hold, also of a canceled run; the notices about opening the
+    // inputs stay in the reply.
+    let files = result["files"].as_array();
+    let written = |notice: &&Value| files.is_some_and(|files| files.contains(&notice["file"]));
+    let lost: Vec<String> = result["notices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(written)
+        .flat_map(|notice| {
+            let file = notice["file"].as_str().unwrap_or_default();
+            notice["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |warning| format!("{file}: {warning}"))
+        })
+        .collect();
+    crate::notices::io_warnings(app, tl!("Batch"), &lost);
+    if result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        // The notice stays; a stop the user asked for isn't an error.
+        app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", tl!("Batch"))]);
+        app.ui.status_error = false;
         return;
     }
     if let Some(error) = result.get("errorLogError").and_then(Value::as_str) {
@@ -155,7 +176,7 @@ pub(crate) mod params {
             ..ParamFamily::new(super::manage_missing_fonts::owns, super::manage_missing_fonts::run)
         },
         ParamFamily { check: Some(history_copy::check), document: Some(history_copy::document), ..ParamFamily::new(history_copy::owns, history_copy::run) },
-        ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
+        ParamFamily { check: Some(raw_options_ui::check), ..ParamFamily::new(raw_options_ui::owns, raw_options_ui::run) },
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily { check: Some(brush_preset_dialog::check), ..ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run) },
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
@@ -164,14 +185,21 @@ pub(crate) mod params {
             footer: Some(crate::dialogs::convert_tool_presets_dialog::footer),
             ..ParamFamily::new(crate::dialogs::convert_tool_presets_dialog::owns, crate::dialogs::convert_tool_presets_dialog::run_ok)
         },
-        ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
-        ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
+        ParamFamily { check: Some(equalize_ui::check), cancel: Some(equalize_ui::cancel), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
+        ParamFamily { check: Some(paragraph_text_size::check), ..ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run) },
         ParamFamily {
             check: Some(crate::transform_tool::check_custom_grid),
             ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)
         },
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
         ParamFamily { check: Some(merge_channels_ui::check), ..ParamFamily::new(merge_channels_ui::owns, merge_channels_ui::run) },
+        // Shadows/Highlights' Load… and Save… read and write .SHH files (#26568).
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            footer: Some(filter_dialog::shadows_highlights_presets),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == "image.adjustments.shadowsHighlights", filter_dialog::run)
+        },
         ParamFamily {
             check: Some(filter_dialog::check),
             footer: Some(color_table_ui::footer_action),
@@ -236,6 +264,11 @@ pub(crate) mod params {
             check: Some(crate::view_cmds::dialogs::artboards_pdf_destination_check),
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "file.export.artboardsToPdf", filter_dialog::run)
+        },
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == crate::dialogs::calculations_ui::COMMAND, filter_dialog::run)
         },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
@@ -310,6 +343,7 @@ pub(crate) mod params {
         } else {
             captured
         };
+        let remembers = save.is_some();
         let canvas = app.session.active_index().map(|idx| CanvasHost::primary(app, idx).canvas_id());
         let dialog = HostedParamDialog::new(app.ctx(), key, fields, move |fields| {
             let mut dialog = build(fields).history(true);
@@ -324,6 +358,14 @@ pub(crate) mod params {
         let dialog = if key == "edit.assignProfile" { filter_dialog::assign_profile_host(app, dialog) } else { dialog };
         // Color Settings remembers its Preview box across opens (#14230).
         let dialog = if key == "edit.colorSettings" { filter_dialog::color_settings_host(app, dialog) } else { dialog };
+        // Bitmap remembers the chosen method even when the dialog is cancelled (#28997).
+        let dialog = if key == crate::bitmap_dialog::COMMAND { crate::bitmap_dialog::keep_method_on_close(app.ctx(), dialog) } else { dialog };
+        // Shadows/Highlights remembers its Show more options box across opens, set by automation or not (#26567).
+        let dialog = if key == crate::dialogs::shadows_highlights_dialog::COMMAND {
+            crate::dialogs::shadows_highlights_dialog::remember_on_close(dialog)
+        } else {
+            dialog
+        };
         // Keep Scale Effects' and Global Light's Preview within this app run, including when the dialog is cancelled
         // (#14994, #14674). Global Light with no document has no Preview box, so it neither reads nor writes the choice.
         let dialog = if let Some(preview) = sticky_preview(key).filter(|_| !filter_dialog::global_light_without_document(app, key)) {
@@ -333,6 +375,16 @@ pub(crate) mod params {
                 ctx.data_mut(|data| data.insert_temp(preview, on));
             })
         } else {
+            dialog
+        };
+        // Diffuse opens with the Preview box of its last successful OK (#29475); a smart edit remembers nothing.
+        let dialog = if key != filter_dialog::DIFFUSE {
+            dialog
+        } else if remembers {
+            filter_dialog::diffuse_host(app, dialog)
+        } else {
+            // This form notes no box: one an earlier Diffuse dialog noted must not be stored at its OK.
+            filter_dialog::forget_diffuse_closing_preview(app.ctx());
             dialog
         };
         // A family without a check closes at OK; one with a check holds OK until `answer_held` judged it.
@@ -402,7 +454,11 @@ pub(crate) mod params {
             if key == image_processor_ui::COMMAND {
                 app.forget_image_processor_source_folder(id);
             }
-            app.framework.captured.remove(&key);
+            // An OK that went on with an Action can have opened the next step's dialog under the same key: that one keeps
+            // the state it was opened with.
+            if !app.framework.dialogs.stack().contains(id) {
+                app.framework.captured.remove(&key);
+            }
         }
         answer_held(app);
         answer_requests(app, ctx);
@@ -484,13 +540,28 @@ pub(crate) mod params {
                     range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
                 }
             }
+            // Paragraph Text Size words its fields' alerts itself, invalid entries included (#29450).
+            if key.as_deref().is_some_and(paragraph_text_size::owns)
+                && let Some(alert) = paragraph_text_size::take_alert(ctx)
+            {
+                range = Some(alert);
+            }
             // Displace's scales have no unit: their range alert goes under the filter's name, with plain ends.
             if key.as_deref() == Some("filter.distort.displace") && range.is_some() {
                 let env = craft::ui::runtime::env::Env::of_root(ctx);
                 let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
                 range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
             }
+            // These filters' alerts carry their name and plain limits, from the rows that were edited last.
+            if let Some(command) = key.as_deref().filter(|command| filter_dialog::words_range_alerts(command)) {
+                let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());
+                if range.is_some() {
+                    let env = craft::ui::runtime::env::Env::of_root(ctx);
+                    range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
+                }
+            }
             if let Some(alert) = range {
+                let alert = filter_dialog::reworded_range_alert(ctx, key.as_deref().unwrap_or_default(), alert);
                 let _ = alerts::show(app, alert);
             }
             if let Some(request) = colour {
@@ -519,6 +590,9 @@ pub(crate) mod params {
             }
             if key.as_deref() == Some(super::file_forms::CREATE_DROPLET) && footer.as_deref() == Some(super::file_forms::CHOOSE_DROPLET_OUTPUT) {
                 super::file_forms::choose_droplet_output(app, id);
+            }
+            if key.as_deref() == Some(super::file_forms::SCRIPT_EVENTS) && footer.as_deref() == Some(super::file_forms::SCRIPT_PATH_PICK) {
+                super::file_forms::browse_script_events_script(app, id);
             }
             if let (Some(action), Some(footer)) = (footer, family.and_then(|family| family.footer)) {
                 footer(app, ctx, id, &action);
@@ -630,13 +704,17 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::analysis::note_alerts::answer,
     crate::analysis::no_data_points_answer,
     convert_layers_prompt::answer,
+    type_styles_clash_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
     delete_character_styles_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
+    delete_layer_prompt::answer_menu,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::doc_watch::answer,
     rasterize_prompt::answer,
     crate::tools::perspective_crop_ui::answer,
     crate::tools::perspective_crop_ui::switch_answer,
@@ -653,9 +731,13 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     assign_profile_layers_alert::answer,
     convert_profile_adjustment_alert::answer,
     convert_layers_filters_prompt::answer,
+    convert_smart_filters_info::answer,
+    flatten_hidden_alert::answer,
+    purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
+    layer_style::pattern_field::answer_delete,
     crate::panels::preset_browser::answer_tool_preset_delete,
     crate::panels::preset_browser::answer_append_default_gradients,
     crate::panels::preset_panels::new_tool_preset::answer,
@@ -669,10 +751,14 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
     contact_sheet_ui::answer,
+    content_credentials_prompt::answer,
     crate::jobs_ui::answer,
     crate::gpu_status::answer,
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::perf_report::answer,
     crate::actions::library::answer,
     crate::workspace_ui::answer_reset_par,
+    crate::workspace_ui::answer_replace,
 ];
 
 /// [`prompts_take`] over the rows `rows`.
@@ -709,6 +795,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     layer_style::take,
     color_picker_ui::take,
     crate::type_panels_ui::color_picker::take,
+    crate::type_panels_ui::options_dialog::take,
     crate::type_panels_ui::spelling::take,
     color_range_ui::take,
     select_mask_ui::take,
@@ -719,6 +806,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     vp_ui::take,
     camera_raw_ui::take,
     new_doc_ui::take,
+    legacy_new_dialog::take,
     sizing::take,
     shape_dialog::take,
     guide_layout_ui::take,
@@ -726,6 +814,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     export_dialog::take,
     file_ui::take,
     format_prompts::take,
+    pdf_options_ui::take,
     pattern_fill_ui::take,
     fill_script_ui::take,
     crate::workspace_ui::take,
@@ -733,12 +822,14 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::prefs_ui::take_presets,
     save_formats_customize::take,
     crate::prefs_ui::take_window,
+    crate::prefs_ui::take_scratch_launch,
     crate::prefs_ui::take_customize_toolbar,
     crate::layers_panel_ui::take,
     crate::slice_ui::take,
     crate::crop_presets::take,
     crate::panels::apply_data_set_ui::take,
     crate::variables_ui::take,
+    manage_plugins::take,
     convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
     // Not a finished dialog's result: what the open Batch form's Source check boxes changed this pass.
@@ -760,20 +851,24 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Shadows/Highlights' Color or Midtone typed past its range (#26567).
+    shadows_highlights_dialog::show_alert(app, ctx);
 }
 
-/// One pass of the dialogs: the guide edit follows its dialog, the palette shows, the filter preview and the Preferences window are fed, the
+/// One pass of the dialogs: the guide edit follows its dialog, the filter preview and the Preferences window are fed, the
 /// framework's host runs every open dialog, and the results are taken. A frame that runs a second pass runs this again;
 /// the host applies only a pass's own input and a result is taken once, so nothing acts twice.
 pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if crate::guide_edit::sync(app) {
         ui.ctx().request_repaint();
     }
+    crate::type_panels_ui::options_dialog::check(app, ui.ctx());
     crate::type_panels_ui::color_picker::check(app, ui.ctx());
-    palette::show(app, ui);
     crate::filter_dialog::reconcile_match_color(app);
     adjust_dialog::feed_gradient_map_reset(app);
+    adjust_dialog::feed_levels_depth(app);
     filter_preview_ui::feed(app, ui.ctx());
+    replace_color_preview::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
@@ -916,7 +1011,8 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 
 /// Preference entries the engine reads itself, by key: the engine has no settings store, so they cannot move.
 /// Contact Sheet II keeps its folder and font there (#13695); every Color fill keeps the Fill dialog's colour (#17471).
-/// Layer Comps to Files keeps its JPEG quality there, a row the dialog's own memory skips (#13954).
+/// Layer Comps to Files left its JPEG quality there in earlier versions (#13954). The entry is no longer read, and it stays:
+/// moved, it would replace what the dialog itself remembers.
 /// Conditional Mode Change keeps only the last converting dialog run here (#13680).
 const ENGINE_READ: &[&str] = &[
     "ui.layersPanelOptions",
@@ -1024,6 +1120,8 @@ fn carry_forward_shared(prefs: &mut Preferences, host: &Host) {
     }
 }
 
+#[cfg(test)]
+mod add_noise_distribution_tests;
 pub mod adjust_dialog;
 pub mod adjust_editors;
 pub mod adjust_preview;
@@ -1053,7 +1151,17 @@ mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
 #[cfg(test)]
+mod extrude_radio_buttons_tests;
+#[cfg(test)]
+mod filter_range_alert_tests;
+#[cfg(test)]
 mod new_brush_include_color_row_tests;
+#[cfg(test)]
+mod new_brush_include_pattern_tests;
+#[cfg(test)]
+mod new_brush_remember_tests;
+#[cfg(test)]
+mod new_brush_tip_thumbnail_tests;
 
 #[cfg(test)]
 mod calculations_source2_group_tests;
@@ -1081,12 +1189,15 @@ mod color_settings_policy_greying_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
+pub(crate) mod content_credentials_prompt;
 pub mod convert_layers_prompt;
 pub(crate) mod convert_tool_presets_dialog;
 #[cfg(test)]
 mod convert_tool_presets_dialog_tests;
 pub mod count_group_name_ui;
 pub mod credits;
+#[cfg(test)]
+mod custom_smart_filter_edit_tests;
 pub mod dds_options_ui;
 mod define_brush_dialog;
 #[cfg(test)]
@@ -1097,10 +1208,16 @@ mod define_pattern_dialog;
 mod define_pattern_dialog_tests;
 #[cfg(test)]
 mod define_pattern_empty_name_tests;
+#[cfg(test)]
+mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
 pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
+#[cfg(test)]
+mod diffuse_preview_remembered_tests;
+#[cfg(test)]
+mod discard_close_inactive_tests;
 pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
@@ -1125,7 +1242,11 @@ pub mod filter_dialog;
 pub(super) mod filter_preview_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod filter_preview_worker;
+#[cfg(test)]
+mod filter_reset_tests;
 pub(crate) mod find_replace_ui;
+#[cfg(test)]
+mod flame_type_order_tests;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;
 pub mod gallery_ui;
@@ -1143,10 +1264,17 @@ pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
 #[cfg(test)]
 mod image_size_resolution_unit_tests;
+#[cfg(test)]
+mod indexed_color_lists_tests;
 pub mod jpeg_options_ui;
+#[cfg(test)]
+mod layer_delete_menu_confirm_tests;
 pub mod layer_from_background_ui;
 pub mod layer_picker;
 pub mod layer_style;
+pub(crate) mod legacy_new_dialog;
+#[cfg(test)]
+mod legacy_new_dialog_tests;
 pub(crate) mod lens_batch_sources;
 pub(crate) mod lens_batch_ui;
 #[cfg(test)]
@@ -1154,17 +1282,32 @@ mod levels_preview_alt_p_tests;
 pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
+pub(crate) mod manage_plugins;
 pub mod mask_trash_prompt;
 pub(crate) mod match_font_ui;
+#[cfg(test)]
+mod merge_channels_order_tests;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
 pub(crate) mod move_background_prompt;
+#[cfg(test)]
+mod new_brush_empty_name_tests;
+#[cfg(test)]
+mod new_brush_name_counter_tests;
+#[cfg(test)]
+mod new_brush_name_spaces_tests;
+#[cfg(test)]
+mod new_brush_sampled_name_tests;
 pub mod new_doc_ui;
+#[cfg(test)]
+mod new_document_resolution_units_tests;
 pub mod new_group_ui;
 pub mod new_guide_ui;
 pub mod new_layer_ui;
 #[cfg(test)]
 mod number_field_letter_filter_tests;
+#[cfg(test)]
+mod open_profile_modified_tests;
 pub mod open_prompt;
 pub mod palette;
 pub mod paragraph_text_size;
@@ -1174,6 +1317,8 @@ mod paths_export_default_tests;
 mod paths_export_document_bounds_tests;
 pub(crate) mod pattern_fill_ui;
 pub mod preset_group_prompt;
+#[cfg(test)]
+mod proof_setup_ok_tests;
 pub mod rasterize_prompt;
 pub(crate) mod raw_options_ui;
 #[cfg(test)]
@@ -1181,6 +1326,7 @@ mod rename_layers_tests;
 pub(crate) mod rename_layers_ui;
 #[cfg(test)]
 mod replace_color_layout_tests;
+pub(crate) mod replace_color_preview;
 pub(crate) mod replace_layer_mask_prompt;
 pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
@@ -1195,8 +1341,12 @@ mod scale_effects_layout_tests;
 #[cfg(test)]
 mod auto_align_no_match_tests;
 pub mod filter_layer_dialog;
+#[cfg(test)]
+mod mezzotint_type_list_tests;
+pub mod pdf_options_ui;
 pub mod screen_picker;
 pub mod select_mask_ui;
+pub(crate) mod shadows_highlights_dialog;
 pub mod shape_dialog;
 pub(crate) mod shape_fill_ui;
 pub(crate) mod shared_picture;
@@ -1213,6 +1363,7 @@ mod tests;
 #[cfg(test)]
 mod text_field_right_click_menu_tests;
 pub mod tiff_options_ui;
+pub(crate) mod type_styles_clash_prompt;
 #[cfg(test)]
 mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;
@@ -1255,3 +1406,12 @@ mod convert_layers_filters_prompt_tests;
 mod convert_profile_adjustment_alert;
 #[cfg(test)]
 mod convert_profile_adjustment_alert_tests;
+pub(crate) mod convert_smart_filters_info;
+#[cfg(test)]
+mod convert_smart_filters_info_tests;
+pub(crate) mod flatten_hidden_alert;
+#[cfg(test)]
+mod flatten_hidden_alert_tests;
+#[cfg(test)]
+mod purge_confirmation_tests;
+pub(crate) mod purge_prompt;

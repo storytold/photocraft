@@ -1284,11 +1284,13 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
                 if let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
+                    let used = s.use_order();
                     s.set_active(index);
                     crate::automate_cmds::fire_event(s, "print");
                     if let Some(index) = viewed.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
                         s.set_active(index);
                     }
+                    s.restore_use_order(used);
                 }
                 Ok(result)
             },
@@ -1341,7 +1343,7 @@ fn driver_printable(p: &Value) -> Option<Value> {
 }
 
 /// The document's tab title without a view (#14142): "name (Layer 1, RGB/8)", the name, the active layer unless it
-/// is the Background, and the mode and depth, as the tab shows them for a document at the given zoom.
+/// is the Background, and the mode or the targeted channel with the depth, as the tab shows them.
 fn headless_title(d: &crate::DocState) -> String {
     let doc = &d.doc;
     let layer = d.active_layer.and_then(|id| doc.layer(id)).filter(|l| !doc.is_background(l.id)).map(|l| format!("{}, ", l.name)).unwrap_or_default();
@@ -1355,7 +1357,7 @@ fn label_text(d: &crate::DocState, p: &Value) -> Option<String> {
         return None;
     }
     let title = p.get("labelText").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| headless_title(d), str::to_string);
-    Some(if d.is_dirty() { format!("{title} *") } else { title })
+    Some(if !d.at_saved_revision() { format!("{title} *") } else { title })
 }
 
 /// Lays out and renders the print page as a PDF for `cmd` and, when the params ask for it, sends
@@ -2246,7 +2248,8 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = crate::file_cmds::forward_slashes(dir);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = (*d.doc).clone();
-    let document = d.path.clone();
+    // Relative links in an Edit Contents document resolve as they do when it renders (#12239).
+    let document = d.link_path().map(str::to_string);
     let name = stem(&d.path.clone().unwrap_or_else(|| doc.name.clone()));
     // The native format keeps external links; our PSD writer has no `lnkE` (external linked
     // file) support yet, so a PSD package would embed or flatten them.
