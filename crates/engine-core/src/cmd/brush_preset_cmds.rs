@@ -146,13 +146,24 @@ fn find_source(presets: &[BrushPreset], source: u64) -> Option<(String, usize)> 
     Some((presets[i].name.clone(), occurrence_of(presets, i)))
 }
 
-/// Has the shell follow every preset of the library through the preset store's merge, not only the ones it noted. A view
-/// may hold a preset's name and occurrence as its selection (the Brushes panel's), and the merge puts the stored
-/// presets before the session's own, so a key that nobody followed would name a stored namesake afterwards.
-pub(crate) fn follow_library(s: &mut Session) {
+/// Has the shell follow each preset whose lower-case name is in `names` through the preset store's merge, not only the
+/// ones it noted: the names the store adds or removes. A view may hold a preset's name and occurrence as its selection
+/// (the Brushes panel's), and the merge puts the stored presets before the session's own, so a key that nobody followed
+/// would name a stored namesake afterwards. The other presets keep their keys. Following them would make
+/// [`noted_sources`] copy the built-in list that sessions share.
+pub(crate) fn follow_named(s: &mut Session, names: &std::collections::HashSet<String>) {
+    if names.is_empty() {
+        return;
+    }
     let mut followed: std::collections::HashSet<(String, usize)> =
         s.tools.followed_presets.iter().map(|f| (f.noted.0.to_ascii_lowercase(), f.noted.1)).collect();
-    let new: Vec<_> = listed_presets(&s.tools.presets).into_iter().filter(|(name, nth)| followed.insert((name.to_ascii_lowercase(), *nth))).collect();
+    let new: Vec<_> = listed_presets(&s.tools.presets)
+        .into_iter()
+        .filter(|(name, nth)| {
+            let name = name.to_ascii_lowercase();
+            names.contains(&name) && followed.insert((name, *nth))
+        })
+        .collect();
     s.tools.followed_presets.extend(new.into_iter().map(|noted| crate::FollowedPreset { now: Some(noted.clone()), noted }));
 }
 
@@ -240,12 +251,11 @@ fn listed_presets(presets: &[BrushPreset]) -> Vec<(String, usize)> {
 /// shell followed then, by lower-case name and occurrence.
 fn forget_unfollowed_removals(s: &mut Session, listed: Vec<(String, usize)>, tracked: &std::collections::HashSet<(String, usize)>) {
     let still: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_ascii_lowercase()).collect();
+    // A rename gave the preset an entry of its own.
+    let noted: std::collections::HashSet<(String, usize)> = s.tools.followed_presets.iter().map(|f| (f.noted.0.to_ascii_lowercase(), f.noted.1)).collect();
     for (name, nth) in listed {
-        if still.contains(&name.to_ascii_lowercase()) || tracked.contains(&(name.to_ascii_lowercase(), nth)) {
-            continue;
-        }
-        // A rename gave the preset an entry of its own.
-        if s.tools.followed_presets.iter().any(|f| f.noted.1 == nth && f.noted.0.eq_ignore_ascii_case(&name)) {
+        let key = (name.to_ascii_lowercase(), nth);
+        if still.contains(&key.0) || tracked.contains(&key) || noted.contains(&key) {
             continue;
         }
         s.tools.followed_presets.push(crate::FollowedPreset { noted: (name, nth), now: None });

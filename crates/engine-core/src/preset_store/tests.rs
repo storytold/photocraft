@@ -206,6 +206,24 @@ fn attaching_the_library_keeps_every_live_preset_followed_by_name_and_occurrence
 }
 
 #[test]
+fn attaching_the_library_ends_the_key_of_a_factory_preset_it_hides() {
+    let mem = MemBackend::default();
+    let mut saved = crate::session();
+    saved.attach_preset_store(open(Box::new(mem.clone())));
+    let hidden = saved.tools.presets[0].name.clone();
+    Arc::make_mut(&mut *saved.tools.presets).remove(0);
+    saved.brush_presets_changed();
+    saved.sync_preset_store();
+
+    // A view selected the factory preset before the store came; a preset saved later under its name is another one.
+    let mut live = crate::session();
+    live.attach_preset_store(open(Box::new(mem)));
+    assert!(live.tools.presets.iter().all(|p| p.name != hidden));
+    let gone = live.tools.followed_presets.iter().find(|f| f.noted == (hidden.clone(), 0)).expect("the hidden preset is followed");
+    assert_eq!(gone.now, None);
+}
+
+#[test]
 fn group_with_sampled_8_and_16_bit_tips_round_trips() {
     let dir = TempDir::new("roundtrip");
     let (mut s, w) = session(&dir);
