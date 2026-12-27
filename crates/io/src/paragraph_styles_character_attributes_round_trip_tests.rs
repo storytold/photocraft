@@ -48,10 +48,14 @@ fn text(doc: &mut Document) -> &mut TextLayer {
     }
 }
 
-/// The runs without the PostScript font name, which a file always gives.
+/// The runs without what a file always gives: the PostScript font name and, next to a feature such
+/// as swashes, contextual alternates at their default (on).
 fn looks(doc: &mut Document) -> Vec<TextRun> {
     let mut runs = text(doc).runs.clone();
-    runs.iter_mut().for_each(|r| r.style.postscript_name = None);
+    for run in &mut runs {
+        run.style.postscript_name = None;
+        run.style.features.retain(|f| (f.tag.as_str(), f.value) != ("calt", 1));
+    }
     runs
 }
 
