@@ -404,63 +404,94 @@ fn pixel_grid_is_solid_and_visible_cpu_2x() {
 
 /// Renders a transparent document at 200 % with the view turned by `degrees` and checks the cells along the document's
 /// own axes: a light cell at its top-left corner, and neighbours along either axis alternate (#34342).
-fn cells_turn_with_the_view(gpu: bool, degrees: f32) {
+fn cells_turn_with_the_view(gpu: bool, ppp: f32, degrees: f32) {
+    use craft::behavior::kurbo::Point;
     let _gpu = photocraft_testkit::gpu_lock();
-    let Some(mut h) = harness_with(gpu) else { return };
+    let Some(mut h) = harness_with_scale(gpu, ppp) else { return };
     h.run_steps(4);
     let doc = 64;
     open_document(&mut h, doc, false, false);
-    // Half a screen pixel off the middle, so the corner and the cells' edges fall on pixel centres.
-    set_view(&mut h, 2.0, [doc as f32 / 2.0 + 0.25; 2]);
+    set_view(&mut h, 2.0, [doc as f32 / 2.0; 2]);
     let ctx = h.ctx.clone();
     let (req, _rx) = ControlRequest::new("ui.set", json!({"rotation": degrees}));
     let Reply::Done(reply) = handle(h.state_mut(), &ctx, &req) else { panic!("turning the view did not finish") };
     assert_eq!(reply["ok"], true, "{reply}");
     h.run_steps(4);
-    assert_eq!(h.state().perf.gpu, gpu, "{degrees}°: expected the {} canvas", if gpu { "GPU" } else { "CPU" });
-    let view = photocraft_ui_egui::canvas::active_view(h.state()).expect("view");
-    assert!((view.rotation - f64::from(degrees)).abs() < 1e-6, "the view is turned by {degrees}°, not {}°", view.rotation);
     let ppp = h.ctx.pixels_per_point();
+    let corner = |h: &Harness| {
+        let view = photocraft_ui_egui::canvas::active_view(h.state()).expect("view");
+        (view.to_screen(Point::ZERO) * ppp, view)
+    };
+    // At a quarter turn, move the view so the document's corner, and with it every cell edge, lies on a pixel centre
+    // wherever the window puts the canvas.
+    let quarter = degrees % 90.0 == 0.0;
+    if quarter {
+        let (at, view) = corner(&h);
+        let off = egui::vec2(0.5 - at.x.rem_euclid(1.0), 0.5 - at.y.rem_euclid(1.0)) / ppp;
+        let shift = view.to_doc(at / ppp + off) - view.to_doc(at / ppp);
+        set_view(&mut h, 2.0, [(view.center.x - shift.x) as f32, (view.center.y - shift.y) as f32]);
+    }
+    h.state_mut().perf.gpu = false;
+    h.run_steps(4);
+    assert_eq!(h.state().perf.gpu, gpu, "{degrees}°: expected the {} canvas", if gpu { "GPU" } else { "CPU" });
+    let (at, view) = corner(&h);
+    if quarter {
+        // Within the f32 rounding a fractional interface scale leaves; the canvas snaps the cell origin as the rasterizer does.
+        let centred = |v: f32| (v.rem_euclid(1.0) - 0.5).abs() < 1e-3;
+        assert!(centred(at.x) && centred(at.y), "the document's corner lies on a pixel centre, at {at:?}");
+    }
+    let off = (view.rotation - f64::from(degrees)).rem_euclid(360.0);
+    assert!(off.min(360.0 - off) < 1e-6, "the view is turned by {degrees}°, not {}°", view.rotation);
+    let grid = &h.state().session.prefs().transparency_and_gamut;
+    let side = grid.square().expect("a checkerboard");
+    let [light, dark] = grid.colors();
     let rendered = h.render().expect("render");
     let img = Shot { w: rendered.width(), px: rendered.into_raw() };
-    // 8 screen pixels a cell, in document pixels at 200 %.
-    let cell = 8.0 / (2.0 * f64::from(ppp));
-    // Each cell's centre and, at a quarter turn, the pixels whose centres lie on its edges with the cells before it,
-    // which belong to it.
-    let quarter = degrees % 90.0 == 0.0;
-    let mut samples = Vec::new();
-    for row in 0..6u32 {
-        for col in 0..6u32 {
-            let (x, y) = (f64::from(col) * cell, f64::from(row) * cell);
-            samples.push((col, row, x + cell / 2.0, y + cell / 2.0));
-            if quarter && col > 0 {
-                samples.push((col, row, x, y + cell / 2.0));
+    // A cell's side in document pixels: `side` device pixels at the view's device zoom.
+    let cell = f64::from(side) / (view.zoom * f64::from(ppp));
+    // Every pixel whose centre the document covers, on its edges too as the rasterizer counts them: a pixel centre on an
+    // edge belongs to what lies right of or below it. Off a quarter turn, the pixels near an edge are skipped: they mix
+    // in what lies past it.
+    let quad = view.quad(craft::behavior::kurbo::Rect::new(0.0, 0.0, f64::from(doc), f64::from(doc)));
+    let (lo, hi) = quad.iter().fold((egui::pos2(f32::MAX, f32::MAX), egui::pos2(f32::MIN, f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let near = |d: f64| !quarter && (d - d.round()).abs() * cell * view.zoom * f64::from(ppp) < 0.75;
+    let mut checked = 0;
+    for sy in (lo.y * ppp).floor() as u32..=(hi.y * ppp).ceil() as u32 {
+        for sx in (lo.x * ppp).floor() as u32..=(hi.x * ppp).ceil() as u32 {
+            let q = view.to_doc(egui::pos2(sx as f32 + 0.5 + 1e-3, sy as f32 + 0.5 + 1e-3) / ppp);
+            let (u, w) = (q.x / cell, q.y / cell);
+            let n = f64::from(doc) / cell;
+            if !(0.0..n).contains(&u) || !(0.0..n).contains(&w) || near(u) || near(w) {
+                continue;
             }
-            if quarter && row > 0 {
-                samples.push((col, row, x + cell / 2.0, y));
-            }
+            let (col, row) = (u.floor() as u32, w.floor() as u32);
+            let want = if (col + row) % 2 == 0 { light } else { dark };
+            let got = img.at(sx, sy);
+            assert!(
+                got[..3] == want,
+                "{} canvas at {degrees}°, cell ({col}, {row}) of the document at ({:.3}, {:.3}), screen ({sx}, {sy}): got {got:?}, want {want:?}",
+                if gpu { "GPU" } else { "CPU" },
+                q.x,
+                q.y,
+            );
+            checked += 1;
         }
     }
-    for (col, row, x, y) in samples {
-        let at = view.to_screen(craft::behavior::kurbo::Point::new(x, y)) * ppp;
-        // The pixel the point lies in: pixel `i` spans [i, i + 1).
-        let (sx, sy) = (at.x.floor() as u32, at.y.floor() as u32);
-        let got = img.at(sx, sy);
-        let want = if (col + row) % 2 == 0 { LIGHT } else { DARK };
-        assert!(
-            got[..3] == [want; 3],
-            "{} canvas at {degrees}°, cell ({col}, {row}) of the document at ({x}, {y}), screen ({sx}, {sy}): got {got:?}, want grey {want}",
-            if gpu { "GPU" } else { "CPU" }
-        );
-    }
+    let all = (doc as f64 * view.zoom * f64::from(ppp)).powi(2);
+    assert!(f64::from(checked) > all * if quarter { 0.999 } else { 0.5 }, "{degrees}°: checked {checked} of about {all} pixels");
 }
 
 #[test]
 fn checker_cells_turn_with_the_view() {
-    cells_turn_with_the_view(true, 30.0);
+    cells_turn_with_the_view(true, 1.0, 30.0);
 }
 
 #[test]
 fn checker_cells_turn_with_a_quarter_turned_view() {
-    cells_turn_with_the_view(true, 90.0);
+    // 175 %: the cell side and the corner are not whole points, so both carry f32 rounding.
+    for ppp in [1.0, 1.75] {
+        for degrees in [90.0, 180.0, 270.0] {
+            cells_turn_with_the_view(true, ppp, degrees);
+        }
+    }
 }

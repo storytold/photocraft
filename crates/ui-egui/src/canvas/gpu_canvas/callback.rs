@@ -59,6 +59,23 @@ pub(super) fn tile_screen_aabb(origin: [f32; 2], scale: f32, center: [f32; 2], c
     (x0, y0, x1, y1)
 }
 
+/// The cosine and sine of `r` radians, exact at a quarter turn: there `cos` and `sin` come a rounding error off 0
+/// (cos 90° is -4e-8 in f32), which moves a pixel centre on a texel or checker cell edge into the one before it.
+fn cos_sin(r: f32) -> [f32; 2] {
+    let r = if r.is_finite() { r } else { 0.0 };
+    let turns = r / std::f32::consts::FRAC_PI_2;
+    if (turns - turns.round()).abs() < 1e-6 {
+        match (turns.round() as i64).rem_euclid(4) {
+            0 => [1.0, 0.0],
+            1 => [0.0, 1.0],
+            2 => [-1.0, 0.0],
+            _ => [0.0, -1.0],
+        }
+    } else {
+        [r.cos(), r.sin()]
+    }
+}
+
 impl CanvasCallback {
     /// Screen-pixel origin of document (0, 0) (snapped to whole pixels) and device px per doc px.
     fn placement(&self, ppp: f32) -> ([f32; 2], f32) {
@@ -86,7 +103,10 @@ impl CanvasCallback {
         let (cell, at, light, dark) = match self.checker {
             Some(c) if c.cell > 0.0 && c.origin.is_finite() => {
                 let rgb = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
-                (c.cell, [c.origin.x * ppp, c.origin.y * ppp], rgb(c.light), rgb(c.dark))
+                // On the rasterizer's 1/256 px grid, so a rounding error (a fraction of that) can't move a cell edge off a
+                // pixel centre it shares with the document's edge.
+                let snap = |v: f32| (v * 256.0).round() / 256.0;
+                (c.cell, [snap(c.origin.x * ppp), snap(c.origin.y * ppp)], rgb(c.light), rgb(c.dark))
             }
             _ => (0.0, [0.0; 2], [0.0; 3], [0.0; 3]),
         };
@@ -124,14 +144,8 @@ impl CanvasCallback {
             g[1],
             g[2],
             inv_gamma,
-            {
-                let r = if p.rotation.is_finite() { p.rotation } else { 0.0 };
-                if r.abs() < 1e-8 { 1.0 } else { r.cos() }
-            },
-            {
-                let r = if p.rotation.is_finite() { p.rotation } else { 0.0 };
-                if r.abs() < 1e-8 { 0.0 } else { r.sin() }
-            },
+            cos_sin(p.rotation)[0],
+            cos_sin(p.rotation)[1],
             p.center[0],
             p.center[1],
         ]
@@ -204,8 +218,7 @@ impl CallbackTrait for CanvasCallback {
         let (origin, scale) = self.placement(info.pixels_per_point);
         let (cx0, cy0) = (clip.left_px as f32, clip.top_px as f32);
         let (cx1, cy1) = (cx0 + clip.width_px as f32, cy0 + clip.height_px as f32);
-        let rot = if self.params.rotation.is_finite() { self.params.rotation } else { 0.0 };
-        let (cos, sin) = if rot.abs() < 1e-8 { (1.0, 0.0) } else { (rot.cos(), rot.sin()) };
+        let [cos, sin] = cos_sin(self.params.rotation);
         let cen = self.params.center;
         pass.set_pipeline(&res.tile_pipeline);
         pass.set_bind_group(2, res.luts.get(&(self.params.doc, self.params.output)).unwrap_or(&res.identity_lut), &[]);
