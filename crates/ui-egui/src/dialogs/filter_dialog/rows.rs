@@ -86,6 +86,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
             }
         }
         MEZZOTINT => mezzotint(params),
+        "filter.noise.addNoise" => add_noise(params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
@@ -194,6 +195,17 @@ fn extrude(params: &mut [Param]) {
     }
     if let Some(p) = row(params, "depthMode") {
         *p = p.clone().options_in_row().beside_previous();
+    }
+}
+
+// --- Add Noise -------------------------------------------------------------------------------------------------
+
+/// Add Noise's Distribution as a titled radio group, Uniform then Gaussian, where the reference shows it (#27292). The
+/// values stay `uniform` and `gaussian`, and Uniform opens when nothing is remembered.
+fn add_noise(params: &mut [Param]) {
+    let options = vec![("uniform".to_owned(), Label::from(tl!("Uniform"))), ("gaussian".to_owned(), Label::from(tl!("Gaussian")))];
+    if let Some(p) = row(params, "distribution") {
+        *p = Param::new("distribution", Label::from(tl!("Distribution")), ParamKind::radio(options, Some("uniform".to_owned())));
     }
 }
 
