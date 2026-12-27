@@ -289,6 +289,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_character_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::dialogs::paragraph_style_locked_prompt::UnlockLayers, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::MemoryTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
@@ -430,6 +431,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     // Custom Grid Size is judged as the grid change its OK runs, with the columns and rows it gives.
     if crate::transform_tool::owns_custom_grid(&key) {
         return crate::transform_tool::custom_grid_command(fields_of(app, id));
+    }
+    // Character and Paragraph Style Options are judged as the style change their OK runs.
+    if let Some(command) = crate::type_panels_ui::options_dialog::command(app, id) {
+        return Some(command);
     }
     // An adjustment layer's New Layer step is judged as the command its OK runs, with the values it gives it.
     if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && key.starts_with(crate::dialogs::new_layer_ui::STEP_PREFIX) {

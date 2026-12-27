@@ -696,6 +696,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
     delete_character_styles_prompt::answer,
+    paragraph_style_locked_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     mask_trash_prompt::answer,
@@ -777,6 +778,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     layer_style::take,
     color_picker_ui::take,
     crate::type_panels_ui::color_picker::take,
+    crate::type_panels_ui::options_dialog::take,
     crate::type_panels_ui::spelling::take,
     color_range_ui::take,
     select_mask_ui::take,
@@ -842,6 +844,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if crate::guide_edit::sync(app) {
         ui.ctx().request_repaint();
     }
+    crate::type_panels_ui::options_dialog::check(app, ui.ctx());
     crate::type_panels_ui::color_picker::check(app, ui.ctx());
     crate::filter_dialog::reconcile_match_color(app);
     adjust_dialog::feed_gradient_map_reset(app);
@@ -1281,6 +1284,7 @@ mod number_field_letter_filter_tests;
 mod open_profile_modified_tests;
 pub mod open_prompt;
 pub mod palette;
+pub(crate) mod paragraph_style_locked_prompt;
 pub mod paragraph_text_size;
 #[cfg(test)]
 mod paths_export_default_tests;
