@@ -820,6 +820,21 @@ fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
     }
 }
 
+/// While type is being edited in the active document every Image row but Canvas Size is greyed (#30411). The native menu reads only each
+/// submenu's own state, so grey each Image submenu (Mode, Adjustments, Image Rotation, Analysis, ...) that has no row
+/// available, as the in-window bar does by itself.
+fn image_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
+    if !super::enable_rules::editing_here(app) {
+        return;
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Image") else { return };
+    for node in &mut menu.children {
+        if matches!(node, Node::Submenu { .. }) {
+            settle(node);
+        }
+    }
+}
+
 /// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
 /// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
 /// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
@@ -927,6 +942,7 @@ fn build(app: &PhotocraftApp) -> Built {
     opentype_submenu_availability(&mut bar);
     generator_submenu_availability(&mut bar);
     layer_submenu_availability(app, &mut bar);
+    image_submenu_availability(app, &mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
         && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")

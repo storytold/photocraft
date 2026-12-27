@@ -18,6 +18,8 @@ pub(crate) mod facts;
 mod fade_label_tests;
 #[cfg(test)]
 mod image_assets_location_tests;
+#[cfg(test)]
+mod image_menu_type_edit_tests;
 pub(crate) mod invoke;
 mod items;
 #[cfg(test)]
@@ -50,7 +52,7 @@ pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_pat
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
-pub(crate) use state::{can_run, is_enabled_after_transform, nothing_to_save, own_file_moved_on};
+pub(crate) use state::{can_run, image_menu_greyed_by_type_edit, is_enabled_after_transform, is_enabled_outside_the_menu, nothing_to_save, own_file_moved_on};
 pub use state::{fade_label, is_enabled, last_filter_label};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
