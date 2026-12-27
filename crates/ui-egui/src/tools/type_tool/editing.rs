@@ -867,7 +867,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         return;
     }
     if text.trim().is_empty() && ed.created {
-        let _ = app.run("layer.delete", json!({"layer": ed.layer}));
+        drop_new_layer(app, ed.layer);
         super::chosen_preset::new_text_gone(app, &ed.session, true);
     } else if ed.created {
         let name = photocraft_engine::type_cmds::layer_name(&text);
@@ -1045,16 +1045,15 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
 /// session's own commands (its coalesce key) and the History steps (Undo / Redo, Step Backward /
 /// Forward, Toggle Last State and the History panel's states), which reach the session's step
 /// themselves, keep it open; ending it first would spend one of their steps. So do the commands
-/// that leave the document alone (queries, the tool colours) and Save and Load Default Type Styles,
-/// which record no step (#27923). A mask with text keeps today's behaviour. The command also learns
+/// that leave the document alone (queries, the tool colours), Save Default Type Styles and a Load of
+/// them that replaces nothing, which record no step (#27923, #28285). A mask with text keeps today's behaviour. The command also learns
 /// here which layer is the mask's working layer.
 pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) {
-    let mask = app.ui.text_edit.as_ref().filter(|ed| ed.mask);
-    app.session.type_mask_layer = mask.filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home))).map(|ed| LayerId(ed.layer));
-    let Some(ed) = mask else { return };
+    note_mask_layer(app);
+    let Some(ed) = app.ui.text_edit.as_ref().filter(|ed| ed.mask) else { return };
     let own = format!("{}-", ed.session);
     let key = params.get("coalesce").and_then(serde_json::Value::as_str);
-    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || DEFAULT_TYPE_STYLES.contains(&id) {
+    if key.is_some_and(|k| k == ed.session || k.starts_with(own.as_str())) || steps_history(id) || leaves_document(id) || keeps_edit_open(app, id, params) {
         return;
     }
     let Some(home) = edit_home(app, ed).and_then(|i| app.session.documents().get(i)) else { return };
@@ -1064,8 +1063,18 @@ pub(crate) fn end_empty_mask_before(app: &mut PhotocraftApp, id: &str, params: &
     }
 }
 
-/// Type › Save and Load Default Type Styles: a text edit stays open through them.
-const DEFAULT_TYPE_STYLES: [&str; 2] = ["type.saveDefaultTypeStyles", "type.loadDefaultTypeStyles"];
+/// Tells the session which layer of the active document is the open Type Mask's working layer.
+pub(crate) fn note_mask_layer(app: &mut PhotocraftApp) {
+    let mask = app.ui.text_edit.as_ref().filter(|ed| ed.mask);
+    app.session.type_mask_layer = mask.filter(|ed| edit_home(app, ed).is_some_and(|home| app.session.active_index() == Some(home))).map(|ed| LayerId(ed.layer));
+}
+
+/// Type › Save and Load Default Type Styles record no step, so a text edit stays open through them. A load that
+/// replaces styles of the document does record steps (#28285).
+fn keeps_edit_open(app: &PhotocraftApp, id: &str, params: &serde_json::Value) -> bool {
+    let replaces = || photocraft_engine::type_extra_cmds::default_styles_load_replaces(&app.session, params);
+    id == "type.saveDefaultTypeStyles" || (id == "type.loadDefaultTypeStyles" && !replaces())
+}
 
 /// Commands that don't change the document: the engine's queries (`type.info`, `command.list`,
 /// every `.list`, `.get` and `.info` reader and the few others named here) and the colour commands
@@ -1248,6 +1257,16 @@ fn undo_recorded_steps(app: &mut PhotocraftApp, ed: &TextEdit, rows: &[u64]) {
     }
 }
 
+/// Delete a layer this session made and keeps nothing of. Any other `layer.delete` of it is refused while it has Lock All
+/// or sits in a group with Lock All (#30489), for instance a lock the Layers panel put on the empty layer during the edit;
+/// the tool's own drop ignores both.
+fn drop_new_layer(app: &mut PhotocraftApp, layer: u64) {
+    app.session.type_tool_dropping_layer = Some(LayerId(layer));
+    // A failure is already in the status bar ([`PhotocraftApp::run`]) and the layer stays in the Layers panel.
+    let _ = app.run("layer.delete", json!({"layer": layer}));
+    app.session.type_tool_dropping_layer = None;
+}
+
 /// Remove only this mask's hidden worker in its owning document. An unrelated retained-layer
 /// edit may have ended its coalesced history run, so undo alone cannot always remove it.
 fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit, start: Option<&std::sync::Arc<photocraft_doc::Document>>) {
@@ -1261,7 +1280,7 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit, start: Option<&std::sync:
     undo_session(app, ed, start);
     let worker = LayerId(ed.layer);
     if ed.created && app.session.active().is_some_and(|st| st.doc.layer(worker).is_some_and(|layer| !layer.visible && text_layer(&st.doc, worker).is_some())) {
-        let _ = app.run("layer.delete", json!({"layer": ed.layer}));
+        drop_new_layer(app, ed.layer);
     }
     // Undo must not replace a layer selection made after the mask began.
     if let Some((active, selected, anchor)) = chosen

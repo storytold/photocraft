@@ -105,6 +105,13 @@ Check of 2026-12-24 (standards/naming.md rule 4):
 
 This is a naming record, not a legal determination.
 
+## Plugins Panel and Manage Plugins (window.panel.plugins, plugin.manage)
+
+The Plugins menu's **Plugins Panel** and **Manage Plugins…** are plain descriptions: a panel of the installed plug-ins, and
+a window to manage them.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
 ## Performance Report (help.performanceReport)
 
 Help › Performance Report… times PhotoCraft on the user's computer and writes the result to a file. The name is a plain

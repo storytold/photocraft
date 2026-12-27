@@ -340,7 +340,7 @@ pub const EDIT_CLEAR: &str = "edit.clear";
 /// under the selection, live for a selection within one line (#19579).
 pub const SHOW_ALTERNATES: &str = "type.showAlternatesForSelection";
 
-/// The type edit menu's Paste Text Attributes row: applies copied character attributes to the
+/// Paste Text Attributes, in the type edit menu and in Edit › Paste Special: applies copied character attributes to the
 /// selected characters (#19578) and the copied paragraph's to their paragraphs, or to the caret's (#28246), without
 /// changing the text.
 pub const PASTE_TEXT_ATTRIBUTES: &str = "type.pasteTextAttributes";
@@ -1866,6 +1866,12 @@ fn run_point(app: &mut PhotocraftApp, menu: &CanvasToolMenu) -> Result<(), Strin
     let Some((command, params, _)) = &menu.point else { return Ok(()) };
     let adds_to = if command == POINT_ADD { direct_menu_selection(app, menu) } else { None };
     let result = app.run(command, params.clone())?;
+    // The anchor just added shows, also on a shape layer that showed only its outline (#33484).
+    if command == POINT_ADD
+        && let Some(layer) = params.get("layer").and_then(Value::as_u64)
+    {
+        crate::direct_select::mark_shape_drawn(app, layer);
+    }
     let index = |key: &str| result.get("anchor")?.get(key)?.as_u64().and_then(|i| usize::try_from(i).ok());
     if let (Some((target, _)), Some(subpath), Some(knot)) = (adds_to, index("subpath"), index("knot")) {
         select_right_clicked_anchor(app, target, [subpath, knot]);
@@ -2487,9 +2493,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 SPELLING_NONE => false,
                 c if is_spelling(menu, c) => app.ui.text_edit.is_some(),
                 FAUX_BOLD | FAUX_ITALIC => app.ui.text_edit.is_some(),
-                // #19578: Paste Text Attributes is enabled when the clipboard holds text, also with
-                // only a caret; greyed with an empty clipboard.
-                PASTE_TEXT_ATTRIBUTES if listed(menu, PASTE_TEXT_ATTRIBUTES) => crate::type_tool::insertion_style::paste_attributes_enabled(app),
+                // #19578: enabled when the clipboard holds text, also with only a caret; greyed with an empty clipboard.
+                PASTE_TEXT_ATTRIBUTES if listed(menu, PASTE_TEXT_ATTRIBUTES) => paste_text_attributes_enabled(app),
                 // #19575: Clear deletes the selected characters; with only a caret it greys.
                 EDIT_CLEAR if listed(menu, EDIT_CLEAR) => crate::type_tool::selected_range(app).is_some(),
                 // #19579: live for selected characters within one line; greyed at a caret or over several lines.
@@ -3193,6 +3198,22 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         crate::type_tool::insertion_style::name_attributes_paste(app);
     }
     Ok(())
+}
+
+/// Whether Paste Text Attributes may run, for its right-click row and its Edit › Paste Special row (#29697). Not while a
+/// type mask is edited, whose right-click menu has no such row, nor while a job holds the document.
+pub(crate) fn paste_text_attributes_enabled(app: &PhotocraftApp) -> bool {
+    crate::type_tool::active_edit(app).is_some_and(|ed| !ed.mask)
+        && crate::type_tool::insertion_style::paste_attributes_enabled(app)
+        && app.session.is_enabled(PASTE_TEXT_ATTRIBUTES)
+}
+
+/// Paste Text Attributes from Edit › Paste Special: what the right-click row does (#29697).
+pub(crate) fn paste_text_attributes(app: &mut PhotocraftApp, ctx: &Context) -> Result<(), String> {
+    let pasted = choose_type(app, ctx, PASTE_TEXT_ATTRIBUTES, true);
+    // The menu bar took the keyboard; typing goes on in the edit, also after a refusal.
+    crate::type_tool::focus_editor(ctx);
+    pasted
 }
 
 /// Paste Text Attributes from its key (#28244): what the right-click row does, and nothing while the clipboard holds

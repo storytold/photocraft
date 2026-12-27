@@ -146,7 +146,7 @@ fn canvas_clicks_open_the_notes_flyout_and_focus_each_new_note() {
             }
         }
 
-        assert_eq!(h.state().ui.analysis.note_selected, Some(index));
+        assert_eq!(crate::analysis::selected_note(h.state()), Some(index));
         assert_eq!(h.state().ui.flyout.as_deref(), Some("notes"), "the Notes editor opens from the collapsed column");
         h.event(Event::Text(text.to_owned()));
         h.run_steps(4);
