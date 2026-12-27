@@ -407,7 +407,7 @@ fn answer_held(app: &mut PhotocraftApp) {
     }
     let id = dialog_id(HostedCanvasSize::KEY);
     if let Some(result) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id).and_then(HostedCanvasSize::take_ok) {
-        let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(&result));
+        let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(app, &result));
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id) {
             dialog.answer_ok(answer.map_err(Label::from));
         }
@@ -432,7 +432,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         let params = match result {
             DialogResult::Ok(r) => {
                 keep_canvas(app, &r);
-                Some(canvas_params(&r))
+                Some(canvas_params(app, &r))
             }
             _ => None,
         };
@@ -486,8 +486,24 @@ fn follows_resolution(size: photocraft_doc::Size, dpi: f64, r: &ImageSizeResult)
     scaled(size.width) == f64::from(r.size.width) && scaled(size.height) == f64::from(r.size.height)
 }
 
-/// The `image.canvasSize` parameters of a result: the size is absolute.
-fn canvas_params(r: &CanvasSizeResult) -> Value {
+/// The `image.canvasSize` parameters of a result. A relative result records the change against
+/// the canvas it was opened on (`relative: true`, sides as pixel deltas), so a recorded step
+/// grows or shrinks whatever canvas it plays on (#33843); an absolute result records the size.
+fn canvas_params(app: &PhotocraftApp, r: &CanvasSizeResult) -> Value {
+    if r.relative
+        && let Some(st) = app.session.active()
+    {
+        // The command has not run yet, so the document still has the size the dialog opened on.
+        let dx = f64::from(r.size.width) - f64::from(st.doc.size.width);
+        let dy = f64::from(r.size.height) - f64::from(st.doc.size.height);
+        return json!({
+            "width": dx,
+            "height": dy,
+            "relative": true,
+            "anchor": anchor_key(r.anchor),
+            "extensionColor": extension_param(&r.extension),
+        });
+    }
     json!({
         "width": r.size.width,
         "height": r.size.height,
