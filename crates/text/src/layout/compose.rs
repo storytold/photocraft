@@ -106,7 +106,6 @@ struct PlannedLine {
 /// are not counted, as they don't tighten), choosing the breaks for each hard line together
 /// (see the module docs). `steps` counts the search's steps over the whole layer. Falls back to
 /// greedy breaking where the plan can't apply; says for each line whether it was planned.
-#[allow_args]
 pub(super) fn break_every_line(layout: &mut Layout<RunBrush>, text: &str, room: Room, steps: &mut usize) -> Vec<bool> {
     let Room { avail, indent, shrink, prefix, lead } = room;
     // Breaking at no width at all gives a line per break opportunity: parley breaks before a
