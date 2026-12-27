@@ -333,9 +333,9 @@ fn max_cache_level(app: &PhotocraftApp) -> u32 {
     app.session.prefs().performance.cache_levels.clamp(1, tone::MAX_CACHE_LEVEL)
 }
 
-/// The source the panel counts: Compact View shows no Source menu and represents the entire image.
+/// The source the panel counts: the one chosen in the larger views, which Compact View keeps (it only has no Source menu).
 fn source_choice(opts: &ScopeSettings) -> HistSourceChoice {
-    if opts.view == ScopeView::Compact { HistSourceChoice::EntireImage } else { HistSourceChoice::from_key(&opts.source) }
+    HistSourceChoice::from_key(&opts.source)
 }
 
 /// The key of the document's histogram the panel wants now, with the space and source it counts.
@@ -617,12 +617,23 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     let frame = ScopeFrame::histogram(set);
+    let source_before = app.ui.histogram.settings.source.clone();
     let out = ScopePanel::new(&mut app.ui.histogram).frame(&frame).sources(&sources).markers(&markers).has_selection(has_selection).show(ui);
-    if out.settings_changed {
+    apply_output(app, &source_before, out.settings_changed, out.refresh);
+}
+
+/// What the scope panel's pass asked for. The next `update` recounts for a changed source or channel from the
+/// settings. A new source or Uncached Refresh empties the level readout (the dragged range, so Level, Count and
+/// Percentile); a channel change keeps it.
+pub(crate) fn apply_output(app: &mut PhotocraftApp, source_before: &str, settings_changed: bool, refresh: bool) {
+    if settings_changed {
+        if app.ui.histogram.settings.source != source_before {
+            app.ui.histogram.range = None;
+        }
         persist_options(app);
     }
-    // The next `update` recounts for a changed source or channel from the settings.
-    if out.refresh {
+    if refresh {
+        app.ui.histogram.range = None;
         uncached_refresh(app);
     }
 }
@@ -657,7 +668,10 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let Some(command) = ScopeCommand::from_ref(command) else { return false };
     match ScopePanel::run_command(&mut app.ui.histogram, command) {
-        Some(ScopeMenuAction::Refresh) => uncached_refresh(app),
+        Some(ScopeMenuAction::Refresh) => {
+            app.ui.histogram.range = None;
+            uncached_refresh(app);
+        }
         Some(ScopeMenuAction::SettingsChanged) => persist_options(app),
         _ => {}
     }

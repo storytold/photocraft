@@ -22,7 +22,6 @@ use craft::imaging::ui::{PreviewMap, TransformPreview};
 use craft::ui::contract::overlay::{Anchor, Trigger};
 use craft::ui::contract::{Bind, Entry, Outcome as _, Show as _};
 use craft::ui::menu::Menu;
-use craft::ui::runtime::memory::{self, SaveKey};
 use photocraft_algo::puppet::{ITERATIONS, PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetSolver, PuppetWarp, build_mesh};
 use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_geom::Rect;
@@ -31,11 +30,12 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-/// Where Mode, Density, Expansion and Show Mesh are remembered between runs.
-const SETTINGS_KEY: SaveKey = SaveKey::new("photocraft.puppetWarp");
-
 /// The text of a remesh that leaves no pixels to move.
 const NO_PIXELS: &str = "Could not use Puppet Warp: no opaque pixels at this density and expansion";
+
+/// The texts of a session that cannot open: no pixels at all, or none opaque enough for a mesh.
+const EMPTY_LAYER: &str = "Could not use Puppet Warp: the layer is empty";
+const EMPTY_MESH: &str = "Could not use Puppet Warp: no opaque pixels";
 
 fn point(v: [f64; 2]) -> Point {
     Point::new(v[0], v[1])
@@ -267,17 +267,11 @@ fn menu_json(rows: &[Entry<String>]) -> Value {
     Value::Array(rows.iter().map(row).collect())
 }
 
-/// Runs `f` on the open session and saves the settings when it changed them, so every path that changes one (the
-/// canvas, the bar, the control channel, undo) saves it once. `None` without a session.
+/// Runs `f` on the open session. `None` without a session. Nothing is remembered between sessions except Show Mesh,
+/// which lives in View > Show > Mesh (#31126).
 fn update<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut PuppetSession) -> R) -> Option<R> {
     let s = app.distort.puppet.as_mut()?;
-    let before = s.warp.settings();
-    let out = f(s);
-    let after = s.warp.settings();
-    if after != before {
-        memory::set_saved_value(app.ctx(), &SETTINGS_KEY, after);
-    }
-    Some(out)
+    Some(f(s))
 }
 
 /// Applies one edit to the session. An `Err` (a refused remesh) is also kept as the bar's notice; any other edit
@@ -453,8 +447,22 @@ pub fn redo(app: &mut PhotocraftApp) -> bool {
     update(app, |s| s.warp.redo(&mut s.solver)).unwrap_or(false)
 }
 
+/// [`begin`]'s refusal of a layer with these pixels under the options every session starts with: an empty one, or one
+/// without opaque pixels to mesh (#29675). Its other refusals are about the layer and the app, not the pixels.
+pub(crate) fn check_pixels(surface: &Surface) -> Result<(), String> {
+    let bounds = surface.content_bounds();
+    if bounds.is_empty() {
+        return Err(EMPTY_LAYER.into());
+    }
+    let options = PinWarpSettings::default().options;
+    if build_mesh(surface, bounds, density_of(options.density), options.expansion).tris.is_empty() {
+        return Err(EMPTY_MESH.into());
+    }
+    Ok(())
+}
+
 /// Starts Puppet Warp on the active layer.
-pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Result<(), String> {
+pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Result<(), String> {
     if let Some(why) = app.session.disabled_reason(command) {
         return Err(why);
     }
@@ -466,20 +474,21 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     let l = st.doc.layer(layer).ok_or("no layer")?;
     let bounds = surface.content_bounds();
     if bounds.is_empty() {
-        return Err("Could not use Puppet Warp: the layer is empty".into());
+        return Err(EMPTY_LAYER.into());
     }
     let opacity = l.opacity * l.fill_opacity;
     let preview_doc = crate::distort_ui::without_layer(&st.doc, layer);
     let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
     let document = st.doc.id;
     let key = app.ui.alloc_id();
-    let mut settings: PinWarpSettings = memory::saved_value(ctx, &SETTINGS_KEY);
+    // Every session starts at Normal, Normal and 2 px (#31126); only Show Mesh carries over.
+    let mut settings = PinWarpSettings::default();
     // Mesh shares View › Show › Mesh so the menu and the options bar stay one setting (#18535).
     settings.show_mesh = app.ui.view.show.mesh;
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("puppet-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
     let solver = PuppetPinSolver::new(surface, bounds, &settings.options);
     if solver.is_empty() {
-        return Err("Could not use Puppet Warp: no opaque pixels".into());
+        return Err(EMPTY_MESH.into());
     }
     app.distort.puppet = Some(PuppetSession {
         key,
@@ -615,3 +624,6 @@ mod tests;
 
 #[cfg(test)]
 mod context_menu_tests;
+
+#[cfg(test)]
+mod options_reset_tests;

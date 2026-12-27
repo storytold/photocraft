@@ -78,6 +78,34 @@ fn soft_nonempty_ellipse_drags_warn_and_keep_one_history_state() {
     }
 }
 
+/// #34064: a small outline with a wide feather is too weak to show its edges; a large one is not.
+/// `select.lasso` itself only reports it.
+#[test]
+fn a_weak_lasso_drag_warns_once_and_keeps_its_selection() {
+    for (size, weak) in [(6.0, true), (40.0, false)] {
+        let mut app = app(8);
+        app.ui.tool = Tool::Lasso;
+        app.ui.tool_options.set_feather(Tool::Lasso, 5.0);
+        let before = steps(&app);
+        let corners = [[12.0, 12.0], [12.0 + size, 12.0], [12.0 + size, 12.0 + size], [12.0, 12.0 + size]];
+        tool_event(&mut app, ToolEvent::Down { x: 12.0, y: 12.0, pressure: 1.0 }, Modifiers::NONE);
+        for [x, y] in &corners[1..] {
+            tool_event(&mut app, ToolEvent::Move { x: *x, y: *y, pressure: 1.0 }, Modifiers::NONE);
+        }
+        tool_event(&mut app, ToolEvent::Up { x: 12.0, y: 12.0 + size }, Modifiers::NONE);
+        assert_eq!(crate::dialogs::alerts::alerts(&app).len(), usize::from(weak), "size {size}");
+        assert!(app.framework.dialogs.get::<StandardPrompt>().is_none(), "plain OK alert, no suppression checkbox");
+        assert_eq!((1..128).contains(&max_level(&app)), weak, "size {size}: the selection stays");
+        assert_eq!(steps(&app), before + 1);
+        assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Lasso"));
+
+        let mut scripted = self::app(8);
+        let reply = scripted.run("select.lasso", json!({"points": corners, "feather": 5})).unwrap();
+        assert_eq!(reply.get("noPixelsAbove50Percent").is_some(), weak);
+        assert!(crate::dialogs::alerts::alerts(&scripted).is_empty(), "automation is non-modal");
+    }
+}
+
 #[test]
 fn stronger_final_masks_do_not_warn() {
     for (size, feather) in [(8.0, 2.0), (2.0, 0.0)] {

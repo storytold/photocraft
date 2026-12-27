@@ -11,6 +11,9 @@ pub const RESET_ON_QUIT: &str = "prefs.resetOnQuit";
 /// The [`Preferences::sections`](super::Preferences::sections) key of View › Pixel Aspect Ratio's list: the saved
 /// ratios and the deleted factory ones.
 pub const PIXEL_ASPECT_RATIOS_SECTION: &str = "photocraft.pixel-aspect-ratios";
+/// A copy of [`PIXEL_ASPECT_RATIOS_SECTION`] that builds which don't know it leave alone: an older build rewrites that
+/// section without what it can't read.
+pub const PIXEL_ASPECT_RATIOS_COPY_SECTION: &str = "photocraft.pixel-aspect-ratios.copy";
 /// Preference entries used by the app's "Don't show again" warnings.
 pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.delete.confirmation",
@@ -34,7 +37,10 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
     "layer.flattenImage.hiddenLayers",
+    "filter.convertForSmartFilters.info",
+    "edit.purge.confirmation",
     "view.screenMode.fullScreen.notice",
+    "view.pixelAspectRatioCorrection.note",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
@@ -103,6 +109,7 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     let (candidate, color_changed) = stage_changes(s, &changes).map_err(|e| bad(cmd, e))?;
     if color_changed {
         s.color_mut().settings = candidate.color;
+        s.color().release_unnamed_holds();
     }
     s.prefs.edit(|p| *p = candidate.prefs);
     // `colorSettings.blendTextGamma` and `spotDotGain` live in the compositor too, as
@@ -205,7 +212,10 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     match path {
-        Some("colorSettings") => s.color_mut().settings = Default::default(),
+        Some("colorSettings") => {
+            s.color_mut().settings = Default::default();
+            s.color().release_unnamed_holds();
+        }
         // One colour setting: `Preferences` has no `colorSettings`, so take the default
         // from `ColorSettings` and route it like `prefs.set` does.
         Some(path) if path.starts_with("colorSettings.") => {
@@ -216,6 +226,7 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => {
             s.color_mut().settings = Default::default();
+            s.color().release_unnamed_holds();
             s.edit_prefs(|p| p.reset(None)).map_err(|e| bad("prefs.reset", e))?;
         }
         Some(path) => {
@@ -260,35 +271,46 @@ pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
     if !s.prefs.take_reset_on_quit() {
         return Ok(false);
     }
-    s.prefs
-        .edit(|p| {
-            let recent_file_count = p.file_handling.recent_file_count;
-            let recent_files = p.file_handling.recent_files.clone();
-            let recent_opened = p.file_handling.recent_opened.clone();
-            let shortcut_sets = p.shortcut_sets.clone();
-            let menu_sets = p.menu_sets.clone();
-            let workflow_presets = p.raw_defaults.workflow_presets.clone();
-            // The words the user added are their own content, not a setting.
-            let user_dictionary = std::mem::take(&mut p.user_dictionary);
-            let pixel_aspect_ratios = p.sections.remove(PIXEL_ASPECT_RATIOS_SECTION);
-            p.reset(None)?;
-            // The default limit would drop the files past it from the kept list at the next open.
-            if recent_files.len().min(recent_file_count as usize) > p.file_handling.recent_file_count as usize {
-                p.file_handling.recent_file_count = recent_file_count;
-            }
-            p.sections.extend(pixel_aspect_ratios.map(|list| (PIXEL_ASPECT_RATIOS_SECTION.to_owned(), list)));
-            p.file_handling.recent_files = recent_files;
-            p.file_handling.recent_opened = recent_opened;
-            p.shortcut_sets = shortcut_sets;
-            p.menu_sets = menu_sets;
-            p.user_dictionary = user_dictionary;
-            p.raw_defaults.workflow_presets = workflow_presets;
-            Ok::<(), String>(())
-        })
-        .map_err(|e| bad(RESET_ON_QUIT, e))?;
+    s.prefs.edit(reset_kept).map_err(|e| bad(RESET_ON_QUIT, e))?;
     s.prefs.forget_stored_memory();
     s.color_mut().settings = Default::default();
+    s.color().release_unnamed_holds();
     Ok(true)
+}
+
+/// Resets a settings file's contents as Reset Preferences On Quit does, for a reset before there
+/// is a session (the desktop app's `--reset-preferences`).
+pub fn reset_saved(saved: &mut super::SavedPrefs) -> std::result::Result<(), String> {
+    reset_kept(&mut saved.prefs)?;
+    saved.color_settings = Default::default();
+    Ok(())
+}
+
+/// Every preference back to its default, except what the user made or opened.
+fn reset_kept(p: &mut super::Preferences) -> std::result::Result<(), String> {
+    let recent_file_count = p.file_handling.recent_file_count;
+    let recent_files = p.file_handling.recent_files.clone();
+    let recent_opened = p.file_handling.recent_opened.clone();
+    let shortcut_sets = p.shortcut_sets.clone();
+    let menu_sets = p.menu_sets.clone();
+    let workflow_presets = p.raw_defaults.workflow_presets.clone();
+    // The words the user added are their own content, not a setting.
+    let user_dictionary = std::mem::take(&mut p.user_dictionary);
+    let pixel_aspect_ratios: Vec<_> =
+        [PIXEL_ASPECT_RATIOS_SECTION, PIXEL_ASPECT_RATIOS_COPY_SECTION].iter().filter_map(|key| p.sections.remove_entry(*key)).collect();
+    p.reset(None)?;
+    // The default limit would drop the files past it from the kept list at the next open.
+    if recent_files.len().min(recent_file_count as usize) > p.file_handling.recent_file_count as usize {
+        p.file_handling.recent_file_count = recent_file_count;
+    }
+    p.sections.extend(pixel_aspect_ratios);
+    p.file_handling.recent_files = recent_files;
+    p.file_handling.recent_opened = recent_opened;
+    p.shortcut_sets = shortcut_sets;
+    p.menu_sets = menu_sets;
+    p.user_dictionary = user_dictionary;
+    p.raw_defaults.workflow_presets = workflow_presets;
+    Ok(())
 }
 
 fn reset_warning_dialogs(s: &mut Session, p: &Value) -> Result<Value> {
@@ -543,7 +565,7 @@ pub fn specs() -> Vec<CommandSpec> {
         section!("edit.preferences.workspace", "Workspace…"),
         section!("edit.preferences.notifications", "Notifications…"),
         section!("edit.preferences.tools", "Tools…"),
-        section!("edit.preferences.historyLog", "History Log…"),
+        section!("edit.preferences.historyLog", "History & Content Credentials…"),
         section!("edit.preferences.fileHandling", "File Handling…"),
         section!("edit.preferences.export", "Export…"),
         section!("edit.preferences.performance", "Performance…"),

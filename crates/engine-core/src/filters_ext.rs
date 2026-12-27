@@ -53,7 +53,7 @@ pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
 
 /// A new nonzero seed on each call, on native and on the web: the process's random hash keys,
 /// the wall clock and a call counter (so two calls in the same instant still differ).
-fn fresh_seed() -> u32 {
+pub fn fresh_seed() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static DRAWS: AtomicU64 = AtomicU64::new(0);
@@ -162,7 +162,7 @@ const PARAMS: &[(&str, Build)] = &[
         max_radius: f(p, "maxRadius", 8.0).clamp(4.0, 127.0),
         angles: [f(p, "channel1", 108.0), f(p, "channel2", 162.0), f(p, "channel3", 90.0), f(p, "channel4", 45.0)],
     }),
-    ("filter.pixelate.crystallize", |p| FilterParams::Crystallize { cell_size: f(p, "cellSize", 10.0).clamp(3.0, 300.0), seed: seed(p) }),
+    ("filter.pixelate.crystallize", |p| FilterParams::Crystallize { cell_size: i(p, "cellSize", 10).clamp(3, 300) as f32, seed: seed(p) }),
     ("filter.pixelate.facet", |_| FilterParams::Facet),
     ("filter.pixelate.fragment", |_| FilterParams::Fragment),
     ("filter.pixelate.mezzotint", |p| FilterParams::Mezzotint { kind: choice(p, "type", "fineDots", MEZZOTINT_TYPES, MezzotintType::FineDots), seed: seed(p) }),
@@ -472,7 +472,11 @@ fn spin_blur(p: &Value) -> FilterParams {
 }
 
 /// Blur Gallery › Path Blur parameters: the listed paths with bounded speeds, or one straight path from the flat params.
+/// An empty list is no path, which blurs nothing (#31526).
 fn path_blur(p: &Value) -> FilterParams {
+    if p.get("paths").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+        return FilterParams::PathBlur { paths: Vec::new() };
+    }
     FilterParams::PathBlur {
         paths: list::<BlurPath>(p, "paths")
             .map(|mut v| {
@@ -523,7 +527,36 @@ pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
         m.entry("foreground").or_insert_with(|| json!(s.tools.foreground));
         m.entry("background").or_insert_with(|| json!(s.tools.background));
     }
+    if id == "filter.pixelate.colorHalftone"
+        && let Some(radius) = out.get_mut("maxRadius")
+    {
+        round_halftone_radius(radius);
+    }
     out
+}
+
+/// The whole radius within the dialog's range that a new Color Halftone runs with (#27337). Stored smart filters keep
+/// the radius they hold, so this is not part of [`params_for`]. A fraction of exactly one half was not measured, so it
+/// is left as given.
+pub(crate) fn round_halftone_radius(radius: &mut Value) {
+    if let Some(n) = radius.as_f64().filter(|n| !is_half(*n)) {
+        *radius = json!(n.round().clamp(4.0, 127.0));
+    }
+}
+
+/// Whether `n` has a fraction of exactly one half.
+pub(crate) fn is_half(n: f64) -> bool {
+    n.fract().abs() == 0.5
+}
+
+/// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the Color Halftone radius that ran, so a
+/// step recorded on pixels also replays on a smart object, which refuses one outside the range (#27337).
+pub(crate) fn journal_halftone_radius(_: &Session, id: &str, p: &mut Value) {
+    if id == "filter.pixelate.colorHalftone"
+        && let Some(radius) = p.get_mut("maxRadius")
+    {
+        round_halftone_radius(radius);
+    }
 }
 
 /// The `run_params` hook: Shape Blur by an installed shape's id or name records the geometry it
