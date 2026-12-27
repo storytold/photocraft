@@ -3503,22 +3503,48 @@ fn recursive_batch_skips_the_recorded_destination_instead_of_the_unused_output()
     png(&output, "source.png", 8, 6, "#ff0000");
     png(&recorded, "prior.png", 12, 9, "#0000ff");
     let mut s = crate::session();
-    let fixed = join(&recorded, "fixed.jpg");
-    for (params, expected) in [(json!({"folder": recorded, "extension": "jpg"}), join(&recorded, "source.jpg")), (json!({"path": fixed}), fixed)] {
-        let result = s
-            .execute(
-                "file.automate.batch",
-                json!({
-                    "input": dir, "includeSubfolders": true, "output": output,
-                    "overrideSaveAs": false, "steps": [["file.saveAs", params]]
-                }),
-            )
-            .unwrap();
-        assert_eq!(result["errors"], json!([]), "{result}");
-        assert_eq!(result["files"], json!([expected]), "{result}");
-        let doc = photocraft_io::import("result.jpg", &std::fs::read(expected).unwrap()).unwrap().document;
-        assert_eq!(doc.size.width, 8, "only the file in the unused Batch folder is an input");
-    }
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({
+                "input": dir, "includeSubfolders": true, "output": output,
+                "overrideSaveAs": false, "steps": [["file.saveAs", {"folder": recorded, "extension": "jpg"}]]
+            }),
+        )
+        .unwrap();
+    let expected = join(&recorded, "source.jpg");
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert_eq!(result["files"], json!([expected]), "{result}");
+    let doc = photocraft_io::import("result.jpg", &std::fs::read(expected).unwrap()).unwrap().document;
+    assert_eq!(doc.size.width, 8, "only the file in the unused Batch folder is an input");
+}
+
+#[test]
+fn recursive_batch_keeps_siblings_of_a_fixed_save_as_but_excludes_the_file_and_its_aliases() {
+    let dir = tmp("batch-recorded-fixed-recursion");
+    let nested = join(&dir, "nested");
+    std::fs::create_dir(&nested).unwrap();
+    let sibling = png(&nested, "source.png", 12, 9, "#0000ff");
+    let fixed = join(&nested, "fixed.jpg");
+    let request = json!({
+        "input": dir, "includeSubfolders": true, "output": nested,
+        "overrideSaveAs": false, "steps": [["file.saveAs", {"path": fixed}]]
+    });
+    let mut s = crate::session();
+    let first = s.execute("file.automate.batch", request.clone()).unwrap();
+    assert_eq!(first["errors"], json!([]), "{first}");
+    assert_eq!(first["files"], json!([fixed]), "{first}");
+    let bytes = std::fs::read(&fixed).unwrap();
+    assert_eq!(photocraft_io::import("fixed.jpg", &bytes).unwrap().document.size.width, 12);
+
+    // A second run still sees the sibling, but only as a failed write: the
+    // recorded file already exists and neither name for it is a source.
+    std::fs::hard_link(&fixed, join(&dir, "alias.jpg")).unwrap();
+    let again = s.execute("file.automate.batch", request).unwrap();
+    assert_eq!(again["files"], json!([]), "{again}");
+    assert_eq!(again["errors"].as_array().unwrap().len(), 1, "{again}");
+    assert_eq!(again["errors"][0]["file"], sibling, "{again}");
+    assert_eq!(std::fs::read(&fixed).unwrap(), bytes);
 }
 
 #[test]

@@ -99,15 +99,20 @@ struct BatchFolderInputs {
     unrepresentable: Vec<(usize, PathBuf)>,
 }
 
-fn batch_folder_inputs(p: &Value, cmd: &str, output: &str, include_non_images: bool) -> Result<BatchFolderInputs> {
+fn batch_folder_inputs(p: &Value, cmd: &str, destination: RecordedDestination<'_>, include_non_images: bool) -> Result<BatchFolderInputs> {
     let Some(dir) = recursive_folder(p, cmd)? else {
         return Ok(BatchFolderInputs { files: flat_inputs(p, cmd, include_non_images)?, ..Default::default() });
     };
+    let (folder, file) = match destination {
+        RecordedDestination::Path(path) => ("", Some(Path::new(path))),
+        RecordedDestination::Folder(folder) => (folder, None),
+    };
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let skip = (!output.is_empty()).then(|| Path::new(output));
+        let skip = (!folder.is_empty()).then(|| Path::new(folder));
         let mut inputs = BatchFolderInputs::default();
-        for (index, (path, rel)) in list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?.into_iter().enumerate() {
+        let paths = list_file_paths_tree(Path::new(dir), skip, file, cmd, include_non_images)?;
+        for (index, (path, rel)) in paths.into_iter().enumerate() {
             if let Some(input) = text_batch_path(&path, &rel) {
                 inputs.files.push(input);
             } else {
@@ -118,7 +123,8 @@ fn batch_folder_inputs(p: &Value, cmd: &str, output: &str, include_non_images: b
     }
     #[cfg(target_arch = "wasm32")]
     {
-        list_files_tree(dir, output, cmd, include_non_images).map(|files| BatchFolderInputs { files, ..Default::default() })
+        let _ = file;
+        list_files_tree(dir, folder, cmd, include_non_images).map(|files| BatchFolderInputs { files, ..Default::default() })
     }
 }
 
@@ -130,7 +136,7 @@ fn batch_folder_inputs(p: &Value, cmd: &str, output: &str, include_non_images: b
 pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_images: bool) -> Result<Vec<BatchInput>> {
     let skip = (!skip.is_empty()).then(|| Path::new(skip));
     // Other tree consumers retain their existing text-path behavior.
-    Ok(list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?
+    Ok(list_file_paths_tree(Path::new(dir), skip, None, cmd, include_non_images)?
         .into_iter()
         .map(|(path, rel)| BatchInput {
             path: path.to_string_lossy().into_owned(),
@@ -140,7 +146,13 @@ pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_imag
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn list_file_paths_tree(root: &Path, skip: Option<&Path>, cmd: &str, include_non_images: bool) -> Result<Vec<(PathBuf, PathBuf)>> {
+fn list_file_paths_tree(
+    root: &Path,
+    skip: Option<&Path>,
+    skip_file: Option<&Path>,
+    cmd: &str,
+    include_non_images: bool,
+) -> Result<Vec<(PathBuf, PathBuf)>> {
     let canon = |p: &Path| std::fs::canonicalize(p).map_err(|error| EngineError::Other(format!("{}: {error}", p.display())));
     let root_canon = canon(root)?;
     let skip = if let Some(skip) = skip {
@@ -160,6 +172,11 @@ fn list_file_paths_tree(root: &Path, skip: Option<&Path>, cmd: &str, include_non
     while let Some((folder, rel, depth)) = stack.pop() {
         // A reached unreadable folder fails before any output is written.
         let mut files = list_file_paths(&folder, include_non_images)?;
+        // A fixed Save As owns one file, not its siblings. Drop aliases as well
+        // before counting the input limit or assigning per-file error indices.
+        if let Some(target) = skip_file {
+            files.retain(|path| !super::paths::same_file(path, target));
+        }
         if out.len().saturating_add(files.len()) > MAX_SUBFOLDER_FILES {
             return Err(EngineError::BadParams {
                 cmd: cmd.into(),
@@ -225,7 +242,11 @@ pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInp
 /// Apply a native caller's input filter before converting selected paths to Batch's text format.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn list_images_tree_filtered(dir: &Path, skip: &Path, cmd: &str, accept: impl Fn(&Path) -> bool) -> Result<Vec<BatchInput>> {
-    list_file_paths_tree(dir, Some(skip), cmd, false)?.into_iter().filter(|(path, _)| accept(path)).map(|(path, rel)| batch_path(path, rel, cmd)).collect()
+    list_file_paths_tree(dir, Some(skip), None, cmd, false)?
+        .into_iter()
+        .filter(|(path, _)| accept(path))
+        .map(|(path, rel)| batch_path(path, rel, cmd))
+        .collect()
 }
 
 /// Opens each input in a scratch session, runs `f` on it and saves it to `output` as `format`
@@ -1375,11 +1396,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         str_param(p, "output", cmd)?.to_string()
     };
-    let skip = match recorded {
-        Some(RecordedDestination::Path(path)) => Path::new(path).parent().and_then(Path::to_str).unwrap_or_default(),
-        Some(RecordedDestination::Folder(folder)) => folder,
-        None => &output,
-    };
+    let skip = recorded.unwrap_or(RecordedDestination::Folder(&output));
     let BatchFolderInputs { files: inputs, unrepresentable } =
         if source == "folder" { batch_folder_inputs(p, cmd, skip, include_non_images)? } else { BatchFolderInputs::default() };
     if save_and_close
