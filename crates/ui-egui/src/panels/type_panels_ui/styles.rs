@@ -86,6 +86,9 @@ fn alike<T: PartialEq>(runs: impl IntoIterator<Item = (usize, T)>, start: usize,
 /// - A paragraph style is measured with all of the text selected only. All paragraphs take it, so all of them have to be
 ///   alike, an empty last one too.
 ///
+/// A selection that holds no character once cut to the text (history steps can shorten the text under an edit) names no
+/// text, so nothing takes the style.
+///
 /// An edit that stays in a background document is not one: the command applies in the active document, where its layer
 /// id is missing or names another layer.
 fn new_style_applies(app: &PhotocraftApp, paragraph: bool) -> bool {
@@ -97,6 +100,10 @@ fn new_style_applies(app: &PhotocraftApp, paragraph: bool) -> bool {
     let Some(text) = crate::type_tool::target_text(app) else { return false };
     let byte = |at: usize| text.text.char_indices().nth(at).map_or(text.text.len(), |(byte, _)| byte);
     let (start, end) = (byte(start), byte(end));
+    // History steps can shorten the text under a running edit: a selection past its end names no text.
+    if start >= end {
+        return false;
+    }
     // The style itself is no part of the look: a new character style replaces it, a new paragraph style leaves it on.
     let one_look = alike(text.char_runs().into_iter().map(|run| (run.len, CharStyle { style_sheet: None, ..run.style })), start, end);
     let paragraphs = text.paragraph_runs().into_iter();
