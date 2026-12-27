@@ -230,7 +230,9 @@ fn drawing_applies_the_width_of_the_glyphs() {
     for desired in [1.0, 1.5] {
         let l = lay(&text, 300.0, ParagraphStyle { list: list.clone(), ..style([1.0; 3], [0.0; 3], [desired, desired, 2.0]) });
         let (wide, own) = (bounds(&l), bounds(&plain));
-        let scale = f64::from(l.glyphs.iter().map(|g| g.x_scale).fold(0.0, f32::max));
+        // The first glyph of the text itself, after the list marker's.
+        let letter = l.glyph_ranges.iter().position(|r| *r == (0..1)).unwrap();
+        let scale = f64::from(l.glyphs[letter].x_scale);
         assert!(scale > 1.01, "the first line stretches its glyphs: {scale}");
         // From the letters as shaped.
         let scale = scale * f64::from(desired);

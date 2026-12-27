@@ -981,9 +981,12 @@ impl Para<'_> {
             return kept;
         }
         if squeezed {
-            // Kerning can leave a word space less than the minimum takes: it gives no more than it has.
-            for (j, (s, (limit, kern))) in slots.iter().zip(limits.iter_mut().zip(kern_px.iter())).enumerate().filter(|(j, (s, _))| is_space(*j, s)) {
-                let mut own = if hangs.get(j) == Some(&false) { (s.advance - widened(s) + kern).max(0.0) } else { 0.0 };
+            // Kerning can leave a word space less than the minimum takes: it gives no more than it has. Without kerning
+            // it gives all of its minimum, which line breaking counted on, also where that alone is below nothing.
+            for (_, (s, (limit, kern))) in slots.iter().zip(limits.iter_mut().zip(kern_px.iter())).enumerate().filter(|(j, (s, _))| is_space(*j, s)) {
+                let natural = s.advance - widened(s);
+                let floor = (natural + limit.iter().sum::<f32>()).min(0.0);
+                let mut own = (natural + kern - floor).max(0.0);
                 for change in limit {
                     *change = change.max(-own);
                     own += change.min(0.0);
