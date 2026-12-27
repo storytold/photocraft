@@ -16,13 +16,14 @@ use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
 use photocraft_doc::text::{CharStyle, Digits, Kinsoku, ListMarker, Mojikumi, ParagraphStyle};
+use photocraft_engine::type_extra_cmds::feature_on;
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
-use super::defaults::{apply, default_styles, formatting_params, open_color_picker, shown_scale, target, target_doc, target_text};
+use super::defaults::{apply, default_styles, formatting_params, formatting_targets, open_color_picker, shown_scale, target, target_doc, target_text};
 use super::editing::name_edit_history;
 use super::fonts;
 use super::options_bar::{kerning_at, styles_at};
-use super::panel::{opentype_command, toggle_opentype};
+use super::panel::{OPENTYPE_BUTTONS, opentype_command, toggle_opentype};
 use super::{LayerId, PhotocraftApp, byte_of, json, text_layer};
 use crate::panels::type_panels_ui::style_options::{character_values as style_character_values, digit_name, paragraph_values as style_paragraph_values};
 
@@ -362,6 +363,12 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     });
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
+    // Each button shows what its Type › OpenType row shows, also where the runs differ. In a text edit that is the first
+    // of `chars`, at a caret the caret's style as in the other controls; without a layer it is new type's.
+    let as_rows = app.ui.text_edit.is_none() && !in_force(app);
+    let row = |id: &str| if as_rows { crate::view_cmds::checked(app, id) } else { None };
+    let in_style = |tag: &str| chars.first().is_some_and(|style| feature_on(style, tag));
+    v.opentype = OPENTYPE_BUTTONS.iter().filter(|&&(tag, id, _)| row(id).unwrap_or_else(|| in_style(tag))).map(|&(tag, _, _)| tag).collect();
     // The tool defaults have no layer transform.
     let k = if in_force(app) { 1.0 } else { shown_scale(app) };
     // While a box over several layers is open, the size follows it (#25390); the leading was not measured there.
@@ -818,11 +825,37 @@ fn run_command(app: &mut PhotocraftApp, id: &str) {
     }
 }
 
+/// A click on an alignment or direction button that every paragraph `type.setStyle` would style already has: it
+/// records no history state (#31464). Mixed paragraphs or layers still get the change. Without a type target the
+/// click sets the tool defaults, which records nothing anyway.
+pub(super) fn presses_the_shown_paragraph_button(app: &PhotocraftApp, props: &serde_json::Value) -> bool {
+    if !(only_key(props, "align") || only_key(props, "direction")) || formatting_params(app).is_none() {
+        return false;
+    }
+    let targets = formatting_targets(app);
+    // Without a layer to compare the command runs and reports why it cannot.
+    !targets.is_empty()
+        && targets.into_iter().all(|(t, range)| {
+            let (a, b) = range.map_or((0, t.text.len()), |[a, b]| (byte_of(&t.text, a), byte_of(&t.text, b)));
+            // The engine's own walk over the paragraphs, on a copy, so both agree on which ones the click reaches.
+            let changes = std::cell::Cell::new(false);
+            photocraft_engine::type_cmds::style_paragraphs(&mut t.clone(), a, b, &|style| {
+                let mut styled = style.clone();
+                photocraft_engine::type_cmds::apply_para_props(&mut styled, props);
+                changes.set(changes.get() || styled != *style);
+            });
+            !changes.get()
+        })
+}
+
 fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
     for (step, key) in pending {
         match step {
             Step::Style(props) => {
                 remember_defaults(app, &props);
+                if presses_the_shown_paragraph_button(app, &props) {
+                    continue;
+                }
                 if let Some(family) = props.get("font").and_then(serde_json::Value::as_str) {
                     photocraft_text::served::request(family);
                 }
@@ -933,6 +966,10 @@ mod character_panel_super_sub_tests;
 #[cfg(test)]
 #[path = "character_mixed_fields_tests.rs"]
 mod character_mixed_fields_tests;
+
+#[cfg(test)]
+#[path = "paragraph_panel_pressed_alignment_tests.rs"]
+mod paragraph_panel_pressed_alignment_tests;
 
 #[cfg(test)]
 #[path = "paragraph_edit_history_name_tests.rs"]

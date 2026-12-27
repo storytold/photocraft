@@ -253,11 +253,13 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
-    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id)
+    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id) && !crate::enable_rules::layer_mask_menu_blocks(app, id)
 }
 
 /// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and Pixel Aspect Ratio Correction also while its
-/// row is greyed at a factor of 1, where the command still changes the stored switch (#27926).
+/// row is greyed at a factor of 1, where the command still changes the stored switch (#27926). The Layers panel's row
+/// menu and the Delete key on a targeted mask ask this too, so Layer › Layer Mask greyed as a whole does not hold them
+/// (#30512).
 pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
     !crate::transform_tool::greys_layer_menu(app, id) && !crate::view_cmds::opentype_greyed_by_pixel_layer(app, id) && is_enabled_after_transform(app, id)
 }
@@ -301,8 +303,8 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     {
         return crate::type_tool::target_text(app).is_some() && app.session.active_job().is_none();
     }
-    // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
-    if crate::rasterize_prompt::filter_needs(app, id).is_some() {
+    // Filters and the pin warp stay live on a type layer: choosing one asks to rasterize it (#4303, #29675).
+    if crate::rasterize_prompt::filter_needs(app, id).is_some() || crate::rasterize_prompt::pin_warp_needs(app, id).is_some() {
         return true;
     }
     // Pattern Preview is greyed in a document with artboards (#32399). While it is on it can still be turned off there.
