@@ -2022,6 +2022,27 @@ fn clouds_dialog_previews_only_a_chosen_seed() {
 
 /// Editing a Clouds smart filter recorded with seed 0 (or none) keeps its preview: OK stores seed 0
 /// as it is and the object re-renders the same fixed clouds, which the preview shows.
+/// #31994: a Smart Blur filter recorded without a quality renders as High, so its editor opens on High;
+/// a recorded quality is kept, and a fresh dialog still opens on Low.
+#[test]
+fn editing_a_smart_blur_smart_filter_opens_on_the_quality_it_renders_with() {
+    const SMART_BLUR: &str = "filter.blur.smartBlur";
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    for (recorded, expected) in [
+        (json!({"radius": 3}), "high"),
+        (json!({"radius": 3, "quality": "low"}), "low"),
+        (json!({"radius": 3, "quality": "medium"}), "medium"),
+        (json!({"radius": 3, "quality": "high"}), "high"),
+    ] {
+        let id = open_smart_edit(&mut app, SMART_BLUR, recorded.as_object().unwrap(), Value::Null).unwrap();
+        assert_eq!(field_json(&app, id, "quality"), json!(expected), "{recorded}");
+        cancel(&mut app, id);
+    }
+    let fresh = open(&mut app, SMART_BLUR).unwrap();
+    assert_eq!(field_json(&app, fresh, "quality"), json!("low"));
+}
+
 #[test]
 fn editing_a_clouds_smart_filter_at_seed_0_keeps_its_preview() {
     for command in ["filter.render.clouds", "filter.render.differenceClouds"] {

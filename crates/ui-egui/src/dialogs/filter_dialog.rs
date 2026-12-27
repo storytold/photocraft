@@ -1823,6 +1823,10 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     } else {
         recorded
     };
+    // A Smart Blur filter recorded without a quality renders as High, not the dialog's Low (#31994); `reset` stays Low.
+    if command == "filter.blur.smartBlur" && !recorded.contains_key("quality") {
+        opening.set("quality", FieldValue::Text("high".into()));
+    }
     overlay(&params, recorded, &mut opening);
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
