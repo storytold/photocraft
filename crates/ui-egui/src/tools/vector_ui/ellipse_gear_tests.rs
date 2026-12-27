@@ -85,3 +85,22 @@ fn an_ellipse_preset_leaves_the_pens_rubber_band_alone() {
     assert!(select(&mut app, "By hand"));
     assert!(app.ui.tool_options.path_options.rubber_band);
 }
+
+/// A preset whose options do not decode (hand-edited, or from a newer build) still switches the tool, but the reply and
+/// the status line say its options were not applied, and the tool keeps its options.
+#[test]
+fn an_ellipse_preset_with_an_unreadable_gear_value_reports_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let options = json!({"toolOptions": {"ellipse_gear": "x"}});
+    app.run("tool.presets.new", json!({"name": "Damaged", "tool": Tool::EllipseShape.id(), "options": options})).unwrap();
+    let before = app.ui.tool_options.ellipse_gear;
+    app.ui.status.clear();
+
+    let reply = app.run("tool.presets.select", json!({"preset": "Damaged"})).unwrap();
+    assert!(reply["warning"].is_string(), "{reply}");
+    assert_eq!(app.ui.status, reply["warning"].as_str().unwrap());
+    assert_eq!(app.ui.tool_options.ellipse_gear, before);
+
+    let reply = crate::preset_panels::tool_presets::select_for_action(&mut app, json!({"preset": "Damaged"}), false).unwrap();
+    assert!(reply["warning"].is_string(), "desktop Action playback gets the notice too: {reply}");
+}

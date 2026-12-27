@@ -179,16 +179,24 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
         app.session.tools.pending_preset_entry = None;
         app.session.tools.brush_changed();
     }
-    if let Some(stored) = reply["options"].get("toolOptions").filter(|o| o.is_object()) {
-        apply_tool_options(app, tool, stored.clone());
+    let mut warnings = Vec::new();
+    if let Some(stored) = reply["options"].get("toolOptions").filter(|o| o.is_object())
+        && !apply_tool_options(app, tool, stored.clone())
+    {
+        // The tool is switched but the options did not decode (hand-edited, or from a newer build), so none of them
+        // were applied: say so instead of reporting a plain success.
+        warnings.push(tl!("The options of this tool preset could not be read. The tool keeps its current options.").to_owned());
     }
     if tool == Some(Tool::CustomShape)
         && let Some(stored) = reply["options"].get(CUSTOM_SHAPE).filter(|shape| !shape.is_null())
         && let Err(warning) = apply_custom_shape(app, stored)
     {
+        warnings.push(warning);
+    }
+    if !warnings.is_empty() {
         // The rest of the preset is applied, so this is a notice, not a failed command. Whoever shows the reply (a
         // command's side results, an action's report) puts it in the status bar.
-        reply["warning"] = json!(warning);
+        reply["warning"] = json!(warnings.join(" "));
     }
     Ok(reply)
 }
@@ -264,7 +272,9 @@ fn keep_own_path_options(tool: Tool, path_options: &mut Value) {
     }
 }
 
-fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value) {
+/// Merges a preset's stored options into the tool options. Returns `false` when the merged options do not decode, in
+/// which case none of them are applied.
+fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value) -> bool {
     let crop_before = app.ui.tool_options.crop.clone();
     // A preset saved by an older build holds the old option keys: read them once, here.
     crate::tool_memory::upgrade(&mut stored);
@@ -332,7 +342,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             }
         }
     }
-    if let Ok(mut opts) = serde_json::from_value(cur) {
+    let decoded = serde_json::from_value(cur);
+    let applied = decoded.is_ok();
+    if let Ok(mut opts) = decoded {
         crate::tool_memory::drop_default_edges(&mut opts);
         *app.ui.tool_options = opts;
         // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
@@ -365,6 +377,7 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     }
     // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.
     crate::crop_ui::refit(app, &crop_before, false);
+    applied
 }
 
 /// The `tool.presets.new` params for the + button: `tool`'s own options only, so choosing the
