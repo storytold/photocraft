@@ -174,6 +174,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             fractional_widths: (!t.fractional_widths).then_some(false),
             dynamic: t.dynamic.map(photocraft_doc::text::DynamicText::normalized),
             hyphenation_limits: true,
+            hanging_punctuation: true,
         },
         LayerContent::Shape(s) => ContentM::Shape {
             fill: s.fill.clone(),
@@ -580,6 +581,7 @@ impl Loader<'_> {
                 fractional_widths,
                 dynamic,
                 hyphenation_limits: _,
+                hanging_punctuation: _,
             } => {
                 let cache = self.opt_surface(cache)?;
                 let psd_raw = self.opt_blob(psd_raw)?;
@@ -872,9 +874,10 @@ impl Loader<'_> {
         };
         // A type layer saved before paragraphs kept their hyphenation limits holds the limits'
         // defaults in them; the limits are in its kept type data and the document's shared text
-        // block, which an unedited PSD export compares them with (#29151).
+        // block, which an unedited PSD export compares them with (#29151). One saved before they
+        // kept hanging punctuation has it off, and its type data says what the file had (#31472).
         let mut legacy = Vec::new();
-        legacy_hyphenation_layers(&m.layers, &mut legacy);
+        legacy_paragraph_layers(&m.layers, &mut legacy);
         if !legacy.is_empty() {
             let txt2 = m
                 .metadata
@@ -883,9 +886,9 @@ impl Loader<'_> {
                 .find(|(_, k, _)| key4(k).is_ok_and(|k| &k == b"Txt2"))
                 .and_then(|(_, _, h)| self.fetch.blob(h).ok())
                 .and_then(|data| crate::legacy_hyphenation::parse_txt2(&data));
-            for raw in legacy {
+            for (raw, missing) in legacy {
                 if let Some(LayerContent::Text(t)) = self.id_map.get(&raw).and_then(|id| doc.layer_mut(*id)).map(|l| &mut l.content) {
-                    crate::legacy_hyphenation::restore(t, txt2.as_ref());
+                    crate::legacy_hyphenation::restore(t, txt2.as_ref(), missing);
                 }
             }
         }
@@ -906,12 +909,14 @@ impl Loader<'_> {
 }
 
 /// The ids of the type layers in `layers` (and their groups) that carry type data but were saved
-/// before paragraphs kept their hyphenation limits.
-fn legacy_hyphenation_layers(layers: &[LayerM], out: &mut Vec<u64>) {
+/// before paragraphs kept their hyphenation limits or hanging punctuation, with what they lack.
+fn legacy_paragraph_layers(layers: &[LayerM], out: &mut Vec<(u64, crate::legacy_hyphenation::Missing)>) {
     for l in layers {
         match &l.content {
-            ContentM::Text { psd_raw: Some(_), hyphenation_limits: false, .. } => out.push(l.id),
-            ContentM::Group { children, .. } => legacy_hyphenation_layers(children, out),
+            ContentM::Text { psd_raw: Some(_), hyphenation_limits, hanging_punctuation, .. } if !(*hyphenation_limits && *hanging_punctuation) => {
+                out.push((l.id, crate::legacy_hyphenation::Missing { limits: !hyphenation_limits, hanging: !hanging_punctuation }));
+            }
+            ContentM::Group { children, .. } => legacy_paragraph_layers(children, out),
             _ => {}
         }
     }
