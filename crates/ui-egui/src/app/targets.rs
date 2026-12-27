@@ -50,6 +50,15 @@ impl PhotocraftApp {
             self.ui.mask_target = false;
             self.ui.vector_mask_target = false;
             self.ui.filter_mask_target = None;
+            // A paste can be the only local copy of an external image (#7582). Ask the
+            // normal recovery timer for a snapshot, never write in the clipboard handler.
+            if self.services.autosave.is_some()
+                && self.session.prefs().file_handling.autosave
+                && let Some(st) = self.session.active()
+                && self.prefs_rt.pending_pastes.insert(st.doc.id.0, st.revision).is_none()
+            {
+                self.autosave.autosave_now();
+            }
         }
     }
 

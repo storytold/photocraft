@@ -23,6 +23,8 @@ pub struct Runtime {
     recovery_started: bool,
     recovery_queue: VecDeque<crate::Recoverable>,
     recovery_pending: Option<(JobId, String)>,
+    /// Layers pasted since a snapshot was queued, by document and revision (#7582).
+    pub(crate) pending_pastes: std::collections::BTreeMap<u64, u64>,
     /// Files to open once Scratch Disk Preferences closes, a list per request (see `scratch_launch`).
     pub(crate) held_launch_files: Vec<Vec<String>>,
     log_len: usize,
