@@ -110,7 +110,7 @@ impl PhotocraftApp {
             block_eraser_alt: false,
             block_eraser_keyboard_alt: false,
             pencil_auto_erase_chain: None,
-            brush_history_end: None,
+            history_stroke_ends: Default::default(),
             brush_resize: Default::default(),
             move_pick: None,
             caps_lock: false,
