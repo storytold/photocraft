@@ -193,3 +193,40 @@ fn a_place_the_user_chose_is_kept_after_a_restart() {
         assert_eq!((group_of(&relaunched, "glyphs").contains(&"layers".to_owned()), floats(&relaunched)), (docked, !docked));
     }
 }
+
+/// With only Glyphs and the style group in their column, the place the dock records for either on Close is beside the
+/// other, not the neighbouring column the layout offers when a group is alone in its column.
+#[test]
+fn a_column_of_only_glyphs_and_the_style_group_keeps_them_linked() {
+    for glyphs_closes in [true, false] {
+        let mut app = app();
+        invoke(&mut app, "window.panel.characterStyles", json!({}));
+        choose_glyphs(&mut app);
+        let others: Vec<String> = icon_groups(&app).into_iter().flatten().filter(|panel| panel != "glyphs" && !STYLES.contains(&panel.as_str())).collect();
+        for panel in others.iter().filter(|panel| *panel != "layers") {
+            beside_layers(&mut app, panel);
+        }
+        let layout = app.ui.docking.layout();
+        let column = layout.place(&"glyphs".to_owned()).and_then(|place| layout.column(&place)).expect("Glyphs is in a column");
+        let groups: Vec<_> = column.groups.iter().map(|group| group.panels.clone()).collect();
+        assert_eq!(groups, [STYLES.to_vec(), vec!["glyphs"]]);
+        let (closed, anchors): (&[&str], &[&str]) = if glyphs_closes { (&["glyphs"], &STYLES) } else { (&STYLES, &["glyphs"]) };
+        if glyphs_closes {
+            close_glyphs(&mut app);
+        } else {
+            close(&mut app, "characterStyles");
+        }
+        // The group closes as a whole: its second tab is recorded beside the first, the first beside the neighbour.
+        let hidden = app.ui.docking.hidden();
+        let places: Vec<_> = hidden.iter().filter(|(panel, _)| closed.contains(&panel.as_str())).map(|(_, location)| location).collect();
+        assert!(!places.is_empty(), "closed panels keep a place");
+        assert!(
+            places.iter().any(|location| {
+                matches!(location.placement, DockPlacement::Group { .. }) && location.anchor.as_deref().is_some_and(|anchor| anchors.contains(&anchor))
+            }),
+            "{closed:?}: {:?}",
+            places.iter().map(|location| (&location.anchor, &location.placement)).collect::<Vec<_>>()
+        );
+        assert!(places.iter().all(|location| !matches!(location.placement, DockPlacement::Column { .. })), "{closed:?}");
+    }
+}

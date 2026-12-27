@@ -581,9 +581,11 @@ pub(crate) fn keep_glyphs_apart(before: &Workspace<String>, actions: &[Action<St
                 let _ = without.apply(Action::close(other.clone()));
             }
         }
-        // With nothing else in its column or window the two stay as the user put them.
+        // With no other group in its column or window the two stay as the user put them: the layout then names a
+        // neighbouring column as the anchor (a `Column` placement), which is no place beside the panel's own group.
         if let Ok(alone) = without.location(panel)
             && alone.anchor.is_some()
+            && matches!(alone.placement, DockPlacement::Group { .. })
         {
             (location.anchor, location.placement, location.size, location.sibling) = (alone.anchor, alone.placement, alone.size, alone.sibling);
             rewritten = true;
