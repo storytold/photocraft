@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use photocraft_doc::text::{CharStyle, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, ParagraphStyle, SpacingRange};
 use photocraft_doc::text_styles::{self as ts, CharacterStyleDef, ParagraphStyleDef, StyleAttrs};
 use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::commands::CommandSpec;
 use crate::type_cmds::{
     KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker,
-    check_size_tracking, refresh_at, type_size_in_range,
+    check_size_tracking, check_spacing, refresh_at, type_size_in_range,
 };
 use crate::type_restyle::{Op, Target, apply_styles, reached_paragraphs};
 use crate::{EngineError, Result, Session};
@@ -147,6 +147,9 @@ fn perturbed_para() -> ParagraphStyle {
             start: 7,
             ..photocraft_doc::text::ListStyle::numbered(photocraft_doc::text::Numbering::UpperRoman, "\u{1}")
         }),
+        word_spacing: SpacingRange::new(-9.0, -9.0, -9.0),
+        letter_spacing: SpacingRange::new(-9.0, -9.0, -9.0),
+        glyph_scaling: SpacingRange::new(-9.0, -9.0, -9.0),
     }
 }
 
@@ -262,12 +265,24 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
     }
 }
 
-/// Refuses unusable `attrs` of the style commands that take them, before a floating selection
-/// drops: the same refusal `parse_attrs` gives when the command runs, so a refused call changes
-/// nothing and adds no History step.
-pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+/// Refuses, before a floating selection drops, unusable `attrs` of the style commands that take them, and
+/// every parameter `type.characterStyle.rename` and `.set` refuse when they run (the style, its name, paragraph
+/// attributes): such a call changes nothing and adds no History step.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
-        parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+        let (_, paragraph) = parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+        if id == "type.characterStyle.set" {
+            refuse_paragraph_attrs(id, &paragraph)?;
+        }
+    }
+    if matches!(id, "type.characterStyle.rename" | "type.characterStyle.set")
+        && let Some(st) = s.active()
+    {
+        let style = lookup_id(id, &st.doc.text_styles, p, false, false)?;
+        check_name_param(id, &st.doc.text_styles, style, p)?;
+        if id == "type.characterStyle.rename" {
+            new_name(id, p, false)?;
+        }
     }
     Ok(())
 }
@@ -284,6 +299,7 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     let (mut c, mut pa, mut friendly) = (Map::new(), Map::new(), Map::new());
     check_ranges(cmd, obj)?;
     check_style_values(obj).map_err(|m| bad(cmd, m))?;
+    check_spacing(v).map_err(|m| bad(cmd, m))?;
     // The hyphenation limits under their model names get the range check `type.setStyle` gives the panel
     // spelling: a negative or huge zone or word size would reach layout and the saved document.
     for (model, panel) in [
@@ -363,6 +379,18 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     }
     ts::validate::<CharStyle>(&c).map_err(|e| bad(cmd, e))?;
     ts::validate::<ParagraphStyle>(&pa).map_err(|e| bad(cmd, e))?;
+    // Spacing under its model names (shares, not percent) is held to the limits of the panel keys.
+    for (key, limits) in
+        [("word_spacing", SpacingRange::WORD_LIMITS), ("letter_spacing", SpacingRange::LETTER_LIMITS), ("glyph_scaling", SpacingRange::GLYPH_LIMITS)]
+    {
+        let range: Option<SpacingRange> = pa.get(key).and_then(|v| serde_json::from_value(v.clone()).ok());
+        if range.is_some_and(|r| !r.is_valid(limits)) {
+            return Err(bad(
+                cmd,
+                format!("{key} must be between {} and {} (shares, not percent: 1 = 100 %), with minimum <= desired <= maximum", limits.0, limits.1),
+            ));
+        }
+    }
     // A model-form list (`{"marker":{"Bullet":{"marker":…}}}`) bypasses `check_list`: its marker
     // and suffix are held to the same one-line rule here.
     if let Some(list) = pa.get("list") {
@@ -711,11 +739,66 @@ fn delete(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     Ok(json!({ "deleted": id, "layers": n }))
 }
 
+/// Why a character style can't take a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleNameFault {
+    /// The name is empty or only spaces.
+    Empty,
+    /// Another character style has the name.
+    InUse,
+}
+
+impl StyleNameFault {
+    fn error(self, cmd: &str, name: &str) -> EngineError {
+        bad(
+            cmd,
+            match self {
+                StyleNameFault::Empty => "the style name is empty".to_owned(),
+                StyleNameFault::InUse => format!("another character style is already named \"{name}\""),
+            },
+        )
+    }
+}
+
+/// Whether character style `id` can be named `name`: not empty and no other character style's name. A name the style
+/// has already is fine, also when a file gave it to two styles. Names compare exactly, without the spaces around them.
+pub fn check_character_style_name(styles: &TextStyles, id: u32, name: &str) -> std::result::Result<(), StyleNameFault> {
+    let name = name.trim();
+    if styles.char_style(id).is_some_and(|d| d.name.trim() == name) {
+        return Ok(());
+    }
+    if name.is_empty() {
+        return Err(StyleNameFault::Empty);
+    }
+    if styles.character.iter().any(|d| d.id != id && d.name.trim() == name) {
+        return Err(StyleNameFault::InUse);
+    }
+    Ok(())
+}
+
+/// [`check_character_style_name`] of the `name` in the parameters of `cmd`, when it has one.
+fn check_name_param(cmd: &str, styles: &TextStyles, id: u32, p: &Value) -> Result<()> {
+    let Some(name) = p.get("name").and_then(Value::as_str).map(str::trim) else { return Ok(()) };
+    check_character_style_name(styles, id, name).map_err(|fault| fault.error(cmd, name))
+}
+
+/// The `name` that a rename needs. An empty one of a character style is for [`check_name_param`] to judge.
+fn new_name(cmd: &str, p: &Value, paragraph: bool) -> Result<String> {
+    p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !(paragraph && n.is_empty())).map(str::to_string).ok_or_else(|| bad(cmd, "missing `name`"))
+}
+
+fn refuse_paragraph_attrs(cmd: &str, attrs: &StyleAttrs) -> Result<()> {
+    if attrs.is_empty() { Ok(()) } else { Err(bad(cmd, "character styles have no paragraph attributes")) }
+}
+
 fn rename(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.rename" } else { "type.characterStyle.rename" };
     let mut st = styles(s)?;
     let id = lookup_id(cmd, &st, p, paragraph, false)?;
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
+    if !paragraph {
+        check_name_param(cmd, &st, id, p)?;
+    }
+    let name = new_name(cmd, p, paragraph)?;
     if paragraph {
         if let Some(d) = st.para_style_mut(id) {
             d.name = name.clone();
@@ -762,9 +845,8 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
             d.name = n;
         }
     } else {
-        if !pa.is_empty() {
-            return Err(bad(cmd, "character styles have no paragraph attributes"));
-        }
+        refuse_paragraph_attrs(cmd, &pa)?;
+        check_name_param(cmd, &st, id, p)?;
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         merge(&mut d.attrs, ca);
         if let Some(n) = name {
@@ -1198,3 +1280,7 @@ mod paragraph_styles_click_in_use_tests;
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]
 mod character_style_set_features_tests;
+
+#[cfg(test)]
+#[path = "../character_style_name_check_tests.rs"]
+mod character_style_name_check_tests;

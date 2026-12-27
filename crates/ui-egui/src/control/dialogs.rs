@@ -574,7 +574,7 @@ fn open(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
 fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) -> Reply {
     let Some(field) = p.get("field").and_then(Value::as_str) else { return err("need `dialog` and `field`") };
     if host(app).open_dialogs().iter().any(|d| d.parent == Some(id)) {
-        return err("confirm or cancel the color picker first");
+        return err("confirm or cancel the dialog open over it first");
     }
     let value = p.get("value").cloned().unwrap_or(Value::Null);
     // An adjustment dialog's address (`target`, `layer`, `document`) is not one of its fields: it retargets the dialog.
