@@ -722,7 +722,8 @@ fn keeps_quick_mask_view(view: &ChannelView) -> bool {
 }
 
 /// `history.selectState` just passed from the state `left` to the next one: a deletion in Quick Mask, or the end of Quick
-/// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363). Reads the view
+/// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363), and a channel
+/// move or the layer mask a new layer took the target over to is taken back or made again as they do. Reads the view
 /// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
 /// session the inactive row belonged to, and the eye a targeted alpha channel turned off in it (#28367), as `fix_view`
 /// releases both on each Undo or Redo (a jump installs only its last document, so `fix_view` never sees the states in
@@ -742,8 +743,9 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
     if undoing {
         // Undoing brings the whole saved view back, as `restore_view_after_undo` does.
         let leaves = |change: &RedoView| match change {
-            RedoView::ActivateColors | RedoView::TargetNewMask(_) => true,
             RedoView::ExitQuickMask | RedoView::Whole(_) => was_inactive,
+            // A channel move gives back the indices of the order before it, which the step after it may have saved.
+            RedoView::ActivateColors | RedoView::TargetNewMask(_) | RedoView::MoveAlpha { .. } => true,
             _ => false,
         };
         if let Some(before) = before
@@ -759,9 +761,10 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
             // Redoing a step that set the whole view brings that view back, as `restore_view_after_redo` does.
             RedoView::Whole(view) if was_inactive => v.clone_from(view),
             RedoView::ExitQuickMask if was_inactive => v.activate_quick_mask(),
-            // Redoing a layer that took the target over from an alpha channel targets its mask again, as `RedoView::apply` does.
-            RedoView::TargetNewMask(mask) => v.target_new_mask(*mask, doc),
-            _ => {}
+            RedoView::Whole(_) | RedoView::ExitQuickMask => {}
+            // Every other change is made again as Redo makes it, in the order the steps made them: a channel move
+            // before the new mask reads the target's index, and Quick Mask takes the target from a mask.
+            other => other.apply(v, doc),
         }
     }
 }

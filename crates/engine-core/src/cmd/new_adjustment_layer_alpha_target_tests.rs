@@ -93,6 +93,66 @@ fn a_history_jump_checks_the_mask_target_at_each_state() {
     assert_eq!(view(&s).target, stepwise);
 }
 
+/// An alpha channel at index 0 with a spot channel after it, the alpha channel moved past the spot channel and targeted.
+fn alpha_moved_past_spot() -> Session {
+    let mut s = channel_targeted("masked");
+    s.execute("channel.new", json!({"name": "Spot 1", "fill": "black"})).unwrap();
+    s.execute("channel.options", json!({"channel": "Spot 1", "indicates": "spot"})).unwrap();
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    s.execute("channel.move", json!({"channel": "Alpha 1", "to": 1})).unwrap();
+    s
+}
+
+/// Go to history state `state` one step at a time, as Edit › Undo and Redo do.
+fn step_to(s: &mut Session, state: usize) {
+    loop {
+        let past = s.active().unwrap().history.past_len();
+        if past == state {
+            return;
+        }
+        s.execute(if past > state { "edit.undo" } else { "edit.redo" }, json!({})).unwrap();
+    }
+}
+
+/// A jump over a channel move and the adjustment layer after it gives the views stepwise Undo and Redo give.
+#[test]
+fn a_history_jump_replays_a_channel_move_before_the_new_mask() {
+    let mut s = alpha_moved_past_spot();
+    let start = s.active().unwrap().history.past_len() - 1;
+    s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let end = s.active().unwrap().history.past_len();
+    // Stepwise first, the jump after it from the same state.
+    step_to(&mut s, start);
+    let back = view(&s).clone();
+    step_to(&mut s, end);
+    let forward = view(&s).clone();
+    assert_eq!(forward.target, ChannelTarget::LayerMask);
+    s.execute("history.selectState", json!({"state": start})).unwrap();
+    assert_eq!(*view(&s), back, "back over both steps");
+    s.execute("history.selectState", json!({"state": end})).unwrap();
+    assert_eq!(*view(&s), forward, "forward over both steps");
+}
+
+/// A jump to the Quick Mask row after the layer, from a state before it where the composite was picked, gives the
+/// view stepwise Redo gives.
+#[test]
+fn a_history_jump_to_quick_mask_gives_the_view_redo_gives() {
+    let mut s = channel_targeted("masked");
+    let start = s.active().unwrap().history.past_len() - 1;
+    s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let end = s.active().unwrap().history.past_len();
+    step_to(&mut s, start);
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    step_to(&mut s, end);
+    let redone = view(&s).clone();
+    step_to(&mut s, start);
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("history.selectState", json!({"state": end})).unwrap();
+    assert_eq!(*view(&s), redone);
+}
+
 /// A spot channel picked after the undo keeps its target and eye through the redo, as the step leaves a spot channel alone.
 #[test]
 fn a_redo_leaves_a_spot_channel_alone() {
