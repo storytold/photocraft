@@ -308,8 +308,11 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         path.subpaths.extend(outline.subpaths);
         // The first component of a path always combines; the later ones take the drag's operation.
         // ⇧ or ⌥ at an Ellipse or Line press picks it ([`path_mode_press_op`]).
+        // A Custom Shape press with ⇧ or ⌥ picks it (#33423); ⇧⌥ and the other Shape tools' presses are
+        // not measured in Path mode and keep the options bar's operation (#13366).
+        let press_op = custom_press_path_op(press).filter(|_| kind == ShapeKind::Custom && press.shift != press.alt);
         if first_new > 0
-            && let Some(op) = drag_path_op(app, kind, press)
+            && let Some(op) = press_op.or_else(|| drag_path_op(app, kind, press))
             && let Some(sp) = path.subpaths.get_mut(first_new)
         {
             sp.op = path_op_of(op);
@@ -457,7 +460,8 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
 
 /// In Shape mode, the shared route uses the Line, Rectangle, Polygon, Triangle or Ellipse press operation first,
 /// then the options bar. The Custom Shape press operation ([`custom_press_path_op`], gated by
-/// [`custom_shape_press_target`]) is handled in [`finish_drag_pressed`] before this fallback.
+/// [`custom_shape_press_target`] in Shape mode; Path mode takes it for ⇧ or ⌥ alone, #33423) is handled
+/// in [`finish_drag_pressed`] before this fallback.
 /// In Path mode an Ellipse or Line press uses [`path_mode_press_op`].
 fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
     press_path_op(app, kind, press)

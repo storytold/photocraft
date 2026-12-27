@@ -37,6 +37,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
     "layer.flattenImage.hiddenLayers",
+    "edit.purge.confirmation",
     "view.screenMode.fullScreen.notice",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
