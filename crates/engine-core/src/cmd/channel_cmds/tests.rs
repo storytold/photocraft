@@ -4,6 +4,8 @@ use photocraft_color::SampleType;
 
 #[path = "calculations_new_channel_view_tests.rs"]
 mod calculations_new_channel_view_tests;
+#[path = "new_spot_order_tests.rs"]
+mod new_spot_order_tests;
 
 fn session_depth(depth: u32) -> Session {
     let mut s = crate::session();
