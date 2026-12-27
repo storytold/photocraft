@@ -103,7 +103,11 @@ fn a_played_step_without_settings_keeps_the_defaults() {
 /// too, and playing it later draws the same pixels as the Record Again run.
 #[test]
 fn a_step_recorded_again_without_settings_holds_and_plays_the_values_that_ran() {
-    for (id, last) in [(EXTRUDE, scripted()), ("filter.stylize.wind", json!({"method": "stagger", "direction": "fromLeft"}))] {
+    let cases = [
+        (EXTRUDE, scripted(), json!({"type": "blocks", "size": 8, "depth": 5, "depthMode": "random", "maskIncompleteBlocks": false})),
+        ("filter.stylize.wind", json!({"method": "stagger", "direction": "fromLeft"}), json!({"method": "blast", "direction": "fromRight"})),
+    ];
+    for (id, last, between) in cases {
         let mut s = session();
         run(&mut s, id, last.clone());
         s.actions_mut().list.push(Action::new("Again", vec![ActionStep::new(id, json!({"seed": 7}))])).unwrap();
@@ -115,8 +119,9 @@ fn a_step_recorded_again_without_settings_holds_and_plays_the_values_that_ran() 
         for key in last.as_object().unwrap().keys() {
             assert_eq!(step.get(key), last.get(key), "{id}: the saved step holds {key}: {step}");
         }
-        // Another run in between must not change what the step plays.
-        run(&mut s, id, json!({}));
+        // Another run in between, with other values, must not change what the step plays: it plays the values it holds,
+        // not the ones remembered last.
+        run(&mut s, id, between);
         let played = run(&mut s, "actions.play", json!({"action": "Again"})).1;
         assert!(played == recorded, "{id}: the played step draws as the Record Again run");
     }
