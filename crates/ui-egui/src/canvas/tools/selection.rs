@@ -645,7 +645,7 @@ impl SelectionPass<'_> {
             Which::Lasso => f(&mut s.lasso.pass(&self.probe)),
             Which::Polygon => f(&mut s.polygon.pass(&self.probe)),
             Which::Magnetic => f(&mut s.magnetic.pass(&self.probe)),
-            Which::Wand => f(&mut WandPass { state: &mut s.wand, probe: &self.probe, bar: self.bar }),
+            Which::Wand => f(&mut WandPass { state: &mut s.wand, probe: &self.probe, bar: self.bar, refused: self.refused_wand() }),
         }
     }
 }
@@ -768,7 +768,8 @@ impl CanvasTool for SelectionPass<'_> {
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         if self.which == Which::Wand {
             let mut guard = self.state.borrow_mut();
-            return WandPass { state: &mut guard.wand, probe: &self.probe, bar: self.bar }.wand_cursor(cx);
+            let refused = self.refused_wand();
+            return WandPass { state: &mut guard.wand, probe: &self.probe, bar: self.bar, refused }.wand_cursor(cx);
         }
         move_selection_cursor(self.with(|t| t.cursor(cx)))
     }
@@ -820,13 +821,16 @@ struct WandPass<'a> {
     state: &'a mut WandState,
     probe: &'a PcSelection,
     bar: SelectionOperation,
+    /// Does the document refuse the wand's click (a Bitmap document)? A plain press on a floating piece then keeps the piece.
+    refused: bool,
 }
 
 impl WandPass<'_> {
     /// What the cursor says a press at `at` drags. A floating piece is dragged only with Cmd: a plain press there samples (the piece
-    /// is dropped first).
+    /// is dropped first), unless the document refuses the wand: the piece then stays and the press drags the outline, as
+    /// `press` decides.
     fn drag_kind(&self, pointer: &ToolPointer, at: Point) -> Option<DragKind> {
-        if self.probe.floating() && !pointer.mods.cmd {
+        if self.probe.floating() && !pointer.mods.cmd && !self.refused {
             return None;
         }
         drag_kind(self.probe, at, pointer.mods, self.bar, PressRule::Drags)
