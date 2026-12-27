@@ -80,6 +80,12 @@ fn undo_and_redo_step_an_open_pin_warp_not_the_document() {
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.state_mut().run("edit.redo", json!({})).unwrap();
     assert_eq!(pins(&h), 1);
+    // The History aliases of Undo and Redo are the same action.
+    assert!(enabled(&h, "history.undo"));
+    h.state_mut().run("history.undo", json!({})).unwrap();
+    assert_eq!(pins(&h), 0);
+    h.state_mut().run("history.redo", json!({})).unwrap();
+    assert_eq!(pins(&h), 1);
     assert_eq!(history(&h), before, "the document never moved");
 
     ui_call(&mut h, "edit.puppetWarp", json!({"ui": {"cancel": true}}));
@@ -134,6 +140,12 @@ fn undo_and_redo_step_an_open_perspective_warp_not_the_document() {
     assert_eq!(planes(&h), 0);
     h.state_mut().run("edit.redo", json!({})).unwrap();
     assert_eq!(planes(&h), 1);
+    // The History aliases of Undo and Redo are the same action.
+    assert!(enabled(&h, "history.undo"));
+    h.state_mut().run("history.undo", json!({})).unwrap();
+    assert_eq!(planes(&h), 0);
+    h.state_mut().run("history.redo", json!({})).unwrap();
+    assert_eq!(planes(&h), 1);
     assert_eq!(history(&h), before, "the document never moved");
 
     ui_call(&mut h, "edit.perspectiveWarp", json!({"ui": {"cancel": true}}));
@@ -165,16 +177,8 @@ fn an_unfinished_pen_path_does_not_take_undo_from_an_open_warp() {
 
 #[test]
 fn toggle_last_state_and_history_steps_are_refused_while_a_warp_is_open() {
-    const MOVES: [&str; 8] = [
-        "edit.toggleLastState",
-        "history.stepBackward",
-        "history.stepForward",
-        "history.selectState",
-        "history.selectSnapshot",
-        "history.deleteState",
-        "history.undo",
-        "history.redo",
-    ];
+    const MOVES: [&str; 6] =
+        ["edit.toggleLastState", "history.stepBackward", "history.stepForward", "history.selectState", "history.selectSnapshot", "history.deleteState"];
     for command in ["edit.puppetWarp", "edit.perspectiveWarp"] {
         let mut h = harness();
         ui_call(&mut h, command, json!({}));
