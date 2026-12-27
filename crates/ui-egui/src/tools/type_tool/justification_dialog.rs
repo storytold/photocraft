@@ -4,9 +4,10 @@
 //! in one history state; without a type layer to the Type tool's own options, which new text takes.
 //!
 //! The nine grid fields open on the first paragraph's values, as in the reference application. Auto leading that
-//! differs between the paragraphs shows blank, and left blank it stays as it is per paragraph. Preview works while text
-//! is edited: the canvas shows the paragraphs with the dialog's values and the document stays as it is until OK. With
-//! only layers selected it is greyed.
+//! differs between the paragraphs shows blank, and left blank it stays as it is per paragraph. Of several type layers
+//! the dialog shows one, and OK gives its values to all. Preview works while text is edited: the canvas shows the
+//! paragraphs with the dialog's values and the document stays as it is until OK. With only layers selected, and in a
+//! Type Mask, it is greyed.
 
 use craft::behavior::{ColumnWidth, EditEvent, NumberCodec};
 use craft::ui::choice::Checkbox;
@@ -124,7 +125,8 @@ fn range_of(fields: &DialogFields, key: &str) -> [f64; 2] {
 /// passes it.
 fn enter(fields: &mut DialogFields, key: &str, value: f64) {
     let [lo, hi] = range_of(fields, key);
-    let value = value.round().clamp(lo, hi);
+    // Adding zero turns the -0 a small negative fraction rounds to into 0.
+    let value = value.round().clamp(lo, hi) + 0.0;
     fields.set(key, value);
     let Some((spacing, column)) = cell(key) else { return };
     let desired = fields.number(spacing.fields[1]).unwrap_or(value);
@@ -222,7 +224,12 @@ fn percent_field(
     if shown.edit.events.iter().any(|event| matches!(event, EditEvent::Cancel { .. }))
         && let Some(before) = ui.ctx().data_mut(|d| d.remove_temp::<Option<DialogFields>>(before_id())).flatten()
     {
-        *fields = before;
+        for key in cell(key).map_or(vec![key], |(spacing, _)| spacing.fields.to_vec()) {
+            match before.number(key) {
+                Some(value) => fields.set(key, value),
+                None => fields.set_mixed(key),
+            }
+        }
     }
     shown.edit.response.rect
 }
@@ -288,7 +295,8 @@ fn shown_paragraphs(app: &PhotocraftApp) -> Vec<ParagraphStyle> {
     }
 }
 
-/// The paragraphs' values in percent as they are stored, by field; auto leading only where they share it.
+/// The paragraphs' values in percent as they are stored, by field; auto leading only where they share one the dialog
+/// can take.
 fn stored_values(paragraphs: &[ParagraphStyle]) -> Map<String, Value> {
     let default = ParagraphStyle::default();
     let first = paragraphs.first().unwrap_or(&default);
@@ -298,9 +306,10 @@ fn stored_values(paragraphs: &[ParagraphStyle]) -> Map<String, Value> {
             stored.insert(field.to_owned(), json!(percent));
         }
     }
-    if paragraphs.iter().all(|p| p.auto_leading == first.auto_leading) {
-        let [lo, hi] = AUTO_LEADING_LIMITS;
-        stored.insert(AUTO_LEADING.to_owned(), json!((f64::from(first.auto_leading) * 100.0).clamp(lo, hi)));
+    let [lo, hi] = AUTO_LEADING_LIMITS;
+    let leading = f64::from(first.auto_leading) * 100.0;
+    if (lo..=hi).contains(&leading) && paragraphs.iter().all(|p| p.auto_leading == first.auto_leading) {
+        stored.insert(AUTO_LEADING.to_owned(), json!(leading));
     }
     stored
 }
@@ -352,8 +361,6 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     if app.ui.text_edit.as_ref().is_some_and(|ed| editing::edit_home(app, ed) != app.session.active_index()) {
         return Err("the text being edited is in another document".into());
     }
-    // Like the other type controls: a pending transform of the text goes in first.
-    crate::type_transform::finish(app);
     // A Type Mask draws its glyphs from the document itself, so it has no preview.
     let editing = app.ui.text_edit.as_ref().is_some_and(|ed| !ed.mask);
     let stored = stored_values(&shown_paragraphs(app));
@@ -381,9 +388,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 /// OK: gives the paragraphs the dialog opened on its values.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let captured = params::captured(app, &result.key);
-    // Automation can end the edit, or show another document, while the dialog is open.
-    let session = captured.get("target").and_then(|target| target.get("coalesce")).and_then(Value::as_str);
-    if !in_its_document(app, &captured) || session != app.ui.text_edit.as_ref().map(|ed| ed.session.as_str()) {
+    if !still_there(app, &captured) {
         alerts::report_error(app, "the text the dialog was opened on is no longer the one being worked on");
         return;
     }
@@ -394,6 +399,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     };
     // A font chosen at the caret and not yet typed outlives the change.
     let kept = insertion_style::pending(app).cloned();
+    // Like the other type controls: a pending transform of the text goes in first.
+    crate::type_transform::finish(app);
     target.extend(props.clone());
     let outcome = app.run("type.setStyle", Value::Object(target));
     // While text is edited, this is part of the edit's one history state.
@@ -404,9 +411,15 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     alerts::report(app, outcome);
 }
 
-/// Whether the document the dialog was opened in is the active one.
-fn in_its_document(app: &PhotocraftApp, captured: &Value) -> bool {
+/// Whether the text the dialog was opened on is still the one worked on. Automation can show another document, end the
+/// edit or move its caret while the dialog is open.
+fn still_there(app: &PhotocraftApp, captured: &Value) -> bool {
+    let aimed = captured.get("target");
     document(captured) == app.session.active().map(|st| st.doc.id)
+        && match app.ui.text_edit {
+            Some(_) => aimed == Some(&target(app)),
+            None => aimed.and_then(|target| target.get("coalesce")).is_none(),
+        }
 }
 
 /// After a pass of the dialogs: opens the alert a field left, and keeps the canvas on the open dialog's values while
@@ -433,7 +446,7 @@ pub(crate) fn follow(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .filter(|dialog| dialog.key() == Some(KEY) && dialog.is_previewing() && !dialog.is_comparing())
         .map(|dialog| dialog.fields().clone());
     let captured = params::captured(app, KEY);
-    let Some(fields) = previewing.filter(|_| in_its_document(app, &captured) && !app.home_screen_up()) else {
+    let Some(fields) = previewing.filter(|_| still_there(app, &captured) && !app.home_screen_up()) else {
         crate::type_font_preview::clear_paragraphs(app);
         return;
     };

@@ -1,5 +1,6 @@
 //! The Justification dialog (#29164) through its panel menu row, its control-channel fields and typed text.
 
+use craft::ui::dialog::HostedAlert;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::CommandRef;
 use egui::accesskit::Role;
@@ -125,15 +126,23 @@ fn an_edit_previews_and_changes_only_the_carets_paragraph() {
     assert_eq!(shown(&mut app).as_ref(), Some(&changed), "the canvas previews the dialog");
     crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
     assert_eq!(shown(&mut app), None, "Cancel ends the preview");
-    assert_eq!((history(&app).0, stored(&app, id)), (before, untouched));
+    assert_eq!((history(&app).0, stored(&app, id)), (before, untouched.clone()));
 
     // A selection, here made backwards, takes every paragraph it touches.
     app.ui.text_edit.as_mut().unwrap().caret = 2;
     let dialog = open_dialog(&mut app);
     set(&mut app, dialog, WORD[1], 120).unwrap();
     assert_eq!(shown(&mut app), Some(vec![changed[1]; 2]));
-    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+    set(&mut app, dialog, "preview", false).unwrap();
+    assert_eq!(shown(&mut app), None, "Preview off");
+    set(&mut app, dialog, "preview", true).unwrap();
+    assert!(shown(&mut app).is_some());
+    // The caret moves on under the open dialog, as a script can do: OK no longer knows its paragraphs.
     app.ui.text_edit.as_mut().unwrap().caret = 8;
+    set(&mut app, dialog, WORD[1], 125).unwrap();
+    assert_eq!(shown(&mut app), None);
+    ok(&mut app, dialog);
+    assert_eq!((history(&app).0, stored(&app, id)), (before, untouched));
 
     let dialog = open_dialog(&mut app);
     assert_eq!(word(&app, dialog), [80.0, 100.0, 133.0], "the cancelled values are gone");
@@ -158,6 +167,12 @@ fn without_a_type_layer_it_sets_the_next_types_values() {
     assert_eq!((word(&app, id), fields(&app, id).number(AUTO_LEADING)), ([80.0, 120.0, 133.0], Some(170.0)), "it opens on them again");
     let new = defaults::default_style_params(&app, &app.ui.tool_options);
     assert_eq!((&new["wordSpacing"]["desired"], &new[AUTO_LEADING]), (&json!(120.0), &json!(170.0)));
+}
+
+/// What the alert `id` says.
+fn message_of(app: &PhotocraftApp, id: DialogId) -> String {
+    let alert = app.framework.dialogs.get_dyn(id).and_then(|dialog| dialog.downcast_ref::<HostedAlert>()).unwrap();
+    alert.json_fields().and_then(|fields| fields.get("message")?.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
 /// The open dialog, to be driven with the mouse and keys.
@@ -190,6 +205,8 @@ fn typed_text_is_held_to_the_rows_range_and_enter_keeps_the_dialog_open_after_an
         assert!(dialogs.iter().any(|d| d.id == id), "{text}: the dialog stays open");
         let ctx = h.ctx.clone();
         for alert in &alerts {
+            let message = message_of(h.state(), *alert);
+            assert!(message.contains("133"), "the limit in force: {message}");
             crate::dialogs::cancel(h.state_mut(), &ctx, *alert).unwrap();
         }
         h.run_steps(4);
