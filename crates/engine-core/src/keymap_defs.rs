@@ -37,6 +37,9 @@ impl Defaults {
 /// command, so it has no row in [`command_defs`]; its default is known here so that a removed key is saved.
 pub const LOCK_LAYERS_DIALOG: (&str, &str) = ("layers.lock_layers_dialog", "Cmd+Shift+/");
 
+/// Commands that are gone. Keys saved for them stay in the settings and hold no chord (#32326).
+pub const REMOVED_COMMANDS: &[&str] = &["type.languageOptions.middleEasternAndSouthAsianComposer"];
+
 /// The default keys of every bindable id, and of the app's own [`LOCK_LAYERS_DIALOG`].
 fn defaults() -> HashMap<&'static str, Defaults> {
     let workspaces = TASKSPACE_KEYS.iter().map(|k| (k.id, k.defaults.first().copied()));
@@ -154,10 +157,12 @@ fn overrides_of(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<Stri
     let ids: BTreeSet<&String> = shortcuts.keys().chain(alternates.keys()).collect();
     for id in ids {
         let mut default = defaults.get(id.as_str()).cloned().unwrap_or_default();
-        // The app gives the Lock Layers dialog its key only while no other command has it.
-        if id == LOCK_LAYERS_DIALOG.0 {
-            let others = shortcuts.iter().filter(|(other, _)| *other != id).map(|(_, key)| key);
-            let further = alternates.iter().filter(|(other, _)| *other != id).flat_map(|(_, keys)| keys);
+        // The app gives the Lock Layers dialog its key only while no other command has it. A saved main key, or its
+        // removal, stands either way.
+        if id == LOCK_LAYERS_DIALOG.0 && !shortcuts.contains_key(id) {
+            let other = |other: &str| other != id && !REMOVED_COMMANDS.contains(&other);
+            let others = shortcuts.iter().filter(|(id, _)| other(id)).map(|(_, key)| key);
+            let further = alternates.iter().filter(|(id, _)| other(id)).flat_map(|(_, keys)| keys);
             if others.chain(further).any(|key| normalize_shortcut(key) == default.main) {
                 default.main = None;
             }
@@ -249,6 +254,11 @@ mod tests {
         assert_eq!(keys(&prefs), Some(vec![LOCK_LAYERS_DIALOG.1.to_owned(), "F9".to_owned()]));
         prefs.shortcuts.insert("image.duplicate".into(), LOCK_LAYERS_DIALOG.1.into());
         assert_eq!(keys(&prefs), Some(vec!["F9".to_owned()]));
+
+        // A removal is kept while another command has the key.
+        prefs.alternate_shortcuts.clear();
+        prefs.shortcuts.insert(id.into(), String::new());
+        assert_eq!(keys(&prefs), Some(Vec::new()));
     }
 
     #[test]

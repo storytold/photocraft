@@ -11,6 +11,7 @@
 //! of doing nothing silently, as the greyed menu item shows.
 
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::keymap_defs::REMOVED_COMMANDS;
 use std::collections::HashMap;
 
 use rustc_hash::FxHashMap;
@@ -825,9 +826,6 @@ pub(crate) fn legacy_undo_defaults(rows: &mut [CommandDef], legacy: bool) {
 }
 
 /// Whether `key` is one of the chords the actions hold.
-/// Commands that are gone. Keys saved for them stay in the settings and hold no chord (#32326).
-const REMOVED_COMMANDS: &[&str] = &["type.languageOptions.middleEasternAndSouthAsianComposer"];
-
 /// The saved keys (main and alternate) as (command id, key), without those of [`REMOVED_COMMANDS`].
 fn user_keys(prefs: &photocraft_engine::prefs::Preferences) -> impl Iterator<Item = (&str, &str)> {
     let main = prefs.shortcuts.iter().map(|(id, key)| (id.as_str(), key.as_str()));
