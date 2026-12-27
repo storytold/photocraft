@@ -650,9 +650,14 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // Custom Grid Size over an edited grid hands its answer on to the Warp Grid question: the reply names it.
     let sizes_grid = key_of(app, id).is_some_and(|key| crate::transform_tool::owns_custom_grid(&key));
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
+    // Yes on the replace question was judged above (`command_of`), so its answer is not judged again as synthetic input.
+    let judged_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && !declines_replace;
     super::run_waiting_command(app, wait_param(p), |app| {
-        crate::dialogs::confirm(app, ctx, id)
-            .map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
+        let from_input = app.automation_input;
+        app.automation_input = from_input && !judged_replace;
+        let confirmed = crate::dialogs::confirm(app, ctx, id);
+        app.automation_input = from_input;
+        confirmed.map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
         let opened = if replaces {
             crate::dialogs::alerts::prompt_tagged::<crate::workspace_ui::ReplaceAsk>(app)
         } else if declines_replace {

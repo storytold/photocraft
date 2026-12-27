@@ -37,6 +37,33 @@ fn saved(h: &H) -> Vec<(&str, bool)> {
 }
 
 #[test]
+fn a_control_yes_is_judged_once() {
+    let mut h: H = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        app.background_jobs = false;
+        app
+    });
+    save(h.state_mut(), "mmm").unwrap();
+    let opened = control(&mut h, "ui.menu.invoke", json!({"id": "window.workspace.newWorkspace"}));
+    let dialog = opened["result"]["dialog"].clone();
+    control(&mut h, "ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": "MMM"}));
+    let question = control(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}))["result"]["dialog"].clone();
+    assert!(asked(&h), "{question}");
+    // A policy that accepts only its first judgment of Yes: a second one would send the dialog back unsaved.
+    let judged = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = judged.clone();
+    h.state_mut().services.automation_command = Some(Box::new(move |_, _| {
+        if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { Ok(()) } else { Err(photocraft_engine::EngineError::Other("judged twice".into())) }
+    }));
+    let reply = control(&mut h, "ui.dialog.confirm", json!({"dialog": question, "choice": "yes"}));
+    h.state_mut().services.automation_command = None;
+    assert_eq!(judged.load(std::sync::atomic::Ordering::SeqCst), 1, "{reply}");
+    assert!(!asked(&h) && fields(&h).is_none(), "{reply}");
+    assert_eq!(saved(&h), [("MMM", false)]);
+}
+
+#[test]
 fn a_taken_name_replaces_the_workspace_only_after_yes() {
     let mut h: H = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());

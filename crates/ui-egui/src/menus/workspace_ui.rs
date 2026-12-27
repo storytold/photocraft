@@ -494,7 +494,8 @@ pub(crate) fn answer_replace(app: &mut PhotocraftApp, _ctx: &egui::Context, answ
         open_new(app, workspace);
         return true;
     }
-    // A Yes that automation gives with a synthetic key or click is judged here; a control request already was.
+    // A Yes that automation gives with a synthetic key or click is judged here; a control request already was, and
+    // answers without `automation_input` set, so it is not judged twice.
     let (command, params) = replace_command(&workspace);
     if app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()
