@@ -1,10 +1,11 @@
 //! Per-filter blending and shared target validation for Smart Filter editors.
 //! Preview and commit dispatch the existing engine commands against the captured filter.
 
+use craft::behavior::NumberCodec;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Env, Label};
 use craft::ui::value_drag::SliderScale;
 use photocraft_color::BlendMode;
 use photocraft_doc::{DocId, LayerContent, LayerId};
@@ -19,6 +20,8 @@ pub const COMMAND: &str = "layer.smartFilter.blendingOptions";
 
 #[cfg(test)]
 mod modes_by_document_tests;
+#[cfg(test)]
+mod opacity_field_tests;
 
 /// Identify the Smart Filter at `layer`/`index` (document, revision, filter) so a stale dialog can be told apart from a current one.
 fn snapshot(app: &PhotocraftApp, layer: LayerId, index: usize) -> Result<Value, String> {
@@ -81,11 +84,28 @@ pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<Dia
     let blend = if greyed.contains(&filter.blend) { Normal } else { filter.blend };
     let name = crate::smart_ui::filter_label(filter).to_string();
     let title = Label::from(crate::i18n::fmt(tl!("Blending Options ({filter})"), &[("filter", name.as_str())]));
+    let reader = Env::of_root(app.ctx()).units().reader(None);
+    // The app's own number format, not only the root env's, as the Fill and Stroke Opacity row reads it: a dialog
+    // opened before the first frame reads the fallback env, which knows no region.
+    let decimal =
+        crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
+    let read = NumberCodec::new(reader.decimal(decimal), 0);
+    // A fraction can only be pasted, which was not measured: inside the range it rounds without the alert, as before.
+    let opacity_codec = read.clone().numeric_only().parse_with(move |text| {
+        let number = read.parse_unrounded(text, None).ok()?.0?;
+        Some(if (0.0..=100.0).contains(&number) { number.round() } else { number })
+    });
     let params = vec![
         blend_param("blend", tl!("Mode"), false, blend).disabled_options(greyed.iter().map(|m| m.key())),
         Param::read_only_text("blendNote", "", tl!("Dissolve is approximated: it blends without Photoshop's dither."))
             .visible_when("blend", BlendMode::Dissolve.key().to_string()),
-        Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)),
+        // Whole percents (#26620): the field takes digits and minus only, so a typed `37.6` reads 376, and a value
+        // typed past 0..100 commits as the nearest end with the range alert, titled as this dialog, which stays open.
+        Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+            .popup_slider()
+            .whole_only()
+            .refuse_typed_decimal()
+            .codec(opacity_codec),
     ];
     let mut fields = DialogFields::new();
     fields.set("blend", blend.key().to_string());
