@@ -9,6 +9,7 @@ use parley::{Alignment, AlignmentOptions, FontFeatures, Layout, LayoutContext, P
 use photocraft_doc::text::{CharStyle, DesiredSpacing, ListMarker, ParagraphStyle, TextAlign, TextDirection};
 
 use super::area::{AreaPasses, LineMetrics, MAX_AREA_PASSES, area_metrics, break_area, tight_room};
+use super::compose::{Room, break_every_line};
 use super::hyphen::{Hyphens, LineEnd, MAX_HYPHEN_REBREAKS, MAX_REFUSED_LINES, SOFT_HYPHEN};
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
@@ -414,6 +415,9 @@ pub(super) struct Para<'a> {
     area_budget: Cell<usize>,
     /// Times left to break the lines again for a hyphen's room (see `break_lines`).
     hyphen_rebreaks: Cell<usize>,
+    /// Per line of the last break, whether the every-line composer planned it; empty when it
+    /// planned none (see `break_every_line`).
+    pub(super) planned_lines: RefCell<Vec<bool>>,
     /// Hyphenation points found ending a line with no room for their hyphen (layer offsets):
     /// the next shaping of the paragraph leaves them out.
     no_room: RefCell<Vec<usize>>,
@@ -516,6 +520,7 @@ impl<'a> Para<'a> {
             tab_px: DEFAULT_TAB_STOP_PT * k,
             area_budget: Cell::new(MAX_AREA_PASSES),
             hyphen_rebreaks: Cell::new(MAX_HYPHEN_REBREAKS),
+            planned_lines: RefCell::new(Vec::new()),
             no_room: RefCell::new(Vec::new()),
             split_hyphens: false,
         };
@@ -1048,7 +1053,18 @@ impl<'a> Para<'a> {
             let max = self.avail.map(|a| a / self.break_scale);
             match max.filter(|_| !tight.is_empty()) {
                 Some(max) => break_tight(layout, max, tight),
-                None => layout.break_all_lines(max),
+                None => match max {
+                    // Paragraph text set to the every-line composer weighs all its line breaks
+                    // together (#13403).
+                    Some(max) if self.composes_every_line() => {
+                        let indent = self.first_indent / self.break_scale;
+                        let room = Room { avail: max, indent, shrink: self.space_shrink(), prefix: self.prefix.len(), lead: self.lead() };
+                        let mut steps = env.plan_steps.get();
+                        self.planned_lines.replace(break_every_line(layout, &self.ptext, room, &mut steps));
+                        env.plan_steps.set(steps);
+                    }
+                    max => layout.break_all_lines(max),
+                },
             }
             return (Vec::new(), false);
         };
@@ -1060,6 +1076,21 @@ impl<'a> Para<'a> {
         let from = self.area_origin(m, flow);
         let first_px = self.first_style().size_pt * env.k;
         break_area(layout, a, from, m, (self.indent_start, self.indent_end), first_px, self.break_scale, AreaPasses { budget: &self.area_budget, tight })
+    }
+
+    /// Whether box text breaks its lines together ([`break_every_line`]): a paragraph set to the
+    /// every-line composer. Hyphenated text keeps greedy breaking, and so does text with tabs
+    /// (their widths settle after breaking) and vertical text (not measured, #31541); the
+    /// single-line composer fills each line as far as it goes.
+    fn composes_every_line(&self) -> bool {
+        self.avail.is_some() && !self.env.vertical && self.env.area.is_none() && !self.ps.hyphenate && self.ps.every_line_composer && self.tabs.is_empty()
+    }
+
+    /// How far the every-line composer may tighten a line's word spaces to fit it
+    /// ([`super::compose::SPACE_SHRINK`]). Not under horizontal scale, which changes the line's
+    /// widths after breaking.
+    pub(super) fn space_shrink(&self) -> f64 {
+        if self.break_scale == 1.0 { super::compose::SPACE_SHRINK } else { 0.0 }
     }
 
     /// The widths of the tabs on the broken lines of `layout`.

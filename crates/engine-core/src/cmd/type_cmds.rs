@@ -156,7 +156,7 @@ pub fn check_spacing(p: &Value) -> std::result::Result<(), String> {
 }
 
 /// Refuses an `autoLeading` below 0 % or above 500 % (negative values run lines upwards, huge ones push them out of the
-/// box) and hyphenation limits outside their ranges.
+/// box), hyphenation limits outside their ranges and a line composer that is no boolean.
 fn check_paragraph_ranges(p: &Value) -> std::result::Result<(), String> {
     match p.get("autoLeading").filter(|v| !v.is_null()) {
         Some(v) if !v.as_f64().is_some_and(|x| (0.0..=500.0).contains(&x)) => return Err("autoLeading must be between 0 and 500 %".into()),
@@ -172,6 +172,10 @@ fn check_paragraph_ranges(p: &Value) -> std::result::Result<(), String> {
     }
     if p.get("hyphenateCapitalized").is_some_and(|v| !v.is_boolean()) {
         return Err("hyphenateCapitalized must be true or false".into());
+    }
+    // Another value would change nothing and still report success (#31541).
+    if p.get("everyLineComposer").is_some_and(|v| !v.is_boolean()) {
+        return Err("everyLineComposer must be true or false".into());
     }
     Ok(())
 }
@@ -192,7 +196,7 @@ fn check_antialias(p: &Value) -> std::result::Result<(), String> {
     }
 }
 
-/// The `check_params` hook: an `autoLeading`, a hyphenation limit or a spacing outside its range, a `type.edit`
+/// The `check_params` hook: an `autoLeading`, a hyphenation limit or a spacing outside its range, a line composer that is no boolean, a `type.edit`
 /// `antialias` that names no method, or a `paragraph` to paste that cannot be applied, is refused before a floating
 /// selection drops, so a refused call changes nothing and adds no History step. The commands check it again when they run
 /// (direct callers).
@@ -204,7 +208,7 @@ pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if !matches!(id, "type.create" | "type.createSelection" | "type.setStyle" | "type.edit") {
         return Ok(());
     }
-    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` is not read.
+    // `type.edit` takes paragraph keys only in its `paragraph` object: a top-level or per-run `autoLeading` or `everyLineComposer` is not read.
     if id == "type.edit" {
         check_antialias(p).map_err(|m| bad(id, m))?;
         return match p.get("paragraph") {
@@ -807,6 +811,10 @@ pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     }
     if let Some(v) = p.get("hyphenate").and_then(Value::as_bool) {
         s.hyphenate = v;
+        any = true;
+    }
+    if let Some(v) = p.get("everyLineComposer").and_then(Value::as_bool) {
+        s.every_line_composer = v;
         any = true;
     }
     for ((key, limits), field) in SPACING_KEYS.into_iter().zip([&mut s.word_spacing, &mut s.letter_spacing, &mut s.glyph_scaling]) {
@@ -1712,7 +1720,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"wordSpacing"?,"letterSpacing"?,"glyphScaling"? (as in type.setStyle),"orientation":"horizontal|vertical"="horizontal","antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"="smooth","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"everyLineComposer":bool?,"list":"none|bullet|numbered"|{"bullet":text,"start":n=1,"tier":n=0}|{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}|null? (a marker drawn before the paragraph, not part of its text),"wordSpacing"?,"letterSpacing"?,"glyphScaling"? (as in type.setStyle),"orientation":"horizontal|vertical"="horizontal","antialias":"none|sharp|crisp|strong|smooth|windows|windowsLcd"="smooth","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1982,7 +1990,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: Box::leak(
-                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"hyphenateWordSize":3..=26 (words with more letters hyphenate),"hyphenateAfterFirst":1..=15,"hyphenateBeforeLast":1..=15 (fewest letters on each side of the hyphen),"hyphenateLimit":0..=25 (hyphenated lines in a row, 0 = no limit),"hyphenationZone":0..=8640 (px a line must be left with to hyphenate; not for justified text),"hyphenateCapitalized":bool,"wordSpacing":{{"minimum":n,"desired":n,"maximum":n}} (0..1000 % of the font's space; default 80, 100, 133),"letterSpacing":{{"minimum":n,"desired":n,"maximum":n}} (-100..500 % of the font's space, added after each character; default 0),"glyphScaling":{{"minimum":n,"desired":n,"maximum":n}} (50..200 % glyph width; default 100),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
+                format!(r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"metricsAsShown":bool=false (size/leading/leadingBy include each layer's transform scale), {CHAR_PARAMS}, relative steps from each character's own value: "leadingBy":pt (auto leading starts from its laid-out value; result 0.01..=5000),"baselineShiftBy":pt (result -5000..=5000),"trackingBy":1/1000 em (result -1000..=10000), paragraph keys: "align":"left|center|right|justify|justifyCenter|justifyRight|justifyAll","firstLineIndent":pt,"startIndent":pt,"endIndent":pt,"spaceBefore":pt,"spaceAfter":pt,"autoLeading":0..500 %,"direction":"auto|ltr|rtl","hyphenate":bool,"hyphenateWordSize":3..=26 (words with more letters hyphenate),"hyphenateAfterFirst":1..=15,"hyphenateBeforeLast":1..=15 (fewest letters on each side of the hyphen),"hyphenateLimit":0..=25 (hyphenated lines in a row, 0 = no limit),"hyphenationZone":0..=8640 (px a line must be left with to hyphenate; not for justified text),"hyphenateCapitalized":bool,"wordSpacing":{{"minimum":n,"desired":n,"maximum":n}} (0..1000 % of the font's space; default 80, 100, 133),"letterSpacing":{{"minimum":n,"desired":n,"maximum":n}} (-100..500 % of the font's space, added after each character; default 0),"glyphScaling":{{"minimum":n,"desired":n,"maximum":n}} (50..200 % glyph width; default 100),"everyLineComposer":bool (true weighs the line breaks of a paragraph in a text box together, false fills one line at a time; text with tabs or hyphenation, vertical and right-to-left text, scripts without spaces between words and text in a shape keep filling one line at a time),"list":"none|bullet|numbered"|{{"bullet":text,"start":n=1,"tier":n=0}}|{{"numbering":"decimal|lowerAlpha|upperAlpha|lowerRoman|upperRoman","suffix":text=".","start":n=1,"tier":n=0}}|null (a marker drawn before each paragraph, not part of its text; numbered paragraphs that follow each other count up)}}"##)
                     .into_boxed_str(),
             ),
             enabled: has_doc,
@@ -2477,6 +2485,9 @@ fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "type_auto_leading_range_tests.rs"]
 mod auto_leading_range_tests;
+#[cfg(test)]
+#[path = "type_composer_choice_tests.rs"]
+mod composer_choice_tests;
 #[path = "type_cut_text.rs"]
 mod cut_text;
 #[cfg(test)]

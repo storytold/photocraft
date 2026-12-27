@@ -28,6 +28,7 @@ use crate::fonts::FontDb;
 
 mod area;
 pub(crate) mod block;
+mod compose;
 mod hyphen;
 pub(crate) mod lines;
 mod navigate;
@@ -428,6 +429,7 @@ impl Layouter {
             area,
             space_px: &space_px,
             whole_pixel: (!t.fractional_widths).then(|| document_pixel(&t.transform, vertical)),
+            plan_steps: std::cell::Cell::new(0),
         };
         let mut flow = Flow::default();
         let numbers = photocraft_doc::text::list_numbers(&pstyles);
@@ -559,6 +561,9 @@ struct Env<'a> {
     /// text-space pixels, the step characters' spacing is rounded to (with the exceptions listed
     /// on that field).
     whole_pixel: Option<f32>,
+    /// Steps the every-line composer has spent on the layer so far: its paragraphs share one
+    /// allowance (`compose::PLAN_STEP_LIMIT`).
+    plan_steps: std::cell::Cell<usize>,
 }
 
 /// One document pixel along the lines of text under `transform`, in text-space pixels: 1 where

@@ -14,6 +14,16 @@ use crate::{PhotocraftApp, Services};
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
+/// An app with a document and the Paragraph panel open.
+fn app_with_the_panel() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    panel_docking::show_panel(&mut app, "paragraph", Some(true)).unwrap();
+    app.run("window.panel.iconic", json!({"panel": "paragraph", "iconic": false})).unwrap();
+    panel_docking::show_panel(&mut app, "paragraph", Some(true)).unwrap();
+    app
+}
+
 fn open_menu(h: &mut AppHarness) {
     let at = h.get_by_role_and_label(Role::TabPanel, "Paragraph").get_by_role_and_label(Role::Button, "Panel Menu").rect().center();
     h.event(Event::PointerMoved(at));
@@ -49,11 +59,7 @@ fn shown(h: &AppHarness) -> Vec<String> {
 #[test]
 fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    panel_docking::show_panel(&mut app, "paragraph", Some(true)).unwrap();
-    app.run("window.panel.iconic", json!({"panel": "paragraph", "iconic": false})).unwrap();
-    panel_docking::show_panel(&mut app, "paragraph", Some(true)).unwrap();
+    let app = app_with_the_panel();
     let rows = (registry::entry("paragraph").unwrap().rows)(&app);
     let groups: Vec<usize> = rows.split(|row| matches!(row, PanelRow::Separator)).map(<[PanelRow]>::len).collect();
     assert_eq!(groups, [2, 1, 2, 2, 2, 3, 2, 1], "the separators");
@@ -111,6 +117,99 @@ fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set()
     let greyed = row(&h, "Reset Paragraph");
     assert_eq!(greyed["enabled"], false, "ui.inspect lists the greyed rows too");
     assert!(crate::menus::invoke(h.state_mut(), &ctx, greyed["id"].as_str().unwrap(), json!({})).is_err(), "a greyed row does not report success");
+}
+
+/// #31541: the composer rows set every paragraph of the selected type layer in one history state, and the check follows
+/// the layers; without a type layer, for a locked one and during a text edit both are greyed.
+#[test]
+fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = app_harness(app_with_the_panel());
+    let ctx = h.ctx.clone();
+    h.run_steps(2);
+    // The ids `ui.inspect` lists are the ones `ui.menu.invoke` runs.
+    let listed = crate::control::inspect(h.state(), &ctx)["panelMenus"]["paragraph"].clone();
+    let [single_line, every_line] = ["Single-line Composer", "Every-line Composer"].map(|label| {
+        let row = listed.as_array().unwrap().iter().find(|row| row["label"] == label).unwrap();
+        row["id"].as_str().unwrap().to_owned()
+    });
+    let rows = |h: &AppHarness| {
+        let seen = crate::control::inspect(h.state(), &h.ctx)["panelMenus"]["paragraph"].clone();
+        ["Single-line Composer", "Every-line Composer"].map(|label| {
+            let row = seen.as_array().unwrap().iter().find(|row| row["label"] == label).unwrap();
+            (row["enabled"] == true, row["checked"] == true)
+        })
+    };
+    assert_eq!(rows(&h), [(false, true), (false, false)], "no type layer: greyed, single-line as for new type");
+
+    h.state_mut().run("type.create", json!({"box": [2, 2, 60, 40], "text": "One two\nThree", "size": 8})).unwrap();
+    h.run_steps(2);
+    let states = |h: &AppHarness| h.state().session.active().unwrap().history.entries().to_vec();
+    let before = states(&h).len();
+    crate::menus::invoke(h.state_mut(), &ctx, &every_line, json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(states(&h).len(), before + 1);
+    assert_eq!(states(&h).last().unwrap(), "Set Paragraph Style");
+    assert_eq!(rows(&h), [(true, false), (true, true)]);
+    let target = super::super::target_text(h.state()).unwrap();
+    assert!(target.paragraph_runs().iter().all(|p| p.style.every_line_composer), "both paragraphs changed");
+    crate::menus::invoke(h.state_mut(), &ctx, &single_line, json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(rows(&h), [(true, true), (true, false)]);
+
+    let after = states(&h).len();
+    h.state_mut().ui.status = "an earlier error".into();
+    h.state_mut().ui.status_error = true;
+    crate::menus::invoke(h.state_mut(), &ctx, &single_line, json!({})).unwrap();
+    assert!(!h.state().ui.status_error, "the checked row again succeeds, so an earlier error goes");
+    crate::menus::invoke(h.state_mut(), &ctx, &every_line, json!({"range": [0, 1]})).unwrap_err();
+    assert_eq!(states(&h).len(), after, "neither the checked row again nor a row with parameters changes anything");
+
+    // The same from the open menu.
+    for (label, want) in [("Every-line Composer", [(true, false), (true, true)]), ("Single-line Composer", [(true, true), (true, false)])] {
+        open_menu(&mut h);
+        h.get_by_label(label).click();
+        h.run_steps(4);
+        assert_eq!(rows(&h), want, "{label} clicked");
+    }
+
+    let first = h.state().session.active().unwrap().active_layer.unwrap().0;
+    let changes = [
+        ("type.setStyle", json!({"layer": first, "range": [0, 1], "everyLineComposer": true}), [(true, false), (true, false)], "paragraphs that differ"),
+        ("type.create", json!({"x": 2, "y": 20, "text": "New", "size": 8}), [(true, true), (true, false)], "another layer"),
+        ("layer.lockLayers", json!({"all": true}), [(false, true), (false, false)], "a locked layer"),
+        ("layer.lockLayers", json!({"all": false}), [(true, true), (true, false)], "unlocked again"),
+    ];
+    for (command, params, want, case) in changes {
+        h.state_mut().run(command, params).unwrap();
+        h.run_steps(2);
+        assert_eq!(rows(&h), want, "{case}");
+    }
+
+    // Both layers: one choice, one state; one locked layer greys the rows for both.
+    let second = h.state().session.active().unwrap().active_layer.unwrap().0;
+    h.state_mut().run("layer.select", json!({"layer": first, "mode": "add"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(rows(&h), [(true, false), (true, false)], "layers that differ");
+    let before = states(&h).len();
+    crate::menus::invoke(h.state_mut(), &ctx, &every_line, json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!((rows(&h), states(&h).len()), ([(true, false), (true, true)], before + 1), "both layers changed");
+    h.state_mut().run("layer.select", json!({"layer": first})).unwrap();
+    h.state_mut().run("layer.lockLayers", json!({"all": true})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": second, "mode": "add"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(rows(&h), [(false, false), (false, true)], "one of them locked");
+    h.state_mut().run("layer.select", json!({"layer": second})).unwrap();
+    crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
+    h.run_steps(2);
+    assert_eq!(rows(&h), [(false, false), (false, true)], "a text edit");
+    let greyed = crate::menus::invoke(h.state_mut(), &ctx, &single_line, json!({}));
+    assert!(greyed.is_err(), "a greyed row does not report success");
+    // A click that arrives once the row is greyed says why nothing happened.
+    let clicked = craft::ui::runtime::commands::CommandRef::new(single_line.as_str());
+    assert!(super::run_fired(h.state_mut(), &ctx, &clicked));
+    assert_eq!(h.state().ui.status, greyed.unwrap_err());
 }
 
 /// A framework command row of another panel with a state of its own (Layers › Clip Thumbnails to Layer Bounds) is listed as the dock

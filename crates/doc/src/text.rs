@@ -266,6 +266,10 @@ pub struct ParagraphStyle {
     pub auto_leading: f32,
     pub direction: TextDirection,
     pub hyphenate: bool,
+    /// Breaks the paragraph's lines together (the reference application's every-line composer);
+    /// false breaks one line at a time, filling each as far as it goes (its single-line composer,
+    /// its default for new text).
+    pub every_line_composer: bool,
     /// A word hyphenates when it has more letters than this. The reference shows one less.
     pub hyphenate_word_size: u32,
     /// Fewest letters before the hyphen.
@@ -319,6 +323,7 @@ impl Default for ParagraphStyle {
             auto_leading: 1.2,
             direction: TextDirection::Auto,
             hyphenate: false,
+            every_line_composer: false,
             hyphenate_word_size: 6,
             hyphenate_after_first: 2,
             hyphenate_before_last: 2,

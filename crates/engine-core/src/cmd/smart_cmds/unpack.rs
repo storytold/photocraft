@@ -29,7 +29,10 @@ use crate::{EngineError, Result, Session};
 fn source(s: &Session, doc: &Document, sm: &SmartObject) -> Result<Document> {
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.convertToLayers", &doc.metadata, &sm.source)?
         .ok_or_else(|| other("the smart object's contents are unavailable (missing linked file?)"))?;
-    decode_source(&name, &bytes)
+    let mut contents = decode_source(&name, &bytes)?;
+    // The layers go into the open document without passing through opening one.
+    crate::session::resolve_unstored_composers(&mut contents.layers);
+    Ok(contents)
 }
 
 /// The decoded contents `src` as layers in `doc`'s colour model, profile and depth, still in
