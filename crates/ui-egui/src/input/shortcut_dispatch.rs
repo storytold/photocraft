@@ -452,8 +452,8 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
             let mut def = CommandDef::new(command, label, Scope::app()).with_path(path);
             // A key the user gave another command stays that command's.
             if is_lock_layers_dialog(&def.command)
+                && !lock_layers_key_taken(app)
                 && let Some(key) = binding(LOCK_LAYERS_DIALOG_KEY)
-                && !key_held_elsewhere(app, std::iter::empty(), &def.command.id, &key)
             {
                 def.defaults.push(key);
             }
@@ -468,6 +468,13 @@ const LOCK_LAYERS_DIALOG_KEY: &str = "Cmd+Shift+/";
 /// Whether `command` is the Layers panel menu's Lock Layers…, which opens the dialog.
 fn is_lock_layers_dialog(command: &CommandRef) -> bool {
     crate::layers_panel_ui::LayersMenuCommand::from_ref(command) == Some(crate::layers_panel_ui::LayersMenuCommand::LockLayersDialog)
+}
+
+/// Whether the user gave the Lock Layers dialog's key to another command. The catalog rows depend on it: the dialog's
+/// row has the key as its default only while this is false.
+pub(crate) fn lock_layers_key_taken(app: &PhotocraftApp) -> bool {
+    let own = CommandRef::from(crate::layers_panel_ui::LayersMenuCommand::LockLayersDialog);
+    binding(LOCK_LAYERS_DIALOG_KEY).is_some_and(|key| key_held_elsewhere(app, std::iter::empty(), &own.id, &key))
 }
 
 /// Whether a command other than `own` has `key` in the shortcuts in effect: a key the user gave it (the active

@@ -39,3 +39,40 @@ fn shifted_slash_opens_the_dialog_only_where_the_menu_item_is_live() {
     assert!(crate::layers_panel_ui::owns(dialog.key.as_deref().unwrap_or_default()), "the Lock Layers dialog");
     assert_eq!(locks(&app), before, "nothing is locked until OK");
 }
+
+/// A key given to another command in Edit › Keyboard Shortcuts after frames ran takes the key from the dialog's row at
+/// once, and freeing it gives the key back, without a restart.
+#[test]
+fn the_dialog_follows_the_key_being_given_to_another_command_and_freed() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 20, "height": 10})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    // The dialogs the key opened, after closing what was open before.
+    let opened = |app: &mut PhotocraftApp| {
+        key(app, Key::Questionmark, SHIFTED);
+        let keys: Vec<String> = app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.key.clone()).collect();
+        for id in app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).collect::<Vec<_>>() {
+            app.framework.dialogs.close_by_id(id);
+        }
+        key(app, Key::Escape, Modifiers::NONE);
+        keys
+    };
+    // Frames ran with the default key, so the catalog rows are held.
+    let at_default = opened(&mut app);
+    assert!(at_default.iter().any(|key| crate::layers_panel_ui::owns(key)), "the default key opens the Lock Layers dialog: {at_default:?}");
+
+    app.run("edit.keyboardShortcuts", json!({"set": {"image.duplicate": "Cmd+Shift+/"}})).unwrap();
+    let documents = app.session.documents().len();
+    let taken = opened(&mut app);
+    assert!(!taken.iter().any(|key| crate::layers_panel_ui::owns(key)), "the key leaves the Lock Layers dialog closed: {taken:?}");
+    assert!(
+        !taken.is_empty() || app.session.documents().len() > documents,
+        "the key runs the user's command: {taken:?} {} {}",
+        app.ui.status,
+        app.ui.status_error
+    );
+
+    app.run("edit.keyboardShortcuts", json!({"set": {"image.duplicate": null}})).unwrap();
+    let freed = opened(&mut app);
+    assert!(freed.iter().any(|key| crate::layers_panel_ui::owns(key)), "the key opens the Lock Layers dialog again: {freed:?}");
+}

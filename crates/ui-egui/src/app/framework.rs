@@ -433,6 +433,8 @@ struct CatalogLayout {
     shared: Option<SharedCycleOverrides>,
     toolbar: photocraft_engine::prefs::ToolbarCustomization,
     legacy_undo: bool,
+    /// Whether another command holds the Lock Layers dialog's key, which decides that row's default.
+    lock_layers_key_taken: bool,
 }
 
 impl CatalogLayout {
@@ -450,6 +452,7 @@ impl CatalogLayout {
                 .then(|| SharedCycleOverrides { primary: prefs.shortcuts.clone(), alternate: prefs.alternate_shortcuts.clone() }),
             toolbar: prefs.toolbar.clone(),
             legacy_undo: prefs.legacy_undo_keys,
+            lock_layers_key_taken: crate::shortcut_dispatch::lock_layers_key_taken(app),
         }
     }
 }

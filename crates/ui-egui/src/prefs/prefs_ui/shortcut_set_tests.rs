@@ -174,3 +174,31 @@ fn sepia(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     use photocraft_engine::actions_cmds::ActionsExt;
     h.state_mut().session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Sepia", Vec::new())).unwrap();
 }
+
+/// The Lock Layers dialog's key is a default of the app's catalog row, which the engine knows nothing of: removing it
+/// in the dialog and pressing OK is saved, the key opens nothing, and the reopened list shows no key.
+#[test]
+fn a_key_removed_from_a_command_the_engine_has_no_default_for_stays_removed() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().run("file.new", json!({"width": 20, "height": 10})).unwrap();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    let shifted = Modifiers { shift: true, ..Modifiers::COMMAND };
+    let command = CommandRef::from(crate::layers_panel_ui::LayersMenuCommand::LockLayersDialog);
+    let held = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open").keymap.bindings(&command).len();
+    let fired = |h: &mut Harness<'_, Box<PhotocraftApp>>| {
+        crate::shortcut_dispatch::set_dry_run(&ctx, true);
+        let _ = crate::shortcut_dispatch::take_log(&ctx);
+        tap(h, Key::Questionmark, shifted);
+        crate::shortcut_dispatch::take_log(&ctx).iter().any(|(id, _)| *id == command.id)
+    };
+    assert!(fired(&mut h), "the default key runs the dialog's command");
+    open(&mut h);
+    assert_eq!(held(&h), 1);
+    h.state_mut().prefs_rt.shortcuts.as_mut().unwrap().keymap.set_bindings(&command, Vec::new(), Policy::Steal).unwrap();
+    ok(&mut h);
+    assert!(h.state().session.prefs().shortcuts.contains_key(&command.id), "the removal is saved");
+    assert!(!fired(&mut h), "the key opens nothing");
+    open(&mut h);
+    assert_eq!(held(&h), 0, "the reopened list shows no key");
+}

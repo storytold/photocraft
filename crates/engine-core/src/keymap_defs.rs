@@ -133,7 +133,7 @@ pub fn keymap(prefs: &Preferences, platform: Platform) -> Keymap {
 }
 
 /// The preferences' bindings as keymap overrides: per command the main key and the further keys in
-/// effect. Entries for ids outside the catalog (an action's function key) are kept as they are.
+/// effect. Entries for ids outside the catalog (an action's function key) are kept as they are, an empty one too.
 pub fn prefs_overrides(prefs: &Preferences) -> Overrides {
     overrides_of(&prefs.shortcuts, &prefs.alternate_shortcuts)
 }
@@ -158,7 +158,8 @@ fn overrides_of(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<Stri
             None => alternates_without(&main, default.alternates.iter().cloned()),
         };
         let keys: Vec<String> = main.into_iter().chain(further).collect();
-        if keys != default.keys() {
+        // A command without engine defaults (a UI-only default key) keeps an entry even when it holds no key.
+        if keys != default.keys() || !defaults.contains_key(id.as_str()) {
             out.insert(id.clone(), keys);
         }
     }
@@ -168,7 +169,8 @@ fn overrides_of(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<Stri
 /// Keymap overrides as the preferences keep them: (`shortcuts`, `alternateShortcuts`). A command
 /// whose main key is its default has no `shortcuts` entry, and one whose further keys are the
 /// defaults has no `alternateShortcuts` entry. A key text the preferences cannot spell (a double
-/// press, a scoped binding) is left out.
+/// press, a scoped binding) is left out. A command the engine has no defaults for always gets its `shortcuts` entry,
+/// an empty text when it holds no key, so a key the app gives it by default can be removed.
 pub fn overrides_to_prefs(overrides: &Overrides) -> (BTreeMap<String, String>, BTreeMap<String, Vec<String>>) {
     let defaults = defaults();
     let (mut set, mut alternates) = (BTreeMap::new(), BTreeMap::new());
@@ -176,7 +178,7 @@ pub fn overrides_to_prefs(overrides: &Overrides) -> (BTreeMap<String, String>, B
         let default = defaults.get(id).cloned().unwrap_or_default();
         let keys: Vec<String> = texts.iter().filter_map(|t| normalize_shortcut(t)).collect();
         let main = keys.first().cloned();
-        if main != default.main {
+        if main != default.main || !defaults.contains_key(id) {
             set.insert(id.to_owned(), main.clone().unwrap_or_default());
         }
         let further = alternates_without(&main, keys.iter().skip(1).cloned());
@@ -211,6 +213,18 @@ mod tests {
         assert!(!alternates.contains_key("edit.copy"), "F3 is Copy's default alternate");
         assert_eq!(alternates.get("edit.paste"), Some(&vec!["Cmd+Shift+F4".to_owned()]));
         assert!(!set.contains_key("edit.paste"), "Paste keeps its default main key");
+    }
+
+    #[test]
+    fn a_key_removed_from_a_command_without_engine_defaults_is_kept() {
+        crate::install().unwrap();
+        let mut prefs = Preferences::default();
+        prefs.shortcuts.insert("layers.lockLayersDialog".into(), String::new());
+        let overrides = prefs_overrides(&prefs);
+        assert_eq!(overrides.get("layers.lockLayersDialog"), Some(&[][..]));
+        let (set, alternates) = overrides_to_prefs(&overrides);
+        assert_eq!(set.get("layers.lockLayersDialog").map(String::as_str), Some(""));
+        assert!(alternates.is_empty());
     }
 
     #[test]
