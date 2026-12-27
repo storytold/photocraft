@@ -739,7 +739,8 @@ fn release_image(app: &mut PhotocraftApp, m: ImageMove, at: KPoint, mods: Mods, 
     if let Some(frame) = frame {
         select(app, frame, Target::Content);
     }
-    let r = app.run("layer.translate", json!({"layer":image.0,"dx":dx,"dy":dy}));
+    // `nest`: a move by hand keeps a smart object's pixels, as the drag showed them (#28338).
+    let r = app.run("layer.translate", json!({"layer":image.0,"dx":dx,"dy":dy,"nest":false}));
     report(app, r);
 }
 
@@ -768,7 +769,7 @@ fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, mods: Mods, now: f64) -> boo
         f.transform = Affine::translate(dx, dy).mul(&f.transform);
         ("layer.frame.set", json!({"layer":id.0,"transform":f.transform.m}))
     } else {
-        ("layer.translate", json!({"layer":if t==Target::Content{child.unwrap_or(id).0}else{id.0},"dx":dx,"dy":dy}))
+        ("layer.translate", json!({"layer":if t==Target::Content{child.unwrap_or(id).0}else{id.0},"dx":dx,"dy":dy,"nest":false}))
     };
     let r = crate::nudge_bundle::run(app, "frame", command, params);
     report(app, r);
@@ -1112,15 +1113,16 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
         return false;
     }
     // An icon entry's label is its tooltip and accessible name.
+    // The ids are literals so the source scan in `icons.rs` checks that each one resolves (#33939).
     let entries: Vec<Entry<String>> = [
-        ("square", "rectangle", tl!("Use the mouse to create a new rectangular Frame")),
-        ("circle", "ellipse", tl!("Use the mouse to create a new elliptical Frame")),
-        ("triangle", "triangle", tl!("Use the mouse to create a new triangular Frame")),
-        ("pentagon", "polygon", tl!("Use the mouse to create a new polygonal Frame")),
-        ("shapes", "custom", tl!("Use the mouse to create a new custom Frame")),
+        (IconId::new("square"), "rectangle", tl!("Use the mouse to create a new rectangular Frame")),
+        (IconId::new("circle"), "ellipse", tl!("Use the mouse to create a new elliptical Frame")),
+        (IconId::new("triangle"), "triangle", tl!("Use the mouse to create a new triangular Frame")),
+        (IconId::new("pentagon"), "polygon", tl!("Use the mouse to create a new polygonal Frame")),
+        (IconId::new("cloud"), "custom", tl!("Use the mouse to create a new custom Frame")),
     ]
     .into_iter()
-    .map(|(icon, shape, label)| Entry::new(shape.to_string(), label).icon(IconId::new(icon)))
+    .map(|(icon, shape, label)| Entry::new(shape.to_string(), label).icon(icon))
     .collect();
     let current = current_shape(&app.ui.frame_tool).to_string();
     let mut shape = current.clone();
