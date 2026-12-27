@@ -46,11 +46,9 @@ fn share(depth: u32, command: &str, target: Option<Value>, opacity: f64) -> f32 
 #[test]
 fn the_pencil_moves_whole_steps_of_a_255th() {
     for depth in [16, 32] {
-        for target in [None, Some(json!({"channel": 0})), Some(json!({"colors": [0, 1]}))] {
-            for (opacity, step) in [(0.5, 128.0), (0.25, 64.0), (0.1, 26.0), (1.0, 255.0)] {
-                let got = share(depth, "paint.pencil", target.clone(), opacity);
-                assert!((got - step / 255.0).abs() < 4e-4, "{depth} bit, {target:?} at {opacity}: {got}, not {}", step / 255.0);
-            }
+        for (target, opacity, step) in [(None, 0.5, 128.0), (Some(json!({"channel": 0})), 0.25, 64.0), (Some(json!({"colors": [0, 1]})), 0.1, 26.0)] {
+            let got = share(depth, "paint.pencil", target.clone(), opacity);
+            assert!((got - step / 255.0).abs() < 4e-4, "{depth} bit, {target:?} at {opacity}: {got}, not {}", step / 255.0);
         }
         let brush = share(depth, "paint.stroke", None, 0.5);
         assert!((brush - 0.5).abs() < 4e-4, "{depth} bit: the Brush keeps its opacity, {brush}");

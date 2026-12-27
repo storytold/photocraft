@@ -185,7 +185,9 @@ fn the_other_selection_tools_keep_their_menus() {
             app.ui.tool = tool;
             assert!(open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}");
             let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
-            assert_eq!(rows(menu), selection_rows(tool, selected), "{tool:?} (selection: {selected})");
+            // #10835: with nothing selected they show the layer menu over the pixel layer.
+            let expected = if selected { selection_rows(tool, true) } else { COUNT_MENU };
+            assert_eq!(rows(menu), expected, "{tool:?} (selection: {selected})");
         }
     }
 }
