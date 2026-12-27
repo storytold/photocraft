@@ -377,7 +377,7 @@ mod tests {
             "view.proofSetup.workingCmyPlate",
             "view.proofSetup.colorBlindnessDeuteranopia",
         ];
-        // The 32-bit preview has a path of its own; the two integer depths share theirs.
+        // Without a 32-bit preview option the LUTs don't depend on the depth; each id runs at least once, all of them at 32 bit.
         for (depth, ids) in [(8, &ids[..3]), (16, &ids[3..]), (32, &ids[..])] {
             let mut s = session("rgb", depth);
             for id in ids {

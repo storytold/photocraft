@@ -94,8 +94,11 @@ fn adding_an_eleventh_drop_shadow_is_refused_like_the_dialog() {
     assert_eq!(drop_shadows(&s), 10);
 
     // Each kind has its own count: a stroke still goes next to ten drop shadows.
+    let shadows = |s: &Session| effects(s).into_iter().filter(|e| matches!(e, Effect::DropShadow(_))).collect::<Vec<_>>();
+    let shadows_before = shadows(&s);
     s.execute("layer.layerStyle.stroke", json!({"add": true})).unwrap();
     assert_eq!(strokes(&s).len(), 1);
+    assert_eq!(shadows(&s), shadows_before, "all ten drop shadows stay beside the new stroke");
     for _ in 0..12 {
         s.execute("layer.layerStyle.innerShadow", json!({"add": true})).unwrap();
     }

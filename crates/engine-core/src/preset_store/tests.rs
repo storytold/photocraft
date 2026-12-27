@@ -1029,6 +1029,27 @@ fn a_full_library_of_indexed_patterns_fits_the_index_limit() {
     assert!(bytes.len() as u64 <= patterns::MAX_PATTERN_INDEX_BYTES, "{} bytes", bytes.len());
 }
 
+/// Several Indexed patterns, each with its own 256-colour table, go through the real writer and
+/// loader: all come back, in library order, each with its own id, source mode and table.
+#[test]
+fn several_indexed_patterns_keep_their_own_tables_and_order_through_sync_and_load() {
+    let mem = MemBackend::default();
+    // Only the stored patterns: the default library's built-ins are never written.
+    let library = crate::pattern_cmds::PatternLibrary { items: (0..16).map(|n| indexed_pattern(format!("Indexed {n}"), n)).collect(), ..Default::default() };
+    let mut files = patterns::PatternFiles::default();
+    let mut warnings = Vec::new();
+    patterns::sync(&mem, &mut files, &library, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let (loaded, _) = patterns::load(&mem, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let key = |p: &photocraft_doc::Pattern| (p.id.clone(), p.source_mode, p.source_table.clone());
+    let got: Vec<_> = loaded.iter().map(|l| key(&l.pattern)).collect();
+    let want: Vec<_> = library.items.iter().map(key).collect();
+    assert_eq!(got.len(), 16);
+    assert_eq!(got, want);
+}
+
 /// #18716 review: when the index would be over its byte limit, nothing is written: no pattern
 /// file is left on disk that the index doesn't name.
 #[test]
