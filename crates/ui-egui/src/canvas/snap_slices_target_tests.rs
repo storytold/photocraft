@@ -113,7 +113,7 @@ fn slices_unchecked_do_not_pull() {
 fn slice_edges_are_not_targets_for_unmeasured_tools() {
     let mut app = app_with_b();
     add_user_slice(&mut app);
-    app.ui.tool = Tool::EllipseMarquee;
+    app.ui.tool = Tool::Triangle;
     let found = targets(&app, 0, &[]).nearest(Axis::Y, SLICE[2] + NEAR, 7.0);
     assert!(found.is_none(), "another tool keeps today's behaviour: {found:?}");
 }

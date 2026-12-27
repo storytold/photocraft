@@ -412,9 +412,10 @@ fn checkbox_only_rows_cannot_restore_an_empty_properties_pane() {
     }
 }
 
+/// The Pencil's: the Brush's field is greyed while smoothing is off (#27463).
 #[test]
 fn editing_the_options_bar_amount_reenables_smoothing() {
-    let mut h = options_bar_harness(crate::state::Tool::Brush);
+    let mut h = options_bar_harness(crate::state::Tool::Pencil);
     h.state_mut().run("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false, "amount": 0.4}}})).unwrap();
     h.run_steps(3);
     let n = h.state().session.journal.len();
@@ -954,6 +955,7 @@ fn the_drawn_brush_settings_menu_rows_are_live() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut app = app();
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.ui.tool = crate::state::Tool::Brush;
     crate::panels::panel_docking::show_panel(&mut app, "brushSettings", Some(true)).unwrap();
     app.run("window.panel.move", json!({"panel": "brushSettings", "anchor": "layers", "zone": "tab"})).unwrap();
     app.run("window.panel.activate", json!({"panel": "brushSettings"})).unwrap();

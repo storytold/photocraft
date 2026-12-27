@@ -210,6 +210,7 @@ pub(crate) struct PhotoComposite<'a> {
     display: Option<Arc<CanvasDisplay>>,
     revision: Revision,
     log: Option<&'a SourceLog<Shown>>,
+    part: Option<DRect>,
     /// Where the composite is kept without the cells, for a view that mixes a checkerboard into it.
     unmixed: Option<&'a Mutex<Unmixed>>,
 }
@@ -225,6 +226,8 @@ pub(crate) struct CompositePrep {
     shown: Shown,
     /// The pass, when the composite is kept without the cells.
     keep: Option<u64>,
+    /// The pixels of the picture's document it shows; `None`: all of them.
+    part: Option<DRect>,
 }
 
 impl CompositePrep {
@@ -232,6 +235,21 @@ impl CompositePrep {
     /// `live` is the gradient a tool proposes this pass.
     pub(crate) fn new(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, output: Option<u32>, live: LiveProposal<'_>) -> Option<Self> {
         Self::over_checker(app, ctx, idx, output, live, None, false)
+    }
+
+    /// [`new`](Self::new) for a view at `shown`: its zoom (device pixels per document pixel) and the document area it
+    /// shows. A drag that redraws much of the document then draws that area alone, at the zoom's size
+    /// ([`drag_picture`](super::drag_picture)). The canvas asks through [`in_view_over_checker`](Self::in_view_over_checker).
+    #[cfg(test)]
+    pub(crate) fn in_view(
+        app: &mut PhotocraftApp,
+        ctx: &egui::Context,
+        idx: usize,
+        output: Option<u32>,
+        live: LiveProposal<'_>,
+        shown: Option<(f32, DRect)>,
+    ) -> Option<Self> {
+        Self::in_view_over_checker(app, ctx, idx, output, live, shown, (None, false))
     }
 
     /// [`Self::new`] with `checker`, the checkerboard under the picture, mixed into its full-resolution texels, which
@@ -246,15 +264,33 @@ impl CompositePrep {
         checker: Option<BakedChecker>,
         keep: bool,
     ) -> Option<Self> {
+        Self::in_view_over_checker(app, ctx, idx, output, live, None, (checker, keep))
+    }
+
+    /// `in_view` with a checkerboard as [`over_checker`](Self::over_checker) mixes it, `(checker, keep)`.
+    /// A part of the document is in pixels of its own, so it neither mixes the cells in nor keeps its composite.
+    pub(crate) fn in_view_over_checker(
+        app: &mut PhotocraftApp,
+        ctx: &egui::Context,
+        idx: usize,
+        output: Option<u32>,
+        live: LiveProposal<'_>,
+        shown: Option<(f32, DRect)>,
+        (checker, keep): (Option<BakedChecker>, bool),
+    ) -> Option<Self> {
         let mut p = canvas_picture(app, ctx, idx, output, ProxyPreview::Document, live)?;
         let display = p.display.take();
-        let checker = checker.filter(|_| !p.reduced && p.bounds == p.doc.bounds());
-        let shown = Shown { checker, ..Shown::of(&p, p.display_key, app.ui.view.pixel_art_preview) };
-        let revision = shown.revision(p.id, 0);
+        let sampled = app.ui.view.pixel_art_preview;
+        let seen = app.raster_logs.get(&cache_key(p.id, output)).and_then(|l| l.composite.entries.back()).map(|(_, s)| (s.revision, s.key));
+        let part = shown.filter(|_| !sampled).zip(seen).and_then(|(shown, seen)| super::drag_picture::show_part(app, ctx, idx, &mut p, seen, shown));
+        let checker = checker.filter(|_| part.is_none() && !p.reduced && p.bounds == p.doc.bounds());
+        let shown = Shown { checker, ..Shown::of(&p, p.display_key, sampled) };
+        // A part's size follows the zoom, also over the same area.
+        let revision = shown.revision(p.id, part.map_or(0, |part| (u64::from(part.width()) << 32) | u64::from(part.height())));
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().composite.record(revision, shown);
-        let keep = keep.then(|| ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
-        Some(CompositePrep { idx, picture: p, display, revision, log_key, shown, keep })
+        let keep = (keep && part.is_none()).then(|| ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+        Some(CompositePrep { idx, picture: p, display, revision, log_key, shown, keep, part })
     }
 
     /// Whether the source keeps its composite without the cells.
@@ -274,11 +310,16 @@ impl CompositePrep {
             }
             &logs.unmixed
         });
-        PhotoComposite { picture, display: self.display, revision: self.revision, log: logs.map(|l| &l.composite), unmixed }
+        PhotoComposite { picture, display: self.display, revision: self.revision, log: logs.map(|l| &l.composite), unmixed, part: self.part }
     }
 }
 
 impl<'a> PhotoComposite<'a> {
+    /// Whether it shows a drag's part of the document, in pixels of its own over [`bounds`](Self::bounds).
+    pub(crate) fn is_part(&self) -> bool {
+        self.part.is_some()
+    }
+
     /// Where the picture lies in the document, in document pixels: the document's bounds, or a filter preview's own
     /// area when it is reduced or changes the canvas size (its pixels are then its own, `size` of them over this).
     pub(crate) fn bounds(&self) -> DRect {
@@ -288,7 +329,7 @@ impl<'a> PhotoComposite<'a> {
 
 impl RasterSource for PhotoComposite<'_> {
     fn size(&self) -> PixelSize {
-        self.picture.size()
+        self.part.map_or_else(|| self.picture.size(), |part| PixelSize::new(part.width(), part.height()))
     }
 
     fn revision(&self) -> Revision {
@@ -307,6 +348,8 @@ impl RasterSource for PhotoComposite<'_> {
         // View › Pixel Art Preview: a reduced texture (a document past the texture side) holds one of the document's
         // pixels per texel, not their average, as the display then samples it (#9831).
         let sampled = self.picture.shown.sampled;
+        let (x, y) = self.part.map_or((0, 0), |part| (part.x0, part.y0));
+        let region = PixelRect::new(region.x0 + x, region.y0 + y, region.x1 + x, region.y1 + y);
         self.picture.read(region, factor, out, |area, factor| {
             let kept = self.unmixed.and_then(|unmixed| unmixed.lock().ok()?.copy(area, factor));
             let mut img = kept.unwrap_or_else(|| {

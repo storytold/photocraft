@@ -2424,6 +2424,87 @@ fn an_injected_shortcut_asks_the_automation_policy() {
     assert_eq!(h.state().session.active().unwrap().doc.layers.len(), layers, "the refused command added no layer");
 }
 
+/// #28503: an Eraser stroke automation drives does not read a Working Gray that is a profile file, in its live preview
+/// either (whose pixels the release commits), nor in the preview restarted after an edit under the held button. The
+/// person's stroke reads it, also when its press shares a pass with an injected step.
+#[test]
+fn an_injected_eraser_stroke_does_not_read_a_working_gray_file() {
+    fn allow(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+        Ok(())
+    }
+    let path = std::env::temp_dir().join(format!("photocraft-28503-ui-{}.icc", std::process::id()));
+    std::fs::write(&path, craft::cms::Builtin::GrayGamma22.profile().to_bytes().as_slice()).unwrap();
+    // 0,200,0 is gray 171 in the file's profile and 117 by the shared conversion, which reads no file.
+    for (gated, person, restart, want) in
+        [(false, false, false, 171), (true, false, false, 117), (true, false, true, 117), (true, true, false, 171), (true, true, true, 171)]
+    {
+        let case = format!("gated {gated}, person {person}, restarted {restart}");
+        let services = crate::Services { automation_authorize: gated.then_some(allow as _), ..Default::default() };
+        // The whole app: its frame is what marks a pass as carrying injected input.
+        let (mut h, transport) = crate::lifecycle_tests::app_harness(services, 0);
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 64, "height": 64, "mode": "grayscale", "depth": 8})).unwrap();
+        let inks = json!([{"name": "Black", "color": "#000000"}]);
+        app.run("image.mode.duotone", json!({"type": "monotone", "inks": inks})).unwrap();
+        app.session
+            .edit("Untag", |doc, _| {
+                doc.icc_profile = None;
+                Ok(())
+            })
+            .unwrap();
+        app.run("edit.colorSettings", json!({"workingGray": path.to_str().unwrap()})).unwrap();
+        app.run("tools.setColors", json!({"background": "#00c800"})).unwrap();
+        crate::tool_memory::select(h.state_mut(), crate::state::Tool::Eraser);
+        crate::paint_mouse::sync_tool_brush(h.state_mut());
+        // The window lays itself out for the document and the tool's options bar before the point is taken.
+        h.run_steps(8);
+        let at = crate::canvas::testing::to_screen(h.state(), [32.0, 32.0]);
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        if person {
+            h.event(egui::Event::PointerMoved(at));
+            h.run_steps(2);
+            // An injected step that waits for the frame of the person's press. Its character is no shortcut: a "q" would
+            // turn Quick Mask on under the held stroke.
+            let (typed, _reply) = ControlRequest::new("ui.type", json!({"text": "\u{df}"}));
+            transport.send(typed).unwrap();
+            let ctx = h.ctx.clone();
+            h.state_mut().drain_control(&ctx);
+            assert!(!craft::ui::runtime::windows::WindowHost::of(&ctx).injected_idle(), "{case}: the step waits");
+            h.event(button(true));
+        } else {
+            let down = json!({"tool": "eraser", "events": [{"kind": "down", "x": 32, "y": 32}]});
+            assert_eq!(crate::lifecycle_tests::answered(&mut h, &transport, "ui.pointer", down)["ok"], true);
+        }
+        h.run_steps(4);
+        assert!(h.state().live_stroke.is_some(), "{case}: the held stroke is previewed");
+        let start = crate::canvas::paint_tool::stroking(h.state()).expect("a held stroke").start;
+        assert!(start.iter().all(|at| (at - 32.0).abs() <= 1.0), "{case}: the stroke begins at {start:?}");
+        if restart {
+            h.state_mut().session.edit("Outside edit", |_, _| Ok(())).unwrap();
+            h.run_steps(2);
+        }
+        // The preview on the document as it is now: after the edit, the restarted one.
+        let app = h.state();
+        let live = app.session.active_index().and_then(|idx| crate::canvas::strokes::live_stroke(app, idx));
+        let live = live.unwrap_or_else(|| panic!("{case}: no current preview"));
+        let shown = live.doc().layers[0].surface().unwrap().rgba(32, 32)[0];
+        let shown = (f64::from(shown) * 255.0).round() as i64;
+        assert!((shown - want).abs() <= 1, "{case}: the preview shows {shown}, not {want}");
+        if person {
+            h.event(button(false));
+        } else {
+            let up = json!({"events": [{"kind": "up", "x": 32, "y": 32}]});
+            assert_eq!(crate::lifecycle_tests::answered(&mut h, &transport, "ui.pointer", up)["ok"], true);
+        }
+        h.run_steps(4);
+        assert!(h.state().live_stroke.is_none(), "{case}: the stroke was released");
+        let pixel = h.state_mut().run("document.pixel", json!({"x": 32, "y": 32})).unwrap();
+        let got = (pixel[0].as_f64().unwrap() * 255.0).round() as i64;
+        assert!((got - want).abs() <= 1, "{case}: {got}, not {want}");
+    }
+    std::fs::remove_file(&path).unwrap();
+}
+
 /// Frames with the framework runtime, whose window host injects queued input one step per pass.
 fn input_frames() -> (craft::ui::testing::Frames, egui::Context) {
     let frames = craft::ui::testing::Frames::new();

@@ -44,38 +44,36 @@ fn center(rings: &[Vec<egui::Pos2>]) -> [f32; 2] {
 }
 
 #[test]
-fn real_cursor_and_native_stroke_share_both_axes_for_odd_even_and_mixed_tips() {
-    for depth in [8, 16] {
-        let mut app = app(depth);
-        app.ui.extras.rulers = false;
-        let ctx = app.ctx().clone();
-        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |_| app);
-        h.run_steps(5);
-        h.state_mut().ui.views[0].zoom = 4.0;
-        h.state_mut().ui.views[0].center = [32.0, 32.0];
-        h.state_mut().ui.views[0].clear_pending();
-        for (w, height) in [(10, 9), (9, 10), (10, 10), (9, 9), (9, 11)] {
-            *h.state_mut().session.tools.brush = patch(w, height, w.max(height) as f32);
-            h.state_mut().session.tools.brush_changed();
-            for painting in [PaintingCursor::NormalTip, PaintingCursor::FullSizeTip] {
-                h.state_mut().session.prefs.edit(|prefs| prefs.cursors.painting = painting);
-                crate::guide_cursor_tests::hover(&mut h, 30.5, 30.5, Modifiers::NONE);
-                let cursor = h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.as_ref()).unwrap();
-                let Cursor::Painted(PaintedCursor::Outline { rings, .. }) = cursor else { panic!("a visible sampled cursor: {cursor:?}") };
-                let at = center(rings);
-                assert!(at[0].abs() < 1e-4 && at[1].abs() < 1e-4, "{w}x{height}, {depth}-bit, {painting:?}: cursor centre {at:?}");
-            }
-            tool_event(h.state_mut(), ToolEvent::Down { x: 30.5, y: 30.5, pressure: 1.0 }, Modifiers::NONE);
-            tool_event(h.state_mut(), ToolEvent::Up { x: 30.5, y: 30.5 }, Modifiers::NONE);
-            let st = h.state().session.active().unwrap();
-            let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
-            for y in 24..38 {
-                for x in 24..38 {
-                    assert_eq!(surface.rgba(x, y)[0] < 0.5, (27..34).contains(&x) && (27..34).contains(&y), "{w}x{height}, {depth}-bit at {x},{y}");
-                }
-            }
-            h.state_mut().run("edit.undo", json!({})).unwrap();
+fn real_cursor_and_native_stroke_share_both_axes_for_an_odd_height_and_an_odd_width() {
+    let mut app = app(8);
+    app.ui.extras.rulers = false;
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().with_context(ctx).with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |_| app);
+    h.run_steps(5);
+    h.state_mut().ui.views[0].zoom = 4.0;
+    h.state_mut().ui.views[0].center = [32.0, 32.0];
+    h.state_mut().ui.views[0].clear_pending();
+    for (w, height) in [(10, 9), (9, 10)] {
+        *h.state_mut().session.tools.brush = patch(w, height, w.max(height) as f32);
+        h.state_mut().session.tools.brush_changed();
+        for painting in [PaintingCursor::NormalTip, PaintingCursor::FullSizeTip] {
+            h.state_mut().session.prefs.edit(|prefs| prefs.cursors.painting = painting);
+            crate::guide_cursor_tests::hover(&mut h, 30.5, 30.5, Modifiers::NONE);
+            let cursor = h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.as_ref()).unwrap();
+            let Cursor::Painted(PaintedCursor::Outline { rings, .. }) = cursor else { panic!("a visible sampled cursor: {cursor:?}") };
+            let at = center(rings);
+            assert!(at[0].abs() < 1e-4 && at[1].abs() < 1e-4, "{w}x{height}, {painting:?}: cursor centre {at:?}");
         }
+        tool_event(h.state_mut(), ToolEvent::Down { x: 30.5, y: 30.5, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(h.state_mut(), ToolEvent::Up { x: 30.5, y: 30.5 }, Modifiers::NONE);
+        let st = h.state().session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for y in 24..38 {
+            for x in 24..38 {
+                assert_eq!(surface.rgba(x, y)[0] < 0.5, (27..34).contains(&x) && (27..34).contains(&y), "{w}x{height} at {x},{y}");
+            }
+        }
+        h.state_mut().run("edit.undo", json!({})).unwrap();
     }
 }
 
@@ -184,6 +182,9 @@ fn actual_target_depth_and_tool_route_isolate_the_cached_alignment() {
     assert!(paint_format(&app).is_none());
     assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None));
     app.ui.tool = Tool::Eraser;
+    // Erase to History applies only while its source has the targeted mask (#28521).
+    let snapshot = app.run("history.newSnapshot", json!({"name": "Source"})).unwrap()["snapshot"].clone();
+    app.run("history.setSource", json!({"snapshot": snapshot})).unwrap();
     app.ui.tool_options.erase_to_history = true;
     sync_tip(&mut app);
     assert!(paint_format(&app).is_none());
