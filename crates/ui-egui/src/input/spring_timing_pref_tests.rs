@@ -96,6 +96,13 @@ fn timing_appears_only_when_the_draft_allows_spring_loaded_shortcuts() {
     h.hover_at(within);
     h.drag_at(within);
     h.run_steps(2);
+    h.drop_at(within);
+    h.run_steps(2);
+    let mid = timing_field(&h).unwrap().accesskit_node().numeric_value().expect("the field reports its number");
+    assert!(mid > 200.0 && mid < 2000.0, "a press inside the track gives a value between the limits, got {mid}");
+    assert_eq!(mid, mid.round(), "the timing is whole milliseconds");
+    h.drag_at(within);
+    h.run_steps(2);
     h.hover_at(track.right_center());
     h.run_steps(2);
     h.drop_at(track.right_center());

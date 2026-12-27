@@ -231,9 +231,9 @@ fn a_hold_that_ended_early_takes_nothing_back() {
 
     crate::tool_memory::select(&mut app, Tool::Brush);
     letter_down(&mut app, Tool::Eraser, 21.0);
-    note_canvas_press(&mut app);
+    assert_eq!(app.ui.spring, None, "no hold starts while the preference is off");
     letter_up(&mut app, Tool::Eraser, 22.0);
-    assert_eq!(app.ui.tool, Tool::Eraser, "switched off before it, even after canvas use");
+    assert_eq!(app.ui.tool, Tool::Eraser, "the switch stands: the preference was off before the press");
     assert_eq!(app.ui.spring, None);
 }
 
@@ -243,12 +243,17 @@ fn releasing_a_held_bucket_key_commits_the_shown_background_mode() {
     let mut app = app(Tool::Brush);
     app.ui.remember_group_tool(Tool::PaintBucket);
     app.ui.tool_options.bucket_clear = true;
+    app.ui.tool_options.bucket_behind = true;
+    app.ui.tool_options.bucket_blend_mode = photocraft_doc::BlendMode::Multiply;
     letter_down(&mut app, Tool::PaintBucket, 1.0);
     assert_eq!(app.ui.tool, Tool::PaintBucket);
     assert!(app.ui.tool_options.bucket_clear, "nothing is committed while the key is held");
+    assert!(app.ui.tool_options.bucket_behind, "nothing is committed while the key is held");
+    assert_eq!(app.ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Multiply, "nothing is committed while the key is held");
     letter_up(&mut app, Tool::PaintBucket, 2.0);
     assert_eq!(app.ui.tool, Tool::Brush);
     assert!(!app.ui.tool_options.bucket_clear);
+    assert!(!app.ui.tool_options.bucket_behind);
     assert_eq!(app.ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
 }
 
