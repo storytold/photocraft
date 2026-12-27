@@ -68,6 +68,11 @@ pub fn apply_txt2(layer: &mut TextLayer, tysh: &[u8], txt2: &E) {
             Some(2) => style.kerning = Kerning::Optical,
             _ => {}
         }
+        // Tsume counts as it stands here too.
+        let tsume = txt2_style.get(if is_numbered { TXT2_TSUME } else { "Tsume" });
+        if let Some(tsume) = tsume.and_then(E::as_f64).filter(|v| v.is_finite()) {
+            style.tsume = tsume.clamp(0.0, 1.0) as f32;
+        }
         if is_numbered {
             add_txt2_features(style, txt2_style);
         }
@@ -362,7 +367,6 @@ pub(super) const TXT2_TSUME: &str = "36";
 /// and the Stylistic Sets mask). A feature the style already sets keeps its value. A flag that is
 /// off changes nothing, except Contextual Alternates: shapers apply `calt` by default, Photoshop
 /// only when it is on (its default is off), so off is written as `calt` 0.
-/// Tsume counts as it stands here, like the kerning mode, whatever EngineData says.
 fn add_txt2_features(style: &mut CharStyle, txt2_style: &E) {
     let mut set = |tag: String, value: u16| {
         if !style.features.iter().any(|f| f.tag == tag) {
@@ -375,9 +379,6 @@ fn add_txt2_features(style: &mut CharStyle, txt2_style: &E) {
             Some(false) if tag == "calt" => set(tag.to_string(), 0),
             _ => {}
         }
-    }
-    if let Some(tsume) = txt2_style.get(TXT2_TSUME).and_then(E::as_f64).filter(|v| v.is_finite()) {
-        style.tsume = tsume.clamp(0.0, 1.0) as f32;
     }
     // A mask beyond the 20 sets is not Photoshop's: ignore it.
     let sets = txt2_style.get(TXT2_STYLISTIC_SETS).and_then(E::as_i64).filter(|m| (0..1 << 20).contains(m)).unwrap_or(0);

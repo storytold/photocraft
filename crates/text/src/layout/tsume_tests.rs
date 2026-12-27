@@ -86,9 +86,13 @@ fn a_ligature_stays_joined_with_tsume() {
     l.runs = vec![TextRun { len: 2, style: l.runs[0].style.clone() }, TextRun { len: 1, style: red }];
     let two = e.layout(&l, 72.0);
     assert!((two.glyphs[1].x - full.glyphs[1].x).abs() < 0.05, "{} is at {}", two.glyphs[1].x, full.glyphs[1].x);
+    // And where the setting changes inside it.
+    let part = CharStyle { tsume: 0.5, ..l.runs[0].style.clone() };
+    l.runs = vec![TextRun { len: 1, style: l.runs[0].style.clone() }, TextRun { len: 2, style: part }];
+    assert_eq!(e.layout(&l, 72.0).glyphs.len(), 2, "the letters stay joined");
 }
 
-/// A character without tsume keeps its kerning with a tightened one.
+/// A character without tsume keeps its kerning with a tightened one, also when the line is broken.
 #[test]
 fn a_plain_character_keeps_its_kerning_before_a_tightened_one() {
     let mut e = TextEngine::new();
@@ -98,15 +102,25 @@ fn a_plain_character_keeps_its_kerning_before_a_tightened_one() {
         e.layout(&l, 72.0).clusters[1].x
     };
     assert!((second(0.0) - second(1.0)).abs() < 0.05);
+
+    let mut l = layer("HTo", 0.0);
+    l.runs = vec![TextRun { len: 2, style: l.runs[0].style.clone() }, TextRun { len: 1, style: CharStyle { tsume: 1.0, ..l.runs[0].style.clone() } }];
+    let line = e.layout(&l, 72.0).lines[0].clone();
+    l.shape = TextShape::Box { x: 0.0, y: 0.0, width: line.x1 - line.x0 + 0.5, height: 900.0 };
+    assert_eq!(e.layout(&l, 72.0).lines.len(), 1, "a box as wide as the text holds it");
 }
 
 /// A line that ends inside a long word stays inside the box, whatever the blank of its letters.
 #[test]
 fn a_long_word_of_uneven_letters_stays_inside_the_box() {
     let mut e = TextEngine::new();
-    let shape = TextShape::Box { x: 0.0, y: 0.0, width: 400.0, height: 2000.0 };
-    let l = e.layout(&TextLayer { shape, ..layer("vvvvvvvvvvHHHHHHHHHH", 1.0) }, 72.0);
-    assert!(l.lines.len() > 1 && l.lines.iter().all(|l| l.x1 - l.x0 <= 400.5), "{:?}", l.lines);
+    for (text, width, scale) in [("vvvvvvvvvvHHHHHHHHHH", 400.0, 1.0), ("vvvvvvvvvvHHHHHHHHHH", 1200.0, 3.0)] {
+        let shape = TextShape::Box { x: 0.0, y: 0.0, width, height: 2000.0 };
+        let mut t = TextLayer { shape, ..layer(text, 1.0) };
+        t.runs[0].style.horizontal_scale = scale;
+        let l = e.layout(&t, 72.0);
+        assert!(l.lines.len() > 1 && l.lines.iter().all(|l| l.x1 - l.x0 <= width + 0.5), "{text} at {scale}: {:?}", l.lines);
+    }
 }
 
 /// In a column the blank goes along it; across it the characters stay where they are.

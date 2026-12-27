@@ -186,7 +186,8 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
         line_runs.push(run.index());
         let scales = cluster_scales(run, env.styles);
         let hidden = (!env.wraps).then(|| hidden_clusters(run, para));
-        let mut owner = 0;
+        // None yet: a ligature's rest that starts the run has its glyph in another one.
+        let mut owner = usize::MAX;
         for (c, &hs) in run.visual_clusters().zip(&scales) {
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);

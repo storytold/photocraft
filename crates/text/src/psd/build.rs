@@ -458,14 +458,15 @@ fn td_font_name(fonts: &[E], index: i64) -> Option<&str> {
     fonts.get(usize::try_from(index).ok()?)?.path(&["Resource", "Identifier", "Name"])?.as_str()
 }
 
-/// Whether the file's tsume is that of `s`. As a share of 1 it needs a finer comparison than the other numbers.
+/// Whether the file's tsume, brought inside 0 to 1 as opening does, is that of `s`. As a share of 1 it needs a finer
+/// comparison than the other numbers.
 fn same_tsume(value: Option<&E>, s: &CharStyle) -> bool {
-    (value.and_then(E::as_f64).unwrap_or(0.0) - f64::from(s.tsume)).abs() < 1e-6
+    (value.and_then(E::as_f64).unwrap_or(0.0).clamp(0.0, 1.0) - f64::from(s.tsume)).abs() < 1e-6
 }
 
 /// Whether one legacy `Features` dictionary agrees with `s`: [`txt2_style_agrees`] for the named
 /// keys. A key the file's run lacks, or holds as another type, is no evidence of an edit. Only a missing `Tsume` counts, as 0:
-/// files lack the key, and tsume set in one has to reach it.
+/// some files lack the key, and tsume set in one has to reach it.
 fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-3 * a.abs().max(b.abs()).max(1.0);
     let number = |key: &str, want: f32| style.get(key).and_then(E::as_f64).is_none_or(|v| close(v, f64::from(want)));
@@ -1233,6 +1234,17 @@ pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]
                     }
                 })
                 .and_then(|runs| with_modes(runs, &modes))
+                .map(|mut runs| {
+                    // The old tsume would win over the edited one in EngineData on opening.
+                    if !unchanged {
+                        for run in &mut runs {
+                            if let Some(E::Dict(style)) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("6")) {
+                                style.retain(|(key, _)| key != TXT2_TSUME);
+                            }
+                        }
+                    }
+                    runs
+                })
         } else {
             None
         };

@@ -538,8 +538,9 @@ fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
         s.tracking = v;
         hit(true);
     }
-    if let Some(v) = f32p(p, "tsume") {
-        s.tsume = v.clamp(0.0, 100.0) / 100.0;
+    // Divided before it is rounded to f32, so a style's share comes back as it was.
+    if let Some(v) = p.get("tsume").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+        s.tsume = (v.clamp(0.0, 100.0) / 100.0) as f32;
         hit(true);
     }
     match p.get("leading") {

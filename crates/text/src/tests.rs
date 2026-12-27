@@ -4425,6 +4425,23 @@ fn era_runs(block: &crate::engine_data::Value) -> Vec<(i64, crate::engine_data::
         .unwrap_or_default()
 }
 
+/// Tsume (#32330) that a file holds only in its older named-key objects is read from there, so a save does not take it out.
+#[test]
+fn tsume_is_read_from_the_older_objects() {
+    use crate::engine_data::Value as E;
+    let mut block = crate::psd::parse_txt2(&styled_era_txt2("Line 1", "ArialMT", 13.0, 1)).unwrap();
+    let runs = ["DocumentObjects", "TextObjects"].into_iter().try_fold(&mut block, |v, key| v.get_mut(key));
+    let Some(E::Array(objects)) = runs else { panic!("the objects") };
+    let runs = ["Model", "StyleRun", "RunArray"].into_iter().try_fold(&mut objects[0], |v, key| v.get_mut(key));
+    let Some(E::Array(runs)) = runs else { panic!("the style runs") };
+    let features = ["RunData", "StyleSheet", "Features"].into_iter().try_fold(&mut runs[0], |v, key| v.get_mut(key));
+    features.expect("the style").set("Tsume", E::Real(0.5));
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled("Line 1", CharStyle::default()), 72.0, None).unwrap(), 0);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &block);
+    assert!(back.char_runs().iter().all(|r| r.style.tsume == 0.5), "{:?}", back.char_runs());
+}
+
 /// Review of #8888 (CodeRabbit, psd.rs): a style-only edit (no text change) restyles the older
 /// Photoshop's copy too, which Photoshop re-renders from. Its font list gains the new font, the
 /// run keeps every key Photoshop wrote, and the lengths still cover the text.

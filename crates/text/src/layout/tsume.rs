@@ -36,8 +36,12 @@ pub(super) struct Tightened {
     pub(super) cut: f32,
     /// The part of the cut before the ink: how far the glyphs move back.
     pub(super) before: f32,
-    /// Shaped together with the character before it: the rest of a ligature, and right-to-left text, which can join.
+    /// The kerning in that advance, which it loses where the next character is shaped apart from it.
+    kern: f32,
+    /// Shaped together with the character before it: the rest of a ligature, and a script whose letters join.
     joins: bool,
+    /// A line may start at it.
+    starts_word: bool,
 }
 
 /// The face of a shaping run, read for its glyphs' side bearings.
@@ -168,9 +172,30 @@ impl Para<'_> {
                 let range = c.text_range();
                 // Upright roman characters stand in cells of one em, which only the next shaping gives them.
                 let advance = self.roman_at(range.start).map_or(c.advance(), |(_, track, em, _)| em + track) - cut;
-                out.push(Tightened { range, advance, cut, before: if i == 0 { before } else { 0.0 }, joins: i > 0 || c.is_rtl() });
+                let own = || c.glyphs().map(|g| face.width(g.id)).sum::<f32>() + letter_spacing(st, em.max(0.001), env.vertical);
+                let kern = if parts.len() == 1 { c.advance() - own() } else { 0.0 };
+                let joins = i > 0 || self.text_of(range.clone()).chars().next().is_some_and(joins_letters);
+                let starts_word = c.is_word_boundary() && !self.inside_fraction(&range);
+                out.push(Tightened { range, advance, cut, before: if i == 0 { before } else { 0.0 }, kern, joins, starts_word });
             }
         }
+    }
+
+    /// Whether the character at `range` is the slash of a fraction or the digit after it: no line starts there, and the
+    /// font's fractions need the parts together.
+    fn inside_fraction(&self, range: &Range<usize>) -> bool {
+        let before = self.text_of(0..range.start);
+        let digit = |c: Option<char>| c.is_some_and(char::is_numeric);
+        match self.text_of(range.clone()).chars().next() {
+            Some('/') => digit(before.chars().next_back()),
+            c => digit(c) && before.ends_with('/'),
+        }
+    }
+
+    /// The width (shaped px) up to which a word is never broken inside: that of the paragraph's narrowest line. Only
+    /// a box breaks words.
+    fn word_room(&self) -> f32 {
+        self.avail.map_or(f32::INFINITY, |line| (line - self.first_indent.max(0.0)) / self.break_scale)
     }
 
     /// The upright roman character at paragraph text offset `at`.
@@ -178,38 +203,34 @@ impl Para<'_> {
         self.roman.binary_search_by_key(&at, |r| r.0.start).ok().and_then(|i| self.roman.get(i))
     }
 
-    /// Adds each word's letter spacing to `out`. Lines are broken on it, so a word ends wherever a line can end: a CJK
-    /// character is a word of its own. Styles that differ in nothing the spacing depends on (a colour) share a word, as
-    /// they share a shaping run. The upright roman characters have their own spacing (`Para::roman`).
+    /// Adds each word's letter spacing to `out`. Lines are broken on it, so a word ends wherever a line can end: most CJK
+    /// characters are words of their own. Styles that differ in nothing the spacing depends on (a colour) share it, as they
+    /// share a shaping run; joined letters do so with another tsume too. The upright roman characters have their own
+    /// spacing (`Para::roman`).
     fn word_spacing(&self, tightened: &[Tightened], out: &mut Vec<(Range<usize>, f32)>) {
         let env = self.env;
         let style = |t: &Tightened| env.styles.get(env.style_at(self.map_offset(t.range.start)));
-        let base = |t: &Tightened| style(t).map(|st| (letter_spacing(st, (st.size_pt * env.k).max(0.001), env.vertical), st.tsume));
+        let base = |t: &Tightened| style(t).map(|st| letter_spacing(st, (st.size_pt * env.k).max(0.001), env.vertical));
+        let tsume = |t: &Tightened| style(t).map(|st| st.tsume);
         let own = |t: &Tightened| self.roman_at(t.range.start).is_some();
-        let ends = |t: &Tightened| self.text_of(t.range.clone()).chars().next_back().is_some_and(ends_word);
-        let starts = |t: &Tightened| self.text_of(t.range.clone()).chars().next().is_some_and(breaks_inside);
-        let words = tightened
-            .chunk_by(|a, b| a.range.end == b.range.start && !own(a) && !own(b) && base(a) == base(b) && (b.joins || !(ends(a) || starts(a) || starts(b))));
-        for word in words.filter(|word| !word.first().is_some_and(own)) {
-            // A word too long for a line is broken anywhere. Half a line, as a first-line indent and scale can leave less.
-            let long = self.avail.is_some_and(|line| word.iter().map(|t| t.advance).sum::<f32>() > line * 0.5);
-            for part in word.chunk_by(|_, b| b.joins || !long) {
+        let room = self.word_room();
+        for word in tightened.chunk_by(|a, b| a.range.end == b.range.start && !b.starts_word) {
+            // A word too long for a line is broken anywhere, so its characters get their own widths already now.
+            let long = word.iter().map(|t| t.advance).sum::<f32>() > room;
+            let parts = word.chunk_by(|a, b| !own(a) && !own(b) && base(a) == base(b) && (b.joins || (!long && tsume(a) == tsume(b))));
+            for part in parts.filter(|part| !part.first().is_some_and(own)) {
                 let (Some(first), Some(last)) = (part.first(), part.last()) else { continue };
-                let Some((base, _)) = base(first) else { continue };
-                let cut = part.iter().map(|t| t.cut).sum::<f32>() / part.len() as f32;
-                out.push((first.range.start..last.range.end, base - cut));
+                let Some(base) = base(first) else { continue };
+                let change = (last.kern - part.iter().map(|t| t.cut).sum::<f32>()) / part.len() as f32;
+                out.push((first.range.start..last.range.end, base + change));
             }
         }
     }
 }
 
-/// Whether a line can end after `c` inside a word.
-fn ends_word(c: char) -> bool {
-    matches!(c, '-' | '/' | '\u{2010}' | '\u{2012}'..='\u{2014}')
-}
-
-/// Whether text of `c`'s script can be broken between any two characters, having no spaces between words: CJK, and Thai,
-/// Lao, Myanmar and Khmer.
-fn breaks_inside(c: char) -> bool {
-    crate::cjk::classify(c).is_some() || matches!(c, '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}')
+/// Whether `c` is of a script whose letters join: Arabic, Syriac, N'Ko, Mandaic, Mongolian, Phags-pa, Hanifi Rohingya and
+/// Adlam.
+fn joins_letters(c: char) -> bool {
+    matches!(c, '\u{0600}'..='\u{077F}' | '\u{07C0}'..='\u{07FF}' | '\u{0840}'..='\u{08FF}' | '\u{1800}'..='\u{18AF}' | '\u{A840}'..='\u{A87F}'
+        | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFE}' | '\u{10D00}'..='\u{10D3F}' | '\u{1E900}'..='\u{1E95F}')
 }
