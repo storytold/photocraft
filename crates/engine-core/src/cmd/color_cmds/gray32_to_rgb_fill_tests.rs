@@ -138,6 +138,81 @@ fn a_fill_copied_from_a_widened_gray_document_into_rgb_keeps_its_colour() {
     assert!(close(text, want_text), "widened copy: text {text:?}, 8-bit copy {want_text:?}");
 }
 
+/// The solid fill layer of the active document, whatever id the copy took.
+fn only_fill_colour(s: &Session) -> [f32; 3] {
+    let doc = &s.active().unwrap().doc;
+    let id = doc.layers.iter().find(|l| matches!(l.content, LayerContent::Fill(_))).unwrap().id;
+    fill_colour(doc, id)
+}
+
+/// Duplicate Layer into a new document carries the record, so the copy converts like the source.
+#[test]
+fn a_fill_duplicated_to_a_new_document_from_a_widened_gray_document_keeps_its_colour() {
+    let (mut s, fill, _) = gray_with_fill_and_text(8);
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.execute("layer.duplicate", json!({"layer": fill.0, "document": "new"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.mode, ColorMode::Grayscale);
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    let got = only_fill_colour(&s);
+    assert!(close(got, [0.587; 3]), "{got:?}");
+}
+
+/// An RGB fill copied into a Grayscale document: the colour lands in the gray the document holds
+/// its colours in, so converting to RGB afterwards gives what the 8-bit document gives.
+#[test]
+fn an_rgb_fill_copied_into_a_widened_gray_document_keeps_its_colour_in_rgb() {
+    let run = |widen: bool, profile: Option<&str>| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 20, "depth": 8, "mode": "grayscale"})).unwrap();
+        if let Some(p) = profile {
+            s.execute("edit.assignProfile", json!({"profile": p})).unwrap();
+        }
+        if widen {
+            s.execute("image.mode.bits32", json!({})).unwrap();
+        }
+        s.execute("file.new", json!({"width": 40, "height": 20})).unwrap();
+        s.execute("layer.newFillLayer.solidColor", json!({"color": "#c86432"})).unwrap();
+        let fill = s.active().unwrap().doc.layers.iter().find(|l| matches!(l.content, LayerContent::Fill(_))).unwrap().id;
+        s.execute("layer.copyToDocument", json!({"document": 0, "layers": [fill.0]})).unwrap();
+        s.set_active(0);
+        assert_eq!(s.active().unwrap().doc.mode, ColorMode::Grayscale);
+        s.execute("image.mode.rgb", json!({})).unwrap();
+        only_fill_colour(&s)
+    };
+    for profile in [None, Some("gray-gamma-2.2")] {
+        let want = run(false, profile);
+        let got = run(true, profile);
+        assert!(close(got, want), "{profile:?}: widened {got:?}, 8-bit {want:?}");
+    }
+}
+
+/// Two widened Grayscale documents in different grays: the copy's colours move from one gray to
+/// the other, though both have the same linear tag.
+#[test]
+fn a_fill_copied_between_widened_gray_documents_of_different_grays_keeps_its_colour() {
+    let run = |widen: bool| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 20, "depth": 8, "mode": "grayscale"})).unwrap();
+        s.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"})).unwrap();
+        s.execute("file.new", json!({"width": 40, "height": 20, "depth": 8, "mode": "grayscale"})).unwrap();
+        let fill = id(&s.execute("layer.newFillLayer.solidColor", json!({"color": "#808080"})).unwrap());
+        if widen {
+            for i in [0, 1] {
+                s.set_active(i);
+                s.execute("image.mode.bits32", json!({})).unwrap();
+            }
+        }
+        s.set_active(1);
+        s.execute("layer.copyToDocument", json!({"document": 0, "layers": [fill.0]})).unwrap();
+        s.set_active(0);
+        s.execute("image.mode.rgb", json!({})).unwrap();
+        only_fill_colour(&s)
+    };
+    let want = run(false);
+    let got = run(true);
+    assert!(close(got, want), "widened {got:?}, 8-bit {want:?}");
+}
+
 /// The record of the gray before widening ends with the Grayscale mode: the RGB document has no
 /// gray model colours left for it to describe.
 #[test]
