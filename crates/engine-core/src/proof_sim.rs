@@ -7,8 +7,8 @@
 //!   through the monitor profile like the rest of the canvas). The gray does not depend on the
 //!   profile's black curve; the ink amount still does. Working CMY Plate prints cyan, magenta
 //!   and yellow with the black plate left out.
-//! * Legacy Macintosh RGB: the document's RGB numbers shown on a gamma-1.8 display (numbers
-//!   preserved, sRGB primaries).
+//! * Legacy Macintosh RGB: the document's RGB numbers shown on an old Macintosh display (numbers
+//!   preserved, gamma 1.8 and the primaries of Apple RGB, see [`legacy_mac_display`]).
 //! * Color Blindness (protanopia / deuteranopia): Viénot, Brettel & Mollon (1999), "Digital
 //!   video colourmaps for checking the legibility of displays by dichromats", Color Research &
 //!   Application 24(4): linear RGB → LMS, the missing cone response replaced by its projection
@@ -19,7 +19,7 @@
 //!   to compress.
 
 use crate::color_cmds::ColorExt;
-use craft_cms::{Builtin, Intent, Lut3d, Transform};
+use craft_cms::{Builtin, Curve, Intent, Lut3d, Profile, Transform, math};
 use photocraft_color::SampleType;
 use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
 use photocraft_doc::Document;
@@ -146,6 +146,15 @@ pub fn dichromat(rgb_lin: [f32; 3], protan: bool) -> [f32; 3] {
     mul(&LMS_RGB, lms).map(|c| c.clamp(0.0, 1.0))
 }
 
+/// The display Legacy Macintosh RGB simulates: the published primaries of Apple RGB (those of the Trinitron tube of
+/// the 13" Macintosh monitor), white D65, gamma 1.8 (#32405).
+fn legacy_mac_display() -> std::result::Result<Profile, craft_cms::CmsError> {
+    let white = math::xy_to_xyz(math::D65_XY);
+    let primaries = math::rgb_to_xyz_matrix([0.625, 0.340], [0.280, 0.595], [0.155, 0.070], white);
+    let primaries = primaries.ok_or_else(|| craft_cms::CmsError::InvalidArgument("the primaries are not independent".into()))?;
+    Profile::from_source_matrix(white, primaries, [const { Curve::Gamma(1.8) }; 3])
+}
+
 /// The display LUT when a simulation or 32-bit preview applies (None = plain profile proof).
 pub fn display_lut(c: &ColorState, doc: &Document, size: usize) -> Result<Option<Lut3d>> {
     display_lut_with(c, doc, size, true, c.main_display)
@@ -197,9 +206,9 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
             })
         }
         ProofKind::LegacyMacintoshRgb => {
-            let t = Transform::new(srgb, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
-            // Numbers preserved, shown with a 1.8 gamma instead of the sRGB curve.
-            Box::new(move |v| eval3(&t, &v.map(|x| srgb_encode(x.max(0.0).powf(1.8)))))
+            // Numbers preserved: the document's own profile has no say.
+            let t = Transform::new(&legacy_mac_display().map_err(err)?, &mon, Intent::RelativeColorimetric, true).map_err(err)?;
+            Box::new(move |v| eval3(&t, &v))
         }
         ProofKind::Protanopia | ProofKind::Deuteranopia => {
             let to_srgb = Transform::new(&src, srgb, Intent::RelativeColorimetric, true).map_err(err)?;
@@ -465,6 +474,32 @@ mod tests {
         // 0.5^1.8 = 0.287 linear vs 0.214 for sRGB 0.5: the gamma-1.8 display is brighter.
         assert!(mid[0] > 0.52 && mid[0] < 0.62, "{mid:?}");
         assert!(white[0] > 0.99);
+    }
+
+    /// #32405: a legacy Macintosh display has its own primaries. The sRGB colours it showed for these numbers were
+    /// measured in the reference application, on an sRGB monitor. The document's profile has no influence.
+    #[test]
+    fn legacy_mac_shows_the_numbers_with_its_own_primaries() {
+        let mut s = session("rgb", 8);
+        s.execute("view.proofSetup.legacyMacintoshRgb", json!({})).unwrap();
+        for profile in ["srgb", "prophoto-compat"] {
+            s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+            let d = s.active().unwrap().doc.clone();
+            // What the screen gets: colours outside the monitor's gamut are cut off.
+            let lut = s.color().canvas_lut(&d, 5).unwrap().unwrap();
+            let shows = |[r, g, b]: [usize; 3]| {
+                let at = 4 * (r + 5 * g + 25 * b);
+                [lut[at], lut[at + 1], lut[at + 2]]
+            };
+            for (numbers, shown) in [([4, 0, 0], [255, 43, 6]), ([0, 4, 0], [0, 250, 48]), ([0, 0, 4], [25, 34, 251]), ([0, 4, 4], [0, 252, 255])] {
+                let got = shows(numbers);
+                assert!(got.into_iter().zip(shown).all(|(a, b)| a.abs_diff(b) < 3), "{profile} {numbers:?}: {got:?}, measured {shown:?}");
+            }
+            for i in 0..5 {
+                let [r, g, b] = shows([i, i, i]);
+                assert!(r.abs_diff(g) < 2 && g.abs_diff(b) < 2, "{profile}: greys stay neutral, {:?}", [r, g, b]);
+            }
+        }
     }
 
     #[test]
