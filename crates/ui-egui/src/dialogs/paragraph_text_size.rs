@@ -53,9 +53,10 @@ pub fn owns(key: &str) -> bool {
 
 /// The two rows, Width and Height in document pixels, opening at the size that was dragged.
 fn build(w: f64, h: f64) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
-    move |_fields: &mut DialogFields| {
+    move |fields: &mut DialogFields| {
         let rows = vec![size_row(WIDTH, tl!("Width"), w), size_row(HEIGHT, tl!("Height"), h)];
-        ParamDialog::new(KEY, tl!("Paragraph Text Size"), rows)
+        // Bound, so automation reads and confirms the sizes typed, and the rows show the ones it sets.
+        ParamDialog::new(KEY, tl!("Paragraph Text Size"), rows).values(Bind::bound(fields))
     }
 }
 
