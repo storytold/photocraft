@@ -249,6 +249,27 @@ fn create_clipping_mask_refuses_a_filter_layer() {
     assert!(!s.active().unwrap().doc.layer(id).unwrap().clipped);
 }
 
+/// `layer.setProps` refuses to clip a filter layer as Create Clipping Mask does, also as one of
+/// several layers, and a refused call changes none of them. The layer's other properties, and
+/// `"clipped": false`, still go through.
+#[test]
+fn set_props_refuses_to_clip_a_filter_layer() {
+    let (mut s, edge) = edge_session();
+    let id = new_blur_layer(&mut s, 2.0);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let refusal = s.execute("layer.createClippingMask", json!({"layer": id.0})).unwrap_err().to_string();
+    for params in [json!({"clipped": true}), json!({"layers": [edge.0, id.0], "clipped": true, "opacity": 0.5})] {
+        let refused = s.execute("layer.setProps", params.clone()).map_err(|e| e.to_string());
+        assert_eq!(refused, Err(refusal.clone()), "{params}");
+    }
+    let st = s.active().unwrap();
+    assert!(st.doc.layers == before.layers, "a refused call changes no layer");
+    assert_eq!(st.history.past_len(), steps, "a refused call adds no History step");
+    s.execute("layer.setProps", json!({"layer": id.0, "clipped": false, "opacity": 0.5})).unwrap();
+    assert!(s.active().unwrap().doc.layer(id).unwrap().opacity < 1.0);
+}
+
 /// A pixel layer, opaque `rgb` over `rect` and transparent elsewhere.
 fn solid(d: &Document, name: &str, rect: Rect, rgb: [f32; 3]) -> Layer {
     let mut l = Layer::raster(name, d.pixel_format());

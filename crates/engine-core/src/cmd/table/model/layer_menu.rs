@@ -585,6 +585,9 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
     }
     let (opacity, fill) = (unit_prop(p, "opacity")?, unit_prop(p, "fill")?);
+    if p.get("clipped").and_then(Value::as_bool) == Some(true) {
+        crate::cmd::params::refuse_clipping_filter_layers(s, &ids)?;
+    }
     let label = props_label(p);
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.
