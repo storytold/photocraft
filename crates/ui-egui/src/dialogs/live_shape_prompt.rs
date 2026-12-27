@@ -3,7 +3,7 @@
 //! (the default) and No, and a "Don't show again" box kept with the other dialog preferences. Yes
 //! runs the command the click or drag would have run; No changes nothing. The Delete Anchor Point
 //! tool asks it before `path.deleteAnchor`; Direct Selection's anchor, handle and segment drags
-//! and nudges, and Free Transform Points' commit (#16902), ask the same question before their
+//! and nudges, its menu's Add and Delete Anchor Point rows (#33497), and Free Transform Points' commit (#16902), ask the same question before their
 //! command, sharing its answer preference (`PREF`).
 //! Applying a Free Transform box that distorts the shape asks it too (#25350); there No cancels the transform.
 
@@ -134,7 +134,8 @@ fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str,
 }
 
 /// The one question of the family. `params` are what `app.run` gets when Yes answers: for a
-/// Direct Selection edit the target is merged at answer time, as `edits::command` does.
+/// Direct Selection edit the target is merged at answer time, as `edits::command` does; its menu's
+/// Add and Delete Anchor Point rows name theirs already.
 fn open_dialog(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str, params: &Value) -> Option<Result<DialogId, DialogId>> {
     let PathRef::Layer(layer) = r else { return None };
     let (document, revision) = app.session.active().map(|st| (st.doc.id.0, st.revision))?;
@@ -158,7 +159,7 @@ fn show(app: &mut PhotocraftApp, title: &str, ask: LiveShapeAsk) -> Result<Dialo
 }
 
 /// The `PROMPTS` entry: Yes deletes the anchor (for ⌫ / Delete every selected one) in one "Delete Anchor Point" step and keeps a ticked
-/// "Don't show again"; No changes nothing. For a transform Yes applies the box and No cancels it.
+/// "Don't show again", or runs the Direct Selection edit it asked about; No changes nothing. For a transform Yes applies the box and No cancels it.
 /// `false` for another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(ask) = answer.take_tag::<LiveShapeAsk>() else { return false };
@@ -215,6 +216,9 @@ fn confirm(app: &mut PhotocraftApp, ask: PathEdit) -> Result<(), String> {
         return Ok(());
     }
     let r = PathRef::Layer(ask.layer);
+    if ask.command == "path.addAnchor" {
+        return crate::canvas_tool_menu::add_anchor(app, r, ask.params);
+    }
     if ask.command == crate::path_components::CUT {
         return crate::path_components::run_cut(app, r, ask.params).map(|_| ()).map_err(|e| e.to_string());
     }
