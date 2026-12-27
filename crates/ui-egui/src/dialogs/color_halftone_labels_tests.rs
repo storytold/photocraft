@@ -79,11 +79,12 @@ fn a_smart_filter_s_dialog_shows_the_same_texts() {
 
 #[test]
 fn the_texts_are_translated() {
-    let catalog = "\tMax. Radius\tRayon max.\n\tScreen Angles (Degrees)\tAngles de trame (degrés)\n\tChannel 1\tCouche 1\n";
+    let catalog = "\tMax. Radius\tRayon max.\n\tScreen Angles (Degrees)\tAngles de trame (degrés)\n\tChannel 1\tCouche 1\n\
+        \tChannel 2\tCouche 2\n\tChannel 3\tCouche 3\n\tChannel 4\tCouche 4\n";
     let labels = crate::i18n::with_language(crate::i18n::fixture_lang("fr", catalog), || {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let spec = photocraft_engine::commands::find(COLOR_HALFTONE).unwrap();
         super::params(&mut app, COLOR_HALFTONE, spec.params).iter().map(|p| p.label.as_str().to_owned()).collect::<Vec<_>>()
     });
-    assert_eq!(&labels[..3], ["Rayon max.", "Angles de trame (degrés)", "Couche 1"]);
+    assert_eq!(labels, ["Rayon max.", "Angles de trame (degrés)", "Couche 1", "Couche 2", "Couche 3", "Couche 4"]);
 }
