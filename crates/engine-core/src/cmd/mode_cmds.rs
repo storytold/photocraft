@@ -61,6 +61,18 @@ fn mode_is_not_gray16(s: &Session, modes: &[ColorMode], what: &str) -> Enabled {
     Ok(())
 }
 
+/// #30414, measured: Indexed Color needs an RGB, Grayscale or Duotone document and is greyed in RGB 16 bit, CMYK
+/// and Lab. Grayscale 16 bit is [`mode_is_not_gray16`]'s; RGB 32 bit and Grayscale 32 bit were not measured.
+fn indexed_color_enabled(s: &Session) -> Enabled {
+    const WHAT: &str = "Indexed Color needs an RGB or Grayscale image";
+    mode_is_not_gray16(s, &[ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Duotone], WHAT)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U16 {
+        return Err("Needs an 8 Bits/Channel image (Image › Mode › 8 Bits/Channel first)".into());
+    }
+    Ok(())
+}
+
 /// #14509, measured: in a Bitmap document only Arbitrary is greyed in the Image Rotation
 /// submenu - 180, the two 90 turns and both flips stay available - and a scripted call answers
 /// this sentence with the document unchanged. The Crop tool's straighten shares
@@ -1184,11 +1196,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Indexed Color…",
             ["Image", "Mode"],
             r##"{"palette":"selective|perceptual|adaptive|exact|systemMac|systemWindows|web|uniform"="selective","colors":2..256=256,"forced":"blackWhite|none|primaries|web"="blackWhite","transparency":bool=true,"matte":color,"dither":"diffusion|none|pattern|noise"="diffusion","amount":0..100=75} (flattens; matte: none|foreground|background|white|black|gray|netscapeGray|#rrggbb; gray=50% Gray (#808080), netscapeGray=Netscape Gray (#c0c0c0))"##,
-            |s| mode_is_not_gray16(
-                s,
-                &[ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Duotone, ColorMode::Cmyk, ColorMode::Lab],
-                "Indexed Color needs an RGB or Grayscale image"
-            ),
+            indexed_color_enabled,
             indexed_color
         ),
         spec!(
@@ -1290,3 +1298,6 @@ mod duotone_ink_count_tests;
 #[cfg(test)]
 #[path = "gray_to_indexed_brightness_tests.rs"]
 mod gray_to_indexed_brightness_tests;
+#[cfg(test)]
+#[path = "image_mode_indexed_enabled_tests.rs"]
+mod image_mode_indexed_enabled_tests;

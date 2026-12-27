@@ -276,7 +276,7 @@ fn a_held_preview_frame_stays_on_the_canvas_when_the_proxy_factor_changes() {
 #[test]
 fn indexed_matte_preview_matches_commit_and_refreshes_tool_colors_inline_and_on_worker() {
     for background in [false, true] {
-        for depth in [8, 16, 32] {
+        for depth in [8, 32] {
             for matte in ["foreground", "background"] {
                 let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
                 app.background_jobs = background;

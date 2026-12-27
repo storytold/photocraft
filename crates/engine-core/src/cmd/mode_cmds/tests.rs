@@ -197,12 +197,12 @@ fn flattened_mode_pixels_match_the_allocating_conversion_at_every_channel_count(
 
 #[test]
 fn indexed_color_rejects_invalid_counts_without_editing_the_document() {
-    let mut s = session(12, 12, 16, "rgb");
+    let mut s = session(12, 12, 8, "rgb");
     let before = s.active().unwrap().history.past_len();
     for colors in [json!(16.5), json!(0), json!(1), json!(257), json!(512), json!(-2), json!("16"), json!(null), json!(true), json!([]), json!(1e100)] {
         assert!(s.execute("image.mode.indexedColor", json!({"colors": colors})).is_err(), "{colors}");
         assert_eq!(s.active().unwrap().history.past_len(), before);
-        assert_eq!((doc(&s).mode, doc(&s).depth), (ColorMode::Rgb, SampleType::U16));
+        assert_eq!((doc(&s).mode, doc(&s).depth), (ColorMode::Rgb, SampleType::U8));
     }
     s.execute("image.mode.indexedColor", json!({"colors": 17.0})).unwrap();
     assert!(doc(&s).color_table.as_ref().unwrap().colors.len() <= 17);
@@ -212,7 +212,7 @@ fn indexed_color_rejects_invalid_counts_without_editing_the_document() {
 fn indexed_color_palettes_and_dithers() {
     for palette in ["selective", "perceptual", "adaptive", "web", "uniform", "systemMac", "systemWindows"] {
         for dither in ["none", "diffusion", "pattern", "noise"] {
-            let mut s = session(24, 16, 16, "rgb");
+            let mut s = session(24, 16, 8, "rgb");
             let r = s.execute("image.mode.indexedColor", json!({"palette": palette, "colors": 16, "dither": dither, "forced": "none"})).unwrap();
             let d = doc(&s);
             assert_eq!((d.mode, d.depth), (ColorMode::Indexed, SampleType::U8), "{palette} {dither}");
@@ -229,7 +229,7 @@ fn indexed_color_palettes_and_dithers() {
 
 #[test]
 fn indexed_exact_preserves_profile_and_samples_through_default_rgb() {
-    for depth in [8, 16, 32] {
+    for depth in [8, 32] {
         for profile in ["adobe-rgb-compat", "display-p3", "prophoto-compat", "none"] {
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 1, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
@@ -263,7 +263,7 @@ fn indexed_exact_preserves_profile_and_samples_through_default_rgb() {
 
 #[test]
 fn indexed_matte_blends_edges_without_replacing_clear_pixels() {
-    for depth in [8, 16, 32] {
+    for depth in [8, 32] {
         for (matte, color) in [
             ("black", [0.0, 0.0, 0.0]),
             ("white", [1.0, 1.0, 1.0]),
@@ -305,7 +305,7 @@ fn indexed_matte_blends_edges_without_replacing_clear_pixels() {
 fn indexed_matte_converts_working_rgb_to_document_profile_at_every_depth() {
     use craft_cms::Transform;
 
-    for depth in [8, 16, 32] {
+    for depth in [8, 32] {
         for (matte, color) in [("foreground", [0.0, 1.0, 0.0]), ("background", [1.0, 0.0, 0.0])] {
             for (intent, bpc) in [("relative", false), ("absolute", true)] {
                 let mut s = crate::session();
@@ -335,7 +335,7 @@ fn indexed_matte_converts_working_rgb_to_document_profile_at_every_depth() {
 
 #[test]
 fn indexed_matte_hex_stays_in_document_rgb_coordinates() {
-    for depth in [8, 16, 32] {
+    for depth in [8, 32] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 1, "height": 1, "depth": depth, "background": "transparent"})).unwrap();
         s.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
@@ -514,12 +514,10 @@ fn indexed_exact_transparency_and_sources() {
     // Exact fails on a gradient.
     let mut s = session(64, 64, 8, "rgb");
     assert!(s.execute("image.mode.indexedColor", json!({"palette": "exact"})).is_err());
-    // Gray, CMYK and Lab sources flatten through the composite.
-    for (mode, depth) in [("gray", 8), ("cmyk", 16), ("lab", 16)] {
-        let mut s = session(12, 12, depth, mode);
-        s.execute("image.mode.indexedColor", json!({"colors": 8})).unwrap();
-        assert_eq!(doc(&s).mode, ColorMode::Indexed, "{mode}");
-    }
+    // A Gray source flattens through the composite; CMYK and Lab no longer reach Indexed Color directly (#30414).
+    let mut s = session(12, 12, 8, "gray");
+    s.execute("image.mode.indexedColor", json!({"colors": 8})).unwrap();
+    assert_eq!(doc(&s).mode, ColorMode::Indexed, "gray");
     // Back to RGB drops the table.
     s.execute("image.mode.indexedColor", json!({"colors": 8})).unwrap();
     s.execute("image.mode.rgb", json!({})).unwrap();

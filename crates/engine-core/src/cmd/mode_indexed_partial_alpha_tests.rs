@@ -54,8 +54,8 @@ fn a_pixel_below_half_still_becomes_clear() {
 }
 
 #[test]
-fn a_16_bit_image_keeps_its_soft_alpha() {
-    let s = convert_at_depth(16, [0.8, 0.8], json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true}));
+fn a_32_bit_image_keeps_its_soft_alpha() {
+    let s = convert_at_depth(32, [0.8, 0.8], json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": true}));
     for x in 0..2 {
         assert!((pixel(&s, x)[3] - 0.8).abs() < 0.01, "{:?}", pixel(&s, x));
     }
