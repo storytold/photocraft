@@ -1392,6 +1392,8 @@ mod lock_layers_shortcut_tests;
 #[cfg(test)]
 mod paragraph_styles_delete_confirm_tests;
 #[cfg(test)]
+mod paragraph_styles_multi_select_tests;
+#[cfg(test)]
 mod pencil_field_range_alerts_tests;
 #[cfg(test)]
 mod pencil_smoothing_options_tests;
