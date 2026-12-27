@@ -197,7 +197,7 @@ fn star_drag_previews_the_outline_it_commits() {
 }
 
 /// A click that slips by up to 3 screen pixels makes no frame, whether it ends with a release or Escape; the limit
-/// follows the zoom (#33942).
+/// is the pointer's way on screen (#33942).
 #[test]
 fn a_slipped_click_makes_no_frame() {
     let cases = [
@@ -205,7 +205,7 @@ fn a_slipped_click_makes_no_frame() {
         (1.0, 1.0, false, [5., 4.], true),
         // Long one way only.
         (1.0, 1.0, false, [20., 2.], true),
-        // 3 screen pixels, which round to 2 document pixels, and 8.
+        // 3 screen pixels, whose box rounds to 2 document pixels (4 on screen), and 8.
         (2.0, 1.0, false, [1.5, 1.5], false),
         (4.0, 1.0, false, [2., 2.], true),
         // 3 and 3.5 screen pixels.

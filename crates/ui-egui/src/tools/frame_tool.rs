@@ -210,15 +210,29 @@ pub(crate) struct FrameTool {
     image: Option<ImageMove>,
     content: Option<ContentPress>,
     next_gesture: GestureId,
-    /// Screen (device) pixels per document pixel, along x and y, in the view the frame is drawn in.
-    scale: [f64; 2],
+    /// Where the press that draws a frame went down on screen, until the pointer has moved [`MIN_DRAG`] from it: so
+    /// long the gesture is a click that slipped.
+    slip: Option<egui::Pos2>,
 }
 impl Default for FrameTool {
     fn default() -> Self {
-        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1), scale: [1.0; 2] }
+        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1), slip: None }
     }
 }
+
+/// The shortest drag that makes a frame, in screen (device) pixels along either screen axis. The pointer's way counts,
+/// not the box: the shape drag has rounded that to document pixels, which are large in a magnified view.
+const MIN_DRAG: f32 = 4.0;
+
 impl FrameTool {
+    /// Takes the pointer at `pos`, on a screen of `ppp` device pixels per point.
+    fn moved_to(&mut self, pos: egui::Pos2, ppp: f32) {
+        // A way of 4 pixels may come out a hair shorter in points.
+        if self.slip.is_some_and(|press| (pos - press).abs().max_elem() * ppp >= MIN_DRAG - 0.01) {
+            self.slip = None;
+        }
+    }
+
     #[cfg(test)]
     /// Whether a gesture of the tool runs.
     pub(crate) fn busy(&self) -> bool {
@@ -808,7 +822,7 @@ fn drag_options(f: &FrameToolUi) -> ShapeDragOptions {
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut FrameTool, _response: &ToolHostResponse) {
     for event in state.draw.take_events() {
         let ShapeDragEvent::Draw(EditEvent::Commit { after, .. }) = event else { continue };
-        make_frame(app, after.bounds(), state.scale);
+        make_frame(app, after.bounds());
     }
 }
 
@@ -818,20 +832,9 @@ fn rounded_frame_rect(b: KRect) -> Option<[i64; 4]> {
     (r[2] > r[0] && r[3] > r[1]).then_some(r)
 }
 
-/// The shortest drag that makes a frame, in screen (device) pixels: a drawn box shorter than this both ways is a
-/// click that slipped.
-const MIN_DRAG: f64 = 4.0;
-
-/// Whether the box `b`, drawn at `scale` screen pixels per document pixel, is large enough for a frame. It is the box
-/// before it is rounded: that moves a side by up to a document pixel, several screen pixels in a magnified view.
-fn drawn_on_purpose(b: KRect, scale: [f64; 2]) -> bool {
-    // The box went from the screen to the document and back: a side of 4 pixels may come out a hair shorter.
-    (b.width() * scale[0]).max(b.height() * scale[1]) >= MIN_DRAG - 0.01
-}
-
-/// Makes a frame in the box drawn at `scale`, around the active layer's image when the box overlaps it, and selects it.
-fn make_frame(app: &mut PhotocraftApp, b: KRect, scale: [f64; 2]) {
-    let Some(r) = rounded_frame_rect(b).filter(|_| drawn_on_purpose(b, scale)) else { return };
+/// Makes a frame in the drawn box, around the active layer's image when the box overlaps it, and selects it.
+fn make_frame(app: &mut PhotocraftApp, b: KRect) {
+    let Some(r) = rounded_frame_rect(b) else { return };
     let mut p = shape_params(app, r);
     match content_layer(app, r) {
         Ok(Some(id)) => p["layer"] = json!(id),
@@ -853,14 +856,6 @@ fn make_frame(app: &mut PhotocraftApp, b: KRect, scale: [f64; 2]) {
     }
 }
 
-impl FramePass<'_> {
-    /// Screen (device) pixels per document pixel, along x and y, in the view this pass runs on.
-    fn screen_scale(&self, cx: &ToolContext<'_>) -> [f64; 2] {
-        let Some(space) = cx.space() else { return [self.scope.with_app(|app| f64::from(app.current_zoom())); 2] };
-        [space.view.zoom_x(), space.view.zoom].map(|zoom| zoom * f64::from(space.pixels_per_point))
-    }
-}
-
 impl CanvasTool for FramePass<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(view) = cx.space().map(|space| space.view) else { return ToolAction::Ignored };
@@ -870,6 +865,7 @@ impl CanvasTool for FramePass<'_> {
         match scope.with_app(|app| press_rule(app, at, clicks, reach, &style, mods)) {
             Pressed::Draw => {
                 if self.scope.with_app(|app| app.session.is_enabled("layer.new.frame")) {
+                    self.state.slip = Some(pointer.pos);
                     self.state.draw.press(pointer, cx)
                 } else {
                     // Bitmap and Indexed Color documents make no frame (#13886): no drag, preview or
@@ -902,7 +898,7 @@ impl CanvasTool for FramePass<'_> {
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (scope, time) = (self.scope, cx.time);
-        let Some(view) = cx.space().map(|space| space.view) else { return };
+        let Some((view, ppp)) = cx.space().map(|space| (space.view, space.pixels_per_point)) else { return };
         let at = view.to_doc(pointer.pos);
         if let Some(c) = self.state.content.as_mut() {
             scope.with_app(|app| drag_content(app, c, at, pointer.mods, time));
@@ -919,13 +915,14 @@ impl CanvasTool for FramePass<'_> {
                 scope.with_app(|app| update_preview(app, layer, proposed));
             }
         } else {
+            self.state.moved_to(pointer.pos, ppp);
             self.state.draw.drag(pointer, cx);
         }
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let scope = self.scope;
-        let Some(view) = cx.space().map(|space| space.view) else { return };
+        let Some((view, ppp)) = cx.space().map(|space| (space.view, space.pixels_per_point)) else { return };
         let at = view.to_doc(pointer.pos);
         if let Some(c) = self.state.content.take() {
             scope.with_app(|app| release_content(app, &c, at, pointer.mods));
@@ -953,8 +950,12 @@ impl CanvasTool for FramePass<'_> {
                 }
             });
         } else {
-            self.state.scale = self.screen_scale(cx);
-            self.state.draw.release(pointer, cx);
+            self.state.moved_to(pointer.pos, ppp);
+            if self.state.slip.take().is_some() {
+                self.state.draw.cancel(CancelReason::Dismissed, cx);
+            } else {
+                self.state.draw.release(pointer, cx);
+            }
         }
     }
 
@@ -964,9 +965,9 @@ impl CanvasTool for FramePass<'_> {
         self.state.moving = None;
         self.state.image = None;
         // Escape while a frame is drawn makes it as drawn, as the reference application does (#13866); a drag still
-        // inside the click distance has no shape, and one shorter than `MIN_DRAG` is a slipped click: both make nothing.
-        let drawn = (reason == CancelReason::Escape).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
-        let scale = self.screen_scale(cx);
+        // inside the click distance makes nothing.
+        let slipped = self.state.slip.take().is_some();
+        let drawn = (reason == CancelReason::Escape && !slipped).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
         scope.with_app(|app| {
             app.frame_preview = None;
             app.ui.frame_tool.moving = None;
@@ -974,7 +975,7 @@ impl CanvasTool for FramePass<'_> {
                 cancel_content(app, c, reason, time);
             }
             if let Some(b) = drawn {
-                make_frame(app, b, scale);
+                make_frame(app, b);
             }
         });
         self.state.draw.cancel(reason, cx);
