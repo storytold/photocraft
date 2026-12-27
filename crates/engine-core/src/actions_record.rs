@@ -153,6 +153,7 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         object.remove("target");
     }
+    crate::mode_cmds::forget_bitmap_dialog_seed(id, &mut params);
     // A drop with an artboard active records the board's id, which (like a point on it) means nothing in another document, so
     // the step places as one without a board does.
     if matches!(id, "file.placeEmbedded" | "file.placeLinked")

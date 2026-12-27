@@ -285,8 +285,11 @@ fn preserve_mixed_sizes(app: &mut PhotocraftApp, layer: u64, target: egui::Id, e
     let key = target.with(id);
     match event {
         EditEvent::Begin { .. } => {
+            // At a bare caret the size is for the letters typed next (#34075): no run changes, and the character
+            // handler takes it back.
+            let bare_caret = app.ui.text_edit.as_ref().is_some_and(|ed| ed.caret == ed.anchor);
             let spans = size_spans(app);
-            if spans.len() > 1 {
+            if spans.len() > 1 && !bare_caret {
                 app.ctx().data_mut(|data| data.insert_temp(key, spans));
             }
         }

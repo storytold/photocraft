@@ -208,9 +208,17 @@ impl Session {
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
         }
+        // Bitmap with a seed that is no unsigned 32-bit integer likewise.
+        if id == "image.mode.bitmap" && crate::float_cmds::drops_for(self, id) {
+            crate::mode_cmds::bitmap_seed_refusal(params)?;
+        }
         // Make Selection with a wrong `subpaths` list likewise (#29267).
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
+        }
+        // Copy and Cut of an area that is empty once the floating piece is placed likewise (#29664).
+        if crate::float_cmds::drops_for(self, id) {
+            crate::edit_cmds::empty_area_refusal(self, id, &run_params)?;
         }
         // Edit Smart Filter on a smart object with Lock All likewise (#31333). Not part of its precondition, so the
         // filter's dialog still opens.

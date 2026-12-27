@@ -8,7 +8,7 @@ use super::{
 
 mod clipboard;
 mod commands;
-pub(crate) use commands::{refusal_status, translated_refusal};
+pub(crate) use commands::{empty_area_refusal, refusal_status, translated_refusal};
 #[cfg(not(target_arch = "wasm32"))]
 mod control;
 pub(crate) mod doc_queries;
@@ -418,8 +418,6 @@ impl eframe::App for PhotocraftApp {
         }
         // After a click on a control the open text edit gets the keys back, before this frame's keys (#33033).
         crate::type_tool::return_keyboard(self, ctx);
-        // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084).
-        crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         // Ctrl+Shift+Backspace and Ctrl+Shift+Delete do nothing while text is edited (#28596).
         if self.ui.text_edit.is_some() && !self.dialog_open() {
             crate::type_tool::drop_ctrl_shift_deletes(ctx, raw_input);
@@ -435,6 +433,12 @@ impl eframe::App for PhotocraftApp {
             stylus::StylusFeed::of(ctx).source().set_barrel(input.held || input.pressed);
             self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
         }
+        // The options bar's buttons give the keys back once their popups close, before this frame's keys (#31209). After
+        // the pen's barrel button became a right press: a right click made in the air has no other press event.
+        crate::panels::options_bar::hand_back_popup_focus(self, ctx, raw_input);
+        // The numeric keypad's Enter commits a type edit; the main Enter key types a line break (#15084). After the hand
+        // back, which may have just moved the keys to the editor.
+        crate::type_tool::keypad_enter_commits(self, ctx, raw_input);
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
         let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
         stylus::pen_hold_is_no_right_click(ctx, pen_down);

@@ -466,6 +466,80 @@ fn marquee_bounds(mask: &Surface, canvas: Rect, pixels: Rect, check: &dyn Fn() -
 trait CopyWork: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static {}
 impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWork for F {}
 
+/// Copy's and Cut's refusal of a selection that holds only transparent pixels of the active pixel
+/// layer (#29664). The shell shows it as an alert.
+pub const EMPTY_AREA_COPY: &str = "Copy found no pixels: the selected area is empty.";
+pub const EMPTY_AREA_CUT: &str = "Cut found no pixels: the selected area is empty.";
+
+/// Whether `mask` selects, however faintly, a pixel of `src` that is not fully transparent. A
+/// transparent pixel can still store a colour, so the copied clip's bounds don't tell. A layer
+/// without alpha has no transparent pixels. A Multichannel layer has an RGB surface, so its callers
+/// leave that document mode out.
+fn selects_visible_pixel(src: &Surface, mask: &Surface, canvas: Rect, check: &dyn Fn() -> Result<()>) -> Result<bool> {
+    let fmt = src.format();
+    if !fmt.alpha {
+        return Ok(true);
+    }
+    let area = mask.content_bounds().intersect(&canvas);
+    let (n, mask_n) = (fmt.channels().max(1), mask.format().channels().max(1));
+    for tc in area.tiles() {
+        check()?;
+        let tr = tc.rect().intersect(&area);
+        if src.default_is_clear() && !src.has_tiles_in(tr) {
+            continue;
+        }
+        let pixels = crate::allocation::read_region(src, tr, "copying pixels")?;
+        let cover = crate::allocation::read_region(mask, tr, "copying pixels")?;
+        let visible = |(pixel, cover): (&[f32], &[f32])| pixel.last().is_some_and(|a| *a > 0.0) && cover.first().is_some_and(|c| *c > 0.0);
+        if pixels.chunks_exact(n).zip(cover.chunks_exact(mask_n)).any(visible) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The refusal Copy or Cut `id` gives for an area that holds only transparent pixels of the active
+/// pixel layer, judged before dispatch drops a floating selection: the pixels and selection as they
+/// are once the piece is placed ([`crate::float_cmds::displayed`], [`crate::float_cmds::selection_after_drop`]).
+/// A refused command leaves the piece floating, with no History step and the selection where it was.
+/// Without a floating piece, or for a target other than the layer's pixels (a mask, channel or
+/// colour channel), the command's own check decides.
+pub(crate) fn empty_area_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let message = match id {
+        "edit.copy" => EMPTY_AREA_COPY,
+        "edit.cut" => EMPTY_AREA_CUT,
+        _ => return Ok(()),
+    };
+    let Some(st) = s.active() else { return Ok(()) };
+    // A Multichannel document's samples are inks: it keeps the command's own check.
+    if crate::float_cmds::floating(st).is_none()
+        || st.doc.mode == ColorMode::Multichannel
+        || crate::commands::is_mask_target(p)
+        || crate::channel_cmds::is_channel_target(p)
+    {
+        return Ok(());
+    }
+    // A call that names its target (`"pixels"` too) copies it whatever the Channels panel targets; only a
+    // call that names none follows the panel.
+    if p.get("target").is_none()
+        && !matches!(
+            st.channel_view.target,
+            crate::channel_cmds::ChannelTarget::Composite | crate::channel_cmds::ChannelTarget::LayerMask | crate::channel_cmds::ChannelTarget::VectorMask
+        )
+    {
+        return Ok(());
+    }
+    if !matches!(crate::color_channels::clip_colors(s, p), Ok(None)) {
+        return Ok(());
+    }
+    let Some(doc) = crate::float_cmds::displayed(st, (0, 0)) else { return Ok(()) };
+    let Some(mask) = crate::float_cmds::selection_after_drop(st) else { return Ok(()) };
+    let Some(layer) = st.active_layer.and_then(|l| doc.layer(l)) else { return Ok(()) };
+    let LayerContent::Raster(_) = &layer.content else { return Ok(()) };
+    let Some(surface) = layer.surface() else { return Ok(()) };
+    if selects_visible_pixel(surface, &mask, doc.bounds(), &|| Ok(()))? { Ok(()) } else { Err(EngineError::Other(message.into())) }
+}
+
 /// Everything [`copy`] needs from the session, checked now; the returned work reads the pixels
 /// and builds the clip, on any thread.
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
@@ -476,6 +550,13 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
     let canvas = d.doc.bounds();
     let selection = d.doc.selection.clone();
     let raster = merged || matches!(d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    // Copy Merged, a copy without a selection and other kinds of layers keep the general message.
+    // A Multichannel document's samples are inks: it keeps that message too.
+    let empty_area = (raster && !merged && selection.is_some() && d.doc.mode != ColorMode::Multichannel).then_some(if what == "Cut" {
+        EMPTY_AREA_CUT
+    } else {
+        EMPTY_AREA_COPY
+    });
     let (resolution, doc_id) = (d.doc.resolution_dpi, d.doc.id);
     let (source, layers, pick) = if merged {
         let boards = d.doc.artboards().into_iter().map(|(id, _, b)| (id, b.rect)).collect();
@@ -517,7 +598,14 @@ fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl Copy
                 check()?;
                 lift_checked(&flat, selection.as_ref(), canvas, check)?
             }
-            CopySource::Layer(surf) => Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? },
+            CopySource::Layer(surf) => {
+                if let (Some(refusal), Some(mask)) = (empty_area, &selection)
+                    && !selects_visible_pixel(&surf, mask, canvas, check)?
+                {
+                    return Err(EngineError::Other(refusal.into()));
+                }
+                Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? }
+            }
             CopySource::Shown(shown) => {
                 let flat = merged_surface(&shown, what)?;
                 check()?;
