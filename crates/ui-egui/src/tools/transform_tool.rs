@@ -759,3 +759,6 @@ mod bar_mode_key_tests;
 
 #[cfg(test)]
 mod warp_split_escape_tests;
+
+#[cfg(test)]
+mod image_rotation_tests;
