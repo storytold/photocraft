@@ -1,10 +1,10 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
     AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ColumnUnit, ControlColor,
-    ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, HighlightColor, Interpolation, LineStyle, LinuxDisplayServer, LogDestination,
-    LogDetail, OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PresetResolutionUnit, PressureCurve, QuickExportFormat,
-    RawColorSpace, RawDemosaic, RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine,
-    TransformationValues, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
+    CredentialsDocuments, ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, HighlightColor, HudColorPicker, Interpolation, LineStyle,
+    LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PresetResolutionUnit,
+    PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint,
+    TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -15,7 +15,7 @@ pub const SECTIONS: [(&str, &str); 19] = [
     ("workspace", "Workspace"),
     ("notifications", "Notifications"),
     ("tools", "Tools"),
-    ("historyLog", "History Log"),
+    ("historyLog", "History & Content Credentials"),
     ("fileHandling", "File Handling"),
     ("export", "Export"),
     ("performance", "Performance"),
@@ -61,8 +61,9 @@ pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance
 
 /// Preferences that only do something on Windows; the dialog doesn't show them elsewhere. They still
 /// load, save and round-trip on every platform. The system Color Picker is the Windows colour dialog:
-/// macOS, Linux and the web build have none, so choosing it there would silently keep the app's own.
-pub const WINDOWS_ONLY: &[&str] = &["general.colorPicker"];
+/// macOS, Linux and the web build have none, so choosing it there would silently keep the app's own. The menu
+/// alignment Align UI according to OS settings follows (#26021) is a Windows setting too.
+pub const WINDOWS_ONLY: &[&str] = &["general.colorPicker", "workspace.alignUiToOsSettings"];
 
 pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
@@ -135,6 +136,7 @@ pub fn gpu_adapter_matches(name: &str, wanted: &str) -> bool {
 pub fn choices(path: &str) -> Option<&'static [&'static str]> {
     Some(match path {
         "general.colorPicker" => ColorPicker::NAMES,
+        "general.hudColorPicker" => HudColorPicker::NAMES,
         "general.imageInterpolation" => Interpolation::NAMES,
         "interface.appearanceMode" => AppearanceMode::NAMES,
         "interface.density" => UiDensity::NAMES,
@@ -142,12 +144,15 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "interface.canvasColor" | "interface.fullScreenWithMenusCanvasColor" | "interface.fullScreenCanvasColor" | "interface.artboardsCanvasColor" => {
             CanvasColor::NAMES
         }
-        "interface.canvasBorder" => CanvasBorder::NAMES,
+        "interface.canvasBorder" | "interface.fullScreenWithMenusCanvasBorder" | "interface.fullScreenCanvasBorder" | "interface.artboardsCanvasBorder" => {
+            CanvasBorder::NAMES
+        }
         "interface.uiScale" => UiScale::NAMES,
         "interface.uiFontSize" => UiFontSize::NAMES,
         "performance.cacheTileSize" => CacheTileSize::NAMES,
         "historyLog.destination" => LogDestination::NAMES,
         "historyLog.detail" => LogDetail::NAMES,
+        "historyLog.contentCredentials.document" => CredentialsDocuments::NAMES,
         "fileHandling.imagePreviews" | "fileHandling.maximizePsdCompatibility" => Ask::NAMES,
         "export.quickExportFormat" => QuickExportFormat::NAMES,
         "export.quickExportLocation" => ExportLocation::NAMES,

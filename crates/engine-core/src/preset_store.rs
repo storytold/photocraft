@@ -28,6 +28,12 @@
 //! ([`MAX_GROUP_BYTES`], [`MAX_TIP_BYTES`], [`MAX_STORE_BYTES`]); corrupt or oversized files are
 //! skipped with a warning and left on disk, never a panic.
 //!
+//! A group file is read into typed structs and written back from them, so a build that does not know a
+//! field of a preset's captures (the Pattern Stamp pattern, the Eraser's Brush or Pencil mode) reads the
+//! group, since the format version is unchanged, and drops that field the next time it rewrites the
+//! group, for every preset in it, not only the one edited. The brushes stay; the stored pattern and mode
+//! do not come back when a newer build opens the group again, and the preset has to be saved again.
+//!
 //! A [`Session`] has no store by default, so headless CLI/MCP sessions and tests never write.
 //! The desktop app opens the store on a background thread ([`open`]) and attaches it with
 //! [`PresetStoreExt::attach_preset_store`](crate::preset_store::PresetStoreExt::attach_preset_store) once loaded, so the first frame never waits for it. The web

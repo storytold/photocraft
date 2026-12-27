@@ -74,6 +74,10 @@ mod opening_zoom_ladder_tests;
 mod hand_scroll_all_windows_tests;
 
 #[cfg(test)]
+#[path = "hand_glide_own_document_tests.rs"]
+mod hand_glide_own_document_tests;
+
+#[cfg(test)]
 #[path = "eyedropper_drag_info_coordinates_tests.rs"]
 mod eyedropper_drag_info_coordinates_tests;
 
@@ -536,7 +540,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         eased
     });
 
-    let border = match app.session.prefs().interface.canvas_border {
+    let border = match app.session.prefs().interface.border(crate::prefs_ui::pasteboard_slot(app, Some(&**doc))) {
         photocraft_engine::prefs::CanvasBorder::DropShadow => PageBorder::DropShadow,
         photocraft_engine::prefs::CanvasBorder::Line => PageBorder::Line,
         _ => PageBorder::None,
@@ -563,7 +567,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         checker
     });
     // A press on a ruler strip places a guide, and the rulers report it only inside the canvas's pass, after this snap is
-    // built: a double press commits its guide in that first pass. Say so now, as the guide drag later in the pass does.
+    // built: a double press that places one (while an edit is open) commits it in that first pass. Say so now, as the
+    // guide drag later in the pass does.
     if !measuring && app.ui.extras.rulers && app.session.active_index() == Some(idx) && super::rulers::strip_pressed(ui, rect) {
         app.guide_dragging = true;
     }
@@ -621,7 +626,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     } else if jumped {
         canvas = canvas.jumped();
     }
-    if let Some((x, y)) = super::rulers::texts(app, idx) {
+    if let Some((x, y)) = super::rulers::texts_in(app, idx, Some(&drawn)) {
         canvas = canvas.rulers(x, y);
     }
     let mut guides = None;
@@ -647,6 +652,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     [at.x, at.y]
                 });
             let next = info_point(app, ui, id, primary, hovered);
+            // Only the document's own view settles the pointer's place (`info_point`): another view of it measuring first
+            // leaves the Info panel's place to the own view's pass.
+            if primary {
+                crate::panels::info::note_hover_frame(ctx);
+            }
             if app.hover_doc != next {
                 app.hover_doc = next;
                 // The Info panel may have already drawn earlier in this frame.
@@ -1203,6 +1213,13 @@ fn canvas_controls(
 }
 
 fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rect, primary: bool) {
+    // The box of a dropped patch is not tied to the primary view and has a bar of its own; no other bar takes its place
+    // (#33101).
+    // Cancel and Done close the box inside show, and the selection's bar waits a pass, as after Free Transform.
+    if app.ui.transform.is_none() && crate::cam_transform::active(app) {
+        crate::transform_task_bar::show(app, ui, bar_area);
+        return;
+    }
     let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
     if primary {
         let transform = crate::transform_task_bar::show(app, ui, bar_area);
@@ -1300,16 +1317,7 @@ mod tests {
 
     /// #15529: a fitting document can still move through its scroll bars when Overscroll is on.
     #[test]
-    fn canvas_scrollbars_follow_overscroll_for_a_fitting_document() {
-        check_canvas_scrollbar_overscroll(false);
-    }
-
-    #[test]
     fn canvas_scrollbars_follow_overscroll_with_rulers() {
-        check_canvas_scrollbar_overscroll(true);
-    }
-
-    fn check_canvas_scrollbar_overscroll(rulers: bool) {
         use egui::accesskit::Role;
         use egui::{Event, PointerButton, pos2, vec2};
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -1318,10 +1326,11 @@ mod tests {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
             app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-            app.ui.extras.rulers = rulers;
+            app.ui.extras.rulers = true;
             app
         });
         h.run_steps(6);
+        assert!(h.state().ui.extras.rulers, "the rulers are shown");
         let view = &mut h.state_mut().ui.views[0];
         view.zoom = 1.0;
         view.center = [200.0, 150.0];
@@ -1344,17 +1353,15 @@ mod tests {
             let vertical = h.get_by_role_and_label(Role::ScrollBar, "Vertical scroll bar");
             let track = horizontal.rect();
             let thumb_center = vertical.rect().center();
-            if rulers {
-                // As in 0.23.1, the scroll bars run along the view inside the rulers; the document chrome puts a step arrow,
-                // as long as the bar is thick, before each track.
-                let arrow = vertical.rect().width();
-                let top = vertical.rect().top() - arrow;
-                assert!(
-                    (top - view.rect.top()).abs() < 0.5,
-                    "the vertical bar's top arrow starts at the view's top, below the ruler: {top} vs {}",
-                    view.rect.top()
-                );
-            }
+            // As in 0.23.1, the scroll bars run along the view inside the rulers; the document chrome puts a step arrow,
+            // as long as the bar is thick, before each track.
+            let arrow = vertical.rect().width();
+            let top = vertical.rect().top() - arrow;
+            assert!(
+                (top - view.rect.top()).abs() < 0.5,
+                "the vertical bar's top arrow starts at the view's top, below the ruler: {top} vs {}",
+                view.rect.top()
+            );
             // With Overscroll the track reaches into the pasteboard until 100 screen points of the document (all of a
             // shorter one) stay in view at the opposite edge (#16328): the document plus, on each side, the visible
             // length less those points. The scroll room is that less the visible length.

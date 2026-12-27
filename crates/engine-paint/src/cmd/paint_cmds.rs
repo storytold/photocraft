@@ -98,6 +98,20 @@ fn indexed_fill_color(doc: &photocraft_doc::Document, p: &Value, c: [f32; 4]) ->
     Some([r, g, b, 1.0])
 }
 
+/// Refuses a click the document's colour mode can't take, before it settles a floating selection
+/// (#26993): any in Bitmap, and Clear on the pixels in Indexed Color.
+pub(crate) fn bucket_mode_refusal(s: &Session, p: &Value) -> Result<()> {
+    let clears_pixels =
+        || crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && matches!(fill_mode(p, "paint.bucket", true), Ok(FillMode::Clear));
+    match s.active().map(|st| st.doc.mode) {
+        Some(ColorMode::Bitmap) => Err(EngineError::Other(BITMAP_REFUSAL.into())),
+        Some(ColorMode::Indexed) if clears_pixels() => {
+            Err(EngineError::Other("Paint Bucket Clear is unavailable in Indexed Color. Convert the image to RGB Color to clear pixels.".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let c = color(p.get("color"), fg);
@@ -105,17 +119,8 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let (tol, contiguous, aa) = (f(p, "tolerance", 32.0), b(p, "contiguous", true), b(p, "antiAlias", true));
     let opacity = opacity(p, "paint.bucket")?;
     let mode = fill_mode(p, "paint.bucket", true)?;
-    if mode == FillMode::Clear
-        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
-        && s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed)
-    {
-        return Err(EngineError::Other("Paint Bucket Clear is unavailable in Indexed Color. Convert the image to RGB Color to clear pixels.".into()));
-    }
+    bucket_mode_refusal(s, p)?;
     let all = b(p, "sampleAllLayers", false) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
-    // Before the region, the target and the document copy: a Bitmap click changes nothing.
-    if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
-        return Err(EngineError::Other(BITMAP_REFUSAL.into()));
-    }
     // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
     let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     // An Indexed Color fill writes one colour-table entry over the whole region, so it never adds
@@ -153,8 +158,8 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         // measured for RGB/8 with Anti-alias off into a layer whose transparency is not locked.
         // RGB/16 takes its single-layer rule too, which reads a candidate's stored alpha where the
         // seed's is an exact 8-bit step, so its composite is sampled with those alphas. Anti-alias
-        // on, a transparency-locked target, and the other modes and depths keep the Magic Wand's
-        // rule.
+        // on, a transparency-locked target, and the other modes and depths keep
+        // `wand_region`'s per-channel rule.
         let rgb = |depth| s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == depth);
         // A `layer` that does not resolve reads as unlocked here and fails the command where it did.
         let locked = crate::commands::layer_param(s, p).is_ok_and(|id| s.active().is_some_and(|d| d.doc.effective_locks(id).transparency));
@@ -255,16 +260,29 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "filled": filled }))
 }
 
-/// Outline Fill (#13506): fills the polygon `points` (document pixels, even-odd, as the Lasso
+/// The points form takes no `historyName`: only the `path` form names its step. Checked as the command is admitted too,
+/// so a refused request leaves a floating selection floating.
+pub(crate) fn points_history_name_refusal(p: &Value) -> Result<()> {
+    if p.get("historyName").is_some_and(|v| !v.is_null()) {
+        return Err(EngineError::BadParams { cmd: "paint.outlineFill".into(), msg: "`historyName` goes only with `path`".into() });
+    }
+    Ok(())
+}
+
+/// Outline Fill (#13506): fills the polygon `points` (document pixels, by winding, as the Lasso
 /// selects it) with the foreground colour on the target, as one history step, without making
 /// or changing a selection. The active selection still clips the fill, as it clips the Paint
 /// Bucket's. `erase` clears the enclosed area instead. `source: "average"` fills with the average
 /// colour of what `sampleLayer` shows inside the outline (default: the layer being filled).
 /// `style` strokes the outline (`strokeWidth`, `strokeLocation`, as Edit › Stroke) instead of or
-/// after filling it, `feather` softens both, and `newLayer` paints on a new layer above the
+/// after filling it (along the edge of the area it fills), `feather` softens both, and `newLayer` paints on a new layer above the
 /// target, which becomes active, in the same history step.
 fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.outlineFill";
+    if p.get("path").is_some_and(|v| !v.is_null()) {
+        return path_shape_fill(s, p);
+    }
+    points_history_name_refusal(p)?;
     let bad = |msg: &str| EngineError::BadParams { cmd: CMD.into(), msg: msg.into() };
     // A malformed entry refuses the outline rather than dropping out of it.
     let pair = |q: &Value| match q.as_array().map(Vec::as_slice) {
@@ -446,6 +464,123 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The History steps a shape tool's drag into a mask or channel takes, one per tool.
+const SHAPE_TOOL_STEPS: [&str; 7] = ["Rectangle Tool", "Ellipse Tool", "Triangle Tool", "Polygon Tool", "Star Tool", "Line Tool", "Custom Shape Tool"];
+
+/// The `path` form of `paint.outlineFill`, what a shape tool draws with while the Quick Mask or an alpha channel is
+/// edited (#33437): fills the area of a vector path, its holes left out, on the target as one History step named
+/// `historyName`. The selection clips the fill. On a mask or channel the colour paints as the grey the Pencil gives it.
+fn path_shape_fill(s: &mut Session, p: &Value) -> Result<Value> {
+    let PathShape { step, shape, window, layer } = path_shape_plan(s, p)?;
+    // The plan checked the colour is finite.
+    let c = color(p.get("color"), s.tools.foreground);
+    // A mask or channel holds the colour's grey, so inks matter on a layer's pixels only.
+    let on_pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    let inks = if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0) } else { s.tools.matching_cmyk([c[0], c[1], c[2]]) };
+    let inks = inks.filter(|_| on_pixels && c[3] >= 1.0);
+    let c = crate::brush_cmds::pencil_gray_on_target(s, p).map_or(c, |gray| gray.apply(c));
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let hard = !b(p, "antiAlias", true);
+    let level = |v: f32| if hard { if v >= 0.5 { 255 } else { 0 } } else { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    let mask: Vec<u8> = if window.is_empty() { Vec::new() } else { shape.render(window).into_iter().map(level).collect() };
+    let region = Region { bbox: window, mask };
+    let selection = doc.selection.clone();
+    // As for a drawn outline: covering no canvas pixel, or none the selection takes in, adds no History step.
+    if c[3] <= 0.0 || region.mask.iter().all(|&v| v == 0) || selection.as_ref().is_some_and(|m| !overlaps(&region, m)) {
+        crate::channel_cmds::target_surface(&mut (**doc).clone(), layer, p)?;
+        return Ok(json!({ "filled": false }));
+    }
+    let doc_mode = Some(doc.mode);
+    photocraft_algo::paint::in_document_mode(doc_mode, || {
+        s.edit(step, |doc, _| {
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+            let mode = FillMode::Blend(photocraft_color::BlendMode::Normal);
+            bucket_fill_region_inks(surf, &region, 1.0, selection.as_ref(), lock, |_, _| c, inks, mode);
+            surf.prune();
+            Ok(())
+        })
+    })?;
+    Ok(json!({ "filled": true }))
+}
+
+/// What the `path` form of `paint.outlineFill` fills: the History step, the path's rasterizer, the window it covers
+/// on the canvas and the layer it works on.
+struct PathShape {
+    step: &'static str,
+    shape: photocraft_vector::Rasterizer,
+    window: Rect,
+    layer: Option<photocraft_doc::LayerId>,
+}
+
+/// Everything the `path` form refuses without painting, in the order the fill reaches it, short of rendering. The
+/// dispatcher runs it as the command is admitted ([`path_shape_refusal`]) so a refused fill leaves a floating selection
+/// floating, and the fill runs it again before it paints.
+fn path_shape_plan(s: &Session, p: &Value) -> Result<PathShape> {
+    const CMD: &str = "paint.outlineFill";
+    // `coalesce` is every command's: the dispatcher reads it.
+    const TAKES: [&str; 7] = ["path", "antiAlias", "color", "historyName", "layer", "target", "coalesce"];
+    let bad = |msg: String| EngineError::BadParams { cmd: CMD.into(), msg };
+    let set = |(k, v): (&String, &Value)| (!v.is_null() && !k.starts_with("__") && !TAKES.contains(&k.as_str())).then(|| k.clone());
+    if let Some(key) = p.as_object().and_then(|o| o.iter().find_map(set)) {
+        return Err(bad(format!("`{key}` does not go with `path`")));
+    }
+    let step = match p.get("historyName") {
+        None | Some(Value::Null) => "Outline Fill",
+        Some(v) => SHAPE_TOOL_STEPS
+            .into_iter()
+            .find(|name| v.as_str() == Some(name))
+            .ok_or_else(|| bad(format!("`historyName` must be one of \"{}\"", SHAPE_TOOL_STEPS.join("\", \""))))?,
+    };
+    let path = crate::vector_cmds::parse_path(p.get("path").unwrap_or(&Value::Null)).map_err(&bad)?;
+    photocraft_vector::flatten::validate_shape(&path, None).map_err(|e| bad(e.into()))?;
+    outline_fill_mode_refusal(s, p)?;
+    if color(p.get("color"), s.tools.foreground).iter().any(|v| !v.is_finite()) {
+        return Err(bad("`color` must be finite".into()));
+    }
+    let layer =
+        if p.get("layer").is_some_and(|v| !v.is_null()) { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    // The target must exist before a floating selection drops, as `target_surface` will find it when the fill paints.
+    match crate::channel_cmds::target_of(p) {
+        crate::channel_cmds::Target::Alpha(i) if i >= doc.channels.len() => {
+            return Err(EngineError::Other(format!("no alpha channel {i} (document has {})", doc.channels.len())));
+        }
+        crate::channel_cmds::Target::QuickMask if doc.quick_mask.is_none() => return Err(EngineError::Other("not in Quick Mask mode".into())),
+        crate::channel_cmds::Target::Alpha(_) | crate::channel_cmds::Target::QuickMask => {}
+        _ => {
+            let id = layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
+            // What `paint_surface` refuses for the layer, in its order, without mutating the document.
+            if crate::commands::is_mask_target(p) {
+                crate::commands::check_all_unlocked(doc, id)?;
+            } else {
+                crate::commands::check_pixels_unlocked(doc, id)?;
+            }
+            let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            match crate::channel_cmds::target_of(p) {
+                crate::channel_cmds::Target::FilterMask => photocraft_engine_core::smart_cmds::filter_mask_paintable(l).map_err(EngineError::Other)?,
+                crate::channel_cmds::Target::Mask if l.mask.is_none() => return Err(EngineError::Other("layer has no mask".into())),
+                crate::channel_cmds::Target::Mask => {}
+                _ if l.generative.is_some() => return Err(EngineError::Other(photocraft_engine_core::generative_cmds::PAINT_REFUSAL.into())),
+                _ if l.surface().is_none() => return Err(EngineError::Other("not a pixel layer".into())),
+                _ => {}
+            }
+        }
+    }
+    let shape = photocraft_vector::fill_rasterizer(&path, photocraft_vector::DEFAULT_TOLERANCE);
+    // An inverted path has no bounds of its own: it covers the canvas around its outline.
+    let canvas = doc.bounds();
+    let window = if shape.is_inverted() { canvas } else { shape.pixel_bounds().unwrap_or(Rect::EMPTY).intersect(&canvas) };
+    // The float coverage and the mask made of it.
+    crate::allocation::check_dense(window, 5, step)?;
+    Ok(PathShape { step, shape, window, layer })
+}
+
+/// [`path_shape_plan`] for the `path` form of `paint.outlineFill`, as the command is admitted, before a floating
+/// selection drops. Only for params that have a `path`.
+pub(crate) fn path_shape_refusal(s: &Session, p: &Value) -> Result<()> {
+    path_shape_plan(s, p).map(drop)
+}
+
 /// Where the outline's stroke lies, as Edit › Stroke's Location.
 #[derive(Clone, Copy)]
 enum StrokeAt {
@@ -473,7 +608,7 @@ fn outline_masks(
         return (None, None);
     }
     let (w, h) = (window.width() as usize, window.height() as usize);
-    let cov = sel::polygon(pts, window, anti_alias);
+    let cov = sel::lasso_window(pts, window, window, anti_alias);
     let soften = |m: Vec<f32>| if feather > 0.0 { sel::feather(&m, w, h, feather) } else { m };
     let crop = |m: Vec<f32>| {
         let mask: Vec<u8> = (area.y0..area.y1)
@@ -585,7 +720,7 @@ fn outline_region(pts: &[(f32, f32)], canvas: Rect, anti_alias: bool) -> Option<
     if window.is_empty() {
         return None;
     }
-    let coverage = photocraft_algo::selection::polygon_window(pts, canvas, window, anti_alias);
+    let coverage = photocraft_algo::selection::lasso_window(pts, canvas, window, anti_alias);
     let mask: Vec<u8> = coverage.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
     mask.iter().any(|&v| v > 0).then_some(Region { bbox: window, mask })
 }
@@ -689,7 +824,13 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let classic_tool = p.get("classic") != Some(&Value::Bool(false));
     // The mask's levels are converted on the colour stops alone, before the opacity stops join
     // them: the conversion is not linear, so converting the in-between stops would bend the ramp.
-    let convert = |cs: gradients::Stops| if rgb32_mask { rgb32_mask_convert_stops(s, cs, classic_tool) } else { cs };
+    // So are the tones an 8- or 16-bit Grayscale document paints its colours with, Edit > Fill's (#32934), except for
+    // the methods that blend in RGB: those convert the finished ramp.
+    let method_param = p.get("method");
+    let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
+    let tones = GrayTones::new(s, target);
+    let convert =
+        |cs: gradients::Stops| if rgb32_mask { rgb32_mask_convert_stops(s, cs, classic_tool) } else { GrayTones::pre_stops(tones.as_ref(), method, cs) };
     // A preset (`gradient`), explicit `stops`, or the current gradient (Gradients panel); the
     // legacy `colors` list spaces its colours evenly. Explicit `transparency` applies to all.
     let stops: Vec<(f32, [f32; 4])> = match gradients::tool_fill_stops(s, p)? {
@@ -718,14 +859,13 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // Photoshop's interpolation (`method`, with `smoothness` 0..=100, default 100) baked into dense
     // stops, as for Gradient Overlay: Photoshop 27.11's Classic black → white is 0.037 at t = 1/16
     // where straight stops give 0.0625.
-    let method_param = p.get("method");
-    let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
     // An 8- or 16-bit layer mask of an RGB document takes its colours as working-gray levels (#17547, #17548).
     let mask_grey = MaskGrey::new(s, target, method, classic_tool);
     let stops = MaskGrey::pre_stops(mask_grey.as_ref(), stops);
     let mask_ramp = MaskGrey::is_ramp(mask_grey.as_ref());
-    // An 8- or 16-bit Grayscale document blends the Classic gradient in its Gray channel (#17542).
-    let (gray_channel, mut stops) = gray_channel_stops(s, classic_tool, target, mode, stops);
+    // Colours left here blend in RGB and take their tones after the bake; grays have theirs already.
+    let tones = GrayTones::left_for(tones, &stops);
+    let (gray_channel, mut stops) = gray_channel_stops(s, classic_tool && tones.is_none(), target, mode, stops);
     // Measured Classic Gradient tool on a Normal 32-bit Grayscale mask (#18672). Gradient mode
     // and non-Normal blends were not measured and keep today's Rec. 601 path.
     let gray32_mask_linear = target == crate::channel_cmds::Target::Mask
@@ -839,6 +979,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The method's RGB ramp, each colour stored as its working gray (#17547).
     let stops = MaskGrey::post_stops(mask_grey.as_ref(), stops);
+    let stops = GrayTones::stops(tones.as_ref(), stops);
     // Flat / straight stops only — Classic already matches RGB32 display-referred levels.
     let stops = if gray32_mask_linear && bake_method.is_none() { gray32_mask_flat_stops(s, p, fg, bg)? } else { stops };
     let stops = match (linear_light, method) {
@@ -1171,19 +1312,49 @@ fn rgb32_mask_dot_gain(s: &Session, rgb: [f32; 3]) -> Option<f32> {
     out[0].is_finite().then_some(out[0].clamp(0.0, 1.0))
 }
 
+/// The gray an 8- or 16-bit Grayscale document paints a gradient's colours with on a layer's pixels: Edit > Fill's
+/// ([`crate::color_cmds::swatch_in_doc`]), not the luma an RGB pixel is stored with (#32934). `None` for other targets
+/// and documents, 32-bit Grayscale included (not measured).
+struct GrayTones(crate::color_cmds::SwatchGray);
+
+impl GrayTones {
+    fn new(s: &Session, target: crate::channel_cmds::Target) -> Option<Self> {
+        let gray = target == crate::channel_cmds::Target::Pixels
+            && s.active().is_some_and(|st| st.doc.mode == ColorMode::Grayscale && matches!(st.doc.depth, SampleType::U8 | SampleType::U16));
+        if gray { crate::color_cmds::SwatchGray::of(s).map(Self) } else { None }
+    }
+
+    /// `stops` before the method's bake: as their grays, except for the methods that blend colours in RGB.
+    fn pre_stops(tones: Option<&Self>, method: Option<photocraft_io::GradientMethod>, stops: gradients::Stops) -> gradients::Stops {
+        use photocraft_io::GradientMethod as M;
+        if matches!(method, Some(M::Smooth | M::Perceptual | M::Linear)) { stops } else { Self::stops(tones, stops) }
+    }
+
+    /// The tones a ramp of `stops` still has to take after its bake: `None` when they are all gray.
+    fn left_for(tones: Option<Self>, stops: &[(f32, [f32; 4])]) -> Option<Self> {
+        tones.filter(|_| !stops.iter().all(|(_, c)| is_gray(*c)))
+    }
+
+    /// Each colour as its gray; a gray keeps its level.
+    fn stops(tones: Option<&Self>, stops: gradients::Stops) -> gradients::Stops {
+        let Some(Self(gray)) = tones else { return stops };
+        stops.into_iter().map(|(t, c)| (t, if is_gray(c) { c } else { gray.convert(c).unwrap_or(c) })).collect()
+    }
+}
+
+fn is_gray(c: [f32; 4]) -> bool {
+    c[0] == c[1] && c[1] == c[2]
+}
+
 /// Whether `paint.gradient` blends a Classic gradient (`classic`) in the Gray channel (#17542), with `stops` as grey
-/// levels then (`rgb_to_gray`, as the document converts a painted colour) and unchanged otherwise. The stops become
-/// grey levels first, so red to blue runs evenly between the two converted greys instead of dipping through the RGB blend, and
-/// the method interpolates the greys as it does an RGB document's neutral ramps. Measured for opaque stops in
-/// Normal mode on an 8- or 16-bit Grayscale document's pixels; stops with transparency and other modes keep the
-/// RGB blend. So does CMYK, except for the Classic method ([`classic_ink_stops`]).
-fn gray_channel_stops(
-    s: &Session,
-    classic: bool,
-    target: crate::channel_cmds::Target,
-    mode: FillMode,
-    stops: Vec<(f32, [f32; 4])>,
-) -> (bool, Vec<(f32, [f32; 4])>) {
+/// levels then. Measured for opaque stops in Normal mode on an 8- or 16-bit Grayscale document's pixels.
+///
+/// Gray stops do, and colours with the Classic method (or none, and Stripes), whose tones are blended ([`GrayTones`]).
+/// Smooth, Perceptual and Linear blend colours in RGB instead, and each colour of the ramp gets its tone afterwards:
+/// red to blue gives the reference application's 129 … 105 … 71 that way, where blending the two tones gives 99 in the
+/// middle (#32934). CMYK keeps the RGB blend (its measured ramp has Y and K at 0 from the middle on), except for the
+/// Classic method ([`classic_ink_stops`]).
+fn gray_channel_stops(s: &Session, classic: bool, target: crate::channel_cmds::Target, mode: FillMode, stops: gradients::Stops) -> (bool, gradients::Stops) {
     let gray = classic
         && target == crate::channel_cmds::Target::Pixels
         && mode == FillMode::Blend(photocraft_color::BlendMode::Normal)
@@ -1192,6 +1363,8 @@ fn gray_channel_stops(
     if !gray {
         return (false, stops);
     }
+    // With another gray profile, which has no measured tones, colours blend here in every method, as the luma the
+    // document stores an RGB pixel with.
     let grey = |(t, c): (f32, [f32; 4])| {
         let g = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]);
         (t, [g, g, g, c[3]])
@@ -1505,7 +1678,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Outline Fill",
             menu: &[],
             shortcut: None,
-            params: r##"{"points":[[x,y],…] (document px, at least 3; the outline closes back to the first),"erase":bool=false (clears the enclosed area),"antiAlias":bool=true,"color":"#rrggbb"=foreground,"opacity":1..100=100,"mode":"normal|multiply|…|behind (fills only transparency)|clear (erases the enclosed area)"="normal","source":"foreground"|"average" (the mean colour inside the outline)="foreground","sampleLayer":"current"|"all"|…="current" (what Average reads),"style":"fill"|"stroke"|"fillStroke"="fill","strokeWidth":1..250=3,"strokeLocation":"inside"|"center"|"outside"="center","strokeColor":"#rrggbb"=the fill colour (Stroke) or background (Fill & Stroke),"feather":0..250 px=0,"newLayer":bool=false (paints a new layer above, made active; not with clear),"layer":id?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            params: r##"{"points":[[x,y],…] (document px, at least 3; the outline closes back to the first),"path":{…}? (instead of points: fills a vector path as shape.create takes it, its holes left out; goes only with antiAlias, color, layer, target and historyName),"historyName":"Rectangle Tool|Ellipse Tool|Triangle Tool|Polygon Tool|Star Tool|Line Tool|Custom Shape Tool"? (with path),"erase":bool=false (clears the enclosed area),"antiAlias":bool=true,"color":"#rrggbb"=foreground,"opacity":1..100=100,"mode":"normal|multiply|…|behind (fills only transparency)|clear (erases the enclosed area)"="normal","source":"foreground"|"average" (the mean colour inside the outline)="foreground","sampleLayer":"current"|"all"|…="current" (what Average reads),"style":"fill"|"stroke"|"fillStroke"="fill","strokeWidth":1..250=3,"strokeLocation":"inside"|"center"|"outside"="center","strokeColor":"#rrggbb"=the fill colour (Stroke) or background (Fill & Stroke),"feather":0..250 px=0,"newLayer":bool=false (paints a new layer above, made active; not with clear),"layer":id?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             enabled: crate::cmd::has_paintable,
             run: outline_fill,
             journal: true,

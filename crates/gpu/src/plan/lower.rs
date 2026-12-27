@@ -22,6 +22,8 @@ pub(super) struct Placement {
     pub(super) origin: (f64, f64),
     pub(super) cs: (f64, f64),
     pub(super) inv_scale: f64,
+    /// The tile axis a quarter-turned Pattern Fill reads backwards (`Placement::reversed`).
+    pub(super) reversed: Option<photocraft_compose::pattern::TileAxis>,
 }
 
 /// `Placement::anchored`: linked patterns tile from `anchor` (the effects reference point).
@@ -31,20 +33,22 @@ pub(super) fn placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale
     let s = f64::from(scale);
     let inv_scale = if s.is_finite() && s > 0.0 { 1.0 / s.max(photocraft_compose::pattern::MIN_PLACEMENT_SCALE) } else { 1.0 };
     let a = f64::from(angle).to_radians();
-    Placement { origin, cs: (a.cos(), a.sin()), inv_scale }
+    Placement { origin, cs: (a.cos(), a.sin()), inv_scale, reversed: None }
 }
 
-/// A Pattern Fill uses the CPU placement's origin and axes, including its quarter-turn adjustment.
+/// A Pattern Fill uses the CPU placement's origin and axes, including its quarter-turn adjustment
+/// and the tile axis that turn reads backwards.
 pub(super) fn fill_placement(frame: Rect, link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
-    let (origin, cs, inv_scale) = photocraft_compose::pattern::Placement::fill(frame, link, phase, scale, angle).parts();
-    Placement { origin, cs, inv_scale }
+    let place = photocraft_compose::pattern::Placement::fill(frame, link, phase, scale, angle);
+    let (origin, cs, inv_scale) = place.parts();
+    Placement { origin, cs, inv_scale, reversed: place.reversed() }
 }
 
 /// `Placement::overlay`: a Pattern Overlay's placement, read from compose so the shader samples
 /// the same tile coordinates as `effects::paint_pattern` (#14961).
 pub(super) fn overlay_placement(anchor: (f64, f64), link: bool, phase: (f32, f32), scale: f32, angle: f32) -> Placement {
     let (origin, cs, inv_scale) = photocraft_compose::pattern::Placement::overlay(anchor, link, phase, scale, angle).parts();
-    Placement { origin, cs, inv_scale }
+    Placement { origin, cs, inv_scale, reversed: None }
 }
 
 /// Whether `layer` blends with the special eight taking its own alpha as Fill: Transparency
@@ -171,9 +175,9 @@ pub(super) fn row_key(adj: &Adjustment, depth: photocraft_color::SampleType) -> 
                 curve(&mut h, c);
             }
         }
-        // adjust::hue_range_tables reads the ranges and whether the depth is 32-bit.
+        // adjust::hue_range_tables, whose range edges and saturation sums depend on the depth.
         Adjustment::HueSaturation { ranges, .. } => {
-            (2u8, depth == photocraft_color::SampleType::F32).hash(&mut h);
+            (2u8, depth).hash(&mut h);
             for HueRange { hue, saturation, lightness, bounds } in ranges {
                 [hue, saturation, lightness].map(|v| v.to_bits()).hash(&mut h);
                 bounds.map(f32::to_bits).hash(&mut h);
@@ -319,13 +323,7 @@ pub(super) fn adjustment_program_in(
             if !*colorize && ranges.iter().any(|r| !r.is_neutral()) {
                 // Range edits: hue-indexed rows (shift, saturation, lightness), as on the CPU.
                 p[1][0] = 1.0;
-                (
-                    8,
-                    p,
-                    Some(cached_rows(adj, depth, || {
-                        adjust::hue_range_tables(ranges, depth == photocraft_color::SampleType::F32).iter().map(|t| to_row(t)).collect()
-                    })),
-                )
+                (8, p, Some(cached_rows(adj, depth, || adjust::hue_range_tables(ranges, Some(depth)).iter().map(|t| to_row(t)).collect())))
             } else {
                 (8, p, None)
             }
