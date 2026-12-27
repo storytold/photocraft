@@ -241,12 +241,15 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     }
     let mode_before = app.ui.tool_options.vector_mode;
     VectorModeSelect::new(bind_tracked!(app.ui.tool_options => vector_mode), offered).show(ui);
-    // #12910 measured: in an Indexed Color document the Pen lists Shape and keeps the entry enabled,
-    // but picking it leaves the tool in Path mode. Only a pick through this dropdown counts: a Shape
-    // mode that arrived another way (a tool preset, `penMode`) is not measured and keeps today's
-    // behaviour, and the Curvature Pen keeps its.
+    // Measured for the Pen (#12910) and the Curvature Pen (#33443): in an Indexed Color document they
+    // list Shape and keep the entry enabled, but picking it leaves the tool in Path mode. Only a pick
+    // through this dropdown counts: a Shape mode that arrived another way (a tool preset, `penMode`)
+    // is not measured and keeps today's behaviour.
     if (path_only && app.ui.tool_options.vector_mode != VectorMode::Path)
-        || (tool == Tool::Pen && mode_before == VectorMode::Path && app.ui.tool_options.vector_mode == VectorMode::Shape && indexed_document(app))
+        || (matches!(tool, Tool::Pen | Tool::CurvaturePen)
+            && mode_before == VectorMode::Path
+            && app.ui.tool_options.vector_mode == VectorMode::Shape
+            && indexed_document(app))
     {
         app.ui.tool_options.vector_mode = VectorMode::Path;
     }
@@ -331,12 +334,10 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
 
 /// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, else the
 /// selected shape layer's (#26846), 0 px when there is neither. The Pen and the Curvature Pen draw
-/// into `app.ui.pen`, measured with the crate's one finite-guarded path bounds helper
-/// (`photocraft_text::area::path_bounds`, anchors and handles): the measured shapes are straight
-/// (200 × 200 px), and what a handle beyond the anchors or a typed size does was not measured and
-/// changes nothing today. A Freeform Pen trace is not a path while the pointer is down: the tool
-/// keeps its live points in its own outline draft and fits them into a path only when the pass
-/// ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
+/// into `app.ui.pen`, measured along the curve: a handle that reaches past it does not count. What
+/// a typed size does was not measured and changes nothing today. A Freeform Pen trace is not a path
+/// while the pointer is down: the tool keeps its live points in its own outline draft and fits them
+/// into a path only when the pass ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
 /// path of a trace whose commit failed) once no trace is in progress.
 fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     if tool == Tool::FreeformPen
@@ -347,7 +348,7 @@ fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else {
         return crate::shape_options::selected_shape_size(&app.session).unwrap_or((0.0, 0.0));
     };
-    photocraft_text::area::path_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |(x0, y0, x1, y1)| (x1 - x0, y1 - y0))
+    super::outline_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |b| (b.width(), b.height()))
 }
 
 /// The box the Freeform Pen's live trace covers, from the points the tool paints between presses

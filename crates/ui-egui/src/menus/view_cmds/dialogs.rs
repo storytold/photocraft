@@ -2811,6 +2811,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "layer.smartObjects.replaceContents" => {
+            // The engine's rule first, as the greyed item applies it: several selected smart objects open no picker.
+            if let Some(why) = app.session.disabled_reason_with(id, params) {
+                return Some(Err(why));
+            }
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
             // The reference's picker is titled "Replace File" (#31775); the system keeps its own button label.
@@ -3008,7 +3012,9 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
 /// path and saved state are untouched. `choices` are the Targa, DDS and JPEG answers, when there
 /// are any.
 pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, choices: crate::FormatChoices) -> Result<Value, String> {
-    let settings = app.with_pdf_choice(&choices, doc, path, choices.apply(app.save_settings()), false)?;
+    // A copy is not Save or Save As: no Content Credentials warning (#16838).
+    let settings = crate::ExportSettings { document_save: false, ..choices.apply(app.save_settings()) };
+    let settings = app.with_pdf_choice(&choices, doc, path, settings, false)?;
     write_copy_with(app, doc, path, &settings)
 }
 

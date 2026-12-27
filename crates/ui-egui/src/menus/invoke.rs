@@ -25,7 +25,7 @@ pub(crate) fn panel_alias(id: &str) -> Option<&'static str> {
         "history" => "window.toggle.history",
         "properties" | "adjustments" => "window.toggle.properties",
         "color" | "swatches" => "window.toggle.color",
-        "navigator" | "info" | "histogram" => "window.toggle.navigator",
+        "navigator" => "window.toggle.navigator",
         "tools" => "window.toggle.toolbar",
         "options" => "window.toggle.options",
         "contextualTaskBar" => "window.toggle.contextualTaskBar",
@@ -123,8 +123,8 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
-    // Flatten Image's question comes first, so that its Cancel leaves the box alone.
-    if !keeps_box_drag(id) && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params) {
+    // Flatten Image's and Purge's questions come first, so that their Cancel leaves the box alone.
+    if !keeps_box_drag(id) && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params) && crate::dialogs::purge_prompt::asks(app, id, &params).is_none() {
         crate::type_box_preview::end_drag(app);
     }
     // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
@@ -144,6 +144,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         && app.session.is_enabled(id)
         && let Some(message) = photocraft_engine::file_cmds::revert_refusal(&app.session)
     {
+        tell_missing_revert_file(app);
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
     crate::canvas::compare_split::end_before_close(app, id, &params);
@@ -164,6 +165,22 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         crate::palette::note_recent(app, id);
     }
     Ok(r)
+}
+
+/// An error box for a Revert that was refused because the changed document's file is gone (#29993). Only for a person's
+/// choice: a control client or a script gets the error reply alone. A file that is there but can't be read, and a
+/// document without changes, were not measured and keep the status line alone.
+fn tell_missing_revert_file(app: &mut PhotocraftApp) {
+    if app.control_invoked || app.programmatic_playback {
+        return;
+    }
+    let Some(path) = app.session.active().filter(|st| st.is_dirty()).and_then(|st| st.path.as_deref()) else { return };
+    if !std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return;
+    }
+    let name = crate::file_open::display_name(path);
+    let message = crate::i18n::fmt(tl!("“{name}” was not reverted: its file was not found."), &[("name", name.as_str())]);
+    crate::dialogs::alerts::alert(app, message);
 }
 
 /// Does Edit › Clear delete the work path: it is selected in the Paths panel, nothing is selected in the document, and
@@ -419,8 +436,12 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if let Some(r) = crate::tool_reset::invoke(app, id, params) {
         return Some(r);
     }
-    // A filter on a type layer asks to rasterize it first (#4303).
+    // A filter on a type layer asks to rasterize it first (#4303); Last Filter mostly does it without asking (#30213).
     if let Some(r) = crate::rasterize_prompt::intercept_filter(app, id, params) {
+        return Some(r);
+    }
+    // So does the pin warp (#29675).
+    if let Some(r) = crate::rasterize_prompt::intercept_pin_warp(app, id, params) {
         return Some(r);
     }
     // A pending Pen anchor is gesture state; Edit › Undo must match the keyboard. Undo back to
@@ -782,6 +803,11 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
             let id = params.get("layer").and_then(Value::as_u64).or(st.active_layer.map(|l| l.0));
             let id = photocraft_doc::LayerId(id.ok_or_else(|| EngineError::Other("no active layer".into()))?);
             st.doc.layer(id).ok_or_else(|| EngineError::Other("no such layer".into()))?;
+            // The name field is in the Layers panel, which the Home screen does not show.
+            if app.home_screen_up() {
+                return Err(EngineError::Other(tl!("Leave the Home screen to rename a layer.").into()));
+            }
+            crate::panel_docking::show_over_hidden(app, "layers").map_err(EngineError::Other)?;
             app.layers_rename = Some(id);
             // The name field needs the layer's row: its closed groups open and the row scrolls into view (#28448).
             app.pending_reveal = Some((id, craft::layers::ui::panel::Groups::Open));
@@ -923,6 +949,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if id == "view.newGuidesFromShape" {
         return crate::canvas::rulers::run_adding_guides(app, id, params);
     }
+    // Current Path from the menu names the path selected in the Paths panel or being drawn with the Pen (#30657);
+    // without a name the command reads the Work Path, as scripts and actions rely on.
+    let params = crate::vector_ui::with_current_path(app, id, params);
     if let Some(up) = crate::move_hover::boundary_command(id) {
         return boundary_step(app, ctx, &params, up).map_err(EngineError::Other);
     }
@@ -1081,6 +1110,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         // Photoshop's "Select and Mask…" is the engine's select.refineEdge.
         // Select › Color Range… from the menu: the dialog (with params: the engine directly).
         "select.colorRange" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            if let Some(why) = app.session.disabled_reason(id) {
+                return Err(disabled(why));
+            }
             crate::color_range_ui::open(app).map(dialog_reply).map_err(EngineError::Other)
         }
         // Layer › New Fill Layer › Pattern… from the menu: the Pattern Fill dialog (with params:
@@ -1399,7 +1431,19 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                     target[key] = value.clone();
                 }
             }
-            app.run(id, target)
+            let locked = (id.starts_with("type.antiAlias.") || id.starts_with("type.openType."))
+                && params.as_object().is_none_or(|object| object.is_empty())
+                && only_locked_type_layer_selected(app);
+            let result = app.run(id, target);
+            if locked && result.is_err() {
+                crate::dialogs::alerts::alert(app, tl!("Could not use the type tool because the layer is locked."));
+            }
+            let reply = result?;
+            // As the first change of an edit it opens the edit's one history state (#32317, #32352).
+            if id.starts_with("type.antiAlias.") || id.starts_with("type.orientation.") {
+                crate::type_tool::name_edit_history(app);
+            }
+            Ok(reply)
         })()),
         // During a text edit, the paragraphs of the selection or of a bare caret, which `formatting_params` leaves out (#31471).
         "type.resetParagraph"
@@ -1449,6 +1493,15 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => Some(paste_into_type_edit(app, ctx)),
         _ => None,
     }
+}
+
+/// Whether a type layer under its own Lock All is the whole layer selection, which Type › Anti-Alias and Type › OpenType
+/// answer with an alert (#32315, #32345). Several selected layers, a lock held by a group and a running text edit are
+/// not measured and keep the status text alone.
+fn only_locked_type_layer_selected(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active().filter(|_| app.ui.text_edit.is_none()) else { return false };
+    let [id] = st.selected_layers() else { return false };
+    st.doc.layer(*id).is_some_and(|layer| layer.locks.all && matches!(layer.content, photocraft_doc::LayerContent::Text(_)))
 }
 
 /// Commands already dispatched to the edited text or selected Type layers, rather than the
@@ -1503,8 +1556,8 @@ pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: 
 }
 
 fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    // Edit › Transform Points' Rotate and Flip turn only Direct Selection's anchors (#16902), else the work path
-    // selected in the Paths panel (#29734).
+    // Edit › Transform Points' Rotate and Flip turn only the anchors selected with Direct Selection (#16902), Add or
+    // Delete Anchor Point, else the work path selected in the Paths panel (#29734).
     if params.as_object().is_none_or(|object| object.is_empty())
         && let Some(r) = crate::transform_tool::points_preset(app, id).or_else(|| crate::transform_tool::work_path_preset(app, id))
     {
@@ -1649,6 +1702,15 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         // Flatten Image with a hidden layer asks before it discards it (#30584).
         flatten if crate::dialogs::flatten_hidden_alert::asks(app, flatten, params) => {
             crate::dialogs::flatten_hidden_alert::open(app).map(|id| Ok(dialog_reply(id)))
+        }
+        // Convert for Smart Filters first says what it does to the layer (#30216).
+        convert if crate::dialogs::convert_smart_filters_info::asks(app, convert, params) => {
+            crate::dialogs::convert_smart_filters_info::open(app).map(|id| Ok(dialog_reply(id)))
+        }
+        // Edit › Purge asks before it deletes the clipboard or the histories (#29699).
+        "edit.purge.clipboard" | "edit.purge.histories" | "edit.purge.all" => {
+            let command = crate::dialogs::purge_prompt::asks(app, id, params)?;
+            Some(crate::dialogs::purge_prompt::open(app, command).map(dialog_reply))
         }
         // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).
         "layer.smartObjects.convertToLayers" if params.as_object().is_none_or(|object| object.is_empty()) => {
@@ -1850,3 +1912,7 @@ mod transform_presets_on_path_tests;
 #[cfg(test)]
 #[path = "type_edit_paste_automation_tests.rs"]
 mod type_edit_paste_automation_tests;
+
+#[cfg(test)]
+#[path = "type_anti_alias_edit_history_tests.rs"]
+mod type_anti_alias_edit_history_tests;

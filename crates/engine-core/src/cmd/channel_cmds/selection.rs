@@ -8,6 +8,9 @@ use super::{
 use crate::color_cmds::{ColorExt, cms_err, document_profile};
 use craft_cms::TransformOptions;
 
+/// The most characters of a name typed in Save Selection that the channel keeps.
+const MAX_CHANNEL_NAME: usize = 255;
+
 pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "select.saveSelection";
     let op = p.get("operation").and_then(Value::as_str).unwrap_or("new").to_string();
@@ -23,7 +26,8 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "the destination document must have the same size"));
     }
     let channel = p.get("channel").cloned().unwrap_or(Value::Null);
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    // As typed, spaces included, but no longer than the reference application keeps it (#31820).
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).map(|n| n.chars().take(MAX_CHANNEL_NAME).collect::<String>());
     let indicates = indicates_param(p.get("indicates"));
     let color = color_value(cmd, p, "color")?;
     let opacity = opacity_param(p);
@@ -412,6 +416,8 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     if want {
         let mut before = super::view_before_step(s);
         let mask = mask_targeted_before_quick_mask(s);
+        // Entering takes the target off any mask, also of a layer that is not a pixel layer.
+        let off_mask = s.active().is_some_and(|st| matches!(st.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask));
         if mask && let Some((_, view)) = before.as_mut() {
             view.target = ChannelTarget::LayerMask;
         }
@@ -440,6 +446,12 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // (#19872). Neither adds a history state.
         if multichannel || mask {
             super::keep_view_for_undo_and_redo(s, before, super::RedoView::EnterQuickMask);
+        } else if off_mask
+            && let Some((from, _)) = before
+            && let Some(st) = s.active_mut()
+        {
+            // Redoing the step targets the Quick Mask again; undoing it leaves the view alone, as before.
+            super::keep_step_view(st, from, None, Some(super::RedoView::EnterQuickMask));
         }
     } else {
         // A channel that selects nothing, after entering with a selection, leaves "no pixels
