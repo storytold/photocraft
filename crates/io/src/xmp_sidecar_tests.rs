@@ -1030,6 +1030,45 @@ fn a_version_another_program_writes_during_a_save_is_kept() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// What the sidecar is named through leads elsewhere once it is written: the write was made, and its backup is named.
+#[test]
+fn a_write_whose_sidecar_was_replaced_says_where_both_versions_are() {
+    let (dir, sidecar, backups) = folder("replaced-written");
+    let (other, link) = (dir.join("other"), dir.join("link"));
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("IMG.xmp"), OTHER).unwrap();
+    let point_at = |folder: &Path| {
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_dir(&link);
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(folder).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        #[cfg(unix)]
+        {
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(folder, &link).unwrap();
+        }
+    };
+    point_at(&dir);
+    let result = update_at(&link.join("IMG.xmp"), OLD, NEW, &backups, |step, _| {
+        if step == Step::Identify {
+            point_at(&other);
+        }
+        Ok(())
+    });
+    let error = result.unwrap_err();
+    assert_eq!(write_state(&error), WriteState::Unknown, "{error}");
+    let kept = files(&backups, ".xmpbak");
+    assert!(error.to_string().contains(&*kept[0].to_string_lossy()), "{error}");
+    assert_eq!((fs::read(&sidecar).unwrap(), fs::read(other.join("IMG.xmp")).unwrap()), (NEW.to_vec(), OTHER.to_vec()));
+    #[cfg(windows)]
+    fs::remove_dir(&link).unwrap();
+    #[cfg(unix)]
+    fs::remove_file(&link).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Another program renames or deletes the claim of a save under way. Windows refuses that. Elsewhere another window of
 /// the app can then claim the sidecar anew and store its own record, which the first save must not remove or replace.
 #[test]

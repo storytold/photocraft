@@ -217,10 +217,9 @@ fn names(raw: &str) -> (&str, [String; 2]) {
 /// What an error of [`update`] says about the sidecar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteState {
-    /// The file holds what it held: nothing was written, a failed write was undone, or the file is no longer the one
-    /// that was opened.
+    /// The file holds what it held: nothing was written, or the earlier version was put back.
     Untouched,
-    /// A write was started on the opened file and could not be verified.
+    /// A write was started on the opened file and could not be verified, or another file has its place by now.
     Unknown,
     /// The new bytes were written to the opened file, synced and read back; what failed came after.
     Verified,
@@ -351,7 +350,7 @@ fn update_at(sidecar: &Path, expected: &[u8], new: &[u8], backups: &Path, mut re
         .and_then(|()| identity_at(sidecar))
         .map_err(|error| unverified(error.kind(), format!("the file could not be identified afterwards: {error}")))?;
     if found != id {
-        return Err(changed());
+        return Err(unverified(io::ErrorKind::Other, "another file has its place now".to_string()));
     }
     let mut back = Vec::new();
     read(&mut file)
