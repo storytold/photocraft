@@ -159,9 +159,11 @@ fn save_stays_available_for_an_unchanged_document_its_file_no_longer_holds() {
     assert_eq!(disk.borrow().get(FILE), Some(&1));
     assert!(!enabled(h.state()));
 
-    // Opened from bytes, it has its source's name and no path.
+    // Opened from bytes, a document has its source's name and no path.
+    let doc = (*h.state().session.active().unwrap().doc).clone();
+    h.state_mut().session.add_document(doc, None);
+    assert!(enabled(h.state()));
     h.state_mut().session.active_mut().unwrap().source_filename = Some("a.psd".into());
-    h.state_mut().session.active_mut().unwrap().path = None;
     assert!(!enabled(h.state()));
 
     // A document a command made with content of its own has no file yet.
