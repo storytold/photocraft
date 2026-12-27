@@ -123,19 +123,16 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     }
     params[kind.param()] = json!(choice);
     let automated = automated || app.automation_input;
-    // Cancel for both kinds loads nothing: there is nothing to judge, or to report when the load can't go on.
-    let cancelled = [StyleKind::Paragraph, StyleKind::Character].iter().all(|kind| params[kind.param()] == "cancel");
-    if app.session.active().is_none_or(|st| st.doc.id.0 != doc) {
-        if !cancelled {
-            alerts::report_error(app, tl!("The document changed. Please load the type styles again."));
-        }
+    // Cancel for both kinds is no load: there is nothing to run, to judge or to report.
+    if [StyleKind::Paragraph, StyleKind::Character].iter().all(|kind| params[kind.param()] == "cancel") {
         return true;
     }
-    if cancelled && app.session.job_conflict_reason(COMMAND).is_some() {
+    if app.session.active().is_none_or(|st| st.doc.id.0 != doc) {
+        alerts::report_error(app, tl!("The document changed. Please load the type styles again."));
         return true;
     }
     let next = ask(app, &params, automated);
-    let result = next.unwrap_or_else(|| authorized(app, &params, automated && !cancelled).and_then(|()| app.run_command(COMMAND, params)));
+    let result = next.unwrap_or_else(|| authorized(app, &params, automated).and_then(|()| app.run_command(COMMAND, params)));
     alerts::report(app, result);
     true
 }
