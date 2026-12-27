@@ -385,7 +385,7 @@ impl StackDialog for TextStyleOptionsDialog {
             })
             .show(ui, |ui, _, pending| {
                 let shown_page = *page;
-                let mut edits = Vec::new();
+                let mut changes = Vec::new();
                 let mut picked = None;
                 // Preview stands at the foot of the body, so it is at the bottom left on every page.
                 // A paragraph style's dialog has none yet (#29167).
@@ -420,7 +420,7 @@ impl StackDialog for TextStyleOptionsDialog {
                             *pick_color |= out.requests.take_color().is_some();
                             for event in &out.edits {
                                 if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
-                                    edits.extend(edit_of(&entry, kind.paragraph(), after));
+                                    changes.push(after.clone());
                                 }
                             }
                         },
@@ -429,7 +429,9 @@ impl StackDialog for TextStyleOptionsDialog {
                         picked = shown;
                     }
                 });
-                for change in edits {
+                // Each change is read against the style with the ones before it: the `features` list is stored as a whole.
+                for change in changes {
+                    let Some(change) = edit_of(&entry(styles, kind, pending), kind.paragraph(), &change) else { continue };
                     match change {
                         Edit::Rename(name) => pending.name = name,
                         Edit::Set(params) => {

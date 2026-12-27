@@ -11,7 +11,8 @@ use photocraft_engine::type_extra_cmds::feature_on;
 use serde_json::{Value, json};
 
 /// The engine's attribute key of a style attribute (`attrs`, `characterAttrs`, `paragraphAttrs`, `resolved`).
-/// An attribute this build does not know has no key (the enum is `non_exhaustive`).
+/// `OpenType` has no key of its own: its boxes are several attributes ([`feature_attrs`]). Nor has an attribute this
+/// build does not know (the enum is `non_exhaustive`).
 pub(crate) fn attribute_key(attribute: StyleAttribute) -> &'static str {
     match attribute {
         StyleAttribute::Font => "font_family",
@@ -259,9 +260,10 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
 /// The tags of the OpenType page's boxes.
 const OPENTYPE_BOXES: [&str; 10] = ["liga", "calt", "dlig", "swsh", "onum", "salt", "titl", "ornm", "ordn", "frac"];
 
-/// The `features` list among the attributes `attrs`.
+/// The entries of the `features` list among the attributes `attrs` that this build can read.
 fn features_of(attrs: &Value) -> Vec<FontFeature> {
-    attrs.get("features").and_then(|list| serde_json::from_value(list.clone()).ok()).unwrap_or_default()
+    let entries = attrs.get("features").and_then(Value::as_array);
+    entries.into_iter().flatten().filter_map(|entry| serde_json::from_value(entry.clone()).ok()).collect()
 }
 
 /// The OpenType boxes that are ticked for a character style with the attributes `attrs`. A feature the style does not
@@ -295,34 +297,35 @@ fn in_use(features: &[FontFeature], tag: &str, calt_by_default: bool) -> bool {
 /// `opening` then (what a paragraph style resulted in, or what a character style sets itself), and those of `before`
 /// right before the edit. A character style that had no entry keeps the 0 the box was switched off with.
 pub(super) fn switch_boxes_back(pending: &mut Value, before: &Value, opening: &Value, paragraph: bool) {
-    let (before, opening) = (features_of(before), features_of(opening));
-    let Ok(mut features) = serde_json::from_value::<Vec<FontFeature>>(pending.clone()) else { return };
-    let switched_back = |tag: &&str| {
-        let now = in_use(&features, tag, paragraph);
-        now != in_use(&before, tag, paragraph) && now == in_use(&opening, tag, paragraph)
-    };
-    for tag in OPENTYPE_BOXES.into_iter().filter(switched_back).collect::<Vec<_>>() {
-        match (features.iter().position(|feature| feature.tag == tag), opening.iter().find(|feature| feature.tag == tag)) {
-            (Some(at), Some(then)) => features[at].clone_from(then),
+    let entry = |attrs: &Value, tag: &str| attrs["features"].as_array().and_then(|list| list.iter().find(|feature| feature["tag"] == tag).cloned());
+    let (now, was, then) = (features_of(&json!({ "features": pending })), features_of(before), features_of(opening));
+    let Some(features) = pending.as_array_mut() else { return };
+    for tag in OPENTYPE_BOXES {
+        let on = in_use(&now, tag, paragraph);
+        if on == in_use(&was, tag, paragraph) || on != in_use(&then, tag, paragraph) {
+            continue;
+        }
+        match (features.iter().position(|feature| feature["tag"] == tag), entry(opening, tag)) {
+            (Some(at), Some(then)) => features[at] = then,
             (Some(at), None) if paragraph => drop(features.remove(at)),
             _ => {}
         }
     }
-    *pending = json!(features);
 }
 
 /// The attributes that switch the OpenType feature `tag` in a style whose features are those of `attrs`: a character
 /// style's own attributes, or what a paragraph style results in. The command replaces `features` as a whole, so the
-/// list keeps its other entries; off is stored as 0. The first entry of a tag is the switch ([`feature_on`]).
+/// list keeps its other entries as they are, also one this build can't read; off is stored as 0. The first entry of a tag is the switch ([`feature_on`]).
 fn feature_attrs(attrs: &Value, tag: &str, on: bool) -> Value {
     match tag {
         "liga" => json!({ "ligatures": on }),
         "dlig" => json!({ "discretionary_ligatures": on }),
         _ => {
-            let mut features = features_of(attrs);
-            match features.iter_mut().find(|feature| feature.tag == tag) {
-                Some(feature) => feature.value = u16::from(on),
-                None => features.push(FontFeature { tag: tag.to_owned(), value: u16::from(on) }),
+            let mut features = attrs.get("features").and_then(Value::as_array).cloned().unwrap_or_default();
+            let switch = json!(FontFeature { tag: tag.to_owned(), value: u16::from(on) });
+            match features.iter_mut().find(|feature| feature["tag"] == tag) {
+                Some(feature) => *feature = switch,
+                None => features.push(switch),
             }
             json!({ "features": features })
         }

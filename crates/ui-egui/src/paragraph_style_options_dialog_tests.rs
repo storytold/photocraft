@@ -93,6 +93,30 @@ fn ok_is_one_step_and_stores_only_what_changed() {
 }
 
 /// Basic Paragraph sets no colour itself: the picker starts from the one it results in, and keeps its name.
+/// A command that changes the style or Basic Paragraph while the dialog is open: OK keeps what it did, and a value typed
+/// then is compared with what the style inherits now.
+#[test]
+fn an_edit_from_outside_stays_and_new_values_are_compared_with_it() {
+    let (mut h, _, style) = window(true);
+    open(&mut h, style);
+    h.state_mut().run("type.paragraphStyle.set", json!({"id": style, "attrs": {"underline": true}})).unwrap();
+    h.state_mut().run("type.paragraphStyle.set", json!({"id": 0, "attrs": {"tracking": 75}})).unwrap();
+    h.run_steps(SETTLE);
+    assert!(is_open(&h), "the dialog keeps its edits");
+    // What the style inherited when the dialog opened is a value of its own now.
+    let tracking = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Tracking");
+    let at = h.query_all_by_role(Role::SpinButton).find(tracking).expect("the Tracking field").rect().center();
+    pointer(&mut h, at, Modifiers::NONE, 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.event(Event::Text("0".to_owned()));
+    h.run_steps(2);
+    key(&mut h, Key::Enter);
+    click(&mut h, "OK");
+    let (own, _) = stored(&h);
+    assert_eq!((&own["underline"], own["tracking"].as_f64()), (&json!(true), Some(0.0)));
+}
+
 #[test]
 fn the_colour_of_basic_paragraph_is_pending_until_ok() {
     let (mut h, layer, _) = window(true);

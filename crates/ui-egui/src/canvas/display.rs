@@ -171,8 +171,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> (std::sync::Ar
     display_doc_live(app, idx, None)
 }
 
-/// A preview of the open point text edit: its colour picked in a Type panel, its transform frame dragged, or a font
-/// hovered. The mask preview takes only point type, so a paragraph box drag never reaches it.
+/// A preview of the document's type: the pending look of Character Style Options or a colour picked in a Type panel, or
+/// the open point text edit with its transform frame dragged or a font hovered. The mask preview takes only point type, so a paragraph box drag never reaches it.
 fn type_edit_preview(app: &mut PhotocraftApp, idx: usize) -> Option<(std::sync::Arc<Document>, u64)> {
     crate::type_panels_ui::color_picker::display_doc(app, idx)
         .or_else(|| crate::type_transform::display_doc(app, idx))

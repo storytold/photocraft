@@ -156,6 +156,29 @@ fn an_invalidated_picker_never_redirects() {
     }
 }
 
+/// A deleted style's id is given out again: the options dialog does not go on to the style that took it over. One edited
+/// from outside, or deleted and brought back by Undo, is still the same style.
+#[test]
+fn a_style_that_takes_over_the_id_gets_no_draft() {
+    let ctx = egui::Context::default();
+    for kind in [Kind::Character, Kind::Paragraph] {
+        for (then, stays) in [("new", false), ("undo", true)] {
+            let (mut app, id) = fixture(kind, 8);
+            options_dialog::open_kind(&mut app, kind, id).unwrap();
+            app.run(&format!("type.{}Style.delete", kind.name()), json!({"id": id})).unwrap();
+            if then == "new" {
+                let new = app.run(&format!("type.{}Style.new", kind.name()), json!({"fromSelection": false})).unwrap();
+                assert_eq!(new["id"], id, "the id is given out again");
+            } else {
+                app.run("edit.undo", json!({})).unwrap();
+            }
+            options_dialog::check(&mut app, &ctx);
+            crate::dialogs::take_results(&mut app, &ctx);
+            assert_eq!(options_dialog::current(&app).is_some(), stays, "{} {then}", kind.name());
+        }
+    }
+}
+
 #[test]
 fn inherited_colors_and_invalid_open_requests_are_atomic() {
     let (mut app, _) = fixture(Kind::Character, 8);
