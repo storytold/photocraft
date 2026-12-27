@@ -37,9 +37,8 @@ fn report(app: &mut PhotocraftApp, message: String) {
 /// The note index Delete and Backspace act on: the Note tool is active, a note of the active document
 /// is selected and no text is being edited. The tool host adds the focus and modifier rules.
 pub(crate) fn deletable(app: &PhotocraftApp) -> Option<usize> {
-    let index = app.ui.analysis.note_selected?;
-    let in_range = app.session.active().is_some_and(|s| index < s.doc.notes.len());
-    (app.ui.tool == Tool::Note && app.ui.text_edit.is_none() && in_range).then_some(index)
+    let index = super::selected_note(app)?;
+    (app.ui.tool == Tool::Note && app.ui.text_edit.is_none()).then_some(index)
 }
 
 /// The Note tool's Clear All: asks first; OK deletes every note in one "Delete all Notes" step.
@@ -62,7 +61,7 @@ pub(crate) fn ask_delete_note(app: &mut PhotocraftApp, index: usize) {
     let Some(state) = app.session.active() else { return };
     if skip {
         match app.run("notes.delete", json!({"index": index})) {
-            Ok(_) => app.ui.analysis.note_selected = None,
+            Ok(_) => super::select_note(app, None),
             Err(e) => report(app, e),
         }
         return;
@@ -101,7 +100,7 @@ fn delete_confirmed(app: &mut PhotocraftApp, document: DocId, notes: &[Note], in
         return Err(tl!("The document or its notes changed. Please delete the note again.").into());
     }
     app.run("notes.delete", json!({"index": index}))?;
-    app.ui.analysis.note_selected = None;
+    super::select_note(app, None);
     if skip {
         app.session.edit_prefs(|prefs| {
             prefs.dialogs.insert(DELETE_NOTE_PREF.into(), json!({"skip": true}));
@@ -120,9 +119,8 @@ fn clear_confirmed(app: &mut PhotocraftApp, document: u64) -> Result<(), String>
         return Err(tl!("The document changed. Please choose Clear All again.").into());
     }
     app.run("notes.delete", json!({"all": true}))?;
-    let a = &mut app.ui.analysis;
-    a.note_selected = None;
-    a.restore_note_defaults();
+    super::select_note(app, None);
+    app.ui.analysis.restore_note_defaults();
     Ok(())
 }
 

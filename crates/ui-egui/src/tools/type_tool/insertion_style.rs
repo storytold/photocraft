@@ -102,6 +102,63 @@ pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bo
     })
 }
 
+/// A size entered in the options bar, Character panel or task bar at a bare caret in non-empty text (#34075) is for
+/// the characters typed next there. `metricsAsShown` sizes are in the points those fields show, so a scaled layer
+/// stores its own. `false` when the size is not the caret's, or is one the layer cannot store.
+pub(super) fn set_size(app: &mut PhotocraftApp, props: &serde_json::Value) -> bool {
+    let Some(mut size) = props.get("size").and_then(serde_json::Value::as_f64) else { return false };
+    if props.get("metricsAsShown").and_then(serde_json::Value::as_bool) == Some(true) {
+        // A free-transform box released but not committed still changes the layer's scale: read the scale after it.
+        if app.ui.text_edit.as_ref().is_some_and(|ed| ed.caret == ed.anchor) {
+            crate::type_transform::finish(app);
+        }
+        size /= f64::from(super::defaults::shown_scale(app));
+    }
+    // A size the layer refuses would refuse the next letters with it.
+    if photocraft_engine::type_cmds::check_size_tracking(&json!({ "size": size })).is_err() {
+        return clear_inherited_size(app, size);
+    }
+    let set = update_caret_style(app, |next, _| {
+        next.style.size_pt = size as f32;
+        next.size_explicit = true;
+    });
+    if set {
+        drop_if_inherited(app);
+    }
+    set
+}
+
+/// A size the layer cannot store that the caret's run itself has (imported text can inherit one) is that run's size set
+/// back: it ends the pending size, keeping a pending font and toggles. Any other such size is left to `type.setStyle`,
+/// which refuses it.
+fn clear_inherited_size(app: &mut PhotocraftApp, size: f64) -> bool {
+    let Some(inherited) = inherited_size(app) else { return false };
+    if !same_size(size as f32, inherited) {
+        return false;
+    }
+    let set = update_caret_style(app, |next, _| {
+        next.style.size_pt = inherited;
+        next.size_explicit = false;
+    });
+    if set {
+        drop_if_inherited(app);
+    }
+    set
+}
+
+/// The size of the run the caret inherits from, without the size waiting at the caret.
+fn inherited_size(app: &mut PhotocraftApp) -> Option<f32> {
+    let waiting = app.ui.type_insertion_style.take();
+    let size = styles_at(app).map(|(c, _)| c.size_pt);
+    app.ui.type_insertion_style = waiting;
+    size
+}
+
+/// A size that went through the fields' unit and the layer's scale comes back with a rounding error.
+fn same_size(a: f32, b: f32) -> bool {
+    (a - b).abs() <= (b * 1e-5).min(1e-3)
+}
+
 /// ⇧⌘> / ⇧⌘< (with or without ⌥) at a bare caret in non-empty text (#17903): steps only the pending
 /// typing size in layer-shown points, leaving existing characters untouched.
 pub(super) fn step_size(app: &mut PhotocraftApp, by: f32) -> bool {
@@ -123,7 +180,8 @@ pub(super) fn step_baseline_shift(app: &mut PhotocraftApp, by: f32) -> bool {
 }
 
 /// ⇧⌘K/U/B/I/ at a bare caret in non-empty text (#28585): flips the toggle for the characters typed next only.
-/// `flipped` gives the `type.edit` run key and value that turn it over in the caret's style.
+/// `flipped` gives the `type.edit` run key and value that turn it over in the caret's style. The reset keys (#28588)
+/// give their setting's default.
 pub(super) fn toggle(app: &mut PhotocraftApp, flipped: impl FnOnce(&photocraft_doc::text::CharStyle) -> Option<(&'static str, serde_json::Value)>) {
     update_caret_style(app, |next, _| {
         if let Some((key, value)) = flipped(&next.style) {
@@ -131,12 +189,23 @@ pub(super) fn toggle(app: &mut PhotocraftApp, flipped: impl FnOnce(&photocraft_d
             apply_toggles(&mut next.style, &next.toggles);
         }
     });
-    // Flipped back to what the caret inherits, nothing is pending: typing joins the run it is in.
-    if let Some(next) = app.ui.type_insertion_style.take()
-        && styles_at(app).is_none_or(|(inherited, _)| inherited != next.style)
-    {
-        app.ui.type_insertion_style = Some(next);
+    drop_if_inherited(app);
+}
+
+/// Set back to what the caret inherits, nothing is pending: typing joins the run it is in. A size that went through
+/// the fields' unit and the layer's scale comes back with a rounding error, which is no change either.
+fn drop_if_inherited(app: &mut PhotocraftApp) {
+    let Some(mut next) = app.ui.type_insertion_style.take() else { return };
+    if let Some((inherited, _)) = styles_at(app) {
+        if same_size(next.style.size_pt, inherited.size_pt) {
+            next.style.size_pt = inherited.size_pt;
+            next.size_explicit = false;
+        }
+        if next.style == inherited {
+            return;
+        }
     }
+    app.ui.type_insertion_style = Some(next);
 }
 
 fn keep_requested_font(style: &mut photocraft_doc::text::CharStyle, chosen: &photocraft_doc::text::CharStyle) {
@@ -146,6 +215,17 @@ fn keep_requested_font(style: &mut photocraft_doc::text::CharStyle, chosen: &pho
     style.italic = chosen.italic;
     style.postscript_name.clone_from(&chosen.postscript_name);
     style.variations.clone_from(&chosen.variations);
+}
+
+/// Runs a command that changes no character at the caret, so the style chosen there for the characters typed next stays.
+pub(crate) fn run_keeping_caret_style(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> Result<(), String> {
+    let kept = pending(app).cloned();
+    app.run(command, params)?;
+    if let (Some(mut kept), Some(st)) = (kept, app.session.active()) {
+        kept.revision = st.revision;
+        app.ui.type_insertion_style = Some(kept);
+    }
+    Ok(())
 }
 
 /// Keeps pending choices after a character change at the same caret. Metrics just written to the
@@ -237,18 +317,54 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
     if runs.is_empty() {
         return;
     }
+    let paragraph = Some(photocraft_engine::type_cmds::shown_paragraph_style_at(t, ba));
     let character_styles =
         doc.text_styles.character.iter().filter(|sheet| runs.iter().any(|(_, style)| style.style_sheet == Some(sheet.id))).cloned().collect();
-    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles });
+    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs, character_styles, paragraph });
+}
+
+/// The in-app styled copy while `text`, just read from the clipboard, is still that copy; a replaced copy is forgotten.
+fn current_copy<'a>(app: &'a mut PhotocraftApp, text: &str) -> Option<&'a StyledTextClipboard> {
+    let clip = app.ui.styled_text_clipboard.as_ref()?;
+    if normalised_plain(text) != clip.text || app.services.type_clipboard.as_mut().is_some_and(|clipboard| !clipboard.owns_paste()) {
+        app.ui.styled_text_clipboard = None;
+    }
+    app.ui.styled_text_clipboard.as_ref()
+}
+
+/// Whether Paste Text Attributes may run: as Paste, the clipboard must hold text, from any application (#28245). A host
+/// without a text probe knows its own styled copy and what the window's clipboard reports.
+pub(crate) fn paste_attributes_enabled(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.is_some()
+        && crate::menus::is_enabled(app, "edit.paste")
+        && (app.services.clipboard_has_text.is_some()
+            || app.ui.styled_text_clipboard.as_ref().is_some_and(|clip| !clip.text.is_empty())
+            || plain_paste_enabled(app))
+}
+
+/// The style Paste Text Attributes applies: the first one of the styled copy, while that copy is on the clipboard
+/// (#28245). `None` for text from elsewhere, which carries no attributes. A host without a clipboard reader (the web
+/// build) can check a copy only during a paste event, so there the last styled copy counts whatever replaced it. With
+/// it, the paragraph style of the copy's first character (#28246).
+pub(crate) fn copied_attributes(
+    app: &mut PhotocraftApp,
+) -> Result<Option<(photocraft_doc::text::CharStyle, Option<photocraft_doc::text::ParagraphStyle>)>, String> {
+    if app.ui.styled_text_clipboard.is_none() {
+        return Ok(None);
+    }
+    let clip = match app.services.clipboard_get_text.as_mut() {
+        Some(read) => {
+            let Some(text) = read()? else { return Ok(None) };
+            current_copy(app, &text)
+        }
+        None => app.ui.styled_text_clipboard.as_ref(),
+    };
+    Ok(clip.and_then(|clip| clip.runs.first().map(|(_, style)| (style.clone(), clip.paragraph.clone()))))
 }
 
 /// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
 fn matching_styled_runs(app: &mut PhotocraftApp, text: &str, start: usize) -> Option<Vec<serde_json::Value>> {
-    let clip = app.ui.styled_text_clipboard.as_ref()?;
-    if normalised_plain(text) != clip.text || app.services.type_clipboard.as_mut().is_some_and(|clipboard| !clipboard.owns_paste()) {
-        app.ui.styled_text_clipboard = None;
-        return None;
-    }
+    let clip = current_copy(app, text)?;
     let mut at = start;
     let mut out = Vec::with_capacity(clip.runs.len());
     for (len, style) in &clip.runs {
@@ -467,6 +583,7 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
         app.ui.status_error = true;
         return false;
     }
+    super::edit_marks::text_changed(app);
     if kind == EditKind::Pasted {
         super::editing::name_edit_history(app);
         set_paste_label(app, &ed, "Undo Paste Text");
@@ -567,6 +684,21 @@ fn set_paste_label(app: &PhotocraftApp, ed: &TextEdit, name: &'static str) {
     app.ctx().data_mut(|data| data.insert_temp(paste_label_key(), label));
 }
 
+/// The open edit's character runs: what Paste Text Attributes changes, so a caller can tell a paste
+/// that changed the formatting from one that only advanced the revision (#28249).
+pub(crate) fn edit_char_runs(app: &PhotocraftApp) -> Option<Vec<photocraft_doc::text::TextRun>> {
+    let ed = app.ui.text_edit.as_ref()?;
+    let st = app.session.active()?;
+    Some(text_layer(&st.doc, LayerId(ed.layer))?.char_runs())
+}
+
+/// Edit > Undo's name after Paste Text Attributes changed the open edit (#28249).
+pub(crate) fn name_attributes_paste(app: &PhotocraftApp) {
+    if let Some(ed) = &app.ui.text_edit {
+        set_paste_label(app, ed, "Undo Paste Formatting");
+    }
+}
+
 pub(crate) fn plain_paste_enabled(app: &PhotocraftApp) -> bool {
     use craft::ui::runtime::commands::ClipboardHandle;
     let editing = app.ui.text_edit.is_some();
@@ -626,7 +758,7 @@ pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, 
     Ok(reply)
 }
 
-/// Edit > Undo's name right after a paste (with or without formatting) into the open edit.
+/// Edit > Undo's name right after a paste (of text or of its formatting) into the open edit.
 pub(crate) fn plain_paste_undo_label(app: &PhotocraftApp) -> Option<&'static str> {
     let ed = app.ui.text_edit.as_ref()?;
     let st = app.session.active()?;
@@ -653,3 +785,11 @@ mod missing_glyph_runs_tests;
 #[cfg(test)]
 #[path = "paste_undo_name_tests.rs"]
 mod paste_undo_name_tests;
+
+#[cfg(test)]
+#[path = "paste_attributes_undo_name_tests.rs"]
+mod paste_attributes_undo_name_tests;
+
+#[cfg(test)]
+#[path = "paste_attributes_clipboard_tests.rs"]
+mod paste_attributes_clipboard_tests;

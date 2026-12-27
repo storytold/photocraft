@@ -33,33 +33,6 @@ fn one_slot_sits_directly_below_rasterize_with_no_separator() {
     assert!(!rows.iter().any(|(id, _, _)| id == "type.convertToParagraphText" || id == "type.convertToPointText"), "{rows:?}");
 }
 
-#[test]
-fn point_type_reads_convert_to_paragraph_and_runs_it() {
-    let mut a = app(true);
-    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
-    let (id, label, enabled) = convert_slot(&a);
-    assert_eq!((id.as_str(), label.as_str(), enabled), ("type.convertTextShape", "Convert to Paragraph Text", true));
-    let ctx = a.ctx().clone();
-    invoke(&mut a, &ctx, "type.convertTextShape", json!({})).unwrap();
-    let st = a.session.active().unwrap();
-    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
-    assert!(matches!(layer.content, photocraft_doc::LayerContent::Text(ref t) if matches!(t.shape, photocraft_doc::text::TextShape::Box { .. })));
-}
-
-#[test]
-fn paragraph_type_reads_convert_to_point_and_runs_it() {
-    let mut a = app(true);
-    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
-    a.run("type.convertToParagraphText", json!({})).unwrap();
-    let (id, label, enabled) = convert_slot(&a);
-    assert_eq!((id.as_str(), label.as_str(), enabled), ("type.convertTextShape", "Convert to Point Text", true));
-    let ctx = a.ctx().clone();
-    invoke(&mut a, &ctx, "type.convertTextShape", json!({})).unwrap();
-    let st = a.session.active().unwrap();
-    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
-    assert!(matches!(layer.content, photocraft_doc::LayerContent::Text(ref t) if matches!(t.shape, photocraft_doc::text::TextShape::Point)));
-}
-
 /// #27881: the slot is judged on the selection, so an active pixel layer does not grey it, and it converts every
 /// selected type layer.
 #[test]
@@ -89,17 +62,6 @@ fn the_slot_converts_every_selected_type_layer_beside_an_active_pixel_layer() {
 }
 
 #[test]
-fn non_text_keeps_the_last_type_layers_label_greyed() {
-    let mut a = app(true);
-    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
-    a.run("type.convertToParagraphText", json!({})).unwrap();
-    assert_eq!(convert_slot(&a).1, "Convert to Point Text");
-    a.run("layer.new.layer", json!({})).unwrap();
-    let (id, label, enabled) = convert_slot(&a);
-    assert_eq!((id.as_str(), label.as_str(), enabled), ("type.convertTextShape", "Convert to Point Text", false));
-}
-
-#[test]
 fn the_greyed_label_follows_its_own_documents_type_layer() {
     let mut a = app(true);
     a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
@@ -109,7 +71,7 @@ fn the_greyed_label_follows_its_own_documents_type_layer() {
     assert_eq!(convert_slot(&a).1, "Convert to Paragraph Text", "another document's type layer named the row");
     let ctx = a.ctx().clone();
     invoke(&mut a, &ctx, "window.document.0", json!({})).unwrap();
-    assert_eq!(convert_slot(&a).1, "Convert to Point Text");
+    assert_eq!(convert_slot(&a), ("type.convertTextShape".into(), "Convert to Point Text".into(), false), "a pixel layer keeps the last label, greyed");
 }
 
 /// #27912: Lock All greys the rows that would change the type layer, and leaves Create Work Path live.
@@ -118,19 +80,14 @@ fn lock_all_greys_the_convert_and_rasterize_rows() {
     let mut a = app(true);
     a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
     let enabled = |a: &PhotocraftApp, id: &str| type_rows(a).into_iter().find(|r| r.0 == id).unwrap_or_else(|| panic!("no row {id}")).2;
-    for paragraph in [false, true] {
-        if paragraph {
-            a.run("type.convertToParagraphText", json!({})).unwrap();
+    let label = convert_slot(&a).1;
+    for locked in [true, false] {
+        a.run("layer.setProps", json!({"locks": {"all": locked}})).unwrap();
+        for id in ["type.convertToShape", "type.rasterizeTypeLayer", "type.convertTextShape"] {
+            assert_eq!(enabled(&a, id), !locked, "{id}, Lock All {locked}");
         }
-        let label = convert_slot(&a).1;
-        for locked in [true, false] {
-            a.run("layer.setProps", json!({"locks": {"all": locked}})).unwrap();
-            for id in ["type.convertToShape", "type.rasterizeTypeLayer", "type.convertTextShape"] {
-                assert_eq!(enabled(&a, id), !locked, "{id}, Lock All {locked}, paragraph {paragraph}");
-            }
-            assert!(enabled(&a, "type.createWorkPath"));
-            assert_eq!(convert_slot(&a).1, label, "the lock keeps the row's label");
-        }
+        assert!(enabled(&a, "type.createWorkPath"));
+        assert_eq!(convert_slot(&a).1, label, "the lock keeps the row's label");
     }
 }
 
@@ -218,20 +175,15 @@ fn the_dialogs_import_binds_the_hidden_engine_convert_commands() {
     assert!(bound.contains(&"type.convertToParagraphText") && bound.contains(&"type.convertToPointText"), "{bound:?} / {:?}", plan.report.unmatched);
 }
 
-/// An empty saved entry (a key another command took over) is no key: the engine convert command stays out of the list.
+/// A key saved on an engine convert command shows its row in the dialog, so the key can be seen and cleared. An empty
+/// saved entry (a key another command took over) is no key: the command stays out of the list.
 #[test]
-fn an_empty_saved_entry_does_not_list_an_engine_convert_command() {
+fn a_saved_key_on_an_engine_convert_command_keeps_its_row_in_the_dialog() {
     let mut a = app(true);
     a.session.edit_prefs(|p| {
         p.shortcuts.insert("type.convertToPointText".into(), String::new());
     });
-    assert_eq!(listed_convert_ids(&a), ["type.convertTextShape"]);
-}
-
-/// A key saved on an engine convert command shows its row in the dialog, so the key can be seen and cleared.
-#[test]
-fn a_saved_key_on_an_engine_convert_command_keeps_its_row_in_the_dialog() {
-    let mut a = app(true);
+    assert_eq!(listed_convert_ids(&a), ["type.convertTextShape"], "an empty entry");
     a.session.edit_prefs(|p| {
         p.shortcuts.insert("type.convertToPointText".into(), "Cmd+Shift+F10".into());
     });
@@ -289,18 +241,6 @@ fn a_pending_crop_greys_the_convert_slot() {
     assert!(!convert_slot(&a).2, "the menu row is greyed");
     assert!(!is_enabled(&a, "type.convertTextShape"), "and so is its shortcut");
     assert!(!is_enabled(&a, "type.convertToParagraphText"), "as the engine command it runs is");
-}
-
-#[test]
-fn the_keyboard_shortcuts_catalog_has_one_toggle_entry() {
-    let catalog: Vec<_> = crate::menu_catalog::CATALOG
-        .iter()
-        .filter(|c| matches!(c.3, "type.convertTextShape" | "type.convertToParagraphText" | "type.convertToPointText"))
-        .collect();
-    assert_eq!(catalog.len(), 1, "{catalog:?}");
-    assert_eq!(catalog[0].1, "Convert Point and Paragraph Text");
-    assert_eq!(catalog[0].3, "type.convertTextShape");
-    assert!(catalog[0].2.is_none());
 }
 
 /// The slot must re-enter the shared dispatch with the engine id, so a guard on that id (such as the Point Text

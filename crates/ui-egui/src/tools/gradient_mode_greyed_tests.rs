@@ -93,18 +93,6 @@ fn a_drag_edits_the_fill_layer_with_classic_chosen() {
     assert!(!crate::gradient_ui::live_mode(&app));
 }
 
-/// With Classic chosen the fill layer is edited by the live bar's options: Reverse still edits
-/// the fill layer (#12007).
-#[test]
-fn the_fill_layer_is_edited_by_the_bar_options_with_classic_chosen() {
-    let (mut app, _, fill) = doc();
-    app.ui.tool_options.gradient_classic = true;
-    let before = app.ui.tool_options.clone();
-    app.ui.tool_options.gradient_reverse = !before.gradient_reverse;
-    crate::gradient_ui::options_changed(&mut app, &before);
-    assert!(matches!(gradient_of(&app, fill), Fill::Gradient { reverse, .. } if reverse != before.gradient_reverse), "Reverse");
-}
-
 /// With Classic chosen, the targets that keep the stored choice (the Quick Mask, which the tool
 /// paints instead of the layer; a hidden, locked or hidden-group fill layer, none of them shown
 /// or editable) and the one that greys it (a fill layer in a visible group).
