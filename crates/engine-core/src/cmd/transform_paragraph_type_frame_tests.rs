@@ -67,7 +67,7 @@ fn only_horizontal_paragraphs_contribute_their_transformed_box() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 240, "height": 240})).unwrap();
     let shape = TextShape::Box { x: 10.0, y: 20.0, width: 30.0, height: 50.0 };
-    let path = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (50.0, 0.0)]), start: 0.0, end: None, flip: false };
+    let path = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (50.0, 0.0)]), start: 0.0, end: None, flip: false, lower_half: false };
     let transform = Affine { m: [0.0, 1.0, -1.0, 0.0, 100.25, 50.5] };
     let ink = Rect::new(40, 65, 70, 75);
     let layers = [

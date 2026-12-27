@@ -5,6 +5,13 @@
 
 use serde_json::{Value, json};
 
+#[cfg(target_os = "windows")]
+use craft::ui::dialog::StackDialog;
+#[cfg(target_os = "windows")]
+use egui::{Key, accesskit::Role, vec2};
+#[cfg(target_os = "windows")]
+use egui_kittest::{Harness, kittest::Queryable};
+
 use crate::PhotocraftApp;
 use crate::menus::invoke;
 
@@ -80,6 +87,71 @@ fn ok_closes_the_alert_and_the_document_stays_unchanged() {
     crate::dialogs::confirm(&mut app, &ctx, alert).expect("OK answers the alert");
     assert!(alert_messages(&app).is_empty(), "OK closes the alert");
     assert_eq!(doc_state(&app), before, "the document is unchanged");
+}
+
+/// Mount the real app and invoke the menu through the same path as a click.
+#[cfg(target_os = "windows")]
+fn mounted_alert(document: bool) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        if document {
+            app.run("file.new", json!({"width": 60, "height": 40, "background": "white"})).unwrap();
+        }
+        app
+    });
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    invoke(h.state_mut(), &ctx, "file.import.wiaSupport", json!({})).unwrap();
+    h.run_steps(4);
+    h
+}
+
+/// Escape leaves the notice open. Pointer, Enter and Space still answer the focused OK.
+#[cfg(target_os = "windows")]
+#[test]
+fn wia_requires_ok_without_changing_the_document() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        for document in [false, true] {
+            for answer in [None, Some(Key::Enter), Some(Key::Space)] {
+                let mut h = mounted_alert(document);
+                let before = h.state().session.active().map(|st| (st.doc.id, st.history.past_len(), st.doc.layers.len()));
+                let alert = h.get_by_role(Role::AlertDialog);
+                assert!(alert.query_by_role_and_label(Role::Button, "Close").is_none(), "no title-bar close button");
+                assert!(alert.get_by_label("OK").is_focused(), "OK receives initial focus");
+                h.key_press(Key::Escape);
+                h.run_steps(4);
+                assert_eq!(alert_messages(h.state()), [MESSAGE], "Escape leaves the same notice open");
+                if let Some(key) = answer {
+                    h.key_press(key);
+                } else {
+                    h.get_by_role(Role::AlertDialog).get_by_label("OK").click();
+                }
+                h.run_steps(4);
+                assert!(alert_messages(h.state()).is_empty(), "OK answers the notice");
+                assert_eq!(h.state().session.active().map(|st| (st.doc.id, st.history.past_len(), st.doc.layers.len())), before);
+            }
+        }
+    });
+}
+
+/// Other alerts keep the shared default Escape behavior.
+#[cfg(target_os = "windows")]
+#[test]
+fn ordinary_alert_still_closes_on_escape() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let mut h = mounted_alert(false);
+        let id = h.state().framework.dialogs.get::<craft::ui::dialog::HostedAlert>().unwrap().id();
+        let ctx = h.ctx.clone();
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        crate::dialogs::alerts::alert(h.state_mut(), "Ordinary notice");
+        h.run_steps(4);
+        assert_eq!(alert_messages(h.state()), ["Ordinary notice"]);
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+        assert!(alert_messages(h.state()).is_empty());
+    });
 }
 
 /// Off Windows the menu item keeps today's behaviour: the command answers that the feature is

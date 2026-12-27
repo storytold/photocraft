@@ -143,6 +143,14 @@ pub(super) fn set_clipped(s: &mut Session, p: &Value, clip: bool) -> Result<Valu
         }
         all
     };
+    // A filter layer filters the composite of its whole stack beneath it; clipped to one layer it
+    // would draw nothing yet (#11408), so it is refused rather than left without effect.
+    if clip {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        if let Some(l) = ids.iter().filter_map(|id| doc.layer(*id)).find(|l| matches!(l.content, photocraft_doc::LayerContent::Filter(_))) {
+            return Err(EngineError::Other(format!("filter layer \"{}\" can't be clipped to the layer below", l.name)));
+        }
+    }
     s.edit(label, |doc, _| {
         for id in &ids {
             doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.clipped = clip;

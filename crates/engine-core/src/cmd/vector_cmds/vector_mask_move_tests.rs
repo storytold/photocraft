@@ -20,6 +20,9 @@ fn setup() -> (Session, LayerId, LayerId) {
     (session, source, destination)
 }
 
+/// A layer kind to drop on, and how to create it as the active layer.
+type MakeLayer = (&'static str, fn(&mut Session));
+
 fn mask(session: &Session, layer: LayerId) -> Option<VectorMask> {
     session.active().unwrap().doc.layer(layer).unwrap().vector_mask.clone()
 }
@@ -48,11 +51,10 @@ fn vector_mask_move_and_copy_preserve_the_mask_active_layer_and_undo() {
 fn an_unconfirmed_or_invalid_vector_mask_drop_refuses_without_history() {
     let (mut session, source, target) = setup();
     session.execute("layer.vectorMask.hideAll", json!({"layer": target.0})).unwrap();
-    let group = session.execute("layer.new.group", json!({"name": "Group"})).unwrap()["layer"].as_u64().unwrap();
     let before = session.active().unwrap();
     let steps = before.history.past_len();
     let background = before.doc.layers.iter().find(|layer| before.doc.is_background(layer.id)).unwrap().id;
-    for (layer, to, replace) in [(source.0, target.0, false), (source.0, group, true), (source.0, background.0, true), (source.0, source.0, true)] {
+    for (layer, to, replace) in [(source.0, target.0, false), (source.0, background.0, true), (source.0, source.0, true)] {
         assert!(session.execute(MOVE, json!({"layer": layer, "to": to, "replace": replace})).is_err());
     }
     assert!(session.execute(MOVE, json!({"layer": target.0, "to": source.0, "replace": "yes"})).is_err());
@@ -104,4 +106,41 @@ fn vector_mask_drop_on_type_keeps_the_text_and_records_both_layer_names() {
     assert_eq!(active.doc.layer(target).unwrap().content, before);
     assert!(mask(&session, target).is_some());
     assert_eq!(mask(&session, source), None);
+}
+
+#[test]
+fn vector_mask_drops_on_groups_adjustments_fills_and_smart_objects_like_add() {
+    let kinds: [MakeLayer; 4] = [
+        ("group", |s| {
+            s.execute("layer.new.group", json!({"name": "Group"})).unwrap();
+        }),
+        ("adjustment", |s| {
+            s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        }),
+        ("fill", |s| {
+            s.execute("layer.newFillLayer.solidColor", json!({"color": "#c82828"})).unwrap();
+        }),
+        ("smart object", |s| {
+            let letter = s.execute("type.create", json!({"x": 6, "y": 20, "text": "T", "size": 12})).unwrap()["layer"].clone();
+            s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": letter})).unwrap();
+        }),
+    ];
+    for (kind, make) in kinds {
+        let (mut session, source, _) = setup();
+        make(&mut session);
+        let to = session.active().unwrap().active_layer.unwrap();
+        assert_ne!(to, source, "{kind}");
+        let content = |s: &Session| s.active().unwrap().doc.layer(to).unwrap().content.clone();
+        let before = content(&session);
+        assert!(!matches!(before, LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_)), "{kind}");
+        let original = mask(&session, source);
+        session.execute(MOVE, json!({"layer": source.0, "to": to.0})).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert_eq!(mask(&session, to), original, "{kind}");
+        assert_eq!(mask(&session, source), None, "{kind}");
+        assert_eq!(content(&session), before, "{kind}");
+        // A second drop on the now-masked layer asks to replace, like a raster layer.
+        session.execute("layer.vectorMask.add", json!({"layer": source.0})).unwrap();
+        assert!(session.execute(MOVE, json!({"layer": source.0, "to": to.0})).is_err(), "{kind}");
+        session.execute(MOVE, json!({"layer": source.0, "to": to.0, "replace": true})).unwrap_or_else(|e| panic!("{kind}: {e}"));
+    }
 }

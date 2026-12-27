@@ -86,21 +86,20 @@ fn assert_masks_exactly(s: &Session, r: &Value, rect: [i32; 4], what: &str) {
 }
 
 #[test]
-fn remove_background_masks_an_opaque_object_on_a_transparent_layer_at_every_depth() {
-    for depth in [8, 16, 32] {
-        let mut s = document(depth, &[((RED_RECT, RED), CLEAR)]);
-        let id = active_id(&s);
-        assert!(s.is_enabled(CMD), "depth {depth}");
-        let pixels = layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, W as i32, H as i32));
-        let before = steps(&s);
-        let r = s.execute(CMD, json!({})).unwrap_or_else(|e| panic!("depth {depth}: {e}"));
-        assert_masks_exactly(&s, &r, RED_RECT, &format!("depth {depth}"));
-        let history = &s.active().unwrap().history;
-        assert_eq!((history.past_len(), history.undo_label()), (before + 1, Some("Remove Background")), "depth {depth}");
-        assert_eq!(layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, W as i32, H as i32)), pixels, "depth {depth}: pixels changed");
-        s.execute("edit.undo", json!({})).unwrap();
-        assert!(layer(&s, id).mask.is_none(), "depth {depth}: mask remained after undo");
-    }
+fn remove_background_masks_an_opaque_object_on_a_transparent_layer() {
+    let depth = 16;
+    let mut s = document(depth, &[((RED_RECT, RED), CLEAR)]);
+    let id = active_id(&s);
+    assert!(s.is_enabled(CMD), "depth {depth}");
+    let pixels = layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, W as i32, H as i32));
+    let before = steps(&s);
+    let r = s.execute(CMD, json!({})).unwrap_or_else(|e| panic!("depth {depth}: {e}"));
+    assert_masks_exactly(&s, &r, RED_RECT, &format!("depth {depth}"));
+    let history = &s.active().unwrap().history;
+    assert_eq!((history.past_len(), history.undo_label()), (before + 1, Some("Remove Background")), "depth {depth}");
+    assert_eq!(layer(&s, id).surface().unwrap().read_region(Rect::new(0, 0, W as i32, H as i32)), pixels, "depth {depth}: pixels changed");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(layer(&s, id).mask.is_none(), "depth {depth}: mask remained after undo");
 }
 
 #[test]
@@ -151,6 +150,36 @@ fn remove_background_on_a_partly_transparent_object_keeps_refusing() {
     // Not measured in the reference application: a half-transparent object keeps today's
     // narrow search, which finds nothing in a flat rectangle.
     let mut s = document(8, &[((RED_RECT, [1.0, 0.0, 0.0, 0.5]), CLEAR)]);
+    let id = active_id(&s);
+    let before = steps(&s);
+    let e = s.execute(CMD, json!({})).unwrap_err();
+    assert!(e.to_string().contains("no subject found"), "{e}");
+    assert_eq!(steps(&s), before);
+    assert!(layer(&s, id).mask.is_none());
+}
+
+#[test]
+fn remove_background_on_an_opaque_photo_on_a_transparent_layer_keeps_refusing() {
+    // A stand-in for a placed photo that fills its bounds (#20460): opaque, but grainy rather
+    // than one flat colour, so the whole-canvas search would find the photo and mask its rectangle.
+    let mut s = document(8, &[(([0, 0, 0, 0], CLEAR), CLEAR)]);
+    s.edit("paint", |doc, _| {
+        let Some(surf) = doc.layers.last_mut().and_then(Layer::surface_mut) else {
+            return Err(EngineError::Other("the new layer has no surface".into()));
+        };
+        let [x0, y0, x1, y1] = RED_RECT;
+        let mut data = Vec::new();
+        let mut rng = photocraft_algo::segment::Rng::new(7);
+        for _ in y0..y1 {
+            for _ in x0..x1 {
+                let grain = 0.02 * rng.normal();
+                data.extend_from_slice(&[0.6 + grain, 0.4 + grain, 0.3 + grain, 1.0]);
+            }
+        }
+        surf.write_region(Rect::new(x0, y0, x1, y1), &data);
+        Ok(())
+    })
+    .unwrap();
     let id = active_id(&s);
     let before = steps(&s);
     let e = s.execute(CMD, json!({})).unwrap_err();

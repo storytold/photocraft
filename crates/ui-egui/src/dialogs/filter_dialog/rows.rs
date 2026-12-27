@@ -1,7 +1,7 @@
 //! The filter dialogs' rows that need the app: what the schema parser cannot build from a spec string.
 //!
 //! [`custom_rows`] turns the parsed rows of one command into the rows the dialog shows: Indexed Color's matte and
-//! colour count, Lens Blur's depth sources, the installed profiles, Color Lookup's LUT picker, Match Color's
+//! colour count, Lens Blur's shape menu and depth sources, the installed profiles, Color Lookup's LUT picker, Match Color's
 //! source document and layer, Replace Color's droppers and Result, Radial Blur's centre and the Blur Gallery's
 //! blur row.
 //!
@@ -9,42 +9,37 @@
 //! `lutSize`, `lutError`, `lutCube`, `lutPicked`) and Lens Blur's `channel:N` sources and Match Color's textual
 //! `source`; the family's `command_params` (dialogs-w24) maps them back and leaves the private ones out.
 
-use photocraft_engine::color_cmds::ColorExt;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use craft::behavior::{CursorBadge, EditEvent, IconId, Mixed};
+use craft::cms::ColorSpace;
 use craft::cms::lutfile::write_cube;
-use craft::cms::{ColorSpace, TransformOptions};
 use craft::color_ui::ui::{LutChoice, LutPicker, LutPickerOutput};
 use craft::imaging::ui::color_range::{ColorSamples, SampleSign, SampleTool};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
 use craft::ui::buttons::ToggleButton;
-use craft::ui::choice::Swatch;
+use craft::ui::choice::{Checkbox, Swatch};
 use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, StackDialog as _};
-use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::requests::EyedropperRequest;
-use craft::ui::style::TypeRole;
-use photocraft_color::ColorMode;
-use photocraft_doc::Document;
 use photocraft_engine::installed_profiles::InstalledProfile;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+const DE_INTERLACE: &str = "filter.video.deInterlace";
 const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
-const RADIAL_BLUR: &str = "filter.blur.radialBlur";
+pub(crate) const RADIAL_BLUR: &str = "filter.blur.radialBlur";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
@@ -74,6 +69,8 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
+        DE_INTERLACE => de_interlace(params),
+        "filter.stylize.tiles" => tiles(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -86,6 +83,20 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     // the user sets.
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
+}
+
+fn tiles(params: &mut [Param]) {
+    for p in params {
+        match p.key.as_str() {
+            "count" => p.label = Label::from(tl!("Number Of Tiles")),
+            "maxOffset" => {
+                p.label = Label::from(tl!("Maximum Offset"));
+                p.unit = Some(super::UnitKind::Percent);
+            }
+            "fill" => p.label = Label::from(tl!("Fill Empty Area With")),
+            _ => {}
+        }
     }
 }
 
@@ -103,9 +114,25 @@ fn retype(params: &mut [Param], key: &str, kind: impl FnOnce(&ParamKind) -> Para
 
 // --- Indexed Color ---------------------------------------------------------------------------------------------
 
+/// `(id, label)` menu options from their listed pairs.
+fn menu<const N: usize>(entries: [(&str, Label); N]) -> Vec<(String, Label)> {
+    entries.into_iter().map(|(id, label)| (id.to_owned(), label)).collect()
+}
+
+/// Lists the menu row `key` as `options`, with a separator above each index of `separators`. The row's default stays.
+fn relist(params: &mut [Param], key: &str, options: Vec<(String, Label)>, separators: &[usize]) {
+    let Some(p) = row(params, key) else { return };
+    let default = match &p.kind {
+        ParamKind::Choice { default, .. } => default.clone(),
+        _ => None,
+    };
+    p.kind = ParamKind::choice(options, default);
+    *p = separators.iter().copied().fold(p.clone(), Param::separated_at);
+}
+
 /// The matte menu's entries: the named mattes, then `custom` for the colour row after it.
 fn matte_options() -> Vec<(String, Label)> {
-    [
+    menu([
         ("none", Label::from(tl!("None"))),
         ("foreground", Label::from(tl!("Foreground Color"))),
         ("background", Label::from(tl!("Background Color"))),
@@ -113,11 +140,8 @@ fn matte_options() -> Vec<(String, Label)> {
         ("black", Label::from(tl!("Black"))),
         ("gray", Label::from(tl!("50% Gray"))),
         ("netscapeGray", Label::from(tl!("Netscape Gray"))),
-        ("custom", Label::from(tl!("Other…"))),
-    ]
-    .into_iter()
-    .map(|(id, label)| (id.to_owned(), label))
-    .collect()
+        ("custom", Label::from(tl!("Custom…"))),
+    ])
 }
 
 fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
@@ -128,39 +152,37 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         };
         ParamKind::int(Some(2), Some(256), default)
     });
+    let palette = menu([
+        ("exact", Label::from(tl!("Exact"))),
+        ("systemMac", Label::from(tl!("System (Mac OS)"))),
+        ("systemWindows", Label::from(tl!("System (Windows)"))),
+        ("web", Label::from(tl!("Web"))),
+        ("uniform", Label::from(tl!("Uniform"))),
+        ("perceptual", Label::from(tl!("Local (Perceptual)"))),
+        ("selective", Label::from(tl!("Local (Selective)"))),
+        ("adaptive", Label::from(tl!("Local (Adaptive)"))),
+    ]);
+    relist(params, "palette", palette, &[5]);
+    let forced = menu([
+        ("none", Label::from(tl!("None"))),
+        ("blackWhite", Label::from(tl!("Black and White"))),
+        ("primaries", Label::from(tl!("Primaries"))),
+        ("web", Label::from(tl!("Web"))),
+    ]);
+    relist(params, "forced", forced, &[1]);
+    let dither = menu([
+        ("none", Label::from(tl!("None"))),
+        ("diffusion", Label::from(tl!("Diffusion"))),
+        ("pattern", Label::from(tl!("Pattern"))),
+        ("noise", Label::from(tl!("Noise"))),
+    ]);
+    relist(params, "dither", dither, &[1]);
     let Some(at) = params.iter().position(|p| p.key == "matte") else { return };
-    retype(params, "matte", |old| {
-        let default = match old {
-            ParamKind::Choice { default, .. } => default.clone(),
-            _ => None,
-        };
-        ParamKind::choice(matte_options(), default)
-    });
+    relist(params, "matte", matte_options(), &[1, 7]);
     // The picker opens on the document-encoded foreground, as the named matte it replaces would.
     let seed = indexed_matte_seed(&indexed_matte_defaults(app), "foreground").unwrap_or([1.0; 3]);
     let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some(seed))).visible_when("matte", "custom");
     params.insert(at + 1, matte_color);
-}
-
-/// Resolve a tool colour into the encoded samples used by Indexed Color's matte.
-///
-/// The picker and command fields carry document RGB coordinates. Tool swatches are
-/// working-RGB coordinates, so only the named tool choices need this conversion here.
-fn indexed_matte_document_color(app: &PhotocraftApp, doc: &Document, color: [f32; 4]) -> Result<[f32; 3], String> {
-    let destination = match photocraft_engine::color_cmds::mode_space(doc.mode) {
-        ColorSpace::Rgb | ColorSpace::Gray => app.session.color().document_profile(doc),
-        _ => photocraft_engine::color_cmds::composite_profile(doc),
-    };
-    let source = app.session.color().working(ColorMode::Rgb);
-    let options = TransformOptions { intent: app.session.color().settings.intent(), bpc: app.session.color().settings.bpc, ..Default::default() };
-    let transform = craft::cms::transform::cached(&source, &destination, options).map_err(|e| e.to_string())?;
-    let mut output = [0.0; 16];
-    transform.eval(&color[..3], &mut output).map_err(|e| e.to_string())?;
-    let rgb = if destination.color_space == ColorSpace::Gray { [output[0]; 3] } else { [output[0], output[1], output[2]] };
-    if rgb.iter().any(|v| !v.is_finite()) {
-        return Err("cannot convert matte colour to finite document samples".into());
-    }
-    Ok(rgb.map(|v| v.clamp(0.0, 1.0)))
 }
 
 /// The tool colours as the active document encodes them; `None` where the document cannot hold the colour.
@@ -172,7 +194,7 @@ pub(crate) struct MatteColors {
 /// The foreground and background in the active document's encoding.
 pub(crate) fn indexed_matte_defaults(app: &PhotocraftApp) -> MatteColors {
     let Some(doc) = app.session.active().map(|state| state.doc.as_ref()) else { return MatteColors { foreground: None, background: None } };
-    let convert = |color| indexed_matte_document_color(app, doc, color).ok();
+    let convert = |color| photocraft_engine::mode_cmds::indexed_matte_from_working_rgb(&app.session, doc, color).ok();
     MatteColors { foreground: convert(app.session.tools.foreground), background: convert(app.session.tools.background) }
 }
 
@@ -220,6 +242,13 @@ pub(crate) fn channel_index(v: &Value, names: &[String]) -> Option<usize> {
 /// Lens Blur's Depth Map Source lists the document's alpha channels after None, Transparency
 /// and Layer Mask, as in Photoshop (#7400).
 fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
+    // The Iris Shape menu as the reference lists it: by side count, each name with its count; Hexagon stays the default.
+    relist(params, "shape", lens_blur_shapes(), &[]);
+    if let Some(shape) = row(params, "shape")
+        && let ParamKind::Choice { default, .. } = &mut shape.kind
+    {
+        *default = Some("hexagon".into());
+    }
     let names = channel_names(app);
     if let Some(depth_map) = row(params, "depthMap") {
         if let ParamKind::Choice { options, default, .. } = &mut depth_map.kind {
@@ -230,6 +259,18 @@ fn lens_blur(app: &PhotocraftApp, params: &mut [Param]) {
         }
         *depth_map = depth_map.clone().not_remembered();
     }
+}
+
+/// Lens Blur's Shape menu entries, from Triangle (3) to Octagon (8).
+fn lens_blur_shapes() -> Vec<(String, Label)> {
+    menu([
+        ("triangle", Label::from(tl!("Triangle (3)"))),
+        ("square", Label::from(tl!("Square (4)"))),
+        ("pentagon", Label::from(tl!("Pentagon (5)"))),
+        ("hexagon", Label::from(tl!("Hexagon (6)"))),
+        ("heptagon", Label::from(tl!("Heptagon (7)"))),
+        ("octagon", Label::from(tl!("Octagon (8)"))),
+    ])
 }
 
 /// Opens Lens Blur's values on the menu's own ids: a `channel` source with its `depthChannel` (an index or a
@@ -273,7 +314,7 @@ fn installed_filter(cmd: &str, key: &str) -> Option<fn(&InstalledProfile) -> boo
 }
 
 /// The `installed` profiles a menu of `cmd` lists (see [`installed_filter`]), by path and description.
-pub(super) fn installed_choices(cmd: &str, key: &str, installed: &[InstalledProfile]) -> Vec<(String, String)> {
+pub(crate) fn installed_choices(cmd: &str, key: &str, installed: &[InstalledProfile]) -> Vec<(String, String)> {
     let Some(fits) = installed_filter(cmd, key) else { return Vec::new() };
     installed.iter().filter(|i| i.is_destination() && fits(i)).map(|i| (i.path.clone(), i.description.clone())).collect()
 }
@@ -282,6 +323,21 @@ pub(super) fn installed_choices(cmd: &str, key: &str, installed: &[InstalledProf
 fn is_installed_id(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
     lower.ends_with(".icc") || lower.ends_with(".icm") || id.contains('/') || id.contains('\\')
+}
+
+/// `p` with a separator line between its built-in profiles and the installed ones after them (#9851), so a long menu
+/// shows where the installed group starts. A menu without installed profiles, or one of `cmd` that lists none
+/// ([`installed_filter`]), stays as it is.
+pub(super) fn separate_installed(cmd: &str, p: Param) -> Param {
+    let ParamKind::Choice { options, .. } = &p.kind else { return p };
+    if installed_filter(cmd, &p.key).is_none() {
+        return p;
+    }
+    let built_in = options.iter().take_while(|(id, _)| !is_installed_id(id)).count();
+    if built_in == 0 || built_in == options.len() {
+        return p;
+    }
+    p.separated_at(built_in)
 }
 
 /// Rebuilds the installed-profile entries of `params` (listed at open). Safe to call again: the
@@ -296,6 +352,7 @@ pub(super) fn refresh_installed(command: &str, params: &mut [Param]) {
         if let ParamKind::Choice { options, .. } = &mut p.kind {
             options.retain(|(id, _)| !is_installed_id(id));
             options.extend(choices.into_iter().map(|(path, description)| (path, Label::from(description))));
+            *p = separate_installed(command, p.clone());
         }
     }
 }
@@ -419,24 +476,29 @@ fn set_lut_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<(
 ///
 /// The picker is a `Param::custom` row and the spec's `lut` choice row is dropped, so none of those keys is ever
 /// remembered: an OK with a built-in look or a LUT file leaves the next opening at "no LUT", as the reference
-/// application does (#14422). The rows that are remembered, Dither and Interpolation, come back as OK'd.
+/// application does (#14422). Dither is remembered; hidden Interpolation always opens at its schema default so stale
+/// remembered choices cannot silently change a fresh ordinary dialog. Explicit script and recorded-step values still
+/// reach the command.
 ///
 /// The dialog shows the 3D LUT File row, Dither and Preview, as the reference application's does (#14420):
 /// Interpolation, Data, Data Encoding, File Name and Lut Format are rows that are never shown, so their values, a
-/// recorded step's and a script's included, still reach the command. Interpolation is remembered between openings
-/// although its row is hidden, as it was before. A script's value for Interpolation, Data Encoding or Lut Format
+/// recorded step's and a script's included, still reach the command. Interpolation is not remembered between ordinary
+/// dialog openings. A script's value for Interpolation, Data Encoding or Lut Format
 /// must be one of the choices the command takes, as it was when those rows were shown.
 fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let at = params.iter().position(|p| p.key == "lut").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "lut" | "file"));
     for p in params.iter_mut().filter(|p| matches!(p.key.as_str(), "interpolation" | "data" | "dataEncoding" | "fileName" | "lutFormat")) {
         p.shown = false;
+        if p.key == "interpolation" {
+            *p = p.clone().not_remembered();
+        }
     }
     let folder = Some(app.session.prefs().file_handling.lut_folder.clone()).filter(|f| !f.is_empty()).map(PathBuf::from);
     // PLAN: `craft::cms` needs the umbrella's `cms` feature in crates/ui-egui/Cargo.toml (as `panels/adjust_ui.rs`).
     // The folder is read from the preferences here: `__lutFolder` cannot be a `DialogFields` key.
     let row = Param::custom("lut", Label::from(tl!("3D LUT File")), move |ui, fields, _| {
-        let mut picker = LutPicker::new(Bind::given(lut_choice(fields)));
+        let mut picker = LutPicker::new(Bind::given(lut_choice(fields))).load_prompt();
         if let Some(folder) = &folder {
             picker = picker.folder(folder.clone());
         }
@@ -467,10 +529,25 @@ fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
     }
 }
 
+// --- De-Interlace ----------------------------------------------------------------------------------------------
+
+/// Both choices as radio groups, so all four show at once (#28002).
+fn de_interlace(params: &mut [Param]) {
+    let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
+    if let Some(p) = row(params, "eliminate") {
+        let options = vec![option("oddFields", tl!("Odd Lines")), option("evenFields", tl!("Even Lines"))];
+        *p = Param::new("eliminate", Label::from(tl!("Eliminate")), ParamKind::radio(options, Some("oddFields".to_owned())));
+    }
+    if let Some(p) = row(params, "createBy") {
+        let options = vec![option("duplication", tl!("Duplication")), option("interpolation", tl!("Interpolation"))];
+        *p = Param::new("createBy", Label::from(tl!("Create New Fields By")), ParamKind::radio(options, Some("interpolation".to_owned())));
+    }
+}
+
 // --- Match Color -----------------------------------------------------------------------------------------------
 
 /// Match Color's source document and the source layer of it, from the documents open now. The layer row reads
-/// the document `source` names, so it follows the menu.
+/// the document `source` names, so it follows the menu, and its choices follow the open documents ([`source_layers`]).
 fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let documents = app.session.documents();
     if !params.iter().any(|p| p.key == "source") {
@@ -482,23 +559,24 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     if let Some(source) = row(params, "source") {
         *source = source.clone().resets(["sourceLayer"]);
     }
-    let layers: Arc<Vec<Vec<(i64, String)>>> = Arc::new(
-        documents
-            .iter()
-            .map(|st| st.doc.walk().into_iter().rev().map(|(_, _, layer)| (i64::try_from(layer.id.0).unwrap_or(-1), layer.name.clone())).collect())
-            .collect(),
-    );
+    for (key, label) in [
+        ("useSelectionInSource", tl!("Use Selection in Source to Calculate Colors")),
+        ("useSelectionInTarget", tl!("Use Selection in Target to Calculate Adjustment")),
+    ] {
+        if let Some(param) = row(params, key) {
+            *param = match_color_selection_checkbox(key, Label::from(label));
+        }
+    }
     let label = Label::from(tl!("Source Layer"));
     let name = label.clone();
     params.retain(|p| p.key != "sourceLayer");
     let count = documents.len();
     params.push(
         Param::custom("sourceLayer", label, move |ui, fields, _| {
-            let source = fields.text("source").map(str::to_owned);
-            let listed = source.as_deref().and_then(|s| s.parse::<usize>().ok()).and_then(|i| layers.get(i));
-            let shown = layer_ref(fields).filter(|id| listed.is_some_and(|l| l.iter().any(|(known, _)| known == id))).unwrap_or(-1);
+            let listed = source_layers(fields);
+            let shown = layer_ref(fields).filter(|id| listed.as_ref().is_some_and(|l| l.iter().any(|(known, _)| known == id))).unwrap_or(-1);
             let mut entries = vec![Entry::new(-1i64, Label::from(tl!("Merged")))];
-            entries.extend(listed.into_iter().flatten().map(|(id, layer)| Entry::new(*id, Label::from(layer.clone()))));
+            entries.extend(listed.iter().flatten().map(|(id, layer)| Entry::new(*id, Label::from(layer.clone()))));
             let out = Select::new(name.clone(), Bind::given(shown), &entries).enabled(listed.is_some()).show(ui);
             match out.value().copied() {
                 Some(-1) => drop(fields.remove("sourceLayer")),
@@ -509,6 +587,59 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
         })
         .enabled_when_in("source", (0..count).map(|i| i.to_string())),
     );
+    ignore_selection_row(app, params);
+}
+
+/// Match Color's "Ignore Selection when Applying Adjustment" (#25767) leads the form, as the reference's Destination
+/// Image group does. Without a selection on the target it is greyed and unchecked, and follows the target's selection
+/// while the dialog is open (the live `__matchColorTargetSelected` field). Opened without one it also opens with its
+/// default instead of a remembered value.
+fn ignore_selection_row(app: &PhotocraftApp, params: &mut Vec<Param>) {
+    let Some(at) = params.iter().position(|p| p.key == "ignoreSelection") else { return };
+    let mut row = params.remove(at);
+    row.label = Label::from(tl!("Ignore Selection when Applying Adjustment"));
+    // The reconcile writes the field as JSON and the open path as a bool, and a condition matches the exact variant.
+    let selected = [FieldValue::Bool(true), FieldValue::Json(json!(true))];
+    row = row.enabled_when_in(super::MATCH_COLOR_TARGET_SELECTED, selected).disabled_value(false);
+    if app.session.active().is_none_or(|d| d.doc.selection.is_none()) {
+        row = row.not_remembered();
+    }
+    params.insert(0, row);
+}
+
+/// The ids and names of the layers of the document `source` names now, from the lists `refresh_match_color_sources`
+/// keeps in the fields. `None` without a source and for one that closed.
+pub(super) fn source_layers(fields: &DialogFields) -> Option<Vec<(i64, String)>> {
+    let Some(FieldValue::Json(documents)) = fields.get("__sourceLayers") else { return None };
+    let layers = documents.get(fields.text("source")?.parse::<usize>().ok()?)?.as_array()?;
+    Some(layers.iter().filter_map(|layer| Some((layer.get("id")?.as_i64()?, layer.get("name")?.as_str()?.to_owned()))).collect())
+}
+
+/// Enables Match Color's Source Layer row for the documents open now, not those open when the dialog opened.
+pub(super) fn refresh_source_layer(params: &mut [Param], fields: &DialogFields) {
+    if let (Some(FieldValue::Json(Value::Array(documents))), Some(layer)) = (fields.get("__sourceLayers"), row(params, "sourceLayer")) {
+        // A closed source has no list.
+        let open = documents.iter().enumerate().filter(|(_, layers)| layers.is_array()).map(|(i, _)| FieldValue::Text(i.to_string())).collect();
+        layer.enabled_when = vec![("source".to_owned(), open)];
+    }
+}
+
+fn match_color_selection_checkbox(key: &'static str, label: Label) -> Param {
+    Param::custom(key, label.clone(), move |ui, fields, _| {
+        let (enabled, checked) = super::match_color_selection_checkbox(fields, key);
+        let shown = Checkbox::new(Bind::given(checked)).label(label.clone()).id_salt(key).enabled(enabled).show(ui);
+        if let Some(value) = shown.value().copied() {
+            super::set_match_color_selection_checkbox(fields, key, value);
+        }
+        shown.response().clone()
+    })
+    .full_width()
+    .opens_with(false)
+    .on_set(|fields, key, value| {
+        let checked = value.as_bool().ok_or("Use Selection requires a boolean")?;
+        super::set_match_color_selection_checkbox(fields, key, checked);
+        Ok(())
+    })
 }
 
 /// The source layer a form holds: the row's own choice, or the id a caller set through the row's key.
@@ -520,17 +651,45 @@ fn layer_ref(fields: &DialogFields) -> Option<i64> {
 
 /// Replace Color (#4143): the "From" colour starts as the foreground and is sampled from the image with the
 /// canvas droppers; the Result swatch shows the colour after the shift.
+///
+/// The rows stand as in the reference application (#26058): the droppers, Localized Color Clusters under them and
+/// the Color swatch to their right; Fuzziness; Hue, Saturation and Lightness with the Result swatch to
+/// their right. The buttons and Preview stand in a column beside the rows (`filter_dialog::layout_of`).
 fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let fg = app.session.tools.foreground;
     retype(params, "color", |_| ParamKind::color(Some([fg[0], fg[1], fg[2]])));
-    // Range only applies with Localized Color Clusters on, as in Photoshop.
-    if let Some(range) = row(params, "range") {
-        *range = range.clone().enabled_when("localized", true);
+    // Each run starts from the current foreground with no replacement applied.
+    for key in ["color", "hue", "saturation", "lightness"] {
+        if let Some(p) = row(params, key) {
+            *p = p.clone().not_remembered();
+        }
     }
-    let at = params.iter().position(|p| p.key == "color").map_or(params.len(), |i| i + 1);
-    params.insert(at, droppers_row());
+    // The reference application has no Range control: Localized Color Clusters changes how colours match, not where
+    // (#26049). The command still accepts `range` from old recordings and ignores it.
+    params.retain(|p| p.key != "range");
+    // The Color swatch moves after Localized Color Clusters and stands beside it.
+    if let Some(at) = params.iter().position(|p| p.key == "color") {
+        let color = params.remove(at).beside_previous();
+        let after = params.iter().position(|p| p.key == "localized").map_or(at, |i| i + 1);
+        params.insert(after.min(params.len()), color);
+    }
+    let first = params.iter().position(|p| p.key == "localized").unwrap_or(0);
+    params.insert(first, droppers_row());
+    // The Selection / Image thumbnail (#6281) between the selection settings and the replacement.
+    if let Some(hue) = params.iter().position(|p| p.key == "hue") {
+        params.insert(hue, crate::dialogs::replace_color_preview::row().full_width());
+    }
+    // Hue, Saturation and Lightness, and the Result swatch beside all three: two untitled sections side by side.
+    if let Some(hue) = params.iter().position(|p| p.key == "hue") {
+        params.insert(hue, Param::section_end(SHIFT_SECTION));
+    }
+    params.push(Param::section_end(RESULT_SECTION).beside());
     params.push(result_row());
 }
+
+/// The untitled sections of Replace Color's bottom block: the Hue, Saturation and Lightness rows, and the Result swatch.
+const SHIFT_SECTION: &str = "section:replaceColorShift";
+const RESULT_SECTION: &str = "section:replaceColorResult";
 
 /// The three droppers (#6280), as Photoshop's: Eyedropper, Add to Sample and Subtract from Sample. Clicking
 /// the armed one puts it away. The dialog opens with the first armed (#6279), and Reset arms it again.
@@ -594,16 +753,13 @@ fn result_row() -> Param {
         apply_picked_result(fields);
         let rgb = result_color(fields);
         let color = Srgba::from_rgb_array(rgb);
-        let row = Row::new().show(ui, |ui, _| {
-            let swatch = Swatch::new(Label::from(tl!("Result")), Mixed::Same(color)).picker(RESULT_PICKED).id_salt("result").show(ui);
-            Text::new(color.to_hex()).role(TypeRole::Mono).show(ui);
-            swatch.pick_color.is_some()
-        });
+        // The swatch alone, as in the reference application: no hexadecimal text beside it (#26058).
+        let swatch = Swatch::new(Label::from(tl!("Result")), Mixed::Same(color)).picker(RESULT_PICKED).id_salt("result").show(ui);
         // The row writes nothing itself: the picker opens on the shown Result and answers into `resultPicked`.
-        if row.inner == Some(true) {
+        if swatch.pick_color.is_some() {
             cx.pick_color(RESULT_PICKED, color);
         }
-        row.output
+        swatch.response
     })
 }
 
@@ -651,20 +807,39 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
     };
     let Some(rgb) = crate::canvas::composite_color(app, at[0], at[1]) else { return true };
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return true };
-    // A first Add to Sample, before any sample, starts from the clicked colour too: one point matches through
-    // `color`, and Color Range's matcher starts its range there as well.
     let effective = tool.with_mods(mods);
-    let sets_color = effective == SampleTool::Sample || (effective == SampleTool::Add && samples.add.is_empty());
-    // Where it was picked: Localized Color Clusters match the colour near this point (#4457); added and
-    // subtracted samples go to `points` / `subtractPoints` in click order.
+    // Where it was picked: added and subtracted samples go to `points` / `subtractPoints` in click order. Localized
+    // Color Clusters matches by colour only, wherever the colour is (#26049).
     samples.pick(at, size, tool, mods);
+    // Plain Eyedropper and the first Add to Sample show the clicked colour; further Add to Sample clicks
+    // show the centre of the Lab bounding box spanning all added samples (#26056). Subtract keeps the
+    // existing swatch.
+    let swatch = match effective {
+        SampleTool::Sample => Some(rgb),
+        SampleTool::Add if samples.add.len() <= 1 => Some(rgb),
+        SampleTool::Add => {
+            let labs: Vec<[f32; 3]> =
+                samples.add.iter().filter_map(|p| crate::canvas::composite_color(app, p[0], p[1])).map(photocraft_color::convert::srgb_to_lab).collect();
+            let centre = photocraft_algo::selection::LabRange::spanning(&labs)
+                .map(|r| if r.lo == r.hi { rgb } else { photocraft_color::convert::lab_to_srgb([0, 1, 2].map(|k| 0.5 * (r.lo[k] + r.hi[k]))) });
+            Some(centre.unwrap_or(rgb))
+        }
+        _ => None,
+    };
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return true };
     // PLAN: the sheet names `set_json_field`; these keys have no row, which `set_json_field` refuses, so the typed `set_field` (dl.K70) writes them.
     dialog.set_field("points", FieldValue::Json(json!(samples.add)));
     dialog.set_field("subtractPoints", FieldValue::Json(json!(samples.subtract)));
     dialog.set_field("order", FieldValue::Json(json!(samples.order)));
-    if sets_color {
-        dialog.answer_eyedropper("color", Srgba::from_rgb_array(rgb));
+    if let Some(swatch) = swatch {
+        dialog.answer_eyedropper("color", Srgba::from_rgb_array(swatch));
+    }
+    // The plain eyedropper also changes the foreground, independently of OK or Cancel.
+    // The first Add sets the dialog swatch too, but never changes the foreground.
+    if effective == SampleTool::Sample
+        && let Err(err) = app.run("tools.setColors", json!({"foreground": rgb}))
+    {
+        crate::notices::error(app, err);
     }
     true
 }
@@ -704,8 +879,11 @@ fn hdr_toning(params: &mut Vec<Param>) {
 fn radial_blur(params: &mut Vec<Param>) {
     let at = params.iter().position(|p| p.key == "centerX").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "centerX" | "centerY"));
-    // PLAN: a point row is in percent of the image (param.rs `ParamKind::Point`), the sheet's default [0.5, 0.5]
-    // is a fraction: the row opens at the middle, [50, 50], and `centerX`/`centerY` are fractions (dialogs-w24 scales).
+    // Point rows store percentages. The command uses fractions, with the same midpoint.
     let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
     params.insert(at.min(params.len()), centre);
 }
+
+#[cfg(test)]
+#[path = "replace_color_swatch_tests.rs"]
+mod replace_color_swatch_tests;

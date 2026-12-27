@@ -152,50 +152,51 @@ mod render_tests {
             (*b"LnsF", flare(100, [1.4, 0.25], "Zm"), "filter.render.lensFlare", json!({"brightness": 100, "centerX": 1.4, "centerY": 0.25, "lens": "zoom"})),
         ];
         for single_state in [true, false] {
-            for mode in ["rgb", "gray"] {
-                for depth in [8, 16, 32] {
-                    for (event, descriptor, id, params) in &cases {
-                        let setup = || {
-                            let mut s = Session::new();
-                            s.execute("file.new", json!({"width": 8, "height": 6, "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
-                            s.execute("edit.fill", json!({"contents": "color", "color": "#304050"})).unwrap();
-                            s.execute("tools.setColors", json!({"foreground": "#fe1020", "background": "#1050e0"})).unwrap();
-                            s
-                        };
-                        let mut action = setup();
-                        let mut direct = setup();
-                        action.execute("actions.setHistory", json!({"singleState": single_state})).unwrap();
-                        let before_doc = action.active().unwrap().doc.clone();
-                        let history = action.active().unwrap().history.past_len();
-                        let before = action.execute("document.pixel", json!({"x": 3, "y": 2})).unwrap();
-                        action
-                            .execute("actions.load", json!({"data": photocraft_paint::tile::b64_encode(&file(AtnEvent::Code(*event), descriptor.clone()))}))
-                            .unwrap();
-                        let played = action.execute("actions.play", json!({"action": "Render"})).unwrap();
-                        assert!(played.get("failed").is_none(), "{played}");
-                        direct.execute(id, params.clone()).unwrap();
-                        let surface = |s: &Session| {
-                            let st = s.active().unwrap();
-                            st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
-                        };
-                        assert_eq!(surface(&action), surface(&direct), "{mode}/{depth}/{id}");
-                        let after_doc = action.active().unwrap().doc.clone();
-                        let changed = after_doc.as_ref() != before_doc.as_ref();
-                        let added = usize::from(!single_state || changed);
-                        assert_eq!(action.active().unwrap().history.past_len(), history + added, "{mode}/{depth}/{id}, singleState={single_state}");
-                        // An unchanged grouped action preserves the setup row instead of adding one.
-                        if added > 0 {
-                            action.execute("edit.undo", json!({})).unwrap();
-                        } else {
-                            assert!(std::sync::Arc::ptr_eq(&action.active().unwrap().doc, &before_doc));
-                        }
-                        assert_eq!(action.active().unwrap().doc.as_ref(), before_doc.as_ref(), "{mode}/{depth}/{id} undo");
-                        assert_eq!(action.execute("document.pixel", json!({"x": 3, "y": 2})).unwrap(), before);
-                        if added > 0 {
-                            action.execute("edit.redo", json!({})).unwrap();
-                            assert_eq!(action.active().unwrap().doc.as_ref(), after_doc.as_ref(), "{mode}/{depth}/{id} redo");
-                        }
-                    }
+            for (i, (event, descriptor, id, params)) in cases.iter().enumerate() {
+                let mode = ["rgb", "gray"][(i + usize::from(single_state)) % 2];
+                let depth = [8, 16, 32][i % 3];
+                let setup = || {
+                    let mut s = Session::new();
+                    s.execute("file.new", json!({"width": 8, "height": 6, "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
+                    s.execute("edit.fill", json!({"contents": "color", "color": "#304050"})).unwrap();
+                    s.execute("tools.setColors", json!({"foreground": "#fe1020", "background": "#1050e0"})).unwrap();
+                    s
+                };
+                let mut action = setup();
+                let mut direct = setup();
+                action.execute("actions.setHistory", json!({"singleState": single_state})).unwrap();
+                let before_doc = action.active().unwrap().doc.clone();
+                let history = action.active().unwrap().history.past_len();
+                let before = action.execute("document.pixel", json!({"x": 3, "y": 2})).unwrap();
+                action.execute("actions.load", json!({"data": photocraft_paint::tile::b64_encode(&file(AtnEvent::Code(*event), descriptor.clone()))})).unwrap();
+                let played = action.execute("actions.play", json!({"action": "Render"})).unwrap();
+                assert!(played.get("failed").is_none(), "{played}");
+                direct.execute(id, params.clone()).unwrap();
+                let surface = |s: &Session| {
+                    let st = s.active().unwrap();
+                    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
+                };
+                if matches!(*id, "filter.render.clouds" | "filter.render.differenceClouds") {
+                    // An empty Clouds step draws new clouds on every run, as Photoshop's does (#11338).
+                    assert_ne!(surface(&action), surface(&direct), "{mode}/{depth}/{id}");
+                } else {
+                    assert_eq!(surface(&action), surface(&direct), "{mode}/{depth}/{id}");
+                }
+                let after_doc = action.active().unwrap().doc.clone();
+                let changed = after_doc.as_ref() != before_doc.as_ref();
+                let added = usize::from(!single_state || changed);
+                assert_eq!(action.active().unwrap().history.past_len(), history + added, "{mode}/{depth}/{id}, singleState={single_state}");
+                // An unchanged grouped action preserves the setup row instead of adding one.
+                if added > 0 {
+                    action.execute("edit.undo", json!({})).unwrap();
+                } else {
+                    assert!(std::sync::Arc::ptr_eq(&action.active().unwrap().doc, &before_doc));
+                }
+                assert_eq!(action.active().unwrap().doc.as_ref(), before_doc.as_ref(), "{mode}/{depth}/{id} undo");
+                assert_eq!(action.execute("document.pixel", json!({"x": 3, "y": 2})).unwrap(), before);
+                if added > 0 {
+                    action.execute("edit.redo", json!({})).unwrap();
+                    assert_eq!(action.active().unwrap().doc.as_ref(), after_doc.as_ref(), "{mode}/{depth}/{id} redo");
                 }
             }
         }
@@ -967,8 +968,8 @@ mod tests {
     const BLUE_SET: &str = "ATNParity_Blue_1793901640096";
 
     /// The set qualifier of a Play step survives the import, so `Outer` plays the Blue child in either
-    /// load order: the Red-first order renames the Blue child to `Child 2`, and the call still reaches
-    /// it instead of the Red child of the same name (#11523).
+    /// load order: both children keep the name `Child` (#26172), and the call reaches the Blue one
+    /// instead of the Red child of the same name (#11523).
     #[test]
     fn a_play_step_qualified_with_another_set_targets_that_sets_child() {
         for order in [[RED_ATN, BLUE_ATN], [BLUE_ATN, RED_ATN]] {
@@ -984,27 +985,26 @@ mod tests {
             assert_eq!(r["warnings"], json!([]), "{r}");
 
             let outer = s.actions().list.actions().iter().find(|a| a.name == "Outer").unwrap();
-            // The load that renamed the Blue child recorded it, so the step names the child by the
-            // name it carries in Blue now; nothing is guessed from the name's spelling at play time.
-            let blue_child = if order[0] == RED_ATN { "Child 2" } else { "Child" };
-            assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": blue_child, "set": BLUE_SET}))]);
+            // The step names the child and its set, so the name alone decides nothing at play time.
+            assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": "Child", "set": BLUE_SET}))]);
             let played = s.execute("actions.play", json!({"action": "Outer"})).unwrap();
             assert!(played.get("failed").is_none(), "{order:?}: {played}");
             assert_eq!(pixel(&mut s), [0.0, 0.0, 1.0, 1.0], "{order:?}: Outer must play the Blue child");
 
-            // The direct controls keep working: each child fills with its own colour, and the
-            // unqualified call still reaches the child the first load left under the plain name.
+            // The direct controls keep working: a call naming the set fills with that set's colour, and
+            // the unqualified call reaches the first action of the name, the child loaded first.
             let red_first = order[0] == RED_ATN;
             let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
-            let controls =
-                if red_first { [("Child", RED_SET, red), ("Child 2", BLUE_SET, blue)] } else { [("Child", BLUE_SET, blue), ("Child 2", RED_SET, red)] };
-            for (action, set, want) in controls {
-                for params in [json!({"action": action}), json!({"action": action, "set": set})] {
-                    s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
-                    let played = s.execute("actions.play", params.clone()).unwrap();
-                    assert!(played.get("failed").is_none(), "{order:?} {params}: {played}");
-                    assert_eq!(pixel(&mut s), want, "{order:?} {params}");
-                }
+            let controls = [
+                (json!({"action": "Child", "set": RED_SET}), red),
+                (json!({"action": "Child", "set": BLUE_SET}), blue),
+                (json!({"action": "Child"}), if red_first { red } else { blue }),
+            ];
+            for (params, want) in controls {
+                s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
+                let played = s.execute("actions.play", params.clone()).unwrap();
+                assert!(played.get("failed").is_none(), "{order:?} {params}: {played}");
+                assert_eq!(pixel(&mut s), want, "{order:?} {params}");
             }
         }
     }

@@ -114,6 +114,88 @@ fn press_drag(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, from: Pos2,
     h.run_steps(3);
 }
 
+/// The live outline painted in the theme's ghost ink, including the closing edge.
+fn ghost_outline(h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>) -> Vec<Pos2> {
+    let ghost = craft::ui::style::StyleCx::with_root(&h.ctx, |cx| cx.color(cx.tokens.color.overlay.ghost).egui());
+    fn collect(shape: &egui::Shape, ghost: egui::Color32, paths: &mut Vec<egui::epaint::PathShape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, ghost, paths)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| collect(&clipped.shape, ghost, paths)),
+            egui::Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(ghost) => paths.push(path.clone()),
+            _ => {}
+        }
+    }
+    let mut paths = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, ghost, &mut paths));
+    assert_eq!(paths.len(), 1, "one live outline");
+    let path = paths.pop().unwrap();
+    let mut points = path.points;
+    assert!(points.len() >= 3);
+    if path.closed {
+        points.push(points[0]);
+    }
+    assert!(points[0].distance(*points.last().unwrap()) < 0.01, "the outline is closed");
+    points
+}
+
+/// The samples of both closed outlines lie on one another in screen space, allowing the two
+/// flatteners' subpixel tolerance and a different starting point on the perimeter.
+fn same_outline(a: &[Pos2], b: &[Pos2]) -> bool {
+    let on_outline = |point: Pos2, outline: &[Pos2]| {
+        outline.windows(2).any(|segment| {
+            let edge = segment[1] - segment[0];
+            let fraction = if edge.length_sq() > 0.0 { (point - segment[0]).dot(edge) / edge.length_sq() } else { 0.0 };
+            point.distance(segment[0] + edge * fraction.clamp(0.0, 1.0)) < 0.6
+        })
+    };
+    let follows = |a: &[Pos2], b: &[Pos2]| a.windows(2).all(|edge| on_outline(edge[0], b) && on_outline(edge[0].lerp(edge[1], 0.5), b));
+    follows(a, b) && follows(b, a)
+}
+
+fn polygon_preview_matches_frame(sides: u32, star_ratio: f32, radius: f32) {
+    let mut app = app();
+    app.ui.frame_tool.shape = "polygon".into();
+    app.ui.frame_tool.sides = sides;
+    app.ui.frame_tool.star_ratio = star_ratio;
+    app.ui.frame_tool.radius = radius;
+    let mut h = harness(app);
+    let (from, to) = (screen_at(&h, 40., 60.), screen_at(&h, 240., 180.));
+    let mods = egui::Modifiers::NONE;
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: mods });
+    h.step();
+    h.event(egui::Event::PointerMoved(to));
+    h.step();
+    assert!(h.state().canvas_tools.frame.busy(), "the frame is still being dragged");
+    let preview = ghost_outline(&h);
+    let view = crate::canvas::document_display::active_view(h.state()).unwrap();
+
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: mods });
+    h.run_steps(3);
+    let frame = selected(h.state()).unwrap().frame.as_ref().unwrap();
+    let outline = photocraft_vector::flatten::flatten_path(&frame.outline(), view.doc_len(0.25));
+    assert_eq!(outline.len(), 1);
+    assert!(outline[0].closed);
+    let mut built: Vec<_> = outline[0].pts.iter().map(|&(x, y)| view.to_screen(KPoint::new(x, y))).collect();
+    built.push(built[0]);
+    assert!(same_outline(&preview, &built), "{sides} sides, {star_ratio}% star, radius {radius}: preview differs from the built frame");
+}
+
+#[test]
+fn polygon_drag_previews_the_outline_it_commits() {
+    for (sides, radius) in [(3, 0.), (4, 0.), (5, 0.), (7, 8.), (100, 0.)] {
+        polygon_preview_matches_frame(sides, 100., radius);
+    }
+}
+
+#[test]
+fn star_drag_previews_the_outline_it_commits() {
+    for (sides, ratio, radius) in [(5, 50., 0.), (3, 25., 0.), (7, 80., 8.), (9, 1., 0.)] {
+        polygon_preview_matches_frame(sides, ratio, radius);
+    }
+}
+
 /// Dragging the Frame-target box's bottom-right corner resizes the frame as one step and creates no layer.
 #[test]
 fn markers_survive_release_and_handles_resize_the_frame_without_creating_another() {
@@ -369,6 +451,9 @@ fn refused_frame_content_commit_shows_the_deferred_notice() {
     h.run_steps(3);
     assert!(h.state().ui.transform.is_some());
     assert!(prompt_tagged::<AlertOnce>(h.state()).is_some(), "the open box still needs an explicit commit");
+    let app = h.state();
+    let shown = app.framework.dialogs.get::<craft::ui::dialog::StandardPrompt>().unwrap().shown_message(app.framework.host());
+    assert_eq!(shown, crate::transform_tool::SMART_FILTERS_KEPT, "this preview still shows the filters, so the notice does not say they are off");
 }
 
 #[test]
@@ -411,6 +496,25 @@ fn overhanging_content_handles_start_transform_and_cancel() {
         tool_event(&mut app, ToolEvent::Up { x: x - 15., y: y - 15. }, egui::Modifiers::NONE);
     }
     assert_eq!(app.session.active().unwrap().history.entries(), entries);
+}
+
+/// #14291: of two custom shapes named "TriS", a custom frame takes the outline of the one the picker chose.
+#[test]
+fn a_custom_frame_takes_the_chosen_shape_of_a_shared_name() {
+    let mut app = app();
+    for knots in [json!([[10, 10], [90, 10], [50, 80]]), json!([[100, 100], [200, 100], [200, 200], [100, 200]])] {
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+        app.run("edit.defineCustomShape", json!({"name": "TriS"})).unwrap();
+    }
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let keys = crate::panels::preset_browser::shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).pop().unwrap();
+    app.ui.frame_tool.shape = "custom".into();
+    for (key, knots) in keys.into_iter().zip([3, 4]) {
+        app.ui.presets_ui.custom_shape = key;
+        let p = shape_params(&app, [0, 0, 100, 100]);
+        let path = &p["path"]["subpaths"][0]["knots"];
+        assert_eq!(path.as_array().map(Vec::len), Some(knots), "{p}");
+    }
 }
 
 /// #13864 + #13883: draw through the real canvas, then hover the new frame's handle.

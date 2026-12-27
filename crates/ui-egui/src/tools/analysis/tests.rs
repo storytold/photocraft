@@ -54,11 +54,25 @@ fn count_tool_add_move_remove() {
     app.ui.tool = Tool::Count;
     down(&mut app, 20.0, 20.0, egui::Modifiers::NONE);
     up(&mut app, 20.0, 20.0);
-    down(&mut app, 50.0, 50.0, egui::Modifiers::NONE);
-    up(&mut app, 50.0, 50.0);
     let pts = |app: &PhotocraftApp| app.session.active().unwrap().doc.measurement.count_groups[0].points.clone();
-    assert_eq!(pts(&app).len(), 2);
     let past = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
+    // A drag from an empty spot adds one marker, where it is released (#33359).
+    let before = past(&app);
+    down(&mut app, 80.0, 30.0, egui::Modifiers::NONE);
+    mv(&mut app, 60.0, 40.0, egui::Modifiers::NONE);
+    assert_eq!(pts(&app).len(), 1, "nothing is added before the release");
+    up(&mut app, 50.0, 50.0);
+    assert_eq!(pts(&app), [[20.5, 20.5], [50.5, 50.5]]);
+    assert_eq!(past(&app), before + 1, "the drag is one step");
+    // With ⌥ held it adds nothing.
+    down(&mut app, 80.0, 30.0, egui::Modifiers::ALT);
+    up(&mut app, 120.0, 60.0);
+    assert_eq!(pts(&app).len(), 2);
+    // Escape during the drag gives the marker up.
+    down(&mut app, 80.0, 30.0, egui::Modifiers::NONE);
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    up(&mut app, 120.0, 60.0);
+    assert_eq!(pts(&app).len(), 2);
     // A release in the pixel the marker sits on sends no `count.move`: the marker and the history stay.
     let before = past(&app);
     down(&mut app, 20.0, 20.0, egui::Modifiers::NONE);
@@ -126,6 +140,41 @@ fn note_tool_and_panel_state() {
     down(&mut app, 32.0, 42.0, egui::Modifiers::NONE);
     up(&mut app, 62.0, 52.0);
     assert_eq!(app.session.active().unwrap().doc.notes[0].position, [60.0, 50.0]);
+}
+
+/// #13164: selecting a note loads its values even when no options bar will draw to restore the defaults.
+#[test]
+fn hidden_note_options_restore_defaults_after_delete_or_deselect() {
+    for delete in [true, false] {
+        let (mut app, ctx) = app();
+        app.ui.tool = Tool::Note;
+        crate::menus::invoke(&mut app, &ctx, "window.panel.options", json!({"show": false})).unwrap();
+        assert!(!app.ui.panels.options_bar);
+        let default_color = [0.25, 0.5, 1.0];
+        app.ui.analysis.note_default_author = "Editor".into();
+        app.ui.analysis.note_default_color = default_color;
+        app.run("notes.add", json!({"x": 20, "y": 20, "author": "Reviewer", "color": [1.0, 0.5, 0.75]})).unwrap();
+        down(&mut app, 22.0, 22.0, egui::Modifiers::NONE);
+        up(&mut app, 22.0, 22.0);
+        assert_eq!(app.ui.analysis.note_selected, Some(0));
+        if delete {
+            super::note_alerts::ask_delete_note(&mut app, 0);
+            let id = crate::dialogs::alerts::prompt_tagged::<super::note_alerts::NoteQuestion>(&app).unwrap();
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            assert!(app.session.active().unwrap().doc.notes.is_empty());
+        } else {
+            app.ui.analysis.note_selected = None;
+        }
+        for x in [90.0, 160.0] {
+            down(&mut app, x, 60.0, egui::Modifiers::NONE);
+            up(&mut app, x, 60.0);
+            let notes = &app.session.active().unwrap().doc.notes;
+            let added = notes.last().unwrap();
+            assert_eq!(added.position, [x, 60.0]);
+            assert_eq!(added.author, "Editor");
+            assert_eq!(added.color.to_rgb(), default_color);
+        }
+    }
 }
 
 /// Clicking a note with the Note tool shows its author and colour in the options bar (#7940),
@@ -334,6 +383,43 @@ fn close_alerts(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 #[test]
+fn color_sampler_canvas_gestures_make_one_undoable_history_step_each() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::ColorSampler;
+    let mut gesture = |from: (f64, f64), to: (f64, f64), mods, label, expected: &[[f64; 2]]| {
+        let st = app.session.active().unwrap();
+        let before = st.color_samplers.clone();
+        let past = st.history.past_len();
+        down(&mut app, from.0, from.1, mods);
+        mv(&mut app, to.0, to.1, mods);
+        up(&mut app, to.0, to.1);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.color_samplers, expected);
+        assert_eq!(st.history.past_len(), past + 1);
+        assert_eq!(st.history.undo_label(), Some(label));
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().color_samplers, before);
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().color_samplers, expected);
+    };
+
+    let a = (25.0, 30.0);
+    let b = (60.0, 40.0);
+    let regular = egui::Modifiers::NONE;
+    gesture(a, a, regular, "New Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, a, regular, "Drag Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, b, regular, "Drag Color Sampler", &[[60.5, 40.5]]);
+    gesture(b, b, egui::Modifiers::ALT, "Delete Color Sampler", &[]);
+    gesture(a, a, regular, "New Color Sampler", &[[25.5, 30.5]]);
+    gesture(a, (205.0, 30.0), regular, "Delete Color Sampler", &[]);
+
+    let past = app.session.active().unwrap().history.past_len();
+    down(&mut app, -5.0, 30.0, regular);
+    up(&mut app, -5.0, 30.0);
+    assert_eq!(app.session.active().unwrap().history.past_len(), past, "pasteboard click adds no step");
+}
+
+#[test]
 fn placing_color_sampler_reveals_closed_info_panel() {
     let (mut app, _) = app();
     app.ui.tool = Tool::ColorSampler;
@@ -451,15 +537,16 @@ fn color_sampler_drag_error_reports_to_status_bar_without_dialog() {
     assert!(alerts(&app).is_empty());
 }
 
-/// The height of the number painted beside the first Count marker of a document whose group has `label_size`, read
-/// from the frame's text shapes.
-fn count_number_height(label_size: u32) -> f32 {
+/// The height and colour of every "1" painted on the canvas after `commands` ran on a new document, read from the
+/// frame's text shapes, from left to right: the number beside each Count group's first marker.
+fn count_first_numbers(commands: &[(&str, serde_json::Value)]) -> Vec<(f32, egui::Color32)> {
     use crate::app::framework::BuildApp as _;
     use egui::epaint::Shape;
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
-    app.run("count.add", json!({"x": 100, "y": 50})).unwrap();
-    app.run("count.setGroup", json!({"labelSize": label_size})).unwrap();
+    for (id, params) in commands {
+        app.run(id, params.clone()).unwrap();
+    }
     app.sync_views();
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 600.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
@@ -468,25 +555,44 @@ fn count_number_height(label_size: u32) -> f32 {
         app,
     );
     h.run_steps(6);
-    let mut heights = Vec::new();
+    let mut numbers = Vec::new();
     let mut stack: Vec<&Shape> = h.output().shapes.iter().map(|c| &c.shape).collect();
     while let Some(shape) = stack.pop() {
         match shape {
             Shape::Vec(v) => stack.extend(v.iter()),
             Shape::PaintChunk(v) => stack.extend(v.iter().map(|clipped| &clipped.shape)),
-            Shape::Text(t) if t.galley.text() == "1" => heights.push(t.galley.size().y),
+            Shape::Text(t) if t.galley.text() == "1" => numbers.push((t.pos.x, t.galley.size().y, t.galley.job.sections[0].format.color)),
             _ => {}
         }
     }
-    heights.into_iter().fold(0.0, f32::max)
+    numbers.sort_by(|a, b| a.0.total_cmp(&b.0));
+    numbers.into_iter().map(|(_, height, color)| (height, color)).collect()
 }
 
 /// Label Size sets the size of the numbers beside the Count markers.
 #[test]
 fn count_label_size_sizes_the_marker_numbers() {
-    let (small, large) = (count_number_height(8), count_number_height(40));
+    let height = |label_size: u32| {
+        let numbers = count_first_numbers(&[("count.add", json!({"x": 100, "y": 50})), ("count.setGroup", json!({"labelSize": label_size}))]);
+        numbers.into_iter().map(|(height, _)| height).fold(0.0, f32::max)
+    };
+    let (small, large) = (height(8), height(40));
     assert!(small > 0.0, "the marker number is painted");
     assert!(large > small * 2.0, "a larger Label Size paints larger numbers: {small} then {large}");
+}
+
+/// Each group's numbers have the group's colour and are painted once, with no halo behind them (#33322).
+#[test]
+fn count_numbers_have_their_groups_colour() {
+    let numbers = count_first_numbers(&[
+        ("count.add", json!({"x": 50, "y": 50})),
+        ("count.setGroup", json!({"color": "#ff0000"})),
+        ("count.newGroup", json!({"name": "Second"})),
+        ("count.setGroup", json!({"color": "#00ff00"})),
+        ("count.add", json!({"x": 120, "y": 50})),
+    ]);
+    let colors: Vec<_> = numbers.into_iter().map(|(_, color)| color).collect();
+    assert_eq!(colors, [egui::Color32::from_rgb(255, 0, 0), egui::Color32::from_rgb(0, 255, 0)]);
 }
 
 /// A 300 x 200 document with two notes (the second without an author) and the Notes panel body in a harness,
@@ -524,7 +630,7 @@ fn notes_panel_empty_state_and_counter() {
     assert_eq!(h.state().ui.analysis.note_selected, None, "note 1 isn't selected by itself");
     assert!(h.query_by_label("1 / 2").is_none() && h.query_by_label("2 / 2").is_none(), "blank counter");
     assert!(disabled(&h, "Notes"), "the text field is inactive");
-    for label in ["Previous note", "Next note", "Delete note"] {
+    for label in ["Select previous note", "Select next note", "Delete note"] {
         assert!(disabled(&h, label), "{label} is greyed out");
     }
     assert!(h.query_by_label("first").is_none(), "no note's text is shown");
@@ -533,7 +639,7 @@ fn notes_panel_empty_state_and_counter() {
     h.run_steps(3);
     assert!(h.query_by_label("2 / 2").is_some());
     assert!(h.query_by_label("No author").is_none(), "an empty author stays empty");
-    assert!(!disabled(&h, "Next note") && !disabled(&h, "Delete note"));
+    assert!(!disabled(&h, "Select next note") && !disabled(&h, "Delete note"));
     h.state_mut().ui.analysis.note_selected = Some(0);
     h.run_steps(3);
     assert!(h.query_by_label("1 / 2").is_some());
@@ -552,4 +658,51 @@ fn a_note_made_with_a_click_takes_the_keyboard() {
     h.event(egui::Event::Text("hello".into()));
     h.run_steps(3);
     assert_eq!(h.state().session.active().unwrap().doc.notes[2].text, "hello", "typing goes into the new note");
+}
+
+/// Escape in a note's text keeps what was typed and leaves the box; the typing is one step that undo and redo carry (#33478).
+#[test]
+fn escape_in_a_note_keeps_the_typed_text() {
+    let mut h = notes_harness();
+    let text = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.notes[0].text.clone();
+    h.state_mut().ui.analysis.note_selected = Some(0);
+    h.state_mut().ui.analysis.focus_note_text = true;
+    h.run_steps(3);
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "the caret is in the note's text");
+    for typed in [" and", " more"] {
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+    }
+    let edited = text(&h);
+    assert!(edited.contains(" and more"), "the typing is in the note: {edited}");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(text(&h), edited, "Escape keeps the typed text");
+    assert!(h.ctx.memory(|m| m.focused()).is_none(), "Escape leaves the text box");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(text(&h), "first", "one undo takes back the whole edit");
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(text(&h), edited, "redo brings the text back");
+}
+
+#[test]
+fn ruler_drag_commits_line_and_shows_live_preview() {
+    let (mut app, _) = app();
+    app.ui.tool = Tool::Ruler;
+    assert!(ruler(&app).is_none(), "starts with no ruler line");
+
+    down(&mut app, 20.0, 30.0, egui::Modifiers::NONE);
+    mv(&mut app, 80.0, 50.0, egui::Modifiers::NONE);
+    // Mid-drag: the live draft is visible to the Info panel without committing an engine step yet.
+    assert!(ruler(&app).is_none(), "mid-drag does not commit to the document yet");
+    let live = crate::panels::info::ruler_rows(&app).expect("Info panel shows live ruler readings while dragging");
+    assert_eq!(live.point, [20.0, 30.0]);
+    assert_eq!(live.size, Some([60.0, 20.0]));
+
+    up(&mut app, 120.0, 30.0);
+    let committed = ruler(&app).expect("releasing a Ruler drag commits the line to the document");
+    assert_eq!(committed.start, [20.0, 30.0]);
+    assert_eq!(committed.end, [120.0, 30.0]);
+    assert_eq!(committed.protractor, None);
 }

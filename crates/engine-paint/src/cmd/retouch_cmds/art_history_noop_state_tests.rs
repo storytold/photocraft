@@ -22,11 +22,12 @@ fn fill_gray(s: &mut Session, v: f32) {
     .unwrap();
 }
 
-/// History row 1 is grey 0.5, the layer now grey 0.6: a small change every high tolerance holds back.
+/// History row 1 is grey 0.5, the layer now grey 0.4: a small change, too far from white to start a
+/// stroke by itself (#28459), that every high tolerance holds back.
 pub(super) fn held_back_session(depth: u64) -> Session {
     let mut s = session(depth);
     fill_gray(&mut s, 0.5);
-    fill_gray(&mut s, 0.6);
+    fill_gray(&mut s, 0.4);
     s
 }
 
@@ -114,7 +115,9 @@ fn strokes_that_can_write_nothing_stay_quiet() {
     let mut s = held_back_session(8);
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
     let (before, n) = (pixels(&s), steps(&s));
-    let r = stroke(&mut s, json!({})).unwrap();
+    // One dab far from the selection: a burst of generated strokes reaches across this small
+    // document (#18336).
+    let r = stroke(&mut s, json!({"points": [[40, 16]], "area": 0, "style": "dab"})).unwrap();
     assert!(r["damage"].is_null(), "{r}");
     assert_eq!(steps(&s), n, "wholly outside the selection");
     assert_eq!(pixels(&s), before);

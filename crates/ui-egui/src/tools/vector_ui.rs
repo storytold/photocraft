@@ -36,12 +36,17 @@ pub use options::{options_bar, shape_properties};
 pub(crate) use overlay::selected_saved_path;
 pub(crate) use overlay::selected_saved_path_index;
 pub use path_ops::{
-    active_path_name, make_shape, path_selection_finish, path_to_selection, pick_shape_at, selected_document_path, takes_path_mask, with_active_path,
+    active_path_is_saved, active_path_name, make_shape, path_selection_finish, path_to_selection, pick_shape_at, selected_document_path, takes_path_mask,
+    with_active_path,
 };
 pub(crate) use path_ops::{
-    active_shape_path, active_type_path, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path, free_transform_point_anchors,
-    free_transform_point_bounds, path_selection_moving_layer, saved_path_components_selected, targeted_vector_mask, work_path_shown,
+    active_shape_path, active_type_path, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path,
+    free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer, path_selection_pick,
+    path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path, targeted_vector_mask, task_bar_free_transform_path,
+    work_path_shown,
 };
+#[cfg(test)]
+pub(crate) use paths_panel::apply as apply_paths_event;
 pub(crate) use paths_panel::has_layer_row;
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 #[cfg(test)]
@@ -60,6 +65,8 @@ pub(crate) use host::{VectorTools, replace_draft, replace_draft_as_moved};
 pub(crate) use path_ops::delete_key_deletes_work_path;
 #[cfg(test)]
 pub(crate) use pen::freeform_finish_owned;
+pub(crate) use pen::{draft_adds_layer, save_draft};
+pub(crate) use pen_resume::keeping_draft;
 
 /// Copy only the selected arrow's live parameters into new-arrow defaults.
 /// Existing shapes and geometry are not modified.
@@ -74,10 +81,10 @@ fn copy_arrow_to_tool_defaults(app: &mut PhotocraftApp, id: photocraft_doc::Laye
                     Some((
                         *start,
                         *end,
-                        bounded(*width, 1.0, 4096.0),
-                        bounded(*length, 1.0, 4096.0),
+                        bounded(*width, 0.1, 10_000.0),
+                        bounded(*length, 0.1, 50_000.0),
                         bounded(*concavity, -50.0, 50.0),
-                        bounded(*weight, 1.0, 10000.0),
+                        bounded(*weight, 0.0, 1000.0),
                     ))
                 }
             }
@@ -126,6 +133,8 @@ pub struct PenPath {
     /// The draft's Work Path was made on its first anchor (#12890) and takes each click as its own History step;
     /// `resumes` names that path and its subpath.
     pub(crate) live_path: bool,
+    /// A save put the anchors drawn so far into the document (#33131); `resumes` names the path that took them.
+    pub(crate) saved: bool,
     /// The ids of the History states this draft's own live writes minted (#16686 review), oldest first.
     /// A step's name is not proof of who wrote it - `path.set` takes a Pen step name from any caller - while a
     /// History state id (`History::row_id`) is minted by History, never reused, and no parameter can carry one.
@@ -182,6 +191,18 @@ impl PenPath {
 mod tests;
 
 #[cfg(test)]
+mod paths_saved_layer_stroke_dialog_tests;
+
+#[cfg(test)]
+mod paths_stroke_subpath_tests;
+
+#[cfg(test)]
+mod saved_layer_path_keyboard_tests;
+
+#[cfg(test)]
+mod paths_load_alt_click_tests;
+
+#[cfg(test)]
 mod paths_symmetry_menu_tests;
 
 #[cfg(test)]
@@ -229,12 +250,18 @@ mod paint_tests;
 mod polygon_press_path_ops_tests;
 
 #[cfg(test)]
+mod rectangle_press_path_ops_tests;
+
+#[cfg(test)]
 mod triangle_box_geometry_tests;
 #[cfg(test)]
 mod triangle_properties_fields_tests;
 
 #[cfg(test)]
 mod pen_resume_tests;
+
+#[cfg(test)]
+mod stroke_path_tool_brush_tests;
 
 #[cfg(test)]
 mod pen_enter_deselects_tests;
@@ -246,6 +273,9 @@ mod ellipse_path_menus_tests;
 mod curvature_delete_key_tests;
 
 #[cfg(test)]
+mod curvature_save_tests;
+
+#[cfg(test)]
 mod curvature_ctrl_drag_tests;
 
 #[cfg(test)]
@@ -253,6 +283,9 @@ mod shape_properties_tests;
 
 #[cfg(test)]
 mod test_input;
+
+#[cfg(test)]
+mod line_press_path_ops_tests;
 
 #[cfg(test)]
 mod line_shift_snap_tests;
@@ -266,6 +299,11 @@ mod shape_draw_canvas_snap_tests;
 #[cfg(test)]
 mod ellipse_shift_circle_tests;
 
+#[cfg(test)]
+mod ellipse_press_path_ops_tests;
+
+#[cfg(test)]
+mod pen_path_options_gear_tests;
 #[cfg(test)]
 mod polygon_align_edges_tests;
 #[cfg(test)]
@@ -293,6 +331,12 @@ mod rectangle_click_in_shape_tests;
 mod custom_shape_live_box_tests;
 
 #[cfg(test)]
+mod ellipse_click_in_shape_tests;
+
+#[cfg(test)]
+mod freeform_indexed_shape_tests;
+
+#[cfg(test)]
 use pen_resume::pen_finish_on_redo;
 pub(crate) use pen_resume::{FinishedPen, pen_history_enabled, pen_history_step};
 
@@ -308,11 +352,16 @@ pub(crate) struct PenOwner {
     vector_mask: bool,
     foreground: [f32; 4],
     background: [f32; 4],
+    inks: [Option<[f32; 4]>; 2],
 }
 
 impl PartialEq for PenOwner {
     fn eq(&self, other: &Self) -> bool {
-        self.document == other.document && self.revision == other.revision && self.source.ptr_eq(&other.source) && self.target == other.target
+        self.document == other.document
+            && self.revision == other.revision
+            && self.source.ptr_eq(&other.source)
+            && self.target == other.target
+            && self.inks == other.inks
     }
 }
 
@@ -366,6 +415,7 @@ pub(crate) fn capture_pen_owner(app: &PhotocraftApp) -> Option<PenOwner> {
         vector_mask: app.ui.vector_mask_target,
         foreground: app.session.tools.foreground,
         background: app.session.tools.background,
+        inks: std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role)),
     })
 }
 
@@ -455,6 +505,7 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             let active = app.session.active_index();
             let saved_ui = app.ui.clone();
             let draft = app.ui.pen.take();
+            let used = app.session.use_order();
             app.session.set_active(index);
             app.ui.pen = draft;
             // This source matches the immutable owner; normal commit validation still applies.
@@ -462,6 +513,7 @@ pub(crate) fn cancel_stale_pen(app: &mut PhotocraftApp) -> bool {
             if let Some(active) = active {
                 app.session.set_active(active);
             }
+            app.session.restore_use_order(used);
             let failed = app.ui.pen.take();
             let message = app.ui.status.clone();
             // The temporary source commit ran sync_views on that document. Rebind its runtime

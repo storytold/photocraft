@@ -326,7 +326,7 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
         // The stroke's own part that survives the layer's transparency (#12918): a click on a
         // transparent pixel keeps nothing, so the result reports no bounds for it.
         if let Some(layer) = layer {
-            kept = drop_transparent(layer, region.clone()).content_bounds();
+            kept = drop_transparent(layer, region.clone(), doc.bounds()).content_bounds();
         }
         let out = match m {
             SelectionMode::Replace => region.clone(),
@@ -337,10 +337,11 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
         // Sample All Layers off on a pixel or type layer: the stroke also drops the layer's fully
         // transparent pixels from the selection it leaves, in every mode (#12919).
         let out = match layer {
-            Some(layer) => drop_transparent(layer, out),
+            Some(layer) => drop_transparent(layer, out, doc.bounds()),
             None => out,
         };
-        doc.selection = (!out.content_bounds().is_empty()).then_some(out);
+        // A full result can have no tiles: its default pixel is selected (#24861).
+        doc.selection = (photocraft_algo::selection::default_selected(&out) || !out.content_bounds().is_empty()).then_some(out);
         Ok(doc.selection.is_some())
     })?;
     let bounds = (!kept.is_empty()).then(|| json!([kept.x0, kept.y0, kept.width(), kept.height()]));
@@ -353,11 +354,19 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
 ///
 /// It visits the selection's own tiles, one at a time, so a stroke costs the tiles the selection
 /// holds, not its bounding box: two small pieces far apart don't make a canvas-sized RGBA buffer.
-fn drop_transparent(layer: &Layer, sel: photocraft_raster::Surface) -> photocraft_raster::Surface {
+///
+/// A selection whose default pixel is selected has no tiles to visit for the pixels it covers by
+/// default: those are cut to the layer's opaque pixels over `canvas` in one pass (#24861).
+fn drop_transparent(layer: &Layer, sel: photocraft_raster::Surface, canvas: Rect) -> photocraft_raster::Surface {
     if !matches!(layer.content, LayerContent::Raster(_) | LayerContent::Text(_)) {
         return sel;
     }
     let Some(surf) = layer.surface() else { return sel };
+    if photocraft_algo::selection::default_selected(&sel) {
+        let mask: Vec<u8> = SurfaceSampler(surf).rgba(canvas).iter().map(|p| if p[3] > 0.0 { 255 } else { 0 }).collect();
+        let opaque = matting::region_surface(&Region { bbox: canvas, mask });
+        return photocraft_algo::selection::combine_surfaces(&sel, &opaque, canvas, f32::min);
+    }
     let coords: Vec<photocraft_geom::TileCoord> = sel.tiles().map(|(tc, _)| *tc).collect();
     let mut out = sel.clone();
     for tc in coords {
@@ -1243,7 +1252,19 @@ fn select_subject(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, noise) = (f(p, "range", 0.5).clamp(0.0, 1.0), f(p, "noise", 0.0).clamp(0.0, 1.0));
-    let region = with_sampler(s, b(p, "sampleAllLayers", true), |smp, doc| focus::focus_area(smp, doc.bounds(), range, noise))?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let selected = d.doc.selection.is_some();
+    let empty = || d.active_layer.and_then(|id| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.content_bounds().is_empty());
+    // The active layer's own pixels decide, hidden or not (#27012). A targeted layer mask or channel, and an empty layer
+    // with a selection, were not measured and keep the composite unless `sampleAllLayers` says otherwise.
+    let all_layers = b(p, "sampleAllLayers", !pixels_targeted(s) || (selected && empty()));
+    if plain_group_active(s, all_layers) && !selected {
+        // A group has no pixels of its own: the step is added and nothing is selected. With a selection it was not
+        // measured, and the composite is read as before.
+        s.edit("Focus Area", |_, _| Ok(()))?;
+        return Ok(json!({ "selected": false, "changed": false }));
+    }
+    let region = with_sampler(s, all_layers, |smp, doc| focus::focus_area(smp, doc.bounds(), range, noise))?;
     apply(s, "Focus Area", region.as_ref(), mode(p, "replace"))
 }
 
@@ -1387,7 +1408,8 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
             };
             if output.starts_with("newDocument") {
                 // Same canvas, colour mode, depth and profile, so the pixels need no conversion.
-                let mut doc = Document::new("Untitled", d.doc.size, d.doc.mode, d.doc.depth);
+                let name = crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+                let mut doc = Document::new(name, d.doc.size, d.doc.mode, d.doc.depth);
                 doc.resolution_dpi = d.doc.resolution_dpi;
                 doc.icc_profile = d.doc.icc_profile.clone();
                 doc.color_table = d.doc.color_table.clone();
@@ -1396,7 +1418,10 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
                 layer.mask = mask;
                 let layer_id = layer.id;
                 doc.layers.push(layer);
-                let i = s.add_document(doc, None);
+                let i = s.add_unsaved_document(doc);
+                if let Some(result) = s.active_mut() {
+                    result.history.set_current_label("Select and Mask");
+                }
                 return Ok(json!({ "output": output, "document": i, "layer": layer_id.0, "selected": false }));
             }
             let new_id = s.edit("Select and Mask", |doc, act| {
@@ -1436,7 +1461,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.object",
             "Object Selection",
             [],
-            r##"{"rect":[x,y,w,h] | "point":[x,y],"mode":"replace|add|subtract|intersect"="replace","sampleAllLayers":bool=false,"hardEdge":bool=true,"recordEmptyArea":bool=false} (point: the Object Finder's object under the point, as hovering previews it; hardEdge off: a softer rim, up to one pixel further out on the left and top and two on the right and bottom; recordEmptyArea: a rect where the sampled layer has no pixels answers changed: false and records an "Object Selection" History step that leaves the selection as it is instead of the error, as the tool's drag does)"##,
+            r##"{"rect":[x,y,w,h]? (takes precedence),"point":[x,y]? (supply a point or a rect),"mode":"replace|add|subtract|intersect"="replace","sampleAllLayers":bool=false,"hardEdge":bool=true,"recordEmptyArea":bool=false} (point: the Object Finder's object under the point, as hovering previews it; hardEdge off: a softer rim, up to one pixel further out on the left and top and two on the right and bottom; recordEmptyArea: a rect where the sampled layer has no pixels answers changed: false and records an "Object Selection" History step that leaves the selection as it is instead of the error, as the tool's drag does)"##,
             has_doc,
             object_selection
         ),
@@ -1445,7 +1470,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Subject",
             ["Select"],
             r##"{"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the selected layer; the composite when no pixel layer is selected)"##,
-            has_doc,
+            crate::select_extra_cmds::subject_or_sky_enabled,
             select_subject
         ),
         spec!(
@@ -1460,7 +1485,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.focusArea",
             "Focus Area…",
             ["Select"],
-            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
+            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
             has_doc,
             focus_area
         ),
@@ -1468,11 +1493,15 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod focus_area_active_layer_tests;
+#[cfg(test)]
 mod object_hard_edge_tests;
 #[cfg(test)]
 mod object_transparent_layer_tests;
 #[cfg(test)]
 mod object_uniform_target_tests;
+#[cfg(test)]
+mod refine_edge_workspace_selection_tests;
 #[cfg(test)]
 mod tests;
 
@@ -1487,6 +1516,15 @@ mod quick_mode_refusal_tests;
 mod quick_transparent_tests;
 
 #[cfg(test)]
+mod quick_add_full_tests;
+#[cfg(test)]
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
 mod quick_pasteboard_tests;
+#[cfg(test)]
+#[path = "select_subject_background_bounds_tests.rs"]
+mod select_subject_background_bounds_tests;
+
+#[cfg(test)]
+#[path = "select_mask_new_document_tests.rs"]
+mod select_mask_new_document_tests;

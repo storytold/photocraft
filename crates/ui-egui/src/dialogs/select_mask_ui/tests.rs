@@ -147,6 +147,48 @@ fn ok_is_one_step_and_matches_the_command() {
     assert!(cov(&app, 120, 50) > 0.5 && cov(&app, 50, 60) > 0.5 && cov(&app, 50, 80) < 0.5);
 }
 
+/// #21541: the workspace's own OK button closes it without holding OK, and its result used to be dropped, so a click
+/// on OK changed nothing. A click and a control `commit` (a held OK) each apply the refinement once, as the command
+/// does, also after the frames that follow the close.
+#[test]
+fn a_clicked_ok_applies_the_refinement_once() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    for route in ["click", "commit"] {
+        let app = app_with_selection();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1440.0, 900.0))
+            .with_max_steps(64)
+            .with_context(app.ctx().clone())
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+        open(h.state_mut()).unwrap();
+        h.run_steps(4);
+        ui(h.state_mut(), json!({"refine": {"feather": 6.0}}));
+        h.run_steps(4);
+        let params = commit_params(h.state());
+        let steps = h.state().session.active().unwrap().history.past_len();
+        let outside = cov(h.state(), 22, 10);
+        match route {
+            "click" => h.get_by_role_and_label(Role::Button, "OK").click(),
+            _ => _ = ui(h.state_mut(), json!({"commit": true})),
+        }
+        h.run_steps(8);
+        let app = h.state();
+        assert!(!app.dialog_open(), "{route}: OK closes");
+        let st = app.session.active().unwrap();
+        assert_eq!(st.history.past_len(), steps + 1, "{route}: one step");
+        assert_eq!(st.history.undo_label(), Some("Select and Mask"), "{route}");
+        assert!(cov(app, 22, 10) > outside, "{route}: the feather reaches past the old edge");
+        let mut direct = app_with_selection();
+        direct.session.execute(crate::select_mask_view::COMMAND, params).unwrap();
+        for (x, y) in [(5, 5), (19, 10), (22, 10), (10, 24)] {
+            assert_eq!(cov(app, x, y), cov(&direct, x, y), "{route}: ({x}, {y}) as the command gives it");
+        }
+    }
+}
+
 /// Remember Settings keeps the settings for the next time, written on OK; without it the workspace opens on
 /// Photoshop's defaults.
 #[test]

@@ -145,7 +145,7 @@ const TRIALS: [Trial; 14] = [
         shown: document_shown,
     },
     Trial {
-        source: "live_adjust",
+        source: "adjust_preview::live_shown",
         name: "an adjustment layer's live values",
         open: |app| {
             app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();

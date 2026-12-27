@@ -81,6 +81,25 @@ fn the_split_entries_are_greyed_until_warp_opens() {
     }
 }
 
+#[test]
+fn warp_is_checked_only_while_editing_the_stored_smart_object_warp() {
+    let (mut app, _) = app();
+    warped_smart_object(&mut app);
+    let original = stored_warp(&app);
+    let id = "edit.transform.warp";
+    let checked = |app: &PhotocraftApp| {
+        let rows = crate::menus::menu_rows(app);
+        crate::menus::items::row(&rows, id).and_then(|row| row.kind.checked())
+    };
+
+    assert_eq!(checked(&app), Some(false));
+    choose(&mut app, id).unwrap();
+    assert_eq!(checked(&app), Some(true));
+    crate::transform_tool::cancel(&mut app);
+    assert_eq!(checked(&app), Some(false));
+    assert_eq!(stored_warp(&app), original);
+}
+
 /// Only the menu greys: the commands with the warp passed inline still run without a Warp box.
 #[test]
 fn inline_warp_commands_run_without_a_warp_box() {
@@ -154,9 +173,8 @@ fn several_layers_a_link_group_and_type_still_grey_them() {
 
 type Harness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
-/// Warp open on a 400 × 400 document's red block, in a window, split vertically at x = 200: the
-/// split line's anchors are (1, 0) and (1, 3) on the edges and (1, 1), (1, 2) inside, where the
-/// grid's kept thirds cross it.
+/// Warp open on a 400 × 400 document's red block, in a window, split crosswise at (200, 200):
+/// the split lines' anchors are (1, 0), (0, 1), (2, 1) and (1, 2) on the edges and (1, 1) inside, where they cross.
 fn split_warp_harness() -> Harness {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 400, "background": "white"})).unwrap();
@@ -177,7 +195,7 @@ fn split_warp_harness() -> Harness {
         });
     h.run_steps(3);
     let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.splitWarpVertically", json!({"at": [200, 200]})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.splitWarpCrosswise", json!({"at": [200, 200]})).unwrap();
     h.run_steps(3);
     h
 }

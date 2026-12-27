@@ -122,9 +122,7 @@ fn clear_confirmed(app: &mut PhotocraftApp, document: u64) -> Result<(), String>
     app.run("notes.delete", json!({"all": true}))?;
     let a = &mut app.ui.analysis;
     a.note_selected = None;
-    // The tool's own defaults, which a selected note never overwrites (#11790).
-    a.note_author.clone_from(&a.note_default_author);
-    a.note_color = a.note_default_color;
+    a.restore_note_defaults();
     Ok(())
 }
 

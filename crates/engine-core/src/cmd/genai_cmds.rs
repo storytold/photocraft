@@ -55,7 +55,7 @@ pub use pixels::{ColourMatch, Framing};
 use pixels::{Placed, Reference, other};
 
 pub const FILL: &str = "edit.generativeFill";
-pub const SELECT_VARIATION: &str = "layer.generative.selectVariation";
+pub use super::generative_cmds::SELECT_VARIATION;
 pub const MORE: &str = "layer.generative.more";
 pub const RETRY: &str = "layer.generative.retry";
 pub const AGREE: &str = "layer.generative.agree";
@@ -671,7 +671,7 @@ fn land(s: &mut Session, id: u64, made: Made) -> Result<Value> {
         let first = s.edit("Generate More", |doc, _| {
             let new = placed.iter().map(|p| pixels::variation(doc, &p.surface, content)).collect::<Result<Vec<_>>>()?;
             let l = doc.layer_mut(layer).ok_or_else(|| other("the generative layer is gone"))?;
-            let g = l.generative.as_mut().ok_or_else(|| other("the generative layer is gone"))?;
+            let g = Arc::make_mut(l.generative.as_mut().ok_or_else(|| other("the generative layer is gone"))?);
             let first = g.variations.len();
             g.variations.extend(new);
             // The first new variation shows, as when the layer was made.
@@ -692,7 +692,7 @@ fn land(s: &mut Session, id: u64, made: Made) -> Result<Value> {
         let mut layer = Layer::raster(input.name.clone(), first.format());
         *layer.surface_mut().ok_or_else(|| other("could not create the layer"))? = first;
         layer.mask = Some(LayerMask { surface: pixels::grown_mask(&input.sel, input.bounds, input.canvas), ..LayerMask::reveal_all() });
-        layer.generative = Some(Box::new(Generative::new(input.prompt.clone(), variations)));
+        layer.generative = Some(Arc::new(Generative::new(input.prompt.clone(), variations)));
         let above = fill.anchor.filter(|a| doc.layer(*a).is_some()).or(*active);
         let id = doc.insert_above(above, layer);
         if input.select {
@@ -881,11 +881,6 @@ fn generative_target(s: &Session, p: &Value) -> Option<LayerId> {
 }
 
 impl Session {
-    /// The active generative layer, for the Properties panel's variations.
-    pub fn generative_layer(&self) -> Option<LayerId> {
-        generative_target(self, &Value::Null)
-    }
-
     /// The prompt generative layer `id` of the active document was made with.
     pub fn generative_prompt(&self, id: LayerId) -> Option<&str> {
         self.active()?.doc.layer(id)?.generative.as_ref().map(|g| g.prompt.as_str())
@@ -902,27 +897,6 @@ impl Session {
 /// The variation commands need an active generative layer.
 fn select_enabled(s: &Session) -> std::result::Result<(), String> {
     generative_target(s, &Value::Null).map(|_| ()).ok_or_else(|| "select a generative layer first".into())
-}
-
-/// Show variation `index` of the generative layer: its pixels become the layer's, in one undo step.
-fn select_variation(s: &mut Session, p: &Value) -> Result<Value> {
-    let bad = |msg: &str| EngineError::BadParams { cmd: SELECT_VARIATION.into(), msg: msg.into() };
-    let layer = generative_target(s, p).ok_or_else(|| bad("select a generative layer first"))?;
-    let index = p.get("index").and_then(Value::as_u64).ok_or_else(|| bad("`index` must be a variation number from 0"))?;
-    let index = usize::try_from(index).unwrap_or(usize::MAX);
-    let count = s.active().and_then(|st| st.doc.layer(layer)).and_then(|l| l.generative.as_ref()).map_or(0, |g| g.variations.len());
-    if index >= count {
-        return Err(bad(&format!("this generative layer has {count} variations")));
-    }
-    s.edit("Generative Variation", |doc, _| {
-        let l = doc.layer_mut(layer).ok_or_else(|| other("the generative layer is gone"))?;
-        let g = l.generative.as_mut().ok_or_else(|| other("the generative layer is gone"))?;
-        g.selected = index;
-        let shown = g.variations[index].clone();
-        *l.surface_mut().ok_or_else(|| other("the generative layer has no pixels"))? = shown;
-        Ok(())
-    })?;
-    Ok(json!({"layer": layer.0, "index": index}))
 }
 
 /// Generate More needs an active generative layer and a tool that can run.
@@ -991,16 +965,6 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r#"{"prompt":str?,"variations":1..4=3,"area":uint?} fills the selection with the model chosen for Generative Fill in the Craft AI setup: a new generative layer named after the prompt holds every variation and shows the first, masked by the selection grown by 10 px, its pixels reaching past the mask. The selected area is blurred out first, so the model fills a hole (an empty prompt continues the surrounding picture through it, removing what was there). `area` fills only that one of the selection's separate areas (0 = the first, see layer.generative.areas). Started in the background it doesn't lock the document: it returns {job, fill} at once, at most 5 fills talk to the service at a time (the rest wait their turn), and the layer lands above the layer that was active when it started, without becoming active (layer.generative.fills lists those still running, waiting for consent or failed). Sends the selected area, the picture around it, the selection's shape and the prompt to the chosen model, once per variation; a model off this computer needs the person's agreement first (layer.generative.agree). Not available to automation."#,
             enabled: fill_enabled,
             run: fill,
-            journal: true,
-        },
-        CommandSpec {
-            id: SELECT_VARIATION,
-            label: "Generative Variation",
-            menu: &[],
-            shortcut: None,
-            params: r#"{"index":uint,"layer":id?} makes the active generative layer (or `layer`) show variation `index` (0 = the first)."#,
-            enabled: select_enabled,
-            run: select_variation,
             journal: true,
         },
         CommandSpec {

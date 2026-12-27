@@ -70,6 +70,37 @@ fn the_eyedropper_is_active_while_the_picker_is_open_and_the_previous_tool_comes
     }
 }
 
+#[test]
+fn the_picker_keeps_a_brush_preset_highlight_until_a_tool_is_chosen() {
+    for target in ["foreground", "background"] {
+        let mut h = harness(Tool::Brush);
+        let name = "Picker highlight Brush";
+        h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+        h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+        open(h.state_mut(), target);
+        h.run_steps(4);
+        assert_eq!(h.state().ui.tool, Tool::Eyedropper);
+        assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
+        // A pen's temporary eraser can itself stand in for the picker's Eyedropper.
+        h.state_mut().stylus.tool_before_eraser = Some(Tool::Eyedropper);
+        h.state_mut().ui.tool = Tool::Eraser;
+        crate::tool_memory::ended_by_tool(h.state_mut());
+        assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
+        h.state_mut().ui.tool = Tool::Eyedropper;
+        h.state_mut().stylus.tool_before_eraser = None;
+        close_with(&mut h, "Cancel");
+        assert_eq!(h.state().ui.tool, Tool::Brush);
+        assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
+
+        open(h.state_mut(), target);
+        h.run_steps(4);
+        crate::tool_memory::select(h.state_mut(), Tool::Eyedropper);
+        assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+        close_with(&mut h, "Cancel");
+        assert_eq!(h.state().ui.tool, Tool::Eyedropper);
+    }
+}
+
 /// The Brush's settings are the ones it had before the picker opened.
 #[test]
 fn the_previous_tool_keeps_its_settings() {
@@ -172,7 +203,8 @@ fn a_type_edit_keeps_the_type_tool() {
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     crate::tool_memory::select(&mut app, Tool::Type);
     let layer = app.run("type.create", json!({"text": "Hello", "color": "#000000", "size": 24, "x": 20, "y": 50})).unwrap()["layer"].as_u64().unwrap();
-    app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false });
+    app.ui.text_edit =
+        Some(crate::state::TextEdit { layer, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false, mask_start_mode: None });
     assert!(app.ui.text_edit.is_some());
     let id = open(&mut app, "foreground");
     crate::canvas::testing::frame(&mut app);

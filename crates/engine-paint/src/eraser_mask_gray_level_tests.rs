@@ -146,7 +146,8 @@ fn eraser_limited_by_a_selection_keeps_the_channel_conversion() {
     // Not measured in #17704: a stroke a selection limits keeps today's conversion, so blue
     // 0,0,255 writes the channel's own grey, not the flat reference 28.
     let bg = [0, 0, 255];
-    let today = level8(photocraft_color::convert::rgb_to_gray([0.0, 0.0, 1.0]));
+    let exact = photocraft_color::convert::rgb_to_gray([0.0, 0.0, 1.0]) * 255.0;
+    let today = level8(exact / 255.0);
     assert_ne!(today, 28, "the two conversions must differ for this check to mean anything");
     for depth in [8, 16] {
         let mut s = make_doc(depth);
@@ -157,7 +158,18 @@ fn eraser_limited_by_a_selection_keeps_the_channel_conversion() {
         s.execute("paint.stroke", erase_params(json!({"channel": 0}))).unwrap();
         let st = s.active().unwrap();
         let vals = centre_3x3(|x, y| st.doc.channels[0].surface.sample_channel(x, y, 0));
-        assert_eq!(vals, [today; 9], "RGB/{depth} alpha channel under a selection: {vals:?}");
+        if depth == 16 {
+            assert_eq!(vals, [today; 9], "RGB/{depth} alpha channel under a selection: {vals:?}");
+        } else {
+            // An 8-bit stroke is dithered as it is quantised (each stroke with its own noise,
+            // #9156), so a grey between two levels rounds to either neighbour: every pixel is
+            // one of the two levels around the exact grey, and never the flat reference 28.
+            let (lo, hi) = (exact.floor() as u8, exact.ceil() as u8);
+            for v in vals {
+                assert!(v == lo || v == hi, "RGB/{depth} alpha channel under a selection: {vals:?} (exact {exact})");
+                assert_ne!(v, 28, "RGB/{depth} alpha channel under a selection took the flat reference: {vals:?}");
+            }
+        }
     }
 }
 

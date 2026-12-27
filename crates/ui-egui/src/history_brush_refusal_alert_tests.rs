@@ -138,14 +138,14 @@ fn a_solid_fill_layer_offers_rasterizing_before_source_refusals() {
 }
 
 #[test]
-fn a_bit_depth_change_keeps_the_status_bar_path() {
-    // The source is 8-bit, the document now 16-bit: a format refusal, not one of the measured alerts,
-    // so the press shows no modal and the status bar carries the error as before.
+fn a_bit_depth_change_is_an_alert_not_a_status_bar_error() {
+    // The source is 8-bit, the document now 16-bit: the History Brush's format refusals are alerts with OK on a
+    // layer's pixels (#18026), and the status bar stays clear.
     let mut app = app(Tool::HistoryBrush);
     app.run("image.mode.bits16", json!({})).unwrap();
     stroke(&mut app);
-    assert!(alerts(&app).is_empty(), "no modal for a format refusal: {:?}", alerts(&app));
-    assert!(app.ui.status_error, "the status bar carries it: {:?}", app.ui.status);
+    assert_eq!(alerts(&app), ["Could not use the history brush because the current bit depth does not match that of the history state."]);
+    assert!(!app.ui.status_error, "the status bar does not carry it: {:?}", app.ui.status);
 }
 
 #[test]

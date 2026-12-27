@@ -101,3 +101,20 @@ fn an_addition_can_carry_the_polygon_tools_history_name() {
     session.execute("shape.create", json!({"kind": "polygon", "rect": [5, 5, 10, 10], "addHistoryName": "Polygon Tool"})).unwrap();
     assert_eq!(session.active().unwrap().history.undo_label(), Some("New Shape Layer"));
 }
+
+/// #26360: an Ellipse addition made by press modifiers is one step named Ellipse Tool; without
+/// `addHistoryName` (an options-bar addition) it stays Add Shape.
+#[test]
+fn an_addition_can_carry_the_ellipse_tools_history_name() {
+    let mut session = document();
+    let response = session.execute("shape.create", json!({"kind": "ellipse", "rect": [10, 10, 40, 40]})).unwrap();
+    let layer = &response["layer"];
+    let steps = session.active().unwrap().history.past_len();
+    session
+        .execute("shape.create", json!({"kind": "ellipse", "rect": [20, 20, 40, 40], "addTo": layer, "op": "subtract", "addHistoryName": "Ellipse Tool"}))
+        .unwrap();
+    let st = session.active().unwrap();
+    assert_eq!((st.history.undo_label(), st.history.past_len()), (Some("Ellipse Tool"), steps + 1));
+    session.execute("shape.create", json!({"kind": "ellipse", "rect": [25, 25, 35, 35], "addTo": layer, "op": "combine"})).unwrap();
+    assert_eq!(session.active().unwrap().history.undo_label(), Some("Add Shape"), "an options-bar addition keeps Add Shape");
+}

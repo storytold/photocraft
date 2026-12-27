@@ -26,7 +26,6 @@ use craft::ui::form::Field;
 use craft::ui::menu::Menu;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, UnitKind};
-use craft::ui::text::NumberField;
 use egui::{ColorImage, Ui};
 use photocraft_engine::edit_menu_cmds::ContentAwareScalePreview;
 use photocraft_engine::jobs::JobCtx;
@@ -34,6 +33,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::state::{ContentAwareOptions, FreeTransform};
+use crate::tools::option_cells;
 
 pub const COMMAND: &str = "edit.contentAwareScale";
 
@@ -48,7 +48,7 @@ pub(crate) fn disabled_reason(app: &PhotocraftApp) -> Option<String> {
         let reason = if background_needs_selection {
             "commit or cancel the current crop, then choose Select > All or Layer > New > Layer from Background"
         } else {
-            "commit or cancel the current crop first"
+            crate::crop_ui::COMMIT_FIRST
         };
         return Some(reason.into());
     }
@@ -93,6 +93,13 @@ pub(crate) struct Live {
     failed: Option<Value>,
     /// Texture names must differ from one result to the next.
     serial: u64,
+}
+
+impl Live {
+    /// Which finished preview the box shows, new for each result: the Navigator redraws when it changes (#17186).
+    pub(crate) fn shown_serial(&self) -> Option<u64> {
+        self.shown.as_ref().map(|_| self.serial)
+    }
 }
 
 impl Drop for Live {
@@ -224,14 +231,11 @@ pub(crate) fn params(t: &FreeTransform, o: &ContentAwareOptions, place: bool) ->
 }
 
 /// ↩: run the command for the box. An untouched box changes nothing and adds no step.
-pub(crate) fn commit(app: &mut PhotocraftApp, t: &FreeTransform, o: &ContentAwareOptions) {
+pub(crate) fn commit(app: &mut PhotocraftApp, t: &FreeTransform, o: &ContentAwareOptions) -> Result<Value, String> {
     if t.session.is_untouched() {
-        return;
+        return Ok(json!({"changed":false}));
     }
-    if let Err(e) = app.run(COMMAND, params(t, o, true)) {
-        app.ui.status = e;
-        app.ui.status_error = true;
-    }
+    app.run(COMMAND, params(t, o, true))
 }
 
 /// Once per frame while the box is open: take a finished preview, cancel one gone stale and start
@@ -275,6 +279,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if unscaled || live.shown.as_ref().is_some_and(|(k, _)| *k == want) || live.failed.as_ref() == Some(&want) {
         return;
     }
+    let cmyk = app.session.active().and_then(|st| photocraft_compose::cmyk_space(&st.doc));
     let preview = match ContentAwareScalePreview::new(&app.session, &want, PROXY_SIDE) {
         Ok(p) => p,
         Err(e) => {
@@ -294,7 +299,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let surf = preview.run(&work).map_err(|e| e.to_string())?;
             let [w, h] = preview.size();
-            Ok(crate::transform_tool::read_surface(&surf, photocraft_geom::Rect::from_xywh(0, 0, w, h), usize::MAX).image)
+            Ok(crate::transform_tool::read_surface(&surf, photocraft_geom::Rect::from_xywh(0, 0, w, h), usize::MAX, cmyk.as_ref()).image)
         }))
         .unwrap_or_else(|_| Err("Content-Aware Scale preview failed".into()));
         let _ = tx.send(result);
@@ -323,12 +328,17 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
     let mut next = o.clone();
     let caption = FieldLayout::Beside;
     Divider::vertical().show(ui);
-    Field::new(tl!("Amount")).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
-        let out = NumberField::new(tl!("Amount"), Bind::given(Some(f64::from(o.amount)))).range(0.0..=100.0).unit_kind(UnitKind::Percent).show(ui);
-        if let Some(Some(amount)) = out.edit.events.landed() {
-            next.amount = (*amount as f32).clamp(0.0, 100.0);
-        }
-    });
+    let mut amount = o.amount;
+    // Whole percents 0-100 (#30926): a fraction rounds, a value past the range takes the closest one and says so.
+    // The cell draws its own caption.
+    let shown = option_cells::number(tl!("Amount"), Bind::bound(&mut amount), 0.0..=100.0).unit_kind(UnitKind::Percent).whole_alerting_fractions().show(ui);
+    let alert = shown.out_of_range;
+    if amount != o.amount {
+        next.amount = amount;
+    }
+    if let Some(alert) = alert {
+        option_cells::range_alert(app, ui, &alert);
+    }
     Divider::vertical().show(ui);
     Field::new(tl!("Protect")).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
         let channels: Vec<String> = app.session.active().map(|st| st.doc.channels.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
@@ -349,6 +359,10 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
         s.content_aware = Some(next);
     }
 }
+
+#[cfg(test)]
+#[path = "cas_amount_field_tests.rs"]
+mod cas_amount_field_tests;
 
 #[cfg(test)]
 #[path = "cas_context_menu_tests.rs"]
@@ -378,6 +392,35 @@ mod tests {
             assert!(result.is_err(), "{cmd}");
             assert!(app.ui.transform.is_none());
             assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+        }
+    }
+
+    /// #17186: the Navigator replays its last run while its version holds; a finished preview changes what it draws
+    /// over the box without a move, so the version changes on the frame the result arrives.
+    #[test]
+    fn a_finished_preview_moves_the_navigator_version() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 8, "y": 8, "width": 40, "height": 24})).unwrap();
+        app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.sync_views();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        app.ui.transform.as_mut().unwrap().edit_box(|b| b.quad = [Point::new(8.0, 8.0), Point::new(32.0, 8.0), Point::new(32.0, 32.0), Point::new(8.0, 32.0)]);
+        let shown = |app: &PhotocraftApp| app.transform_preview.as_ref().and_then(|pv| pv.content_aware.as_ref()).is_some_and(|l| l.shown.is_some());
+        let version = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "navigator");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let before = version(&app);
+            tick(&mut app, &ctx);
+            if shown(&app) {
+                assert_ne!(before, version(&app), "the result that arrived this frame changes the Navigator's version");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no live preview");
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 

@@ -8,9 +8,9 @@
 //! base's pixels, and a moving base carries the layers clipped to it, which stay in place and show
 //! through it where it now is.
 //!
-//! Like the styled preview, the composite is drawn over the canvas with Normal blending: the
-//! moving layer's blend mode shows against the layers under it only after the commit.
-//! Likewise a moving clipped layer is drawn over its base, which stays in the document under the
+//! The composite is drawn over the canvas with Normal blending. A group whose blend modes meet
+//! what is under the moving layer ([`blends`]) is composited in its place in the document instead
+//! (#27073, [`super::in_place`]). A moving clipped layer is drawn over its base, which stays in the document under the
 //! box, rather than inside it: exact where the base is opaque, while where the base is partly
 //! transparent the base and what is under it show through a little more than after the commit.
 
@@ -22,9 +22,9 @@ use photocraft_doc::{BlendIf, Document, FillCache, Layer, LayerContent, LayerId,
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use super::preview::{composite_image, solo_layer};
+use super::preview::{composite_image, solo_layer, unmask_groups};
 use crate::PhotocraftApp;
-use crate::transform_fx;
+use crate::transform_fx::{self, PlacedMask};
 
 /// The clipping group of a layer that moves whole, kept up to date with edits made while the box
 /// is open ([`Self::follow`]).
@@ -164,6 +164,25 @@ fn members(doc: &Document, id: LayerId) -> Option<Members> {
     (!clipped.is_empty()).then_some(Members::Base(clipped))
 }
 
+/// Whether a blend mode in the clipping group of the layer `id` of `doc` meets pixels this preview's own
+/// composite does not have. For a moving clipped layer that is any mode in the group: its own meets the
+/// base, the base's the layers under the group, and a layer's clipped above it meets the moving pixels.
+/// For a moving base it is its own mode, or one of the layers clipped to it when they blend one by one.
+/// Normal and Dissolve don't mix with what is under them.
+pub(super) fn blends(doc: &Document, id: LayerId) -> bool {
+    let mixes = |l: &Layer| l.visible && !matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough | BlendMode::Dissolve);
+    let any = |ids: &[LayerId]| ids.iter().filter_map(|l| doc.layer(*l)).any(mixes);
+    let Some(moving) = doc.layer(id) else { return false };
+    match members(doc, id) {
+        Some(Members::Clipped(base)) => {
+            let Some(Members::Base(clipped)) = members(doc, base) else { return false };
+            any(&[base]) || any(&clipped)
+        }
+        Some(Members::Base(clipped)) => mixes(moving) || (!moving.advanced.blend_clipped && any(&clipped)),
+        None => false,
+    }
+}
+
 /// The members of the layer `id`'s clipping group in `doc` and how they look.
 fn key(doc: &Document, id: LayerId) -> Option<(Members, Vec<Look>)> {
     let members = members(doc, id)?;
@@ -242,8 +261,9 @@ impl Rendered {
     /// Composited at most `max_side` on a side, in bands or reduced: a large layer never takes a
     /// full-size float copy. [`Prep::Coverage`] renders white in place of the layer's content, so
     /// the alpha is its masks' coverage: an adjustment layer's, which has no pixels of its own.
-    /// The groups it is in add their masks but not their opacity, fill or style, which the moving
-    /// layer is drawn without too and which the cache key does not follow.
+    /// The groups it is in add nothing: the moving layer is drawn without their opacity, fill and
+    /// style too, and their masks clip the composite as a whole ([`ClipSource::compose`]). The
+    /// cache key follows none of them.
     fn of(doc: &Document, id: LayerId, max_side: usize, prep: Prep) -> Option<Self> {
         let coverage = prep == Prep::Coverage;
         let layer = doc.layer(id)?;
@@ -266,6 +286,7 @@ impl Rendered {
                 }
             }
         }
+        unmask_groups(&mut solo, id);
         let l = solo.layer_mut(id)?;
         l.effects.enabled = false;
         l.opacity = 1.0;
@@ -332,6 +353,8 @@ pub struct ClipSource<'a> {
     layer: &'a Layer,
     clip: &'a Group,
     revision: u64,
+    /// The document columns the commit keeps ([`super::committed_columns`]).
+    columns: Option<(f64, f64)>,
 }
 
 impl<'a> ClipSource<'a> {
@@ -342,7 +365,8 @@ impl<'a> ClipSource<'a> {
         let clip = pv.clip.as_ref()?.group.as_ref()?;
         let st = app.session.active().filter(|st| st.doc.id == pv.doc.id)?;
         let layer = st.doc.layer(LayerId(t.layer)).filter(|l| l.visible)?;
-        Some(Self { doc: &st.doc, layer, clip, revision: transform_fx::revision_of(st.revision, layer) })
+        let columns = super::committed_columns(app);
+        Some(Self { doc: &st.doc, layer, clip, revision: transform_fx::revision_of(st.revision, layer), columns })
     }
 
     /// The still layers of the group as they are now.
@@ -371,10 +395,27 @@ impl StyledSource for ClipSource<'_> {
     }
 
     fn compose(&self, plan: &StylePlan, content: &StyledContent) -> Option<ColorImage> {
+        let kept = transform_fx::keep_columns(content, self.columns, plan.scale);
+        let content = kept.as_ref().unwrap_or(content);
         let work = transform_fx::work_layer(self.layer, plan.scale);
+        // The unlinked masks stay where they are: they clip the moving pixels in their new place,
+        // and those that hide the style clip what is drawn from them (#4560).
+        let canvas = self.doc.bounds();
+        let mut placed = content.clone();
+        if let Some(mask) = PlacedMask::of(self.layer, canvas, false) {
+            let area = Rect::new(content.rect.x0, content.rect.y0, content.rect.x1, content.rect.y1);
+            mask.clip(&mut placed.texels, area, plan.scale);
+        }
+        let hiding = PlacedMask::of(self.layer, canvas, true);
+        // The masks of the groups around the clipping group stay in place as well (#27058).
+        let groups = PlacedMask::around(self.doc, self.layer.id);
         match self.clip {
             Group::Clipped { base, shape } => {
-                let mut buf = transform_fx::compose(self.doc, &work, plan, content)?;
+                let mut buf = transform_fx::compose(self.doc, &work, plan, placed)?;
+                if let Some(mask) = &hiding {
+                    let shown = buf.rect;
+                    mask.clip(&mut buf.px, shown, plan.scale);
+                }
                 // The base shows its clipped layers at its opacity and fill; hidden, it hides them.
                 let opacity = self.doc.layer(*base).map_or(0.0, |b| if b.visible { b.opacity * b.fill_opacity } else { 0.0 });
                 let (s, w) = (plan.scale, buf.rect.width().max(1) as usize);
@@ -383,9 +424,10 @@ impl StyledSource for ClipSource<'_> {
                     let (x, y) = (x0 + (i % w) as i32, y0 + (i / w) as i32);
                     p[3] *= shape.at((f64::from(x) + 0.5) / s, (f64::from(y) + 0.5) / s)[3] * opacity;
                 }
+                transform_fx::clip_all(&groups, &mut buf, plan.scale);
                 Some(transform_fx::image(&buf))
             }
-            Group::Base { .. } => self.compose_group(work, plan, content),
+            Group::Base { .. } => self.compose_group(work, plan, &placed, hiding.as_ref(), &groups),
         }
     }
 }
@@ -393,7 +435,15 @@ impl StyledSource for ClipSource<'_> {
 impl ClipSource<'_> {
     /// The moving base (`work`, with `content` as its pixels) and the layers clipped to it,
     /// composited at `plan.scale` over `plan.shown` by the compositor that draws the document.
-    fn compose_group(&self, mut work: Layer, plan: &StylePlan, content: &StyledContent) -> Option<ColorImage> {
+    /// `hiding` and `groups` are the masks that clip the result.
+    fn compose_group(
+        &self,
+        mut work: Layer,
+        plan: &StylePlan,
+        content: &StyledContent,
+        hiding: Option<&PlacedMask>,
+        groups: &[PlacedMask],
+    ) -> Option<ColorImage> {
         let area = Rect::new(content.rect.x0, content.rect.y0, content.rect.x1, content.rect.y1);
         if content.texels.len() != area.width() as usize * area.height() as usize {
             return None;
@@ -430,6 +480,20 @@ impl ClipSource<'_> {
         group.global_light = self.doc.global_light;
         group.patterns = self.doc.patterns.clone();
         group.layers = layers.into();
-        Some(transform_fx::image(&photocraft_compose::render(&group, shown)))
+        // The base and clipped members are raster proxies. Plain groups still lay their gradient
+        // strokes over the original canvas, not the scratch document's visible rectangle.
+        let gradient_groups: Vec<_> = std::iter::once(self.layer)
+            .chain(self.clipped().map(|(layer, _)| layer))
+            .filter(|layer| photocraft_compose::group_gradient_stroke_frame(self.doc, layer).is_some())
+            .map(|layer| layer.id)
+            .collect();
+        let canvas = transform_fx::scaled_rect(self.doc.bounds(), s);
+        let mut out = photocraft_compose::render_with_proxy_group_strokes(&group, shown, &gradient_groups, canvas);
+        if let Some(mask) = hiding {
+            let rect = out.rect;
+            mask.clip(&mut out.px, rect, s);
+        }
+        transform_fx::clip_all(groups, &mut out, s);
+        Some(transform_fx::image(&out))
     }
 }

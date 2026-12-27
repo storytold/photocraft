@@ -77,11 +77,16 @@ fn a_type_layer_is_rasterized_and_filtered() {
 fn a_filter_that_fails_after_rasterizing_leaves_the_shape() {
     let mut s = blob();
     let before = s.journal.len();
+    let id = s.active().unwrap().doc.id;
+    let source = s.tracked(id).unwrap().source();
     // Last Filter with no filter run yet: the layer could be rasterized, but there is nothing to repeat.
     let r = s.execute("filter.lastFilter", json!({"rasterize": true}));
     assert!(r.is_err());
     assert!(active_is_shape(&s), "a failed filter left the shape rasterized");
     assert_eq!(s.journal.len(), before);
+    // The rollback restores the document in place: it stays the same open document, so the window's state keyed by
+    // it (View > Show > Pattern Preview Tile Bounds, remembered type sizes) is kept.
+    assert_eq!(s.tracked(id).unwrap().source(), source, "the rolled-back document is still the same instance");
 }
 
 #[test]
@@ -157,6 +162,24 @@ fn a_locked_layer_is_refused_before_it_is_rasterized() {
         assert!(r.is_err_and(|e| e.to_string().contains("locked")), "{lock}");
         assert!(active_is_shape(&s), "{lock} rasterized the locked shape");
         assert_eq!(s.journal.len(), before, "{lock}");
+    }
+}
+
+/// A document the Filter Gallery refuses is judged before anything is rasterized, and a locked
+/// layer there gets the document's reason, not the lock's.
+#[test]
+fn the_gallery_in_an_unsupported_document_rasterizes_nothing() {
+    for lock in [None, Some(json!({"pixels": true}))] {
+        let mut s = blob();
+        s.execute("image.mode.bits16", json!({})).unwrap();
+        if let Some(lock) = &lock {
+            s.execute("layer.lockLayers", lock.clone()).unwrap();
+        }
+        let before = s.journal.len();
+        let r = s.execute("filter.filterGallery", json!({"effects": [{"filter": "cutout"}], "rasterize": true}));
+        assert!(r.is_err_and(|e| e.to_string().contains("16-bit")), "{lock:?}");
+        assert!(active_is_shape(&s), "{lock:?} rasterized the shape");
+        assert_eq!(s.journal.len(), before, "{lock:?}");
     }
 }
 

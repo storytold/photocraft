@@ -48,16 +48,19 @@ fn make_external(doc: &mut Document) {
     *data = Arc::new(bytes);
 }
 
-const KIND_COMMANDS: [&str; 3] = ["layer.smartObjects.convertToEmbedded", "layer.smartObjects.updateModifiedContent", "layer.smartObjects.embedAllLinked"];
+const EMBED_ALL: &str = "layer.smartObjects.embedAllLinked";
+const KIND_COMMANDS: [&str; 3] = ["layer.smartObjects.convertToEmbedded", "layer.smartObjects.updateModifiedContent", EMBED_ALL];
 
 #[test]
 fn a_reopened_embedded_smart_object_is_not_linked() {
     let mut s = session_with(reopened_psd());
-    for id in KIND_COMMANDS {
+    for id in KIND_COMMANDS.into_iter().filter(|id| *id != EMBED_ALL) {
         assert!(!s.is_enabled(id), "{id} is off for a file embedded in the PSD");
     }
-    let err = s.execute("layer.smartObjects.embedAllLinked", json!({})).unwrap_err().to_string();
-    assert!(err.contains("no linked smart object"), "{err}");
+    // Embed All Linked is document-wide: enabled with any smart object (#18462), and it finds nothing to embed here.
+    assert!(s.is_enabled(EMBED_ALL), "{EMBED_ALL} is on for any document with a smart object");
+    let r = s.execute(EMBED_ALL, json!({})).unwrap();
+    assert_eq!(r["embedded"], json!([]), "the embedded file is not counted as linked: {r}");
     assert!(crate::link_watch::linked_files(&s.active().unwrap().doc).is_empty(), "no file on disk to watch or report missing");
 }
 

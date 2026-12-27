@@ -113,3 +113,31 @@ fn a_canvas_edit_turns_every_radial_spoke_by_the_same_angle() {
     let up = moved.directions()[0];
     assert!(up[0].abs() < 1e-9 && up[1] < 0.0, "the first spoke still points up after a horizontal stretch: {up:?}");
 }
+
+#[test]
+fn saved_counts_drive_painting_without_changing_the_path_on_reactivation() {
+    // Generated seven-spoke outlines, independent of the file's segment count.
+    let radial = symmetry::RADIAL_SEGMENTS;
+    for (mode, count, axes) in [
+        (SymmetryMode::Radial, Some(0), *radial.start()),
+        (SymmetryMode::Radial, Some(100), *radial.end()),
+        (SymmetryMode::Radial, None, 7),
+        (SymmetryMode::Mandala, Some(4), 4),
+        (SymmetryMode::Mandala, Some(100), 7),
+    ] {
+        let mut s = session(8, "rgb");
+        let outline = PresetSymmetry::new(mode, [40.0, 30.0], 0.0).unwrap().with_axes(7).unwrap();
+        let path = preset_path(&outline, [81, 61]).unwrap();
+        let symmetry = PathSymmetry { preset: Some(mode.id().into()), stored_count: count, active: true };
+        let mut doc = (*s.active().unwrap().doc).clone();
+        doc.paths.push(NamedPath { name: "Guide".into(), path, symmetry: Some(symmetry), psd_raw: None });
+        s.add_document(doc, None);
+
+        let current = |s: &Session| s.active().unwrap().symmetry.as_ref().unwrap().preset().unwrap().axes;
+        assert_eq!(current(&s), axes, "{mode:?} {count:?}");
+        s.execute("paint.symmetryDisable", json!({})).unwrap();
+        s.execute("paint.symmetryLastUsed", json!({})).unwrap();
+        assert_eq!(current(&s), axes);
+        assert_eq!(s.active().unwrap().doc.paths[0].symmetry.as_ref().unwrap().stored_count, count);
+    }
+}

@@ -104,8 +104,8 @@ fn can_insert(app: &PhotocraftApp) -> bool {
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (mut family, mut style) = face(app);
     let can = can_insert(app);
-    let families = type_tool::families();
-    let styles = type_tool::styles(&family);
+    let families = type_tool::families_unless_scanning();
+    let styles = type_tool::styles_unless_scanning(&family);
     let out =
         GlyphsPanel::new(tl!("Glyphs"), &PhotoGlyphs, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut app.ui.type_panels.glyph_settings))
             .families(&families)
@@ -130,7 +130,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
     let p = if let Some(ed) = app.ui.text_edit.clone() {
         let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
-        json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session })
+        // A glyph in a text edit is part of the edit's one state, named like typing (#30295).
+        json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session, "label": "Edit Type Layer" })
     } else {
         json!({ "text": g })
     };
@@ -159,7 +160,16 @@ mod tests {
         app.run("type.create", json!({"x": 10, "y": 60, "text": "ab"})).unwrap();
         app.sync_views();
         let layer = app.session.active().unwrap().active_layer.unwrap().0;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 2, anchor: 2, session: "glyphs".into(), created: false, mask: false });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            document: None,
+            caret: 2,
+            anchor: 2,
+            session: "glyphs".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
         assert!(insert(&mut app, "→"));
         assert!(insert(&mut app, "€"));
         assert_eq!(text_of_active(&app), "ab→€");
@@ -169,3 +179,7 @@ mod tests {
         assert_eq!(text_of_active(&app), "ab→€!");
     }
 }
+
+#[cfg(test)]
+#[path = "glyphs_history_tests.rs"]
+mod history_tests;

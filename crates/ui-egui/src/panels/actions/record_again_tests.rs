@@ -17,7 +17,7 @@ use crate::PhotocraftApp;
 use crate::control::{ControlRequest, Reply, handle};
 
 /// Draw the actual dialog host over one selected command, without a GPU or file service.
-fn harness(command: &str, params: Value) -> Harness<'static, Box<PhotocraftApp>> {
+pub(super) fn harness(command: &str, params: Value) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     app.background_jobs = false;
     app.run("file.new", json!({"width":8,"height":6})).unwrap();
@@ -47,7 +47,7 @@ fn control(h: &mut Harness<'static, Box<PhotocraftApp>>, method: &str, params: V
 }
 
 /// Open by firing the panel menu's Record Again row, preserving its selected-step and enablement checks.
-fn open(h: &mut Harness<'static, Box<PhotocraftApp>>) -> DialogId {
+pub(super) fn open(h: &mut Harness<'static, Box<PhotocraftApp>>) -> DialogId {
     let ctx = h.ctx.clone();
     assert!(super::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)), "the Actions panel owns the row");
     h.run_steps(3);
@@ -60,7 +60,7 @@ fn set_field(h: &mut Harness<'static, Box<PhotocraftApp>>, id: DialogId, field: 
 }
 
 /// Answers OK on dialog `id`; the error is the reason the dialog refused.
-fn confirm(h: &mut Harness<'static, Box<PhotocraftApp>>, id: DialogId) -> Result<(), String> {
+pub(super) fn confirm(h: &mut Harness<'static, Box<PhotocraftApp>>, id: DialogId) -> Result<(), String> {
     let reply = control(h, "ui.dialog.confirm", json!({"dialog": id}));
     if reply["ok"] == true { Ok(()) } else { Err(reply["error"].as_str().unwrap_or("refused").to_string()) }
 }
@@ -269,4 +269,73 @@ fn record_again_define_pattern_refuses_a_blank_name() {
     assert!(is_open(&h, id), "the editor stays open");
     set_field(&mut h, id, "name", json!("Dots"));
     assert!(confirm(&mut h, id).is_ok(), "a named pattern is accepted");
+}
+
+/// A recorded Convert to Frame step over a selected shape layer named "Badge".
+fn frame_step(params: Value) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = harness("layer.frame.convert", params);
+    let app = h.state_mut();
+    app.run("shape.create", json!({"kind": "rect", "rect": [1, 1, 5, 4], "fill": "#e07020"})).unwrap();
+    app.run("layer.setProps", json!({"name": "Badge"})).unwrap();
+    h
+}
+
+/// The active layer's name, and whether it is a frame.
+fn active_frame(h: &Harness<'static, Box<PhotocraftApp>>) -> (String, bool) {
+    let st = h.state().session.active().unwrap();
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+    (layer.name.clone(), layer.frame.is_some())
+}
+
+/// #29647: OK in a Convert to Frame step's editor converts the layer and updates the step, whether the step recorded a
+/// name, had none, or got another one typed. An empty name stays out of the step.
+#[test]
+fn record_again_convert_to_frame_takes_its_name() {
+    // (recorded, typed, name of the frame, name the step keeps)
+    for (recorded, typed, frame, kept) in [
+        (json!({"name": "Photo"}), None, "Photo", json!("Photo")),
+        (json!({}), None, "Badge", Value::Null),
+        (json!({"name": "Photo"}), Some("Cover"), "Cover", json!("Cover")),
+        (json!({}), Some("Cover"), "Cover", json!("Cover")),
+        (json!({"name": "Photo"}), Some(""), "Badge", Value::Null),
+    ] {
+        let case = format!("{recorded}, typed {typed:?}");
+        let mut h = frame_step(recorded);
+        let id = open(&mut h);
+        if let Some(name) = typed {
+            assert_eq!(set_field(&mut h, id, "name", json!(name))["ok"], true, "{case}");
+        }
+        assert_eq!(confirm(&mut h, id), Ok(()), "{case}");
+        assert_eq!(active_frame(&h), (frame.to_owned(), true), "{case}");
+        assert_eq!(h.state().session.actions().list.action(0).unwrap().steps[0].params["name"], kept, "{case}");
+    }
+}
+
+/// A step recorded for a layer it names converts that layer, not the active one, and keeps naming it.
+#[test]
+fn record_again_convert_to_frame_keeps_the_layer_the_step_names() {
+    let mut h = frame_step(json!({"layer": "Badge"}));
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [2, 2, 7, 5], "fill": "#2070e0"})).unwrap();
+    let id = open(&mut h);
+    assert_eq!(confirm(&mut h, id), Ok(()));
+    let app = h.state();
+    let frames = app.session.active().unwrap().doc.layers.iter().filter(|l| l.frame.is_some()).map(|l| l.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(frames, ["Badge"]);
+    assert_eq!(app.session.actions().list.action(0).unwrap().steps[0].params["layer"], "Badge");
+}
+
+#[test]
+fn image_size_record_again_keeps_or_edits_reduce_noise_on_the_step() {
+    let mut h = harness("image.imageSize", json!({"width": 16, "height": 12, "resample": "preserveDetails", "noise": 100}));
+    for (typed, kept) in [(None, 100), (Some(30), 30)] {
+        let dialog = open(&mut h);
+        assert_eq!(number(&h, dialog, "noise"), Some(100.0), "the row opens on the recorded value");
+        if let Some(typed) = typed {
+            assert_eq!(set_field(&mut h, dialog, "noise", json!(typed))["ok"], true);
+        }
+        confirm(&mut h, dialog).unwrap();
+        let action = h.state().session.actions().list.action(0).unwrap();
+        assert_eq!(action.steps[0].params["noise"], json!(kept));
+        assert_eq!(action.steps[0].params["resample"], json!("preserveDetails"));
+    }
 }

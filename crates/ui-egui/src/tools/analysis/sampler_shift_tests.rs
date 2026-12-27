@@ -72,6 +72,31 @@ fn without_shift_the_drag_is_free() {
     assert_eq!(samplers(&app), vec![[379.5, 199.5]]);
 }
 
+/// #23965: a sideways Shift drag whose pointer drifts past the bottom edge keeps the point on its
+/// row inside the document; the release decides by the constrained point the marker showed, so the
+/// point moves instead of being deleted.
+#[test]
+fn a_shift_drag_past_the_edge_keeps_the_point_on_its_row() {
+    let mut app = app();
+    app.run("view.colorSamplers.add", json!({"x": 279.5, "y": 590.5})).unwrap();
+    drag(&mut app, [279.5, 590.5], [100.0, 20.0], SHIFT);
+    assert_eq!(samplers(&app), vec![[379.5, 590.5]], "the constrained point lands, the point survives");
+}
+
+/// #23965: while the pointer is past the edge, the carried marker still sits on the constrained
+/// row, not at the raw pointer.
+#[test]
+fn the_marker_stays_on_the_row_while_the_pointer_is_past_the_edge() {
+    let mut app = app();
+    app.run("view.colorSamplers.add", json!({"x": 279.5, "y": 590.5})).unwrap();
+    crate::canvas::tool_event(&mut app, ToolEvent::Down { x: 279.5, y: 590.5, pressure: 1.0 }, SHIFT);
+    crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 379.5, y: 620.5, pressure: 1.0 }, SHIFT);
+    let [x, y] = super::canvas::carried_sampler(&app).expect("a point is being carried");
+    assert!((x - 379.5).abs() < 1e-3 && (y - 590.5).abs() < 1e-3, "carried at {x},{y}");
+    crate::canvas::tool_event(&mut app, ToolEvent::Up { x: 379.5, y: 620.5 }, SHIFT);
+    assert_eq!(samplers(&app), vec![[379.5, 590.5]]);
+}
+
 #[test]
 fn a_shift_drag_off_the_document_removes_the_point_as_before() {
     let mut app = app();

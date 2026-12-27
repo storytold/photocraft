@@ -118,10 +118,10 @@ fn pick_kind(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, kind: &str) {
     h.run_steps(2);
 }
 
-/// Clicks the popover's swatch `name`: a list item labelled "<name>, <hex>" in the Swatches list. The list is the Solid
+/// Clicks the popover's swatch `name`: a list item labelled "<name>, <color value>" in the Swatches list. The list is the Solid
 /// paint's, and a group's rows show once its header is open (the group named by the swatch's first word).
 fn click_swatch(h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str) {
-    let prefix = format!("{name}, #");
+    let prefix = format!("{name}, ");
     let found = |h: &Harness<'_, Box<PhotocraftApp>>| {
         h.query_all_by_role(egui::accesskit::Role::ListItem).any(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.starts_with(&prefix)))
     };
@@ -469,6 +469,7 @@ fn selected_shape_gradient_and_full_picker_edit_the_layer() {
 
 fn test_gradient() -> photocraft_doc::Fill {
     photocraft_doc::Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, photocraft_doc::Color::rgba(0.123456, 0.5, 0.75, 1.0)), (1.0, photocraft_doc::Color::rgba(0.9, 0.2, 0.1, 0.6))],
         angle: 30.0,
         scale: 0.5,
@@ -755,9 +756,14 @@ fn arrow_down_at_zero_width_keeps_a_strokeless_shape_strokeless() {
         h.run_steps(3);
         assert!(shape(h.state()).stroke.is_none(), "Properties={properties}: Down at 0 px added a stroke");
         assert_eq!(history(h.state()), before, "Properties={properties}: no history step");
-        // The field has the keys: Up still enables a 1 px stroke.
+        // The field has the keys: Up still enables a 1 px stroke. The options bar's stroke width applies when its value
+        // commits, not on each arrow step (#19757, measured): Enter commits it there.
         h.key_press(Key::ArrowUp);
         h.run_steps(3);
+        if !properties {
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+        }
         assert_eq!(shape(h.state()).stroke.as_ref().map(|s| s.width), Some(1.0), "Properties={properties}");
     }
 }
@@ -992,4 +998,35 @@ fn ok_on_an_8_bit_rounding_of_the_stop_colour_is_no_edit() -> Result<(), String>
     assert_eq!(pick(&mut app, [128.0 / 255.0, 64.0 / 255.0, 191.0 / 255.0])?, 0, "the 8-bit rounding of the stop is no edit");
     assert_eq!(pick(&mut app, [0.501, 0.25, 0.75])?, 1, "a finer pick is one");
     Ok(())
+}
+
+#[test]
+fn cmyk_library_swatches_keep_shape_fill_and_stroke_inks() {
+    let fill = [0.81, 0.13, 0.04, 0.02];
+    let stroke = [0.06, 0.83, 0.19, 0.03];
+    for properties in [false, true] {
+        let mut app = app("cmyk", 8);
+        app.run("swatches.newGroup", json!({"name": "Inks"})).unwrap();
+        app.run("swatches.moveGroup", json!({"group": "Inks", "to": 0})).unwrap();
+        for (name, values) in [("Inks Fill", fill), ("Inks Stroke", stroke)] {
+            app.run("swatches.add", json!({"group": "Inks", "name": name, "color": {"model": "cmyk", "values": values.map(|v| v * 100.0)}})).unwrap();
+        }
+        app.run("shape.create", json!({"rect": [20, 20, 80, 60], "fill": [0.2, 0.4, 0.6, 0.5], "stroke": {"width": 5, "color": "#ee3355"}})).unwrap();
+        let mut h = harness(app, properties);
+        chip(&h, if properties { "Fill" } else { "Fill color" }).click();
+        h.run_steps(4);
+        click_swatch(&mut h, "Inks Fill");
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        chip(&h, "Stroke").click();
+        h.run_steps(4);
+        click_swatch(&mut h, "Inks Stroke");
+        let sh = shape(h.state());
+        for (paint, expected, alpha) in [(sh.fill.as_ref().unwrap(), fill, 0.5), (&sh.stroke.as_ref().unwrap().paint, stroke, 1.0)] {
+            let Fill::Solid(color) = paint else { panic!("expected a solid swatch") };
+            assert_eq!(color.mode, photocraft_doc::ColorMode::Cmyk);
+            assert!(color.c.iter().zip(expected).all(|(actual, expected)| (actual - expected).abs() < 1e-6));
+            assert_eq!(color.alpha, alpha);
+        }
+    }
 }

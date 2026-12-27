@@ -56,7 +56,7 @@ pub(super) fn overlay(gradient: &mut Gradient, interpolation: &mut Option<Gradie
     let source = interpolation.get_or_insert_with(|| {
         GradientInterpolation::new(
             requested.unwrap_or("classic").to_ascii_lowercase(),
-            100.0,
+            super::DEFAULT_SMOOTHNESS,
             // Without a source record, intermediate stops may be baked samples (older PSD
             // imports or method commands). Keep the legacy rebuild-from-ends behaviour on first
             // choice.

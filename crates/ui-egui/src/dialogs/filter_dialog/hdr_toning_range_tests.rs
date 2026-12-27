@@ -20,6 +20,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn open() -> (H, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     let id = super::open(&mut app, CMD).unwrap();
     let mut h = Harness::builder()
@@ -75,9 +76,22 @@ fn type_field(h: &mut H, label: &str, input: &str) {
 }
 
 #[test]
-fn a_fresh_dialog_keeps_the_factory_values_unrounded() {
-    // Exactly as the spec gives them, not the widened f32 (7.679999828…) or the shown "8".
+fn a_fresh_dialog_truncates_the_readouts_but_keeps_the_factory_values() {
     let (h, id) = open();
+    for (label, expected) in [("Radius", "7"), ("Strength", "0.52")] {
+        let node = h
+            .query_all_by_role(Role::SpinButton)
+            .find(|node| node.accesskit_node().label().as_deref().is_some_and(|name| name.trim_end_matches(':') == label))
+            .unwrap_or_else(|| panic!("the {label} field"));
+        let displayed = node.accesskit_node().value().unwrap_or_default();
+        assert_eq!(displayed.trim_end_matches("px").trim(), expected, "{label}");
+    }
+
+    let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog");
+    let params = super::command_params(CMD, dialog.fields());
+    assert_eq!(params["radius"], json!(7.68));
+    assert_eq!(params["strength"], json!(0.5296));
+    // Exactly as the spec gives them, not values rounded for display.
     for (key, want) in [("radius", 7.68), ("strength", 0.5296), ("gamma", 1.0), ("exposure", 0.0), ("detail", 30.0), ("saturation", 20.0)] {
         assert_eq!(val(&h, id, key), want, "{key}");
     }
@@ -117,7 +131,7 @@ fn whole_number_fields_round_and_decimal_fields_keep_two_places() {
 
 #[test]
 fn tabbing_through_the_fields_does_not_round_the_factory_values() {
-    // Leaving fields that show "8" and "0.53" without typing keeps 7.68 and 0.5296.
+    // Leaving fields that show "7" and "0.52" without typing keeps 7.68 and 0.5296.
     let (mut h, id) = open();
     focus(&mut h, "Radius");
     for _ in 0..12 {

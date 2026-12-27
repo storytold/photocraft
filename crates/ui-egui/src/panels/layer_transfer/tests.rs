@@ -132,6 +132,25 @@ fn move_selection_across_tab_copies_only_selected_pixels_and_keeps_source_histor
     assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1);
 }
 
+/// #27053: pressed outside the selection, the drag takes the whole layer to the other document, as without a selection.
+#[test]
+fn a_drag_from_outside_the_selection_onto_a_tab_copies_the_whole_layer() {
+    let (mut h, paint) = harness();
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().run("select.rect", json!({"x": 7, "y": 8, "width": 3, "height": 4})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.documents()[0].doc.clone();
+    let square = source_square(&h, paint);
+    // On the painted square, beside the selected pixels.
+    let grab = to_screen(&active_view(h.state()), 12.5, 14.5);
+    let over_tab = tab(&h, "dest-doc");
+    let drop = h.state().last_canvas_rect.center();
+    drag_along(&mut h, &[grab, over_tab, drop], Modifiers::NONE);
+    let (name, r) = copy(&h);
+    assert_eq!((name.as_str(), r.size()), ("paint", vec2(square.width() as f32, square.height() as f32)));
+    assert_eq!(*h.state().session.documents()[0].doc, *before, "the source and its selection stay");
+}
+
 #[test]
 fn a_selection_dropped_outside_documents_copies_nothing() {
     let (mut h, _) = harness();
@@ -265,6 +284,37 @@ fn an_edit_during_an_option_drag_of_a_float_is_not_taken_back_by_a_tab_hover() {
     assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "nothing is copied over a later edit");
 }
 
+/// The same for an ⌥-drag of the whole layer, also one pressed outside a selection (#27053): the copy is under the
+/// edit, so it can't be taken back alone.
+#[test]
+fn an_edit_during_an_option_drag_of_a_layer_is_not_taken_back_by_a_tab_hover() {
+    let (mut h, paint) = harness();
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().run("select.rect", json!({"x": 7, "y": 8, "width": 3, "height": 4})).unwrap();
+    h.run_steps(2);
+    let grab = to_screen(&active_view(h.state()), 12.5, 14.5);
+    h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    h.event(egui::Event::PointerMoved(grab));
+    h.event(egui::Event::PointerButton { pos: grab, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::ALT });
+    h.run_steps(1);
+    for k in 1..=4 {
+        h.event(egui::Event::PointerMoved(grab + vec2(0.0, 10.0 * k as f32)));
+        h.run_steps(1);
+    }
+    assert!(crate::move_mods::duplicated(h.state()), "the drag made its copy");
+    h.state_mut().run("layer.setProps", json!({"layer": paint.0, "opacity": 0.3})).unwrap();
+    h.run_steps(1);
+    let over_tab = tab(&h, "dest-doc");
+    for k in 1..=4 {
+        h.event(egui::Event::PointerMoved(over_tab + vec2(0.0, k as f32)));
+        h.run_steps(1);
+    }
+    let opacity = h.state().session.documents()[0].doc.layer(paint).unwrap().opacity;
+    assert!((opacity - 0.3).abs() < 1e-6, "the hover took the opacity edit back");
+    release_at(&mut h, over_tab);
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "nothing is copied over a later edit");
+}
+
 #[test]
 fn a_tab_hover_that_cannot_take_the_option_drag_back_keeps_the_move_going() {
     use std::sync::Arc;
@@ -364,10 +414,62 @@ fn dropping_back_on_the_source_copies_nothing() {
 }
 
 #[test]
-fn a_layers_panel_drag_with_floating_windows() {
+fn a_transfer_over_one_of_two_tabs_of_a_document_shows_that_tabs_view() {
+    // dest-doc has two tabs (Window › Arrange › New Window), its second view in front. Layers dragged over the first
+    // tab show the first view, not the document's front view.
+    let (mut h, paint) = harness();
+    let dest = h.state().session.documents()[1].doc.id;
+    let source = h.state().session.documents()[0].doc.id;
+    let ctx = h.ctx.clone();
+    h.state_mut().session.set_active(1);
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    h.run_steps(2);
+    let first = crate::state::ViewKey::first(dest);
+    assert_ne!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the new view is in front");
+    crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
+    h.run_steps(2);
+    // A transfer under way, as a Layers panel or Move-tool drag of "paint" arms it, with the pointer over the first tab.
+    assert!(super::begin(h.state(), &ctx, vec![paint], [8.0, 10.0], None, false, false));
+    super::over_tab(h.state_mut(), &ctx, first);
+    assert_eq!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the hovered tab's view is shown");
+}
+
+#[test]
+fn a_tiled_drop_target_is_the_view_under_the_pointer() {
+    // source-doc, dest-doc's first view and its second view (in front) side by side. The drop target over the first
+    // view's pane is that view, not the document's front view: the release activates it (#21700 review).
     let (mut h, _) = harness();
     let ctx = h.ctx.clone();
+    let dest = h.state().session.documents()[1].doc.id;
+    let source = h.state().session.documents()[0].doc.id;
+    h.state_mut().session.set_active(1);
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    h.run_steps(2);
+    let first = crate::state::ViewKey::first(dest);
+    assert_ne!(crate::canvas::document_windows::active_key(h.state()), Some(first), "the new view is in front");
+    crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.threeUpVertical", json!({})).unwrap();
+    h.run_steps(3);
+    let cells = crate::canvas::document_area::arranged_view_cells(h.state(), h.state().last_canvas_rect).expect("the views are tiled");
+    assert_eq!(cells.len(), 3, "{cells:?}");
+    for (host, d, rect) in cells {
+        let (view, index, _) = super::target_at(h.state(), rect.center()).expect("a pane is a drop target");
+        assert_eq!((index, view.view), (d, host.view), "the pane's own view");
+    }
+}
+
+/// Float All in Windows with document 1 in front (the active document's window comes last), then document 0 active.
+fn float_all_with_dest_in_front(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+    let ctx = h.ctx.clone();
+    h.state_mut().session.set_active(1);
     crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    h.state_mut().session.set_active(0);
+}
+
+#[test]
+fn a_layers_panel_drag_with_floating_windows() {
+    let (mut h, _) = harness();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2, "2 floating windows before drag");
     let row = crate::layers_panel_nodes::row(&h, "paint").center();
@@ -379,7 +481,8 @@ fn a_layers_panel_drag_with_floating_windows() {
     h.event(egui::Event::PointerMoved(row + vec2(-50.0, 0.0)));
     h.run_steps(2);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
-    let dest_rect = h.state().ui.document_windows.floating.iter().find(|(g, _)| g.documents.contains(&h.state().session.documents()[1].doc.id)).unwrap().1;
+    let dest_rect =
+        h.state().ui.document_windows.floating.iter().find(|(g, _)| g.documents.iter().any(|k| k.doc == h.state().session.documents()[1].doc.id)).unwrap().1;
     let target_center = dest_rect.center();
     h.event(egui::Event::PointerMoved(target_center));
     h.run_steps(2);
@@ -574,8 +677,7 @@ fn a_move_drag_from_docked_to_floating_viewport_transfers_layer() {
 #[test]
 fn drop_target_at_uses_maximized_bounds_for_maximized_floating_window() {
     let (mut h, _) = harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -617,14 +719,13 @@ fn drop_target_at_uses_maximized_bounds_for_maximized_floating_window() {
     assert!(max_rect.contains(p), "point is inside the maximized window rectangle");
 
     let target = super::target_at(h.state(), p);
-    assert_eq!(target, Some((1, None)), "drop hits the maximized floating window despite stale normal placement rect");
+    assert_eq!(target.map(|(_, d, at)| (d, at)), Some((1, None)), "drop hits the maximized floating window despite stale normal placement rect");
 }
 
 #[test]
 fn drop_target_at_skips_minimized_floating_windows() {
     let (mut h, _) = harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -662,14 +763,13 @@ fn drop_target_at_skips_minimized_floating_windows() {
 
     let p = normal_rect.center();
     let target = super::target_at(h.state(), p);
-    assert_ne!(target.map(|(d, _)| d), Some(1), "drop should not target a minimized floating window");
+    assert_ne!(target.map(|(_, d, _)| d), Some(1), "drop should not target a minimized floating window");
 }
 
 #[test]
 fn drop_target_at_translates_root_pointer_to_desktop_coordinates() {
     let (mut h, _) = harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -703,7 +803,7 @@ fn drop_target_at_translates_root_pointer_to_desktop_coordinates() {
     assert!(desktop_bounds.contains(p + root_origin.to_vec2()), "translated desktop point is inside bounds");
 
     let target = super::target_at(h.state(), p);
-    assert_eq!(target, Some((1, None)), "drop hits the floating window using translated desktop coordinates");
+    assert_eq!(target.map(|(_, d, at)| (d, at)), Some((1, None)), "drop hits the floating window using translated desktop coordinates");
 }
 
 #[test]
@@ -724,6 +824,8 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -742,6 +844,8 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t_same));
 
@@ -752,8 +856,7 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
 #[test]
 fn drop_target_at_ignores_floating_canvas_when_outside_window_bounds() {
     let (mut h, _) = harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -788,14 +891,13 @@ fn drop_target_at_ignores_floating_canvas_when_outside_window_bounds() {
     // but desktop_p (100, 100) is outside window 1's desktop bounds (1500, 500).
     let p = egui::pos2(100.0, 100.0);
     let target = super::target_at(h.state(), p);
-    assert_ne!(target.map(|(d, _)| d), Some(1), "drop at (100, 100) must not hit floating window located at (1500, 500)");
+    assert_ne!(target.map(|(_, d, _)| d), Some(1), "drop at (100, 100) must not hit floating window located at (1500, 500)");
 }
 
 #[test]
 fn drop_target_at_uses_root_pointer_for_embedded_floating_windows() {
     let (mut h, _) = harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -816,7 +918,7 @@ fn drop_target_at_uses_root_pointer_for_embedded_floating_windows() {
     assert!(!embedded_rect.contains(p + root_origin.to_vec2()), "desktop_p is outside embedded_rect");
 
     let target = super::target_at(h.state(), p);
-    assert_eq!(target.map(|(d, _)| d), Some(1), "drop hits embedded floating window using root-local coordinates");
+    assert_eq!(target.map(|(_, d, _)| d), Some(1), "drop hits embedded floating window using root-local coordinates");
 }
 
 fn same_size_harness() -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
@@ -847,6 +949,8 @@ fn frame_drop_always_centres_layer_even_on_same_size_documents() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -869,6 +973,8 @@ fn tab_drop_preserves_position_on_same_size_documents() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -893,6 +999,8 @@ fn shift_canvas_drop_preserves_position_on_same_size_documents() {
         label: "paint".to_string(),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
@@ -907,8 +1015,7 @@ fn shift_canvas_drop_preserves_position_on_same_size_documents() {
 #[test]
 fn floating_window_frame_drop_centres_on_same_size_document() {
     let (mut h, _) = same_size_harness();
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    float_all_with_dest_in_front(&mut h);
     h.run_steps(4);
     assert_eq!(h.state().ui.document_windows.floating.len(), 2);
 
@@ -919,7 +1026,7 @@ fn floating_window_frame_drop_centres_on_same_size_document() {
     // Verify target_at returns (1, None) for frame point outside canvas
     let frame_point = dest_rect.min + vec2(50.0, 5.0);
     let target = super::target_at(h.state(), frame_point);
-    assert_eq!(target, Some((1, None)), "frame point hits floating window frame chrome without canvas point");
+    assert_eq!(target.map(|(_, d, at)| (d, at)), Some((1, None)), "frame point hits floating window frame chrome without canvas point");
 
     let row = crate::layers_panel_nodes::row(&h, "paint").center();
     drag_along(&mut h, &[row, frame_point], Modifiers::NONE);
@@ -983,7 +1090,16 @@ fn stale_release_in_inactive_floating_viewport_does_not_fire_on_new_root_drag() 
     ctx.data_mut(|d| {
         d.insert_temp(
             super::key(),
-            super::Transfer { source: source_doc, layers: vec![paint.0], grab: None, label: "paint".to_string(), selection_only: false, prepared_target: None },
+            super::Transfer {
+                source: source_doc,
+                layers: vec![paint.0],
+                grab: None,
+                label: "paint".to_string(),
+                selection_only: false,
+                prepared_target: None,
+                locked: None,
+                background: false,
+            },
         );
     });
     super::finish(h.state_mut(), &ctx);
@@ -1028,16 +1144,16 @@ fn drop_target_at_prefers_most_recently_focused_floating_window_without_reorderi
     h.state_mut().ui.document_windows.floating[1].1 = overlap;
     let id0 = h.state().ui.document_windows.floating[0].0.id;
     let id1 = h.state().ui.document_windows.floating[1].0.id;
-    let doc0 = crate::canvas::tabs::document_index(h.state(), h.state().ui.document_windows.floating[0].0.documents[0]).unwrap();
-    let doc1 = crate::canvas::tabs::document_index(h.state(), h.state().ui.document_windows.floating[1].0.documents[0]).unwrap();
+    let doc0 = crate::canvas::tabs::document_index(h.state(), h.state().ui.document_windows.floating[0].0.documents[0].doc).unwrap();
+    let doc1 = crate::canvas::tabs::document_index(h.state(), h.state().ui.document_windows.floating[1].0.documents[0].doc).unwrap();
 
     // Without prior focus, reverse creation order selects the second floating window.
-    assert_eq!(super::target_at(h.state(), overlap.center()).map(|(d, _)| d), Some(doc1));
+    assert_eq!(super::target_at(h.state(), overlap.center()).map(|(_, d, _)| d), Some(doc1));
 
     // Raising the first floating window in focus stacking selects it on overlap while keeping `floating` order intact.
     crate::canvas::document_windows::raise_in_stacking(&ctx, Some(id1));
     crate::canvas::document_windows::raise_in_stacking(&ctx, Some(id0));
-    assert_eq!(super::target_at(h.state(), overlap.center()).map(|(d, _)| d), Some(doc0));
+    assert_eq!(super::target_at(h.state(), overlap.center()).map(|(_, d, _)| d), Some(doc0));
     let order: Vec<u64> = h.state().ui.document_windows.floating.iter().map(|(g, _)| g.id).collect();
     assert_eq!(order, vec![id0, id1], "floating window order must remain stable across focus changes");
 }
@@ -1075,9 +1191,174 @@ fn drop_target_at_prefers_main_canvas_over_native_floating_window_behind_root() 
     // When the floating window is in front of ROOT, it wins on overlap.
     crate::canvas::document_windows::raise_in_stacking(&ctx, None);
     crate::canvas::document_windows::raise_in_stacking(&ctx, Some(group_id));
-    assert_eq!(super::target_at(h.state(), probe).map(|(d, _)| d), Some(1));
+    assert_eq!(super::target_at(h.state(), probe).map(|(_, d, _)| d), Some(1));
 
     // When ROOT is raised in front of the native floating window, the main canvas wins instead.
     crate::canvas::document_windows::raise_in_stacking(&ctx, None);
-    assert_eq!(super::target_at(h.state(), probe).map(|(d, _)| d), Some(0));
+    assert_eq!(super::target_at(h.state(), probe).map(|(_, d, _)| d), Some(0));
+}
+
+/// Two flat documents, "source-doc" (40×30) and "dest-doc" (60×50), each with only a Background, the Move tool active.
+fn flat_harness(mode: &str, depth: u32, auto_select: bool) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut s = photocraft_engine::Session::new();
+    for (name, w, h) in [("source-doc", 40, 30), ("dest-doc", 60, 50)] {
+        s.execute("file.new", json!({"width": w, "height": h, "name": name, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+        assert!(s.active().unwrap().doc.background().is_some(), "{name} is flat");
+    }
+    s.set_active(0);
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+    });
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().ui.tool_options.move_auto_select = auto_select;
+    h.run_steps(8);
+    h
+}
+
+/// The Background arrived in "dest-doc" as an ordinary layer, the source is as `before` with no alert open, and one
+/// Undo takes the copy back.
+fn assert_background_copied(h: &mut Harness<'_, Box<PhotocraftApp>>, before: &photocraft_doc::Document, steps: usize, case: &str) {
+    let docs = h.state().session.documents();
+    assert_eq!(docs[1].doc.layers.len(), 2, "{case}: the image arrives");
+    let copied = &docs[1].doc.layers[1];
+    assert!(!docs[1].doc.is_background(copied.id) && !copied.locks.position, "{case}: an ordinary layer");
+    let size = photocraft_engine::layer_multi_cmds::layer_bounds(copied).unwrap();
+    assert_eq!((size.width(), size.height()), (40, 30), "{case}: the whole image");
+    assert_eq!(*docs[0].doc, *before, "{case}: the source document is unchanged");
+    assert_eq!(docs[0].history.entries().len(), steps, "{case}: no step in the source");
+    assert_eq!(docs[0].selected_layers(), [docs[0].doc.layers[0].id], "{case}: the source keeps its layer selection");
+    assert!(!h.state().dialog_open(), "{case}: no conversion offer or lock alert");
+    assert_eq!(h.state().session.active_index(), Some(1), "{case}: the destination is shown");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "{case}: one Undo removes the copy");
+}
+
+#[test]
+fn a_lone_background_dragged_onto_a_tab_is_copied_and_leaves_the_source() {
+    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("cmyk", 8)] {
+        for auto_select in [false, true] {
+            let case = format!("{mode} {depth}, Auto-Select {auto_select}");
+            let mut h = flat_harness(mode, depth, auto_select);
+            let source = &h.state().session.documents()[0];
+            let (before, steps) = (source.doc.clone(), source.history.entries().len());
+            let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+            let over_tab = tab(&h, "dest-doc");
+            let drop = h.state().last_canvas_rect.center();
+            drag_along(&mut h, &[grab, over_tab, drop], Modifiers::NONE);
+            assert_background_copied(&mut h, &before, steps, &case);
+        }
+    }
+}
+
+/// Auto-Select deselects a lone Background on a click or a marquee over it: the next drag copies it all the same.
+#[test]
+fn a_deselected_lone_background_is_still_copied_with_auto_select() {
+    for depth in [8, 16] {
+        let mut h = flat_harness("rgb", depth, true);
+        h.state_mut().run("select.deselectLayers", json!({})).unwrap();
+        h.run_steps(2);
+        let source = &h.state().session.documents()[0];
+        assert!(source.selected_layers().is_empty());
+        let (before, steps) = (source.doc.clone(), source.history.entries().len());
+        let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+        let over_tab = tab(&h, "dest-doc");
+        let drop = h.state().last_canvas_rect.center();
+        drag_along(&mut h, &[grab, over_tab, drop], Modifiers::NONE);
+        assert_background_copied(&mut h, &before, steps, &format!("depth {depth}"));
+    }
+}
+
+#[test]
+fn a_lone_background_can_be_dragged_directly_between_tiles_and_floating_windows() {
+    for floating in [false, true] {
+        let case = if floating { "windows" } else { "tiles" };
+        let mut h = flat_harness("rgb", 8, true);
+        if floating {
+            let ctx = h.ctx.clone();
+            crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+            h.run_steps(4);
+            for (_, rect) in &mut h.state_mut().ui.document_windows.floating {
+                *rect = Rect::from_min_size(egui::pos2(50.0, 80.0), vec2(500.0, 400.0));
+            }
+            h.state_mut().ui.document_windows.floating[1].1 = Rect::from_min_size(egui::pos2(600.0, 80.0), vec2(500.0, 400.0));
+        } else {
+            tile(&mut h);
+        }
+        h.state_mut().session.set_active(0);
+        h.run_steps(4);
+        let view = |d| ToolHost::shown_space(&h.ctx, CanvasHost::primary(h.state(), d).canvas_id()).unwrap().view;
+        let (grab, drop) = (to_screen(&view(0), 9.0, 11.0), to_screen(&view(1), 25.0, 35.0));
+        let source = &h.state().session.documents()[0];
+        let (before, steps) = (source.doc.clone(), source.history.entries().len());
+        drag_along(&mut h, &[grab, drop], Modifiers::NONE);
+        let copied = photocraft_engine::layer_multi_cmds::layer_bounds(&h.state().session.documents()[1].doc.layers[1]).unwrap();
+        assert!((copied.x0 - 16).abs() <= 1 && (copied.y0 - 24).abs() <= 1, "{case}: the grabbed point lands under the pointer: {copied:?}");
+        assert_background_copied(&mut h, &before, steps, case);
+    }
+}
+
+#[test]
+fn a_lone_background_released_in_its_own_document_still_asks_and_copies_nothing() {
+    for depth in [8, 16] {
+        let mut h = flat_harness("rgb", depth, false);
+        let cells = tile(&mut h);
+        let before = h.state().session.documents()[0].doc.clone();
+        let view = view_of(h.state(), 0, cells[0].1.shrink(1.0));
+        let (grab, drop) = (to_screen(&view, 9.0, 11.0), to_screen(&view, 20.0, 15.0));
+        drag_along(&mut h, &[grab, cells[1].1.center(), drop], Modifiers::NONE);
+        assert!(h.state().dialog_open(), "depth {depth}: the conversion offer or the lock alert opens");
+        let docs = h.state().session.documents();
+        assert_eq!(*docs[0].doc, *before, "depth {depth}");
+        assert_eq!(docs[1].doc.layers.len(), 1, "depth {depth}: nothing is copied");
+    }
+}
+
+#[test]
+fn a_lone_background_that_visits_another_tab_and_comes_back_still_asks() {
+    // (depth, Auto-Select, a dialog opens): a 16-bit drag with Auto-Select on is the marquee, which opens nothing.
+    for (depth, auto_select, asks) in [(8, false, true), (8, true, true), (16, false, true), (16, true, false)] {
+        let mut h = flat_harness("rgb", depth, auto_select);
+        let before = h.state().session.documents()[0].doc.clone();
+        let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+        let (over_dest, over_source) = (tab(&h, "dest-doc"), tab(&h, "source-doc"));
+        let back = to_screen(&active_view(h.state()), 20.0, 15.0);
+        drag_along(&mut h, &[grab, over_dest, over_source, back], Modifiers::NONE);
+        let docs = h.state().session.documents();
+        let case = format!("depth {depth}, Auto-Select {auto_select}");
+        assert_eq!(h.state().dialog_open(), asks, "{case}");
+        assert_eq!(h.state().session.active_index(), Some(0), "{case}: the source is shown");
+        assert_eq!(*docs[0].doc, *before, "{case}: the source is unchanged");
+        assert_eq!(docs[1].doc.layers.len(), 1, "{case}: nothing is copied");
+    }
+}
+
+/// An edit while the button is held, after the transfer began, ends what the drag may do with the Background.
+#[test]
+fn a_background_edited_during_its_transfer_is_neither_copied_nor_called_locked() {
+    use crate::canvas::tools::move_tool::LockedRelease;
+    for (edit, dest) in [("layer.new.layer", 1), ("layer.new.layerFromBackground", 1), ("layer.new.layerFromBackground", 0)] {
+        let mut h = flat_harness("rgb", 16, false);
+        let ctx = h.ctx.clone();
+        let background = h.state().session.documents()[0].doc.layers[0].id;
+        assert!(super::begin(h.state(), &ctx, vec![background], [9.0, 11.0], Some(LockedRelease::Alert), true, false));
+        h.state_mut().run(edit, json!({})).unwrap();
+        super::drop(h.state_mut(), &ctx, dest, super::DropTarget::Tab, false);
+        assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "{edit} to {dest}: nothing is copied");
+        assert!(!h.state().dialog_open(), "{edit} to {dest}: no stale lock alert");
+    }
+}
+
+#[test]
+fn a_duotone_background_which_no_document_takes_is_refused_as_locked() {
+    let mut h = flat_harness("grayscale", 8, false);
+    h.state_mut().run("image.mode.duotone", json!({"type": "monotone"})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().session.active().unwrap().doc.background().is_some());
+    let grab = to_screen(&active_view(h.state()), 9.0, 11.0);
+    let over_tab = tab(&h, "dest-doc");
+    drag_along(&mut h, &[grab, over_tab], Modifiers::NONE);
+    assert!(h.state().dialog_open(), "the lock alert opens");
+    assert!(!h.state().ui.status_error, "no failed copy: {}", h.state().ui.status);
+    assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1);
 }
