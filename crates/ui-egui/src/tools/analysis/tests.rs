@@ -137,7 +137,7 @@ fn hidden_note_options_restore_defaults_after_a_delete() {
     app.run("notes.add", json!({"x": 20, "y": 20, "author": "Reviewer", "color": [1.0, 0.5, 0.75]})).unwrap();
     down(&mut app, 22.0, 22.0, egui::Modifiers::NONE);
     up(&mut app, 22.0, 22.0);
-    assert_eq!(app.ui.analysis.note_selected, Some(0));
+    assert_eq!(crate::analysis::selected_note(&app), Some(0));
     super::note_alerts::ask_delete_note(&mut app, 0);
     let id = crate::dialogs::alerts::prompt_tagged::<super::note_alerts::NoteQuestion>(&app).unwrap();
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
@@ -162,7 +162,7 @@ fn clicking_a_note_shows_its_author_and_color() {
     app.ui.analysis.note_color = [1.0, 1.0, 0.51];
     down(&mut app, 22.0, 22.0, egui::Modifiers::NONE);
     up(&mut app, 22.0, 22.0);
-    assert_eq!(app.ui.analysis.note_selected, Some(0));
+    assert_eq!(crate::analysis::selected_note(&app), Some(0));
     assert_eq!((app.ui.analysis.note_author.as_str(), app.ui.analysis.note_color), ("Ann", [1.0, 0.5, 0.75]));
     down(&mut app, 122.0, 82.0, egui::Modifiers::NONE);
     up(&mut app, 122.0, 82.0);
@@ -527,7 +527,7 @@ fn notes_harness() -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
     let (mut app, _) = app();
     app.run("notes.add", json!({"x": 20, "y": 20, "author": "Ann", "text": "first"})).unwrap();
     app.run("notes.add", json!({"x": 120, "y": 80, "author": "", "text": "second"})).unwrap();
-    app.ui.analysis.note_selected = None;
+    crate::analysis::select_note(&mut app, None);
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(400.0, 400.0)).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
@@ -553,7 +553,7 @@ fn disabled(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>, label: &str)
 fn notes_panel_empty_state_and_counter() {
     use egui_kittest::kittest::Queryable as _;
     let mut h = notes_harness();
-    assert_eq!(h.state().ui.analysis.note_selected, None, "note 1 isn't selected by itself");
+    assert!(h.state().ui.analysis.note_selected.is_empty(), "note 1 isn't selected by itself");
     assert!(h.query_by_label("1 / 2").is_none() && h.query_by_label("2 / 2").is_none(), "blank counter");
     assert!(disabled(&h, "Notes"), "the text field is inactive");
     for label in ["Select previous note", "Select next note", "Delete note"] {
@@ -561,12 +561,12 @@ fn notes_panel_empty_state_and_counter() {
     }
     assert!(h.query_by_label("first").is_none(), "no note's text is shown");
 
-    h.state_mut().ui.analysis.note_selected = Some(1);
+    crate::analysis::select_note(h.state_mut(), Some(1));
     h.run_steps(3);
     assert!(h.query_by_label("2 / 2").is_some());
     assert!(h.query_by_label("No author").is_none(), "an empty author stays empty");
     assert!(!disabled(&h, "Select next note") && !disabled(&h, "Delete note"));
-    h.state_mut().ui.analysis.note_selected = Some(0);
+    crate::analysis::select_note(h.state_mut(), Some(0));
     h.run_steps(3);
     assert!(h.query_by_label("1 / 2").is_some());
     assert!(h.query_by_label("Ann").is_some(), "the stored author");
@@ -580,7 +580,7 @@ fn a_note_made_with_a_click_takes_the_keyboard() {
     down(h.state_mut(), 200.0, 150.0, egui::Modifiers::NONE);
     up(h.state_mut(), 200.0, 150.0);
     h.run_steps(3);
-    assert_eq!(h.state().ui.analysis.note_selected, Some(2));
+    assert_eq!(crate::analysis::selected_note(h.state()), Some(2));
     h.event(egui::Event::Text("hello".into()));
     h.run_steps(3);
     assert_eq!(h.state().session.active().unwrap().doc.notes[2].text, "hello", "typing goes into the new note");
@@ -591,7 +591,7 @@ fn a_note_made_with_a_click_takes_the_keyboard() {
 fn escape_in_a_note_keeps_the_typed_text() {
     let mut h = notes_harness();
     let text = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.notes[0].text.clone();
-    h.state_mut().ui.analysis.note_selected = Some(0);
+    crate::analysis::select_note(h.state_mut(), Some(0));
     h.state_mut().ui.analysis.focus_note_text = true;
     h.run_steps(3);
     assert!(h.ctx.memory(|m| m.focused()).is_some(), "the caret is in the note's text");

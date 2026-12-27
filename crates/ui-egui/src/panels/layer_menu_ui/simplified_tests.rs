@@ -188,12 +188,12 @@ fn the_short_menus_follow_the_layers_state() {
     assert!(runs(&app, "layer.showLayers") && !runs(&app, "layer.hideLayers"));
     assert!(row_labels(&app, false).contains(&Some("Show Layers".to_string())));
 
-    // A locked layer keeps the short menu and greys Convert to Smart Object as the Layer menu does.
+    // A locked layer keeps the short menu and greys Convert to Smart Object and Delete Layer as the Layer menu does.
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
     let convert = "layer.smartObjects.convertToSmartObject";
     let states = crate::panels::layers_panel_ui::command_states(&app);
     let live = |id: &str| states.iter().find(|(c, _)| c.id == id).map(|(_, state)| state.is_enabled());
-    assert_eq!((live(convert), live("layer.delete")), (Some(false), Some(true)));
+    assert_eq!((live(convert), live("layer.delete")), (Some(false), Some(false)));
 }
 
 /// Keyboard Shortcuts lists every command the short panel menu shows, so each can take a key there.
