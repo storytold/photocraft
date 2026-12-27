@@ -407,21 +407,26 @@ pub fn saved_set_name(path: &str) -> String {
 }
 
 /// The user's tool preset sets, as (name, path), by name: every set file in the tool presets folder, whoever wrote it,
-/// and the sets `tool.presets.save` wrote elsewhere, while their file exists. Reads the disk at each call.
-pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
+/// and the sets `tool.presets.save` wrote elsewhere, while their file exists. Reads the disk at each call. A folder that
+/// is there but can't be listed is an error, not an empty folder.
+pub fn saved_sets(s: &Session) -> std::io::Result<Vec<(String, String)>> {
     let presets = s.presets();
     sets_on_disk(presets.tool_presets_folder.as_deref(), &presets.tool_preset_sets)
 }
 
 /// [`saved_sets`] without a session, so a thread of its own can read the disk: the sets in `folder` and those of the
-/// `remembered` paths whose file exists.
-pub fn sets_on_disk(folder: Option<&Path>, remembered: &[String]) -> Vec<(String, String)> {
-    let mut sets = folder.map(|folder| folder_sets(folder, MAX_FOLDER_SETS)).unwrap_or_default();
+/// `remembered` paths whose file exists. Fails when the folder exists and can't be read, so a caller keeps what it knew
+/// instead of taking a partial list for the whole.
+pub fn sets_on_disk(folder: Option<&Path>, remembered: &[String]) -> std::io::Result<Vec<(String, String)>> {
+    let mut sets = match folder {
+        Some(folder) => folder_sets(folder, MAX_FOLDER_SETS)?,
+        None => Vec::new(),
+    };
     let real = OnceCell::new();
     let elsewhere = remembered.iter().filter(|path| !in_folder(folder, &real, path) && still_there(path));
     sets.extend(elsewhere.map(|path| (saved_set_name(path), path.clone())));
     sets.sort_by_cached_key(|(name, path)| set_order(name, path));
-    sets
+    Ok(sets)
 }
 
 /// The key sets are sorted by: the name, upper and lower case alike.
@@ -434,13 +439,22 @@ fn is_set_file(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(SET_EXTENSION))
 }
 
-/// The set files directly in `folder`, the first `most` by name; none when it can't be read (the first Load, Save or
-/// Replace dialog makes it, see [`dialog_folder`]). A file whose path is not Unicode is left out: no command could name
-/// it. However many files there are, only `most` are kept in memory, and only one that would be among them is looked at.
-fn folder_sets(folder: &Path, most: usize) -> Vec<(String, String)> {
-    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+/// The set files directly in `folder`, the first `most` by name; none when it is not there (the first Load, Save or
+/// Replace dialog makes it, see [`dialog_folder`]). A folder or an entry that can't be read is an error. A file whose
+/// path is not Unicode is left out: no command could name it. However many files there are, only `most` are kept in
+/// memory, and only one that would be among them is looked at.
+fn folder_sets(folder: &Path, most: usize) -> std::io::Result<Vec<(String, String)>> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
     let mut first = std::collections::BTreeSet::new();
-    for path in entries.flatten().map(|entry| entry.path()).filter(|path| is_set_file(path)) {
+    for entry in entries {
+        let path = entry?.path();
+        if !is_set_file(&path) {
+            continue;
+        }
         let Some(text) = path.to_str() else { continue };
         let key = set_order(&saved_set_name(text), text);
         let listed = first.len() < most || first.last().is_some_and(|last| key < *last);
@@ -451,7 +465,7 @@ fn folder_sets(folder: &Path, most: usize) -> Vec<(String, String)> {
             }
         }
     }
-    first.into_iter().map(|(_, name, path)| (name, path)).collect()
+    Ok(first.into_iter().map(|(_, name, path)| (name, path)).collect())
 }
 
 /// Whether reading `folder` lists the set file `path`, also when the two spell the folder differently.
@@ -592,7 +606,8 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
             items.push(json!({"name": t.name, "tool": t.tool, "occurrence": occurrence}));
         }
     }
-    let sets: Vec<Value> = saved_sets(s).into_iter().map(|(name, path)| json!({"name": name, "path": path})).collect();
+    let sets = saved_sets(s).map_err(|error| crate::EngineError::Other(format!("tool.presets.list: the tool presets folder can't be read: {error}")))?;
+    let sets: Vec<Value> = sets.into_iter().map(|(name, path)| json!({"name": name, "path": path})).collect();
     Ok(json!({"presets": items, "sortByTool": s.presets().tool_presets_sorted, "sets": sets}))
 }
 

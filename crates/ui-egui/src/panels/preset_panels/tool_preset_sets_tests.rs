@@ -159,7 +159,7 @@ fn yes_saves_every_preset_lists_the_file_and_then_replaces() {
     choose(&mut app, &files, Picked::Paths(vec![path.clone().into()]));
 
     assert_eq!(presets(&app), print_size_set(), "once saved, the set takes the list's place");
-    assert_eq!(photocraft_engine::presets::tools::saved_sets(&app.session), [("Before reset".to_string(), path.clone())]);
+    assert_eq!(photocraft_engine::presets::tools::saved_sets(&app.session).unwrap(), [("Before reset".to_string(), path.clone())]);
     let mut other = photocraft_engine::Session::new();
     other.execute("tool.presets.load", json!({"path": path, "mode": "replace"})).unwrap();
     assert_eq!(other.presets().tool_presets, mine(), "the file holds every preset, the hidden one too");
@@ -326,7 +326,7 @@ fn a_disk_that_does_not_answer_holds_up_no_frame() {
     let answer = late.clone();
     let listed = listed_by(&app, Duration::ZERO, move |_, _| {
         let _ = blocked.recv();
-        answer
+        Ok(answer)
     });
     assert!(listed.is_empty(), "the frame goes on while the disk is asked");
     let again = || listed_by(&app, Duration::ZERO, |_, _| panic!("the disk is asked again while it has not answered"));

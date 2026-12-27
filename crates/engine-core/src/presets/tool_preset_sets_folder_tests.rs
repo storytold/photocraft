@@ -26,7 +26,7 @@ fn names(s: &mut Session) -> Vec<String> {
     let listed = s.execute("tool.presets.list", json!({})).unwrap();
     let sets = listed["sets"].as_array().unwrap();
     let named: Vec<(String, String)> = sets.iter().map(|set| (set["name"].as_str().unwrap().to_owned(), set["path"].as_str().unwrap().to_owned())).collect();
-    assert_eq!(named, saved_sets(s), "the command lists the menu's sets");
+    assert_eq!(named, saved_sets(s).unwrap(), "the command lists the menu's sets");
     named.into_iter().map(|(name, _)| name).collect()
 }
 
@@ -58,7 +58,7 @@ fn an_overfull_folder_lists_the_first_sets_by_name() {
         write(&dir.path().join(format!("{name}.pcpresets")));
     }
     std::fs::create_dir(dir.path().join("0.pcpresets")).unwrap();
-    let names: Vec<String> = super::folder_sets(dir.path(), 3).into_iter().map(|(name, _)| name).collect();
+    let names: Vec<String> = super::folder_sets(dir.path(), 3).unwrap().into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["_", "a", "B"]);
 }
 
@@ -70,6 +70,25 @@ fn a_backslash_in_a_file_name_stays_in_the_set_name() {
     let mut s = session_in(dir.path());
     write(&dir.path().join("weird\\name.pcpresets"));
     assert_eq!(names(&mut s), ["weird\\name"]);
+}
+
+/// A folder that can't be listed is a failure, not an empty folder: a remembered set file must not vanish from the list.
+/// A folder that is not there is empty. (A file where the folder should be can't be listed, on every system.)
+#[test]
+fn a_folder_that_cannot_be_listed_is_an_error_and_a_missing_one_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Tools");
+    let set = write(&dir.path().join("Mine.pcpresets"));
+    let mut s = session_in(&folder);
+    s.presets_mut().tool_preset_sets = vec![set];
+    assert_eq!(names(&mut s), ["Mine"], "a folder that is not there has no sets of its own");
+
+    std::fs::write(&folder, "not a folder").unwrap();
+    assert!(s.execute("tool.presets.list", json!({})).is_err(), "the command fails rather than listing no sets");
+    assert!(super::folder_sets(&folder, 3).is_err());
+
+    std::fs::remove_file(&folder).unwrap();
+    assert!(super::folder_sets(&folder, 3).unwrap().is_empty());
 }
 
 #[test]

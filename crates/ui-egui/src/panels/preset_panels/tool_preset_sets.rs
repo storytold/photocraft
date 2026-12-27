@@ -49,8 +49,11 @@ const AT_ONCE: f64 = f64::NEG_INFINITY;
 /// The saved sets, as (name, path).
 type Sets = Vec<(String, String)>;
 
-/// Where a reading thread puts the sets and the seconds it took.
-type Answer = Arc<Mutex<Receiver<(Sets, f64)>>>;
+/// What a reading finds: the sets, or why the folder could not be read.
+type Found = std::io::Result<Sets>;
+
+/// Where a reading thread puts what it found and the seconds it took.
+type Answer = Arc<Mutex<Receiver<(Found, f64)>>>;
 
 /// The saved sets as last read from disk, and what they were read for.
 #[derive(Clone)]
@@ -79,8 +82,12 @@ impl Reading {
         };
         drop(next);
         match answer {
-            Ok((sets, took)) => {
-                self.sets = Arc::new(sets);
+            Ok((found, took)) => {
+                // A folder that can't be read leaves the last list standing, to be read again later.
+                match found {
+                    Ok(sets) => self.sets = Arc::new(sets),
+                    Err(error) => log::debug!("the tool presets folder could not be read: {error}"),
+                }
                 self.until = now + READING_LASTS.max(took * SLOW_READING_LASTS);
             }
             Err(TryRecvError::Empty) => return,
@@ -97,14 +104,14 @@ fn reading_id() -> egui::Id {
 
 /// Runs `read` on a thread of its own, since a network drive that is gone can take long to say so, and asks for a frame
 /// when it is done. The web has no threads and no disk to wait for.
-fn read_in_background(ctx: &egui::Context, read: impl FnOnce() -> Sets + Send + 'static) -> Answer {
+fn read_in_background(ctx: &egui::Context, read: impl FnOnce() -> Found + Send + 'static) -> Answer {
     let (answer, answered) = channel();
     let ctx = ctx.clone();
     let work = move || {
         let started = web_time::Instant::now();
-        let sets = read();
+        let found = read();
         // Nobody listens any more once other sets were asked for.
-        let _ = answer.send((sets, started.elapsed().as_secs_f64()));
+        let _ = answer.send((found, started.elapsed().as_secs_f64()));
         ctx.request_repaint();
     };
     #[cfg(target_arch = "wasm32")]
@@ -124,7 +131,7 @@ pub(crate) fn listed(app: &PhotocraftApp) -> Arc<Sets> {
 
 /// [`listed`] with the sets `read` finds for a folder and the remembered paths, and `patience` for
 /// [`FIRST_READING_WAIT`].
-pub(crate) fn listed_by(app: &PhotocraftApp, patience: Duration, read: impl FnOnce(Option<&Path>, &[String]) -> Sets + Send + 'static) -> Arc<Sets> {
+pub(crate) fn listed_by(app: &PhotocraftApp, patience: Duration, read: impl FnOnce(Option<&Path>, &[String]) -> Found + Send + 'static) -> Arc<Sets> {
     let presets = app.session.presets();
     let ctx = app.ctx();
     let now = ctx.input(|i| i.time);
