@@ -3548,6 +3548,43 @@ fn recursive_batch_keeps_siblings_of_a_fixed_save_as_but_excludes_the_file_and_i
 }
 
 #[test]
+fn recursive_batch_protects_the_recorded_file_from_the_error_log_even_without_inputs() {
+    let dir = tmp("batch-recorded-empty-log");
+    let input = join(&dir, "in");
+    std::fs::create_dir(&input).unwrap();
+    let fixed = png(&input, "fixed.png", 8, 6, "#00ff00");
+    let original = std::fs::read(&fixed).unwrap();
+    let alias = join(&input, "alias.png");
+    std::fs::hard_link(&fixed, &alias).unwrap();
+    let log = join(&dir, "errors.txt");
+    let mut request = json!({
+        "input": input, "includeSubfolders": true, "output": join(&dir, "unused"),
+        "overrideSaveAs": false, "steps": [["file.saveAs", {"path": fixed}]]
+    });
+    let mut s = crate::session();
+    for path in [&fixed, &alias] {
+        request["errorLog"] = json!(path);
+        let error = s.execute("file.automate.batch", request.clone()).unwrap_err();
+        assert!(error.to_string().contains("errorLog"), "{error}");
+        assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+
+    request["errorLog"] = json!(log);
+    let empty = s.execute("file.automate.batch", request.clone()).unwrap();
+    assert_eq!(empty["files"], json!([]), "{empty}");
+    assert_eq!(empty["errors"], json!([]), "{empty}");
+    assert!(empty.get("plannedOutputs").is_none(), "{empty}");
+    assert_eq!(batch_log(&log), "Start Batch\r\n\r\nEnd Batch\r\n");
+
+    // A real source adds exactly one planned name even when the write is refused.
+    let sibling = png(&input, "source.png", 12, 9, "#0000ff");
+    let result = s.execute("file.automate.batch", request).unwrap();
+    assert_eq!(result["plannedOutputs"], json!([fixed]), "{result}");
+    assert_eq!(result["errors"][0]["file"], sibling, "{result}");
+    assert_eq!(std::fs::read(&fixed).unwrap(), original);
+}
+
+#[test]
 fn recorded_batch_preserves_case_distinct_results_where_supported() {
     let dir = tmp("batch-recorded-case");
     let recorded = join(&dir, "recorded");

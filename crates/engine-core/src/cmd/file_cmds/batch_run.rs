@@ -1548,7 +1548,13 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // The same plan is reported in `plannedOutputs`: the names belong to the run whether or not the
     // entry wrote them, and a droplet guards its own log with them (#13713 review).
     let planned_outputs: Vec<String> = outputs.iter().zip(&inputs).filter(|(_, input)| counts(input)).map(|((_, out), _)| out.clone()).collect();
-    validate_error_log(&policy, sources, planned_outputs.iter().map(Path::new))?;
+    // Recursive discovery leaves the recorded file and its aliases out of the
+    // inputs. Even an empty run writes its log, but owns no planned output.
+    let fixed = match recorded {
+        Some(RecordedDestination::Path(path)) => Some(Path::new(path)),
+        _ => None,
+    };
+    validate_error_log(&policy, sources, fixed.into_iter().chain(planned_outputs.iter().map(Path::new)))?;
 
     let mut planned = Vec::with_capacity(outputs.len() + unrepresentable.len());
     let mut ready = outputs.into_iter().map(Ok);
