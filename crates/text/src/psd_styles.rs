@@ -360,7 +360,16 @@ pub fn write_style_sheets(tysh: &[u8], layer: &TextLayer, styles: &TextStyles, d
                     let fi = char_fonts.iter().position(|f| *f == postscript_for(&run.style)).unwrap_or(0);
                     fill_missing(sheet, "StyleSheetData", style_sheet_data(&run.style, fi, k));
                     // That data has only the features that are on: the others would come from the sheets.
-                    fill_missing(sheet, "StyleSheetData", E::Dict(sheet_features.clone()));
+                    // A run without Contextual Alternates has them on (the model's default), so
+                    // it writes that, not off; only an explicit off turns them off.
+                    let features = sheet_features
+                        .iter()
+                        .map(|(key, off)| {
+                            let calt_on = *key == "ContextualLigatures" && run.style.features.iter().find(|f| f.tag == "calt").is_none_or(|f| f.value == 1);
+                            (key.clone(), if calt_on { E::Bool(true) } else { off.clone() })
+                        })
+                        .collect();
+                    fill_missing(sheet, "StyleSheetData", E::Dict(features));
                 }
             }
         }

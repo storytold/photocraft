@@ -93,6 +93,23 @@ fn a_paragraph_style_gains_and_loses_no_attribute() {
     assert_eq!(looks(&mut second), looks(&mut first));
 }
 
+/// A run turns the features of the sheets off in the file, but Contextual Alternates are on unless
+/// the run says off: the file must say so for other readers, not only after a reopen.
+#[test]
+fn a_run_without_contextual_alternates_writes_them_on() {
+    let mut doc = document(&[("Calt", json!({"features": [FontFeature { tag: "calt".into(), value: 1 }]}), json!({}))]);
+    let layer = text(&mut doc);
+    let off = FontFeature { tag: "calt".into(), value: 0 };
+    layer.runs = vec![TextRun { len: 4, style: CharStyle::default() }, TextRun { len: 8, style: CharStyle { features: vec![off], ..Default::default() } }];
+    layer.sync_summary();
+    let mut back = reopened(&doc);
+    let engine = read_engine_data(&parse_tysh(text(&mut back).psd_raw.as_ref().unwrap()).unwrap().text).unwrap();
+    let runs = engine.path(&["EngineDict", "StyleRun", "RunArray"]).and_then(E::as_array).unwrap();
+    let calt = |run: &E| run.path(&["StyleSheet", "StyleSheetData", "ContextualLigatures"]).and_then(E::as_bool);
+    let got: Vec<Option<bool>> = runs.iter().map(calt).collect();
+    assert_eq!(got, [Some(true), Some(false)]);
+}
+
 /// Another application's paragraph sheet can name a character sheet, which has no entries of ours:
 /// it stays a character style, and the paragraph style keeps what it gives.
 #[test]
