@@ -209,6 +209,12 @@ fn curve(items: &[String]) -> Option<Vec<[f32; 2]>> {
 /// `False`, and the few neutral values that aren't zero.
 fn neutral(name: &str, value: &str) -> bool {
     let v = value.trim();
+    // Neutral at this value alone: 0 changes the picture here (#28641, #28623).
+    match name {
+        "ColorNoiseReductionSmoothness" => return number(v) == Some(50.0),
+        "CurveRefineSaturation" => return number(v) == Some(100.0),
+        _ => {}
+    }
     if v.eq_ignore_ascii_case("false") || number(v) == Some(0.0) {
         return true;
     }
@@ -218,6 +224,27 @@ fn neutral(name: &str, value: &str) -> bool {
         "PerspectiveScale" => number(v) == Some(100.0),
         _ => name.starts_with("Defringe") && name.contains("Hue"),
     }
+}
+
+/// The parts of Glow, which do nothing while Glow itself is off (#28641).
+const GLOW_PARTS: [&str; 6] = ["GlowRange", "GlowSpread", "GlowWarmth", "GlowStyle", "GlowDirection", "GlowSoftness"];
+
+/// Leaves out of `report` the unsupported parts of a setting that is off, which change nothing
+/// whatever their number: Glow's while Glow is 0 or absent, and the Color noise reduction's
+/// Smoothness while that is 0 (#28641). A part whose value isn't a number stays named, as the
+/// file is damaged there.
+fn drop_idle_parts(report: &mut LoadReport, settings: &Settings, params: &CameraRaw) {
+    let glow = settings.entries.iter().find(|(name, _)| name.as_str() == "Glow");
+    let glow_off = glow.is_none_or(|(_, value)| matches!(value, Value::Text(t) if number(t) == Some(0.0)));
+    let color_noise_off = params.noise_color == 0.0;
+    let unreadable = |name: &str| settings.entries.iter().any(|(n, value)| n.as_str() == name && !matches!(value, Value::Text(t) if number(t).is_some()));
+    report.ignored.retain(|name| {
+        let idle = match name.as_str() {
+            "ColorNoiseReductionSmoothness" => color_noise_off,
+            part => glow_off && GLOW_PARTS.contains(&part),
+        };
+        !idle || unreadable(name)
+    });
 }
 
 fn apply_text(params: &mut CameraRaw, report: &mut LoadReport, name: &str, value: &str) {
@@ -293,6 +320,7 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
             next.grade_blending = 100.0;
         }
     }
+    drop_idle_parts(&mut report, &settings, &next);
     report.marks = Marks { rating: settings.rating.unwrap_or(0), label: settings.label.clone() };
     match settings.crop() {
         CropState::None => {}
@@ -549,6 +577,14 @@ fn merge(existing: &str, fresh: &str, owned: &[String]) -> Result<String, String
     let owned: Vec<&str> = owned.iter().map(String::as_str).collect();
     merge_xmp(existing, fresh, MergeRules { owned: &owned, ..MergeRules::default() }).map_err(|error| error.to_string())
 }
+
+#[cfg(test)]
+#[path = "camera_raw_xmp_neutral_tests.rs"]
+mod camera_raw_xmp_neutral_tests;
+
+#[cfg(test)]
+#[path = "camera_raw_refine_saturation_tests.rs"]
+mod camera_raw_refine_saturation_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
