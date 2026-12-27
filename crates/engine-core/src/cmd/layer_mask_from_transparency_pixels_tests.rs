@@ -34,7 +34,9 @@ fn from_transparency_leaves_white_under_the_mask_where_the_layer_was_transparent
         ] {
             assert_eq!(surf.rgba(x, y), want, "{at} at {depth} bits");
         }
-        for (a, b) in before.iter().zip(&photocraft_compose::flatten(doc).into_px()) {
+        let after = photocraft_compose::flatten(doc).into_px();
+        assert_eq!(before.len(), after.len());
+        for (a, b) in before.iter().zip(&after) {
             assert!((a[3] - b[3]).abs() < 0.005, "alpha changed at {depth} bits: {a:?} -> {b:?}");
             assert!(a[3] == 0.0 || (0..3).all(|c| (a[c] - b[c]).abs() < 0.005), "colour changed at {depth} bits: {a:?} -> {b:?}");
         }
@@ -43,21 +45,28 @@ fn from_transparency_leaves_white_under_the_mask_where_the_layer_was_transparent
 
 /// A flat layer can hold its colour as the surface's default pixel, with no tile stored.
 #[test]
-fn from_transparency_shows_a_layer_whose_opaque_colour_is_its_default_pixel() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
-    let blue = [0.0, 0.0, 1.0, 1.0];
-    s.edit("setup", |doc, active| {
-        let fmt = doc.pixel_format();
-        *doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap() = photocraft_raster::Surface::with_default(fmt, &blue);
-        Ok(())
-    })
-    .unwrap();
-    s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
-    let st = s.active().unwrap();
-    assert_eq!(photocraft_compose::flatten(&st.doc).into_px()[0], blue);
-    let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
-    assert_eq!(mask.value(500, 500), 1.0, "the layer shows past the canvas too");
+fn from_transparency_shows_a_layer_whose_colour_is_its_default_pixel() {
+    for alpha in [1.0, 0.5] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": 32, "background": "transparent"})).unwrap();
+        s.edit("setup", |doc, active| {
+            let fmt = doc.pixel_format();
+            let blue = photocraft_raster::Surface::with_default(fmt, &[0.0, 0.0, 1.0, alpha]);
+            *doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap() = blue;
+            Ok(())
+        })
+        .unwrap();
+        let st = s.active().unwrap();
+        let (id, before) = (st.active_layer.unwrap(), photocraft_compose::flatten(&st.doc).into_px());
+        s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(photocraft_compose::flatten(doc).into_px(), before);
+        let layer = doc.layer(id).unwrap();
+        for at in [3, 500] {
+            assert_eq!(layer.mask.as_ref().unwrap().value(at, at), alpha, "the mask at {at}, on the canvas and past it");
+            assert_eq!(layer.surface().unwrap().rgba(at, at), [0.0, 0.0, 1.0, 1.0], "the pixel at {at}");
+        }
+    }
 }
 
 /// An aligned Gradient Overlay on the layer or its group spans the layer's bounds: the fill must
