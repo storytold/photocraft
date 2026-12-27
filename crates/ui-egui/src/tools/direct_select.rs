@@ -326,7 +326,8 @@ pub(crate) fn mark_shape_drawn(app: &mut PhotocraftApp, layer: u64) {
 /// Keeps `drawn_shape` until another layer of its document is active, a shape of another document is drawn, its
 /// document closes (a document reopened under the same id is another instance and does not take the mark), or a Delete
 /// Anchor click on empty canvas hides the anchors (`edits::hide_anchors`). The other path tools draw the anchors of the
-/// targeted shape at once while the paths show, so they are still drawn when Delete Anchor Point is picked after them.
+/// targeted shape at once while the paths show (Path Selection and the Pen tools also draw it beside a selected saved
+/// path or the Work Path), so they are still drawn when Delete Anchor Point is picked after them.
 /// With the paths hidden (Extras off, or Target Path off) nothing is marked.
 fn track_drawn_shape(app: &mut PhotocraftApp) {
     let active = app.session.active().map(|st| (st.doc.id, st.active_layer));
@@ -348,7 +349,22 @@ fn track_drawn_shape(app: &mut PhotocraftApp) {
         && let Some(LayerId(layer)) = layer
         && drawn.is_none_or(|(of, shape)| of.0 != doc || shape != layer)
     {
-        mark_shape_drawn(app, layer);
+        if crate::vector_ui::overlay::shows_anchors(app.ui.tool) {
+            mark_shown_shape_drawn(app, layer);
+        } else {
+            mark_shape_drawn(app, layer);
+        }
+    }
+}
+
+/// The active shape layer's anchors show from now on, if `layer` is that one, whichever path is selected in the Paths
+/// panel: Path Selection and the Pen tools draw the anchors of the active shape layer beside the selected path
+/// (`overlay::shown_paths`), while the editing tools only draw them when the layer is their target.
+fn mark_shown_shape_drawn(app: &mut PhotocraftApp, layer: u64) {
+    let Some(st) = app.session.active() else { return };
+    let is_shape = st.doc.layer(LayerId(layer)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
+    if is_shape && let Some(instance) = crate::view_cmds::doc_instance(app, st.doc.id) {
+        app.canvas_tools.vector.drawn_shape = Some((instance, layer));
     }
 }
 
@@ -706,11 +722,12 @@ pub(crate) fn writable(app: &PhotocraftApp, target: &PathRef) -> bool {
 }
 
 /// The anchors ⌫ / Delete removes when the key reaches the app and not the path overlay, and their path: the
-/// selected ones of the Add Anchor Point and Convert Point tools. An anchor the tool just added or converted is
-/// selected but does not always have the keyboard, and then the overlay does not see the key (#33039, #33113).
+/// selected ones of the Add Anchor Point, Delete Anchor Point and Convert Point tools. An anchor the tool just added or
+/// converted, or that a first Delete Anchor Point click selected while its anchors were still hidden, is selected but
+/// does not always have the keyboard, and then the overlay does not see the key (#33039, #33113, #33484).
 pub(crate) fn delete_key_added_anchors(app: &PhotocraftApp) -> Option<(PathRef, Vec<[usize; 2]>)> {
     let ds = &app.ui.direct_selection;
-    let usable = matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::ConvertPoint)
+    let usable = matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint)
         && app.ui.transform.is_none()
         && ds.editing.is_none()
         && !ds.anchors.is_empty()

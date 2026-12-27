@@ -149,6 +149,44 @@ fn anchors_that_were_never_displayed_with_extras_hidden_are_not_remembered_as_dr
     assert_eq!(steps(&app), n, "no History step");
 }
 
+/// #12761: the corner the first click selected, while its anchors were still hidden, goes with Delete or Backspace; the
+/// layer stays.
+#[test]
+fn delete_after_the_first_click_removes_the_selected_corner_not_the_layer() {
+    use super::add_anchor_delete_key_tests::{layers, press};
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        let (mut app, shape) = setup(Tool::DeleteAnchorPoint);
+        select_layer(&mut app, shape);
+        app.sync_views();
+        let (count, n) = (layers(&app), steps(&app));
+        click(&mut app, [650.0, 250.0]);
+        assert_eq!(app.ui.direct_selection.anchors.len(), 1, "{key:?}: the click selects the corner");
+        press(&mut app, key);
+        assert_eq!(layers(&app), count, "{key:?}: every layer is still there");
+        assert_eq!(shape_path(&mut app, shape)["subpaths"][0]["knots"].as_array().unwrap().len(), 3, "{key:?}: the corner is gone");
+        assert_eq!(steps(&app), n + 1, "{key:?}");
+    }
+}
+
+/// The Pen draws the active shape's anchors beside a selected saved path, so they are still drawn when Delete Anchor
+/// Point is picked and the shape's own path is chosen in the Paths panel.
+#[test]
+fn anchors_the_pen_drew_beside_a_selected_saved_path_stay_drawn() {
+    let (mut app, shape) = setup(Tool::Pen);
+    select_saved_path(&mut app);
+    select_layer(&mut app, shape);
+    app.sync_views();
+    assert_eq!(app.ui.selected_path.as_deref(), Some("Path 1"));
+    app.ui.tool = Tool::DeleteAnchorPoint;
+    app.ui.selected_path = Some("layer".into());
+    app.sync_views();
+    assert!(app.canvas_tools.vector.drawn_shape.is_some(), "the Pen drew the shape's anchors");
+    let n = steps(&app);
+    click(&mut app, [650.0, 250.0]);
+    assert_eq!(shape_path(&mut app, shape)["subpaths"][0]["knots"].as_array().unwrap().len(), 3);
+    assert_eq!(steps(&app), n + 1);
+}
+
 /// The mark goes with its document: one reopened under the closed document's id shows its anchors again first.
 #[test]
 fn a_document_reopened_under_the_closed_ones_id_does_not_keep_the_drawn_anchors() {
