@@ -140,3 +140,25 @@ fn undo_and_redo_step_an_open_perspective_warp_not_the_document() {
     press(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(history(&h).0, before.0 - 1, "after the session Undo works on the document again");
 }
+
+/// A Curvature Pen path still being drawn waits under the warp: Undo is the session's.
+#[test]
+fn an_unfinished_pen_path_does_not_take_undo_from_an_open_warp() {
+    use crate::canvas::{ToolEvent, tool_event};
+    let mut h = harness();
+    h.state_mut().ui.tool = crate::Tool::CurvaturePen;
+    for (x, y) in [(20.0, 20.0), (80.0, 40.0), (140.0, 20.0)] {
+        tool_event(h.state_mut(), ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(h.state_mut(), ToolEvent::Up { x, y }, Modifiers::NONE);
+    }
+    let anchors = |h: &H| h.state().ui.pen.as_ref().map_or(0, |pen| pen.draft.knots.len());
+    assert_eq!(anchors(&h), 3);
+    ui_call(&mut h, "edit.puppetWarp", json!({}));
+    assert_eq!((enabled(&h, "edit.undo"), enabled(&h, "edit.redo")), (false, false), "nothing to step in a new session");
+
+    let edit = add_pin(&h);
+    crate::puppet_ui::session_apply(h.state_mut(), edit).unwrap();
+    h.run_steps(2);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!((pins(&h), anchors(&h)), (0, 3), "Undo takes back the pin, not an anchor");
+}
