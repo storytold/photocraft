@@ -235,6 +235,13 @@ impl Session {
         solarize_lab_refusal(self, id, &channel_cmds::inject_target(self, id, params.clone())).is_some()
     }
 
+    /// Whether Sharpen Edges, Reduce Noise or Despeckle (or Last Filter repeating one) on `params`' target is refused for an
+    /// RGB 32-bit document, which `rasterize_then_filter` asks before it rasterizes a layer for a filter that is then refused.
+    pub(crate) fn rgb_32_bit_refuses_filter(&self, id: &str, params: &Value) -> bool {
+        let params = channel_cmds::inject_target(self, id, params.clone());
+        ["filter.sharpen.sharpenEdges", "filter.noise.reduceNoise", "filter.noise.despeckle"].iter().any(|filter| rgb_32_bit_refused(self, id, &params, filter))
+    }
+
     /// Is the command currently runnable? (drives menu enablement)
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)

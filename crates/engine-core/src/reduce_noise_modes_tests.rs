@@ -41,6 +41,22 @@ fn reduce_noise_checks_the_resolved_target_and_other_repeats_stay_available() {
     assert!(!s.is_enabled_with(NOISE, &json!({"target": "pixels"})));
 }
 
+/// Asking to rasterize a type layer first rasterizes nothing: the 32-bit refusal comes before the rasterize step.
+#[test]
+fn rasterize_before_reduce_noise_in_32_bit_is_refused_before_rasterizing() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 16, "depth": 32})).unwrap();
+    s.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+    for id in [NOISE, "filter.sharpen.sharpenEdges", "filter.noise.despeckle"] {
+        let (doc, past, journal) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len(), s.journal.len());
+        let err = s.execute(id, json!({"rasterize": true})).expect_err("refused").to_string();
+        assert!(err.contains("32-bit"), "{id}: {err}");
+        assert!(s.active().unwrap().doc == doc, "{id}: the document is unchanged");
+        assert_eq!(s.active().unwrap().history.past_len(), past, "{id}: no history state");
+        assert_eq!(s.journal.len(), journal, "{id}: no journal entry");
+    }
+}
+
 #[test]
 fn reduce_noise_stays_available_in_other_modes() {
     for mode in ["image.mode.grayscale", "image.mode.lab", "image.mode.cmyk"] {
