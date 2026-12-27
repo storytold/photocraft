@@ -90,7 +90,7 @@ const SUGGESTIONS: usize = 4;
 pub(crate) fn entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
     let mut entries: Vec<HelpEntry> = crate::menus::help_entries(app, ctx)
         .into_iter()
-        .map(|entry| shell_command(entry).with_icon(IconSpec::svg(IconId::new("menu"))).with_action(action("Open")))
+        .map(|entry| shell_command(plain_history(entry)).with_icon(IconSpec::svg(IconId::new("menu"))).with_action(action("Open")))
         .collect();
     entries.extend(Tool::ALL.iter().map(|&tool| {
         HelpEntry::new(CommandRef::new(crate::tool_shortcuts::id(tool)), tl!(tool.label()))
@@ -107,6 +107,28 @@ pub(crate) fn entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<HelpE
 /// translation ("Select" the menu) is not borrowed for the verb.
 fn action(word: &str) -> &str {
     crate::i18n::tr_action(crate::i18n::current(), word)
+}
+
+/// Edit › Undo and Redo are listed under their plain names, with their own path and the English name, not the step the
+/// menus name (#31826): "Undo Ripple" only starts the query "undo", so Edit › Purge › Undo, whose whole name it is,
+/// would rank above it, and Enter on the best match would purge the step the user wanted to take back.
+fn plain_history(entry: HelpEntry) -> HelpEntry {
+    let id = entry.command().id.clone();
+    let verb = match id.as_str() {
+        "edit.undo" => "Undo",
+        "edit.redo" => "Redo",
+        _ => return entry,
+    };
+    let shown = crate::i18n::tr_id(crate::i18n::current(), &id, verb).to_string();
+    let translated = shown != verb;
+    let mut plain = HelpEntry::new(entry.command().clone(), shown).with_path(entry.path().iter().cloned());
+    if !entry.ids().is_empty() {
+        plain = plain.with_ids(entry.ids().iter().cloned());
+    }
+    if translated {
+        plain = plain.with_english(verb);
+    }
+    plain
 }
 
 /// A View › Screen Mode entry fires the window shell's own command, as the F key does. The palette fires its pick from

@@ -137,7 +137,7 @@ pub(crate) fn zoom_in_at_maximum(app: &PhotocraftApp) -> bool {
 /// Edit › Undo names the step it takes back, as in the reference application (#31826): "Undo " and the History name of
 /// the current state, the layer-opacity step's included. The Actions library's and a text paste's own labels come
 /// first. Plain while nothing can be undone, while [`history_labels_held`], while a moved piece floats (Undo then only
-/// puts it back), and while text is edited (not measured there).
+/// puts it back), and while text is edited, apart from the layer-opacity step (not measured there).
 pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<String> {
     if history_labels_held(app, "edit.undo") {
         return None;
@@ -148,10 +148,11 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<String> {
     if let Some(label) = crate::type_tool::insertion_style::plain_paste_undo_label(app) {
         return Some(label.to_owned());
     }
-    if app.ui.text_edit.is_some() {
-        return None;
-    }
     let st = app.session.active()?;
+    // While text is edited only the opacity step keeps its name, as before #31826; the others were not measured there.
+    if app.ui.text_edit.is_some() {
+        return (st.history.undo_label()? == "Master Opacity Change").then(|| "Undo Master Opacity Change".to_owned());
+    }
     if photocraft_engine::float_cmds::floating(st).is_some() {
         return None;
     }

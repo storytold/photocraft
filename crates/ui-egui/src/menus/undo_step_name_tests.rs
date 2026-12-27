@@ -103,3 +103,36 @@ fn the_verb_and_the_step_translate_and_an_untranslated_step_stays_english() {
     });
     assert_eq!(super::translated_menu_label(language, "edit.undo", "Undo Clear All Actions"), "Annuler Tout effacer");
 }
+
+/// Text editing keeps what main did: only the layer-opacity step is named, every other step and Redo stay plain.
+#[test]
+fn text_editing_names_only_the_opacity_step() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: 0,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "undo-names".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
+    assert_eq!(labels(&mut app), ("Undo".into(), "Redo".into()), "a Fill step is not named while text is edited");
+    app.ui.text_edit = None;
+    app.run("layer.setProps", json!({"opacity": 0.4})).unwrap();
+    assert_eq!(labels(&mut app).0, "Undo Master Opacity Change");
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: 0,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "undo-names".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
+    assert_eq!(labels(&mut app), ("Undo Master Opacity Change".into(), "Redo".into()));
+}
