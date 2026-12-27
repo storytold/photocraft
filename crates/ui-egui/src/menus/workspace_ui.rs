@@ -1210,14 +1210,14 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let view_id = save_par(&mut app.ui.shell, c);
     store_pars(app);
     let ratio = crate::view_cmds::pixel_aspect_ratio(&view_id);
-    app.ui.view.pixel_aspect = view_id;
+    crate::view_cmds::choose_pixel_aspect(app, view_id);
     Ok(json!({"pixelAspectRatio": ratio, "name": name}))
 }
 
 /// Gives the view the ratio of `entry`, one the user named.
 fn select_par(app: &mut PhotocraftApp, entry: ParEntry) -> Value {
     let ratio = crate::view_cmds::pixel_aspect_ratio(&entry.view_id);
-    app.ui.view.pixel_aspect = entry.view_id;
+    crate::view_cmds::choose_pixel_aspect(app, entry.view_id);
     json!({"pixelAspectRatio": ratio, "name": entry.saved.unwrap_or_default()})
 }
 
