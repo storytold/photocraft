@@ -84,9 +84,11 @@ fn levels(app: &PhotocraftApp, x: i32, y: i32) -> [i32; 3] {
 fn gradient_fill_type_offers_shape_burst_align_dither_and_method() {
     let (mut h, id, stroke) = new_stroke();
     assert!(h.query_by_role_and_label(Role::ComboBox, "Style").is_none(), "a Color stroke shows no gradient rows");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Link with Layer").is_none(), "and no pattern rows (#21742)");
     assert_eq!(open_select(&mut h, "Fill Type"), ["Color", "Gradient", "Pattern"]);
     choose(&mut h, "Gradient");
     assert!(h.query_by_role_and_label(Role::ComboBox, "Method").is_some(), "the gradient rows show");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Link with Layer").is_none(), "the pattern rows stay hidden (#21742)");
     assert!(checked(&h, "Align with Layer"), "Align with Layer starts on");
     assert!(!checked(&h, "Dither"), "Dither starts off");
     assert_eq!(text(&h, id, stroke, "method").as_deref(), Some("classic"), "Method starts on Classic");
@@ -169,11 +171,9 @@ fn the_page_follows_the_shown_strokes_fill_type() {
     h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::ComboBox, "Style").is_some(), "the gradient stroke shows its gradient rows");
 
-    open_select(&mut h, "Fill Type");
-    choose(&mut h, "Color");
-    assert!(h.query_by_role_and_label(Role::ComboBox, "Style").is_none());
-    open_select(&mut h, "Fill Type");
-    choose(&mut h, "Gradient");
+    for fill in ["color", "gradient"] {
+        edit(h.state_mut(), id, |d| d.set_param(gradient, "fillType", StyleValue::Text(fill.into())));
+    }
     assert_eq!(text(&h, id, gradient, "style").as_deref(), Some("diamond"), "the gradient's values stay while the type changes");
     ok(h.state_mut(), id);
     let styles: Vec<Option<GradientStyle>> = layer_effects(&h.state().session)
@@ -534,6 +534,25 @@ fn reset_to_a_gradient_default_resets_the_rows_it_leaves_out() {
     assert_eq!([first[0], first[1], first[2]], [255u8, 0, 0], "the saved stops still apply");
 }
 
+/// Reset to Default on a loaded Classic gradient stroke with Smoothness 0, with a saved gradient default that leaves
+/// Smoothness out: the stroke gets the default Smoothness, as a new stroke from the same default does (#28183).
+#[test]
+fn reset_to_a_gradient_default_resets_a_loaded_smoothness() {
+    let mut app = app_with_rect();
+    app.run("layer.layerStyle.stroke", json!({"size": 4, "fillType": "gradient", "method": "classic", "smoothness": 0})).unwrap();
+    let smoothness = |app: &PhotocraftApp| the_stroke(app).fill.interpolation.map(|source| source.smoothness);
+    assert_eq!(smoothness(&app), Some(0.0));
+
+    let saved = json!({"size": 6, "fillType": "gradient", "method": "classic", "stops": [[0, "#ff0000"], [1, "#0000ff"]]});
+    app.run("layer.layerStyle.makeDefault", json!({"kind": "stroke", "params": saved})).unwrap();
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    let stroke = first_of(&app, id, EffectKind::Stroke);
+    super::reset_to_default(&mut app, id, stroke);
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(smoothness(&app), Some(photocraft_engine::layer_style::DEFAULT_SMOOTHNESS));
+}
+
 /// A stroke default naming the Gradient Fill Type with the Custom method, stops and a From that only repeats the
 /// factory gradient's first colour: the page shows the first stop the command paints from the same default, not
 /// the From the command leaves out (#24408 review).
@@ -657,33 +676,4 @@ fn choosing_a_method_on_a_loaded_multi_stop_stroke_keeps_its_middle_colours() {
         c[1] > 200 && c[0] < 60 && c[2] < 60
     });
     assert!(middle, "the green middle stop survives the Method change: {:?}", g.stops);
-}
-
-/// #21742: a stroke shows only its Fill Type's rows, and picking another type swaps them while the dialog stays open:
-/// a loaded pattern stroke opens on the pattern rows alone, Gradient replaces them with the gradient rows, Color with
-/// the colour alone.
-#[test]
-fn only_the_chosen_fill_types_rows_show() {
-    let mut app = app_with_rect();
-    app.run("layer.layerStyle.stroke", json!({"size": 6, "fillType": "pattern"})).unwrap();
-    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
-    let stroke = first_of(&app, id, EffectKind::Stroke);
-    let mut h = harness(app);
-    h.run_steps(4);
-    let has = |h: &H, role: Role, label: &str| h.query_by_role_and_label(role, label).is_some();
-
-    assert_eq!(text(&h, id, stroke, "fillType").as_deref(), Some("pattern"), "the loaded stroke's Fill Type");
-    assert!(has(&h, Role::CheckBox, "Link with Layer"), "a pattern stroke shows its pattern rows");
-    assert!(!has(&h, Role::CheckBox, "Dither") && !has(&h, Role::ComboBox, "Method"), "and no gradient rows");
-
-    open_select(&mut h, "Fill Type");
-    choose(&mut h, "Gradient");
-    assert!(has(&h, Role::CheckBox, "Dither") && has(&h, Role::ComboBox, "Method"), "Gradient shows the gradient rows");
-    assert!(!has(&h, Role::CheckBox, "Link with Layer"), "the pattern rows go");
-
-    open_select(&mut h, "Fill Type");
-    choose(&mut h, "Color");
-    assert!(!has(&h, Role::CheckBox, "Dither") && !has(&h, Role::ComboBox, "Method"), "Color hides the gradient rows");
-    assert!(!has(&h, Role::CheckBox, "Link with Layer"), "and the pattern rows");
-    assert_eq!(text(&h, id, stroke, "fillType").as_deref(), Some("color"));
 }

@@ -150,20 +150,17 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
             match m.preset(d) {
                 // The file's folders nest inside `group`, as Photoshop nests them inside a folder
                 // named after the imported file.
-                Some(brush) => {
+                Some((brush, tool_settings)) => {
                     let folder = f.folders.get(i).cloned().unwrap_or_default();
-                    // Keep explicitly captured tool options; absence is an ordinary brush preset.
+                    // Keep explicitly captured tool options; absence (or a lone strength, see
+                    // `export::lone_flow`) is an ordinary brush preset.
                     out.presets.push(BrushPreset {
                         name,
                         brush,
                         builtin: false,
                         group: group.to_string(),
                         folder,
-                        captures: PresetCaptures {
-                            size: boolean(d, "useBrushSize").unwrap_or(true),
-                            tool_settings: obj(d, "toolOptions").is_some(),
-                            ..Default::default()
-                        },
+                        captures: PresetCaptures { size: boolean(d, "useBrushSize").unwrap_or(true), tool_settings, ..Default::default() },
                     });
                 }
                 None => {
@@ -468,7 +465,8 @@ impl Mapper<'_> {
         }
     }
 
-    fn preset(&mut self, d: &Descriptor) -> Option<BrushSettings> {
+    /// The brush of one preset, and whether it captures tool settings.
+    fn preset(&mut self, d: &Descriptor) -> Option<(BrushSettings, bool)> {
         for (k, _) in &d.items {
             let k = String::from_utf8_lossy(k.as_bytes()).to_string();
             if !KNOWN.contains(&k.as_str()) {
@@ -617,8 +615,16 @@ impl Mapper<'_> {
         b.noise = boolean(d, "Nose").unwrap_or(false);
         b.wet_edges = boolean(d, "Wtdg").unwrap_or(false);
         b.build_up = boolean(d, "Rpt ").unwrap_or(false);
+        // A lone Flow is a faint preset's strength, which goes back into Transfer: picking the preset
+        // then leaves the options bar alone.
+        let mut options = obj(d, "toolOptions");
+        if let Some(dynamic) = options.and_then(export::lone_flow).and_then(|strength| export::faint_dynamic(b.transfer.flow, strength)) {
+            b.transfer.enabled = true;
+            b.transfer.flow = dynamic;
+            options = None;
+        }
         // Tool options captured with the preset ("Include tool settings").
-        if let Some(to) = obj(d, "toolOptions") {
+        if let Some(to) = options {
             if let Some(v) = pct(to, "Opct") {
                 b.opacity = v.clamp(0.0, 1.0);
             }
@@ -653,7 +659,7 @@ impl Mapper<'_> {
                 }
             }
         }
-        Some(b)
+        Some((b, options.is_some()))
     }
 }
 

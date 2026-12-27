@@ -760,18 +760,21 @@ impl Ex<'_> {
                 }
                 Some(read)
             };
-            let keep = raw.iter().any(|(k, d)| matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && as_read(k, d.as_slice()).as_ref() == Some(f));
+            let keep = raw.iter().any(|(k, d)| {
+                matches!(k, b"SoCo" | b"GdFl" | b"PtFl") && (as_read(k, d.as_slice()).as_ref() == Some(f) || blocks::is_fill_before_smooth_curve(k, d, f))
+            });
             if !keep {
                 raw.retain(|(k, _)| !matches!(k, b"SoCo" | b"GdFl" | b"PtFl"));
+                let write = if matches!(l.content, LayerContent::Shape(_)) { blocks::write_shape_fill } else { blocks::write_fill };
                 let written = match shift {
                     // The file measures the phase from the document origin, not from the corner
                     // of the layer's hide-all mask.
                     Some(by) => {
                         let mut written = f.clone();
                         blocks::shift_pattern_phase(&mut written, by);
-                        blocks::write_fill(&written)
+                        write(&written)
                     }
-                    None => blocks::write_fill(f),
+                    None => write(f),
                 };
                 regenerated.push(written);
             }
@@ -963,9 +966,9 @@ impl Ex<'_> {
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
-        // PSD does not record the sampler. An explicit choice (including Bicubic) supersedes
-        // the imported cache when we can resample the source. Missing links still need that cache and mask.
-        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.is_some() && sm.stack_mode.is_none() {
+        // PSD does not record the sampler. An explicit choice (including Bicubic), or a placement drawn anew here
+        // with the Image Interpolation preference, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
+        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.or(sm.drawn_interpolation).is_some() && sm.stack_mode.is_none() {
             self.source_composite(&src.uuid)
         } else {
             None

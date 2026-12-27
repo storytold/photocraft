@@ -36,6 +36,8 @@ mod curves_preset_file_tests;
 #[path = "presets_pattern_selection_persist_tests.rs"]
 mod pattern_selection_persist_tests;
 #[cfg(test)]
+mod styles_history_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
@@ -308,7 +310,7 @@ impl PresetState {
             shapes: keep(&self.shapes, builtin.map(|b| &b.shapes)),
             pattern_groups: keep(&self.pattern_groups, builtin.map(|b| &b.pattern_groups)),
             pattern: self.pattern.clone(),
-            tool_presets: keep(&self.tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(t)),
+            tool_presets: keep(&self.tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(tools::to_saved(&t))),
             tool_presets_sorted: Some(self.tool_presets_sorted),
             tool_preset_sets: Some(self.tool_preset_sets.clone()),
             documents: Some(json!(self.documents)),
