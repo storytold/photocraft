@@ -96,7 +96,9 @@ fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     if sel.len() + partners.len() < 3 {
         return Err("select three or more layers to distribute".into());
     }
-    position_locked(&d.doc, &align::linked_taking_part(&d.doc, sel, joining.as_deref()), false).map_or(Ok(()), Err)
+    // A layer with Lock Position that takes part greys the entries, as for Align (#30481). Lock All is refused by the
+    // command only: its menu state was not measured.
+    position_locked(&d.doc, &align::distribute_items(&d.doc, sel, partners), false).map_or(Ok(()), Err)
 }
 fn can_link(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
