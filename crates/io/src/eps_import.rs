@@ -22,8 +22,8 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
     let converted =
         craft_ps::read::eps_to_pdf(bytes, craft_ps::read::Limits::default()).map_err(|e| IoError::Unsupported(format!("can't read the EPS file: {e}")))?;
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    // The PDF wrapper only carries EPS artwork; a PDF page range does not apply to it.
-    let options = ImportOptions { pdf_pages: None, ..*opts };
+    // The PDF wrapper only carries EPS artwork; a PDF page range or Import PDF answers do not apply to it.
+    let options = ImportOptions { pdf_pages: None, pdf: None, ..opts.clone() };
     let mut result = crate::pdf_import::import_transparent(name, &converted.pdf, &options, ctl)?;
     result.warnings.extend(converted.warnings.into_iter().map(|w| format!("EPS: {w}")));
     // Nothing writes EPS back: Save asks for a new file instead of replacing the artwork, whatever
