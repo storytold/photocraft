@@ -159,7 +159,7 @@ const PSD_TOOLS: Source = Source {
     label: "psd-tools corpus",
     dir: "psd-tools",
     group_depth: 0,
-    pass_floor: 249,
+    pass_floor: 250,
     roundtrip_floor: 308,
     sample_pass_floor: 18,
     sample_roundtrip_floor: 23,
@@ -532,6 +532,19 @@ fn psd_tools_import_flatten_oracle() {
 #[test]
 fn photoshop_oracle_corpus() {
     run_oracle(&PHOTOSHOP);
+}
+
+/// Stroke effects that match their merged image, in every run, not only the nightly full sweep:
+/// measuring partly covered edge pixels to a fitted edge moved these strokes off it (#26184;
+/// shape-fx2's 4 px inside stroke on an anti-aliased polygon by up to 27 levels).
+#[test]
+fn stroke_effects_match_their_merged_image() {
+    let base = photocraft_testkit::corpus::root().join("psd-tools/effects");
+    for name in ["shape-fx2.psd", "antialiased-stroke-edge.psd", "feathered-stroke.psd", "stroke-composite.psd"] {
+        let bytes = std::fs::read(base.join(name)).unwrap_or_else(|e| panic!("{name}: {e} (run `cargo xtask corpus --all`)"));
+        let (outcome, _) = check_file(name, &bytes);
+        assert!(matches!(outcome, Outcome::Pass), "{name} no longer matches its merged image within 2/255");
+    }
 }
 
 const MUTATION_PARTS: usize = 4;

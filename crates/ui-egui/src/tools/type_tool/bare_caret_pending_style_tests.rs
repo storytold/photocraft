@@ -10,11 +10,15 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// A 400 × 300 document with a 48 pt point type layer holding "ABCDEFGH\nIJKLMNOP".
 fn harness() -> (Harness<'static, Box<PhotocraftApp>>, u64) {
+    harness_with_text("ABCDEFGH\nIJKLMNOP")
+}
+
+/// A 400 × 300 document with a 48 pt point type layer holding `text`.
+fn harness_with_text(text: &str) -> (Harness<'static, Box<PhotocraftApp>>, u64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-    let id = app.run("type.create", json!({"text": "ABCDEFGH\nIJKLMNOP", "size": 48, "x": 40, "y": 120})).unwrap()["layer"].as_u64().unwrap();
+    let id = app.run("type.create", json!({"text": text, "size": 48, "x": 40, "y": 120})).unwrap()["layer"].as_u64().unwrap();
     app.sync_views();
     let ctx = app.ctx().clone();
     let mut h = Harness::builder().with_context(ctx).with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |_cc| app);
@@ -77,6 +81,26 @@ fn bare_caret_size_keys_apply_only_to_newly_typed_characters() {
 }
 
 #[test]
+fn reset_paragraph_keeps_the_size_chosen_at_a_bare_caret() {
+    let (mut h, id) = harness();
+    edit_at_caret(&mut h, 4);
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Period);
+    assert!(h.state().ui.type_insertion_style.is_some(), "the size is pending before the reset");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.resetParagraph", json!({})).unwrap();
+    assert!(crate::tools::type_tool::insertion_style::pending(h.state()).is_some(), "the reset keeps the pending size");
+
+    crate::tools::type_tool::host::type_text(h.state_mut(), "X");
+    super::commit(h.state_mut());
+    assert_eq!(
+        runs(&h, id),
+        vec![("ABCD".into(), 48.0, 0.0, None), ("X".into(), 49.0, 0.0, None), ("EFGH\nIJKLMNOP".into(), 48.0, 0.0, None)],
+        "only the typed X takes the chosen size"
+    );
+}
+
+#[test]
 fn bare_caret_baseline_shift_keys_apply_only_to_newly_typed_characters() {
     for baseline in ["normal", "superscript"] {
         check_bare_caret_baseline_shift(baseline);
@@ -133,7 +157,8 @@ fn bare_caret_metric_keys_keep_the_other_metric_outside_the_authored_range() {
         (Modifiers::SHIFT | Modifiers::ALT, Key::ArrowUp, (1536.0, 0.0), (1536.0, 1.0)),
     ];
     for (mods, key, (size, shift), (new_size, new_shift)) in cases {
-        let (mut h, id) = harness();
+        // One existing glyph on each side of the caret is enough to check all three runs.
+        let (mut h, id) = harness_with_text("AB");
         h.state_mut()
             .session
             .edit("Imported type metrics", |doc, _| {
@@ -145,15 +170,12 @@ fn bare_caret_metric_keys_keep_the_other_metric_outside_the_authored_range() {
                 Ok(())
             })
             .unwrap();
-        edit_at_caret(&mut h, 4);
+        edit_at_caret(&mut h, 1);
         press(&mut h, mods, key);
-        assert_eq!(runs(&h, id), vec![("ABCDEFGH\nIJKLMNOP".into(), size, shift, None)]);
+        assert_eq!(runs(&h, id), vec![("AB".into(), size, shift, None)]);
         crate::tools::type_tool::host::type_text(h.state_mut(), "X");
         super::commit(h.state_mut());
-        assert_eq!(
-            runs(&h, id),
-            vec![("ABCD".into(), size, shift, None), ("X".into(), new_size, new_shift, None), ("EFGH\nIJKLMNOP".into(), size, shift, None)]
-        );
+        assert_eq!(runs(&h, id), vec![("A".into(), size, shift, None), ("X".into(), new_size, new_shift, None), ("B".into(), size, shift, None)]);
     }
 }
 

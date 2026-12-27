@@ -32,6 +32,13 @@ pub fn handles(command: &str) -> bool {
     kind_of(command).is_some()
 }
 
+/// Whether a Blur Gallery dialog is open. A press on the canvas is then for its pins: the Move tool's transform controls,
+/// the shape scale box and the shape corner-radius handles hide, so they do not take it and change the layer the
+/// filter is for (#22805). The path overlay and the Crop frame do not check this.
+pub(crate) fn gallery_open(app: &PhotocraftApp) -> bool {
+    app.framework.dialogs.get::<HostedParamDialog>().and_then(|d| d.key()).is_some_and(handles)
+}
+
 /// The Blur Gallery kind of `command`; `None` for any other command.
 pub(crate) fn kind_of(command: &str) -> Option<BlurKind> {
     match command {
@@ -63,6 +70,32 @@ pub(crate) fn seed_saved_space(fields: &mut DialogFields, command: &str, recorde
     }
     let space = recorded.get(PIN_SPACE).and_then(Value::as_str).unwrap_or("canvas");
     fields.set(PIN_SPACE, FieldValue::Text(space.to_owned()));
+    if let Some(index) = kind_of(command).and_then(|kind| saved_selection(kind, recorded)) {
+        fields.set("selected", FieldValue::Int(index as i64));
+    }
+}
+
+/// The pin a saved filter's rows describe, so they edit it again on reopening: the command does not keep `selected`,
+/// but OK records the selected pin's values under the rows' keys as well. Only a pin that records every key a `kind`
+/// pin has, each also recorded under its row's key and the same, counts; otherwise none is selected (as before a pin is
+/// clicked), since the rows would move their values, or the schema's defaults for missing ones, onto the pin.
+fn saved_selection(kind: BlurKind, recorded: &serde_json::Map<String, Value>) -> Option<usize> {
+    let pins = recorded.get("pins")?.as_array()?;
+    let full = pin_json(kind, &BlurPin::new(0.5, 0.5, DEFAULT_AMOUNT));
+    let keys: Vec<&String> = full.as_object()?.keys().collect();
+    pins.iter().position(|pin| {
+        pin.as_object().is_some_and(|pin| {
+            keys.iter().all(|key| pin.contains_key(key.as_str()))
+                && pin.iter().all(|(key, value)| {
+                    let row = match key.as_str() {
+                        "x" => "centerX",
+                        "y" => "centerY",
+                        other => other,
+                    };
+                    matches!((recorded.get(row).and_then(Value::as_f64), value.as_f64()), (Some(a), Some(b)) if (a - b).abs() < 1e-6)
+                })
+        })
+    })
 }
 
 /// The placed content of the active Smart Object, as the engine resolves its filters' pins against it, kept for the
@@ -213,8 +246,63 @@ pub(crate) fn pins_of(fields: &DialogFields, kind: BlurKind, bounds: [f64; 4]) -
         if kind == BlurKind::TiltShift { vec![start_of(fields, kind)] } else { json_pins(fields).iter().take(MAX_PINS).map(|v| pin_of(kind, v)).collect() };
     // Tilt-Shift has one band. Its position fields can already have defaults when the dialog opens.
     pins.selected = if kind == BlurKind::TiltShift { Some(0) } else { fields.int("selected").and_then(|i| usize::try_from(i).ok()) };
+    // The schema also exposes the selected pin's values as ordinary dialog fields.
+    // Keep those fields authoritative for edits made in the numeric rows; the pin
+    // list is the command representation, but it is not updated by a normal field
+    // editor until we mirror the values back into the selected pin.
+    if kind != BlurKind::TiltShift
+        && let Some(index) = pins.selected
+        && let Some(pin) = pins.pins.get_mut(index)
+    {
+        if let Some(value) = fields.number(amount_key(kind)).filter(|v| v.is_finite()) {
+            pin.amount = value;
+        }
+        if let Some(value) = fields.number("centerX").filter(|v| v.is_finite()) {
+            pin.x = value;
+        }
+        if let Some(value) = fields.number("centerY").filter(|v| v.is_finite()) {
+            pin.y = value;
+        }
+        if let Some(mut shape) = pin.iris {
+            shape.radius_x = fields.number("radiusX").filter(|v| v.is_finite()).unwrap_or(shape.radius_x);
+            shape.radius_y = fields.number("radiusY").filter(|v| v.is_finite()).unwrap_or(shape.radius_y);
+            shape.angle = fields.number("angle").filter(|v| v.is_finite()).unwrap_or(shape.angle);
+            if kind == BlurKind::Iris {
+                shape.roundness = fields.number("roundness").filter(|v| v.is_finite()).unwrap_or(shape.roundness);
+                shape.feather = fields.number("feather").filter(|v| v.is_finite()).unwrap_or(shape.feather);
+            }
+            pin.iris = Some(shape);
+        }
+    }
     pins.clean();
     pins
+}
+
+/// Mirrors numeric edits for the selected pin into the serialized command map used by preview and apply. Does nothing
+/// for Tilt-Shift, whose fields are the command's own, or for a command outside the Blur Gallery.
+pub(crate) fn sync_selected_pin_payload(command: &str, fields: &DialogFields, map: &mut serde_json::Map<String, Value>) {
+    let Some(kind) = kind_of(command).filter(|kind| *kind != BlurKind::TiltShift) else { return };
+    let Some(index) = fields.int("selected").and_then(|i| usize::try_from(i).ok()) else { return };
+    let Some(pin) = map.get_mut("pins").and_then(Value::as_array_mut).and_then(|pins| pins.get_mut(index)).and_then(Value::as_object_mut) else {
+        return;
+    };
+    let set = |key: &str, value: Option<f64>, pin: &mut serde_json::Map<String, Value>| {
+        if let Some(value) = value.filter(|value| value.is_finite()) {
+            pin.insert(key.to_owned(), json!(value));
+        }
+    };
+    set("x", fields.number("centerX"), pin);
+    set("y", fields.number("centerY"), pin);
+    set(amount_key(kind), fields.number(amount_key(kind)), pin);
+    if matches!(kind, BlurKind::Iris | BlurKind::Spin) {
+        set("radiusX", fields.number("radiusX"), pin);
+        set("radiusY", fields.number("radiusY"), pin);
+        set("angle", fields.number("angle"), pin);
+        if kind == BlurKind::Iris {
+            set("roundness", fields.number("roundness"), pin);
+            set("feather", fields.number("feather"), pin);
+        }
+    }
 }
 
 /// Gives `set` each field the pins map to: the command's keys, the selected pin's amount (remembered for the next
@@ -265,7 +353,12 @@ pub(crate) fn blur_row(kind: BlurKind, bounds: [f64; 4], canvas: [f64; 4], on_ob
         // fractions of it; the field `pinSpace` says which this dialog is for.
         let bounds = if object_space(fields) { bounds } else { canvas };
         if !seeded(fields, kind) {
-            write_pins(&BlurPins::new(kind, bounds, start), |k, v| fields.set(k, v));
+            // The selected pin's visible fields describe the start pin, not the remembered ones of the last opening,
+            // which `pins_of` would otherwise move onto it.
+            let start = BlurPins::new(kind, bounds, start);
+            let mut set = |k, v| fields.set(k, v);
+            write_pins(&start, &mut set);
+            write_selected_geometry(&start, &mut set);
         }
         // A new filter on a Smart Object states that its pins are fractions of the object.
         if on_object && !fields.contains(PIN_SPACE) {

@@ -6,7 +6,7 @@ use photocraft_doc::vector::Subpath;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::{ToolEvent, tool_event};
+use crate::canvas::{ToolEvent, testing, tool_event};
 use crate::state::Tool;
 use craft::draw::ui::VectorMode;
 
@@ -30,9 +30,11 @@ fn app(zoom: f32) -> Box<PhotocraftApp> {
 fn circle(app: &mut PhotocraftApp, off: [f64; 2]) -> Subpath {
     let mods = Modifiers::NONE;
     tool_event(app, ToolEvent::Down { x: 700.0, y: 300.0, pressure: 1.0 }, mods);
+    let steady_view = testing::view(app).expect("the press shows a settled canvas");
     for i in 1..60 {
         let a = std::f64::consts::TAU * f64::from(i) / 60.0;
-        tool_event(app, ToolEvent::Move { x: 600.0 + 100.0 * a.cos(), y: 300.0 + 100.0 * a.sin(), pressure: 1.0 }, mods);
+        testing::move_to_in_shown_view(app, [600.0 + 100.0 * a.cos(), 300.0 + 100.0 * a.sin()], mods);
+        assert_eq!(testing::view(app), Some(steady_view), "the canvas view stays fixed during the stroke");
     }
     let [x, y] = [700.0 + off[0], 300.0 + off[1]];
     tool_event(app, ToolEvent::Move { x, y, pressure: 1.0 }, mods);

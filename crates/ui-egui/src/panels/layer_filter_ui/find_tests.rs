@@ -5,6 +5,7 @@ use craft::layers::ui::filter::FilterBy;
 use egui::vec2;
 use egui_kittest::Harness;
 use photocraft_doc::LayerId;
+use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -70,6 +71,21 @@ fn a_name_param_sets_the_filter_text_without_changing_the_selection() {
     assert!(h.ctx.memory(|m| m.focused()).is_none(), "a script does not take the keyboard focus");
 }
 
+/// #27829: the spaces around the Name text count, in the panel and in the reply; only spaces filter nothing.
+#[test]
+fn spaces_around_the_name_text_count() {
+    let mut h = harness();
+    h.state_mut().run("layer.new.layer", json!({"name": "Inside Pixel"})).unwrap();
+    let every = ["LinkB", "Inside Pixel", "Other", "LinkA", "Background"];
+    for (name, matching) in [("link ", &[][..]), (" link", &[]), ("inside ", &["Inside Pixel"]), (" ", &every)] {
+        let reply = find(&mut h, json!({"name": name}));
+        assert_eq!(listed(&h), matching, "{name:?} in the panel");
+        let mut ids: Vec<u64> = matching.iter().map(|layer| id(&h, layer).0).collect();
+        ids.reverse();
+        assert_eq!(reply["selected"], json!(ids), "{name:?} in the reply");
+    }
+}
+
 #[test]
 fn a_hidden_filter_row_stays_hidden_and_does_not_take_the_focus_later() {
     // Measured in Photoshop: with Filter Options › Hide, Find Layers switches to Name but leaves
@@ -110,4 +126,20 @@ fn engine_execute_sets_the_panel_filter_too() {
     assert_eq!(listed(&h), ["LinkB", "LinkA"]);
     assert_eq!(selected(&h), [], "the filter hides \"Other\" (#10879) and selects none of the matches");
     assert!(h.ctx.memory(|m| m.focused()).is_none(), "a script does not take the keyboard focus");
+}
+
+#[test]
+fn an_action_step_sets_the_panel_filter_as_the_menu_command_does() {
+    // #13157: playback ran the step in the engine only, so the panel kept its filter and the
+    // hidden "Other" stayed selected.
+    let mut h = harness();
+    h.state_mut().ui.layer_filter.by = FilterBy::Kind;
+    let step = photocraft_engine::actions_cmds::ActionStep::new("select.findLayers", json!({"name": "link"}));
+    h.state_mut().session.actions_mut().list.push(photocraft_engine::actions_cmds::Action::new("Find", vec![step])).unwrap();
+    let played = h.state_mut().run("actions.play", json!({"action": "Find"})).unwrap();
+    h.run_steps(4);
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!((h.state().ui.layer_filter.by, h.state().ui.layer_filter.name.as_str()), (FilterBy::Name, "link"));
+    assert_eq!(listed(&h), ["LinkB", "LinkA"]);
+    assert_eq!(selected(&h), [], "the filter hides \"Other\", which is deselected");
 }

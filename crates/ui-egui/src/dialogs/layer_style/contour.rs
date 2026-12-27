@@ -6,7 +6,7 @@ use craft::imaging::ui::layer_style::{ContourAction, ContourEditorDialog, Contou
 use craft::ui::dialog::{DialogId, DialogResult};
 use photocraft_doc::Contour as DocContour;
 use photocraft_doc::adjust::CurvePoint;
-use photocraft_engine::layer_style::{contour_from_param, contour_param, contour_to_shc};
+use photocraft_engine::layer_style::{builtin_contour, contour_from_param, contour_param, contour_to_shc};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -44,13 +44,26 @@ fn name_of(c: &DocContour) -> String {
     }
 }
 
-/// The contour a command parameter names (a preset's name or a curve object).
+/// The contour a command parameter names (a preset's name or a curve object). A contour that is the
+/// engine's built-in of that name comes back as the framework's preset of that name, so the picker
+/// recognises it even when the two tables' points differ.
 pub(super) fn from_param(v: &Value) -> Option<Contour> {
-    contour_from_param(v).map(|c| from_doc(&c))
+    let c = contour_from_param(v)?;
+    if let DocContour::Custom { name, .. } = &c
+        && builtin_contour(name).as_ref() == Some(&c)
+        && let Some(preset) = Contour::preset(name)
+    {
+        return Some(preset);
+    }
+    Some(from_doc(&c))
 }
 
-/// The command parameter for `c`: a preset's name when it is that preset, else the curve itself.
+/// The command parameter for `c`: a preset's name when it is an unchanged framework preset, else the
+/// curve itself, so the engine applies its own curve of that name.
 pub(super) fn to_param(c: &Contour) -> Value {
+    if c.is_preset() {
+        return json!(c.name);
+    }
     contour_param(&to_doc(c))
 }
 

@@ -1,4 +1,4 @@
-//! The transparency checker is made of 8 screen point cells (the Medium preference) at every zoom,
+//! The transparency checker is made of 8 screen pixel cells (the Medium preference) at every zoom,
 //! anchored to the document's top-left corner so the pattern moves with the image. The pixel grid shows above 500% zoom,
 //! over pixels with content only, never over empty checker.
 //!
@@ -144,15 +144,15 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut h) = harness() else { return };
     h.run_steps(4);
-    // The checker draws in screen points, independent of the document zoom.
-    // Sample reduced, 1:1, fractional and magnified views, including 2× displays.
+    // The checker keeps its physical cell size across document zoom and display scale.
+    // Sample reduced, 1:1, fractional and magnified views, including 175% and 200% displays.
     let zooms_1x: &[(f32, u32)] = if photocraft_testkit::full_sweep() {
         &[(0.5, 64), (1.0, 64), (1.1, 64), (2.0, 32), (3.3, 32), (5.5, 32), (8.0, 32), (13.0, 32), (32.0, 12)]
     } else {
         &[(0.5, 64), (1.0, 64), (1.1, 64)]
     };
-    let zooms_2x = [(8.0, 32), (32.0, 12)];
-    let cases = zooms_1x.iter().map(|&(zoom, doc)| (1.0, zoom, doc)).chain(zooms_2x.into_iter().map(|(zoom, doc)| (2.0, zoom, doc)));
+    let scaled = [(1.75, 8.0, 32), (2.0, 8.0, 32), (2.0, 32.0, 12)];
+    let cases = zooms_1x.iter().map(|&(zoom, doc)| (1.0, zoom, doc)).chain(scaled);
     let mut current_size = 0;
     for (ppp, zoom, doc) in cases {
         if h.ctx.pixels_per_point() != ppp {
@@ -165,9 +165,9 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
             current_size = doc;
         }
         let (img, x0, y0, _) = render_on(&mut h, true, zoom, doc, false);
-        let cell = (8.0 * ppp) as u32;
+        let cell = 8;
         let n = (doc as f32 * zoom) as u32 / cell;
-        assert!(n >= 2, "zoom {zoom}: test needs at least two cells");
+        assert!(n >= 2, "scale {ppp}, zoom {zoom}: test needs at least two cells");
         for row in 0..n.min(4) {
             for col in 0..n.min(6) {
                 let (sx, sy) = (x0 + col * cell + cell / 2, y0 + row * cell + cell / 2);
@@ -175,7 +175,7 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
                 let want = if (col + row) % 2 == 0 { LIGHT } else { DARK };
                 assert!(
                     got[0] == want && got[1] == want && got[2] == want,
-                    "zoom {zoom}, cell ({col}, {row}) centre ({sx}, {sy}): got {got:?}, want grey {want}"
+                    "scale {ppp}, zoom {zoom}, cell ({col}, {row}) centre ({sx}, {sy}): got {got:?}, want grey {want}"
                 );
             }
         }
@@ -183,7 +183,7 @@ fn checker_cells_are_8_screen_pixels_at_every_zoom() {
         let y = y0 + cell / 2;
         for x in x0..x0 + n.min(6) * cell {
             let v = img.at(x, y)[0];
-            assert!(v == LIGHT || v == DARK, "zoom {zoom}: blended pixel {v} at ({x}, {y})");
+            assert!(v == LIGHT || v == DARK, "scale {ppp}, zoom {zoom}: blended pixel {v} at ({x}, {y})");
         }
     }
 }

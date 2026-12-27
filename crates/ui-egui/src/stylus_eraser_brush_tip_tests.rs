@@ -128,6 +128,26 @@ fn pen_tip_and_explicit_tool_switches_restore_their_own_brushes_and_autosave_kee
 }
 
 #[test]
+fn the_cursor_projects_the_tip_the_stylus_eraser_stroke_paints() {
+    // A round borrowed tip lengthens the dab whatever the Eraser's own roundness, a flat one shortens it (#28480).
+    for (borrowed, own) in [(0.4, 1.0), (1.0, 0.4)] {
+        let mut app = app(true);
+        end(&mut app, true);
+        app.ui.tool_brushes.iter_mut().find(|(tool, _)| *tool == Tool::Brush).expect("the tool the eraser end borrows from").1.roundness = borrowed;
+        app.session.tools.brush.roundness = own;
+        app.session.tools.brush.shape_dynamics.enabled = true;
+        app.session.tools.brush.shape_dynamics.brush_projection = true;
+        let painted = resolved(&app);
+        assert_eq!(painted.roundness, borrowed);
+        let posed = crate::tools::brush_cursor::posed_brush(&app, Tool::Eraser);
+        let point = photocraft_paint::StrokePoint { tilt_x: 45.0, ..Default::default() };
+        let scale = |b: &BrushSettings| photocraft_paint::dynamics::pen_projection(b, &point, b.size).1;
+        assert_eq!(scale(&posed), scale(&painted), "borrowed roundness {borrowed}");
+        assert_eq!(scale(&posed) > 1.0, borrowed >= 1.0);
+    }
+}
+
+#[test]
 fn actual_canvas_erase_commits_the_projected_tip_only_when_enabled() {
     for enabled in [false, true] {
         let mut app = app(enabled);
@@ -174,4 +194,36 @@ fn tools_page_exposes_the_default_off_preference_and_cancel_keeps_it_off() {
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(3);
     assert!(!h.state().session.prefs().tools.erase_with_brush_tip_on_stylus_eraser);
+}
+
+#[test]
+fn stylus_eraser_cursor_matches_projected_stroke_tip() {
+    for enabled in [false, true] {
+        let mut app = app(enabled);
+        crate::tools::brush_cursor::sync_tip(&mut app);
+        let painting_key = app.brush_tip.as_ref().unwrap().0.clone();
+        end(&mut app, true);
+        let eraser = (*app.session.tools.brush).clone();
+        crate::tools::brush_cursor::sync_tip(&mut app);
+        let (key, tip) = app.brush_tip.as_ref().unwrap();
+        let stroke = if enabled { resolved(&app) } else { eraser.clone() };
+        assert_eq!(tip.diameter, f64::from(stroke.size), "cursor diameter must match the stylus eraser stroke");
+        assert_eq!(*key == painting_key, enabled, "cursor outline must use the projected geometry only when enabled");
+        assert_eq!(*app.session.tools.brush, eraser);
+        end(&mut app, false);
+        crate::tools::brush_cursor::sync_tip(&mut app);
+        assert!(app.brush_tip.as_ref().unwrap().0 == painting_key);
+    }
+}
+
+#[test]
+fn pencil_mode_cursor_cell_takes_the_projected_tip_size_only_when_enabled() {
+    for enabled in [false, true] {
+        let mut app = app(enabled);
+        app.ui.tool_options.eraser_mode = "pencil".into();
+        end(&mut app, true);
+        assert_eq!(app.ui.tool, Tool::Eraser);
+        let expected = if enabled { 31.0 } else { 7.0 };
+        assert_eq!(crate::tools::brush_cursor::aliased(&app, Tool::Eraser), Some((expected, false)));
+    }
 }

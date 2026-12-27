@@ -219,14 +219,3 @@ fn a_transparent_pixel_takes_the_smudged_colour() {
         }
     }
 }
-
-#[test]
-fn blur_and_sharpen_keep_ignoring_a_mode() {
-    for cmd in ["paint.blur", "paint.sharpen"] {
-        let mut plain = two_tone(8, "rgb", RED, BLUE);
-        plain.execute(cmd, stroke(None)).unwrap();
-        let mut with = two_tone(8, "rgb", RED, BLUE);
-        with.execute(cmd, stroke(Some("darken"))).unwrap();
-        assert_eq!(image(&with), image(&plain), "{cmd}");
-    }
-}

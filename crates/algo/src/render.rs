@@ -26,21 +26,100 @@ fn cloud_hash(x: i32, y: i32, seed: u32) -> f32 {
     (h & 0x00ff_ffff) as f32 / 0x00ff_ffff as f32
 }
 
-/// Smooth value noise, summed over octaves (fBm), in 0..1.
-fn clouds_value(x: f32, y: f32, base: f32, seed: u32) -> f32 {
-    let (mut sum, mut amp, mut freq, mut norm) = (0.0, 1.0, 1.0 / base, 0.0);
-    for o in 0..8u32 {
-        let (fx, fy) = (x * freq, y * freq);
+/// Four times Clouds' cloud size (the lattice cell of its first octave) for bounds of `w` × `h`:
+/// the size is a quarter of the longer side, 16..512 px, so in quarter pixels it is a whole
+/// number and whether a lattice fits a side is exact (see [`wrap_cells`]).
+fn cloud_scale(w: u32, h: u32) -> u32 {
+    w.max(h).clamp(64, 2048)
+}
+
+/// The lattice cells octave `octave` spans over `period` pixels, when that is a whole number: its
+/// cells are `scale / 4 / 2^octave` px (`scale` from [`cloud_scale`]), so `period` holds exactly
+/// `4 · period · 2^octave / scale` of them. The lattice then wraps there and the octave tiles.
+/// `None` otherwise, however close (512 px hold 1.0005 cells of 511.75 px).
+fn wrap_cells(period: Option<u32>, scale: u32, octave: u32) -> Option<i32> {
+    let span = (u64::from(period?) * 4) << octave;
+    let scale = u64::from(scale);
+    (scale > 0 && span.is_multiple_of(scale)).then(|| i32::try_from(span / scale).ok()).flatten().filter(|n| *n >= 1)
+}
+
+/// The lattice cells octave 0 spans along an axis that tiles every `period` px when Clouds' own
+/// cells don't fit it (see [`wrap_cells`]) but the period is a multiple of 128 px, as the
+/// reference application's Clouds tile there (#30230): the whole number of cells nearest to the
+/// `4 · period / scale` that fall in it, at least 2, with the period (one cell would map both
+/// of its lattice lines to the same hash and leave the largest octave flat along that axis).
+/// Along that axis the cells are then `period / n` px instead of `scale / 4` (a 384 × 256
+/// render's 96 px cells become 85⅓ px down the 256 px side), so every octave wraps. `None` where
+/// the lattice fits as it is or the period isn't a multiple of 128 px; those axes keep
+/// [`wrap_cells`].
+fn fitted_cells(period: Option<u32>, scale: u32) -> Option<(i32, u32)> {
+    let p = period?;
+    if scale == 0 || !p.is_multiple_of(128) || wrap_cells(Some(p), scale, 0).is_some() {
+        return None;
+    }
+    let (p64, s64) = (u64::from(p), u64::from(scale));
+    let n = (p64 * 8 + s64) / (s64 * 2);
+    Some((i32::try_from(n.max(2)).ok()?, p))
+}
+
+/// [`clouds_at`] with its [`Lattice`] worked out for one point.
+#[cfg(test)]
+fn clouds_value(x: f32, y: f32, scale: u32, seed: u32, period: (Option<u32>, Option<u32>)) -> f32 {
+    clouds_at(x, y, &Lattice::new(scale, period), seed)
+}
+
+/// Clouds' lattice along both axes, worked out once per render: octave 0's cells per pixel and
+/// where each octave wraps (see [`clouds_at`]).
+struct Lattice {
+    freq: (f32, f32),
+    wraps: [(Option<i32>, Option<i32>); 8],
+}
+
+impl Lattice {
+    fn new(scale: u32, period: (Option<u32>, Option<u32>)) -> Self {
+        let fit = (fitted_cells(period.0, scale), fitted_cells(period.1, scale));
+        let base = 4.0 / scale as f32;
+        let freq0 = |f: Option<(i32, u32)>| f.map_or(base, |(n, p)| n as f32 / p as f32);
+        let wraps = |f: Option<(i32, u32)>, p: Option<u32>, o: u32| match f {
+            Some((n, _)) => n.checked_mul(1 << o),
+            None => wrap_cells(p, scale, o),
+        };
+        Lattice { freq: (freq0(fit.0), freq0(fit.1)), wraps: std::array::from_fn(|o| (wraps(fit.0, period.0, o as u32), wraps(fit.1, period.1, o as u32))) }
+    }
+}
+
+/// Smooth value noise, summed over octaves (fBm), in 0..1, on the lattice [`Lattice::new`] builds
+/// for `scale` and `period`: cells of `scale / 4` px (see [`cloud_scale`]), and `period` (x, y)
+/// makes it repeat every that many pixels along an axis, octave by octave where the lattice
+/// fits, and at every octave on an axis whose period is a multiple of 128 px, with its cells
+/// fitted to it (see [`tile_period`], [`fitted_cells`]).
+fn clouds_at(x: f32, y: f32, lattice: &Lattice, seed: u32) -> f32 {
+    let (mut sum, mut amp, mut norm) = (0.0, 1.0, 0.0);
+    let (mut freq_x, mut freq_y) = lattice.freq;
+    for (o, &(wx, wy)) in (0u32..).zip(lattice.wraps.iter()) {
+        let (fx, fy) = (x * freq_x, y * freq_y);
         let (ix, iy) = (fx.floor() as i32, fy.floor() as i32);
         let (tx, ty) = (fx - ix as f32, fy - iy as f32);
         let (sx, sy) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
         let s = seed.wrapping_add(o * 7919);
-        let top = cloud_hash(ix, iy, s) + (cloud_hash(ix + 1, iy, s) - cloud_hash(ix, iy, s)) * sx;
-        let bot = cloud_hash(ix, iy + 1, s) + (cloud_hash(ix + 1, iy + 1, s) - cloud_hash(ix, iy + 1, s)) * sx;
+        // The cell's two lattice lines on an axis, wrapped once per octave where it tiles.
+        let lines = |i: i32, n: Option<i32>| match n {
+            Some(n) => {
+                let a = i.rem_euclid(n);
+                (a, if a + 1 == n { 0 } else { a + 1 })
+            }
+            None => (i, i + 1),
+        };
+        let ((x0, x1), (y0, y1)) = (lines(ix, wx), lines(iy, wy));
+        let (h00, h10) = (cloud_hash(x0, y0, s), cloud_hash(x1, y0, s));
+        let (h01, h11) = (cloud_hash(x0, y1, s), cloud_hash(x1, y1, s));
+        let top = h00 + (h10 - h00) * sx;
+        let bot = h01 + (h11 - h01) * sx;
         sum += (top + (bot - top) * sy) * amp;
         norm += amp;
         amp *= 0.5;
-        freq *= 2.0;
+        freq_x *= 2.0;
+        freq_y *= 2.0;
     }
     // Stretch the bell-shaped sum around mid-grey so the clouds use most of the
     // foreground→background range. A straight stretch clamped at 0 and 1 flattened its tails
@@ -54,18 +133,31 @@ fn clouds_value(x: f32, y: f32, base: f32, seed: u32) -> f32 {
 /// The clouds' contrast at mid-grey: the slope of the octave sum's stretch there.
 const CLOUD_CONTRAST: f32 = 2.2;
 
+/// The period Clouds may repeat with along an axis of `size` pixels: the size itself when it is a
+/// multiple of 128 px, as the reference application's Clouds tile at 256 × 256, 384 × 256 and
+/// 640 px wide but not at 300 × 200 or 320 px wide, each side by itself (#8999, #30230); also when
+/// it is a smaller power of two, as before. An octave wraps where the axis holds a whole number of
+/// its lattice cells (the noise scale is a quarter of the longer side, 16..512 px); on a side that
+/// is a multiple of 128 px whose lattice doesn't fit, the cells along that axis are fitted to it
+/// (see [`fitted_cells`]). A power of two under 128 px tiles only where its lattice fits (128 × 64
+/// along both axes, 32 × 256 only top to bottom).
+fn tile_period(size: u32) -> Option<u32> {
+    (size >= 2 && (size.is_power_of_two() || size.is_multiple_of(128))).then_some(size)
+}
+
 /// Clouds between the foreground and background colours; Difference Clouds subtracts them from
 /// the pixels (alpha kept). The cloud size is a quarter of the bounds' longer side, and the
 /// pattern is anchored at the bounds' corner (so it moves with a smart object).
 pub(crate) fn clouds(src: &Image, out: Rect, ctx: &Ctx, seed: u32, difference: bool, colours: ([f32; 4], [f32; 4])) -> Vec<f32> {
     let n = src.ch;
     let (fg, bg) = colours;
-    let base = (ctx.bounds.width().max(ctx.bounds.height()) as f32 / 4.0).clamp(16.0, 512.0);
+    let scale = cloud_scale(ctx.bounds.width(), ctx.bounds.height());
+    let lattice = Lattice::new(scale, (tile_period(ctx.bounds.width()), tile_period(ctx.bounds.height())));
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         let (x, y) = (x - ctx.bounds.x0, y - ctx.bounds.y0);
-        let t = clouds_value(x as f32, y as f32, base, seed);
+        let t = clouds_at(x as f32, y as f32, &lattice, seed);
         let c: [f32; 3] = std::array::from_fn(|k| fg[k] + (bg[k] - fg[k]) * t);
         if difference {
             let p = rgba(ctx, px);
@@ -278,18 +370,30 @@ mod tests {
                             continue;
                         }
                         let px = render(fmt, w, h, seed, (BLACK, WHITE), None);
-                        let v: Vec<f32> = px.chunks_exact(fmt.channels()).map(|p| p[0]).collect();
-                        let n = v.len() as f32;
-                        let at = |level: f32| v.iter().filter(|&&t| (t * top).round() == level).count() as f32 / n;
+                        let pixels = px.chunks_exact(fmt.channels());
+                        let n = pixels.len() as f32;
+                        let (mut black, mut white, mut outer) = (0, 0, 0);
+                        let (mut lo, mut hi, mut sum) = (1.0f32, 0.0f32, 0.0f32);
+                        for pixel in pixels {
+                            let value = pixel[0];
+                            let level = (value * top).round();
+                            black += usize::from(level == 0.0);
+                            white += usize::from(level == top);
+                            outer += usize::from(!(0.125..0.875).contains(&value));
+                            lo = lo.min(value);
+                            hi = hi.max(value);
+                            sum += value;
+                        }
+
                         let case = format!("{mode:?} {depth:?} {w}×{h} seed {seed}");
-                        assert!(at(0.0) < 1e-4 && at(top) < 1e-4, "{case}: clipped {} black, {} white", at(0.0), at(top));
-                        let (lo, hi) = v.iter().fold((1.0f32, 0.0f32), |(a, b), &t| (a.min(t), b.max(t)));
+                        let (black, white) = (black as f32 / n, white as f32 / n);
+                        assert!(black < 1e-4 && white < 1e-4, "{case}: clipped {black} black, {white} white");
                         assert!(hi - lo > 0.7, "{case}: spans only {lo}..{hi}");
                         // Only a few big cells on a long, thin canvas, so its mean wanders more.
-                        let mean = v.iter().sum::<f32>() / n;
+                        let mean = sum / n;
                         assert!((0.35..0.65).contains(&mean), "{case}: mean {mean}");
                         // A flat histogram would put a quarter of the pixels in the outer eighths.
-                        let outer = v.iter().filter(|t| !(0.125..0.875).contains(*t)).count() as f32 / n;
+                        let outer = outer as f32 / n;
                         assert!(outer < 0.12, "{case}: {outer} in the outer eighths");
                     }
                 }
@@ -336,5 +440,116 @@ mod tests {
             }
             assert!(diff.iter().all(|p| (p[0] * top).round() != 0.0 && (p[0] * top).round() != top), "{depth:?}: clipped");
         }
+    }
+}
+
+#[cfg(test)]
+mod clouds_tests {
+    use super::{cloud_scale, clouds_value, fitted_cells, tile_period, wrap_cells};
+    use crate::image::Image;
+    use crate::{Ctx, FilterParams};
+    use photocraft_geom::Rect;
+
+    /// The mean jump between neighbouring values across the wrap seam and inside the pattern.
+    fn jumps(w: u32, h: u32) -> (f32, f32) {
+        let scale = cloud_scale(w, h);
+        let period = (tile_period(w), tile_period(h));
+        let v = |x: u32, y: u32| clouds_value(x as f32, y as f32, scale, 7, period);
+        let seam = (0..h).map(|y| (v(w - 1, y) - v(0, y)).abs()).sum::<f32>() / h as f32;
+        let inside = (0..h).map(|y| (v(w / 2, y) - v(w / 2 + 1, y)).abs()).sum::<f32>() / h as f32;
+        (seam, inside)
+    }
+
+    /// [`jumps`] down the columns: across the seam from the last row to the first, and inside.
+    fn row_jumps(w: u32, h: u32) -> (f32, f32) {
+        let scale = cloud_scale(w, h);
+        let period = (tile_period(w), tile_period(h));
+        let v = |x: u32, y: u32| clouds_value(x as f32, y as f32, scale, 7, period);
+        let seam = (0..w).map(|x| (v(x, h - 1) - v(x, 0)).abs()).sum::<f32>() / w as f32;
+        let inside = (0..w).map(|x| (v(x, h / 2) - v(x, h / 2 + 1)).abs()).sum::<f32>() / w as f32;
+        (seam, inside)
+    }
+
+    /// #8999: like Photoshop's, Clouds on a 256 × 256 image tile: the last column runs on into
+    /// the first as smoothly as neighbouring columns do (Filter › Other › Offset shows no seam).
+    /// At 300 × 200 Photoshop's don't, and neither do these.
+    #[test]
+    fn clouds_tile_at_power_of_two_sizes() {
+        let (seam, inside) = jumps(256, 256);
+        assert!(seam < inside * 3.0 + 0.01, "seam {seam} vs {inside}");
+        let (seam, inside) = row_jumps(256, 256);
+        assert!(seam < inside * 3.0 + 0.01, "bottom row into the top: seam {seam} vs {inside}");
+        let (seam, inside) = jumps(300, 200);
+        assert!(seam > inside * 3.0, "300 × 200 doesn't tile: seam {seam} vs {inside}");
+        assert_eq!(tile_period(256), Some(256));
+        assert_eq!(tile_period(300), None);
+        assert_eq!(tile_period(1), None);
+    }
+
+    /// Tiling only changes power-of-two sizes: at 300 × 200 the values are upstream's before
+    /// #8999 (computed with its `clouds_value`, seed 7).
+    #[test]
+    fn clouds_at_other_sizes_are_unchanged() {
+        let (w, h) = (300u32, 200u32);
+        let scale = cloud_scale(w, h);
+        let period = (tile_period(w), tile_period(h));
+        let before = [
+            (0u32, 0u32, 0.370_266_65f32),
+            (1, 0, 0.355_703_38),
+            (37, 11, 0.355_323_3),
+            (150, 100, 0.535_815_54),
+            (299, 0, 0.214_394_63),
+            (0, 199, 0.797_283_65),
+            (299, 199, 0.733_542_6),
+            (212, 157, 0.825_399_04),
+        ];
+        for (x, y, want) in before {
+            assert_eq!(clouds_value(x as f32, y as f32, scale, 7, period), want, "({x}, {y})");
+        }
+    }
+
+    /// 512 × 2047: a 512 px width whose lattice doesn't fit it (the cloud size is 2047 / 4 =
+    /// 511.75 px, so 512 px hold 1.0005 cells). Before #30230 no octave wrapped and it kept a
+    /// seam; now its cells along x are fitted to two per 512 px (one would leave the largest
+    /// octave flat along x) and it tiles left to right. Down
+    /// the 2047 px side nothing changed: the first column is still upstream's from before #8999
+    /// (computed with its `clouds_value`, seed 7).
+    #[test]
+    fn clouds_whose_lattice_nearly_fits_now_tile() {
+        let (w, h) = (512u32, 2047u32);
+        let scale = cloud_scale(w, h);
+        let period = (tile_period(w), tile_period(h));
+        assert_eq!(period, (Some(512), None));
+        assert_eq!((0..8).find_map(|o| wrap_cells(period.0, scale, o)), None, "no octave fits as it is");
+        assert_eq!(fitted_cells(period.0, scale), Some((2, 512)));
+        assert_eq!(fitted_cells(Some(128), cloud_scale(128, 1024)), Some((2, 128)), "never a single cell");
+        assert_eq!(fitted_cells(Some(128), cloud_scale(128, 2048)), Some((2, 128)), "never a single cell");
+        assert_eq!(fitted_cells(Some(256), cloud_scale(256, 1024)), None, "fits as it is");
+        assert_eq!(wrap_cells(Some(256), cloud_scale(256, 1024), 0), Some(1));
+        let (seam, inside) = jumps(w, h);
+        assert!(seam < inside * 3.0 + 0.01, "seam {seam} vs {inside}");
+        for (x, y, want) in [(0u32, 0u32, 0.370_266_65f32), (0, 1000, 0.317_518_4)] {
+            assert_eq!(clouds_value(x as f32, y as f32, scale, 7, period), want, "({x}, {y})");
+        }
+    }
+
+    /// #8999 through the renderer: Filter › Render › Clouds on 256 × 256 bounds (away from the
+    /// canvas origin) tiles left to right and top to bottom, so the period comes from the bounds
+    /// and reaches the noise, not only when a test hands `clouds_value` one.
+    #[test]
+    fn rendered_clouds_tile_left_to_right_and_top_to_bottom() {
+        let bounds = Rect::new(40, -20, 296, 236);
+        let ctx = Ctx { bounds, mode: photocraft_color::ColorMode::Rgb, alpha: true };
+        let params = FilterParams::Clouds { seed: 7, difference: false, foreground: [0.0, 0.0, 0.0, 1.0], background: [1.0; 4] };
+        let out = crate::kernel(&params, &Image::new(bounds, 4), bounds, &ctx);
+        assert_eq!(out.len(), 256 * 256 * 4);
+        let v = |x: usize, y: usize| out[(y * 256 + x) * 4];
+        let mean = |d: &dyn Fn(usize) -> f32| (0..256).map(d).sum::<f32>() / 256.0;
+        let seam = mean(&|y| (v(255, y) - v(0, y)).abs());
+        let inside = mean(&|y| (v(128, y) - v(129, y)).abs());
+        assert!(inside > 0.0 && seam < inside * 3.0 + 0.01, "right edge into the left: seam {seam} vs {inside}");
+        let seam = mean(&|x| (v(x, 255) - v(x, 0)).abs());
+        let inside = mean(&|x| (v(x, 128) - v(x, 129)).abs());
+        assert!(inside > 0.0 && seam < inside * 3.0 + 0.01, "bottom row into the top: seam {seam} vs {inside}");
     }
 }

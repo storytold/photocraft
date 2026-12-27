@@ -67,10 +67,23 @@ fn enter_deselects_the_work_path_and_the_next_path_replaces_it() {
     draw_path(&mut h, [[30.0, 60.0], [150.0, 80.0]], Key::Enter);
     assert_eq!(work_anchors(&h), [[[30.0, 60.0], [150.0, 80.0]]], "the new path replaced the old one");
     assert_eq!(h.state().ui.selected_path, None, "and is deselected in turn");
+
+    // Not measured: with the Work Path deselected, Delete with the Pen reaches Delete Layer, as after ⌘↩ (Make
+    // Selection), instead of deleting the path as after Esc (#5702).
+    let layers = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.layers.len();
+    let before = layers(&h);
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(2);
+    h.key_press(Key::Delete);
+    h.run_steps(2);
+    assert_eq!(layers(&h), before, "the new layer is deleted");
+    assert_eq!(work_anchors(&h), [[[30.0, 60.0], [150.0, 80.0]]], "the Work Path stays");
 }
 
+/// #17301: ↩ after Esc, with nothing being drawn, deselects the Work Path as ↩ while drawing does, with no History
+/// step.
 #[test]
-fn escape_keeps_the_work_path_selected_and_the_next_path_joins_it() {
+fn escape_keeps_the_work_path_selected_until_enter() {
     let mut h = harness(Tool::Pen);
     draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Escape);
     assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"));
@@ -80,6 +93,14 @@ fn escape_keeps_the_work_path_selected_and_the_next_path_joins_it() {
 
     draw_path(&mut h, [[30.0, 60.0], [150.0, 80.0]], Key::Escape);
     assert_eq!(work_anchors(&h), [vec![[20.0, 20.0], [120.0, 20.0]], vec![[30.0, 60.0], [150.0, 80.0]]], "a second subpath");
+
+    let steps = h.state().session.active().unwrap().history.past_len();
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(listed(&h), "the Work Path is still in the Paths panel");
+    assert_eq!(h.state().ui.selected_path, None, "but not selected");
+    assert!(!work_path_shown(h.state()), "the Work Path is hidden");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "no History step");
 }
 
 #[test]
@@ -89,6 +110,10 @@ fn enter_keeps_a_selected_saved_path_selected() {
     h.state_mut().run("path.set", json!({"name": "Saved", "path": saved})).unwrap();
     h.state_mut().ui.selected_path = Some("Saved".into());
     h.run_steps(2);
+    // With nothing being drawn too: only the Work Path is measured (#17301).
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("Saved"));
     draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Enter);
     let doc = &h.state().session.active().unwrap().doc;
     assert_eq!(doc.paths.iter().find(|p| p.name == "Saved").map(|p| p.path.subpaths.len()), Some(2), "the path joined the saved path");
@@ -123,21 +148,8 @@ fn enter_with_the_curvature_pen_keeps_the_work_path_selected() {
     assert!(h.state().ui.pen.is_none(), "drawing ended");
     assert_eq!(work_anchors(&h).len(), 1);
     assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "not measured: today's behaviour");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "nor with nothing being drawn");
     assert!(work_path_shown(h.state()));
-}
-
-/// Not measured: with the Work Path deselected, Delete with the Pen reaches Delete Layer, as after
-/// ⌘↩ (Make Selection), instead of deleting the path as after Esc (#5702).
-#[test]
-fn delete_after_enter_deletes_the_layer_not_the_work_path() {
-    let mut h = harness(Tool::Pen);
-    h.state_mut().run("layer.new.layer", json!({})).unwrap();
-    h.run_steps(2);
-    let layers = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().doc.layers.len();
-    let before = layers(&h);
-    draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Enter);
-    h.key_press(Key::Delete);
-    h.run_steps(2);
-    assert_eq!(layers(&h), before - 1, "the layer is deleted");
-    assert_eq!(work_anchors(&h), [[[20.0, 20.0], [120.0, 20.0]]], "the Work Path stays");
 }

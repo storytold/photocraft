@@ -53,10 +53,10 @@ fn gradient_canvas_menu_groups_modes_without_checking_the_choice() {
 fn only_behind_is_greyed_on_the_measured_layer_types() {
     let mut app = gradient(8);
     assert!(!context_enabled(&app, Item::Behind), "Background");
-    for locks in [json!({}), json!({"all": true}), json!({"transparency": true})] {
+    for locks in [json!({}), json!({"all": true}), json!({"transparency": true}), json!({"pixels": true})] {
         app.run("layer.new.layer", json!({})).unwrap();
         app.run("layer.setProps", json!({"locks": locks})).unwrap();
-        let locked = locks["all"] == true || locks["transparency"] == true;
+        let locked = locks["all"] == true || locks["transparency"] == true || locks["pixels"] == true;
         assert_eq!(context_enabled(&app, Item::Behind), !locked);
         assert!(BlendMode::LAYER_MODES.iter().all(|mode| context_enabled(&app, Item::Blend(*mode))));
     }

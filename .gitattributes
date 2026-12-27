@@ -2,3 +2,4 @@
 craft-i18n.rev text eol=lf
 # Measured response tables (zlib), never line-converted.
 crates/compose/src/adjust/temperature_tint.bin binary
+crates/compose/src/adjust/vibrance_modern.bin binary

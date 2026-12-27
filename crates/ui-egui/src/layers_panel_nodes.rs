@@ -79,6 +79,11 @@ pub(crate) fn painted_layer(app: &mut PhotocraftApp, name: &str) -> LayerId {
     app.session.active().unwrap().active_layer.unwrap()
 }
 
+/// Shows the Layers panel's full menus on every layer: Show Simplified Right Click And Flyout Menus off (#25952).
+pub(crate) fn full_layer_menus(app: &mut PhotocraftApp) {
+    app.run("prefs.set", json!({"path": "interface.simplifiedLayerMenus", "value": false})).unwrap();
+}
+
 /// The right-click menu of the row of layer `id` as (value, enabled); a separator is `None`.
 pub(crate) fn row_menu_values(app: &PhotocraftApp, id: LayerId) -> Vec<Option<(String, bool)>> {
     let st = app.session.active().unwrap();
@@ -120,7 +125,7 @@ pub(crate) fn layer_id(app: &PhotocraftApp, name: &str) -> LayerId {
 pub(crate) fn thumb_on(h: &Harness<'_, Box<PhotocraftApp>>, name: &str, row_name: &str, part: LayerPart) -> Option<Rect> {
     let app = h.state();
     let st = app.session.active().expect("a document");
-    let filter = &app.ui.layer_filter;
+    let filter = crate::layer_filter_ui::listing(&app.ui);
     let info = crate::panels::layers_tree::PhotoLayers::new(app, st, filter, false, None).info(&layer_id(app, name));
     let node = h.get_by_role_and_label(Role::TreeItem, row_name).accesskit_node().locate().0;
     craft::layers::testing::thumb_rect(&h.ctx, node, &info, part)

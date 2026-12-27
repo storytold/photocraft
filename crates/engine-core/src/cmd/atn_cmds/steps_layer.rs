@@ -1,7 +1,7 @@
 use super::convert::clip_name;
 use super::descriptors::{
-    PT, PX, Target, ang, class, code, color_desc, color_hex, desc, enm, get_bool, get_enum, get_num, get_obj, get_ref, get_text, jbool, jnum, jstr, layer_ref,
-    layer_target, long, name_ref, pct, px, recorded_layer_ref, recorded_layer_target, ref_class, target, target_ref, text, trimmed,
+    PT, PX, Target, action_reference, ang, class, code, color_desc, color_hex, desc, enm, get_bool, get_enum, get_num, get_obj, get_ref, get_text, jbool, jnum,
+    jstr, layer_ref, layer_target, long, name_ref, pct, px, recorded_layer_ref, recorded_layer_target, ref_class, target, target_ref, text, trimmed,
 };
 use super::events::pixel_target;
 use super::fields::{F, Kind, Mapped, fields_to, none, step, steps};
@@ -32,6 +32,9 @@ pub(super) fn select_from(d: &Descriptor) -> Mapped {
             let Some(params) = recorded_layer_target(r) else { return Mapped::Unsupported { harmless: false } };
             with_modifier(params)
         }
+        // A layer by id: the id it has in the document the step was recorded in, which a PSD
+        // file keeps (#12804).
+        (Some("Lyr"), Target::Id(id)) if r.len() == 1 => with_modifier(Map::from_iter([("layer".into(), json!({"psdId": id}))])),
         // A Cmd-click recorded on a layer property (e.g. the Background, #10702).
         (Some("Lyr"), Target::Property(_)) => {
             let Some(p) = layer_target(r) else { return Mapped::Unsupported { harmless: false } };
@@ -85,8 +88,17 @@ pub(super) fn select_to(id: &str, p: &Value) -> Option<Descriptor> {
             let reference = if let Some(name) = p.get("name") {
                 name_ref("Lyr ", name.as_str()?)
             } else {
-                p.get("layer").filter(|v| !v.is_null())?;
-                recorded_layer_ref(p).or_else(|| layer_ref(p))?
+                match p.get("layer") {
+                    None | Some(Value::Null) => return None,
+                    // A Select by id imports as `psdId` (#12804), so only that id is written as
+                    // one: an engine layer id would come back naming another layer.
+                    Some(Value::Number(_)) => return None,
+                    Some(Value::Object(selector)) if selector.len() == 1 && selector.contains_key("psdId") => {
+                        let id = u32::try_from(selector.get("psdId")?.as_u64()?).ok()?;
+                        D::Reference(vec![ReferenceItem::Identifier { class: class("Lyr "), id }])
+                    }
+                    Some(_) => recorded_layer_ref(p).or_else(|| layer_ref(p))?,
+                }
             };
             let mut d = desc("null").with("null", reference);
             match jstr(p, "mode") {
@@ -379,6 +391,12 @@ pub(super) fn duplicate_from(d: &Descriptor) -> Mapped {
     }
 }
 
+/// Whether the step `id` with `p` is a Duplicate Layer that puts the copy into an artboard of the same document (#27140).
+/// An Actions file can't hold that artboard, so the step has no Photoshop equivalent.
+pub fn duplicate_targets_artboard(id: &str, p: &Value) -> bool {
+    id == "layer.duplicate" && ["artboard", "artboardId"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()))
+}
+
 pub(super) fn duplicate_to(id: &str, p: &Value) -> Option<Descriptor> {
     // Duplicate into a new document is a `Mk` (handled above); let it fall through.
     if id == "layer.duplicate" && jstr(p, "document") == Some("new") {
@@ -387,6 +405,10 @@ pub(super) fn duplicate_to(id: &str, p: &Value) -> Option<Descriptor> {
     // Photoshop's Duplicate has no in-place flag: a plain one would place the artboard copy beside
     // the original on playback.
     if id == "layer.duplicate" && jbool(p, "inPlace") == Some(true) {
+        return None;
+    }
+    // Nor can a step hold the artboard a copy goes into yet: a plain one would leave the copy beside the original.
+    if duplicate_targets_artboard(id, p) {
         return None;
     }
     let mut d = match id {
@@ -453,11 +475,18 @@ pub(super) fn apply_comp_to(_: &str, p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("null", reference))
 }
 
+/// Import Play Action: the child, plus the action-set qualifier Photoshop records beside it.
+/// The qualifier is kept (`{"action":child, "set":set}`) because dropping it let a same-named
+/// child of another set be played instead of the recorded one (#11523).
 pub(super) fn play_from(d: &Descriptor) -> Mapped {
-    match get_ref(d, "null").map(target) {
-        Some(Target::Name(n)) => step("actions.play", json!({"action": clip_name(&n)})),
-        _ => Mapped::Unsupported { harmless: false },
+    let Some((child, set)) = get_ref(d, "null").and_then(action_reference) else {
+        return Mapped::Unsupported { harmless: false };
+    };
+    let mut p = json!({"action": clip_name(&child)});
+    if let Some(set) = set {
+        p["set"] = json!(clip_name(&set));
     }
+    step("actions.play", p)
 }
 
 pub(super) fn play_to(_: &str, p: &Value) -> Option<Descriptor> {

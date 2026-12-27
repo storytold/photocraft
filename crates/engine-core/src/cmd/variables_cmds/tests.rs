@@ -148,7 +148,7 @@ fn csv_import_and_apply() {
     let dir = tmp("csv");
     let csv = format!("{dir}/sets.csv");
     std::fs::write(&csv, "DataSet,showBadge,headline\nrow-on,true,On Sale\nrow-off,false,Sold Out\n").unwrap();
-    let r = s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
+    let r = s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
     assert_eq!(r["imported"], 2);
 
     s.execute("image.applyDataSet", json!({"name": "row-off"})).unwrap();
@@ -176,7 +176,7 @@ fn csv_import_ignores_utf8_bom() {
     )
     .unwrap();
     std::fs::write(&csv, "\u{feff}DataSet,showBadge,headline\nrow-on,true,On Sale\n").unwrap();
-    let r = s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
+    let r = s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
     assert_eq!(r["imported"], 1);
     s.execute("image.applyDataSet", json!({"name": "row-on"})).unwrap();
     assert!(doc(&s).layer(badge).unwrap().visible);
@@ -229,7 +229,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
             ),
         )
         .unwrap();
-        let r = s.execute("file.import.variableDataSets", json!({"path": csv, "delimiter": delimiter})).unwrap();
+        let r = s.execute("file.import.variableDataSets", json!({"path": csv, "delimiter": delimiter, "useFirstColumnForNames": true})).unwrap();
         assert_eq!(r["imported"], 2);
         let rows = s.execute("variables.list", json!({})).unwrap();
         assert_eq!(rows["dataSets"][0]["name"], "Набор 日本語");
@@ -268,7 +268,7 @@ fn csv_multiline_values_apply_persist_and_export_as_two_data_sets() {
         // ignored. The last quoted field ends at EOF, without a final record terminator.
         std::fs::write(&csv, format!("DataSet,showBadge,headline{ending}one,true,\"{}\"{ending}{ending}two,false,\"{second}\"", first.replace('"', "\"\"")))
             .unwrap();
-        let result = s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
+        let result = s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
         assert_eq!(result["imported"], 2, "{suffix}");
         let rows = s.execute("variables.list", json!({})).unwrap();
         assert_eq!(rows["dataSets"][0]["values"][1]["value"], first);
@@ -318,7 +318,7 @@ fn csv_multiline_values_apply_persist_and_export_as_two_data_sets() {
 fn csv_multiline_default_names_count_logical_nonblank_records() {
     let dir = tmp("multiline-default-names");
     let csv = format!("{dir}/sets.csv");
-    for (header, first, second) in [("headline", "\"first\n\nline\"", "\"\""), ("DataSet,headline", ",\"first\n\nline\"", ",\"\"")] {
+    for (header, first, second) in [("headline", "\"first\n\nline\"", "\"second\""), ("DataSet,headline", ",\"first\n\nline\"", ",\"second\"")] {
         let (mut s, _, _, title) = session();
         s.execute("image.variables.define", json!({"defs": [{"name": "headline", "layer": title.0, "type": "textReplacement"}]})).unwrap();
         std::fs::write(&csv, format!("\n \t\n{header}\n\n{first}\n \n{second}")).unwrap();
@@ -327,7 +327,7 @@ fn csv_multiline_default_names_count_logical_nonblank_records() {
         assert_eq!(rows["dataSets"][0]["name"], "Data Set 1");
         assert_eq!(rows["dataSets"][1]["name"], "Data Set 2");
         assert_eq!(rows["dataSets"][0]["values"][0]["value"], "first\n\nline");
-        assert_eq!(rows["dataSets"][1]["values"][0]["value"], "", "a quoted empty field is a record");
+        assert_eq!(rows["dataSets"][1]["values"][0]["value"], "second", "a quoted record after a blank line is a record");
     }
 }
 
@@ -343,7 +343,7 @@ fn csv_import_preserves_unicode_pixel_paths() {
     std::fs::write(&png, bytes).unwrap();
     s.execute("image.variables.define", json!({"defs": [{"name": "фото", "layer": photo.0, "type": "pixelReplacement", "method": "conform"}]})).unwrap();
     std::fs::write(&csv, format!("DataSet,фото\nсиний,\"{png}\"\n")).unwrap();
-    s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
+    s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
     let rows = s.execute("variables.list", json!({})).unwrap();
     assert_eq!(rows["dataSets"][0]["values"][0]["value"], png);
     s.execute("image.applyDataSet", json!({"name": "синий"})).unwrap();
@@ -360,7 +360,8 @@ fn csv_import_errors_leave_existing_data_sets_unchanged() {
     for bytes in [b"".as_slice(), b"DataSet,headline\nrow,\xff".as_slice()] {
         std::fs::write(&csv, bytes).unwrap();
         let before = s.active().unwrap().doc.clone();
-        assert!(s.execute("file.import.variableDataSets", json!({"path": csv})).is_err());
+        // Automatic reads the `\xff` row as Latin 1 (#13935); UTF-8 chosen explicitly refuses it.
+        assert!(s.execute("file.import.variableDataSets", json!({"path": csv, "encoding": "utf8"})).is_err());
         assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
         assert_eq!(doc(&s).variables.data_sets[0].name, "Сохранённый набор");
     }
@@ -414,7 +415,8 @@ fn visibility_export_session(names: &[&str]) -> Session {
 #[test]
 fn export_data_sets_rejects_collisions_before_writing() {
     for (label, names, naming, collision) in [
-        ("sanitized", ["unique", "a b", "a_b"], "{name}", "a_b.psd"),
+        // A space is kept (#13758); `/` maps to `_`.
+        ("sanitized", ["unique", "a/b", "a_b"], "{name}", "a_b.psd"),
         ("constant", ["unique", "a b", "a_b"], "{document}", "card.psd"),
         ("case", ["unique", "Card", "card"], "{name}", "card.psd"),
     ] {
@@ -486,7 +488,7 @@ fn export_data_sets_unique_paths_preserve_variations_and_document() {
     for (label, names, naming, selected, expected) in [
         ("indexed", ["a b", "a_b"], "card-{index}", None, vec!["card-001.psd", "card-002.psd"]),
         ("distinct", ["a-b", "a_b"], "{name}", None, vec!["a-b.psd", "a_b.psd"]),
-        ("subset", ["a b", "a_b"], "{name}", Some(vec!["a b"]), vec!["a_b.psd"]),
+        ("subset", ["a b", "a_b"], "{name}", Some(vec!["a b"]), vec!["a b.psd"]),
     ] {
         let mut s = visibility_export_session(&names);
         let before = s.active().unwrap().doc.clone();
@@ -745,7 +747,7 @@ fn data_sets_as_files_writes_one_layered_psd_per_data_set_by_default() {
     let out = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir})).unwrap();
     assert_eq!(out["count"], 3);
     let files: Vec<String> = out["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect();
-    assert_eq!(files, [format!("{dir}/Data_Set_1.psd"), format!("{dir}/Data_Set_2.psd"), format!("{dir}/Data_Set_3.psd")]);
+    assert_eq!(files, [format!("{dir}/Data Set 1.psd"), format!("{dir}/Data Set 2.psd"), format!("{dir}/Data Set 3.psd")]);
     for (path, (text, badge_visible)) in files.iter().zip([("Alpha", true), ("Beta", false), ("Gamma", true)]) {
         let bytes = std::fs::read(path).unwrap();
         assert_eq!(&bytes[..4], b"8BPS", "{path} is a PSD");
@@ -763,15 +765,47 @@ fn data_sets_as_files_extension_changes_only_the_case() {
     let (mut s, _, _) = psd_export_session();
     let dir = tmp("psd-upper");
     let out = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir, "extension": ".PSD", "naming": "{index}-{name}"})).unwrap();
-    assert_eq!(out["files"][1], json!(format!("{dir}/002-Data_Set_2.PSD")));
+    assert_eq!(out["files"][1], json!(format!("{dir}/002-Data Set 2.PSD")));
     let bytes = std::fs::read(out["files"][1].as_str().unwrap()).unwrap();
     assert_eq!(&bytes[..4], b"8BPS");
     let lower = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir, "extension": ".psd", "dataSets": ["Data Set 1"]})).unwrap();
-    assert_eq!(lower["files"], json!([format!("{dir}/Data_Set_1.psd")]));
+    assert_eq!(lower["files"], json!([format!("{dir}/Data Set 1.psd")]));
     // Nothing else is accepted, and nothing is written for it.
     let other = tmp("psd-bad-extension");
     assert!(s.execute("file.export.dataSetsAsFiles", json!({"dir": other, "extension": ".png"})).is_err());
     assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+}
+
+#[test]
+fn data_sets_as_files_unix_compatibility_writes_spaces_as_hyphens() {
+    let (mut s, _, _) = psd_export_session();
+    let plain = tmp("psd-compat-off");
+    let off = s.execute("file.export.dataSetsAsFiles", json!({"dir": plain, "naming": "{number} {name}", "dataSets": ["Data Set 2"]})).unwrap();
+    let off_name = off["files"][0].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    assert!(off_name.contains(' '), "{off_name}");
+    // Unix turns every space of the file name into a hyphen, in the name written too (#13763);
+    // Windows and Mac OS change nothing.
+    let dir = tmp("psd-compat-unix");
+    let params =
+        json!({"dir": dir, "naming": "{number} {name}", "dataSets": ["Data Set 2"], "compatibility": {"windows": true, "macintosh": true, "unix": true}});
+    let on = s.execute("file.export.dataSetsAsFiles", params).unwrap();
+    let on_name = on["files"][0].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    assert!(!on_name.contains(' ') && on_name != off_name && on_name.replace('-', " ") == off_name, "{on_name} vs {off_name}");
+    assert!(std::path::Path::new(on["files"][0].as_str().unwrap()).is_file());
+    let others = tmp("psd-compat-others");
+    let kept = s
+        .execute(
+            "file.export.dataSetsAsFiles",
+            json!({"dir": others, "naming": "{number} {name}", "dataSets": ["Data Set 2"], "compatibility": {"windows": true, "macintosh": true}}),
+        )
+        .unwrap();
+    assert!(kept["files"][0].as_str().unwrap().ends_with(&off_name));
+    // A wrong shape is an error, and writes nothing.
+    let bad = tmp("psd-compat-bad");
+    for compatibility in [json!(true), json!({"unix": "yes"}), json!({"linux": true})] {
+        assert!(s.execute("file.export.dataSetsAsFiles", json!({"dir": bad, "compatibility": compatibility})).is_err(), "{compatibility}");
+    }
+    assert_eq!(std::fs::read_dir(&bad).unwrap().count(), 0);
 }
 
 #[test]
@@ -781,22 +815,22 @@ fn data_sets_as_files_keeps_other_formats_for_scripts() {
     // `psd` (and no format) writes a layered PSD; an explicit other format stays available to
     // agents and scripts, written as Save As writes it (#13754 "Done when").
     let ok = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir, "format": "psd", "dataSets": ["Data Set 1"]})).unwrap();
-    assert_eq!(ok["files"], json!([format!("{dir}/Data_Set_1.psd")]));
-    assert!(std::fs::read(format!("{dir}/Data_Set_1.psd")).unwrap().starts_with(b"8BPS"));
+    assert_eq!(ok["files"], json!([format!("{dir}/Data Set 1.psd")]));
+    assert!(std::fs::read(format!("{dir}/Data Set 1.psd")).unwrap().starts_with(b"8BPS"));
     let other = tmp("psd-png-flat");
     let png = s.execute("file.export.dataSetsAsFiles", json!({"dir": other, "format": "png", "dataSets": ["Data Set 1"]})).unwrap();
-    assert_eq!(png["files"], json!([format!("{other}/Data_Set_1.png")]));
-    assert!(std::fs::read(format!("{other}/Data_Set_1.png")).unwrap().starts_with(b"\x89PNG"), "a real PNG, not a PSD");
+    assert_eq!(png["files"], json!([format!("{other}/Data Set 1.png")]));
+    assert!(std::fs::read(format!("{other}/Data Set 1.png")).unwrap().starts_with(b"\x89PNG"), "a real PNG, not a PSD");
     // The shared encoder's notes reach the caller, each under its data set's name: a PNG
     // flattens the layers.
     let warnings = png["warnings"].as_array().unwrap();
     assert!(!warnings.is_empty() && warnings.iter().all(|w| w.as_str().unwrap().starts_with("Data Set 1: ")), "{warnings:?}");
     // A leading dot or upper case is the same name, as in Export Layers to Files:
-    // `Data_Set_1.png`, never `Data_Set_1..png`.
+    // `Data Set 1.png`, never `Data Set 1..png`.
     let dotted = tmp("psd-png-dotted");
     for format in [".png", "PNG"] {
         let png = s.execute("file.export.dataSetsAsFiles", json!({"dir": dotted, "format": format, "dataSets": ["Data Set 1"]})).unwrap();
-        assert_eq!(png["files"], json!([format!("{dotted}/Data_Set_1.png")]), "format {format}");
+        assert_eq!(png["files"], json!([format!("{dotted}/Data Set 1.png")]), "format {format}");
     }
 }
 
@@ -838,7 +872,7 @@ fn data_sets_as_files_hostile_format_and_extension_are_errors() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing is written for a refused param");
     // `null` means "not given".
     let ok = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir, "format": null, "extension": null, "dataSets": ["Data Set 1"]})).unwrap();
-    assert_eq!(ok["files"], json!([format!("{dir}/Data_Set_1.psd")]));
+    assert_eq!(ok["files"], json!([format!("{dir}/Data Set 1.psd")]));
     assert!(ok["warnings"].is_array(), "{ok}");
 }
 
@@ -851,5 +885,5 @@ fn data_sets_as_files_ignores_other_formats_save_params() {
     let ok = s
         .execute("file.export.dataSetsAsFiles", json!({"dir": dir, "dataSets": ["Data Set 1"], "tgaBits": 16, "tiffCompression": "jpeg", "ddsCompression": 7}))
         .unwrap();
-    assert_eq!(ok["files"], json!([format!("{dir}/Data_Set_1.psd")]));
+    assert_eq!(ok["files"], json!([format!("{dir}/Data Set 1.psd")]));
 }

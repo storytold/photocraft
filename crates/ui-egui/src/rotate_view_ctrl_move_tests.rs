@@ -18,6 +18,8 @@ fn command_drag_uses_move_marquee_and_returns_to_rotate_view() {
     let first = with_layer(&mut h);
     let second = with_layer(&mut h);
     h.state_mut().run("layer.translate", json!({"dx": 80, "dy": 0})).unwrap();
+    // The ⌘ that summons the Move tool takes Auto-Select as set (#9619): on, the press over nothing starts the marquee.
+    h.state_mut().ui.tool_options.move_auto_select = true;
     let bounds_before = [bounds(&h, first), bounds(&h, second)];
     let history_before = h.state().session.active().unwrap().history.past_len();
     let angle_before = rotation(&h);

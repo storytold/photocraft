@@ -37,6 +37,13 @@ pub(super) fn copies_fit_plus(v: &E, copies: usize, extra_nodes: usize, extra_by
         && b.saturating_add(extra_bytes).checked_mul(copies).is_some_and(|t| t <= MAX_COPIED_BYTES)
 }
 
+/// Whether every value `copies` yields fits [`MAX_COPIED_NODES`] and [`MAX_COPIED_BYTES`] taken
+/// together (stops at the first one over).
+pub(super) fn all_copies_fit<'a>(copies: impl IntoIterator<Item = &'a E>) -> bool {
+    let (mut nodes, mut bytes) = (MAX_COPIED_NODES, MAX_COPIED_BYTES);
+    copies.into_iter().all(|v| fits_budget(v, &mut nodes, &mut bytes))
+}
+
 /// Values at most this large survive [`compact`]: far above any style value Photoshop writes.
 const SMALL_NODES: usize = 256;
 const SMALL_BYTES: usize = 4096;
@@ -329,8 +336,11 @@ pub(super) fn with_modes(runs: Vec<E>, modes: &[(i64, usize)]) -> Option<Vec<E>>
             }
             let style = piece.get_mut("0").and_then(|v| v.get_mut("0")).and_then(|v| v.get_mut("6")).filter(|v| matches!(v, E::Dict(_)))?;
             let mode = modes.get(mi)?.0;
-            // Keep the file's value (and its number type) when the mode is the same.
-            if style.get("11").and_then(E::as_i64) != Some(mode) {
+            // Keep the file's value (and its number type) when the mode is the same. Photoshop
+            // leaves the key out for Metrics, its default: adding it made an unedited save
+            // rewrite the whole block (#9866).
+            let file_mode = style.get("11").map_or(Some(1), E::as_i64);
+            if file_mode != Some(mode) {
                 style.set("11", E::Int(mode));
             }
             out.push(piece);

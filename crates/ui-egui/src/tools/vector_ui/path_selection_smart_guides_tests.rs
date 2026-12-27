@@ -103,6 +103,11 @@ fn an_edge_line_runs_from_the_target_to_where_the_outline_meets_it() {
     // The ellipse meets x=100 only at its left anchor, halfway down: the line ends there, inside S's bounds.
     let anchor_y = (b[1] + b[3]) / 2.0;
     assert!((bottom - anchor_y).abs() < 0.01, "to S's left anchor at y {anchor_y}, not its bounds' bottom {}: {x:?}", b[3]);
+    // The centre's line goes the other way, from the outline to B's far end.
+    let y = line(&lines, Axis::X, B[3]).unwrap_or_else(|| panic!("a horizontal line at B's bottom: {lines:?}"));
+    let (left, right) = y.span.expect("a layer line has a span");
+    assert!((left - b[0]).abs() < 0.01, "from S's left anchor: {y:?}");
+    assert_eq!(right, B[2], "to B's far end");
 }
 
 #[test]
@@ -118,27 +123,51 @@ fn the_line_ends_on_the_outline_a_fractional_drag_draws() {
 }
 
 #[test]
-fn a_centre_line_runs_from_the_outline_to_the_target_s_far_end() {
+fn a_centre_guide_ends_on_the_centre_a_fractional_drag_commits() {
     let (mut app, s) = test_document();
-    let lines = onto_a_and_b(&mut app, Modifiers::NONE);
-    let b = shape_bounds(&app, s);
-    let y = line(&lines, Axis::X, B[3]).unwrap_or_else(|| panic!("a horizontal line at B's bottom: {lines:?}"));
-    let (left, right) = y.span.expect("a layer line has a span");
-    assert!((left - b[0]).abs() < 0.01, "from S's left anchor: {y:?}");
-    assert_eq!(right, B[2], "to B's far end");
+    let b = app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "B").unwrap().id;
+    app.run("layer.hideLayers", json!({"layer": b.0})).unwrap();
+    app.run("layer.select", json!({"layer": s.0})).unwrap();
+    let target = centre(C);
+    // A quarter pixel down: the outline lands on whole pixels, so the guide's end must too.
+    let lines = drag_lines(&mut app, centre(S), [target[0] - centre(S)[0] + 2.0, 30.25], Modifiers::NONE);
+    let moved = centre(shape_bounds(&app, s));
+    let span = line(&lines, Axis::Y, target[0]).and_then(|l| l.span).expect("a vertical centre guide");
+    assert!(
+        (span.0 - target[1]).abs() < 0.01 && (span.1 - moved[1]).abs() < 0.01,
+        "the guide joins the target centre and the committed centre {moved:?}: {span:?}"
+    );
+}
+
+#[test]
+fn an_ellipse_edge_snapped_to_a_layer_centre_still_reaches_the_outline() {
+    let (mut app, s) = test_document();
+    let b = app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "B").unwrap().id;
+    app.run("layer.hideLayers", json!({"layer": b.0})).unwrap();
+    app.run("layer.select", json!({"layer": s.0})).unwrap();
+    let target = centre(C);
+    let lines = drag_lines(&mut app, centre(S), [target[0] - S[0] + 2.0, 0.0], Modifiers::NONE);
+    let bounds = shape_bounds(&app, s);
+    assert!((bounds[0] - target[0]).abs() < 0.01, "the ellipse edge snaps to the layer centre: {bounds:?}");
+    let span = line(&lines, Axis::Y, target[0]).and_then(|l| l.span).expect("a vertical guide");
+    assert!((span.0 - C[1]).abs() < 0.01 && (span.1 - centre(bounds)[1]).abs() < 0.01, "from the target's far edge to the outline: {span:?}");
 }
 
 #[test]
 fn a_canvas_centre_or_edge_line_runs_over_the_canvas_height() {
-    let (mut app, _) = test_document();
+    let (mut app, s) = test_document();
     let lines = drag_lines(&mut app, centre(S), [W / 2.0 - 3.0 - centre(S)[0], 0.0], Modifiers::NONE);
     let mid = line(&lines, Axis::Y, W / 2.0).unwrap_or_else(|| panic!("the canvas centre line: {lines:?}"));
     assert!(mid.span.is_none_or(|(lo, hi)| lo <= 0.0 && hi >= H), "{mid:?}");
+    assert_eq!(centre(shape_bounds(&app, s))[0], W / 2.0, "the centre lands on the canvas centre");
 
-    let (mut app, _) = test_document();
+    let (mut app, s) = test_document();
+    // Pans the view, so that the long drag stays inside the window and does not auto-scroll.
+    crate::canvas::testing::clear_of_dialogs(&mut app, centre(S));
     let lines = drag_lines(&mut app, centre(S), [W - 4.0 - S[2], 0.0], Modifiers::NONE);
     let edge = line(&lines, Axis::Y, W).unwrap_or_else(|| panic!("the canvas edge line: {lines:?}"));
     assert!(edge.span.is_none_or(|(lo, hi)| lo <= 0.0 && hi >= H), "{edge:?}");
+    assert_eq!(shape_bounds(&app, s)[2], W, "the right edge lands on the canvas edge");
 }
 
 #[test]
@@ -154,6 +183,7 @@ fn no_line_to_the_path_s_own_start_position() {
     for at in [S[0], S[2], centre(S)[0]] {
         assert!(line(&lines, Axis::Y, at).is_none(), "no line at its start x {at}: {lines:?}");
     }
+    assert_eq!(shape_bounds(&app, s)[0], S[0] - 3.0, "nor does the start pull the path back");
 }
 
 #[test]
@@ -163,15 +193,20 @@ fn smart_guides_off_snap_off_or_control_draw_no_lines() {
     assert!(onto_a_and_b(&mut app, Modifiers::NONE).is_empty(), "Smart Guides off");
     assert_eq!(shape_bounds(&app, s)[0], A[0], "and it still snaps");
 
-    let (mut app, _) = test_document();
+    let raw = A[0] + 4.0;
+    let (mut app, s) = test_document();
     app.ui.extras.snap = false;
+    assert!(onto_a_and_b(&mut app, Modifiers::NONE).is_empty(), "View › Snap off");
+    assert_eq!(shape_bounds(&app, s)[0], raw, "the pointer's own offset");
     // Even dragged exactly onto A's left.
-    assert!(drag_lines(&mut app, centre(S), [A[0] - S[0], 0.0], Modifiers::NONE).is_empty(), "View › Snap off");
+    let at = centre(shape_bounds(&app, s));
+    assert!(drag_lines(&mut app, at, [A[0] - raw, 0.0], Modifiers::NONE).is_empty(), "View › Snap off, on A's left");
 
-    let (mut app, _) = test_document();
+    let (mut app, s) = test_document();
     // Control: the command key the window host reports off macOS.
     let suspend = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
     assert!(onto_a_and_b(&mut app, suspend).is_empty(), "Control during the drag");
+    assert_eq!(shape_bounds(&app, s)[0], raw, "the pointer's own offset");
 }
 
 #[test]
@@ -197,4 +232,22 @@ fn a_saved_path_snaps_with_no_lines() {
     let saved = app.session.active().unwrap().doc.paths.iter().find(|p| p.name == SAVED).unwrap().path.control_bounds().unwrap();
     assert_eq!(saved.0, A[0], "the saved path snapped onto A's left");
     assert!(lines.is_empty(), "{lines:?}");
+}
+
+/// #13707: a ⇧ press on a selected shape moves nothing, so the drag draws no smart guides and takes no snap pull: the
+/// guides follow where the drag ends, like the live outline and the release do (CodeRabbit).
+#[test]
+fn a_shift_press_on_a_selected_shape_draws_no_guides() {
+    let (mut app, s) = test_document();
+    let (at, before) = (centre(S), shape_bounds(&app, s));
+    // Select the shape's component, then press ⇧ on it and drag to where the outline's left edge would snap to A's.
+    tool_event(&mut app, ToolEvent::Down { x: at[0], y: at[1], pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Up { x: at[0], y: at[1] }, Modifiers::NONE);
+    let to = [at[0] + A[0] - S[0] + 4.0, at[1]];
+    tool_event(&mut app, ToolEvent::Down { x: at[0], y: at[1], pressure: 1.0 }, Modifiers::SHIFT);
+    tool_event(&mut app, ToolEvent::Move { x: (at[0] + to[0]) / 2.0, y: at[1], pressure: 1.0 }, Modifiers::SHIFT);
+    let lines = tool_event_response(&mut app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, Modifiers::SHIFT).snapped;
+    tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
+    assert!(lines.is_empty(), "no guides for a drag that moves nothing: {lines:?}");
+    assert_eq!(shape_bounds(&app, s), before, "nothing moved");
 }

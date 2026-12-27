@@ -60,7 +60,7 @@ pub(super) fn rows(app: &PhotocraftApp, fields: &DialogFields, mut params: Vec<P
         let name = fields.text("name").unwrap_or_default().to_owned();
         Row::new()
             .show(ui, |ui, _| {
-                Picture::new(tl!("Pattern preview"), preview_key, &|| preview.clone()).extent(PictureSize::Thumb(ThumbSize::Large)).checker(false).show(ui);
+                Picture::new(tl!("Pattern preview"), preview_key, || preview.clone()).extent(PictureSize::Thumb(ThumbSize::Large)).checker(false).show(ui);
                 Field::new(tl!("Name:")).show(ui, |ui, _| {
                     let shown = TextField::new(tl!("Name:"), Bind::given(name.clone())).width_chars(24).default_stop().select_on_focus().show(ui);
                     if let Some(value) = shown.value() {

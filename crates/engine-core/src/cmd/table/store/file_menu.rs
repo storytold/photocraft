@@ -53,9 +53,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     d
                 };
                 doc.resolution_dpi = res;
+                doc.global_light = crate::prefs::normalize_global_light(s.prefs().global_light);
                 // Photoshop's New Document › Color Profile: tag the document with another profile
                 // than the working space (#321). Checked before the document opens.
                 if let Some(spec) = p.get("profile").and_then(Value::as_str).filter(|spec| !matches!(*spec, "working" | "none")) {
+                    s.color().await_working(Some(spec), doc.mode);
                     let prof = s.color().resolve(spec, Some(&doc), None)?;
                     if prof.color_space != crate::color_cmds::mode_space(doc.mode) {
                         return Err(EngineError::BadParams {

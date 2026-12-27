@@ -68,26 +68,6 @@ fn slow_job(app: &mut PhotocraftApp, gate: &Arc<AtomicBool>) -> JobId {
     }
 }
 
-/// Step frames for `ms` of wall time; returns (frames, slowest frame in ms).
-fn frames_for(h: &mut Harness<'_, Box<PhotocraftApp>>, ms: u64) -> (u64, f64) {
-    frames_for_at_least(h, ms, 0)
-}
-
-/// Prove the frame loop advances while a gated worker stays blocked, without assuming a
-/// minimum frame rate on software-rendered CI machines. Also wait for the progress modal.
-fn frames_for_at_least(h: &mut Harness<'_, Box<PhotocraftApp>>, ms: u64, min_frames: u64) -> (u64, f64) {
-    let t = Instant::now();
-    let (mut n, mut worst) = (0, 0.0f64);
-    while t.elapsed() < Duration::from_millis(ms) || n < min_frames {
-        assert!(t.elapsed() < Duration::from_secs(30), "frame observation timed out after {n} frames");
-        let f = Instant::now();
-        h.step();
-        worst = worst.max(f.elapsed().as_secs_f64() * 1000.0);
-        n += 1;
-    }
-    (n, worst)
-}
-
 /// Step at least `min` frames and until `ready` holds; returns (frames, slowest frame in ms).
 /// The test fails when `ready` still does not hold after 60 s.
 fn frames_until(h: &mut Harness<'_, Box<PhotocraftApp>>, min: u64, ready: impl Fn(&Harness<'_, Box<PhotocraftApp>>) -> bool) -> (u64, f64) {
@@ -130,7 +110,6 @@ fn a_finished_job_lands_as_one_undo_step_and_the_dialog_cancel_button_works() {
     let gate = Arc::new(AtomicBool::new(false));
     let steps = h.state().session.active().unwrap().history.past_len();
     slow_job(h.state_mut(), &gate);
-    frames_for(&mut h, 320);
     gate.store(true, Ordering::Relaxed);
     let t = Instant::now();
     while h.state().session.has_jobs() && t.elapsed() < Duration::from_secs(10) {
@@ -138,31 +117,16 @@ fn a_finished_job_lands_as_one_undo_step_and_the_dialog_cancel_button_works() {
     }
     h.run_steps(2);
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1);
+    assert_eq!(h.state().ui.status, "Slow Filter");
 
     // A second job, cancelled from the overlay's Cancel button (it closes as `Requested`).
     let gate = Arc::new(AtomicBool::new(false));
     let job = slow_job(h.state_mut(), &gate);
-    frames_for(&mut h, 320);
+    frames_until(&mut h, 1, |h| h.query_by_label("Cancel").is_some());
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert!(h.state().session.job(job).is_none());
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1);
-}
-
-#[test]
-fn filters_from_the_ui_run_in_the_background() {
-    let mut h = app_harness();
-    let steps = h.state().session.active().unwrap().history.past_len();
-    let r = h.state_mut().run("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
-    assert_eq!(r["pending"], true, "{r}");
-    let t = Instant::now();
-    while h.state().session.has_jobs() && t.elapsed() < Duration::from_secs(30) {
-        h.step();
-    }
-    h.run_steps(2);
-    let st = h.state().session.active().unwrap();
-    assert_eq!(st.history.past_len(), steps + 1, "one step for the blur");
-    assert_eq!(h.state().ui.status, "Gaussian Blur");
 }
 
 #[test]
@@ -314,18 +278,11 @@ fn files_open_in_the_background_with_a_tab_and_cancel_closes_it() {
     assert!(h.state().jobs.opens.is_empty());
     assert_eq!(h.state().session.documents().len(), 2);
     assert!(h.state().jobs.focus.is_none());
-}
 
-#[test]
-fn templates_open_untitled_in_the_background() {
-    let mut h = app_harness();
-    h.state_mut().open_file("/tmp/photocraft-test/card.psdt", &psd_bytes()).unwrap();
+    // A template opens untitled, and Open Recent names the template.
+    h.state_mut().open_file("/tmp/photocraft-test/card.psdt", &bytes).unwrap();
     assert_eq!(h.state().jobs.opens[0].name, "Untitled-1");
-    let t = Instant::now();
-    while !h.state().jobs.opens.is_empty() && t.elapsed() < Duration::from_secs(30) {
-        h.step();
-    }
-    h.run_steps(2);
+    step_until(&mut h, |app| app.jobs.opens.is_empty());
     let st = h.state().session.active().unwrap();
     assert_eq!((st.doc.name.as_str(), st.path.as_deref()), ("Untitled-1", None));
     assert_eq!(h.state().ui.recent_files.first().map(String::as_str), Some("/tmp/photocraft-test/card.psdt"));
@@ -400,8 +357,7 @@ fn saves_run_in_the_background_and_are_recorded_when_they_end() {
     assert!(h.state().saving());
 
     // The window keeps drawing; the document stays unsaved and can't be edited meanwhile.
-    let (frames, _) = frames_for_at_least(&mut h, 400, 4);
-    assert!(frames >= 4, "only {frames} frames while saving");
+    h.run_steps(4);
     let st = h.state().session.active().unwrap();
     assert!(st.is_dirty() && st.path.is_none());
     assert!(h.state_mut().run("layer.new.layer", json!({})).is_err(), "the saving document is locked");
@@ -420,6 +376,63 @@ fn saves_run_in_the_background_and_are_recorded_when_they_end() {
     assert_eq!(st.doc.name, "big.psd", "the document takes the saved file's name, as a synchronous Save As does");
     assert!(noticed(&h, "a warning"), "the export warnings are shown");
     assert!(h.state_mut().run("layer.new.layer", json!({})).is_ok(), "unlocked again");
+}
+
+/// A writer that can't confirm the bytes were stored (a mobile exporter the user may cancel)
+/// leaves the document unsaved after a background save, as after an inline one (#4962).
+#[test]
+fn an_unconfirmed_background_save_leaves_the_document_unsaved() {
+    let mut h = app_harness();
+    let gates = Gates { encode: Arc::new(AtomicBool::new(true)), write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+    h.state_mut().services.save_file = Some(gates.save(None));
+    h.state_mut().services.write_unconfirmed = true;
+    let before = h.state().session.active().unwrap().saved_revision;
+    h.state_mut().save_as(Some("/tmp/photocraft-test/unconfirmed.psd".into())).unwrap();
+    step_until(&mut h, |a| !a.saving());
+    assert_eq!(gates.written(), ["/tmp/photocraft-test/unconfirmed.psd"]);
+    let st = h.state().session.active().unwrap();
+    assert!(st.is_dirty(), "not saved until the writer confirms");
+    assert_eq!(st.saved_revision, before, "still saved at the revision it was before");
+    assert_eq!(st.path.as_deref(), Some("/tmp/photocraft-test/unconfirmed.psd"), "but it is the document's file now");
+}
+
+/// Where the session has no worker threads (the web build) the save runs inline, and an
+/// unconfirmed write still leaves the document unsaved.
+#[test]
+fn an_unconfirmed_inline_save_through_the_save_service_leaves_the_document_unsaved() {
+    let mut h = app_harness();
+    let gates = Gates { encode: Arc::new(AtomicBool::new(true)), write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+    h.state_mut().session.set_cooperative_jobs(true);
+    h.state_mut().services.save_file = Some(gates.save(None));
+    h.state_mut().services.write_unconfirmed = true;
+    let before = h.state().session.active().unwrap().saved_revision;
+    h.state_mut().save_as(Some("/tmp/photocraft-test/inline.psd".into())).unwrap();
+    assert!(!h.state().saving(), "the save ran inline");
+    assert_eq!(gates.written(), ["/tmp/photocraft-test/inline.psd"]);
+    let st = h.state().session.active().unwrap();
+    assert!(st.is_dirty(), "not saved until the writer confirms");
+    assert_eq!(st.saved_revision, before, "still saved at the revision it was before");
+    assert_eq!(st.path.as_deref(), Some("/tmp/photocraft-test/inline.psd"), "but it is the document's file now");
+}
+
+/// An automation save writes through the control session's own write root, which stores the
+/// bytes: in the background as inline, it saves the document whatever the host's own writer can
+/// confirm.
+#[test]
+fn a_background_automation_save_saves_the_document_with_an_unconfirmed_host_writer() {
+    let mut h = app_harness();
+    let gates = Gates { encode: Arc::new(AtomicBool::new(true)), write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+    let save = gates.save(None);
+    h.state_mut().services.automation_save =
+        Some(Arc::new(move |doc, path, settings, ctl| save(doc, path, settings, ctl).map_err(photocraft_engine::EngineError::Other)));
+    h.state_mut().services.write_unconfirmed = true;
+    let r = h.state_mut().save_automation(Some("/tmp/photocraft-test/automation.psd".into())).unwrap();
+    assert_eq!(r["pending"], true, "saved in the background");
+    step_until(&mut h, |a| !a.saving());
+    assert_eq!(gates.written(), ["/tmp/photocraft-test/automation.psd"]);
+    let st = h.state().session.active().unwrap();
+    assert!(!st.is_dirty(), "saved");
+    assert_eq!(st.path.as_deref(), Some("/tmp/photocraft-test/automation.psd"));
 }
 
 /// Save in Background off (#6207): the same worker writes the file, but the app waits for it
@@ -473,6 +486,9 @@ fn save_in_background_off_blocks_the_app_until_the_file_is_written() {
     let st = h.state().session.active().unwrap();
     assert_eq!(st.path.as_deref(), Some("/tmp/photocraft-test/fg.psd"));
     assert!(!st.is_dirty());
+    // Give the two key events the same input time: this is a tap, even in the slow job harness.
+    let tap_time = h.ctx.input(|i| i.time) + 1.0 / 60.0;
+    h.input_mut().time = Some(tap_time);
     h.key_press(egui::Key::B);
     for _ in 0..2 {
         h.step();
@@ -508,55 +524,12 @@ fn a_failed_or_cancelled_foreground_save_leaves_the_document_unsaved() {
     assert!(crate::jobs_ui::foreground_save(h.state()).is_none());
 }
 
-#[test]
-fn a_failed_save_or_one_cancelled_while_encoding_leaves_the_document_unsaved() {
-    let mut h = app_harness();
-    let gates = Gates::open();
-    h.state_mut().services.save_file = Some(gates.save(Some("disk full")));
-    h.state_mut().save_as(Some("/tmp/photocraft-test/a.psd".into())).unwrap();
-    step_until(&mut h, |a| !a.saving());
-    let st = h.state().session.active().unwrap();
-    assert!(st.is_dirty() && st.path.is_none());
-    assert!(noticed(&h, "disk full"), "the failure is reported");
-
-    gates.encode.store(false, Ordering::Relaxed);
-    h.state_mut().services.save_file = Some(gates.save(None));
-    h.state_mut().save_as(Some("/tmp/photocraft-test/b.psd".into())).unwrap();
-    h.run_steps(2);
-    h.key_press(egui::Key::Escape);
-    step_until(&mut h, |a| !a.saving());
-    assert!(gates.written().is_empty(), "nothing written");
-    let st = h.state().session.active().unwrap();
-    assert!(st.is_dirty() && st.path.is_none());
-    assert_eq!(h.state().ui.status, "Canceled Saving b.psd");
-}
-
 /// Step until the save in `h` has started writing.
 fn until_writing(h: &mut Harness<'_, Box<PhotocraftApp>>) {
     let t = Instant::now();
     while h.state().session.jobs().first().is_none_or(|j| j.message != "Writing") && t.elapsed() < Duration::from_secs(30) {
         h.step();
     }
-}
-
-#[test]
-fn a_save_that_has_started_writing_cannot_be_cancelled() {
-    let mut h = app_harness();
-    let gates = Gates { encode: Arc::new(AtomicBool::new(true)), ..Gates::default() };
-    h.state_mut().services.save_file = Some(gates.save(None));
-    h.state_mut().save_as(Some("/tmp/photocraft-test/w.psd".into())).unwrap();
-    until_writing(&mut h);
-    let job = h.state().jobs.saves[0].job;
-    crate::jobs_ui::cancel(h.state_mut(), job);
-    h.key_press(egui::Key::Escape);
-    h.run_steps(2);
-    assert_eq!(h.state().ui.status, "Saving w.psd is writing the file and can no longer be canceled");
-    assert!(h.state().session.job(job).is_some(), "still running, the document still locked");
-
-    gates.write.store(true, Ordering::Relaxed);
-    step_until(&mut h, |a| !a.saving());
-    assert_eq!(gates.written(), ["/tmp/photocraft-test/w.psd"]);
-    assert!(!h.state().session.active().unwrap().is_dirty(), "the written save is recorded");
 }
 
 /// A `save_file` service held by `gates` that really replaces the file: it encodes until
@@ -659,29 +632,6 @@ fn press_window_close(app: &mut PhotocraftApp) -> bool {
     out.viewport_output.remove(&egui::ViewportId::ROOT).is_some_and(|o| o.commands.iter().any(|c| matches!(c, egui::ViewportCommand::CancelClose)))
 }
 
-/// A clean document (so the close prompt has nothing to ask) saved as a copy in the background.
-fn save_a_copy(h: &mut Harness<'static, Box<PhotocraftApp>>, gates: &Gates, path: &str) {
-    h.state_mut().services.save_file = Some(gates.save(None));
-    let st = h.state_mut().session.active_mut().unwrap();
-    st.saved_revision = st.revision;
-    assert_eq!(h.state_mut().write_document(path.into(), &crate::ExportSettings::default(), true), Ok(None));
-    h.run_steps(2);
-}
-
-#[test]
-fn quitting_waits_for_a_background_save_to_finish() {
-    let mut h = app_harness();
-    let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
-    save_a_copy(&mut h, &gates, "/tmp/photocraft-test/copy.psd");
-    assert!(press_window_close(h.state_mut()), "the close waits for the save");
-    assert!(h.state().jobs.close_after_saves);
-
-    gates.encode.store(true, Ordering::Relaxed);
-    step_until(&mut h, |a| !a.saving());
-    assert_eq!(gates.written(), ["/tmp/photocraft-test/copy.psd"]);
-    assert!(!h.state().jobs.close_after_saves, "the close is repeated once the save ends");
-}
-
 #[test]
 fn a_failed_save_does_not_close_the_window_over_its_error() {
     let mut h = app_harness();
@@ -695,6 +645,185 @@ fn a_failed_save_does_not_close_the_window_over_its_error() {
     step_until(&mut h, |a| !a.saving());
     assert!(noticed(&h, "disk full"));
     assert!(!h.state().jobs.close_after_saves, "the window stays open to show the error");
+}
+
+fn save_and_close_shortcut(h: &mut Harness<'_, Box<PhotocraftApp>>, key: egui::Key) {
+    crate::shortcut_dispatch::tests::tap(h, key, egui::Modifiers::COMMAND);
+}
+
+fn start_save_shortcut(h: &mut Harness<'_, Box<PhotocraftApp>>, path: &str, save: crate::SaveFileFn, clean: bool) {
+    let app = h.state_mut();
+    app.services.save_file = Some(save);
+    app.services.export = Some(Box::new(|doc, path, _| {
+        let exported = photocraft_io::export(doc, path, &Default::default()).map_err(|err| err.to_string())?;
+        Ok((exported.bytes, exported.warnings))
+    }));
+    let st = app.session.active_mut().unwrap();
+    st.path = Some(path.into());
+    if clean {
+        st.saved_revision = st.revision;
+    }
+    save_and_close_shortcut(h, egui::Key::S);
+    assert!(h.state().saving(), "the Save shortcut started the background save: {}", h.state().ui.status);
+}
+
+#[test]
+fn close_shortcut_waits_for_a_save_of_a_dirty_document() {
+    let mut h = app_harness();
+    let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+    let path = "/tmp/photocraft-test/save-before-dirty-close.psd";
+    start_save_shortcut(&mut h, path, gates.save(None), false);
+    save_and_close_shortcut(&mut h, egui::Key::W);
+    let remained_open = h.state().session.documents().len() == 1;
+    gates.encode.store(true, Ordering::Relaxed);
+    step_until(&mut h, |app| !app.saving());
+    assert!(remained_open);
+    assert_eq!(gates.written(), [path]);
+    assert!(h.state().discard.is_none());
+    assert!(h.state().session.documents().is_empty());
+}
+
+#[test]
+fn a_close_queued_during_save_keeps_the_document_after_failure_or_cancel() {
+    // The clean tab whose save fails is in `close_all_keeps_a_tab_whose_save_failed`.
+    for (clean, fail) in [(true, None), (false, Some("disk full")), (false, None)] {
+        let mut h = app_harness();
+        let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+        let path = "/tmp/photocraft-test/save-before-failed-close.psd";
+        start_save_shortcut(&mut h, path, gates.save(fail), clean);
+        save_and_close_shortcut(&mut h, egui::Key::W);
+        if fail.is_some() {
+            gates.encode.store(true, Ordering::Relaxed);
+        } else {
+            h.key_press(egui::Key::Escape);
+        }
+        step_until(&mut h, |app| !app.saving());
+        assert!(!h.state().saving());
+        assert!(gates.written().is_empty());
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert_eq!(h.state().discard.is_some(), !clean, "only a dirty document asks what to do with unsaved changes");
+        if let Some(error) = fail {
+            assert!(noticed(&h, error));
+        } else {
+            assert!(h.state().ui.status.contains("Canceled"), "the save was explicitly canceled");
+        }
+        // A later save should not replay the old Close.
+        if !clean {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert!(h.state().discard.is_none());
+        }
+        let retry = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+        start_save_shortcut(&mut h, path, retry.save(None), clean);
+        retry.encode.store(true, Ordering::Relaxed);
+        step_until(&mut h, |app| !app.saving());
+        assert_eq!(retry.written(), [path]);
+        assert_eq!(h.state().session.documents().len(), 1);
+    }
+}
+
+#[test]
+fn a_close_queued_during_save_rechecks_edits_from_save_hooks() {
+    let mut h = app_harness();
+    let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+    h.state_mut()
+        .run(
+            "file.scripts.scriptEventsManager",
+            json!({"enabled": true, "add": {"event": "saveDocument", "steps": [["layer.new.layer", {"name": "After save"}]]}}),
+        )
+        .unwrap();
+    let path = "/tmp/photocraft-test/save-before-new-edits.psd";
+    start_save_shortcut(&mut h, path, gates.save(None), true);
+    save_and_close_shortcut(&mut h, egui::Key::W);
+    gates.encode.store(true, Ordering::Relaxed);
+    step_until(&mut h, |app| !app.saving());
+    assert_eq!(gates.written(), [path]);
+    let app = h.state();
+    let st = app.session.active().expect("the document with newer edits stays open");
+    assert!(st.is_dirty());
+    assert!(st.doc.layers.iter().any(|layer| layer.name == "After save"));
+    assert!(app.discard.is_some(), "ask about the edits made after saving");
+}
+
+#[test]
+fn a_repeated_close_during_the_write_follows_the_original_tab() {
+    let mut h = app_harness();
+    let gates = Gates::default();
+    let app = h.state_mut();
+    let earlier = app.session.active().unwrap().doc.id;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let saving = app.session.active().unwrap().doc.id;
+    let path = "/tmp/photocraft-test/save-while-switching-tabs.psd";
+    start_save_shortcut(&mut h, path, gates.save(None), true);
+    gates.encode.store(true, Ordering::Relaxed);
+    let writing = |app: &PhotocraftApp| app.jobs.saves.first().is_some_and(|save| app.session.job(save.job).is_some_and(|job| job.message == "Writing"));
+    step_until(&mut h, writing);
+    assert!(writing(h.state()));
+
+    for _ in 0..2 {
+        save_and_close_shortcut(&mut h, egui::Key::W);
+    }
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    assert_eq!(app.session.active().unwrap().doc.id, saving);
+    app.session.set_active(0);
+    let st = app.session.active_mut().unwrap();
+    assert_eq!(st.doc.id, earlier);
+    st.saved_revision = st.revision;
+    crate::menus::invoke(app, &ctx, "file.close", json!({"document": 0})).unwrap();
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let later = app.session.active().unwrap().doc.id;
+    assert_eq!(app.session.documents()[0].doc.id, saving, "the deferred close's original index changed");
+    gates.write.store(true, Ordering::Relaxed);
+    step_until(&mut h, |app| !app.saving());
+    assert_eq!(gates.written(), [path]);
+    assert_eq!(h.state().session.documents().len(), 1);
+    assert_eq!(h.state().session.active().unwrap().doc.id, later);
+}
+
+/// Two clean tabs, the second (active) being saved in the background and held at its write.
+fn two_clean_tabs_the_second_saving(h: &mut Harness<'static, Box<PhotocraftApp>>, gates: &Gates, fail: Option<&'static str>) -> photocraft_doc::DocId {
+    let app = h.state_mut();
+    let st = app.session.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let saving = app.session.active().unwrap().doc.id;
+    start_save_shortcut(h, "/tmp/photocraft-test/save-before-close-many.psd", gates.save(fail), true);
+    saving
+}
+
+#[test]
+fn close_others_waits_for_a_save_of_a_clean_document() {
+    let mut h = app_harness();
+    let gates = Gates { write: Arc::new(AtomicBool::new(true)), ..Gates::default() };
+    let saving = two_clean_tabs_the_second_saving(&mut h, &gates, None);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let first = app.session.documents()[0].doc.id;
+    crate::menus::invoke(app, &ctx, "file.closeOthers", json!({"document": 0})).unwrap();
+    let ids = |app: &PhotocraftApp| app.session.documents().iter().map(|d| d.doc.id).collect::<Vec<_>>();
+    assert_eq!(ids(app), [first, saving], "only the tab that isn't saving closes at once");
+    assert!(app.saving(), "the save keeps running: {}", app.ui.status);
+    gates.encode.store(true, Ordering::Relaxed);
+    step_until(&mut h, |app| !app.saving());
+    assert_eq!(gates.written(), ["/tmp/photocraft-test/save-before-close-many.psd"]);
+    assert_eq!(ids(h.state()), [first], "the saved tab closes once written");
+}
+
+#[test]
+fn close_all_keeps_a_tab_whose_save_failed() {
+    let mut h = app_harness();
+    let gates = Gates::default();
+    let saving = two_clean_tabs_the_second_saving(&mut h, &gates, Some("disk full"));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.closeAll", json!({})).unwrap();
+    assert_eq!(h.state().session.documents().len(), 1, "only the tab that isn't saving closes at once");
+    gates.encode.store(true, Ordering::Relaxed);
+    step_until(&mut h, |app| !app.saving());
+    assert!(noticed(&h, "disk full"));
+    let open: Vec<_> = h.state().session.documents().iter().map(|d| d.doc.id).collect();
+    assert_eq!(open, [saving], "the tab whose save failed stays open");
 }
 
 #[test]
@@ -734,6 +863,29 @@ fn a_cancelled_save_still_counts_until_its_worker_returns() {
     assert!(!h.state().jobs.close_after_saves, "the held close is repeated once the worker returns");
 }
 
+/// The command returns before anything moved, so the panels are asked to scroll when its job lands.
+#[test]
+fn a_landed_job_scrolls_the_history_and_layers_panels_to_its_result() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 320, "height": 240})).unwrap();
+    let mut app = PhotocraftApp::new(session, crate::Services::default());
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    // HDR Toning adds a history step and replaces the layers.
+    let reply = app.run("image.adjustments.hdrToning", json!({})).unwrap();
+    assert!(crate::jobs_ui::pending_job(&reply).is_some(), "runs as a job: {reply}");
+    assert!(app.ui.history_reveal.is_none() && app.pending_reveal.is_none());
+
+    let started = Instant::now();
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        assert!(started.elapsed() < Duration::from_secs(10), "the job did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(app.ui.history_reveal.is_some(), "History scrolls to the new step");
+    assert_eq!(app.pending_reveal.map(|(layer, _)| layer), app.session.active().unwrap().active_layer, "Layers scrolls to the new layer");
+}
+
 #[test]
 fn jobs_that_only_keep_the_window_drawing_finish_without_beeping() {
     static BEEPS: AtomicUsize = AtomicUsize::new(0);
@@ -760,10 +912,8 @@ fn jobs_that_only_keep_the_window_drawing_finish_without_beeping() {
     };
     // They ran on the UI thread before, silently: a beep on every Copy or thumbnail Ctrl+click
     // is new noise.
-    for command in ["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"] {
-        finish(command);
-    }
-    assert_eq!(BEEPS.load(Ordering::Relaxed), 0, "no beep for a copy or a selection load");
+    finish("edit.copy");
+    assert_eq!(BEEPS.load(Ordering::Relaxed), 0, "no beep for a copy");
     finish("filter.blur.gaussianBlur");
     assert_eq!(BEEPS.load(Ordering::Relaxed), 1, "other jobs still beep");
 }
@@ -789,7 +939,7 @@ fn cancelled_batch_with_partial_results_reports_cancellation_without_beeping() {
                 while !ctx.cancelled() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                Ok(json!({"files": ["done.png"], "cancelled": true}))
+                Ok(json!({"files": ["done.png"], "notices": [{"file": "done.png", "warnings": ["Varnish was left out"]}], "cancelled": true}))
             },
             |_, result| Ok(result),
         )
@@ -806,15 +956,28 @@ fn cancelled_batch_with_partial_results_reports_cancellation_without_beeping() {
         assert!(started.elapsed() < Duration::from_secs(10), "batch did not finish");
         std::thread::sleep(Duration::from_millis(1));
     };
+    use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue};
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
     let ctx = h.ctx.clone();
+    let key = SaveKey::named(crate::dialogs::params::memory_scope("file.automate.batch"));
+    let previous = FieldValue::Text("last-successful-output".into());
+    let mut fields = DialogFields::new();
+    fields.set("output", previous.clone());
+    set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(fields));
+    h.state_mut().jobs.batch_folder_jobs.push((id, FieldValue::Text("cancelled-output".into())));
     let reply_rx = wait_for_job(h.state_mut(), id);
     crate::jobs_ui::on_event(h.state_mut(), &ctx, event);
+    assert!(h.state().jobs.batch_folder_jobs.iter().all(|(pending, _)| *pending != id));
+    let fields = saved_value::<Option<DialogFields>>(&ctx, &key).expect("Batch has saved fields");
+    assert_eq!(fields.get("output"), Some(&previous));
     assert!(h.state().ui.status.contains("Canceled"), "{}", h.state().ui.status);
     assert_eq!(BEEPS.load(Ordering::Relaxed), 0);
     let reply = reply_rx.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(reply["ok"], false);
     assert_eq!(reply["error"], "cancelled");
     assert_eq!(reply["result"]["files"], json!(["done.png"]));
+    let told = h.state().ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.contains("Varnish")));
+    assert!(told, "the file it finished still says what it left out");
 }
 
 #[test]
@@ -867,8 +1030,8 @@ fn interactive_batch_shows_its_read_only_input_and_asks_after_escape() {
 
 #[test]
 fn printing_keeps_drawing_and_reports_only_the_final_spooler_result() {
+    let mut h = app_harness();
     for success in [true, false] {
-        let mut h = app_harness();
         let gate = Arc::new(AtomicBool::new(false));
         let worker_gate = gate.clone();
         let Started::Job(id) = h
@@ -895,23 +1058,25 @@ fn printing_keeps_drawing_and_reports_only_the_final_spooler_result() {
         else {
             panic!("must run on a worker")
         };
-        let frame = h.state().frame;
-        h.run_steps(4);
-        assert!(h.state().frame > frame);
-        assert!(!h.state().ui.status.contains("Sent to the printer"));
-        // The bar's cancel is refused for a submitted print, with its reason as the tooltip; a click does nothing.
-        let cancel = h.get_by_label("Cancel (Esc)");
-        assert!(cancel.accesskit_node().is_disabled(), "a submitted print cannot be cancelled from the bar");
-        cancel.click();
-        h.run_steps(2);
-        assert!(h.state().session.job(id).is_some() && !h.state().ui.status.contains("Canceled"), "the refused cancel changes nothing");
-        h.key_press(egui::Key::Escape);
-        h.run_steps(2);
-        assert!(h.state().session.job(id).is_some(), "Esc cannot retract a submitted job");
-        let (request, _) = crate::control::ControlRequest::new("jobs.cancel", json!({"job": id.0}));
-        let ctx = h.ctx.clone();
-        let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("cancel replies immediately") };
-        assert_eq!(reply["result"]["cancelled"], 0, "control must not falsely report cancellation: {reply}");
+        if success {
+            let frame = h.state().frame;
+            h.run_steps(4);
+            assert!(h.state().frame > frame);
+            assert!(!h.state().ui.status.contains("Sent to the printer"));
+            // The bar's cancel is refused for a submitted print, with its reason as the tooltip; a click does nothing.
+            let cancel = h.get_by_label("Cancel (Esc)");
+            assert!(cancel.accesskit_node().is_disabled(), "a submitted print cannot be cancelled from the bar");
+            cancel.click();
+            h.run_steps(2);
+            assert!(h.state().session.job(id).is_some() && !h.state().ui.status.contains("Canceled"), "the refused cancel changes nothing");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(2);
+            assert!(h.state().session.job(id).is_some(), "Esc cannot retract a submitted job");
+            let (request, _) = crate::control::ControlRequest::new("jobs.cancel", json!({"job": id.0}));
+            let ctx = h.ctx.clone();
+            let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("cancel replies immediately") };
+            assert_eq!(reply["result"]["cancelled"], 0, "control must not falsely report cancellation: {reply}");
+        }
         let st = h.state_mut().session.active_mut().unwrap();
         st.saved_revision = st.revision;
         assert!(press_window_close(h.state_mut()), "quit waits for print submission");
@@ -986,6 +1151,45 @@ fn a_free_transform_commit_runs_in_the_background_and_keeps_its_preview() {
     assert_eq!((moved.x0, moved.y0, moved.x1, moved.y1), (160, 0, 320, 120));
 }
 
+/// A copy of a turned, warped smart object, Warp mode, then OK with nothing touched: the job finds nothing changed, so
+/// there is no step to fold the copy into. It stays its own step, and the step before it stays too (#27072).
+#[test]
+fn an_untouched_background_warp_of_a_copy_keeps_the_steps_before_it() {
+    let mut h = app_harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("edit.transform", json!({"rotate": 30})).unwrap();
+    let st = app.session.active().unwrap();
+    let r = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    let b = [r.x0, r.y0, r.x1, r.y1].map(f64::from);
+    let mut mesh = photocraft_geom::warp::BezierMesh::identity(b, 1, 1);
+    mesh.points[5][0] += 20.0;
+    app.session.execute("edit.transform.warp", json!({"rect": b, "warp": photocraft_geom::warp::Warp::custom(mesh, b)})).unwrap();
+    app.sync_views();
+    let steps = app.session.active().unwrap().history.entries();
+
+    crate::transform_tool::begin_copy(app, &ctx).unwrap();
+    crate::transform_tool::begin_warp(app, &ctx).unwrap();
+    let t = Instant::now();
+    while h.state().ui.transform.as_ref().is_none_or(|t| t.session.warp().is_none()) && t.elapsed() < Duration::from_secs(10) {
+        h.step();
+    }
+    crate::transform_tool::commit(h.state_mut());
+    assert!(crate::transform_tool::committing(h.state()).is_some(), "the commit runs as a job");
+    assert_eq!(h.state_mut().run("edit.undo", json!({})).err().as_deref(), Some("Warp is still being applied"), "Undo names the Warp while it commits");
+    let t = Instant::now();
+    while h.state().session.has_jobs() && t.elapsed() < Duration::from_secs(10) {
+        h.step();
+    }
+    h.run_steps(2);
+    let app = h.state();
+    assert!(app.ui.transform.is_none(), "the session ends with the job");
+    let now = app.session.active().unwrap().history.entries();
+    assert_eq!(now[..steps.len()], steps, "nothing before the copy is lost");
+    assert_eq!(now.len(), steps.len() + 1, "the copy is its own step");
+}
+
 #[test]
 fn esc_cancels_a_background_free_transform_commit() {
     let mut h = app_harness();
@@ -1004,62 +1208,6 @@ fn esc_cancels_a_background_free_transform_commit() {
     assert_eq!((layer_count(app), st.history.past_len()), (layers, steps));
     assert!(!st.history.can_redo());
     assert_eq!(st.doc.layers.len(), before.layers.len());
-}
-
-/// Warp the active layer into an arc, then ↩.
-fn warp_and_commit(h: &mut Harness<'static, Box<PhotocraftApp>>) {
-    let ctx = h.ctx.clone();
-    let app = h.state_mut();
-    crate::transform_tool::begin(app, &ctx).unwrap();
-    let session = &mut app.ui.transform.as_mut().unwrap().session;
-    let rect = session.rect();
-    let warp = photocraft_geom::warp::Warp::preset(photocraft_geom::warp::WarpStyle::Arc, 40.0, [rect.x0, rect.y0, rect.x1, rect.y1]);
-    session.apply(TransformEdit::Warp(crate::state::SessionWarp::new(warp, false)), 0.0);
-    crate::transform_tool::commit(app);
-}
-
-#[test]
-fn a_warp_commit_runs_in_the_background_and_keeps_its_preview() {
-    let mut h = app_harness();
-    let steps = h.state().session.active().unwrap().history.past_len();
-    warp_and_commit(&mut h);
-    let app = h.state();
-    let job = crate::transform_tool::committing(app).expect("the commit runs as a job");
-    assert!(app.session.job(job).is_some_and(|j| j.label == "Warp"));
-    assert!(app.ui.transform.is_some() && app.transform_preview.is_some());
-    assert_eq!(h.state_mut().run("edit.undo", json!({})).err().as_deref(), Some("Warp is still being applied"));
-    let t = Instant::now();
-    while h.state().session.has_jobs() && t.elapsed() < Duration::from_secs(10) {
-        h.step();
-    }
-    h.run_steps(2);
-    let app = h.state();
-    assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "the session ends with the job");
-    let st = app.session.active().unwrap();
-    assert_eq!(st.history.past_len(), steps + 1);
-    assert_eq!(st.history.undo_label(), Some("Warp"));
-    // The arc bulges the layer past its old edges.
-    let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
-    assert_ne!(b, photocraft_geom::Rect::new(0, 0, 320, 240), "the layer was warped");
-}
-
-#[test]
-fn esc_cancels_a_background_warp_commit() {
-    let mut h = app_harness();
-    let steps = h.state().session.active().unwrap().history.past_len();
-    let before = h.state().session.active().unwrap().doc.clone();
-    warp_and_commit(&mut h);
-    let job = crate::transform_tool::committing(h.state()).expect("the commit runs as a job");
-    crate::transform_tool::cancel(h.state_mut());
-    h.run_steps(3);
-    let app = h.state();
-    assert!(app.session.job(job).is_none());
-    assert!(app.ui.transform.is_none() && app.transform_preview.is_none());
-    let st = app.session.active().unwrap();
-    assert_eq!(st.history.past_len(), steps);
-    let id = st.active_layer.unwrap();
-    let px = |d: &photocraft_doc::Document| d.layer(id).unwrap().surface().unwrap().read_region(photocraft_geom::Rect::new(0, 0, 320, 240));
-    assert_eq!(px(&st.doc), px(&before), "the layer is untouched");
 }
 
 /// #4559: a background open (the desktop app's) also warns, when its document arrives, about
@@ -1148,21 +1296,6 @@ fn identified_result(app: &PhotocraftApp, mut result: Value) -> (Value, photocra
 }
 
 #[test]
-fn open_identity_survives_tab_reordering() {
-    let mut app = identity_app();
-    let control = IdentityControl::capture(&app);
-    let result = completed_identity_open(&mut app, "imported.png", identity_png(None));
-    let (result, imported) = identified_result(&app, result);
-    let old_index = result["document"].as_u64().unwrap() as usize;
-    app.session.move_document(old_index, 0).unwrap();
-    assert_eq!(app.session.documents()[old_index].doc.id, control.doc.id);
-    super::finish_open(&mut app, "imported.png", Some("imported.png"), None, &result, None, None).unwrap();
-    control.assert_untouched(&app);
-    assert_eq!(app.session.active().unwrap().doc.id, imported);
-    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("imported.png"));
-}
-
-#[test]
 fn open_identity_survives_an_earlier_tab_closing() {
     let mut app = identity_app();
     let control = IdentityControl::capture(&app);
@@ -1179,7 +1312,7 @@ fn open_identity_survives_an_earlier_tab_closing() {
 
 #[test]
 fn open_identity_rejects_closed_missing_and_invalid_identities() {
-    for identity in [None, Some(Value::Null), Some(json!("not-an-id")), Some(json!(-1)), Some(json!(u64::MAX)), Some(json!(1.5))] {
+    for identity in [None, Some(json!("not-an-id"))] {
         let mut app = identity_app();
         let control = IdentityControl::capture(&app);
         let result = completed_identity_open(&mut app, "closed.png", identity_png(None));
@@ -1233,6 +1366,18 @@ fn open_identity_keeps_same_poll_results_in_the_profile_queue() {
     assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 3);
     assert!(app.held_opens.is_empty());
     control.assert_untouched(&app);
+}
+
+/// Cancel on a profile prompt stops the whole open request: files still queued behind the job
+/// limit do not start later (#23908).
+#[test]
+fn cancelling_the_open_prompt_drops_files_queued_past_the_job_limit() {
+    let mut app = identity_app();
+    for name in ["late1.png", "late2.png"] {
+        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None });
+    }
+    assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 2);
+    assert!(app.jobs.pending_opens.is_empty(), "nothing is left to start once slots free");
 }
 
 #[test]

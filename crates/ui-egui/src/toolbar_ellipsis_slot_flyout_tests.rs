@@ -29,6 +29,8 @@ const HELD_STEPS: usize = 16;
 fn harness(rail: f32) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.ui.tool = Tool::Move;
+    // A pick leaves the pointer over another slot in the wide rail, whose flyout would open under it (#28430).
+    app.run("prefs.set", serde_json::json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
     let mut ready = false;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(400.0, 1800.0)).with_step_dt(STEP).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {
@@ -89,6 +91,21 @@ fn rows(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, Option<Toggled
 /// Whether the Customize Toolbar dialog is open (the harness draws only the toolbar, the dialog host is not drawn).
 fn customize_open(h: &Harness<'static, Box<PhotocraftApp>>) -> bool {
     h.state().framework.dialogs.is_open::<crate::prefs_ui::CustomizeToolbarDialog>()
+}
+
+#[test]
+fn edit_toolbar_from_the_edit_menu_leaves_the_tool_and_the_empty_slot_alone() {
+    let mut h = harness(COLUMN);
+    let ctx = h.state().ctx().clone();
+
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, "edit.toolbar", serde_json::json!({})).expect("Edit > Toolbar runs");
+    h.run_steps(4);
+
+    assert!(reply["dialog"].is_string(), "Edit > Toolbar opens the Edit Toolbar dialog");
+    assert!(!h.state().framework.dialogs.is_empty(), "Edit > Toolbar leaves a dialog open");
+    assert_eq!(h.state().ui.tool, Tool::Move, "the current tool stays");
+    assert!(rows(&h).is_empty(), "the menu opens no slot flyout");
+    cell(&h);
 }
 
 #[test]

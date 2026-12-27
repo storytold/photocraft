@@ -197,7 +197,7 @@ fn ok_applies_the_chosen_source_document() {
     assert_eq!(rgb(&app, 50, 50), [128, 128, 128]);
     assert_eq!(rgb(&app, 300, 50), [255, 255, 255]);
     run(&mut app, "edit.undo", json!({}));
-    // Its Background alone (128 everywhere), inverted. The dialog opens on the target again: choose "source".
+    // Its Background alone (128 everywhere), inverted. The dialog opens on "source" again (#14487): choose it anyway.
     let d = open(&mut app, &ctx);
     set(&mut app, &ctx, d, SOURCE, json!(source.to_string()));
     set(&mut app, &ctx, d, &layer_key(source), json!("Background"));
@@ -349,15 +349,16 @@ fn the_targets_own_rows_keep_an_alpha_named_red_and_a_layer_named_merged() {
 }
 
 #[test]
-fn source_defaults_to_the_target_again_after_a_run_with_another() {
+fn after_a_run_with_another_source_only_the_same_target_opens_on_it() {
     let (mut app, ctx) = five_documents();
-    let (source, target) = (index_of(&app, "source"), index_of(&app, "target"));
+    let source = index_of(&app, "source");
     let d = open(&mut app, &ctx);
     set(&mut app, &ctx, d, "blending", json!("normal"));
     set(&mut app, &ctx, d, SOURCE, json!(source.to_string()));
     crate::dialogs::confirm(&mut app, &ctx, d).unwrap();
     let d = open(&mut app, &ctx);
-    assert_eq!(fields(&app, d)[SOURCE], target.to_string(), "the same target again");
+    // The same target opens on the Source of the last OK while it is open (#14487).
+    assert_eq!(fields(&app, d)[SOURCE], source.to_string(), "the same target again");
     crate::dialogs::cancel(&mut app, &ctx, d).unwrap();
     // Another target opens on itself.
     let gray = index_of(&app, "gray");
