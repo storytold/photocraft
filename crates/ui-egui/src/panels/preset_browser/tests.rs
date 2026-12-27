@@ -441,3 +441,36 @@ fn inline_tool_rename_updates_both_selection_stores() {
     assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Inline Renamed"));
     assert!(tool_presets::selection_is_current(&app));
 }
+
+/// #32118: New in the Styles panel adds the style after all groups, at the left edge, and selects it. It can be dragged
+/// into a group; a drop below it is in no group, so nothing moves.
+#[test]
+fn a_new_style_stands_after_the_groups_and_can_be_dragged_into_one() {
+    let mut app = app();
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    let rows = |app: &PhotocraftApp| {
+        let inputs = PanelInputs::new(&app.ui.presets_ui, STYLES, style_folders(app), ()).top(styles_outside(app));
+        panel_rows(&inputs, &Env::of_root(app.ctx()))
+    };
+    let folders = rows(&app).len();
+    let names = names_of(&style_folders(&app));
+    for _ in 0..2 {
+        apply(&mut app, &ctx, STYLES, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+    }
+    let shown = rows(&app);
+    let outside = styles_outside(&app);
+    assert_eq!(names_of(&style_folders(&app)), names, "no folder is added");
+    assert_eq!(shown.len(), folders + 2);
+    assert_eq!(shown[folders..].iter().map(|row| (row.key.clone(), row.depth)).collect::<Vec<_>>(), [(item(&outside[0].0), 0), (item(&outside[1].0), 0)]);
+    assert_eq!(app.ui.presets_ui.selected.get(STYLES.id), Some(&outside[1].0));
+
+    let keys: Vec<PresetKey> = shown.iter().map(|row| row.key.clone()).collect();
+    assert!(drops_outside(&reorder(keys[1].clone(), folders), &keys, &outside), "below the first of them");
+    let into = reorder(keys[folders].clone(), 1);
+    assert!(!drops_outside(&into, &keys, &outside));
+    apply(&mut app, &ctx, STYLES, &names, &keys, vec![into]);
+    assert_eq!(app.session.presets().styles[0].items[0].name, outside[0].0);
+    assert_eq!(styles_outside(&app), outside[1..]);
+}
