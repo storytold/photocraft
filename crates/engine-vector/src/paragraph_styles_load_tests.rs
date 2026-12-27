@@ -115,3 +115,35 @@ fn a_file_with_only_the_base_style_has_none_to_load() {
     assert!(error.contains("has none"), "{error}");
     assert_eq!(*doc(&s), before);
 }
+
+/// A refused load changes nothing, a floating selection included: its piece stays where the user moved it and no Move
+/// step is added. A load that goes through drops the piece first, as every command does.
+#[test]
+fn a_refused_load_leaves_a_floating_selection_floating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("type.paragraphStyle.new", json!({"name": "Head", "attrs": {"align": "right"}, "fromSelection": false})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let (own, states) = (doc(&s).clone(), steps(&s));
+    let known = file(&[("Head", "center")]);
+    let garbage = json!({"data": photocraft_paint::tile::b64_encode(b"not a psd")});
+    let character = "type.characterStyle.load";
+    let refused = [
+        (LOAD, known.clone(), "duplicates without a choice"),
+        (LOAD, file(&[]), "no style to load"),
+        (LOAD, garbage.clone(), "unreadable data"),
+        (character, garbage, "unreadable data"),
+    ];
+    for (cmd, params, why) in refused {
+        s.execute(cmd, params).unwrap_err();
+        let st = s.active().unwrap();
+        assert!(photocraft_engine_core::float_cmds::floating(st).is_some(), "{cmd}, {why}: the piece still floats");
+        assert_eq!(st.history.entries().len(), states, "{cmd}, {why}: no History step");
+        assert_eq!(*st.doc, own, "{cmd}, {why}");
+    }
+    s.execute(LOAD, with(known, "skip")).unwrap();
+    let st = s.active().unwrap();
+    assert!(photocraft_engine_core::float_cmds::floating(st).is_none(), "a load that goes through drops the piece");
+    assert!(st.history.entries().len() > states);
+}

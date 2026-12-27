@@ -212,12 +212,17 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
     }
 }
 
-/// Refuses unusable `attrs` of the style commands that take them, before a floating selection
-/// drops: the same refusal `parse_attrs` gives when the command runs, so a refused call changes
-/// nothing and adds no History step.
-pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+/// Refuses unusable `attrs` of the style commands that take them, and a style load the file or the
+/// duplicates refuse, before a floating selection drops: the same refusal the command gives when it
+/// runs, so a refused call changes nothing and adds no History step.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
         parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+    }
+    // A load refused for its file or its duplicates changes nothing, so it does not drop a floating selection first.
+    // Without one the command's own run gives the same refusals, and the file is read once.
+    if matches!(id, LOAD_CHARACTER_STYLES | LOAD_PARAGRAPH_STYLES) && s.active().is_some_and(|st| photocraft_engine_core::float_cmds::floating(st).is_some()) {
+        load_plan(s, p, id == LOAD_PARAGRAPH_STYLES)?;
     }
     Ok(())
 }
@@ -913,7 +918,10 @@ pub fn styles_to_load(s: &Session, p: &Value, paragraph: bool) -> Result<(usize,
     Ok((style_count(&new), style_count(&known)))
 }
 
-fn load_styles(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
+/// What a load does with the file in `p` for the active document: the answer for names it has, and the file's styles
+/// split into those it has and the new ones. Refuses what the load must refuse before it changes anything: an
+/// unusable `duplicates`, a file that is unreadable or holds no style of the kind, and known names without an answer.
+fn load_plan(s: &Session, p: &Value, paragraph: bool) -> Result<(Option<Duplicates>, TextStyles, TextStyles)> {
     let (cmd, kind) = load_command(paragraph);
     let choice = match p.get("duplicates") {
         None | Some(Value::Null) => None,
@@ -925,12 +933,18 @@ fn load_styles(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     };
     let own = styles(s)?;
     let (known, new) = split_known(file_styles(p, paragraph)?, &own);
-    let (added, duplicates, mut layers) = (style_count(&new), style_count(&known), 0);
+    let (added, duplicates) = (style_count(&new), style_count(&known));
     if duplicates > 0 && choice.is_none() {
         return Err(EngineError::Other(format!(
             "no {kind} styles were loaded: {added} of the file are unique and {duplicates} are duplicates of names the document has; pass `duplicates`: \"replace\" or \"skip\""
         )));
     }
+    Ok((choice, known, new))
+}
+
+fn load_styles(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
+    let (choice, known, new) = load_plan(s, p, paragraph)?;
+    let (added, duplicates, mut layers) = (style_count(&new), style_count(&known), 0);
     let label = if paragraph { "Load Paragraph Styles" } else { "Load Character Styles" };
     let replace = duplicates > 0 && choice == Some(Duplicates::Replace);
     // The new names never belong to a step, whatever the answer: undoing Replace keeps them, as after Skip.
