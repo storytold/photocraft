@@ -416,6 +416,12 @@ fn inserted_font(cmd: &str, p: &Value) -> Result<Option<Value>> {
     Ok((!props.is_empty()).then_some(Value::Object(props)))
 }
 
+/// The `check_params` hook: a `font` or `fontStyle` that is not a name is refused before a floating selection drops, so
+/// a refused `type.insertText` leaves it floating and adds no History step. The command checks it again when it runs.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "type.insertText" { inserted_font(id, p).map(|_| ()) } else { Ok(()) }
+}
+
 fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "type.insertText";
     let font = inserted_font(cmd, p)?;
@@ -679,6 +685,21 @@ mod tests {
         s.execute("type.insertText", json!({"text": "!"})).unwrap();
         assert_eq!(text_of(&s, id), "€b!");
         assert!(s.execute("type.insertText", json!({"text": ""})).is_err());
+    }
+
+    #[test]
+    fn a_refused_font_leaves_a_floating_selection_floating() {
+        let (mut s, id) = session("ab");
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+        s.execute("select.float", json!({"dx": 1})).unwrap();
+        let states = s.active().unwrap().history.entries().len();
+        for params in [json!({"layer": id, "text": "c", "font": " "}), json!({"layer": id, "text": "c", "fontStyle": 5})] {
+            assert!(s.execute("type.insertText", params).is_err());
+            assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+            assert_eq!(s.active().unwrap().history.entries().len(), states);
+            assert_eq!(text_of(&s, id), "ab");
+        }
     }
 }
 
