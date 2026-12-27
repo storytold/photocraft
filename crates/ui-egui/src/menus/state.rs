@@ -252,7 +252,8 @@ pub(crate) fn revert_changes_nothing(app: &PhotocraftApp) -> bool {
 /// The reason for a Revert greyed only for want of a change while the document's file is gone: it names the file, as the
 /// refusal of an enabled Revert does (#30124). It reads the disk, so never call it while something draws.
 pub(crate) fn missing_file_refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
-    let greyed = id == "file.revert" && !crate::crop_ui::blocks(app, id) && app.session.is_enabled(id) && revert_changes_nothing(app);
+    let held = || crate::crop_ui::blocks(app, id) || crate::retouch_ui::wait::blocks(app, id);
+    let greyed = id == "file.revert" && !held() && app.session.is_enabled(id) && revert_changes_nothing(app);
     greyed.then(|| photocraft_engine::file_cmds::revert_refusal(&app.session)).flatten()
 }
 

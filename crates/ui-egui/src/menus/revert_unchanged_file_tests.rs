@@ -63,6 +63,12 @@ fn a_control_client_that_clicks_the_greyed_entry_is_told_why() {
     let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else { panic!("expected an immediate reply") };
     assert_eq!(reply["errorCode"], "command_disabled", "{reply}");
     assert!(reply["reason"].as_str().unwrap().contains("no changes"), "{reply}");
+
+    // The command itself, not the menu entry, still runs.
+    let before = app.session.active().unwrap().history.past_len();
+    let (request, _reply) = crate::control::ControlRequest::new("engine.execute", json!({"id": "file.revert"}));
+    crate::control::handle(&mut app, &ctx, &request);
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
 }
 
 #[test]
