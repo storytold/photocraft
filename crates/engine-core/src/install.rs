@@ -192,7 +192,7 @@ pub fn register(install: &mut Install) {
     hooks.check_params.push(crate::mode_cmds::check_duotone_inks);
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
     hooks.run_params.push(crate::print_cmds::journal_params);
-    hooks.run_params.push(crate::layer_copy_cmds::journal_artboard);
+    hooks.start_params.push(crate::layer_copy_cmds::journal_names);
     hooks.run_params.push(crate::presets::tools::journal_params);
     hooks.run_params.push(crate::filters_ext::supply_cell_size);
     hooks.after_edit.push(crate::edit_menu_cmds::after_command);
@@ -213,6 +213,7 @@ pub fn register(install: &mut Install) {
 
     // files
     hooks.request_params.push(crate::file_cmds::batch_open_params);
+    hooks.request_params.push(crate::guide_layout::direct_params);
     hooks.check_params.push(crate::color_cmds::check_export_working_profile);
     hooks.after_command.push(|s, id, _| crate::automate_cmds::after_command(s, id));
     hooks.step_recorded.push(crate::actions_cmds::note_step_origin);

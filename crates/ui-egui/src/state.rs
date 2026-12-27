@@ -68,6 +68,8 @@ pub enum TaskBarContext {
     None,
     /// Free Transform's bar for one transform session.
     Transform { doc: u64, session: u64 },
+    /// The bar of the box Transform On Drop puts on a dropped patch: each drop's box is a new context (#33101).
+    DroppedPatch { doc: u64, session: u64 },
     /// The Crop tool's bar for one crop frame: `frame` counts the frames applied or discarded so far.
     Crop { doc: u64, frame: u64 },
     /// The Frame tool's bar for one frame layer.
@@ -549,6 +551,9 @@ pub struct UiState {
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
     pub color_hud: Option<crate::color_hud::Hud>,
+    /// The hue the HUD Color Picker showed last: a grey, black or white foreground keeps it for the next opening.
+    #[serde(skip)]
+    pub color_hud_hue: f32,
     /// Selection-tool context menu opened by a plain canvas right-click.
     #[serde(default)]
     pub canvas_tool_menu: Option<crate::canvas_tool_menu::CanvasToolMenu>,
@@ -608,6 +613,14 @@ pub struct UiState {
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
+    /// What a shape tool's last drag in Path mode left: the document, its Work Path and the first subpath the drag
+    /// added. ⌫ / Delete removes the drawn shape while the Work Path is still that one (#33236).
+    #[serde(skip)]
+    pub(crate) drawn_work_path: Option<(u64, photocraft_doc::Path, usize)>,
+    /// The document and shape layer whose path Escape put away with Add Anchor Point (#33102): see
+    /// [`crate::direct_select::escape_put_away_shape`].
+    #[serde(skip)]
+    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64)>,
     /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
     /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
     /// (Undo, Redo, another edit), leaves it alone.
@@ -875,6 +888,7 @@ impl Default for UiState {
             gradient_opacity_stops: false,
             tool_preset_picker_size: None,
             color_hud: None,
+            color_hud_hue: 0.0,
             canvas_tool_menu: None,
             selected_guide: None,
             brush_tool: Tool::Brush,
@@ -920,6 +934,8 @@ impl Default for UiState {
             selected_path: None,
             selected_path_saved: false,
             hidden_work_path: None,
+            drawn_work_path: None,
+            put_away_shape: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),
