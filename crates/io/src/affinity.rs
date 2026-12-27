@@ -364,7 +364,44 @@ impl Builder<'_> {
         {
             l.mask = Some(LayerMask { surface, enabled: true, linked: true, density: 1.0, feather: 0.0 });
         }
+        // Attach effects to the finished node once, including when its contents
+        // became a group. A group's mask still belongs to that group (#11198).
+        self.effects(&mut l, &n.effects);
         Some(l)
+    }
+
+    fn effects(&mut self, layer: &mut Layer, effects: &[af::Effect]) {
+        use photocraft_doc::effects::{Effect, FxCommon, FxPaint, StrokeFx, StrokePosition, sort_effects_canonical};
+
+        // The colour's alpha and the effect strength multiply. The layer's own
+        // opacity applies to the result and stays independent.
+        let paint = |c, opacity: f64, blend| {
+            let c = color(c);
+            (FxCommon::new(blend, opacity as f32 * c.alpha), Color { alpha: 1.0, ..c })
+        };
+        for effect in effects {
+            let item = match effect {
+                af::Effect::ColorOverlay { color, opacity, blend } => {
+                    let (common, color) = paint(*color, *opacity, self.blend(*blend));
+                    Effect::ColorOverlay { common, color }
+                }
+                af::Effect::Outline { color, opacity, width, align } if (1.0..=250.0).contains(width) && *align <= 2 => {
+                    let (common, color) = paint(*color, *opacity, BlendMode::Normal);
+                    let position = match align {
+                        0 => StrokePosition::Outside,
+                        1 => StrokePosition::Inside,
+                        _ => StrokePosition::Center,
+                    };
+                    Effect::Stroke(StrokeFx { common, size: *width as f32, position, paint: FxPaint::Color(color), overprint: false, fill: Default::default() })
+                }
+                _ => {
+                    self.warn("some layer effects could not be imported");
+                    continue;
+                }
+            };
+            layer.effects.items.push(item);
+        }
+        sort_effects_canonical(&mut layer.effects.items);
     }
 
     fn path(&self, p: &af::Path, to_doc: Affine, even_odd: bool) -> Path {
@@ -840,6 +877,53 @@ mod tests {
             strokes: Vec::new(),
             even_odd: false,
         })
+    }
+
+    #[test]
+    fn masked_group_keeps_its_editable_colour_overlay() {
+        use photocraft_doc::effects::{Effect, FxCommon};
+
+        let mut group = node(Kind::Group);
+        group.children.push(tiny_shape(0));
+        group.opacity = 0.75;
+        group.pixel_mask =
+            Some(af::Image { width: 2, height: 1, pixels: Pixels::Rgba8(vec![255, 255, 255, 255, 0, 0, 0, 255]), transform: af::Affine::IDENTITY });
+        group.effects.push(af::Effect::ColorOverlay { color: ap::Color::Rgb { r: 0.0, g: 0.5, b: 1.0, a: 0.5 }, opacity: 0.5, blend: Blend::Multiply });
+        let d = page(vec![group]);
+        let mut b = Builder::new("overlay.afphoto", &d).unwrap();
+        b.document(&d).unwrap();
+        let layer = &b.doc.layers[0];
+        assert_eq!(layer.opacity, 0.75);
+        assert!(layer.effects.enabled);
+        assert_eq!(layer.effects.items, [Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 0.25), color: Color::rgb(0.0, 0.5, 1.0) }]);
+        let LayerContent::Group(g) = &layer.content else { panic!("expected an editable group") };
+        assert!(g.children[0].effects.items.is_empty());
+        let mask = layer.mask.as_ref().unwrap();
+        assert!(mask.enabled && mask.linked);
+        assert_eq!(mask.surface.pixel(0, 0)[0], 1.0);
+        assert_eq!(mask.surface.pixel(1, 0)[0], 0.0);
+    }
+
+    #[test]
+    fn solid_outline_imports_above_the_overlay_and_unmapped_effects_warn() {
+        use photocraft_doc::effects::{Effect, FxPaint, StrokePosition};
+
+        let mut shape = tiny_shape(0);
+        let color = ap::Color::Gray { v: 1.0, a: 1.0 };
+        shape.effects.push(af::Effect::ColorOverlay { color, opacity: 1.0, blend: Blend::Normal });
+        shape.effects.push(af::Effect::Outline { color, opacity: 0.5, width: 3.0, align: 1 });
+        shape.effects.push(af::Effect::OuterGlow { color, opacity: 1.0, radius: 3.0 });
+        let d = page(vec![shape]);
+        let mut b = Builder::new("outline.afdesign", &d).unwrap();
+        b.document(&d).unwrap();
+        let [Effect::Stroke(stroke), Effect::ColorOverlay { .. }] = b.doc.layers[0].effects.items.as_slice() else {
+            panic!("expected the outline above the overlay");
+        };
+        assert_eq!(stroke.position, StrokePosition::Inside);
+        assert_eq!(stroke.size, 3.0);
+        assert_eq!(stroke.paint, FxPaint::Color(Color::WHITE));
+        assert_eq!(stroke.common.opacity, 0.5);
+        assert!(b.warnings.iter().any(|s| s.contains("layer effects")));
     }
 
     #[test]
