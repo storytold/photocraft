@@ -191,9 +191,10 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     // #12032: an Indexed Color or a Bitmap document gets the reference's alert before anything is
     // sampled or edited, so the click changes nothing: no pixels, no selection, no History step,
     // and the Background stays a Background. The tool refuses the press with this same text
-    // (`eraser_ui::click`), which is why the check belongs to the command. So do the Quick Mask (#31477), a
-    // layer mask and an alpha channel (#34062).
-    if let Some(msg) = magic_eraser_press_refusal(s, p) {
+    // (`eraser_ui::click`), which is why the check belongs to the command. The target's refusals (#31477, #34062)
+    // come at admission (`install.rs`) only: `p` has the panel's target filled in here, so a mask target the caller
+    // named and the active layer's, which another named layer does not follow, look the same.
+    if let Some(msg) = magic_eraser_refusal(&s.active().ok_or(EngineError::NoDocument)?.doc) {
         return Err(EngineError::Other(msg.into()));
     }
     let id = active_pixel_layer(s, p, CMD)?;
