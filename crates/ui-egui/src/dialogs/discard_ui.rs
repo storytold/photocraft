@@ -195,6 +195,10 @@ pub(crate) fn view_close_refusal(app: &mut PhotocraftApp, id: &str, params: &Val
 
 /// Park `id` behind a prompt if it would discard unsaved work, or hold the Close of a clean document (alone, or in Close All / Close Others) until its running save succeeds (see [`crate::jobs_ui::close_when_saved`]). A Close of one of two views of a document closes that view here. Returns whether it did any of these: the command itself must not run then.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+    // A released stroke still being committed lands first: until then its document can look saved.
+    if reach(id).is_some() {
+        crate::canvas::settle_pending_stroke(app, true);
+    }
     // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
     if crate::perspective_crop_ui::ask_before_close(app, id, params) {
         return true;

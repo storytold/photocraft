@@ -70,6 +70,8 @@ impl PhotocraftApp {
             live_stroke: None,
             waiting_edit: None,
             committed_stroke: None,
+            pending_stroke: None,
+            stroke_commit_wait: canvas::strokes::STROKE_COMMIT_WAIT,
             retouch_from_live: false,
             transform_controls_ignore_press: false,
             trail: None,

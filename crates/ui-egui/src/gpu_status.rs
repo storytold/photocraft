@@ -176,6 +176,8 @@ pub const RECOVERY_RETRY_SECS: f64 = 2.0;
 /// preference, and wait until the writes finished (see `Services::flush_autosaves`). `Ok` only when
 /// each of them is known to be on disk.
 pub(crate) fn save_for_recovery(app: &mut PhotocraftApp) -> Result<(), String> {
+    // A released stroke still being committed is in no document yet, so its document looks clean.
+    crate::canvas::settle_pending_stroke(app, true);
     // The performance report's test document is no work to recover.
     #[cfg(not(target_arch = "wasm32"))]
     crate::perf_report::cancel(app);

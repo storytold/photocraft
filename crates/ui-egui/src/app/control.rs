@@ -32,6 +32,8 @@ impl PhotocraftApp {
         self.finish_captures(finished, None);
         let settle = settle_ms(ctx.global_style().animation_time);
         while let Some(req) = channel.next_request() {
+            // Reads and screenshots see the committed stroke.
+            crate::canvas::settle_pending_stroke(self, true);
             // A Color panel preference an earlier request changed reaches the panel before this one edits it.
             crate::color_panel_ui::adopt_outside_change(self);
             let command = |key| req.params.get(key).and_then(serde_json::Value::as_str);

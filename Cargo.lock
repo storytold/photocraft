@@ -7353,6 +7353,7 @@ dependencies = [
  "photocraft-compose",
  "photocraft-doc",
  "photocraft-geom",
+ "photocraft-paint",
  "photocraft-raster",
  "photocraft-testkit",
  "photocraft-vector",
