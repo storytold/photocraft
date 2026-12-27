@@ -254,6 +254,16 @@ fn same_path(a: &Path, b: &Path) -> bool {
         })
 }
 
+/// Cuts a preset's `path_options` to what `tool`'s preset holds. The Ellipse's gear shows the Path Options' Color and
+/// Thickness alone (#13233): the others, the Rubber Band among them, are the Pen's.
+fn keep_own_path_options(tool: Tool, path_options: &mut Value) {
+    if tool == Tool::EllipseShape
+        && let Some(path_options) = path_options.as_object_mut()
+    {
+        path_options.retain(|name, _| matches!(name.as_str(), "color" | "thickness"));
+    }
+}
+
 fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value) {
     let crop_before = app.ui.tool_options.crop.clone();
     // A preset saved by an older build holds the old option keys: read them once, here.
@@ -306,6 +316,11 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             } else if NOT_IN_PRESETS.contains(&field) || keys.is_some_and(|keys| !keys.contains(&field)) {
                 continue;
             }
+            if field == "path_options"
+                && let Some(tool) = tool
+            {
+                keep_own_path_options(tool, &mut value);
+            }
             if field == "spot_mode" && !value.as_str().is_some_and(photocraft_engine::retouch_cmds::spot_healing_mode_supported) {
                 value = json!("normal");
             }
@@ -353,7 +368,8 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
 }
 
 /// The `tool.presets.new` params for the + button: `tool`'s own options only, so choosing the
-/// preset later leaves the other tools' settings alone.
+/// preset later leaves the other tools' settings alone. The Path Options' Color and Thickness are
+/// the Pen's and the Ellipse's alike, so an Ellipse preset holds and sets those two.
 pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
     let all = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
     let mut own: serde_json::Map<String, Value> = crate::tool_reset::option_keys(tool)
@@ -361,6 +377,9 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
         .filter(|k| !NOT_IN_PRESETS.contains(k))
         .filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone())))
         .collect();
+    if let Some(path_options) = own.get_mut("path_options") {
+        keep_own_path_options(tool, path_options);
+    }
     if tool == Tool::Type
         && let Some(size) = crate::type_tool::new_type_size(app)
     {

@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, tool_event};
+use crate::preset_panels::tool_presets::{new_params, select};
 use crate::state::{Tool, ToolOptions};
 
 /// The `[x, y, w, h]` of the live shape a drag from 400,300 to 600,400 draws, with `held` pressed after it starts.
@@ -63,4 +64,24 @@ fn the_gears_circle_and_from_center_size_the_next_drag() {
 
     crate::tool_reset::reset_options(&mut app.ui.tool_options, Tool::EllipseShape);
     assert_eq!(app.ui.tool_options.ellipse_gear, ToolOptions::default().ellipse_gear);
+}
+
+#[test]
+fn an_ellipse_preset_leaves_the_pens_rubber_band_alone() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.tool_options.path_options.color = Some([200, 0, 0]);
+    app.ui.tool_options.path_options.thickness = Some(3.0);
+    let params = new_params(&app, Tool::EllipseShape);
+    let saved = app.run("tool.presets.new", params).unwrap()["name"].as_str().unwrap().to_owned();
+    app.ui.tool_options.path_options = Default::default();
+    app.ui.tool_options.path_options.rubber_band = true;
+    assert!(select(&mut app, &saved));
+    let now = app.ui.tool_options.path_options;
+    assert_eq!((now.color, now.thickness, now.rubber_band), (Some([200, 0, 0]), Some(3.0), true));
+
+    // A preset made through the command may hold more: the Pen's part is still left alone.
+    let options = json!({"toolOptions": {"path_options": {"rubberBand": false}}});
+    app.run("tool.presets.new", json!({"name": "By hand", "tool": Tool::EllipseShape.id(), "options": options})).unwrap();
+    assert!(select(&mut app, "By hand"));
+    assert!(app.ui.tool_options.path_options.rubber_band);
 }

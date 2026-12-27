@@ -234,10 +234,14 @@ fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, target: Opti
 /// craft-libs `PathOptionsPopover` doesn't apply the gear's click (storytold/craft-libs#2228 moves
 /// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
 /// applied twice. The popover shows on the next pass. The colour swatch asks the host for its
-/// picker; OK stores the colour in the options the path overlay reads (#25246).
+/// picker; OK stores the colour in the options the path overlay reads (#25246). While the colour is
+/// the default, the swatch shows the overlay line's colour, which the picker opens on.
 fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
     let was = *open;
-    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
+    let line = Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line);
+    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
+        .default_color(line)
+        .show(ui, open);
     if clicked(&out.response) && *open == was {
         *open = !was;
         // The popover was drawn this frame with the old flag: draw it again with the new one.
