@@ -4,6 +4,7 @@ mod adversarial_native;
 mod ext;
 mod mosaic;
 mod selection_mix;
+mod trace_contour_edge_sides;
 
 #[test]
 fn relight_admission_tracks_the_document_dependent_working_set() {
@@ -41,6 +42,22 @@ fn shape_blur_admission_counts_prefix_sums_and_the_retained_kernel() {
     assert_eq!(working_bytes(&custom, area, area, 4), working_bytes(&plain, area, area, 4) + kernel);
     // Unresolved, it holds no kernel yet.
     assert_eq!(working_bytes(&FilterParams::CustomShapeBlur { radius, kernel: None }, area, area, 4), working_bytes(&plain, area, area, 4));
+}
+
+/// Lens Flare holds four RGB light buffers of its tile beside the windows, even on a one-channel surface.
+#[test]
+fn lens_flare_admission_counts_its_four_light_buffers() {
+    let area = Rect::new(0, 0, 256, 256);
+    let flare = FilterParams::LensFlare { brightness: 230.0, center_x: 0.3, center_y: 0.3, lens: LensType::Zoom };
+    // Another filter with the same halo, for the windows alone.
+    let plain = FilterParams::Fibers { variance: 16.0, strength: 4.0, seed: 1, foreground: [0.0, 0.0, 0.0, 1.0], background: [1.0; 4] };
+    assert!(matches!((plain.halo_for(area), flare.halo_for(area)), (Halo::Radius(0), Halo::Radius(0))));
+    assert_eq!(working_bytes(&flare, area, area, 1), working_bytes(&plain, area, area, 1) + 256 * 256 * 48);
+    // Four tiles on two workers: each worker holds its own four buffers.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("thread pool");
+    let wide = Rect::new(0, 0, 512, 512);
+    let (with, without) = pool.install(|| (working_bytes(&flare, wide, wide, 1), working_bytes(&plain, wide, wide, 1)));
+    assert_eq!(with, without + 2 * 256 * 256 * 48);
 }
 
 /// Only as many workers as there are tiles hold a tile's windows at once: a 24 MP Shape Blur
@@ -553,8 +570,8 @@ fn minimum_maximum_spread() {
 }
 
 /// CMYK samples are ink, so Maximum spreads paper white and Minimum spreads ink, as Photoshop
-/// does: Maximum r 1 removes a 1-px C 100% line on white, Minimum widens it to 3 px. Alpha keeps
-/// the usual polarity (Maximum grows opaque areas, Minimum grows transparent ones).
+/// does: Maximum r 1 removes a 1-px C 100% line on white, Minimum widens it to 3 px. Alpha goes the
+/// other way in every mode (Maximum shrinks opaque areas, Minimum grows them).
 #[test]
 fn minimum_maximum_treat_cmyk_as_ink() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
@@ -567,13 +584,13 @@ fn minimum_maximum_treat_cmyk_as_ink() {
             for x in 17..24 {
                 assert!(mx.pixel(x, 15)[0].abs() < 1e-6, "{depth:?} {preserve:?} Maximum C at x {x}: {:?}", mx.pixel(x, 15));
             }
-            assert!((mx.pixel(5, 5)[4] - 1.0).abs() < 1e-6, "{depth:?} {preserve:?} Maximum grows alpha");
+            assert!(mx.pixel(6, 5)[4].abs() < 1e-6, "{depth:?} {preserve:?} Maximum shrinks alpha");
             let mn = run(&s, &FilterParams::Minimum { radius: 1.0, preserve });
             for x in 17..24 {
                 let want = if (19..=21).contains(&x) { 1.0 } else { 0.0 };
                 assert!((mn.pixel(x, 15)[0] - want).abs() < 1e-6, "{depth:?} {preserve:?} Minimum C at x {x}: {:?}", mn.pixel(x, 15));
             }
-            assert!(mn.pixel(6, 5)[4].abs() < 1e-6, "{depth:?} {preserve:?} Minimum shrinks alpha");
+            assert!((mn.pixel(5, 5)[4] - 1.0).abs() < 1e-6, "{depth:?} {preserve:?} Minimum grows alpha");
         }
     }
 }

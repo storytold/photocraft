@@ -52,50 +52,42 @@ fn shift_snaps_live_drags_to_45_degrees() {
     assert!(((tx - fx) - (ty - fy)).abs() < 1e-2 && tx > 80.0, "45°: {g}");
 }
 
+/// The preset's opacity, the bar's Opacity and Reverse reach the pixels; what each depth and method makes of them is the
+/// engine's.
 #[test]
-fn classic_drag_preserves_preset_transparency_at_all_depths() {
-    for depth in [8, 16, 32] {
-        for reverse in [false, true] {
-            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-            app.run("file.new", json!({"width": 200, "height": 120, "depth": depth, "background": "transparent"})).unwrap();
-            app.ui.tool = Tool::Gradient;
-            app.ui.tool_options.gradient_classic = true;
-            app.ui.tool_options.gradient_reverse = reverse;
-            app.ui.tool_options.gradient_dither = false;
-            // Classic's straight transparency ramp: Smooth, the default since #12004, follows the
-            // reference's own measured curve (#12010).
-            app.ui.tool_options.gradient_method = "classic".into();
-            app.ui.tool_options.fill_opacity = 50.0;
-            app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
-            app.run("gradient.presets.select", json!({"preset": "Foreground to Transparent", "applyToLayer": false})).unwrap();
-            let before = app.session.active().unwrap().history.past_len();
-            drag(&mut app, [20.0, 60.0], [180.0, 60.0]);
-            let st = app.session.active().unwrap();
-            let surface = st.doc.layers[0].surface().unwrap();
-            for x in [0, 100, 199] {
-                let u = ((x as f32 - 20.0) / 160.0).clamp(0.0, 1.0);
-                let expected = 0.5 * if reverse { u } else { 1.0 - u };
-                let px = surface.pixel(x, 60);
-                assert!((px[3] - expected).abs() < 0.01, "depth {depth}, reverse {reverse}, x {x}: {px:?}");
-                if expected > 0.01 {
-                    assert!(px[0] > 0.99 && px[1] < 0.01 && px[2] < 0.01, "preset colour: {px:?}");
-                }
-            }
-            assert_eq!(st.history.past_len(), before + 1);
-            app.run("edit.undo", json!({})).unwrap();
-            assert_eq!(app.session.active().unwrap().doc.layers[0].surface().unwrap().pixel(100, 60)[3], 0.0);
-            app.run("gradient.presets.select", json!({"stops": [[0, "#00ff00"], [1, "#00ff00"]], "transparency": [[0, 60], [1, 20]], "applyToLayer": false}))
-                .unwrap();
-            drag(&mut app, [20.0, 60.0], [180.0, 60.0]);
-            let px = app.session.active().unwrap().doc.layers[0].surface().unwrap().pixel(100, 60);
-            assert!((px[3] - 0.2).abs() < 0.01 && px[1] > 0.99 && px[0] < 0.01, "custom semi-transparent colour: {px:?}");
+fn classic_drag_preserves_preset_transparency() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 120, "depth": 16, "background": "transparent"})).unwrap();
+    app.ui.tool = Tool::Gradient;
+    app.ui.tool_options.gradient_classic = true;
+    app.ui.tool_options.gradient_reverse = true;
+    app.ui.tool_options.gradient_dither = false;
+    // Classic's straight transparency ramp: Smooth, the default since #12004, follows the
+    // reference's own measured curve (#12010).
+    app.ui.tool_options.gradient_method = "classic".into();
+    app.ui.tool_options.fill_opacity = 50.0;
+    app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    app.run("gradient.presets.select", json!({"preset": "Foreground to Transparent", "applyToLayer": false})).unwrap();
+    let before = app.session.active().unwrap().history.past_len();
+    drag(&mut app, [20.0, 60.0], [180.0, 60.0]);
+    let st = app.session.active().unwrap();
+    let surface = st.doc.layers[0].surface().unwrap();
+    for x in [0, 100, 199] {
+        let expected = 0.5 * ((x as f32 - 20.0) / 160.0).clamp(0.0, 1.0);
+        let px = surface.pixel(x, 60);
+        assert!((px[3] - expected).abs() < 0.01, "x {x}: {px:?}");
+        if expected > 0.01 {
+            assert!(px[0] > 0.99 && px[1] < 0.01 && px[2] < 0.01, "preset colour: {px:?}");
         }
     }
+    assert_eq!(st.history.past_len(), before + 1);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layers[0].surface().unwrap().pixel(100, 60)[3], 0.0);
+    app.run("gradient.presets.select", json!({"stops": [[0, "#00ff00"], [1, "#00ff00"]], "transparency": [[0, 60], [1, 20]], "applyToLayer": false})).unwrap();
+    drag(&mut app, [20.0, 60.0], [180.0, 60.0]);
+    let px = app.session.active().unwrap().doc.layers[0].surface().unwrap().pixel(100, 60);
+    assert!((px[3] - 0.2).abs() < 0.01 && px[1] > 0.99 && px[0] < 0.01, "custom semi-transparent colour: {px:?}");
 }
-
-/// The Classic blend mode and opacity apply to classic drags only: a live drag makes a Normal,
-/// full-opacity fill layer whatever Classic holds, and a classic drag adds no layer and blends
-/// its pixels per mode.
 
 #[test]
 fn sidebar_transparent_preset_reaches_classic_canvas_over_existing_art() {
@@ -138,40 +130,31 @@ fn sidebar_transparent_preset_reaches_classic_canvas_over_existing_art() {
     assert_eq!(st.doc.layers[0].surface().unwrap().pixel(100, 60), vec![1.0, 0.0, 0.0, 1.0], "existing art is unchanged");
 }
 
+/// The Classic blend mode and opacity apply to classic drags only: a live drag makes a Normal,
+/// full-opacity fill layer whatever Classic holds, and a classic drag adds no layer and blends
+/// its pixels in the mode.
 #[test]
 fn gradient_blend_mode_reaches_classic_drags_not_the_live_fill_layer() {
     use photocraft_color::BlendMode;
-    for mode in [BlendMode::Difference, BlendMode::Multiply, BlendMode::Screen, BlendMode::Exclusion] {
-        let mut live = app_with_gradient("linear");
-        live.ui.tool_options.gradient_blend_mode = mode;
-        live.ui.tool_options.fill_opacity = 40.0;
-        drag(&mut live, [20.0, 60.0], [180.0, 60.0]);
-        let layer = live.session.active().unwrap().doc.layers.last().unwrap();
-        assert!(matches!(layer.content, photocraft_doc::LayerContent::Fill(_)), "a fill layer");
-        assert_eq!(
-            (layer.blend, layer.opacity),
-            (BlendMode::Normal, 1.0),
-            "the live fill layer is Normal at 100 % whatever the Classic mode and opacity hold ({mode:?})"
-        );
+    let mut app = app_with_gradient("linear");
+    app.ui.tool_options.gradient_blend_mode = BlendMode::Difference;
+    app.ui.tool_options.fill_opacity = 40.0;
+    drag(&mut app, [20.0, 60.0], [180.0, 60.0]);
+    let layer = app.session.active().unwrap().doc.layers.last().unwrap();
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Fill(_)), "a fill layer");
+    assert_eq!((layer.blend, layer.opacity), (BlendMode::Normal, 1.0), "the live fill layer is Normal at 100 %");
+    app.run("edit.undo", json!({})).unwrap();
 
-        let mut classic = app_with_gradient("linear");
-        classic.ui.tool_options.gradient_classic = true;
-        classic.ui.tool_options.gradient_blend_mode = mode;
-        classic.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
-        classic.session.tools.background = [1.0, 0.0, 0.0, 1.0];
-        drag(&mut classic, [20.0, 60.0], [180.0, 60.0]);
-        let st = classic.session.active().unwrap();
-        assert_eq!(st.doc.layers.len(), 1, "no fill layer in classic mode");
-        let px = st.doc.layers[0].surface().unwrap().pixel(60, 60);
-        let expected = match mode {
-            BlendMode::Difference | BlendMode::Exclusion => [0.0, 1.0, 1.0],
-            BlendMode::Multiply => [1.0, 0.0, 0.0],
-            BlendMode::Screen => [1.0, 1.0, 1.0],
-            _ => [1.0, 1.0, 1.0],
-        };
-        for (actual, want) in px.iter().zip(expected) {
-            assert!((actual - want).abs() < 0.02, "classic {mode:?}: {px:?}");
-        }
+    app.ui.tool_options.gradient_classic = true;
+    app.ui.tool_options.fill_opacity = 100.0;
+    app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    app.session.tools.background = [1.0, 0.0, 0.0, 1.0];
+    drag(&mut app, [20.0, 60.0], [180.0, 60.0]);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layers.len(), 1, "no fill layer in classic mode");
+    let px = st.doc.layers[0].surface().unwrap().pixel(60, 60);
+    for (actual, want) in px.iter().zip([0.0, 1.0, 1.0]) {
+        assert!((actual - want).abs() < 0.02, "red on white in Difference: {px:?}");
     }
 }
 

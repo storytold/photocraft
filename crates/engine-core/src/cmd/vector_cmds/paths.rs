@@ -1,3 +1,5 @@
+use crate::cmd::selection_cmds;
+
 use super::params::{color, f64p, layer_id, op_from, parse_path, path_json};
 use super::shape::{map_path, map_shape, transform_shape, with_shape};
 use super::{
@@ -6,6 +8,7 @@ use super::{
 };
 use crate::history_source;
 use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, lab8_source, table_color};
+use crate::transform_cmds::TRANSFORM_PATH;
 use photocraft_color::ColorMode;
 use photocraft_color::convert::CmykSpace;
 use photocraft_doc::ColorTable;
@@ -131,8 +134,9 @@ pub(super) fn paths_list(s: &Session) -> Result<Value> {
 
 /// The tools that override these shared commands' normal History labels with their own name:
 /// Freeform Pen (#12829), Line (#13244), Triangle (#13354), Ellipse (#13223), Polygon (#13300), and Custom Shape
-/// (#13461).
-const TOOL_HISTORY_NAMES: [&str; 6] = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool", "Custom Shape Tool"];
+/// (#13461); and a shape dropped from the Shapes panel, which the reference records as Make Shape from Path (#31961).
+const TOOL_HISTORY_NAMES: [&str; 7] =
+    ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool", "Polygon Tool", "Custom Shape Tool", "Make Shape from Path"];
 
 /// The names the Pen's per-click path edits record themselves under (#12890): the Work Path is written anchor by
 /// anchor, and each click is the step the reference application names. They belong to the Pen's drawing, like the
@@ -161,7 +165,7 @@ pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Re
         Some(v) => TOOL_HISTORY_NAMES.into_iter().chain(PEN_STEP_NAMES).find(|&n| v.as_str() == Some(n)).ok_or_else(|| {
             bad(
                 cmd,
-                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\" or a Pen step name: \
+                "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\", \"Polygon Tool\", \"Custom Shape Tool\", \"Make Shape from Path\" or a Pen step name: \
                      \"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\", \
                      \"Drag Direction Point\", \"Delete Anchor Point\", \"Add Anchor Point\"",
             )
@@ -208,14 +212,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
-                    // A symmetry path edited into one that gives no symmetry is no longer the active one,
-                    // whether or not its symmetry is in force: it has none to give.
-                    if q.symmetry.as_ref().is_some_and(|sym| sym.active)
-                        && !crate::symmetry_cmds::gives_symmetry(q)
-                        && let Some(sym) = q.symmetry.as_mut()
-                    {
-                        sym.active = false;
-                    }
+                    end_lost_symmetry(q);
                 }
                 None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
@@ -435,6 +432,45 @@ fn map_selected_points(path: &Path, anchors: &[[usize; 2]], map: &PathMap) -> Re
     Ok(out)
 }
 
+/// A symmetry path edited into one that gives no symmetry is no longer the active one, whether or not
+/// its symmetry is in force: it has none to give.
+fn end_lost_symmetry(named: &mut NamedPath) {
+    if named.symmetry.as_ref().is_some_and(|sym| sym.active)
+        && !crate::symmetry_cmds::gives_symmetry(named)
+        && let Some(sym) = named.symmetry.as_mut()
+    {
+        sym.active = false;
+    }
+}
+
+/// Whether every anchor and handle of `path` is finite and within f32's range.
+fn coords_within_f32(path: &Path) -> bool {
+    let limit = f64::from(f32::MAX);
+    path.subpaths
+        .iter()
+        .flat_map(|sub| &sub.knots)
+        .flat_map(|k| [k.anchor, k.in_ctrl, k.out_ctrl])
+        .all(|p| p.x.is_finite() && p.y.is_finite() && p.x.abs() <= limit && p.y.abs() <= limit)
+}
+
+/// The History step name of a `path.transform`: Edit › Transform's rotations of a whole path are
+/// named Rotate (#29734), and the shape tools' box round one component, named by its anchors, Transform Path (#34018).
+fn transform_step_name(p: &Value) -> Result<&'static str> {
+    let anchors = p.get("anchors").is_some_and(|v| !v.is_null());
+    match p.get("stepName") {
+        None | Some(Value::Null) if anchors => Ok("Transform Points"),
+        None | Some(Value::Null) => Ok(TRANSFORM_PATH),
+        Some(name) if name.as_str() == Some(TRANSFORM_PATH) => Ok(TRANSFORM_PATH),
+        Some(name) if name.as_str() == Some(crate::transform_cmds::ROTATE) && !anchors => Ok(crate::transform_cmds::ROTATE),
+        Some(_) => Err(bad("path.transform", "`stepName` must be \"Transform Path\", or \"Rotate\" without `anchors`")),
+    }
+}
+
+/// The `check_params` hook: a wrong `stepName` is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "path.transform" { transform_step_name(p).map(|_| ()) } else { Ok(()) }
+}
+
 pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.transform";
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work").to_owned();
@@ -509,10 +545,27 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 None => Ok(default),
             }
         };
+        // A translation is a distance on the path's own plane, which work and saved paths let reach f32's
+        // range: scaling a far-off path about its centre needs a shift beyond 1000000 (#34025). A layer's
+        // shape or vector mask keeps the limit of 1000000, as its coordinates do. The mapped work or saved
+        // path is checked before it is stored, below.
+        let translation = |key: &str| -> Result<f64> {
+            match p.get(key) {
+                Some(value) if layer_id.is_none() => value
+                    .as_f64()
+                    .filter(|n| n.is_finite() && n.abs() <= f64::from(f32::MAX))
+                    .ok_or_else(|| bad(CMD, format!("`{key}` must be a finite number representable as f32"))),
+                Some(value) => value
+                    .as_f64()
+                    .filter(|n| n.is_finite() && n.abs() <= 1_000_000.0)
+                    .ok_or_else(|| bad(CMD, format!("`{key}` must be a finite number with magnitude at most 1000000"))),
+                None => Ok(0.0),
+            }
+        };
         if !["translateX", "translateY", "scaleX", "scaleY", "angle"].iter().any(|key| p.get(*key).is_some()) {
             return Err(bad(CMD, "pass `matrix`, `quad`, a warp (`style`, `mesh` or `warp`) or translate/scale/angle parameters"));
         }
-        let (tx, ty) = (number("translateX", 0.0)?, number("translateY", 0.0)?);
+        let (tx, ty) = (translation("translateX")?, translation("translateY")?);
         let (sx, sy) = (number("scaleX", 1.0)?, number("scaleY", 1.0)?);
         let angle = number("angle", 0.0)?;
         // An explicit `layer` parameter determines both the transformed path and its pivot (#3062);
@@ -532,7 +585,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         PathMap::Projective(h) => json!({ "name": name, "homography": h.0 }),
         PathMap::Warp(_) => json!({ "name": name, "warp": true }),
     };
-    let label = if anchors.is_some() { "Transform Points" } else { "Transform Path" };
+    let label = transform_step_name(p)?;
     if !vector_mask
         && let Some(id) = layer_id
         && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)))
@@ -555,9 +608,13 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(out);
     }
+    // The painting symmetry taken from the path moves with it, as with `path.set`. A layer's path does
+    // not: `paint.transformSymmetry` moves that one.
+    let source = if is_work(Some(&name)) { "work" } else { name.as_str() };
+    let follows = layer_id.is_none() && crate::symmetry_cmds::follows_path(s, source);
     s.edit(label, |doc, _| {
         let path = path_mut(doc, &name, layer_id)?;
-        *path = match &anchors {
+        let mapped = match &anchors {
             Some(anchors) => map_selected_points(path, anchors, &map)?,
             None => match &map {
                 PathMap::Affine(a) => path.transform(a),
@@ -565,8 +622,24 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 PathMap::Warp(w) => map_path(path, None, Some(w))?,
             },
         };
+        // A work or saved path keeps coordinates that are finite and within f32's range, as `path.set` requires,
+        // so a far shift cannot leave one that a later edit refuses; the refusal leaves the path and History as
+        // they were. Only the coordinates are checked: a transform adds no knots, so a path that already has more
+        // than `path.set` takes (a traced selection, a type layer's outline) can still be moved.
+        if layer_id.is_none() && !coords_within_f32(&mapped) {
+            return Err(bad(CMD, "path coordinates must be finite and representable as f32"));
+        }
+        *path = mapped;
+        if layer_id.is_none()
+            && let Some(named) = doc.paths.iter_mut().find(|q| q.name == name)
+        {
+            end_lost_symmetry(named);
+        }
         Ok(())
     })?;
+    if follows {
+        crate::symmetry_cmds::follow_path_edit(s, source);
+    }
     Ok(out)
 }
 
@@ -622,13 +695,14 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
-    // could silently become zero (negative/string), or expand into an excessive blur.
+    // could silently become zero (string), or expand into an excessive blur.
     let feather = match p.get("feather") {
         None => 0.0,
         Some(v) => v
             .as_f64()
-            .filter(|n| n.is_finite() && (0.0..=1000.0).contains(n))
-            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number within 0..1000"))? as f32,
+            .filter(|n| n.is_finite() && *n <= 1000.0)
+            .ok_or_else(|| bad("path.toSelection", "`feather` must be a finite number, at most 1000"))?
+            .clamp(0.0, 250.0) as f32,
     };
     let aa = match p.get("antiAlias") {
         None => true,
@@ -640,21 +714,93 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(v)) if matches!(v.as_str(), "replace" | "add" | "subtract" | "intersect") => SelectionMode::parse(v),
         _ => return Err(bad("path.toSelection", "`mode` must be replace, add, subtract or intersect")),
     };
-    let area = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
-    let mut mask = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE).render(area);
-    if !aa {
-        for v in &mut mask {
-            *v = if *v >= 0.5 { 1.0 } else { 0.0 };
-        }
-    }
-    if feather > 0.0 {
-        mask = sel::feather(&mask, area.width() as usize, area.height() as usize, feather);
-    }
+    let (canvas, had_selection) = {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        (doc.bounds(), doc.selection.is_some())
+    };
+    let raster = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
+    // No mask is drawn, and no memory checked, when a path whose bounds miss the canvas is all there would be: it selects
+    // nothing by itself (#29268).
+    let alone = mode_beside(mode, had_selection) == SelectionMode::Replace;
+    let nothing_to_draw = alone && raster.pixel_bounds().is_some_and(|bounds| bounds.intersect(&canvas).is_empty());
+    let made = if nothing_to_draw { None } else { Some(PathMask::new(&raster, canvas, aa, feather)?) };
     let selected = s.edit("Make Selection", |doc, _| {
-        doc.selection = sel::combine(doc.selection.as_ref(), &mask, area, mode);
+        let mode = mode_beside(mode, doc.selection.is_some());
+        let alone = mode == SelectionMode::Replace;
+        // A path that covers no pixel of the canvas selects nothing by itself (#29268).
+        doc.selection = match &made {
+            Some(made) if !(alone && !made.on_canvas) => sel::try_combine_band(doc.selection.as_ref(), &made.coverage, made.area, mode)?,
+            Some(_) => None,
+            // No mask was drawn because the result was known to be nothing. A selection that has appeared since the command
+            // read it would need the mask, so the command stops rather than guess.
+            None if alone => None,
+            None => return Err(EngineError::Other("the selection changed while the path was made into a selection".into())),
+        };
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
+}
+
+/// The mode Make Selection combines with. With nothing selected there is nothing to combine with, so every mode selects the
+/// path (#29296).
+fn mode_beside(mode: SelectionMode, has_selection: bool) -> SelectionMode {
+    if has_selection { mode } else { SelectionMode::Replace }
+}
+
+/// A path drawn as a selection mask over `area`, which may reach past the canvas.
+struct PathMask {
+    coverage: Vec<f32>,
+    area: Rect,
+    /// Whether the path itself, without its feather, covers any of the canvas.
+    on_canvas: bool,
+}
+
+impl PathMask {
+    /// Draws `raster` over its own bounds and the feather's spread, up to the reach a lasso selection has past the canvas
+    /// (a lasso with a feather stays within the canvas, so this window can be several canvases). An inverted path has no
+    /// bounds and is drawn over the canvas. Refused, before anything is allocated, when [`ensure_mask_fits`] says so.
+    fn new(raster: &vector::Rasterizer, canvas: Rect, anti_alias: bool, feather: f32) -> Result<Self> {
+        let limit = selection_cmds::selection_limit(canvas);
+        let area = raster.pixel_bounds().map_or(canvas, |bounds| selection_cmds::feather_window(bounds, limit, feather));
+        ensure_mask_fits(area, canvas, feather)?;
+        let mut coverage = raster.render(area);
+        if !anti_alias {
+            coverage.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
+        }
+        let on_canvas = covers(&coverage, area, canvas);
+        if feather > 0.0 {
+            coverage = sel::feather(&coverage, area.width() as usize, area.height() as usize, feather);
+        }
+        Ok(Self { coverage, area, on_canvas })
+    }
+}
+
+/// Refuses a mask over `area` that takes more than the dense working memory budget on top of one over the `canvas`, which
+/// was never limited, and in the browser any mask that can't fit in memory.
+pub(super) fn ensure_mask_fits(area: Rect, canvas: Rect, feather: f32) -> Result<()> {
+    let per_pixel = mask_bytes_per_pixel(feather);
+    let bytes = |r: Rect| per_pixel.saturating_mul(u64::from(r.width())).saturating_mul(u64::from(r.height()));
+    let limit = crate::allocation::MAX_DENSE_BYTES.saturating_add(bytes(canvas));
+    crate::allocation::check_dense_within(area, per_pixel, limit, "Make Selection")?;
+    crate::memory_gate::ensure("make the selection", bytes(area))
+}
+
+/// Bytes a pixel of the mask takes at its peak: a feather also holds a pass and the result. Without one, the 8-bit
+/// selection built from the mask comes on top.
+fn mask_bytes_per_pixel(feather: f32) -> u64 {
+    let sample = size_of::<f32>() as u64;
+    if feather > 0.0 { 3 * sample } else { sample + 1 }
+}
+
+/// Whether the mask `coverage` over `area` selects any pixel of `canvas`.
+fn covers(coverage: &[f32], area: Rect, canvas: Rect) -> bool {
+    let shared = area.intersect(&canvas);
+    if shared.is_empty() {
+        return false;
+    }
+    let (left, right) = ((shared.x0 - area.x0) as usize, (shared.x1 - area.x0) as usize);
+    let rows = coverage.chunks_exact(area.width() as usize).skip((shared.y0 - area.y0) as usize).take(shared.height() as usize);
+    rows.flat_map(|row| &row[left..right]).any(|v| *v > 0.0)
 }
 
 /// `path.toSelection` with the combine mode fixed by the command (⌘⇧↩ adds, ⌘⌥↩ subtracts,
@@ -675,7 +821,7 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     let area = d.doc.bounds();
     let sel_surface = d.doc.selection.as_ref().ok_or_else(|| EngineError::Other("no selection".into()))?;
     let mask = sel::mask_from_surface(Some(sel_surface), area);
-    let path = vector::trace::trace_mask(&mask, area, 0.0, tol);
+    let path = vector::trace::trace_outline(&mask, area, 0.0, tol);
     let knots: usize = path.subpaths.iter().map(|s| s.knots.len()).sum();
     let subpaths = path.subpaths.len();
     s.edit("Make Work Path", |doc, _| {
