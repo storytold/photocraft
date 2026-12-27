@@ -51,6 +51,24 @@ fn slice_covers_only_what_the_mask_reveals() {
     assert_eq!(slice_rect(&s), Rect::new(50, 50, 100, 90));
 }
 
+/// 16- and 32-bit documents keep their masks at the document's depth; they are measured the same way.
+#[test]
+fn slice_covers_only_what_the_mask_reveals_at_16_and_32_bits() {
+    for depth in [16, 32] {
+        let (mut s, id) = session_with_layer();
+        s.execute(&format!("image.mode.bits{depth}"), json!({})).unwrap();
+        add_mask(&mut s, MASK_RECT);
+        let sample = s.active().unwrap().doc.layer(id).unwrap().mask.as_ref().unwrap().surface.format().sample;
+        assert_eq!(sample.bytes(), depth / 8, "the mask is {depth}-bit");
+        s.execute("layer.newLayerBasedSlice", json!({})).unwrap();
+        assert_eq!(slice_rect(&s), Rect::new(50, 50, 100, 90), "{depth}-bit");
+        // A soft (partly revealing) pixel leaves the whole layer, as at 8 bits.
+        mask_mut(&mut s, id, |m| m.surface.fill_rect(Rect::new(120, 60, 121, 61), &[0.5]));
+        s.execute("view.lockSlices", json!({"on": false})).unwrap();
+        assert_eq!(slice_rect(&s), Rect::new(50, 50, 150, 130), "{depth}-bit, soft pixel");
+    }
+}
+
 #[test]
 fn adding_and_deleting_the_mask_updates_the_slice_without_a_history_state() {
     let (mut s, _) = session_with_layer();

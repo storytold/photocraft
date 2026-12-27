@@ -102,10 +102,13 @@ fn measured_mask(l: &Layer) -> Option<&LayerMask> {
 /// as they are, and so does a mask tile whose scratch pixels can't be read. Tiles outside `bounds` are not read.
 fn masked(l: &Layer, bounds: Rect) -> Rect {
     let Some(m) = measured_mask(l).filter(|_| !bounds.is_empty()) else { return bounds };
-    let gray8 = m.surface.format() == photocraft_doc::PixelFormat::GRAY8;
+    let format = m.surface.format();
+    let (channels, sample) = (format.channels().max(1), format.sample);
     let ts = photocraft_geom::TILE_SIZE as usize;
     let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
     let mut take = |x: i32, y: i32| (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x.saturating_add(1)), y1.max(y.saturating_add(1)));
+    // One row of `r` (every channel), decoded once per row from the tile's bytes at any depth.
+    let mut row: Vec<f32> = Vec::new();
     for (c, tile) in m.surface.tiles() {
         let origin = c.rect();
         let r = origin.intersect(&bounds);
@@ -113,22 +116,19 @@ fn masked(l: &Layer, bounds: Rect) -> Rect {
         if r.is_empty() {
             continue;
         }
-        // 8-bit masks (the usual case) are read straight from the tile's bytes. An unreadable tile has no
-        // trustworthy pixels, so the bounds stay as they are.
-        let bytes = if gray8 {
-            match tile.try_bytes() {
-                Ok(b) => Some(b),
-                Err(_) => return bounds,
-            }
-        } else {
-            None
-        };
+        // An unreadable tile has no trustworthy pixels, so the bounds stay as they are.
+        let Ok(bytes) = tile.try_bytes() else { return bounds };
+        let width = usize::try_from(r.x1 - r.x0).unwrap_or(0);
+        row.resize(width.saturating_mul(channels), 0.0);
         for y in r.y0..r.y1 {
-            for x in r.x0..r.x1 {
-                let v = match &bytes {
-                    Some(b) => b.get((y - origin.y0) as usize * ts + (x - origin.x0) as usize).map_or(0.0, |&v| f32::from(v) / 255.0),
-                    None => m.surface.sample_channel(x, y, 0),
-                };
+            let local = usize::try_from(y - origin.y0).unwrap_or(0).saturating_mul(ts).saturating_add(usize::try_from(r.x0 - origin.x0).unwrap_or(0));
+            let start = local.saturating_mul(channels);
+            // A tile shorter than its rect has no trustworthy pixels either.
+            if start.saturating_add(row.len()).saturating_mul(sample.bytes()) > bytes.len() {
+                return bounds;
+            }
+            photocraft_color::read_samples(&bytes, sample, start, &mut row);
+            for (x, &v) in (r.x0..r.x1).zip(row.iter().step_by(channels)) {
                 if v >= 1.0 {
                     take(x, y);
                 } else if v > 0.0 {
@@ -166,6 +166,28 @@ fn unreadable(l: &Layer) -> bool {
     }
 }
 
+/// Whether a tile [`layer_bounds`] reads to measure `l` is unreadable now. [`unreadable`] reads the pixel bounds to
+/// pick the mask tiles it retries, so a pixel tile can fail for the first time there, before [`refits`] takes its
+/// generation snapshot; reading it again while measuring doesn't move the generation. Free while no tile in the process
+/// has failed.
+fn failed_meanwhile(l: &Layer) -> bool {
+    if !photocraft_raster::spill::any_failed() {
+        return false;
+    }
+    let sick = |s: &Surface, read: &dyn Fn(Rect) -> bool| s.tiles().any(|(c, t)| t.scratch_health().is_err() && read(c.rect()));
+    match &l.content {
+        LayerContent::Group(g) => g.artboard.is_none() && g.children.iter().filter(|c| c.visible).any(failed_meanwhile),
+        LayerContent::Adjustment(_) | LayerContent::Fill(_) => false,
+        _ => {
+            l.surface().is_some_and(|s| sick(s, &|_| true))
+                || measured_mask(l).is_some_and(|m| {
+                    let pixels = photocraft_doc::comps::position_bounds(l);
+                    sick(&m.surface, &|tile| !tile.intersect(&pixels).is_empty())
+                })
+        }
+    }
+}
+
 fn layer_slice_rect(doc: &Document, s: &Slice) -> Option<Rect> {
     let l = doc.layer(s.layer?)?;
     let b = layer_bounds(l);
@@ -180,9 +202,11 @@ fn refits(doc: &Document) -> (Vec<(u32, Option<Rect>)>, bool) {
     let mut changes: Vec<(u32, Option<Rect>)> = Vec::new();
     for sl in doc.slices.list.iter().filter(|sl| sl.origin == SliceOrigin::Layer) {
         // Asked first: it tries failed tiles again, and a recovery moves the read error generation.
-        let lost = sl.layer.and_then(|id| doc.layer(id)).is_some_and(unreadable);
+        let layer = sl.layer.and_then(|id| doc.layer(id));
+        let lost = layer.is_some_and(unreadable);
         let generation = photocraft_raster::spill::read_error_generation();
         let r = layer_slice_rect(doc, sl);
+        let lost = lost || layer.is_some_and(failed_meanwhile);
         // Measuring pixels or a mask the scratch disk can't give back (or failed to meanwhile) would shrink the slice to
         // placeholder zeros: keep the slice as it is until the pixels are readable again.
         if r.is_some() && (lost || photocraft_raster::spill::check_since(generation).is_err()) {

@@ -275,3 +275,55 @@ fn a_layer_slice_retries_skipped_tiles_and_ignores_an_unmeasured_mask() {
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A pixel tile that first fails while the re-fit picks which failed mask tiles to retry (it reads the pixel bounds
+/// for that) keeps the slice as it is: measuring it again reads placeholder zeros without a new failure to notice.
+#[test]
+fn a_pixel_tile_failing_while_mask_tiles_are_retried_keeps_the_slice() {
+    spill::use_test_volume_space();
+    let _scratch = crate::lock(&crate::PROCESS);
+    let dir = std::env::temp_dir().join(format!("photocraft-engine-slice-first-failure-{}", std::process::id()));
+    let mut session = Session::new();
+    session.execute("file.new", serde_json::json!({"width": 600, "height": 400})).unwrap();
+    session
+        .edit("Paint", |d, active| {
+            let mut layer = Layer::raster("art", d.pixel_format());
+            layer.surface_mut().unwrap().fill_rect(Rect::new(50, 50, 150, 130), &[1.0; 4]);
+            *active = Some(d.insert_above(None, layer));
+            Ok(())
+        })
+        .unwrap();
+    session.execute("select.rect", serde_json::json!({"x": 50, "y": 50, "width": 50, "height": 40})).unwrap();
+    session.execute("layer.layerMask.revealSelection", serde_json::json!({})).unwrap();
+    session.execute("layer.newLayerBasedSlice", serde_json::json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let layer = doc.layer(session.active().unwrap().active_layer().unwrap()).unwrap();
+    let pixels = layer.surface().unwrap().tiles().next().unwrap().1.clone();
+    let masked = layer.mask.as_ref().unwrap().surface.tiles().next().unwrap().1.clone();
+
+    spill::configure_for_tests(&dir, 1).unwrap();
+    spill::evict_all_for_tests();
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    let mut good = Vec::new();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    // The mask tile has failed already; the pixel tile hasn't been read since the damage.
+    assert!(masked.try_bytes().is_err());
+    assert!(pixels.scratch_health().is_ok());
+
+    let listed = session.execute("slice.list", serde_json::json!({})).unwrap();
+    let slice = listed["slices"].as_array().unwrap().iter().find(|s| s["origin"] == "layer").cloned();
+    assert_eq!(slice.map(|s| s["rect"].clone()), Some(serde_json::json!([50, 50, 50, 40])), "{listed}");
+    assert!(listed["warnings"].to_string().contains("out of date"), "{listed}");
+    assert!(pixels.scratch_health().is_err(), "the pixel tile was read");
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    drop((session, doc, pixels, masked, file));
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

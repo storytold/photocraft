@@ -242,6 +242,20 @@ fn slice_pick(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> Result<Sl
     Ok(SlicePick::Numbers(numbers))
 }
 
+/// Refuses an HTML table of more than [`MAX_HTML_TABLE_CELLS`] cells for the slices of `doc`. Only the exports that
+/// lay out the slices build one: `dir`, or `path` with `slices`.
+fn html_table_refusal(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> Result<()> {
+    let given = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+    if p.get("html").and_then(Value::as_bool).unwrap_or(false) && (given("dir") || (given("path") && p.get("slices").is_some())) {
+        let (xs, ys) = html_table_edges(slices::resolve(doc).into_iter().map(|r| r.rect));
+        let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
+        if cells > MAX_HTML_TABLE_CELLS {
+            return Err(bad(cmd, format!("HTML table of {cells} cells exceeds the {MAX_HTML_TABLE_CELLS}-cell limit")));
+        }
+    }
+    Ok(())
+}
+
 /// Export the whole image or the requested slices. Validate every selected image slice's
 /// scaled, clipped dimensions against the codec limit before writing the first slice.
 fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u8]) -> Result<()>, native_paths: bool) -> Result<Value> {
@@ -259,15 +273,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let pick = slice_pick(p, cmd, &checked)?;
     // So is the HTML table's size, which depends on the slices alone: an oversized one is refused
     // before the floating move is committed, so the refusal changes nothing.
-    let given = |k: &str| p.get(k).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
-    // (Only the exports that lay out the slices: `dir`, or `path` with `slices`.)
-    if p.get("html").and_then(Value::as_bool).unwrap_or(false) && (given("dir") || (given("path") && p.get("slices").is_some())) {
-        let (xs, ys) = html_table_edges(slices::resolve(&checked).into_iter().map(|r| r.rect));
-        let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
-        if cells > MAX_HTML_TABLE_CELLS {
-            return Err(bad(cmd, format!("HTML table of {cells} cells exceeds the {MAX_HTML_TABLE_CELLS}-cell limit")));
-        }
-    }
+    html_table_refusal(p, cmd, &checked)?;
     // A refused implicit profile read must also leave a directly called platform export's move floating.
     let working_profile = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
@@ -286,6 +292,9 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     // export reads them.
     let slices_current = crate::slice_cmds::refresh(s);
     let mut doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    // That re-fit can still move a slice (a scratch tile read back between the check above and here), so the table the
+    // export lays out is checked again before anything is written.
+    html_table_refusal(p, cmd, &doc)?;
     if let Some(profile) = working_profile {
         // Tag the post-move copy, never the open document.
         std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile.to_bytes());
