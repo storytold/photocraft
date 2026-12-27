@@ -1376,4 +1376,6 @@ pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
 #[cfg(test)]
+mod mezzotint_last_type_tests;
+#[cfg(test)]
 mod wind_scripted_values_tests;

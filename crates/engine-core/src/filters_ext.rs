@@ -587,6 +587,8 @@ const REMEMBERED: &[(&str, &[(&str, Remembered)])] = &[
     ("filter.pixelate.pointillize", &[("cellSize", Remembered::Int(5))]),
     // #32176: not the colours, which come from the current ones.
     ("filter.stylize.tiles", &[("count", Remembered::Int(10)), ("maxOffset", Remembered::Int(10)), ("fill", Remembered::Text("background"))]),
+    // #30880
+    ("filter.pixelate.mezzotint", &[("type", Remembered::Text("fineDots"))]),
 ];
 
 /// Fills in the values of [`REMEMBERED`] a call of filter `id` leaves out: each from the filter's last run, or the
