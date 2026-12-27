@@ -61,7 +61,8 @@ fn uniform_with_fewer_colours_than_a_cube_keeps_its_forced_black_and_white() {
 }
 
 /// Converts an image that is white on its left half and clear on its right with `params`, and gives the opaque colours of
-/// its table and the entries that a white and a clear pixel point to. The transparent entry must be the last one.
+/// its table and the entries that a white and a clear pixel are recorded on. The transparent entry must be the last one;
+/// a clear pixel is recorded on the first entry instead (a black transparent entry could not be told from it otherwise).
 fn half_clear(params: Value) -> (Vec<[u8; 3]>, [u8; 2]) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
@@ -87,7 +88,7 @@ fn the_transparent_entry_follows_the_colours() {
     let (colors, entries) = half_clear(json!({"palette": "web", "dither": "none"}));
     assert_eq!(colors.len(), 216);
     assert!(descends(&colors));
-    assert_eq!(entries, [0, 216], "white, then clear");
+    assert_eq!(entries, [0, 0], "white, then clear (recorded on the first entry)");
 }
 
 /// Not measured, so it stays as it was: the forced colours come first, and they count, as the transparent entry does.
@@ -97,7 +98,7 @@ fn uniform_keeps_its_table_on_an_image_with_clear_pixels() {
         let (table, entries) = half_clear(json!({"palette": "uniform", "colors": colors, "forced": forced, "dither": "none"}));
         assert_eq!(table, former_order(forced, quantize::uniform_palette(side * side * side)), "{colors} colours, forced {forced}");
         let white = table.iter().position(|c| *c == [255; 3]).unwrap();
-        assert_eq!(entries.map(usize::from), [white, table.len()], "{colors} colours, forced {forced}: white, then clear");
+        assert_eq!(entries.map(usize::from), [white, 0], "{colors} colours, forced {forced}: white, then clear (recorded on the first entry)");
     }
 }
 

@@ -372,11 +372,13 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         color_table: d.color_table.clone(),
         // Only while they hold for the layer saved here (and the document is Indexed Color): on
         // open, identical tiles load as one, so loaded pixels can't show a change made since.
-        color_indices: d
-            .color_indices
-            .as_ref()
-            .filter(|c| d.color_table.is_some() && d.layer(c.layer).and_then(Layer::surface).is_some_and(|p| c.holds(c.layer, p)))
-            .map(|c| ColorIndicesM { layer: c.layer.0, indices: surface_m(&c.indices, sink) }),
+        // Indices that no longer hold are saved as the marker of lost indices, so a reopened
+        // document knows its pixels' origin is lost, as the open one does.
+        color_indices: d.color_indices.as_ref().filter(|_| d.color_table.is_some()).and_then(|c| {
+            let pixels = d.layer(c.layer).and_then(Layer::surface)?;
+            let indices = if c.holds(c.layer, pixels) { surface_m(&c.indices, sink) } else { surface_m(&ColorIndices::unknown(c.layer).indices, sink) };
+            Some(ColorIndicesM { layer: c.layer.0, indices })
+        }),
         duotone: d.duotone.clone(),
         variables: d.variables.clone(),
         timeline: d.timeline.clone(),

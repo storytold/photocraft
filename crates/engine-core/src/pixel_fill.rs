@@ -592,6 +592,15 @@ fn alpha_paint_tile(
     }
 }
 
+/// The entries of `table` an opaque pixel may take: all but the transparent one, whose stored colour is
+/// not a paint colour. A table with no other entry gives what it has.
+pub fn paint_colors(table: &photocraft_doc::ColorTable) -> std::borrow::Cow<'_, [[u8; 3]]> {
+    match table.transparent.map(usize::from) {
+        Some(t) if table.colors.len() > 1 => table.colors.iter().enumerate().filter_map(|(i, c)| (i != t).then_some(*c)).collect(),
+        _ => table.colors.as_slice().into(),
+    }
+}
+
 /// One colour at 100 % in Normal mode over an 8-bit Lab target, whose covered pixels store it by a rule of their own
 /// (#28550). Partial opacity and the other modes were not measured.
 pub fn lab8_source(surf: &Surface, source: &Source, mode: BlendMode, opacity: f32) -> Option<Source<'static>> {
@@ -610,7 +619,7 @@ pub fn lab8_source(surf: &Surface, source: &Source, mode: BlendMode, opacity: f3
 /// and the per-pixel table step maps what a partly transparent colour blends to.
 pub fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
     let mut px = [[c[0], c[1], c[2], 1.0]];
-    photocraft_algo::quantize::quantize(&mut px, 1, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
+    photocraft_algo::quantize::quantize(&mut px, 1, &paint_colors(table), photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
     let [[r, g, b, _]] = px;
     [r, g, b, c[3]]
 }
@@ -618,12 +627,14 @@ pub fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] 
 /// Map the pixels of `r` that differ from `pre` to their nearest entry of `table`, with no dither,
 /// so a fill in an Indexed Color document never leaves the colour table. One tile at a time. With
 /// `keep_alpha` (Preserve Transparency, locked transparency) each pixel keeps its alpha and only its
-/// colour snaps, as if opaque; otherwise the table's transparent entry may take a mostly clear pixel.
+/// colour snaps, as if opaque; otherwise a mostly clear pixel turns clear when the table has a transparent
+/// entry. An opaque pixel never takes that entry's colour (see [`paint_colors`]).
 pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, surf: &mut Surface, r: Rect, keep_alpha: bool) {
     use photocraft_algo::quantize::{Dither, quantize};
     if table.colors.is_empty() {
         return;
     }
+    let colors = paint_colors(table);
     let fmt = surf.format();
     let n = fmt.channels();
     let mut enc = [0.0f32; 8];
@@ -645,7 +656,7 @@ pub fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surface, su
         }
         let w = px.len();
         let alphas: Vec<f32> = if keep_alpha { px.iter_mut().map(|c| std::mem::replace(&mut c[3], 1.0)).collect() } else { Vec::new() };
-        quantize(&mut px, w, &table.colors, Dither::None, 0.0, table.transparent.map(usize::from));
+        quantize(&mut px, w, &colors, Dither::None, 0.0, table.transparent.map(usize::from));
         if keep_alpha {
             px.iter_mut().zip(&alphas).for_each(|(c, a)| c[3] = *a);
         }
