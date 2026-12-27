@@ -311,61 +311,33 @@ fn a_played_range_step_is_judged_by_the_active_layer() {
     assert!(warp_of(doc, free).is_some() && warp_of(doc, locked).is_none());
 }
 
-/// #32434: an inserted Warp Text menu item shows the alert too while a selection floats, where the engine refuses first.
+/// #32434: a step on the text being edited previews and applies on its locked layer whichever way it names it.
 #[test]
-fn a_played_menu_item_shows_the_alert_while_a_selection_floats() {
+fn a_played_step_on_the_edited_text_previews_and_applies() {
     use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
-    let mut app = app_with_type();
-    let text = app.session.active().unwrap().active_layer.unwrap();
-    app.run("layer.lockLayers", json!({"position": true})).unwrap();
-    app.run("layer.new.layer", json!({})).unwrap();
-    let painted = app.session.active().unwrap().active_layer.unwrap();
-    app.session
-        .edit("paint", |doc, _| {
-            doc.layer_mut(painted).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
-    app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-    app.run("select.float", json!({"dx": 5, "dy": 0})).unwrap();
-    app.session.restore_layer_selection(Some(text), &[text], Some(text)).unwrap();
-    assert!(app.session.active().unwrap().floating.is_some(), "selecting the type layer keeps the piece");
-    let item = ActionStep::new(photocraft_engine::atn_cmds::MENU_ITEM, json!({"id": "type.warpText", "eventKind": "name"}));
-    app.session.actions_mut().list.push(Action::new("Item", vec![item])).unwrap();
-    let _ = app.run("actions.play", json!({"action": "Item"}));
-    let open: Vec<_> = app.framework.dialogs.open_dialogs();
-    let message = open.first().and_then(|dialog| dialog.fields.as_ref()?.get("message")?.as_str().map(str::to_owned));
-    assert!(message.expect("the alert").contains("locked"));
-    assert!(app.session.active().unwrap().floating.is_some());
-}
-
-/// #32434: a step on the text being edited previews on its locked layer whichever way it names it, and belongs to that
-/// edit, so cancelling the edit takes the warp back.
-#[test]
-fn a_played_step_on_the_edited_text_previews_and_stays_in_the_edit() {
-    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
-    let mut app = app_with_type();
-    let layer = app.session.active().unwrap().active_layer.unwrap();
-    app.run("layer.lockLayers", json!({"position": true})).unwrap();
-    let doc = app.session.active().unwrap().doc.clone();
-    for target in [json!({"range": [0, 1]}), json!({"layers": [layer.0]}), json!({"layer": layer.0})] {
+    for by in ["range", "layers", "layer"] {
+        let mut app = app_with_type();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.lockLayers", json!({"position": true})).unwrap();
+        let doc = app.session.active().unwrap().doc.clone();
         let mut step = flag();
-        step.as_object_mut().unwrap().extend(target.as_object().unwrap().clone());
+        step[by] = match by {
+            "range" => json!([0, 1]),
+            "layers" => json!([layer.0]),
+            _ => json!(layer.0),
+        };
         let shown = crate::filter_dialog::preview_document(&doc, Some(layer), "type.warpText", &step, 1).expect("a preview");
-        assert!(warp_of(&shown, layer).is_some(), "{target}");
+        assert!(warp_of(&shown, layer).is_some(), "{by}");
 
-        let name = target.to_string();
-        let mut action = Action::new(&name, vec![ActionStep::new("type.warpText", step)]);
+        let mut action = Action::new("Edited", vec![ActionStep::new("type.warpText", step)]);
         action.dialogs.insert(0);
         app.session.actions_mut().list.push(action).unwrap();
         let ctx = app.ctx().clone();
         crate::type_tool::edit_active(&mut app, &ctx).unwrap();
-        app.run("actions.play", json!({"action": name})).unwrap();
+        app.run("actions.play", json!({"action": "Edited"})).unwrap();
         let id = app.framework.dialogs.stack().top().expect("the step's editor");
         confirm(&mut app, id);
-        assert!(warp(&app).is_some(), "{target}");
-        crate::type_tool::cancel(&mut app);
-        assert_eq!(warp(&app), None, "{target}");
+        assert!(warp(&app).is_some(), "{by}");
     }
 }
 

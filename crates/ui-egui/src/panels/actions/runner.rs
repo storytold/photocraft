@@ -172,7 +172,6 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
     }
     let defaults = json!({});
     authorize_owned(app, command, &defaults, app.session.authorize, app.automation_input)?;
-    crate::filter_dialog::refuse_recorded_warp_text(app, command, &defaults)?;
     app.session.precheck(command, &defaults).map_err(|error| error.to_string())?;
     let receiver = app.session.active().and_then(|st| st.active_layer);
     let doc = app.session.active().map(|st| st.doc.id);

@@ -365,3 +365,29 @@ fn warp_text_record_again_is_judged_by_the_steps_own_layer() {
     confirm(&mut h, editor).unwrap();
     assert_eq!(step(&h)["bend"].as_f64(), Some(30.0));
 }
+
+/// #32434: the engine refuses first while a selection floats, and Record Again still shows the alert.
+#[test]
+fn warp_text_record_again_shows_the_alert_while_a_selection_floats() {
+    let mut h = harness("type.warpText", json!({"style": "arc", "bend": 10}));
+    let app = h.state_mut();
+    let painted = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.create", json!({"x": 1, "y": 5, "text": "A", "size": 4})).unwrap();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    app.run("layer.select", json!({"layer": painted.0})).unwrap();
+    app.session
+        .edit("paint", |doc, _| {
+            doc.layer_mut(painted).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 6), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.run("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 3})).unwrap();
+    app.run("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+    app.session.restore_layer_selection(Some(text), &[text], Some(text)).unwrap();
+    assert!(app.session.active().unwrap().floating.is_some(), "selecting the type layer keeps the piece");
+
+    let alert = open(&mut h);
+    assert_eq!(number(&h, alert, "bend"), None, "the alert, not the editor");
+    assert!(h.state().session.active().unwrap().floating.is_some());
+}

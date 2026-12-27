@@ -1689,16 +1689,8 @@ fn open_as(
             for key in WARP_TARGETS {
                 fields.remove(key);
             }
-            // A step on the text being edited stays part of that edit, so cancelling the edit takes it back too.
-            let active = app.session.active().and_then(|st| st.active_layer);
-            let on_edited = app.session.edited_text_layer.is_some_and(|edited| match (own.get("layer"), own.get("layers")) {
-                (Some(layer), _) => *layer == json!(edited.0),
-                (None, Some(layers)) => *layers == json!([edited.0]),
-                (None, None) => active == Some(edited),
-            });
-            if !on_edited {
-                fields.remove("coalesce");
-            }
+            // The action records its own history state, also while the text is being edited.
+            fields.remove("coalesce");
             overlay(&params, &own, &mut fields);
         }
     }
