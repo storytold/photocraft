@@ -505,6 +505,9 @@ impl PhotocraftApp {
         if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r.map_err(EngineError::Other);
         }
+        if let Some(r) = crate::distort_ui::intercept(self, id) {
+            return r.map_err(EngineError::Other);
+        }
         if let Some(r) = crate::crop_ui::intercept(self, id) {
             return r.map_err(EngineError::Other);
         }

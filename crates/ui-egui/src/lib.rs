@@ -1943,3 +1943,6 @@ mod view_pixel_aspect_label_tests;
 
 #[cfg(test)]
 mod guide_layout_preset_memory_tests;
+
+#[cfg(test)]
+mod warp_session_undo_tests;
