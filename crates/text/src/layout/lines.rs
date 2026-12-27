@@ -1052,7 +1052,9 @@ impl Para<'_> {
         if let Some((exact, px)) = unjustified {
             // The line was broken on its exact advances: where rounding each spacing outgrows the
             // width it was wrapped to, round pen positions so it ends at its exact extent.
-            if LineSpan::new(&slots, &kern_px, &hangs).width > self.justify_avail(f) + 1e-3 {
+            // What a mark takes up changed with the spacing, so the room is measured with its new hang.
+            let rounded = LineFrame { hang: self.punctuation_hang(line, f, &slots, &kern_px, &hangs), ..*f };
+            if LineSpan::new(&slots, &kern_px, &hangs).width > self.justify_avail(&rounded) + 1e-3 {
                 kern_px.clone_from(&exact);
                 self.whole_pixel_spacing(&slots, &mut kern_px, px, Rounding::Positions);
                 // Rounding the pen after the marker would take its width off the item's indent.
