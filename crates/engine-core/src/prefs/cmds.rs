@@ -47,6 +47,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.vectorMask.replace",
     "smartObject.editContents.hint",
     "layer.smartObjects.convertToLayers.smartFilters",
+    "layer.smartFilter.blendingOptions.filtersAbove",
     "findReplaceHidden",
     "findReplaceLocked",
     "findReplaceEnd",
