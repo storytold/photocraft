@@ -283,7 +283,8 @@ fn texture_at_scaled_is_the_bilinear_of_the_wrapped_texels() {
 }
 
 /// An ordinary stroke is blended without the general loop's tests per pixel. With everything selected it takes that
-/// loop, and must paint the same pixels.
+/// loop, and must paint the same pixels. The count of tiles that took the short loop shows which loop ran: some
+/// without a selection, none with one, and none for wet edges, which always keep the general loop.
 #[test]
 fn an_ordinary_stroke_matches_the_general_loop() {
     let area = Rect::new(-70, -70, 130, 130);
@@ -299,8 +300,17 @@ fn an_ordinary_stroke_matches_the_general_loop() {
             before.fill_rect(Rect::new(0, 0, 40, 130), &[0.1, 0.9, 0.4, 0.5]);
             before.fill_rect(Rect::new(40, 0, 130, 130), &[0.7, 0.2, 0.9, 1.0]);
             let (mut plain, mut general) = (before.clone(), before.clone());
-            render_stroke(&mut plain, &brush, &points, None, false, 1.0);
-            render_stroke(&mut general, &brush, &points, Some(&selection), false, 1.0);
+            let short_tiles = |target: &mut Surface, selection: Option<&Surface>| {
+                let pre = target.clone();
+                let mut renderer = StrokeRenderer::new(&brush, Some(target.format()), 1.0);
+                renderer.push(&points);
+                renderer.finish();
+                renderer.composite(&pre, target, selection, false, true);
+                renderer.regions.1.load(std::sync::atomic::Ordering::Relaxed)
+            };
+            let (plain_tiles, general_tiles) = (short_tiles(&mut plain, None), short_tiles(&mut general, Some(&selection)));
+            assert_eq!(plain_tiles > 0, !wet_edges, "{format:?}, wet {wet_edges}: the short loop is taken unless wet edges keep the general one");
+            assert_eq!(general_tiles, 0, "{format:?}: a selection keeps the general loop");
             assert!(plain.read_region(area) != before.read_region(area), "the stroke painted");
             assert!(plain.read_region(area) == general.read_region(area), "{format:?}, aliased {aliased}, wet {wet_edges}, opacity {opacity}: the same pixels");
         }

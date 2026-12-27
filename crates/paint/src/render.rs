@@ -1316,8 +1316,10 @@ fn admit(clip: Option<Rect>, area_left: &mut u64, refused: &mut bool, rect: Rect
 /// The tile buffers [`StrokeRenderer::composite`] works in, kept from one composite to the next:
 /// a small stroke's few tiles reuse theirs instead of growing and trimming the heap every frame
 /// (that cost a 50 px stroke a third of its time). A clone starts with none.
+///
+/// In tests it also counts the tiles that took the short loop ([`StrokeRenderer::composite_plain_tile`]).
 #[derive(Debug, Default)]
-struct RegionPool(Vec<Vec<f32>>);
+struct RegionPool(Vec<Vec<f32>>, #[cfg(test)] std::sync::atomic::AtomicUsize);
 
 impl Clone for RegionPool {
     fn clone(&self) -> Self {
@@ -1900,6 +1902,8 @@ impl StrokeRenderer {
         if tr.is_empty() {
             return;
         }
+        #[cfg(test)]
+        self.regions.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let opacity = self.ctx.brush.opacity.clamp(0.0, 1.0);
         pre.read_region_into(tr, region);
         for (row, y) in region.chunks_exact_mut(tr.width() as usize * 4).zip(tr.y0..) {
