@@ -1489,6 +1489,11 @@ fn record_again_on_an_equalize_step_stores_the_new_choice() {
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
     add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": true }))]));
     let stored = |app: &PhotocraftApp| app.session.actions().list.actions()[0].steps[0].params["selectedAreaOnly"].clone();
+    // The dialog's remembered choice starts on Selected Area Only, so an Entire Image OK that forgets to remember shows.
+    let used = crate::equalize_ui::open(&mut app).value();
+    set_field(&mut app, used, "selectedAreaOnly", json!("selected")).unwrap();
+    answer_ok(&mut app, used).unwrap();
+    let mut remembered = "selected";
     for (ok, choice, expected) in [(false, "entire", true), (true, "entire", false), (true, "selected", true)] {
         let recorded = if stored(&app) == true { "selected" } else { "entire" };
         let revision = app.session.active().unwrap().revision;
@@ -1499,9 +1504,39 @@ fn record_again_on_an_equalize_step_stores_the_new_choice() {
         assert_eq!(stored(&app), expected);
         assert_eq!(app.session.active().unwrap().revision != revision, ok, "only OK runs Equalize");
         assert!(app.held_record_again.is_none(), "the editor holds no step any more");
+        // Only an OK changes the choice the dialog opens on, whichever choice it was.
+        if ok {
+            remembered = choice;
+        }
+        let id = crate::equalize_ui::open(&mut app).value();
+        assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], remembered, "the dialog opens on the choice Record Again ran");
+        answer_cancel(&mut app, id).unwrap();
     }
-    let id = crate::equalize_ui::open(&mut app).value();
-    assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], "selected", "the dialog opens on the choice Record Again ran");
+}
+
+/// The editor asks only for the scope, so Record Again's OK keeps the layer a step names and equalizes that layer.
+#[test]
+fn record_again_on_an_equalize_step_keeps_its_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({"name": "A"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 8, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+    let a = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({"name": "B"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
+    add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({"selectedAreaOnly": true, "layer": "A"}))]));
+    let before = app.session.active().unwrap().doc.layer(a).unwrap().surface().unwrap().pixel(1, 1)[0];
+    let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+    set_field(&mut app, id, "selectedAreaOnly", json!("entire")).unwrap();
+    answer_ok(&mut app, id).unwrap();
+    let params = app.session.actions().list.actions()[0].steps[0].params.clone();
+    assert_eq!(params["layer"], "A", "the step still names its layer");
+    assert_eq!(params["selectedAreaOnly"], false);
+    let after = app.session.active().unwrap().doc.layer(a).unwrap().surface().unwrap().pixel(1, 1)[0];
+    assert!(after != before, "the named layer was equalized, not the active one");
 }
 
 /// Without a selection Record Again shows the command's plain form: OK unchanged keeps the recorded setting (#30381).
