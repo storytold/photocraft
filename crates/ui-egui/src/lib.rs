@@ -1029,6 +1029,8 @@ mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
 #[cfg(test)]
+mod custom_pixel_aspect_list_tests;
+#[cfg(test)]
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
@@ -1047,9 +1049,17 @@ mod exposure_refusal_translation_tests;
 #[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
+mod filter_dialogs_follow_scripts_tests;
+#[cfg(test)]
 mod filter_other_menu_order_tests;
 #[cfg(test)]
+mod filter_slider_scales_tests;
+#[cfg(test)]
+mod gaussian_blur_radius_rounding_tests;
+#[cfg(test)]
 mod global_light_refusal_translation_tests;
+#[cfg(test)]
+mod guide_color_picker_title_tests;
 #[cfg(test)]
 mod layer_content_options_enable_tests;
 #[cfg(test)]
@@ -1057,11 +1067,15 @@ mod layer_harmonize_enable_tests;
 #[cfg(test)]
 mod layer_style_submenu_separator_tests;
 #[cfg(test)]
+mod load_selection_operation_labels_tests;
+#[cfg(test)]
 mod magic_eraser_options_fields_tests;
 #[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod menu_new_adjustment_layer_tests;
+#[cfg(test)]
+mod motion_blur_angle_fold_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
@@ -1076,6 +1090,8 @@ mod patch_click_deselects_tests;
 mod patch_rasterize_prompt_tests;
 #[cfg(test)]
 mod patch_shift_constrain_tests;
+#[cfg(test)]
+mod path_blur_row_name_tests;
 #[cfg(test)]
 mod paths_scroll_tests;
 #[cfg(test)]
@@ -1414,6 +1430,8 @@ mod free_transform_video_layer_tests;
 #[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
+mod notice_auto_hide_tests;
+#[cfg(test)]
 mod notice_text_tests;
 #[cfg(test)]
 mod transform_reference_checkbox_tests;
@@ -1672,6 +1690,9 @@ mod single_line_marquee_move_tests;
 mod guide_cursor_tests;
 
 #[cfg(test)]
+mod guide_flip_selection_tests;
+
+#[cfg(test)]
 mod guide_lock_deselect_tests;
 
 #[cfg(test)]
@@ -1925,7 +1946,13 @@ mod view_pixel_aspect_correction_state_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod lens_blur_shape_menu_tests;
+
+#[cfg(test)]
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
 mod view_pixel_aspect_label_tests;
+
+#[cfg(test)]
+mod guide_layout_preset_memory_tests;
