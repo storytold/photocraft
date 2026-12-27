@@ -148,7 +148,7 @@ fn confirm_open_entry(f: &mut Fixture, app: &App, id: DialogId, typed: &str) -> 
 /// nothing is made. The same dialog confirms once the entry is a number.
 #[test]
 fn confirm_refuses_an_open_entry_that_is_not_a_number() {
-    for typed in ["abc", "a", "a1"] {
+    for typed in ["abc", "a", "a1", "0.5", "12.5", "0.5%"] {
         let (mut f, app, id) = rig(COMMA);
         let history = app.borrow().session.active().unwrap().history.entries().len();
         let error = confirm_open_entry(&mut f, &app, id, typed).unwrap_err();
@@ -182,4 +182,14 @@ fn a_value_set_over_an_open_entry_that_is_not_a_number_lifts_the_refusal() {
     app.borrow_mut().framework.dialogs.set_json_field(&ctx, id, WIDTH, json!(40.0)).unwrap();
     f.settle();
     crate::dialogs::confirm(&mut app.borrow_mut(), &ctx, id).expect("the set value confirms");
+}
+
+/// The region's own mark is a number, so an open entry with it confirms; a point is no mark of a decimal-comma region.
+#[test]
+fn confirm_takes_an_open_entry_with_the_regions_own_mark() {
+    for (region, typed) in [(COMMA, "12,5"), ("en-US", "12.5")] {
+        let (mut f, app, id) = rig(region);
+        confirm_open_entry(&mut f, &app, id, typed).unwrap_or_else(|error| panic!("{region} {typed:?}: {error}"));
+        assert_eq!(width(&app, id), None, "{region} {typed:?}: the dialog closed");
+    }
 }

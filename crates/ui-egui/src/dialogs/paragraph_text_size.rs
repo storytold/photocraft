@@ -126,11 +126,13 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
     if let Some(next) = next.filter(|v| v.is_finite()) {
         fields.set(key, FieldValue::Number(next));
     }
-    // An entry read as no number stays open until the field commits, cancels, corrects or has its value set: any event
-    // of a pass that did not read it so ends the record, and so does the end of the edit.
+    // An entry that is no number stays open until the field commits, cancels, corrects or has its value set: any event
+    // of a pass that did not read it so ends the record, and so does the end of the edit. Under a decimal comma a point
+    // is the wrong mark, and the field leaves such an entry unapplied until it commits, so it never reaches the codec's
+    // fallback above: the pass that types or pastes the point opens the record instead.
+    let wrong_mark = comma && holds_focus(ui, &shown.edit.response) && typed_point(ui);
     let ended = shown.edit.events.iter().any(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }));
-    let open = unread.load(Ordering::Relaxed) && !ended;
-    if open {
+    if (unread.load(Ordering::Relaxed) || wrong_mark) && !ended {
         fields.set(unreadable_key(key), FieldValue::Bool(true));
     } else if ended || shown.edit.events.iter().next().is_some() {
         fields.remove(&unreadable_key(key));
@@ -144,6 +146,23 @@ fn size_field(ui: &mut egui::Ui, fields: &mut DialogFields, cx: &mut CustomConte
         ui.data_mut(|data| data.insert_temp(alert_id(), Some(EntryAlert { range, invalid, env })));
     }
     shown.edit.response
+}
+
+/// Whether the widget with the keyboard focus sits inside the field `response` stands for (its text part has an id of
+/// its own, and may stick out of the field's rectangle by half a pixel).
+fn holds_focus(ui: &egui::Ui, response: &egui::Response) -> bool {
+    let ctx = ui.ctx();
+    ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)).is_some_and(|focused| response.rect.contains(focused.rect.center()))
+}
+
+/// Whether text with a point in it was typed, pasted or composed into the focused field in this pass.
+fn typed_point(ui: &egui::Ui) -> bool {
+    ui.input(|input| {
+        input.events.iter().any(|event| match event {
+            egui::Event::Text(text) | egui::Event::Paste(text) | egui::Event::Ime(egui::ImeEvent::Commit(text)) => text.contains('.'),
+            _ => false,
+        })
+    })
 }
 
 /// An entry a size field did not take as typed, until [`take_alert`] words it.
@@ -171,8 +190,8 @@ fn unreadable_key(key: &str) -> String {
     format!("{key}NotANumber")
 }
 
-/// The held OK's check: OK waits while a size field holds an entry that is no number, as it does for text the form cannot
-/// read at all. Enter and a click on OK commit the entry first, so they show the alert instead.
+/// The held OK's check: OK waits while a size field holds an entry that is no number (text with no reading, or a point
+/// under a decimal comma), as it does for text the form cannot read at all. Enter and a click on OK commit the entry first, so they show the alert instead.
 pub(crate) fn check(_app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     if result.fields.bool(&unreadable_key(WIDTH)) == Some(true) {
         return Err(Label::from(tl!("Width is not a number. Enter a number from 0 to 300000 px.")));
