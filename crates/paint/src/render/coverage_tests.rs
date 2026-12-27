@@ -290,9 +290,11 @@ fn an_ordinary_stroke_matches_the_general_loop() {
     let mut selection = Surface::new(PixelFormat::GRAY8);
     selection.fill_rect(area, &[1.0]);
     let points = [StrokePoint::new(-20.3, 10.7, 1.0), StrokePoint::new(60.0, 44.0, 1.0)];
-    for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
-        for (aliased, opacity) in [(false, 0.6), (false, 1.0), (true, 0.6), (true, 1.0)] {
-            let brush = BrushSettings { size: 50.0, hardness: 0.2, opacity, seed: 7, color: [0.8, 0.3, 0.1, 1.0], aliased, ..Default::default() };
+    let lab = |sample| PixelFormat::new(ColorMode::Lab, sample, true);
+    for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, lab(SampleType::U8), lab(SampleType::U16)] {
+        for (aliased, wet_edges, opacity) in [(false, false, 0.6), (false, false, 1.0), (true, false, 0.6), (true, false, 1.0), (false, true, 0.6)] {
+            let color = [0.8, 0.3, 0.1, 1.0];
+            let brush = BrushSettings { size: 50.0, hardness: 0.2, opacity, seed: 7, color, aliased, wet_edges, ..Default::default() };
             let mut before = Surface::new(format);
             before.fill_rect(Rect::new(0, 0, 40, 130), &[0.1, 0.9, 0.4, 0.5]);
             before.fill_rect(Rect::new(40, 0, 130, 130), &[0.7, 0.2, 0.9, 1.0]);
@@ -300,7 +302,7 @@ fn an_ordinary_stroke_matches_the_general_loop() {
             render_stroke(&mut plain, &brush, &points, None, false, 1.0);
             render_stroke(&mut general, &brush, &points, Some(&selection), false, 1.0);
             assert!(plain.read_region(area) != before.read_region(area), "the stroke painted");
-            assert!(plain.read_region(area) == general.read_region(area), "{format:?}, aliased {aliased}, opacity {opacity}: the same pixels");
+            assert!(plain.read_region(area) == general.read_region(area), "{format:?}, aliased {aliased}, wet {wet_edges}, opacity {opacity}: the same pixels");
         }
     }
 }

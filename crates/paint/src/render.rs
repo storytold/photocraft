@@ -2514,8 +2514,8 @@ impl GeneralTip<'_> {
         }
     }
 
-    /// The pixels from `first` on of a [`row`](Self::row) of a plain sampled tip, the same bits for finite samples: where
-    /// the pixels lie in the tip first, several at a time, then their samples.
+    /// The pixels from `first` on of a [`row`](Self::row) of a plain sampled tip, the same bits (but 0 for a NaN): where the
+    /// pixels lie in the tip first, several at a time, then their samples.
     fn sampled_row(self, m: &Mips, dy: f32, first: usize, row: &mut [f32]) {
         const LANES: usize = 16;
         let Self { d, x0, cx, ro, level, inv_scale, tw, th, hot_x, hot_y, .. } = self;
