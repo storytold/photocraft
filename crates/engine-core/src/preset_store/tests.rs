@@ -1591,8 +1591,8 @@ fn a_failed_group_write_is_warned_once_not_at_every_retry() {
     s.brush_presets_changed();
     s.sync_preset_store();
     assert_eq!(s.preset_store_mut().unwrap().take_warnings().len(), 1);
-    // Every later command retries the pending write; the same failure is not reported again.
-    s.sync_preset_store();
+    // The next preset change tries the write again; the same failure is not reported again.
+    s.brush_presets_changed();
     s.sync_preset_store();
     assert!(s.preset_store_mut().unwrap().take_warnings().is_empty());
     // Once a sync completes, a new failure is reported again.
@@ -1834,6 +1834,7 @@ fn a_skipped_group_warns_once_while_an_unrelated_write_is_pending() {
     s.brush_presets_changed();
     s.sync_preset_store();
     assert_eq!(s.preset_store_mut().unwrap().take_warnings().len(), 2);
+    s.brush_presets_changed();
     s.sync_preset_store();
     assert!(s.preset_store_mut().unwrap().take_warnings().is_empty());
 }
