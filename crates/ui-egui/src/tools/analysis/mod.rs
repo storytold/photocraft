@@ -7,7 +7,7 @@
 //! [`bars`], the two panels in [`log_panel`] and [`notes_panel`], the dialogs in [`dialogs`], and the note alerts in
 //! [`note_alerts`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use craft::behavior::Selection;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
@@ -56,6 +56,10 @@ mod count_readout_tests;
 #[cfg(test)]
 #[path = "../note_show_on_new_tests.rs"]
 mod note_show_on_new_tests;
+
+#[cfg(test)]
+#[path = "../note_selection_per_document_tests.rs"]
+mod note_selection_per_document_tests;
 
 #[cfg(test)]
 #[path = "../notes_panel_layout_tests.rs"]
@@ -111,8 +115,10 @@ pub struct AnalysisUi {
     /// Measurement Log rows selected (row ids). The framework selection has no serde form, so it is not saved.
     #[serde(skip)]
     pub log_selected: Selection<u64>,
-    /// Notes panel: the note shown (index).
-    pub note_selected: Option<usize>,
+    /// Notes panel: the note shown (index) in each open document. By opening, so a file opened again starts with none
+    /// selected (#31272).
+    #[serde(skip)]
+    pub note_selected: HashMap<photocraft_engine::Opening, usize>,
     /// A note was just made with a click: the panel's text field takes the keyboard when it next shows the note.
     #[serde(skip)]
     pub focus_note_text: bool,
@@ -157,7 +163,7 @@ impl Default for AnalysisUi {
     fn default() -> Self {
         Self {
             log_selected: Selection::default(),
-            note_selected: None,
+            note_selected: HashMap::new(),
             focus_note_text: false,
             note_author: String::new(),
             note_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
@@ -380,8 +386,9 @@ pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Val
     let a = &app.ui.analysis;
     let params = json!({"x": x.round(), "y": y.round(), "author": a.note_author, "color": a.note_color});
     let result = app.run("notes.add", params)?;
-    app.ui.analysis.note_selected = result["index"].as_u64().map(|v| v as usize);
-    app.ui.analysis.focus_note_text = app.ui.analysis.note_selected.is_some();
+    let added = result["index"].as_u64().map(|v| v as usize);
+    select_note(app, added);
+    app.ui.analysis.focus_note_text = added.is_some();
     let _ = crate::panel_docking::show_panel(app, NOTES, Some(true));
     app.ui.view.show.notes = true;
     Ok(result)
@@ -389,8 +396,17 @@ pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Val
 
 /// The note selected in the Notes panel, if it still exists in the active document.
 pub(crate) fn selected_note(app: &PhotocraftApp) -> Option<usize> {
-    let n = app.session.active().map_or(0, |d| d.doc.notes.len());
-    app.ui.analysis.note_selected.filter(|&i| i < n)
+    let st = app.session.active()?;
+    app.ui.analysis.note_selected.get(&st.opening).copied().filter(|&i| i < st.doc.notes.len())
+}
+
+/// Selects note `index` in the active document, or none. Other documents keep their own.
+pub(crate) fn select_note(app: &mut PhotocraftApp, index: Option<usize>) {
+    let Some(opening) = app.session.active().map(|st| st.opening) else { return };
+    match index {
+        Some(i) => app.ui.analysis.note_selected.insert(opening, i),
+        None => app.ui.analysis.note_selected.remove(&opening),
+    };
 }
 
 /// Selecting note `i` shows its author and colour in the Note tool's options bar, as Photoshop

@@ -139,7 +139,7 @@ fn making_a_note_opens_the_docked_panel_and_requests_the_caret() {
     assert_eq!(answer["ok"], true);
     assert!(is_front(&app, "notes"));
     assert_grouped(&app);
-    assert_eq!(app.ui.analysis.note_selected, Some(0));
+    assert_eq!(crate::analysis::selected_note(&app), Some(0));
     assert!(app.ui.analysis.focus_note_text, "the docked panel is asked to focus the new note");
 }
 
@@ -175,7 +175,7 @@ fn canvas_clicks_open_the_notes_flyout_and_focus_each_new_note() {
             }
         }
 
-        assert_eq!(h.state().ui.analysis.note_selected, Some(index));
+        assert_eq!(crate::analysis::selected_note(h.state()), Some(index));
         assert_eq!(h.state().ui.flyout.as_deref(), Some("notes"), "the Notes editor opens from the collapsed column");
         h.event(Event::Text(text.to_owned()));
         h.run_steps(4);

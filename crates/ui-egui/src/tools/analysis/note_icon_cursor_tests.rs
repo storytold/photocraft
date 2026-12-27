@@ -22,7 +22,7 @@ fn note_app(zoom: f32, rotation: f32, flip: bool) -> Box<PhotocraftApp> {
     app.sync_views();
     app.ui.extras.rulers = false;
     app.ui.tool = Tool::Note;
-    app.ui.analysis.note_selected = None;
+    crate::analysis::select_note(&mut app, None);
     let v = &mut app.ui.views[0];
     v.zoom = zoom;
     v.rotation = rotation;
@@ -64,7 +64,7 @@ fn a_click_on_the_icon_selects_the_note_and_just_outside_it_makes_a_new_one() {
         let at = on_icon(&app, vec2(18.5, 18.5));
         testing::click(&mut app, at, Modifiers::NONE);
         assert_eq!(notes(&app), 1, "zoom {zoom}: a click on the icon's lower right makes no note");
-        assert_eq!(app.ui.analysis.note_selected, Some(0), "zoom {zoom}: it selects the note");
+        assert_eq!(crate::analysis::selected_note(&app), Some(0), "zoom {zoom}: it selects the note");
 
         let mut app = note_app(zoom, 0.0, false);
         let at = on_icon(&app, vec2(23.0, 5.0));
@@ -82,7 +82,7 @@ fn a_click_on_the_icon_in_a_flipped_or_rotated_view_selects_the_note() {
         let at = on_icon(&app, vec2(10.0, 10.0));
         testing::click(&mut app, at, Modifiers::NONE);
         assert_eq!(notes(&app), 1, "rotation {rotation}, flip {flip}: no new note on the icon");
-        assert_eq!(app.ui.analysis.note_selected, Some(0), "rotation {rotation}, flip {flip}");
+        assert_eq!(crate::analysis::selected_note(&app), Some(0), "rotation {rotation}, flip {flip}");
     }
 }
 

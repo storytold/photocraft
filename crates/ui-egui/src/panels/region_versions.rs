@@ -685,6 +685,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         &ui.direct_selection,
         (&ui.hidden_work_path, ui.put_away_shape.map(|(doc, layer)| (doc.0, layer))),
         (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
+        // The selected note decides what Delete does on the canvas, and its map is not in `ui.analysis`'s serial form.
+        crate::analysis::selected_note(app),
     ));
     let sessions = (
         crate::transform_tool::bar_key(app),
