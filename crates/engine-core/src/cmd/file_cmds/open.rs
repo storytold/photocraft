@@ -148,6 +148,9 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let mut fresh = import_opened(s, &file_name(&path), bytes)?;
     // The file has the canvas it was saved with.
     fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
+    // Always a step of its own, whatever `coalesce` key the caller gave: folded into the edit before it, Undo could not
+    // bring back the document as it was when Revert ran.
+    s.coalesce_request = None;
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
         *doc = fresh;
