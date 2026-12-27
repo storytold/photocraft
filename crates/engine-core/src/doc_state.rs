@@ -45,6 +45,9 @@ pub struct DocState {
     /// Original filename supplied when this document was admitted from bytes, when it has no path.
     /// Transient session metadata, not part of the document or its history.
     pub source_filename: Option<String>,
+    /// The file an Edit Contents document's contents were embedded from, when it has no `path` of
+    /// its own: relative links inside resolve against it (#12239). It is not a Save path.
+    pub link_base: Option<String>,
     /// An Affinity document (or its preview) must not acquire the native source as its Save path.
     pub source_read_only: bool,
     /// Counts the edit steps: save state ([`Self::is_dirty`]) and damage measure from it. Views key on the `Tracked`
@@ -113,6 +116,8 @@ pub struct DocState {
     /// pixel coordinates. Per-document view state, discarded when the document closes.
     /// Sampler commands record changes to this list in History.
     pub color_samplers: Vec<[f64; 2]>,
+    /// How each of them reads in the Info panel ([`Self::sampler_readout`]). View state, not history.
+    pub(crate) sampler_readouts: crate::sampler_readout::SamplerReadouts,
     /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
     /// colour and opacity, for all its layer masks. Not history: undo leaves it.
     pub mask_overlay: photocraft_doc::MaskOverlay,
@@ -202,6 +207,11 @@ impl std::ops::Deref for DocState {
 }
 
 impl DocState {
+    /// The file stored paths resolve against: the document's own, else [`Self::link_base`].
+    pub fn link_path(&self) -> Option<&str> {
+        self.path.as_deref().or(self.link_base.as_deref())
+    }
+
     /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
     /// id (#12621) and no layer holds the old id now.
     pub fn id_before_layer_from_background(&self, id: LayerId) -> Option<LayerId> {
@@ -280,6 +290,7 @@ impl DocState {
             layer_anchor: active_layer,
             path,
             source_filename: None,
+            link_base: None,
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
@@ -303,6 +314,7 @@ impl DocState {
             undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
+            sampler_readouts: Default::default(),
             mask_overlay,
             mask_overlay_own,
             snapshots: vec![first],
@@ -598,9 +610,9 @@ pub struct ToolState {
     /// The model values the current foreground (0) and background (1) were picked as, with their RGB: black keeps its
     /// hue and saturation across a reopen of the picker while its RGB is unchanged (#19690), and a colour picked in a
     /// Lab document keeps its L, a and b (#19720).
-    pub model_roles: [Option<RoleValues>; 2],
-    /// The [`model_roles`](Self::model_roles) of [`other_colors`](Self::other_colors).
-    pub other_model_roles: [Option<RoleValues>; 2],
+    pub model_roles: RolePair,
+    /// [`model_roles`](Self::model_roles) of [`other_colors`](Self::other_colors), so a visit to a mask keeps them.
+    pub other_model_roles: RolePair,
     /// The active document is in Quick Mask ([`ToolState::quick_mask`]).
     pub quick_mask_on: bool,
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
@@ -631,6 +643,8 @@ pub enum RoleModel {
 
 /// A role's RGB, and the model and values it was picked as ([`ToolState::model_roles`]).
 pub type RoleValues = ([f32; 3], RoleModel, [f32; 3]);
+/// The values one foreground/background pair was picked as.
+pub type RolePair = [Option<RoleValues>; 2];
 
 /// Native CMYK inks associated with each color role.
 pub type CmykRoles = [CmykPair; 2];
@@ -1134,6 +1148,27 @@ mod cmyk_same_rgb_diagnostic_tests {
 
         assert!(s.tools.target_mask(true));
         assert_eq!(s.tools.picked_role_cmyk(0), Some(mask_inks));
+    }
+
+    #[test]
+    fn mask_and_quick_mask_visits_keep_the_picked_lab() {
+        let mut s = crate::session();
+        s.execute("tools.setColors", json!({"foreground": "#c900ff", "foregroundLab": [50.0, 100.0, -100.0]})).unwrap();
+        let picked = s.tools.picked_role_model(0);
+        assert!(picked.is_some());
+
+        s.tools.target_mask(true);
+        assert_eq!(s.tools.picked_role_model(0), None, "the mask pair has its own values");
+        s.tools.target_mask(false);
+        assert_eq!(s.tools.picked_role_model(0), picked);
+
+        s.tools.quick_mask(true);
+        assert_eq!(s.tools.picked_role_model(0), None, "the Quick Mask pair has its own values");
+        // The mask target changes while Quick Mask is on, and back.
+        s.tools.target_mask(true);
+        s.tools.target_mask(false);
+        s.tools.quick_mask(false);
+        assert_eq!(s.tools.picked_role_model(0), picked);
     }
 }
 

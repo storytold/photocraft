@@ -260,7 +260,7 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     // Image › Adjustments recorded as smart filters (Levels, Curves, Shadows/Highlights… from PSD).
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
-        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None);
+        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None, None);
     }
     // Levels saved with Auto (from a PSD): measured again on what the filter gets, with the clip of the Image menu's
     // commands. A channel whose clipped range is empty stays as it is; those commands stretch at least one level.
@@ -269,7 +269,7 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     // WebAssembly plug-in smart filters (plugin_cmds).
     if id == crate::plugin_cmds::RUN {
-        return Ok(crate::plugin_cmds::apply_to_surface(id, params, surf, selection, canvas));
+        return crate::plugin_cmds::apply_to_surface(id, params, surf, selection, canvas, ctx);
     }
     let Some(mut fp) = params_for(id, params) else { return Ok(None) };
     // A map that can no longer be read (moved or deleted since) leaves the pixels alone, like an
@@ -491,7 +491,31 @@ pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because th
 
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
-    matches!(id, "filter.pixelate.crystallize" | "filter.pixelate.facet" | "filter.pixelate.fragment" | "filter.noise.reduceNoise")
+    matches!(
+        id,
+        "filter.blur.radialBlur"
+            | "filter.blur.smartBlur"
+            | "filter.distort.pinch"
+            | "filter.distort.ripple"
+            | "filter.distort.spherize"
+            | "filter.distort.twirl"
+            | "filter.distort.wave"
+            | "filter.distort.zigZag"
+            | "filter.noise.median"
+            | "filter.noise.reduceNoise"
+            | "filter.other.hsbHsl"
+            | "filter.pixelate.crystallize"
+            | "filter.pixelate.facet"
+            | "filter.pixelate.fragment"
+            | "filter.pixelate.mezzotint"
+            | "filter.pixelate.pointillize"
+            | "filter.render.differenceClouds"
+            | "filter.render.lensFlare"
+            | "filter.sharpen.unsharpMask"
+            | "filter.stylize.tiles"
+            | "filter.stylize.wind"
+            | "filter.video.ntscColors"
+    )
 }
 
 /// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and

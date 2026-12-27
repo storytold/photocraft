@@ -418,7 +418,7 @@ fn a_png_over_the_pixel_limit_names_its_size_on_the_streamed_and_the_whole_path(
     // 47,000 x 48,000, 2.26 GP, about the size of the file in #23713; a few bytes of data: refused at
     // the header.
     let big = Png::new(47_000, 48_000, 0, 8).assemble(&chunk(b"IDAT", &zlib(&[0; 64])));
-    let expected = "this PNG is 47,000 × 48,000 px (2.26 gigapixels); PhotoCraft opens PNGs up to 1,073,741,824 px (2^30)";
+    let expected = "this PNG is 47,000 × 48,000 px, 2,256,000,000 pixels in total (2.26 gigapixels); PhotoCraft opens PNGs of up to 1,073,741,824 pixels in total (1.07 gigapixels, for example 32,768 × 32,768 px)";
     for (path, r) in [("whole", whole(&big).err()), ("forced", forced(&big).err())] {
         let e = r.map(|e| e.to_string()).unwrap_or_default();
         assert!(e.contains(expected), "{path}: {e}");
