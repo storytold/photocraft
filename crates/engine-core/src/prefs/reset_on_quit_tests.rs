@@ -1,4 +1,4 @@
-use super::{PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RawWorkflowPreset, SavedPrefsExt, finish_preferences_on_quit};
+use super::{PIXEL_ASPECT_RATIOS_COPY_SECTION, PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RawWorkflowPreset, SavedPrefsExt, finish_preferences_on_quit};
 use crate::color_cmds::ColorExt;
 use serde_json::json;
 use std::sync::Arc;
@@ -15,6 +15,7 @@ fn reset_on_quit_only_changes_saved_settings_after_the_mark() {
         p.file_handling.recent_files.push("example.psd".into());
         p.file_handling.recent_opened.insert("example.psd".into(), 1234);
         p.sections.insert(PIXEL_ASPECT_RATIOS_SECTION.into(), json!({"deleted": [], "saved": [{"name": "Cinema", "ratio": 1.5}]}));
+        p.sections.insert(PIXEL_ASPECT_RATIOS_COPY_SECTION.into(), json!({"deleted": [], "saved": [{"name": "Cinema", "ratio": 1.5}]}));
         p.sections.insert("test.dialog".into(), json!({"width": 300}));
         p.shortcut_sets.insert("Custom Keys".into(), Default::default());
         p.user_dictionary.push("Photocraft".into());
@@ -43,8 +44,9 @@ fn reset_on_quit_only_changes_saved_settings_after_the_mark() {
     expected.prefs.user_dictionary = before.prefs.user_dictionary;
     expected.prefs.workspace_extras = before.prefs.workspace_extras;
     expected.prefs.raw_defaults.workflow_presets = before.prefs.raw_defaults.workflow_presets;
-    let ratios = before.prefs.sections[PIXEL_ASPECT_RATIOS_SECTION].clone();
-    expected.prefs.sections.insert(PIXEL_ASPECT_RATIOS_SECTION.into(), ratios);
+    for key in [PIXEL_ASPECT_RATIOS_SECTION, PIXEL_ASPECT_RATIOS_COPY_SECTION] {
+        expected.prefs.sections.insert(key.into(), before.prefs.sections[key].clone());
+    }
     expected.presets = before.presets;
     assert_eq!(session.saved_prefs(), expected);
     assert!(Arc::ptr_eq(&session.active().unwrap().doc, &doc));
