@@ -120,6 +120,41 @@ fn timeline_survives_a_psd_round_trip() {
     assert_eq!(back.timeline, d.timeline);
 }
 
+/// A PSD layer record holds one image, so a video layer is written as the frame it shows, and the
+/// export says so, for a PSD, a PSB and a layered TIFF alike.
+#[test]
+fn a_video_layer_is_written_as_one_frame_with_a_warning() {
+    let mut plain = doc();
+    plain.timeline = Some(Timeline::new(2, 10.0));
+    let mut video = plain.clone();
+    let frame = video.layers[0].surface().unwrap().clone();
+    video.layers[0].video = Some(photocraft_doc::VideoData::new(vec![frame.clone(), frame], 10.0));
+    let layered = ExportOptions { tiff_layers: true, ..ExportOptions::default() };
+    for name in ["x.psd", "x.psb", "x.tif"] {
+        let without = export(&plain, name, &layered).expect("export").warnings;
+        let with = export(&video, name, &layered).expect("export").warnings;
+        assert!(with.len() > without.len(), "{name}: {with:?}, without the video layer {without:?}");
+    }
+    // Multichannel and the other modes without a layer section are written by paths of their own, which leave out
+    // what a smart object holds.
+    let smart = |contents: &Document| {
+        let bytes = std::sync::Arc::new(photocraft_format::save_to_bytes(contents, &Default::default()).unwrap());
+        let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes };
+        let mut d = plain.clone();
+        d.layers
+            .push(Layer::new("smart", photocraft_doc::LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None))));
+        d
+    };
+    let warnings = |mut d: Document| {
+        d.mode = ColorMode::Multichannel;
+        export(&d, "x.psd", &layered).expect("export").warnings
+    };
+    for (without, with) in [(plain.clone(), video.clone()), (smart(&plain), smart(&video)), (smart(&smart(&plain)), smart(&smart(&video)))] {
+        let (without, with) = (warnings(without), warnings(with));
+        assert!(with.len() > without.len(), "without a layer section: {with:?}, without the video layer {without:?}");
+    }
+}
+
 #[test]
 fn reference_resource_with_motion_opens_as_a_timeline() {
     let bytes = patch(&to_psd(&doc()), Some(resource(true)), None);
