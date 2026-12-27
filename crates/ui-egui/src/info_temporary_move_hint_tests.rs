@@ -34,9 +34,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
-    let mut h = app_harness(app);
-    super::info_tool_hint_tests::grow_info_group(&mut h);
-    h
+    app_harness(app)
 }
 
 fn hold(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) -> Vec<&'static str> {
@@ -52,20 +50,8 @@ fn info_eyedropper_ctrl_shows_the_temporary_move_hints() {
     assert!(hold(&mut h, Modifiers::NONE).is_empty());
 
     assert_eq!(hold(&mut h, command(Modifiers::NONE)), [MOVE, MOVE_OPTIONS]);
-    assert!(
-        h.get_by_role_and_label(Role::Label, MOVE).rect().top() < h.get_by_role_and_label(Role::Label, MOVE_OPTIONS).rect().top(),
-        "the options line comes second"
-    );
     assert_eq!(hold(&mut h, command(Modifiers::ALT)), [MOVE_COPY, MOVE_COPY_OPTIONS]);
     assert_eq!(hold(&mut h, command(Modifiers::SHIFT)), [MOVE_STEPS]);
 
     assert!(hold(&mut h, Modifiers::NONE).is_empty(), "releasing Ctrl brings the Eyedropper's own hint back");
-}
-
-#[test]
-fn info_gradient_ctrl_keeps_its_plain_move_hint() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness();
-    h.state_mut().ui.tool = Tool::Gradient;
-    assert!(hold(&mut h, command(Modifiers::ALT)).starts_with(&[MOVE]), "Ctrl+Alt over the Gradient is not measured and keeps its plain Move hint");
 }

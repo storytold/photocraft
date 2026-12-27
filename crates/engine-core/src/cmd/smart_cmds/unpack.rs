@@ -50,7 +50,12 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
             "the document has no profile, so it is taken in the working space in Color Settings, which is a profile file that automation can't read; assign a built-in profile first (`edit.assignProfile`)",
         ));
     }
-    let destination = if identical { None } else { Some(s.color().document_profile(doc)) };
+    let destination = if identical {
+        None
+    } else {
+        s.color().await_untagged(doc);
+        Some(s.color().document_profile(doc))
+    };
     let same_space = identical
         || destination.as_ref().is_some_and(|destination| {
             src.pixel_format().mode == mode
@@ -69,6 +74,9 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
     if src.depth != doc.depth {
         crate::image_cmds::convert_layers_depth(&mut src.layers, doc.depth);
     }
+    // Type sizes are points at the contents' resolution: rewrite them for the document's, keeping
+    // their pixels, as a copy between documents does, so the type keeps its size when laid out again.
+    crate::canvas_geom::retarget_type_resolution(&mut src, doc.resolution_dpi);
     let background_id = src.background().map(|l| l.id);
     let mut layers = std::mem::take(&mut *src.layers);
     for l in &mut layers {
@@ -487,3 +495,7 @@ mod convert_to_layers_transforms_tests;
 #[cfg(test)]
 #[path = "convert_to_layers_group_name_tests.rs"]
 mod convert_to_layers_group_name_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_type_resolution_tests.rs"]
+mod convert_to_layers_type_resolution_tests;

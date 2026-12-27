@@ -49,6 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 // a CMYK background is separated through the profile the document will carry.
                 let profile = if spec != "none" && (spec != "working" || crate::document_preset_cmds::captures_working(mode)) {
                     let probe = Document::new("", Size::new(1, 1), mode, SampleType::U8);
+                    s.color().await_working(Some(spec), mode);
                     let prof = s.color().resolve(spec, Some(&probe), None)?;
                     if prof.color_space != crate::color_cmds::mode_space(mode) {
                         return Err(EngineError::BadParams {
@@ -82,6 +83,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 doc.resolution_dpi = res;
                 doc.global_light = crate::prefs::normalize_global_light(s.prefs().global_light);
                 doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
+                doc.content_credentials = crate::file_cmds::new_document_credentials(s);
                 let i = s.add_document(doc, None);
                 // A new document's first History state is "New"; opened files keep "Open" (#14029).
                 if let Some(st) = s.active_mut() {
