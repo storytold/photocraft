@@ -182,6 +182,6 @@ fn the_other_adjustments_keep_todays_behaviour() {
     let mut s = doc();
     s.execute("layer.setProps", json!({"visible": false})).unwrap();
     assert!(s.is_enabled("image.adjustments.levels"), "Levels on a hidden layer");
-    assert!(s.is_enabled("image.adjustments.replaceColor"), "Replace Color on a hidden layer");
+    assert!(s.is_enabled("image.adjustments.matchColor"), "Match Color on a hidden layer");
     assert!(s.is_enabled("image.adjustments.levels") && doc_at(32).is_enabled("image.adjustments.levels"), "Levels in 32 bit");
 }

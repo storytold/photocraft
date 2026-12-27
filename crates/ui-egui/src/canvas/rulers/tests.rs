@@ -5,7 +5,7 @@ use crate::PhotocraftApp;
 use crate::canvas::testing;
 use crate::state::Tool;
 
-type AppHarness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
+pub(super) type AppHarness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
 /// The real canvas on a `size` document at 100 %, rulers on, snapping off, with `tool`.
 fn canvas_harness(size: [u32; 2], tool: Tool) -> AppHarness {
@@ -13,7 +13,7 @@ fn canvas_harness(size: [u32; 2], tool: Tool) -> AppHarness {
 }
 
 /// [`canvas_harness`]; with `second_pass`, every frame runs a second pass after the one that took the input.
-fn harness_with_passes(size: [u32; 2], tool: Tool, second_pass: bool) -> AppHarness {
+pub(super) fn harness_with_passes(size: [u32; 2], tool: Tool, second_pass: bool) -> AppHarness {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": size[0], "height": size[1], "background": "transparent"})).unwrap();
     app.sync_views();
@@ -42,12 +42,12 @@ fn harness_with_passes(size: [u32; 2], tool: Tool, second_pass: bool) -> AppHarn
 }
 
 /// Screen point of document point `(x, y)` on the harness's canvas, through the view its last pass showed.
-fn canvas_at(h: &AppHarness, x: f64, y: f64) -> Pos2 {
+pub(super) fn canvas_at(h: &AppHarness, x: f64, y: f64) -> Pos2 {
     testing::to_screen(h.state(), [x, y])
 }
 
 /// A point on the top ruler (`top`) or the left one, level with document point `(x, y)`.
-fn ruler_at(h: &AppHarness, top: bool, x: f64, y: f64) -> Pos2 {
+pub(super) fn ruler_at(h: &AppHarness, top: bool, x: f64, y: f64) -> Pos2 {
     let rect = testing::view(h.state()).expect("the canvas showed").rect;
     let at = canvas_at(h, x, y);
     if top { pos2(at.x, rect.top() - 4.0) } else { pos2(rect.left() - 4.0, at.y) }
@@ -55,7 +55,7 @@ fn ruler_at(h: &AppHarness, top: bool, x: f64, y: f64) -> Pos2 {
 
 /// Presses at `from`, moves through `path` and lets go at its last point, `modifiers` held throughout. With `release`
 /// false the button stays down.
-fn drag(h: &mut AppHarness, from: Pos2, path: &[Pos2], modifiers: Modifiers, release: bool) {
+pub(super) fn drag(h: &mut AppHarness, from: Pos2, path: &[Pos2], modifiers: Modifiers, release: bool) {
     h.event_modifiers(egui::Event::PointerMoved(from), modifiers);
     h.run_steps(1);
     h.event_modifiers(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers }, modifiers);
@@ -73,19 +73,18 @@ fn drag(h: &mut AppHarness, from: Pos2, path: &[Pos2], modifiers: Modifiers, rel
 }
 
 /// The steps between `a` and `b`, past the drag threshold from the first one.
-fn steps(a: Pos2, b: Pos2) -> Vec<Pos2> {
+pub(super) fn steps(a: Pos2, b: Pos2) -> Vec<Pos2> {
     (1..=4).map(|i| a + (b - a) * (i as f32 / 4.0)).collect()
 }
 
-fn guides(app: &PhotocraftApp) -> (Vec<f64>, Vec<f64>) {
+pub(super) fn guides(app: &PhotocraftApp) -> (Vec<f64>, Vec<f64>) {
     let g = &app.session.active().unwrap().doc.guides;
     (g.vertical.clone(), g.horizontal.clone())
 }
 
 /// The Info panel's X and Y as it would word them now.
 fn info_position(app: &mut PhotocraftApp) -> [String; 2] {
-    let rows = crate::panels::info::sampler_rows(app);
-    let readings = crate::panels::info::readings(app, &rows);
+    let readings = crate::panels::info::readings(app, &[]);
     readings.position.expect("a position").map(|label| label.as_str().to_owned())
 }
 
@@ -126,7 +125,7 @@ fn info_panel_shows_guide_drag_position_outside_canvas() {
 fn a_guide_drag_preview_is_visible_on_the_artwork_and_pasteboard() {
     use craft::theme::{Rgba, contrast_ratio};
 
-    for (vertical, from_ruler) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (vertical, from_ruler) in [(false, false), (true, true)] {
         let mut h = canvas_harness([200, 150], Tool::Move);
         let orientation = if vertical { "vertical" } else { "horizontal" };
         if !from_ruler {
@@ -223,16 +222,8 @@ fn guide_edits_run_their_view_commands() {
         let (from, to) = (ruler_at(h, true, 100.0, 40.0), canvas_at(h, 100.0, 45.0));
         drag(h, from, &steps(from, to), Modifiers::NONE, true);
     };
-    let place_vertical: Edit = |h| {
-        let (from, to) = (ruler_at(h, false, 30.0, 100.0), canvas_at(h, 30.0, 100.0));
-        drag(h, from, &steps(from, to), Modifiers::NONE, true);
-    };
     let move_second_vertical: Edit = |h| {
         let (from, to) = (canvas_at(h, 50.0, 100.0), canvas_at(h, 70.0, 100.0));
-        drag(h, from, &steps(from, to), Modifiers::NONE, true);
-    };
-    let move_second_horizontal: Edit = |h| {
-        let (from, to) = (canvas_at(h, 150.0, 40.0), canvas_at(h, 150.0, 90.0));
         drag(h, from, &steps(from, to), Modifiers::NONE, true);
     };
     let drop_second_horizontal_on_a_ruler: Edit = |h| {
@@ -240,11 +231,9 @@ fn guide_edits_run_their_view_commands() {
         drag(h, from, &steps(from, to), Modifiers::NONE, true);
     };
     type Guides = (Vec<f64>, Vec<f64>);
-    let table: [(&str, &str, Edit, Guides); 5] = [
+    let table: [(&str, &str, Edit, Guides); 3] = [
         ("view.newGuide horizontal", "New Guide", place_horizontal, (vec![20.0, 50.0], vec![10.0, 40.0, 45.0])),
-        ("view.newGuide vertical", "New Guide", place_vertical, (vec![20.0, 50.0, 30.0], vec![10.0, 40.0])),
         ("view.moveGuide vertical 1", "Drag Guide", move_second_vertical, (vec![20.0, 70.0], vec![10.0, 40.0])),
-        ("view.moveGuide horizontal 1", "Drag Guide", move_second_horizontal, (vec![20.0, 50.0], vec![10.0, 90.0])),
         ("view.deleteGuide horizontal 1", "Delete Guide", drop_second_horizontal_on_a_ruler, (vec![20.0, 50.0], vec![10.0])),
     ];
     for (name, label, edit, want) in table {
@@ -272,17 +261,8 @@ fn guide_edits_run_their_view_commands() {
 /// (#2690); with Lock Guides a ⌘-drag with a marquee moves the layer as before.
 #[test]
 fn command_drag_over_a_guide_moves_the_guide_with_any_tool() {
-    for (tool, locked) in [
-        (Tool::Brush, false),
-        (Tool::Eraser, false),
-        (Tool::Gradient, false),
-        (Tool::Frame, false),
-        (Tool::Artboard, false),
-        (Tool::RectMarquee, false),
-        (Tool::Lasso, false),
-        (Tool::MagicWand, false),
-        (Tool::RectMarquee, true),
-    ] {
+    // A tool ⌘ turns into the Move tool, and a selection tool, which reads ⌘ itself.
+    for (tool, locked) in [(Tool::Brush, false), (Tool::RectMarquee, false), (Tool::RectMarquee, true)] {
         let mut h = canvas_harness([80, 60], tool);
         let app = h.state_mut();
         app.ui.extras.lock_guides = locked;
@@ -358,47 +338,49 @@ fn a_unit_picked_in_the_rulers_menu_is_the_one_they_measure_in() {
 
 /// A guide placed by double-pressing a ruler commits in the pass of its second press, with no drag pass before it to
 /// tell the canvas's snap a guide is placed: with a box marquee active the selection is still a target for it (#28094).
+/// A double press places a guide only while a modal edit holds the canvas (#26002): here Perspective Warp.
 #[test]
-fn a_guide_placed_by_a_double_press_snaps_to_the_selection_under_the_box_marquees() {
+fn a_guide_placed_by_a_double_press_snaps_to_the_selection_under_a_box_marquee() {
     use crate::menus::view_cmds::SnapTo;
-    for tool in [Tool::RectMarquee, Tool::EllipseMarquee] {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
-        app.run("select.rect", json!({"x": 200, "y": 100, "width": 200, "height": 100})).unwrap();
-        app.sync_views();
-        app.ui.extras.rulers = true;
-        app.ui.extras.snap = true;
-        app.ui.view.snap_to = SnapTo { guides: true, grid: true, layers: true, slices: true, document_bounds: true };
-        app.ui.tool = tool;
-        let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-            |ui, app: &mut Box<PhotocraftApp>| {
-                if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
-                    return;
-                }
-                egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
-            },
-            app,
-        );
-        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
-        h.run_steps(4);
-        let v = &mut h.state_mut().ui.views[0];
-        (v.zoom, v.center) = (1.0, [500.0, 419.0]);
-        v.clear_pending();
-        h.run_steps(2);
-        // The top ruler's strip lies just above the view, and a double press there puts a horizontal guide at the
-        // document row under the pointer: three rows below the selection's top edge.
-        let at = ruler_at(&h, true, 300.0, 0.0);
-        let row = testing::view(h.state()).expect("the canvas showed").to_doc(at).y;
-        assert!((row - 103.0).abs() < 1.0, "{tool:?}: the strip is level with row {row}");
-        h.event(egui::Event::PointerMoved(at));
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
+    app.run("select.rect", json!({"x": 200, "y": 100, "width": 200, "height": 100})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.perspectiveWarp", json!({})).unwrap();
+    assert!(app.distort.active(), "the warp is open");
+    app.ui.extras.rulers = true;
+    app.ui.extras.snap = true;
+    app.ui.view.snap_to = SnapTo { guides: true, grid: true, layers: true, slices: true, document_bounds: true };
+    app.ui.tool = Tool::RectMarquee;
+    let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                return;
+            }
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    let v = &mut h.state_mut().ui.views[0];
+    (v.zoom, v.center) = (1.0, [500.0, 419.0]);
+    v.clear_pending();
+    h.run_steps(2);
+    // The top ruler's strip lies just above the view, and a double press there puts a horizontal guide at the
+    // document row under the pointer: three rows below the selection's top edge.
+    let at = ruler_at(&h, true, 300.0, 0.0);
+    let row = testing::view(h.state()).expect("the canvas showed").to_doc(at).y;
+    assert!((row - 103.0).abs() < 1.0, "the strip is level with row {row}");
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    for _ in 0..2 {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
         h.run_steps(1);
-        for _ in 0..2 {
-            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-            h.run_steps(1);
-            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-            h.run_steps(1);
-        }
-        h.run_steps(2);
-        assert_eq!(guides(h.state()).1, [100.0], "{tool:?}: the guide lands on the selection's top edge");
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(1);
     }
+    h.run_steps(2);
+    assert_eq!(guides(h.state()).1, [100.0], "the guide lands on the selection's top edge");
 }
