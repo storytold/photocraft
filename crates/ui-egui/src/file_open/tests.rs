@@ -982,6 +982,35 @@ fn batch_opens_past_the_job_limit_queue_instead_of_failing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #10125: a drop while the workers are full must wait without blocking on an
+/// error alert. A file dropped onto the tab strip keeps its chosen slot too.
+#[test]
+fn dropped_paths_wait_for_busy_workers_and_keep_their_tab_positions() {
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let dir = tempfile::tempdir().unwrap();
+    let png = png_bytes(8, 8);
+    let write = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &png).unwrap();
+        path
+    };
+    let busy: Vec<_> = (0..16).map(|i| write(&format!("busy{i}.png")).to_string_lossy().into_owned()).collect();
+    app.open_paths(&busy);
+    let file = |name: &str| dropped(write(name), Err("read from the path".into()));
+    app.open_dropped(&ctx, vec![file("last.png")], DropTo::Window);
+    app.open_dropped(&ctx, vec![file("first.png")], DropTo::Slot(0));
+    assert!(open_error_messages(&app).is_empty(), "no modal while the previous opens finish");
+    assert_eq!(app.jobs.pending_opens.len(), 2);
+    tick_until(&mut app, &ctx, |app| app.jobs.pending_opens.is_empty() && app.jobs.opens.is_empty());
+    assert!(open_error_messages(&app).is_empty());
+    let names = doc_names(&app);
+    assert_eq!(names.len(), busy.len() + 3, "{names:?}");
+    assert_eq!(names[0], "first.png");
+    assert!(names.iter().any(|name| name == "last.png"));
+}
+
 /// Cancelling the place says so, places nothing and goes on with the queue.
 #[test]
 fn cancelling_a_background_place_continues_the_queue() {
