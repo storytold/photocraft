@@ -447,6 +447,14 @@ fn a_filter_layer_leaving_a_clipped_group_passes_its_clip_group() {
         assert!(s.execute("layer.arrange.sendBackward", json!({})).is_err(), "{select:?} on the Background");
         assert_eq!((rows(&s), states(&s)), (stack, before), "{select:?} on the Background: nothing moves, no history state");
     }
+
+    // With a layer between them to pass, the block still comes together in the group.
+    let mut s = clipped_open_group(false, &["Y", "Z", "F"]);
+    choose(&mut s, &["Y", "F"]);
+    assert!(!crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})));
+    arrange(&mut s, "sendBackward");
+    assert_eq!(rows(&s), "X G{ Z F Y } Background");
+    assert!(s.execute("layer.arrange.sendBackward", json!({})).is_err());
 }
 
 #[test]
@@ -498,6 +506,23 @@ fn a_filter_layer_passes_a_clip_group_in_its_own_list() {
     assert!(crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})));
     assert!(s.execute("layer.arrange.sendBackward", json!({})).is_err());
     assert_eq!((rows(&s), states(&s)), (stack, before), "nothing moves, no history state");
+
+    // Nor for a block, but one with layers still to gather comes together first, on the leading layer. W, clipped to
+    // that one, stays below the filter layer and is no gap.
+    for (layers, gathered) in [("C* Z X F", Some("X F Z C* Background")), ("C* Z W* X F", Some("X F W* Z C* Background")), ("C* Z W* F", None)] {
+        let mut s = flat_stack(layers);
+        choose(&mut s, &["Z", "F"]);
+        if let Some(want) = gathered {
+            let before = states(&s);
+            assert!(!crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})), "{layers}");
+            arrange(&mut s, "sendBackward");
+            assert_eq!((rows(&s).as_str(), states(&s)), (want, before + 1), "{layers}");
+        }
+        let (stack, before) = (rows(&s), states(&s));
+        assert!(crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})), "{layers}: together");
+        assert!(s.execute("layer.arrange.sendBackward", json!({})).is_err(), "{layers}: together");
+        assert_eq!((rows(&s), states(&s)), (stack, before), "{layers}: together");
+    }
 
     // Into an open group with a clip group at its top, past that and out below.
     let mut s = flat_stack("A B C* F");

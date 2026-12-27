@@ -114,9 +114,18 @@ fn lead_slot(doc: &Document, block: &[LayerId], id: LayerId, up: bool) -> Option
     })
 }
 
-/// Whether the layers of `block` (bottom to top) sit directly on each other, so there is nothing to gather.
+/// Whether the layers of `block` (bottom to top) sit directly on each other, so there is nothing to gather. A filter
+/// layer also sits on the layer below it when only clipped layers are between them: it can't get any closer.
 fn is_together(doc: &Document, block: &[LayerId]) -> bool {
-    block.windows(2).all(|pair| crate::clip_group::place(doc, pair[0], 1).is_some_and(|(_, above)| above == Some(pair[1])))
+    let above = |id: LayerId| crate::clip_group::place(doc, id, 1).and_then(|(_, above)| above);
+    block.windows(2).all(|pair| {
+        let is_filter = doc.layer(pair[1]).is_some_and(|l| matches!(l.content, LayerContent::Filter(_)));
+        let mut next = above(pair[0]);
+        while let Some(id) = next.filter(|&id| is_filter && id != pair[1] && doc.layer(id).is_some_and(|l| l.clipped)) {
+            next = above(id);
+        }
+        next == Some(pair[1])
+    })
 }
 
 /// Send Backward of a filter layer to right below the layer at index `above` of the list at path `list`: below the base
@@ -188,8 +197,8 @@ pub(crate) fn arrange_moves_nothing(s: &Session, p: &Value, delta: i32) -> bool 
         (&[id], _) => one_row_at_end(&d.doc, id, delta),
         (_, i32::MIN) => holds_lowest_layer(&d.doc, &block),
         (_, 1) => !matches!(one_row_slot(&d.doc, &block, 1), OneRow::To(..)),
-        // At the bottom of the document the leading layer stays and the others still come to it.
-        (_, -1) => matches!(one_row_slot(&d.doc, &block, -1), OneRow::Refused),
+        // Where the leading layer can't move down it stays, and the others still come to it.
+        (_, -1) => matches!(one_row_slot(&d.doc, &block, -1), OneRow::Refused) && is_together(&d.doc, &block),
         _ => false,
     }
 }
@@ -280,9 +289,9 @@ fn arrange_block(doc: &mut Document, block: &[LayerId], delta: i32) -> Result<()
         _ => {
             match one_row_slot(doc, block, -1) {
                 OneRow::To(..) => move_one_row(doc, block, -1)?,
-                // At the bottom of the document already it stays, and the others still come to it.
-                OneRow::AtEnd => {}
-                OneRow::Refused => return Err(EngineError::Other(CANNOT_MOVE.into())),
+                OneRow::Refused if is_together(doc, block) => return Err(EngineError::Other(CANNOT_MOVE.into())),
+                // It can't move down, so it stays, and the others still come to it.
+                OneRow::AtEnd | OneRow::Refused => {}
             }
             for &id in block.iter().rev().filter(|&&id| id != bottom) {
                 let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
