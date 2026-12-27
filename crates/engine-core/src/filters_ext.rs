@@ -952,7 +952,7 @@ fn run_relight(s: &mut Session, p: &Value) -> Result<Value> {
 /// Filter > Video > NTSC Colors' id.
 pub(crate) const NTSC_COLORS: &str = "filter.video.ntscColors";
 
-/// The target rule of the filters that need all three colour channels (#30256): NTSC Colors is refused on a targeted
+/// The target rule of the filters that need every colour channel (#30256): NTSC Colors is refused on a targeted
 /// alpha channel and on a single targeted colour channel. A targeted layer mask, the Quick Mask and a smart filter's
 /// mask, and two targeted colour channels, keep today's behaviour. Last Filter is judged as the filter it repeats,
 /// on the target that filter gets. `None` when the rule doesn't apply.
@@ -968,7 +968,7 @@ pub(crate) fn colour_target_enabled(s: &Session, id: &str, p: &Value) -> Option<
     if filter != NTSC_COLORS {
         return None;
     }
-    let refuse = || Some(Err("needs all three colour channels".to_string()));
+    let refuse = || Some(Err("needs every colour channel".to_string()));
     match crate::channel_cmds::target_of(&p) {
         Target::Alpha(_) => refuse(),
         Target::Pixels if crate::color_channels::target(s, &p).ok().flatten().is_some_and(|colors| colors.len() == 1) => refuse(),
