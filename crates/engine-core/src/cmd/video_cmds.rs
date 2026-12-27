@@ -52,9 +52,18 @@ pub fn sync(doc: &mut Document) {
     sync_layers(&mut doc.layers, cur);
 }
 
+/// A blank video layer has no footage, so hiding its altered video leaves nothing to show (#30675).
+/// A footage layer saved without its original frames keeps showing the painted ones.
+fn hides_everything(v: &VideoData) -> bool {
+    !v.show_altered && v.original_frames.is_none() && v.source == photocraft_doc::VideoSource::Blank
+}
+
 fn sync_layers(layers: &mut [Layer], cur: usize) {
     for l in layers.iter_mut() {
         let frame = l.video.as_ref().and_then(|v| {
+            if hides_everything(v) {
+                return v.frames.first().map(|f| blank_of(f.format()));
+            }
             let visible = if v.show_altered { &v.frames } else { v.original_frames.as_ref().unwrap_or(&v.frames) };
             visible.get(cur.min(visible.len().saturating_sub(1))).cloned()
         });
@@ -82,7 +91,7 @@ fn store_layers(layers: &mut [Layer], cur: usize) {
             let at = cur.min(v.frames.len().saturating_sub(1));
             // When showing the original, the layer's displayed surface is a preview,
             // not an edit to write over the altered frame (#3060).
-            if (v.show_altered || v.original_frames.is_none())
+            if (v.show_altered || (v.original_frames.is_none() && !hides_everything(v)))
                 && let Some(f) = v.frames.get_mut(at)
             {
                 *f = s.clone();
@@ -1040,6 +1049,8 @@ mod blank_group_tests;
 mod blank_modes_tests;
 #[cfg(test)]
 mod blank_rate_tests;
+#[cfg(test)]
+mod hide_altered_blank_tests;
 #[cfg(test)]
 mod new_from_file_name_tests;
 #[cfg(test)]
