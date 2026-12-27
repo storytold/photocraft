@@ -1,17 +1,17 @@
 use super::{PhotocraftApp, Tool, json};
 use craft::behavior::overlay::{Align, Side};
-use craft::behavior::{IconId, Proposal};
+use craft::behavior::{ColumnWidth, IconId, Proposal};
 use craft::color_ui::ui::{PairWell, SwatchPair, Well};
 use craft::ui::buttons::{IconButton, PopupMark};
 use craft::ui::contract::overlay::{Anchor, HoverOpen, HoverOpener, HoverStep, Place};
 use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, PopupKind, Props as _, Show as _, ShowContainer as _, Tracked, clicked};
 use craft::ui::docking::{DockGrid, DockSizes};
-use craft::ui::layout::RowAlign;
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout::{GridFit, RowAlign, empty_cell};
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
-use craft::ui::rails::{FlyoutButton, FlyoutMarks, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
+use craft::ui::rails::{FlyoutButton, FlyoutMarks, LastUsed, RailDensity, RailFooter, RailTool, ToolRail, ToolSlot, ToolTips as _, visible_slots};
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::request_first_in;
@@ -203,6 +203,11 @@ fn last_used(slots: &[ToolSlot<Tool>], extras: &ToolSlot<Tool>, group_tools: &[T
     last
 }
 
+/// The remembered tools the slots' buttons show ([`last_used`]), for the toolbar's version.
+pub(crate) fn remembered(app: &PhotocraftApp) -> LastUsed<Tool> {
+    last_used(&app.toolbar_slots.get(&app.session.prefs), &app.toolbar_slots.extras(&app.session.prefs), &app.ui.group_tools)
+}
+
 /// The cells of the toolbar's grid: its visible slots and the Edit Toolbar button, the last of them
 /// only while the toolbar's Show flags ask for it (#14622). The dock column's width in steps goes
 /// up to this many content columns.
@@ -234,6 +239,10 @@ pub(crate) const QUICK_MASK_NO_PIXELS_PREF: &str = "quickMask.noPixelsSelected";
 /// entering with a selection, warns "No pixels are selected." with OK and "Don't show again", as the reference
 /// application does (#17492). The command channel's `engine.execute` doesn't come here and stays non-modal.
 pub(crate) fn run_quick_mask(app: &mut PhotocraftApp, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    // The button runs this without the menus' check, and Quick Mask would drop waiting Remove strokes.
+    if crate::retouch_ui::wait::blocks(app, QUICK_MASK) {
+        return Err(tl!("Apply or reset the Remove strokes first").into());
+    }
     let reply = app.run(QUICK_MASK, params)?;
     if reply.get("noPixels").and_then(serde_json::Value::as_bool) == Some(true) {
         let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), QUICK_MASK_NO_PIXELS_PREF);
@@ -307,6 +316,13 @@ fn opens_on_hover(app: &PhotocraftApp) -> bool {
 /// tool's, a one-tool slot's too, with the "…", Screen Mode and "Add or generate images" buttons. Quick Mask never does.
 fn corner_marks(on_hover: bool) -> FlyoutMarks {
     if on_hover { FlyoutMarks::None } else { FlyoutMarks::Every }
+}
+
+/// The footer's Screen Mode button, whose press may open the full screen notice.
+fn screen_mode_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let on_hover = opens_on_hover(app);
+    let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(on_hover).marks(corner_marks(on_hover)).show(ui);
+    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
 }
 
 /// The flyout of the "Add or generate images" button between passes.
@@ -465,26 +481,30 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
     if show_colors {
         color_chips(app, ui, columns);
     }
-    let modes = |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
-        if show_quick_mask {
-            quick_mask_button(app, ui);
-        }
-        if show_screen_mode {
-            let button = ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(opens_on_hover(app))).show(ui);
-            crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
-        }
-    };
-    // The buttons sit centred in the rail's columns, side by side in two columns. A two-column rail is two cells wide,
-    // so the mode buttons take one row and Add or generate images the next: all three in one row would hang past the
-    // panel's right edge (#16880).
     let row = || Row::new().fill_width().align(RowAlign::Center).gap(Gap::Tight);
     if columns > 1 {
-        if show_quick_mask || show_screen_mode {
-            row().show(ui, |ui, _| modes(ui, app));
+        if !(show_quick_mask || show_screen_mode || show_add_images) {
+            return;
         }
-        if show_add_images {
-            row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
-        }
+        // As in the reference application (#32153), Quick Mask has a row of its own, at its start, and Screen Mode and
+        // Add or generate images share the next. The cells are the tool grid's, centred in the rail as it is, so the
+        // buttons line up with the tool columns; each button sits in the middle of its cell.
+        let env = craft::ui::runtime::env::Env::of(ui);
+        let cell = ColumnWidth::Fixed(env.get::<RailDensity>().button(&env.tokens));
+        row().show(ui, |ui, _| {
+            Grid::of_columns(vec![cell; columns]).fit(GridFit::Fixed).gap(Gap::Tight).show(ui, |ui, _| {
+                if show_quick_mask {
+                    row().show(ui, |ui, _| quick_mask_button(app, ui));
+                    (1..columns).for_each(|_| empty_cell(ui));
+                }
+                if show_screen_mode {
+                    row().show(ui, |ui, _| screen_mode_button(app, ui));
+                }
+                if show_add_images {
+                    row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
+                }
+            });
+        });
     } else {
         // The mode and image buttons can have different widths. Give each its own centered row.
         Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
@@ -492,11 +512,7 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
                 row().show(ui, |ui, _| quick_mask_button(app, ui));
             }
             if show_screen_mode {
-                row().show(ui, |ui, _| {
-                    let button =
-                        ScreenModeButton::new(app.ui.view.screen_mode).hover_opens(opens_on_hover(app)).marks(corner_marks(opens_on_hover(app))).show(ui);
-                    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
-                });
+                row().show(ui, |ui, _| screen_mode_button(app, ui));
             }
             if show_add_images {
                 row().show(ui, |ui, _| add_image_button(app, ui, measuring, flyout_key));
@@ -820,7 +836,8 @@ fn draw_grey_level((gray, gamma): &(std::sync::Arc<craft::cms::Profile>, f64), l
 }
 
 /// The colour chips: a click on a chip opens the Color Picker for that colour (Photoshop), except
-/// with the Eyedropper in hand, where the chip's colour is sampled instead (#11012).
+/// with the Eyedropper in hand, where the chip's colour is sampled instead (#11012). A press let go away from its chip
+/// opens that chip's Color Picker too, and does nothing with the Eyedropper (#27766).
 ///
 /// With more than one tool column the pair is larger, as in the reference application (#27035): as wide as a whole
 /// one-column rail, padding included, which is about one and a half times the pair a one-column rail holds.
@@ -846,6 +863,12 @@ pub(super) fn color_chips(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: u
             chip_action(app, "foreground");
         }
         None => {}
+    }
+    // As in the reference application (#27766). With the Eyedropper in hand this release was not measured.
+    if let Some(well) = out.released_away
+        && app.ui.tool != Tool::Eyedropper
+    {
+        chip_action(app, if well == Well::Secondary { "background" } else { "foreground" });
     }
     if out.swap {
         chip_command(app, "tools.swapColors");
@@ -880,6 +903,10 @@ mod toolbar_mask_swatch_grey_level_tests;
 mod toolbar_swatch_grey_channel_tests;
 
 #[cfg(test)]
+#[path = "../toolbar_swatch_drag_off_tests.rs"]
+mod toolbar_swatch_drag_off_tests;
+
+#[cfg(test)]
 #[path = "../toolbar_32_bit_swatch_tests.rs"]
 mod toolbar_32_bit_swatch_tests;
 
@@ -887,7 +914,8 @@ mod toolbar_32_bit_swatch_tests;
 #[path = "../screen_mode_button_shift_click_tests.rs"]
 mod screen_mode_button_shift_click_tests;
 
-/// A colour chip was clicked. Every tool but the Eyedropper edits the colour in the Color
+/// A colour chip was clicked, or pressed and let go elsewhere without the Eyedropper in hand.
+/// Every tool but the Eyedropper edits the colour in the Color
 /// Picker, as Photoshop's chips do. With the Eyedropper in hand a chip is sampled like a pixel
 /// of the canvas (#11012): a chip click always lands on the foreground, so the background
 /// chip's colour moves into it and the replaced foreground falls to the background — Photoshop's

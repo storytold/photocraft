@@ -10,7 +10,6 @@
 //! `source`; the family's `command_params` (dialogs-w24) maps them back and leaves the private ones out.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use craft::behavior::{CursorBadge, EditEvent, IconId, Mixed};
 use craft::cms::ColorSpace;
@@ -71,6 +70,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         RADIAL_BLUR => radial_blur(params),
         HDR_TONING => hdr_toning(params),
         DE_INTERLACE => de_interlace(params),
+        "filter.stylize.tiles" => tiles(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -83,6 +83,20 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     // the user sets.
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
+}
+
+fn tiles(params: &mut [Param]) {
+    for p in params {
+        match p.key.as_str() {
+            "count" => p.label = Label::from(tl!("Number Of Tiles")),
+            "maxOffset" => {
+                p.label = Label::from(tl!("Maximum Offset"));
+                p.unit = Some(super::UnitKind::Percent);
+            }
+            "fill" => p.label = Label::from(tl!("Fill Empty Area With")),
+            _ => {}
+        }
     }
 }
 
@@ -514,7 +528,7 @@ fn de_interlace(params: &mut [Param]) {
 // --- Match Color -----------------------------------------------------------------------------------------------
 
 /// Match Color's source document and the source layer of it, from the documents open now. The layer row reads
-/// the document `source` names, so it follows the menu.
+/// the document `source` names, so it follows the menu, and its choices follow the open documents ([`source_layers`]).
 fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let documents = app.session.documents();
     if !params.iter().any(|p| p.key == "source") {
@@ -534,23 +548,16 @@ fn match_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
             *param = match_color_selection_checkbox(key, Label::from(label));
         }
     }
-    let layers: Arc<Vec<Vec<(i64, String)>>> = Arc::new(
-        documents
-            .iter()
-            .map(|st| st.doc.walk().into_iter().rev().map(|(_, _, layer)| (i64::try_from(layer.id.0).unwrap_or(-1), layer.name.clone())).collect())
-            .collect(),
-    );
     let label = Label::from(tl!("Source Layer"));
     let name = label.clone();
     params.retain(|p| p.key != "sourceLayer");
     let count = documents.len();
     params.push(
         Param::custom("sourceLayer", label, move |ui, fields, _| {
-            let source = fields.text("source").map(str::to_owned);
-            let listed = source.as_deref().and_then(|s| s.parse::<usize>().ok()).and_then(|i| layers.get(i));
-            let shown = layer_ref(fields).filter(|id| listed.is_some_and(|l| l.iter().any(|(known, _)| known == id))).unwrap_or(-1);
+            let listed = source_layers(fields);
+            let shown = layer_ref(fields).filter(|id| listed.as_ref().is_some_and(|l| l.iter().any(|(known, _)| known == id))).unwrap_or(-1);
             let mut entries = vec![Entry::new(-1i64, Label::from(tl!("Merged")))];
-            entries.extend(listed.into_iter().flatten().map(|(id, layer)| Entry::new(*id, Label::from(layer.clone()))));
+            entries.extend(listed.iter().flatten().map(|(id, layer)| Entry::new(*id, Label::from(layer.clone()))));
             let out = Select::new(name.clone(), Bind::given(shown), &entries).enabled(listed.is_some()).show(ui);
             match out.value().copied() {
                 Some(-1) => drop(fields.remove("sourceLayer")),
@@ -579,6 +586,23 @@ fn ignore_selection_row(app: &PhotocraftApp, params: &mut Vec<Param>) {
         row = row.not_remembered();
     }
     params.insert(0, row);
+}
+
+/// The ids and names of the layers of the document `source` names now, from the lists `refresh_match_color_sources`
+/// keeps in the fields. `None` without a source and for one that closed.
+pub(super) fn source_layers(fields: &DialogFields) -> Option<Vec<(i64, String)>> {
+    let Some(FieldValue::Json(documents)) = fields.get("__sourceLayers") else { return None };
+    let layers = documents.get(fields.text("source")?.parse::<usize>().ok()?)?.as_array()?;
+    Some(layers.iter().filter_map(|layer| Some((layer.get("id")?.as_i64()?, layer.get("name")?.as_str()?.to_owned()))).collect())
+}
+
+/// Enables Match Color's Source Layer row for the documents open now, not those open when the dialog opened.
+pub(super) fn refresh_source_layer(params: &mut [Param], fields: &DialogFields) {
+    if let (Some(FieldValue::Json(Value::Array(documents))), Some(layer)) = (fields.get("__sourceLayers"), row(params, "sourceLayer")) {
+        // A closed source has no list.
+        let open = documents.iter().enumerate().filter(|(_, layers)| layers.is_array()).map(|(i, _)| FieldValue::Text(i.to_string())).collect();
+        layer.enabled_when = vec![("source".to_owned(), open)];
+    }
 }
 
 fn match_color_selection_checkbox(key: &'static str, label: Label) -> Param {
@@ -632,6 +656,10 @@ fn replace_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     }
     let first = params.iter().position(|p| p.key == "localized").unwrap_or(0);
     params.insert(first, droppers_row());
+    // The Selection / Image thumbnail (#6281) between the selection settings and the replacement.
+    if let Some(hue) = params.iter().position(|p| p.key == "hue") {
+        params.insert(hue, crate::dialogs::replace_color_preview::row().full_width());
+    }
     // Hue, Saturation and Lightness, and the Result swatch beside all three: two untitled sections side by side.
     if let Some(hue) = params.iter().position(|p| p.key == "hue") {
         params.insert(hue, Param::section_end(SHIFT_SECTION));

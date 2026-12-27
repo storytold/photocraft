@@ -60,11 +60,13 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
     for (id, params) in &cases {
         for depth in DEPTHS {
             for mode in MODES {
-                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests), and
-                // 32-bit RGB greys Shadows/Highlights (#26564, shadows_highlights_availability_tests).
+                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests),
+                // 32-bit RGB greys Shadows/Highlights (#26564, shadows_highlights_availability_tests),
+                // and 32-bit RGB greys Replace Color (#26054, replace_color_availability_tests).
                 let mut s = session(depth, mode);
-                let refused =
-                    (id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab")) || (id.ends_with("shadowsHighlights") && depth == 32 && mode == "rgb");
+                let refused = (id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab"))
+                    || (id.ends_with("shadowsHighlights") && depth == 32 && mode == "rgb")
+                    || (id.ends_with("replaceColor") && depth == 32 && mode == "rgb");
                 if refused {
                     let steps = s.active().unwrap().history.past_len();
                     assert!(s.execute(id, params.clone()).is_err(), "{id} {depth} {mode}: refused");
@@ -1398,7 +1400,8 @@ fn a_curves_eyedropper_smart_filter_stores_the_resolved_point_curve_not_the_draw
 
 #[test]
 fn replace_color_null_records_foreground_and_bad_color_does_not_edit() {
-    for depth in DEPTHS {
+    // RGB 32-bit refuses Replace Color (#26054).
+    for depth in [8, 16] {
         let mut plain = session(depth, "rgb");
         let mut smart = session(depth, "rgb");
         smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
