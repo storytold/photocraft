@@ -1677,6 +1677,9 @@ mod single_line_marquee_move_tests;
 mod guide_cursor_tests;
 
 #[cfg(test)]
+mod guide_flip_selection_tests;
+
+#[cfg(test)]
 mod guide_lock_deselect_tests;
 
 #[cfg(test)]
@@ -1930,7 +1933,13 @@ mod view_pixel_aspect_correction_state_tests;
 mod pattern_stamp_reset_defaults_tests;
 
 #[cfg(test)]
+mod lens_blur_shape_menu_tests;
+
+#[cfg(test)]
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
 mod view_pixel_aspect_label_tests;
+
+#[cfg(test)]
+mod guide_layout_preset_memory_tests;

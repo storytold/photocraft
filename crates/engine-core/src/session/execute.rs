@@ -171,6 +171,10 @@ impl Session {
         if id == crate::file_cmds::SET_CONTENT_CREDENTIALS && crate::float_cmds::drops_for(self, id) {
             crate::file_cmds::content_credentials_request(self, params)?;
         }
+        // A style on fully locked layers likewise (#32107).
+        if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
+            crate::presets::styles::locked_refusal(self, &run_params)?;
+        }
         // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
         if id == "image.autoTone" {
             crate::edit_cmds::auto_tone_kind(self, &run_params)?;
