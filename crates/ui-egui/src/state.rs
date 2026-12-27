@@ -453,6 +453,9 @@ pub struct UiState {
     /// Last explicit writer of the shared Type size, separate from the currently active tab.
     #[serde(skip)]
     pub type_size_default_choice: Option<(u64, f32)>,
+    /// The text layer whose anti-aliasing the Type tool took last (document source, layer id) and that method.
+    #[serde(skip)]
+    pub type_aa_followed: Option<(u64, u64, &'static str)>,
     /// The type tool preset chosen with type layers selected, which the type controls show instead of the layers (#31404).
     #[serde(skip)]
     pub chosen_type_preset: Option<crate::type_tool::chosen_preset::ChosenTypePreset>,
@@ -546,6 +549,9 @@ pub struct UiState {
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
     pub color_hud: Option<crate::color_hud::Hud>,
+    /// The hue the HUD Color Picker showed last: a grey, black or white foreground keeps it for the next opening.
+    #[serde(skip)]
+    pub color_hud_hue: f32,
     /// Selection-tool context menu opened by a plain canvas right-click.
     #[serde(default)]
     pub canvas_tool_menu: Option<crate::canvas_tool_menu::CanvasToolMenu>,
@@ -605,6 +611,10 @@ pub struct UiState {
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
+    /// The document and shape layer whose path Escape put away with Add Anchor Point (#33102): see
+    /// [`crate::direct_select::escape_put_away_shape`].
+    #[serde(skip)]
+    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64)>,
     /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
     /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
     /// (Undo, Redo, another edit), leaves it alone.
@@ -849,6 +859,7 @@ impl Default for UiState {
             styled_text_clipboard: None,
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
+            type_aa_followed: None,
             chosen_type_preset: None,
             text_edit_return_tool: None,
             type_mask_layer_changes: None,
@@ -871,6 +882,7 @@ impl Default for UiState {
             gradient_opacity_stops: false,
             tool_preset_picker_size: None,
             color_hud: None,
+            color_hud_hue: 0.0,
             canvas_tool_menu: None,
             selected_guide: None,
             brush_tool: Tool::Brush,
@@ -916,6 +928,7 @@ impl Default for UiState {
             selected_path: None,
             selected_path_saved: false,
             hidden_work_path: None,
+            put_away_shape: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),

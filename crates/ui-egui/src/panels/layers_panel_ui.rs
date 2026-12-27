@@ -32,7 +32,7 @@ const RASTERIZE_STYLE: &str = "layer.rasterize.layerStyle";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "layers")]
 pub(crate) enum LayersMenuCommand {
-    /// Opens the Lock Layers dialog with All ticked, as production's panel and row menus do; Layer › Lock Layers… and
+    /// Opens the Lock Layers dialog on the locks of the topmost selected layer (#30761); Layer › Lock Layers… and
     /// Cmd+/ (`layer.lockLayers`) lock All directly.
     #[command(label = "Lock Layers…")]
     LockLayersDialog,
@@ -480,21 +480,30 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     report(app, result);
 }
 
-/// The Lock Layers dialog's check boxes: parameter key, label, opening value.
-fn lock_params() -> Vec<Param> {
+/// The Lock Layers dialog's check boxes: parameter key, label, opening value (`locks`, the topmost selected layer's).
+fn lock_params(locks: photocraft_doc::Locks) -> Vec<Param> {
     vec![
-        Param::new("transparency", tl!("Transparency"), ParamKind::bool(false)),
-        Param::new("pixels", tl!("Image"), ParamKind::bool(false)),
-        Param::new("position", tl!("Position"), ParamKind::bool(false)),
-        Param::new("artboard", tl!("Prevent Auto-Nesting"), ParamKind::bool(false)),
-        Param::new("all", tl!("All"), ParamKind::bool(true)),
+        Param::new("transparency", tl!("Transparency"), ParamKind::bool(locks.transparency)),
+        Param::new("pixels", tl!("Image"), ParamKind::bool(locks.pixels)),
+        Param::new("position", tl!("Position"), ParamKind::bool(locks.position)),
+        Param::new("artboard", tl!("Prevent Auto-Nesting"), ParamKind::bool(locks.artboard)),
+        Param::new("all", tl!("All"), ParamKind::bool(locks.all)),
     ]
 }
 
-/// Opens the Lock Layers dialog with All ticked ([`LayersMenuCommand::LockLayersDialog`]).
+/// The locks the Lock Layers dialog opens with: those of the topmost selected layer in the Layers panel, nothing
+/// ticked without a layer (#30761).
+fn opening_locks(app: &PhotocraftApp) -> photocraft_doc::Locks {
+    let Some(st) = app.session.active() else { return photocraft_doc::Locks::default() };
+    let top = photocraft_engine::layer_multi_cmds::layers_top_down(&st.doc, st.selected_layers()).into_iter().next();
+    top.and_then(|id| st.doc.layer(id)).map(|l| l.locks).unwrap_or_default()
+}
+
+/// Opens the Lock Layers dialog showing the locks of the topmost selected layer ([`LayersMenuCommand::LockLayersDialog`]).
 pub(crate) fn open_lock_layers(app: &mut PhotocraftApp) -> DialogId {
-    let dialog = HostedParamDialog::new(app.ctx(), LOCK_LAYERS, DialogFields::new(), |fields| {
-        ParamDialog::new(LOCK_LAYERS, tl!("Lock Layers"), lock_params()).values(Bind::bound(fields))
+    let locks = opening_locks(app);
+    let dialog = HostedParamDialog::new(app.ctx(), LOCK_LAYERS, DialogFields::new(), move |fields| {
+        ParamDialog::new(LOCK_LAYERS, tl!("Lock Layers"), lock_params(locks)).values(Bind::bound(fields))
     });
     app.framework.dialogs.open(dialog)
 }
