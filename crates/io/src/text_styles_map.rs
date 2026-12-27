@@ -58,12 +58,11 @@ pub fn import(doc: &mut Document) -> Vec<String> {
     warnings
 }
 
-/// Takes the exact face name out of the attributes of a named style: every sheet with a font has one, set or not.
-/// A style with a whole font of its own then says so, as it would show the face `basic` names instead.
+/// Takes the exact face name out of the attributes read for a named style: a sheet's may only be derived from its
+/// font. A style that had one then says that it has none, as it would show the face `basic` names instead.
 fn drop_face_name(attrs: &mut StyleAttrs, basic: &ParagraphStyleDef) {
-    attrs.remove("postscript_name");
-    let whole_font = ["font_family", "weight", "italic"].iter().all(|a| attrs.contains_key(*a));
-    if whole_font && basic.char_attrs.get("postscript_name").is_some_and(|name| !name.is_null()) {
+    let had_one = attrs.remove("postscript_name").is_some();
+    if had_one && basic.char_attrs.get("postscript_name").and_then(|name| name.as_str()).is_some_and(|name| !name.is_empty()) {
         attrs.insert("postscript_name".into(), Default::default());
     }
 }

@@ -80,6 +80,10 @@ fn the_face_name_of_basic_paragraph_does_not_replace_a_styles_font() {
     styles.basic.char_attrs = attrs(json!({"postscript_name": "Georgia-Bold"}));
     styles.paragraph.push(ParagraphStyleDef { id: 1, name: "Verdana".into(), char_attrs: font("Verdana"), ..Default::default() });
     styles.paragraph.push(ParagraphStyleDef { id: 2, name: "Size".into(), char_attrs: attrs(json!({"size_pt": 20.0})), ..Default::default() });
+    // One that says it has no face name, and one that takes Basic Paragraph's next to a whole font.
+    let (none, whole) = (json!({"font_family": "Verdana", "postscript_name": null}), json!({"font_family": "Arial", "weight": 400, "italic": false}));
+    styles.paragraph.push(ParagraphStyleDef { id: 3, name: "None".into(), char_attrs: attrs(none), ..Default::default() });
+    styles.paragraph.push(ParagraphStyleDef { id: 4, name: "Whole".into(), char_attrs: attrs(whole), ..Default::default() });
     styles.character.push(CharacterStyleDef { id: 1, name: "Arial".into(), attrs: font("Arial") });
     let once = reopened(&document(styles.clone(), None));
     for back in [&once.text_styles, &reopened(&once).text_styles] {
@@ -90,7 +94,7 @@ fn the_face_name_of_basic_paragraph_does_not_replace_a_styles_font() {
         };
         assert_eq!(font(Some(1), None), ("Verdana".into(), None));
         assert_eq!(font(None, Some(1)), ("Arial".into(), None));
-        assert_eq!(font(Some(2), None).1.as_deref(), Some("Georgia-Bold"));
+        assert_eq!(back.paragraph[1..], styles.paragraph[1..]);
     }
 }
 
