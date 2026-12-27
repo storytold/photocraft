@@ -464,8 +464,19 @@ impl Layouter {
         // Hyphenation: the lines are broken with room for a hyphen at each hyphenation point that
         // ends one (`break_lines`). Shape again with those hyphens' advances in the text, until
         // the lines end where the advances went.
-        let mut passes = 0;
+        let (mut passes, mut refused) = (0, 0);
         while !para.hyphens.points.is_empty() {
+            // A word that fills its line and may not hyphenate there (too many hyphens in a row)
+            // has nowhere to go: it is shaped without its points and breaks where the line is full.
+            if refused < hyphen::MAX_REFUSED_WORDS
+                && let Some(word) = para.refused_word(&layout, &area_slots)
+            {
+                refused += 1;
+                let next = para.hyphens.without_word(&word);
+                para = para.with_hyphens(next);
+                (layout, area_slots, area_full) = para.break_paragraph(&mut self.lcx, &mut fonts.fcx, flow);
+                continue;
+            }
             let ends = para.hyphen_ends(&layout, &area_slots);
             let Some(mut next) = para.hyphens.next(&ends) else { break };
             passes += 1;

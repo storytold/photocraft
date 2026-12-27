@@ -1026,6 +1026,33 @@ pub struct BrushPreset {
     pub captures: PresetCaptures,
 }
 
+/// The Eraser mode a brush preset can keep. Block paints no brush tip, so no preset is made in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum PresetEraserMode {
+    Brush,
+    Pencil,
+}
+
+impl PresetEraserMode {
+    /// The mode called `name` in the Eraser's options, `None` for Block and anything else.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "brush" => Some(Self::Brush),
+            "pencil" => Some(Self::Pencil),
+            _ => None,
+        }
+    }
+
+    /// The mode's name in the Eraser's options.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Brush => "brush",
+            Self::Pencil => "pencil",
+        }
+    }
+}
+
 /// The New Brush Preset dialog's boxes, kept with the preset. The default is a preset made
 /// without capture metadata (an older save or the existing scripted save default): picking it
 /// brings its size and tool settings, as it always did, and leaves the foreground colour alone.
@@ -1044,11 +1071,15 @@ pub struct PresetCaptures {
     /// preset with that tool makes it the tool's pattern again (#28230); `None` keeps the tool's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
+    /// The Eraser's mode when the preset was made with that tool and Include Tool Settings. Picking the preset with
+    /// the Eraser sets it again (#28241); `None` keeps the tool's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eraser_mode: Option<PresetEraserMode>,
 }
 
 impl Default for PresetCaptures {
     fn default() -> Self {
-        Self { size: true, tool_settings: true, color: false, pattern: None }
+        Self { size: true, tool_settings: true, color: false, pattern: None, eraser_mode: None }
     }
 }
 

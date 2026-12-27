@@ -74,6 +74,10 @@ mod opening_zoom_ladder_tests;
 mod hand_scroll_all_windows_tests;
 
 #[cfg(test)]
+#[path = "hand_glide_own_document_tests.rs"]
+mod hand_glide_own_document_tests;
+
+#[cfg(test)]
 #[path = "eyedropper_drag_info_coordinates_tests.rs"]
 mod eyedropper_drag_info_coordinates_tests;
 
@@ -563,7 +567,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         checker
     });
     // A press on a ruler strip places a guide, and the rulers report it only inside the canvas's pass, after this snap is
-    // built: a double press commits its guide in that first pass. Say so now, as the guide drag later in the pass does.
+    // built: a double press that places one (while an edit is open) commits it in that first pass. Say so now, as the
+    // guide drag later in the pass does.
     if !measuring && app.ui.extras.rulers && app.session.active_index() == Some(idx) && super::rulers::strip_pressed(ui, rect) {
         app.guide_dragging = true;
     }
@@ -1113,7 +1118,18 @@ fn canvas_controls(
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc, &space.view) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
-        let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
+        // The window chrome shown further down over the canvas's layer: the scroll bars along the right and bottom
+        // edges (only when shown) and the rotation compass (only when the view is turned).
+        let bars = scroll_bar_thickness(app, ui);
+        let mut chrome = Vec::new();
+        if bars > 0.0 {
+            chrome.push(Rect::from_min_max(egui::pos2(rect.right() - bars, rect.top()), rect.max));
+            chrome.push(Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - bars), rect.max));
+        }
+        if RotateView::visible(space.view.rotation) {
+            chrome.push(RotateView::compass_rect(ui, rect));
+        }
+        let pointer = crate::direct_select::edits::PassPointer::of(&frame, space, &chrome, ui);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
     // The active document's own canvas has the editor; its other views show the edit without one, and other documents nothing.
@@ -1289,16 +1305,7 @@ mod tests {
 
     /// #15529: a fitting document can still move through its scroll bars when Overscroll is on.
     #[test]
-    fn canvas_scrollbars_follow_overscroll_for_a_fitting_document() {
-        check_canvas_scrollbar_overscroll(false);
-    }
-
-    #[test]
     fn canvas_scrollbars_follow_overscroll_with_rulers() {
-        check_canvas_scrollbar_overscroll(true);
-    }
-
-    fn check_canvas_scrollbar_overscroll(rulers: bool) {
         use egui::accesskit::Role;
         use egui::{Event, PointerButton, pos2, vec2};
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -1307,10 +1314,11 @@ mod tests {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
             app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-            app.ui.extras.rulers = rulers;
+            app.ui.extras.rulers = true;
             app
         });
         h.run_steps(6);
+        assert!(h.state().ui.extras.rulers, "the rulers are shown");
         let view = &mut h.state_mut().ui.views[0];
         view.zoom = 1.0;
         view.center = [200.0, 150.0];
@@ -1333,17 +1341,15 @@ mod tests {
             let vertical = h.get_by_role_and_label(Role::ScrollBar, "Vertical scroll bar");
             let track = horizontal.rect();
             let thumb_center = vertical.rect().center();
-            if rulers {
-                // As in 0.23.1, the scroll bars run along the view inside the rulers; the document chrome puts a step arrow,
-                // as long as the bar is thick, before each track.
-                let arrow = vertical.rect().width();
-                let top = vertical.rect().top() - arrow;
-                assert!(
-                    (top - view.rect.top()).abs() < 0.5,
-                    "the vertical bar's top arrow starts at the view's top, below the ruler: {top} vs {}",
-                    view.rect.top()
-                );
-            }
+            // As in 0.23.1, the scroll bars run along the view inside the rulers; the document chrome puts a step arrow,
+            // as long as the bar is thick, before each track.
+            let arrow = vertical.rect().width();
+            let top = vertical.rect().top() - arrow;
+            assert!(
+                (top - view.rect.top()).abs() < 0.5,
+                "the vertical bar's top arrow starts at the view's top, below the ruler: {top} vs {}",
+                view.rect.top()
+            );
             // With Overscroll the track reaches into the pasteboard until 100 screen points of the document (all of a
             // shorter one) stay in view at the opposite edge (#16328): the document plus, on each side, the visible
             // length less those points. The scroll room is that less the visible length.

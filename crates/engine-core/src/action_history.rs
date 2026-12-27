@@ -1,6 +1,6 @@
 //! Consolidate document history after commands finish their own atomic transactions.
 use crate::symmetry_cmds::SavedHistory;
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 use photocraft_doc::{DocId, Document};
 use photocraft_ops::{ColorSamplerChange, History, LayerTarget};
 use std::collections::HashSet;
@@ -15,6 +15,7 @@ struct BeforeDocument {
     saved: SavedHistory,
     layers: LayerTarget,
     color_samplers: Vec<[f64; 2]>,
+    sampler_ids: Vec<u32>,
     coalesce: Option<String>,
     saved_revision: u64,
     clean: bool,
@@ -36,6 +37,7 @@ impl BeforeDocument {
             saved: SavedHistory::of(st),
             layers: st.layer_target(),
             color_samplers: st.color_samplers.clone(),
+            sampler_ids: st.sampler_ids_held(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
             clean: !st.is_dirty(),
@@ -208,8 +210,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
         // setting made no state, and the action makes none for it.
         let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
-        let samplers_changed =
-            st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision() && st.color_samplers != before.color_samplers;
+        // A sampler replaced by a new one at the same place is a change too.
+        let samplers_changed = st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision()
+            && (st.color_samplers != before.color_samplers || st.sampler_ids_held() != before.sampler_ids);
         if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
             *st.doc_mut() = before.doc.clone();
             st.coalesce = before.coalesce.clone();
@@ -219,7 +222,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         } else {
             let visibility = st.history.captured_visibility().unwrap_or(st.history.current_visibility()).to_vec();
             history.set_current_layers(before.layers.clone());
-            let change = samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers));
+            let sampler_ids = st.sampler_ids();
+            let change =
+                samplers_changed.then(|| ColorSamplerChange::new(&before.color_samplers, &st.color_samplers).with_ids(&before.sampler_ids, &sampler_ids));
             history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
             history.add_current_visibility(&visibility);
             st.coalesce = None;
@@ -325,6 +330,17 @@ struct PausedDocument {
     source_snapshot: Option<u64>,
 }
 
+impl PausedDocument {
+    fn of(st: &DocState) -> Self {
+        Self { id: st.doc.id, doc: st.doc.clone(), history: HistoryBinding::of(&st.history), source_snapshot: st.source_snapshot }
+    }
+
+    /// Whether `st` still holds the document and history this was taken from.
+    fn matches(&self, st: &DocState) -> bool {
+        Arc::ptr_eq(&st.doc, &self.doc) && HistoryBinding::of(&st.history) == self.history && st.source_snapshot == self.source_snapshot
+    }
+}
+
 /// Exact document/history binding of a dialog continuation. Never stored in dialog JSON.
 #[derive(Clone, Debug)]
 pub struct ActionHistoryContinuation {
@@ -338,8 +354,8 @@ pub struct ActionHistoryContinuation {
 }
 
 impl ActionHistoryContinuation {
-    /// Resume before the dialog's edit; intervening edits must never join the original play.
-    pub fn resume(&self, s: &mut Session) -> Result<()> {
+    /// Whether the paused documents and their histories are still as this left them.
+    fn check(&self, s: &Session) -> Result<()> {
         if s.action_history.is_some() || s.active().map(|st| st.doc.id) != self.active {
             return Err(EngineError::Other("the paused action's document is no longer current".into()));
         }
@@ -347,10 +363,45 @@ impl ActionHistoryContinuation {
             let Some(st) = s.docs.iter().find(|st| st.doc.id == before.id) else {
                 return Err(EngineError::Other("a paused action's document was closed".into()));
             };
-            if !Arc::ptr_eq(&st.doc, &before.doc) || HistoryBinding::of(&st.history) != before.history || st.source_snapshot != before.source_snapshot {
+            if !before.matches(st) {
                 return Err(EngineError::Other("the paused action's document or history changed".into()));
             }
         }
+        Ok(())
+    }
+
+    /// Whether nothing changed since this was taken, so [`Self::resume`] would find its documents as it left them.
+    pub fn is_current(&self, s: &Session) -> bool {
+        self.check(s).is_ok()
+    }
+
+    /// The continuation after an edit of the paused action's document that is no step of the action and must not join
+    /// its history: the Remove tool's waiting strokes applied between two paced steps. The edit stays a History state of
+    /// its own, and the action's later steps start a new scope on top of it. Ask [`Self::is_current`] just before the
+    /// edit: this takes the paused action's document as it is now. `None` when another paused document changed or closed.
+    pub fn after_outside_edit(&self, s: &Session) -> Option<Self> {
+        let edited = self.active?;
+        let mut next = self.clone();
+        for paused in &mut next.documents {
+            let st = s.docs.iter().find(|st| st.doc.id == paused.id)?;
+            if paused.id == edited {
+                *paused = PausedDocument::of(st);
+            } else if !paused.matches(st) {
+                return None;
+            }
+        }
+        if let Some(group) = &mut next.group {
+            // Captured again at the action's next edit, from the document as the outside edit left it.
+            group.before.retain(|before| before.id != edited);
+            group.symmetry_steps.retain(|id| *id != edited);
+            group.mode_steps.retain(|id| *id != edited);
+        }
+        Some(next)
+    }
+
+    /// Resume before the dialog's edit; intervening edits must never join the original play.
+    pub fn resume(&self, s: &mut Session) -> Result<()> {
+        self.check(s)?;
         if self.resumed.swap(true, Ordering::SeqCst) {
             return Err(EngineError::Other("the paused action was already resumed".into()));
         }
@@ -410,7 +461,7 @@ impl ActionHistoryContinuation {
             .docs
             .iter()
             .filter(|st| Some(st.doc.id) == active || group.as_ref().is_some_and(|g| g.before.iter().any(|b| b.id == st.doc.id)))
-            .map(|st| PausedDocument { id: st.doc.id, doc: st.doc.clone(), history: HistoryBinding::of(&st.history), source_snapshot: st.source_snapshot })
+            .map(|st| PausedDocument::of(st))
             .collect();
         Self { _policy_lease: policy_lease, resumed: Arc::new(AtomicBool::new(false)), group, active, documents }
     }

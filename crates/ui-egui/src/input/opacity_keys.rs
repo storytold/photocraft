@@ -7,7 +7,8 @@
 //! selected layers' Opacity (⇧: Fill); with the Background Eraser its Tolerance (#11907); with Color
 //! Replacement its Tolerance (#11927); with the Mixer Brush its Wet (⇧: Flow, without the Airbrush
 //! swap; #11956); with Magic Eraser its Opacity (#11999); with the Adjustment Brush the
-//! brush's Opacity (⇧: Flow; #31673). Tools whose number is a strength or exposure are left alone.
+//! brush's Opacity (⇧: Flow; #31673); with Burn its Exposure (#33261). Other tools whose
+//! number is a strength or exposure are left alone.
 //! The `tools.smoothing.N` commands (⌥+digit) set Smoothing for tools that show it (Brush, Pencil, Eraser; Mixer Brush #11956).
 //!
 //! The keys arrive as fired commands: the framework's `OpacityDigit` set (pair timing in `DigitKeys`) and the app
@@ -42,6 +43,8 @@ enum Target {
     MixerBrush,
     /// The Magic Eraser's Opacity option.
     MagicEraserOpacity,
+    /// Burn's Exposure option.
+    Exposure,
     /// The selected layers' opacity (⇧: fill).
     Layer,
     None,
@@ -56,6 +59,7 @@ fn target(tool: Tool) -> Target {
         Tool::ColorReplacement => Target::CrTolerance,
         Tool::MixerBrush => Target::MixerBrush,
         Tool::MagicEraser => Target::MagicEraserOpacity,
+        Tool::Burn => Target::Exposure,
         // No Flow, like the Pencil (#31978).
         Tool::ArtHistoryBrush => Target::Brush { flow: false },
         // Their options-bar number is a strength, exposure or tolerance, not this opacity.
@@ -144,6 +148,8 @@ fn apply(app: &mut PhotocraftApp, percent: f32, shift: bool) {
             let _ = app.run("tools.setBrush", json!({ "brush": { "mixer": { "flow": v } } }));
         }
         (Target::MagicEraserOpacity, _) if percent >= 1.0 => app.ui.tool_options.magic_eraser_opacity = percent,
+        // The field starts at 1%; ⇧ digits and 00 were not measured and change nothing.
+        (Target::Exposure, false) if percent >= 1.0 => app.ui.tool_options.exposure = percent,
         (Target::Layer, _) => {
             let Some(st) = app.session.active() else { return };
             // The locked Background has no opacity or fill. Batch the other layers into one undo step.
@@ -202,20 +208,21 @@ mod tests {
     }
 
     /// Everything a number key can change: brush opacity, brush flow, layer opacity, layer fill, the Gradient and Paint
-    /// Bucket opacity and the Background Eraser tolerance, each as a fraction.
-    fn snap(app: &PhotocraftApp) -> [f32; 6] {
+    /// Bucket opacity, the Background Eraser tolerance and Burn's exposure, each as a fraction.
+    fn snap(app: &PhotocraftApp) -> [f32; 7] {
         let st = app.session.active().unwrap();
         let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
         let b = &app.session.tools.brush;
-        [b.opacity, b.flow, l.opacity, l.fill_opacity, app.ui.tool_options.fill_opacity / 100.0, app.ui.tool_options.bg_tolerance / 100.0]
+        let o = &app.ui.tool_options;
+        [b.opacity, b.flow, l.opacity, l.fill_opacity, o.fill_opacity / 100.0, o.bg_tolerance / 100.0, o.exposure / 100.0]
     }
 
-    fn assert_snap(got: [f32; 6], base: [f32; 6], changes: &[(usize, f32)], what: &str) {
+    fn assert_snap(got: [f32; 7], base: [f32; 7], changes: &[(usize, f32)], what: &str) {
         let mut want = base;
         for (at, v) in changes {
             want[*at] = *v;
         }
-        for i in 0..6 {
+        for i in 0..7 {
             assert!((got[i] - want[i]).abs() < 1e-6, "{what}: field {i} is {} not {}", got[i], want[i]);
         }
     }
@@ -226,6 +233,7 @@ mod tests {
     const FILL: usize = 3;
     const TOOL_OPACITY: usize = 4;
     const TOLERANCE: usize = 5;
+    const EXPOSURE: usize = 6;
 
     #[test]
     fn digit_keys_set_each_tools_value() {
@@ -248,6 +256,8 @@ mod tests {
             ("move shift sets the layer fill", Tool::Move, false, D::SecondThree, &[(FILL, 0.3)]),
             ("background eraser sets the tolerance", Tool::BackgroundEraser, false, D::OpacityFive, &[(TOLERANCE, 0.5)]),
             ("background eraser shift changes nothing", Tool::BackgroundEraser, false, D::SecondFive, &[]),
+            // #33261
+            ("burn sets the exposure", Tool::Burn, false, D::OpacityThree, &[(EXPOSURE, 0.3)]),
             ("dodge's number is its exposure", Tool::Dodge, false, D::OpacityNine, &[]),
         ];
         for (name, tool, build_up, command, changes) in rows {
@@ -295,6 +305,7 @@ mod tests {
             ("clone stamp 00 floors at 1%", Tool::CloneStamp, D::OpacityZero, OPACITY, 0.01),
             // The first 0 sets 100%; the pair's 0% keeps it.
             ("background eraser 00 keeps the tolerance", Tool::BackgroundEraser, D::OpacityZero, TOLERANCE, 1.0),
+            ("burn 00 keeps the exposure", Tool::Burn, D::OpacityZero, EXPOSURE, 1.0),
         ];
         for (name, tool, command, field, want) in rows {
             let mut a = app(*tool);
