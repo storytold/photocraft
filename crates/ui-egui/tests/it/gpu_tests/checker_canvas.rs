@@ -410,17 +410,27 @@ fn cells_turn_with_the_view(gpu: bool, degrees: f32) {
     h.run_steps(4);
     let doc = 64;
     open_document(&mut h, doc, false, false);
-    // Half a screen pixel off the middle, so the corner and the cells' edges fall on pixel centres.
-    set_view(&mut h, 2.0, [doc as f32 / 2.0 + 0.25; 2]);
+    set_view(&mut h, 2.0, [doc as f32 / 2.0; 2]);
     let ctx = h.ctx.clone();
     let (req, _rx) = ControlRequest::new("ui.set", json!({"rotation": degrees}));
     let Reply::Done(reply) = handle(h.state_mut(), &ctx, &req) else { panic!("turning the view did not finish") };
     assert_eq!(reply["ok"], true, "{reply}");
     h.run_steps(4);
     assert_eq!(h.state().perf.gpu, gpu, "{degrees}°: expected the {} canvas", if gpu { "GPU" } else { "CPU" });
-    let view = photocraft_ui_egui::canvas::active_view(h.state()).expect("view");
-    assert!((view.rotation - f64::from(degrees)).abs() < 1e-6, "the view is turned by {degrees}°, not {}°", view.rotation);
     let ppp = h.ctx.pixels_per_point();
+    let corner = |h: &Harness| {
+        let view = photocraft_ui_egui::canvas::active_view(h.state()).expect("view");
+        (view.to_screen(craft::behavior::kurbo::Point::ZERO) * ppp, view)
+    };
+    // Move the view so the document's corner, and with it every cell edge at a quarter turn, lies on a pixel centre,
+    // wherever the window puts the canvas.
+    let (at, view) = corner(&h);
+    let off = egui::vec2(0.5 - at.x.rem_euclid(1.0), 0.5 - at.y.rem_euclid(1.0)) / ppp;
+    let shift = view.to_doc(at / ppp + off) - view.to_doc(at / ppp);
+    set_view(&mut h, 2.0, [(view.center.x - shift.x) as f32, (view.center.y - shift.y) as f32]);
+    let (at, view) = corner(&h);
+    assert!(at.x.rem_euclid(1.0) == 0.5 && at.y.rem_euclid(1.0) == 0.5, "the document's corner lies on a pixel centre, at {at:?}");
+    assert!((view.rotation - f64::from(degrees)).abs() < 1e-6, "the view is turned by {degrees}°, not {}°", view.rotation);
     let rendered = h.render().expect("render");
     let img = Shot { w: rendered.width(), px: rendered.into_raw() };
     // 8 screen pixels a cell, in document pixels at 200 %.
