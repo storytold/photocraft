@@ -135,15 +135,18 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     let portrait = f.height > f.width;
     let square = f.width == f.height;
     Row::new().show(ui, |ui, _| {
-        let to_portrait =
-            ToggleButton::new(tl!("Portrait"), Bind::given(portrait)).icon(IconId::new("orientation_portrait")).icon_only().tooltip(tl!("Portrait")).show(ui);
+        let to_portrait = ToggleButton::new(tl!("Portrait"), Bind::given(portrait))
+            .icon(IconId::new("orientation_portrait"))
+            .icon_only()
+            .tooltip(tl!("Change the canvas to portrait orientation"))
+            .show(ui);
         if to_portrait.events.committed() == Some(&true) && !portrait && !square {
             run.push(canvas_size(extent[1], extent[0]));
         }
         let to_landscape = ToggleButton::new(tl!("Landscape"), Bind::given(!portrait))
             .icon(IconId::new("orientation_landscape"))
             .icon_only()
-            .tooltip(tl!("Landscape"))
+            .tooltip(tl!("Change the canvas to landscape orientation"))
             .show(ui);
         if to_landscape.events.committed() == Some(&true) && portrait {
             run.push(canvas_size(extent[1], extent[0]));
@@ -168,7 +171,7 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     // The depth continues the Mode row: no label of its own, but it keeps the control column.
     let picked = Field::new(tl!("Depth"))
         .side(SideLabel::new().kind(LabelKind::Hidden))
-        .show(ui, |ui, _| Select::new(tl!("Depth"), Bind::given(f.depth), &depths).show(ui).events)
+        .show(ui, |ui, _| Select::new(tl!("Depth"), Bind::given(f.depth), &depths).tooltip(tl!("Channel depth of the document").to_owned()).show(ui).events)
         .inner
         .unwrap_or_default();
     if let Some(d) = picked.committed().cloned()
@@ -179,7 +182,10 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     // The canvas fill is only editable for documents without a Background layer.
     let fills = [Entry::new(0u8, tl!("Background Color"))];
     Field::new(tl!("Fill")).enabled(!f.has_background).show(ui, |ui, _| {
-        Select::new(tl!("Fill"), Bind::given(0u8), &fills).enabled(!f.has_background).show(ui);
+        Select::new(tl!("Fill"), Bind::given(0u8), &fills)
+            .tooltip(tl!("Color of the document's Background layer").to_owned())
+            .enabled(!f.has_background)
+            .show(ui);
     });
 }
 
@@ -218,7 +224,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 ui,
                 &[("view.rulers", "ruler", tl!("Rulers")), ("view.show.grid", "grid", tl!("Grid")), ("view.show.pixelGrid", "grid_small", tl!("Pixel Grid"))],
             );
-            let picked = Select::new(tl!("Units"), Bind::given(ruler.clone()), &units).show(ui);
+            let picked = Select::new(tl!("Units"), Bind::given(ruler.clone()), &units).tooltip(tl!("Units the rulers use").to_owned()).show(ui);
             if let Some(unit) = picked.events.committed().cloned() {
                 run.push(("prefs.set".into(), json!({"path": "unitsAndRulers.rulers", "value": unit})));
             }
@@ -240,6 +246,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "document_tooltips_tests.rs"]
+mod document_tooltips_tests;
 
 #[cfg(test)]
 #[path = "document_position_fields_tests.rs"]
