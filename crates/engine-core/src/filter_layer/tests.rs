@@ -270,6 +270,22 @@ fn set_props_refuses_to_clip_a_filter_layer() {
     assert!(s.active().unwrap().doc.layer(id).unwrap().opacity < 1.0);
 }
 
+/// The refusal comes before a floating selection drops: dropping it would add a Move step and
+/// discard the redo states.
+#[test]
+fn set_props_refusing_a_filter_layer_leaves_a_floating_selection_floating() {
+    let (mut s, edge) = edge_session();
+    let id = new_blur_layer(&mut s, 2.0);
+    s.execute("layer.select", json!({"layer": edge.0})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 10})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.setProps", json!({"layer": id.0, "clipped": true})).is_err());
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!(st.history.past_len(), steps, "no Move step");
+}
+
 /// A pixel layer, opaque `rgb` over `rect` and transparent elsewhere.
 fn solid(d: &Document, name: &str, rect: Rect, rgb: [f32; 3]) -> Layer {
     let mut l = Layer::raster(name, d.pixel_format());

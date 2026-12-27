@@ -574,6 +574,15 @@ fn placement() -> Vec<CommandSpec> {
     ]
 }
 
+/// Refuses a layer.setProps that would clip a filter layer, as Create Clipping Mask does (#32524).
+/// Dispatch also asks this before a floating selection drops, so a refusal changes nothing.
+pub(crate) fn clipping_refusal(s: &Session, p: &Value) -> Result<()> {
+    if p.get("clipped").and_then(Value::as_bool) == Some(true) {
+        crate::cmd::params::refuse_clipping_filter_layers(s, &prop_targets(s, p)?)?;
+    }
+    Ok(())
+}
+
 /// Applies layer.setProps to its target layers as one history step.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_locks_in_indexed(s, p)?;
@@ -585,9 +594,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
     }
     let (opacity, fill) = (unit_prop(p, "opacity")?, unit_prop(p, "fill")?);
-    if p.get("clipped").and_then(Value::as_bool) == Some(true) {
-        crate::cmd::params::refuse_clipping_filter_layers(s, &ids)?;
-    }
+    clipping_refusal(s, p)?;
     let label = props_label(p);
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.
