@@ -240,7 +240,7 @@ fn export_supported_document(
     // too many to split) is written without them; the other layers' objects are written as usual.
     let hyphenation_warning = |refused: usize| {
         format!(
-            "the leading choice and hyphenation settings of {refused} type layer(s) were not written to the file's text block (no object for the layer, or its paragraph runs are too large or too many to split): capitalized words may hyphenate again on reopen"
+            "the leading choice and hyphenation settings of {refused} type layer(s) were not written to the file's text block (no object for the layer, or its paragraph runs are too large or too many to split): capitalized words may hyphenate again on reopen, and other applications may show Top-to-Top leading as Bottom-to-Bottom"
         )
     };
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {

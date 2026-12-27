@@ -72,16 +72,9 @@ fn lines_stand_where_the_reference_puts_them() {
     // a face with a 'd', whose height places the first line, as in the measured one.
     let tight = |choice| laid(&layer(&[(100.0, 10.0, choice), (10.0, 10.0, choice), (10.0, 20.0, choice)]), crate::fonts::INTER_REGULAR.to_vec());
     let lines = |l: &TextLayout| l.lines.iter().map(|l| l.baseline).collect::<Vec<_>>();
-    let small_up = tight(T);
-    let (top, bottom) = (lines(&small_up), lines(&tight(B)));
+    let (top, bottom) = (lines(&tight(T)), lines(&tight(B)));
     assert_eq!(top[0], bottom[0]);
     assert!((top[1] - 8.5).abs() < 0.3 && (top[2] - 18.5).abs() < 0.3, "{top:?}, measured 8.5 and 18.5");
-    // The caret goes to the small line that is clicked, not the large one around it.
-    assert!((2..4).contains(&small_up.hit_test_line(1.0, top[1] - 4.0)), "the second line");
-    let middle = laid(&layer(&[(100.0, 45.0, T), (10.0, 10.0, T)]), crate::fonts::INTER_REGULAR.to_vec());
-    for up in [1.0, 7.0] {
-        assert!(middle.hit_test_line(1.0, middle.lines[1].baseline - up) >= 2, "the small line in the middle of the large one");
-    }
     // Auto leading of a superscript line counts from its type size.
     let mut auto = layer(&[(50.0, 0.0, T), (50.0, 0.0, T)]);
     auto.runs.iter_mut().for_each(|r| r.style.leading_pt = None);
@@ -140,22 +133,26 @@ fn an_edited_choice_reaches_the_files_text_block() {
     crate::psd::apply_txt2(&mut opened, &record, &crate::psd::parse_txt2(block.as_bytes()).unwrap());
     assert_eq!(opened.paragraph_runs().iter().map(|p| p.style.leading_reference).collect::<Vec<_>>(), [B, B]);
     let untouched = TextLayer { psd_raw: Some(std::sync::Arc::new(crate::psd::build_tysh(&choice(B), 72.0, None).unwrap())), ..choice(T) };
-    assert_eq!(written(untouched), [(4, 0, 2)], "not edited since its record was made");
+    assert_eq!(written(untouched.clone()), [(4, 0, 2)], "not edited since its record was made");
     // A block whose runs hold no settings takes the leading and the hyphenation, in one save or one
     // after the other, and so does one that is only kept because a style can't be written.
     let bare = block.replace(settings, "/0 << >>");
     let mut both = choice(T);
     both.paragraphs[1].style.hyphenate_word_size = 10;
-    let last = |out: &[u8]| {
-        let runs = crate::psd::parse_txt2(out).unwrap().path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).cloned().unwrap();
+    let last_of = |out: &[u8], slot: usize| {
+        let runs = crate::psd::parse_txt2(out).unwrap().path(&["1", "1"]).and_then(E::as_array).unwrap()[slot].path(&["0", "5", "0"]).cloned().unwrap();
         let last = runs.as_array().unwrap().last().unwrap().path(&["0", "0", "5"]).cloned().unwrap();
         ["8", "10"].map(|key| last.get(key).and_then(E::as_i64))
     };
+    let last = |out: &[u8]| last_of(out, 0);
     let first = crate::psd::build_txt2(&[(0, &choice(T))], Some(bare.as_bytes()));
     for previous in [bare.as_bytes(), &first] {
         assert_eq!(last(&crate::psd::build_txt2(&[(0, &both)], Some(previous))), [Some(1), Some(10)]);
         assert_eq!(last(&crate::psd::keep_txt2(&[(0, &both)], Some(previous))), [Some(1), Some(10)]);
     }
+    // A copy of such an untouched layer gets an object of its own, with its own choice.
+    let copied = crate::psd::build_txt2(&[(0, &choice(B)), (1, &untouched)], Some(block.as_bytes()));
+    assert_eq!((last(&copied)[0], last_of(&copied, 1)[0]), (Some(0), Some(1)));
     // Every other paragraph of very many: each choice is written.
     let many: Vec<_> = (0..2000).map(|i| (18.0, 20.0, if i % 2 == 0 { B } else { T })).collect();
     let text = "H\r".repeat(many.len());

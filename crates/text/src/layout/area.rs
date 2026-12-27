@@ -243,6 +243,7 @@ pub(super) fn line_metrics(
     // Largest leading among the glyph runs, and half the largest em (a vertical column's half width).
     let mut leading = 0.0f32;
     let (mut half, mut below) = (0.0f32, 0.0f32);
+    let top_to_top = ps.leading_reference == LeadingReference::TopToTop;
     // What Top-to-Top leading counts a style by: columns by the size they are drawn at.
     let type_px = |st: &CharStyle| if vertical { st.size_pt * k } else { super::style::type_size(st) * k };
     for item in line.items() {
@@ -252,9 +253,9 @@ pub(super) fn line_metrics(
             let st = styles.get(gr.style().brush.0 as usize);
             let stated = st.and_then(|st| st.leading_pt).map(|l| l * k);
             leading = leading.max(stated.unwrap_or(ps.auto_leading * px));
-            // Only measured for superscript, and for horizontal type.
-            let script = st.filter(|st| st.baseline != FontBaseline::Normal);
-            below = below.max(stated.unwrap_or(ps.auto_leading * script.map_or(px, type_px)));
+            // Only measured for superscript of horizontal type.
+            let superscript = top_to_top && !vertical && st.is_some_and(|st| st.baseline == FontBaseline::Superscript);
+            below = below.max(stated.unwrap_or(ps.auto_leading * if superscript { px / super::style::SCRIPT_SIZE } else { px }));
         }
     }
     if leading == 0.0 {
@@ -264,7 +265,8 @@ pub(super) fn line_metrics(
         below = own.leading_pt.map_or(ps.auto_leading * type_px(own), |l| l * k);
     }
     let (ascent, descent) = if vertical {
-        let h = if half > 0.0 { half } else { first_px * 0.5 };
+        let empty_px = if top_to_top { type_px(own) } else { first_px };
+        let h = if half > 0.0 { half } else { empty_px * 0.5 };
         (h, h)
     } else if m.ascent > 0.0 || m.descent > 0.0 {
         (m.ascent, m.descent)
@@ -275,7 +277,6 @@ pub(super) fn line_metrics(
         (false, _) => 0.0,
         // A column's leading runs from right edge to right edge, as wide as it is drawn: the first
         // one touches the box with that width.
-        (true, true) if half == 0.0 => type_px(own) * 0.5,
         (true, true) => ascent,
         (true, false) => super::style::leading_top(line, styles, k).unwrap_or(type_px(own) * super::style::DEFAULT_TOP_EM),
     };
@@ -285,7 +286,15 @@ pub(super) fn line_metrics(
 /// Largest ascent, descent and leading over the lines of a broken paragraph, by
 /// [`line_metrics`], so an area paragraph's rows are planned with the metrics it is stacked with.
 pub(super) fn area_metrics(layout: &Layout<RunBrush>, para: &super::shaping::Para<'_>) -> LineMetrics {
-    let m = layout.lines().enumerate().map(|(i, line)| para.metrics(&line, i, layout.len())).fold(LineMetrics::default(), |a, b| LineMetrics {
+    let metrics = |(i, line): (usize, parley::Line<'_, RunBrush>)| {
+        let mut m = para.metrics(&line, i, layout.len());
+        // An empty last line's own style is not the step of the rows above it.
+        if i > 0 && !line.items().any(|item| matches!(item, PositionedLayoutItem::GlyphRun(_))) {
+            m.below = 0.0;
+        }
+        m
+    };
+    let m = layout.lines().enumerate().map(metrics).fold(LineMetrics::default(), |a, b| LineMetrics {
         ascent: a.ascent.max(b.ascent),
         descent: a.descent.max(b.descent),
         leading: a.leading.max(b.leading),
