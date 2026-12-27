@@ -109,6 +109,23 @@ fn a_layer_mask_or_an_alpha_channel_is_the_target() {
     assert_eq!(pixel(&app)[3], 0.0, "erased");
 }
 
+/// The targeted mask is the active layer's, so a script that names another layer erases that one.
+#[test]
+fn another_named_layer_is_erased_while_the_active_mask_is_the_target() {
+    let mut app = app(Tool::MagicEraser);
+    let below = active(&app);
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.ui.mask_target = true;
+    app.sync_views();
+    let top = active(&app);
+    app.run("paint.magicEraser", json!({"x": 30, "y": 30, "layer": top})).unwrap_err();
+    app.run("paint.magicEraser", json!({"x": 30, "y": 30, "layer": below})).unwrap();
+    app.run("layer.select", json!({"layer": below})).unwrap();
+    assert_eq!(pixel(&app)[3], 0.0, "erased");
+}
+
 #[test]
 fn the_alert_is_listed_and_confirmed_over_the_control_channel() {
     let ctx = egui::Context::default();
