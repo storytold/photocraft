@@ -303,7 +303,8 @@ fn guess_changes_nothing_in_the_cases_not_measured() {
 }
 
 /// Hostile field values (negative, past every limit) make Guess change nothing or fill in a fitting value, never
-/// panic or raise an alert.
+/// panic or raise an alert. Values past what Raw Options takes change no field; negative sides and header read as
+/// 0, as OK reads them, so Guess fills in the 4 × 4 the 16 bytes make and leaves the rest as typed.
 #[test]
 fn guess_with_hostile_fields_raises_no_alert() {
     let cases: [(&str, i64, i64, i64, i64); 4] =
@@ -314,11 +315,19 @@ fn guess_with_hostile_fields_raises_no_alert() {
         put(&mut h, "height", FieldValue::Int(height));
         put(&mut h, "channels", FieldValue::Int(channels));
         put(&mut h, "header", FieldValue::Int(header));
+        let mut expected = fields(&h);
+        if case == "negative" {
+            expected["width"] = json!(4);
+            expected["height"] = json!(4);
+        }
         press(&mut h);
+        assert_eq!(fields(&h), expected, "{case}: the fields Guess leaves");
         assert!(only_raw_options(&h), "{case}: no alert");
     }
     let mut h = asked("bad-depth", NOTES);
     put(&mut h, "depth", FieldValue::Text("not a depth".into()));
+    let before = fields(&h);
     press(&mut h);
+    assert_eq!(fields(&h), before, "bad-depth: no field changes");
     assert!(only_raw_options(&h));
 }
