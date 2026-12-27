@@ -2811,6 +2811,10 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "layer.smartObjects.replaceContents" => {
+            // The engine's rule first, as the greyed item applies it: several selected smart objects open no picker.
+            if let Some(why) = app.session.disabled_reason_with(id, params) {
+                return Some(Err(why));
+            }
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
             // The reference's picker is titled "Replace File" (#31775); the system keeps its own button label.
