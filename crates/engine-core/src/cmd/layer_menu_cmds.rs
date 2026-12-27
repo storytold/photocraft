@@ -1025,6 +1025,12 @@ fn effect_common_mut(e: &mut Effect) -> Option<&mut photocraft_doc::FxCommon> {
 /// full opacity) into a pixel layer named like Photoshop's ("<layer>'s Drop Shadow"), carrying the
 /// effect's blend mode and opacity. Shadows/glows/outer strokes go below the layer; inner effects
 /// and overlays go above it, clipped to it. The layer keeps its pixels and loses its effects.
+///
+/// The picture stays the same when the layer's Opacity or Fill is below 100 % (#30527): the layer's
+/// Opacity dims its effects but its Fill does not, so a layer below the source carries the source's
+/// Opacity as its own Fill (the effect's own opacity stays its Opacity), and when the source has a
+/// Fill below 100 % its clipped layers blend one by one (Blend Clipped Layers as Group off), which
+/// takes the source's Opacity but not its Fill, as the effects did.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
@@ -1082,6 +1088,7 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             nl.blend = blend;
             nl.opacity = opacity;
             if is_below(&e) {
+                nl.fill_opacity = l.opacity;
                 below.push(nl);
             } else {
                 nl.clipped = true;
@@ -1100,6 +1107,10 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let src = &mut sib[at];
         src.effects.items.clear();
         src.effects.psd_raw = None;
+        // Grouped, the source's Fill would dim its clipped layers too; effects are not dimmed by it.
+        if !above.is_empty() && src.fill_opacity < 1.0 {
+            src.advanced.blend_clipped = false;
+        }
         for nl in above {
             sib.insert(at + 1, nl);
         }
