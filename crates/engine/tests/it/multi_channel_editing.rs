@@ -78,6 +78,8 @@ fn shift_selection_is_color_only_and_all_colors_become_composite() {
     s.execute("channel.target", json!({"channel":"green","extend":true})).unwrap();
     assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Composite);
     s.execute("channel.new", json!({"name":"saved"})).unwrap();
+    // The active layer is no Background, so the alpha channel does not join the colour channels.
+    s.execute("channel.target", json!({"channel":"composite"})).unwrap();
     assert!(s.execute("channel.target", json!({"channel":"saved","extend":true})).is_err());
 }
 

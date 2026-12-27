@@ -3,7 +3,10 @@
 Shift-click colour rows in the Channels panel to add or remove them from the editing
 set. While the Background is the active layer of an RGB or Lab document, Shift-click also
 adds one alpha channel to the composite or to the selected colour channels, in either
-order. On any other layer, and in other colour modes, the last clicked row is the target.
+order. In a flat RGB or CMYK document one spot channel joins them the same way. On any other
+layer, and in other colour modes, the last clicked row is the target. Alpha channels, spot
+channels and the inks of a Multichannel document can be targeted together in any
+combination, on any layer; each Shift-click adds a row or takes it out.
 Selecting every colour channel returns to the composite. Selecting a channel shows it alone; Shift-clicking another
 shows exactly the selected set. The eye controls can then change visibility without
 changing the editing target. A subsequent row selection resets visibility to its set.
@@ -13,12 +16,19 @@ stamps, Mixer Brush, retouching tools, Bucket, Gradient and raster Fill/Stroke P
 destructive adjustments, and the supported native raster filters. Erasing paints
 the toolbox background colour into the selected components, preserving transparency.
 Copy, Cut, Paste, Paste Into and Paste Outside carry the selected component planes.
-With an alpha channel in the set, a Brush, Pencil or Eraser stroke also paints that
-channel, in the same undo step. The alpha channel does not take the colours the swatches
+With an alpha or spot channel in the set, a Brush, Pencil or Eraser stroke, the Paint Bucket
+and Fill with the foreground, the background, black, white or 50% gray also paint that
+channel, in the same undo step. That channel does not take the colours the swatches
 show, nor a `color` the command names: it takes the pair kept for several targeted
-channels, black over white. The live preview shows the colour channels; the alpha channel
-follows on release. Every other command, and a `paint.stroke` with `fill`, edits the
+channels, black over white. The live preview shows the colour channels; the other channel
+follows on release. Fill in a mode that needs colour (Hue, Saturation, Color, Luminosity,
+Darker Color, Lighter Color) leaves that channel out. Every other command, and a `paint.stroke` with `fill`, edits the
 colour channels only.
+With several alpha channels, spot channels or inks targeted and no colour channel, the paint
+tools and Fill write each of them, in one undo step. Commands that would edit only one of them
+(filters, adjustments, Clear, Copy, Paste, transforms, Patch, Content-Aware Move, the Magic and
+Background Eraser, Color Replacement, the Art History Brush, Fill Path and Stroke Path) are
+refused: target one channel first.
 Each committed operation records one undo step. Live drawing previews protect the
 same components as the committed edit.
 
@@ -60,8 +70,11 @@ document colour mode: RGB 0–2, CMYK 0–3 and Lab 0–2.
 
 `extend` toggles a colour row; from the composite it toggles that row out of the full
 set. On the Background of an RGB or Lab document it also toggles one alpha channel, or the
-composite while an alpha channel is targeted; the reply names that alpha channel as
-`jointAlpha`. Spot channels, masks and Quick Mask cannot join a colour set. An explicit
+composite while an alpha channel is targeted, and in a flat RGB or CMYK document one spot
+channel; the reply names that channel as `jointAlpha`. Several alpha channels, spot channels
+and inks targeted together are listed as `selectedAlphas`; a command that names the first of
+them as its `target` runs on all of them, as the canvas asks for. Masks and Quick Mask cannot
+join a colour set. An explicit
 `target` overrides the panel selection. Without it, applicable pixel commands follow
 the selected set. The channels reply exposes `selectedColors` in addition to the
 legacy primary `target`. Dialogs capture their target when opened; changing the panel
