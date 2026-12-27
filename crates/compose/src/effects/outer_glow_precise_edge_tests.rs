@@ -68,6 +68,26 @@ fn precise_spread_rounds_to_whole_pixels() {
     }
 }
 
+/// #26288, item 1: the linear ramp continues through the rounded spread at higher Ranges.
+#[test]
+fn precise_outer_glow_spread_uses_the_range_scaled_ramp() {
+    for (size, spread) in [(16.0_f32, 0.4_f32), (8.0, 0.75)] {
+        let solid = (size * spread).round();
+        let soft = size + 1.0 - solid;
+        for range in [0.25, 0.5, 0.75, 1.0] {
+            let glow = Glow { size, spread, range, ..outer_glow(Contour::Linear) };
+            let alpha = alphas(glow);
+            for out in 1..=size as i32 + 1 {
+                // The reported distance is centre-to-centre, so one pixel beyond the edge
+                // has D = 1. The transfer stretches the same ramp by Range even within r.
+                let expected = ((0.5 * (1.0 - (out as f32 - solid) / soft) / range).clamp(0.0, 1.0) * 255.0).round() as u8;
+                let got = alpha(20 - out, 30);
+                assert!(got.abs_diff(expected) <= 2, "Size {size}, Spread {spread}, Range {range}, {out} px out: expected {expected}, got {got}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_corner_diagonal_fades_the_same_way() {
     let alpha = alphas(outer_glow(flat()));
