@@ -643,6 +643,16 @@ pub(crate) fn unique_name<T: Named>(groups: &[Group<T>], base: &str) -> String {
     unique_name_by(base, |n| find_loc(groups, n, None).is_some())
 }
 
+/// The name of the [`Group`] that holds a library's presets outside the groups (#32118). No command can name a group so:
+/// [`str_param`] takes an empty name for none.
+pub(crate) const OUTSIDE_GROUPS: &str = "";
+
+/// The groups of a library, and its presets outside them, which stand after the last group wherever they are stored.
+pub fn split_outside<T>(groups: &[Group<T>]) -> (Vec<&Group<T>>, Vec<&T>) {
+    let (outside, named): (Vec<_>, Vec<_>) = groups.iter().partition(|g| g.name == OUTSIDE_GROUPS);
+    (named, outside.into_iter().flat_map(|g| &g.items).collect())
+}
+
 /// Index of `group` (created at the end when missing), or the first group (created as
 /// "Presets" when there is none).
 pub(crate) fn group_index<T>(groups: &mut Vec<Group<T>>, group: Option<&str>) -> usize {
