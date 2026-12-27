@@ -122,13 +122,16 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "documents": made }))
 }
 
-/// Open grayscale documents with the active document's size, active first.
+/// Open grayscale documents with the active document's size, in the order they were opened, as the reference fills
+/// Merge Channels (#32095): after Split Channels that is the channel order, whichever document is active.
 pub(super) fn mergeable(s: &Session) -> Vec<usize> {
     let Some(a) = s.active() else { return Vec::new() };
     let ok = |d: &DocState| d.doc.mode == ColorMode::Grayscale && d.doc.size == a.doc.size;
-    let mut v: Vec<usize> = s.active_index().into_iter().filter(|_| ok(a)).collect();
-    v.extend(s.documents().iter().enumerate().filter(|(i, d)| Some(*i) != s.active_index() && ok(d)).map(|(i, _)| i));
-    v
+    let docs = s.documents();
+    let opened = s.document_opening_order().iter().filter_map(|id| docs.iter().position(|d| d.doc.id == *id));
+    // Every open document is in the opening order; one that is not would follow in tab order.
+    let rest = (0..docs.len()).filter(|i| !s.document_opening_order().contains(&docs[*i].doc.id));
+    opened.chain(rest).filter(|i| ok(&docs[*i])).collect()
 }
 
 /// Merge Channels: grayscale documents of one size become the channels of an RGB, CMYK or Lab
@@ -169,7 +172,12 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
         }
         planes.push(gray_plane(d, None, None, ChanRef::Composite)?);
     }
-    let mut out = Document::new(p.get("name").and_then(Value::as_str).unwrap_or("Untitled"), first.size, mode, first.depth);
+    let name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n)));
+    let mut out = Document::new(name, first.size, mode, first.depth);
     out.resolution_dpi = first.resolution_dpi;
     let fmt = out.pixel_format();
     let cc = mode.color_channels();
@@ -200,5 +208,12 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
         s.close(i);
     }
     let i = s.add_unsaved_document(out);
+    if let Some(result) = s.active_mut() {
+        result.history.set_current_label("Merge Channels");
+    }
     Ok(json!({ "document": i }))
 }
+
+#[cfg(test)]
+#[path = "merge_name_history_tests.rs"]
+mod merge_name_history_tests;

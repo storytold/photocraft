@@ -163,11 +163,28 @@ fn refuses_masks(id: &str) -> bool {
     matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE | crate::vp_cmds::VP)
 }
 
+/// The Blur Gallery and Last Filter on the mask of an adjustment layer (#30210): it takes no Blur Gallery filter,
+/// and Last Filter where the filter it repeats is available. None for other commands and layers.
+fn adjustment_mask_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    let blur_gallery = id.starts_with("filter.blurGallery.");
+    if !blur_gallery && id != "filter.lastFilter" || !addressed_layer(s, p).is_ok_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_))) {
+        return None;
+    }
+    if blur_gallery {
+        return Some(Err("the Blur Gallery is not available on an adjustment layer's mask".into()));
+    }
+    match crate::filters::last_filter(s) {
+        Some((last, _)) => mask_target_enabled(s, &last, p),
+        None => Some(Err("no filter applied yet".into())),
+    }
+}
+
 /// The precondition of `id` for the target in `p` (named by the caller or filled in from the
 /// Channels panel), when the target decides it: Lens Correction, Adaptive Wide Angle and Vanishing
 /// Point refuse any mask or channel; what edits a smart object's filter mask needs one; and what
 /// edits a targeted layer mask (`"target":"mask"`) needs the layer to have a mask, whatever its
-/// content, plus an RGB or Grayscale document for the Camera Raw Filter; and Liquify and Camera
+/// content (but see [`adjustment_mask_enabled`]), plus an RGB or Grayscale document for the Camera
+/// Raw Filter; and Liquify and Camera
 /// Raw on an alpha channel or the Quick Mask need that channel, not a pixel layer. None when the
 /// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
 /// filter mask itself, a layer mask included (#14406, #14749).
@@ -230,6 +247,10 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // NTSC Colors and HSB/HSL need every colour channel (#30256, #30244).
+    if let Some(r) = crate::filters_ext::colour_target_enabled(s, id, p) {
+        return Some(r);
+    }
     // Auto Tone and Auto Contrast take any mask or channel, Auto Color none (#30420).
     if let Some(r) = crate::edit_cmds::auto_target_enabled(s, id, p) {
         return Some(r);
@@ -251,6 +272,7 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
             Some(addressed_layer(s, p).and_then(crate::smart_cmds::filter_mask_paintable))
         }
         Target::Mask if id == "select.float" => Some(crate::float_cmds::can_float_with(s, true)),
+        Target::Mask if let Some(r) = adjustment_mask_enabled(s, id, p) => Some(r),
         Target::Mask if edits_mask(id) => Some(has_mask(s, p)),
         // The Camera Raw Filter filters a targeted mask too (#10457), in the document modes it
         // takes on a layer.
@@ -294,6 +316,8 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 _ => None,
             }
         }
+        // Shape Blur and Displace are not in that table.
+        Target::Alpha(i) if INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
         _ => None,
     }
 }
@@ -438,7 +462,7 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
     }
     let Some(st) = s.active() else { return params };
     // Every ink targeted: the commands that don't fan out over the plates see the composite, as they did before.
-    if st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && !fans_out_over_inks(id, &params) {
+    if st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && !fans_out_over_inks(s, id, &params) {
         return params;
     }
     let t = match st.channel_view.target {
@@ -479,14 +503,43 @@ pub fn inject_target(s: &Session, id: &str, mut params: Value) -> Value {
 }
 
 /// The commands that run once per ink plate while every ink of a Multichannel document is
-/// targeted (#19850): the brush-style paint tools, which have no composite behaviour there (the Art History Brush keeps its own refusal). Every
+/// targeted (#19850): the brush-style paint tools, which have no composite behaviour there (the Art History Brush keeps its own refusal),
+/// and the filters of [`INK_FILTERS`]. Every
 /// other command keeps treating that target as the composite: Edit › Fill writes its grey into
-/// every ink itself (#17479, and refuses 16- and 32-bit), and the filters, adjustments and Clear
+/// every ink itself (#17479, and refuses 16- and 32-bit), and the other filters, the adjustments and Clear
 /// stay refused on the empty Background row until a channel is picked
 /// (`pixel_edits_of_the_background_are_refused_and_the_inks_stay`).
-fn fans_out_over_inks(id: &str, params: &Value) -> bool {
+fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
     // The Art History Brush paints only into one channel or all default channels and answers with its own alert while every ink is targeted (#18510).
-    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params)
+    PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params) || filters_every_ink(s, id, params)
+}
+
+/// The filters measured to run in a Multichannel document without a channel picked first (#27246).
+pub const INK_FILTERS: [&str; 8] = [
+    "filter.blur.boxBlur",
+    "filter.blur.gaussianBlur",
+    "filter.blur.motionBlur",
+    "filter.blur.radialBlur",
+    "filter.blur.shapeBlur",
+    "filter.blur.surfaceBlur",
+    "filter.distort.displace",
+    "filter.distort.pinch",
+];
+
+/// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
+/// ink is targeted and the image is in the inks alone (a layer with pixels is filtered itself). Not
+/// Displace with the document as its own map, which each ink would change for the next.
+pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
+    INK_FILTERS.contains(&id)
+        && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only())
+        && !crate::filters_ext::maps_by_active_document(s, params)
+}
+
+/// Why one of [`INK_FILTERS`] is refused while every ink is targeted, for its preview, which would
+/// otherwise show the first ink alone.
+pub fn ink_filter_refusal(s: &Session, id: &str, params: &Value) -> Option<String> {
+    let inks = INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only());
+    if inks && !filters_every_ink(s, id, params) { s.disabled_reason_with(id, params) } else { None }
 }
 
 /// An Eraser stroke (`paint.stroke` or `paint.pencil` with `"erase": true`): with every ink targeted it
@@ -513,7 +566,7 @@ fn names_first_ink_while_all_are_targeted(s: &Session, params: &Value) -> bool {
 /// [`fans_out_over_inks`]).
 pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
     let st = s.active()?;
-    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(id, params) {
+    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(s, id, params) {
         return None;
     }
     if params.get("list").and_then(Value::as_bool) == Some(true) {
@@ -523,7 +576,8 @@ pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<u
     let ChannelTarget::Alpha(first) = st.channel_view.target else { return None };
     match params.get("target") {
         None | Some(Value::Null) => {}
-        Some(t) if t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
+        // Nothing sends that for a filter, so a filter that names the first ink means it alone.
+        Some(t) if !INK_FILTERS.contains(&id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
         Some(_) => return None,
     }
     let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
@@ -694,7 +748,12 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         let keep_ink_visibility = st.doc.mode == ColorMode::Multichannel && st.doc.quick_mask.is_some();
         let ink_visibility = if show_inks { st.doc.channels.iter().map(|channel| channel.spot.is_some()).collect() } else { Vec::new() };
         let icon = if t == ChannelTarget::Composite { st.active_layer } else { None };
+        let hide_quick_mask = super::view::hides_quick_mask(&st.doc, t);
         let v = &mut st.channel_view;
+        v.leave_alpha_target();
+        if hide_quick_mask {
+            v.hide_quick_mask_for_alpha();
+        }
         v.target = first_ink.map_or(t, ChannelTarget::Alpha);
         v.all_inks = first_ink.is_some();
         v.joint_alpha = None;

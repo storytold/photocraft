@@ -331,13 +331,23 @@ pub fn fresh_scale_resource(doc: &Document) -> Option<Vec<u8>> {
     (!doc.measurement.scale.is_default()).then(|| write_scale_resource(&doc.measurement.scale))
 }
 
-/// The TIFF's scale resource, kept opaque when its descriptor cannot be read.
-pub(crate) fn tiff_scale_resource(bytes: Option<&[u8]>) -> Option<ImageResource> {
-    craft_psd::tiff::resources_from_bytes(bytes?).ok()?.0.into_iter().find(|r| r.id == MEASUREMENT_SCALE)
+/// The TIFF's measurement scale and Count resources, kept opaque when a descriptor cannot be read.
+pub(crate) fn tiff_analysis_resources(bytes: Option<&[u8]>) -> Vec<ImageResource> {
+    let Some(Ok((mut resources, _))) = bytes.map(craft_psd::tiff::resources_from_bytes) else { return Vec::new() };
+    resources.retain(|r| matches!(r.id, MEASUREMENT_SCALE | COUNT_INFO));
+    resources
+}
+
+/// Apply what [`tiff_analysis_resources`] found to a document opened from a flat TIFF.
+pub(crate) fn import_analysis_resources(doc: &mut Document, resources: Vec<ImageResource>) {
+    let (counts, scales): (Vec<_>, Vec<_>) = resources.into_iter().partition(|r| r.id == COUNT_INFO);
+    import_scale_resource(doc, scales.into_iter().next());
+    doc.metadata.psd_resources.extend(counts.into_iter().map(|r| (r.id, decode_resource_name(&r.name), Arc::new(r.data))));
+    import_count_resource(doc);
 }
 
 /// Apply the TIFF's scale and retain its original resource for the PSD writer's keep rules.
-pub(crate) fn import_scale_resource(doc: &mut Document, resource: Option<ImageResource>) {
+fn import_scale_resource(doc: &mut Document, resource: Option<ImageResource>) {
     let Some(resource) = resource else { return };
     if let Some(scale) = scale_from_resource(&resource.data) {
         doc.measurement.scale = scale;
@@ -352,22 +362,48 @@ pub(crate) fn import_scale_resource(doc: &mut Document, resource: Option<ImageRe
 /// Merge the scale into TIFF metadata without replacing channel or other image resources.
 /// An unchanged default scale adds no resource or resource tag.
 pub(crate) fn write_tiff_scale(doc: &Document, bytes: &mut Option<Vec<u8>>) -> Result<(), crate::IoError> {
-    let scale = fresh_scale_resource(doc).map(|data| ImageResource::new(MEASUREMENT_SCALE, data)).or_else(|| {
-        doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == MEASUREMENT_SCALE).filter(|_| keep_raw_scale(doc)).map(|(id, name, data)| {
-            let mut resource = ImageResource::new(*id, data.to_vec());
-            resource.name = encode_resource_name(name);
-            resource
-        })
-    });
+    let scale = match fresh_scale_resource(doc) {
+        Some(data) => vec![ImageResource::new(MEASUREMENT_SCALE, data)],
+        None => kept_resources(doc, MEASUREMENT_SCALE).into_iter().take(1).collect(),
+    };
+    merge_tiff_resource(bytes, MEASUREMENT_SCALE, scale)
+}
+
+/// Merge the Count groups into TIFF metadata the same way. A document without groups adds
+/// nothing, except a resource that could not be read when it was opened.
+pub(crate) fn write_tiff_counts(doc: &Document, bytes: &mut Option<Vec<u8>>, warnings: &mut Vec<String>) -> Result<(), crate::IoError> {
+    let counts = match fresh_count_resource(doc, warnings) {
+        Some(resource) => vec![resource],
+        None => kept_resources(doc, COUNT_INFO),
+    };
+    merge_tiff_resource(bytes, COUNT_INFO, counts)
+}
+
+/// Every preserved resource with this id, when they may still be written as they are.
+fn kept_resources(doc: &Document, id: u16) -> Vec<ImageResource> {
+    if !keep_resource(doc, id) {
+        return Vec::new();
+    }
+    let kept = doc.metadata.psd_resources.iter().filter(|(i, _, _)| *i == id);
+    kept.map(|(_, name, data)| {
+        let mut resource = ImageResource::new(id, data.to_vec());
+        resource.name = encode_resource_name(name);
+        resource
+    })
+    .collect()
+}
+
+/// Replace the resources with this id in a TIFF's resource block, leaving every other one alone.
+fn merge_tiff_resource(bytes: &mut Option<Vec<u8>>, id: u16, replacement: Vec<ImageResource>) -> Result<(), crate::IoError> {
     let mut resources = match bytes.as_deref().filter(|b| !b.is_empty()) {
         Some(data) => craft_psd::tiff::resources_from_bytes(data)?.0,
         None => Vec::new(),
     };
-    if scale.is_none() && !resources.iter().any(|r| r.id == MEASUREMENT_SCALE) {
+    if replacement.is_empty() && !resources.iter().any(|r| r.id == id) {
         return Ok(());
     }
-    resources.retain(|r| r.id != MEASUREMENT_SCALE);
-    resources.extend(scale);
+    resources.retain(|r| r.id != id);
+    resources.extend(replacement);
     *bytes = if resources.is_empty() { None } else { Some(craft_psd::tiff::resources_to_bytes(&resources)?) };
     Ok(())
 }
@@ -426,7 +462,7 @@ pub(crate) fn import_count_resource(doc: &mut Document) {
     }
 }
 
-/// Resource 1080 from the current groups, warning when PSD changes sizes or omits points.
+/// Resource 1080 from the current groups, warning when the PSD or TIFF changes sizes or omits points.
 pub(crate) fn fresh_count_resource(doc: &Document, warnings: &mut Vec<String>) -> Option<ImageResource> {
     if doc.measurement.count_groups.is_empty() {
         return None;
@@ -442,7 +478,7 @@ fn count_group_descriptor(group: &CountGroup, warnings: &mut Vec<String>) -> Val
     let label_size = group.label_size.clamp(8, 72);
     if marker_size != group.marker_size || label_size != group.label_size {
         warnings.push(format!(
-            "Count group {:?} sizes adjusted for PSD (marker {} to {marker_size}, label {} to {label_size})",
+            "Count group {:?} sizes adjusted for the file format (marker {} to {marker_size}, label {} to {label_size})",
             group.name, group.marker_size, group.label_size
         ));
     }
@@ -455,7 +491,7 @@ fn count_group_descriptor(group: &CountGroup, warnings: &mut Vec<String>) -> Val
         .collect();
     let omitted = group.points.len() - objects.len();
     if omitted != 0 {
-        warnings.push(format!("Count group {:?} had nonfinite points omitted from PSD export ({omitted} total)", group.name));
+        warnings.push(format!("Count group {:?} had nonfinite points omitted from the file ({omitted} total)", group.name));
     }
     Value::Descriptor(
         Descriptor::new("countGroup")
@@ -662,7 +698,7 @@ mod tiff_scale_tests {
                 let mut bytes = original.clone();
                 for _ in 0..3 {
                     let mut doc = Document::new("Scale", photocraft_doc::Size::new(3, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
-                    import_scale_resource(&mut doc, tiff_scale_resource(Some(&bytes)));
+                    import_analysis_resources(&mut doc, tiff_analysis_resources(Some(&bytes)));
                     let stored = &doc.metadata.psd_resources[0].1;
                     if name == [0x8e] {
                         assert_eq!(stored, "é");
