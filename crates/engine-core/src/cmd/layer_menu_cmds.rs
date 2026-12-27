@@ -998,7 +998,8 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"from": from.0, "to": to.0}))
 }
 
-/// Effects drawn beneath the layer (they become separate layers below it, unclipped).
+/// Effects drawn beneath the layer (they become separate layers below it, clipped only when the
+/// layer is).
 fn is_below(e: &Effect) -> bool {
     match e {
         Effect::DropShadow(_) | Effect::OuterGlow(_) => true,
@@ -1032,8 +1033,9 @@ fn effect_common_mut(e: &mut Effect) -> Option<&mut photocraft_doc::FxCommon> {
 /// Fill below 100 % its clipped layers blend one by one (Blend Clipped Layers as Group off), which
 /// takes the source's Opacity but not its Fill, as the effects did. For the modes where Fill changes
 /// the blend (`fill_is_special`), a layer below takes the source's Opacity in its Opacity instead.
-/// The grouping is left on when layers were already clipped to the source or it has a Blend If
-/// range.
+/// The grouping is left on when the source's Opacity is below 100 %, when layers were already
+/// clipped to the source, or when it has a Blend If range or excluded channels. A Dissolve layer
+/// below keeps the effect's own Opacity only; a layer below a clipped source is clipped too.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
@@ -1092,12 +1094,17 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             nl.opacity = opacity;
             if is_below(&e) {
                 // For the modes where Fill changes the blend rather than coverage, the source's
-                // Opacity goes into the layer's Opacity instead.
+                // Opacity goes into the layer's Opacity instead. Dissolve picks its pixels by the
+                // layer's Opacity times Fill, so either would thin the effect out rather than fade
+                // it: a Dissolve layer keeps the effect's own Opacity only.
                 if photocraft_color::blend::fill_is_special(blend) {
                     nl.opacity = opacity * l.opacity;
-                } else {
+                } else if blend != BlendMode::Dissolve {
                     nl.fill_opacity = l.opacity;
                 }
+                // Below a clipped source it stays in the source's clipping group, so the source
+                // keeps its base.
+                nl.clipped = l.clipped;
                 below.push(nl);
             } else {
                 nl.clipped = true;
@@ -1119,9 +1126,10 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         src.effects.items.clear();
         src.effects.psd_raw = None;
         // Grouped, the source's Fill would dim its clipped layers too; effects are not dimmed by it.
-        // Left on when the user already clipped layers to the source, or when the source has a
-        // Blend If range: ungrouped, the effect layers would escape that range's decision.
-        if !above.is_empty() && src.fill_opacity < 1.0 && !user_clipped && src.blend_if.is_default() {
+        // Left on when the user already clipped layers to the source, when the source has a Blend
+        // If range or excluded channels (ungrouped, the effect layers would escape them), and when
+        // its Opacity is below 100 % (ungrouped, the clipped layers would take it twice).
+        if !above.is_empty() && src.fill_opacity < 1.0 && src.opacity >= 1.0 && !user_clipped && src.blend_if.is_default() && src.excluded_channels == 0 {
             src.advanced.blend_clipped = false;
         }
         for nl in above {

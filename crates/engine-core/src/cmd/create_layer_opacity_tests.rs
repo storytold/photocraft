@@ -87,17 +87,19 @@ fn fill_alone_keeps_the_picture() {
     assert!(!layer_named(&s, "Layer 1").advanced.blend_clipped);
 }
 
-/// With both below 100 % the bevel is close but not exact (up to 15 levels at the two bevel points): its highlight
-/// and shadow are one layer rendered without the source's pixels beneath them. Before the fix the
-/// bevel point was off by 34 levels (70 / 50) and the stroke by 76.
+/// With both below 100 % the source keeps Blend Clipped Layers as Group (ungrouped, its clipped
+/// layers would take its Opacity twice), so the bevel layer is dimmed by the source's Fill as before
+/// this change: the bevel point (248,170) differs by up to 35, 56 and 16 levels. Every other point,
+/// the stroke included (76 levels off before the fix), agrees within 2 levels.
 #[test]
-fn opacity_and_fill_together_stay_close() {
-    for (opacity, fill, limit) in [(70, 50, 11.0), (70, 20, 5.0), (40, 60, 15.0)] {
-        let (_, diff) = differences(opacity, fill);
+fn opacity_and_fill_together_keep_all_but_the_bevel() {
+    for (opacity, fill, limit) in [(70, 50, 35.0), (70, 20, 56.0), (40, 60, 16.0)] {
+        let (s, diff) = differences(opacity, fill);
         for (point, d) in POINTS.iter().zip(&diff) {
-            let allowed = if *point == (248, 170) || *point == (152, 125) { limit } else { 2.0 };
+            let allowed = if *point == (248, 170) { limit } else { 2.0 };
             assert!(*d <= allowed, "opacity {opacity} fill {fill}: {point:?} changed by {d} levels: {diff:?}");
         }
+        assert!(layer_named(&s, "Layer 1").advanced.blend_clipped);
     }
 }
 
@@ -235,4 +237,84 @@ fn a_blend_if_range_keeps_the_grouping() {
     assert!(change <= 2.0, "composite changed by {change} levels");
     let src = doc(&s).layers.iter().find(|l| l.name == "Layer 1").unwrap();
     assert!(src.advanced.blend_clipped);
+}
+
+/// Below 100 % Opacity the grouping stays on: ungrouped, the clipped layers would take the source's
+/// Opacity a second time. Opacity 50 / Fill 99 with a red Color Overlay changed by 50 levels.
+#[test]
+fn an_opacity_below_100_keeps_the_grouping() {
+    let mut s = small_layer(1.0, 50);
+    s.execute("layer.layerStyle.blendingOptions", json!({"fillOpacity": 99})).unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"blend": "normal", "opacity": 100, "color": "#ff0000"})).unwrap();
+    let change = whole_picture_change(&mut s);
+    assert!(change <= 2.0, "composite changed by {change} levels");
+    let src = doc(&s).layers.iter().find(|l| l.name == "Layer 1").unwrap();
+    assert!(src.advanced.blend_clipped);
+}
+
+/// Excluded channels keep the grouping too: ungrouped, the overlay would paint the blue channel
+/// the source leaves alone. (Grouped, the source's Fill still dims the overlay in red and green.)
+#[test]
+fn excluded_channels_keep_the_grouping() {
+    let mut s = small_layer(1.0, 100);
+    s.execute("layer.layerStyle.blendingOptions", json!({"fillOpacity": 50, "channels": [true, true, false]})).unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"blend": "normal", "opacity": 100, "color": "#ff0000"})).unwrap();
+    let before = photocraft_compose::flatten(doc(&s));
+    s.execute("layer.layerStyle.createLayer", json!({})).unwrap();
+    let after = photocraft_compose::flatten(doc(&s));
+    let blue = before.px.iter().zip(&after.px).map(|(a, b)| (a[2] - b[2]).abs()).fold(0.0, f32::max) * 255.0;
+    assert!(blue <= 2.0, "the excluded blue channel changed by {blue} levels");
+    let src = doc(&s).layers.iter().find(|l| l.name == "Layer 1").unwrap();
+    assert!(src.advanced.blend_clipped);
+}
+
+/// Dissolve picks its pixels by the layer's Opacity times Fill, so the source's Opacity is not put
+/// on a Dissolve layer: every pixel the black shadow covered before still has shadow after.
+#[test]
+fn a_dissolve_shadow_keeps_its_pixels() {
+    let mut s = small_layer(1.0, 50);
+    s.execute(
+        "layer.layerStyle.dropShadow",
+        json!({"blend": "dissolve", "useGlobalLight": false, "angle": 180, "distance": 8, "size": 0, "opacity": 100, "color": "#000000"}),
+    )
+    .unwrap();
+    let before = photocraft_compose::flatten(doc(&s));
+    s.execute("layer.layerStyle.createLayer", json!({})).unwrap();
+    let after = photocraft_compose::flatten(doc(&s));
+    let covered = before.px.iter().filter(|p| p[0] < 0.9).count();
+    assert!(covered > 0, "the shadow shows before Create Layer");
+    let lost = before.px.iter().zip(&after.px).filter(|(a, b)| a[0] < 0.9 && b[0] >= 0.9).count();
+    assert_eq!(lost, 0, "{lost} of {covered} shadow pixels lost");
+    let shadow = layer_named(&s, "Drop Shadow");
+    assert_eq!((shadow.opacity, shadow.fill_opacity), (1.0, 1.0));
+}
+
+/// A layer made below a clipped source is clipped too, so the source keeps its base: base B,
+/// the stroke layer (clipped), S (clipped), and the picture does not change.
+#[test]
+fn a_layer_below_a_clipped_source_is_clipped_too() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 60, "height": 40, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("base", |doc, active| {
+        let l = doc.layer_mut(active.unwrap()).unwrap();
+        l.name = "Base".into();
+        l.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(10, 5, 50, 35), &[0.1, 0.6, 0.2, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("clipped source", |doc, active| {
+        let l = doc.layer_mut(active.unwrap()).unwrap();
+        l.name = "Source".into();
+        l.clipped = true;
+        l.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(20, 12, 40, 28), &[0.2, 0.5, 0.9, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#000000", "opacity": 100})).unwrap();
+    let change = whole_picture_change(&mut s);
+    assert!(change <= 2.0, "composite changed by {change} levels");
+    let names: Vec<(&str, bool)> = doc(&s).layers.iter().skip(1).map(|l| (l.name.as_str(), l.clipped)).collect();
+    assert_eq!(names, [("Base", false), ("Source's Stroke", true), ("Source", true)]);
 }
