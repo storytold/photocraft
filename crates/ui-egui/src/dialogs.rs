@@ -717,6 +717,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     delete_layer_prompt::answer_menu,
+    delete_layer_comp_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1227,6 +1228,7 @@ mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
 pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
+pub(crate) mod delete_layer_comp_prompt;
 pub mod delete_layer_prompt;
 #[cfg(test)]
 mod diffuse_mode_tests;

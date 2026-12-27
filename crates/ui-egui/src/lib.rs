@@ -2044,6 +2044,9 @@ mod character_style_options_preview_tests;
 mod polar_coordinates_radio_tests;
 
 #[cfg(test)]
+mod layer_comps_delete_confirm_tests;
+
+#[cfg(test)]
 mod view_pixel_aspect_label_tests;
 
 #[cfg(test)]
