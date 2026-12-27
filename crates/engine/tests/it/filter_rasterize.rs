@@ -307,6 +307,24 @@ fn a_cancelled_last_filter_leaves_a_step_the_action_took_in() {
     }
 }
 
+/// A Color Sampler placed while the job runs records a history step on the same document: cancelling the job keeps it,
+/// with the rasterized layer, instead of dropping it with the history taken back (#30213).
+#[test]
+fn a_cancelled_last_filter_keeps_a_color_sampler_placed_meanwhile() {
+    use photocraft_engine::jobs::Started;
+    let mut s = blob();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+    s.execute("type.create", json!({"x": 300, "y": 100, "text": "Hi", "size": 60})).unwrap();
+    let text = s.active().unwrap().active_layer.unwrap();
+    let Started::Job(job) = s.start("filter.lastFilter", json!({"rasterize": true})).unwrap() else { panic!("the filter runs as a job") };
+    s.execute("view.colorSamplers.add", json!({"x": 15, "y": 15})).unwrap();
+    let (samplers, states) = (s.active().unwrap().color_samplers.clone(), s.active().unwrap().history.entries());
+    assert!(s.cancel_job(job));
+    let st = s.active().unwrap();
+    assert_eq!((&st.color_samplers, st.history.entries()), (&samplers, states), "the sampler's history step went with the cancelled job");
+    assert!(!matches!(st.doc.layer(text).unwrap().content, LayerContent::Text(_)), "the layer stays rasterized with the step kept");
+}
+
 /// Fade after Last Filter on a type layer blends towards the layer as the step started, also without a cached rendering.
 #[test]
 fn fade_after_last_filter_on_a_type_layer_without_a_cached_rendering() {
@@ -322,6 +340,22 @@ fn fade_after_last_filter_on_a_type_layer_without_a_cached_rendering() {
     })
     .unwrap();
     s.execute("filter.lastFilter", json!({"rasterize": true})).unwrap();
+    let filtered = pixels(&s, text);
     let r = s.execute("edit.fade", json!({"opacity": 50}));
     assert!(r.is_ok(), "{r:?}");
+    let faded = pixels(&s, text);
+    assert_ne!(faded, filtered, "Fade changed nothing");
+
+    // The same Fade where the text layer keeps its rendering blends towards the same pixels.
+    let mut cached = blob();
+    cached.execute("filter.blur.gaussianBlur", json!({"radius": 4, "rasterize": true})).unwrap();
+    cached.execute("type.create", json!({"x": 300, "y": 100, "text": "Hi", "size": 60})).unwrap();
+    let kept = cached.active().unwrap().active_layer.unwrap();
+    cached.execute("filter.lastFilter", json!({"rasterize": true})).unwrap();
+    cached.execute("edit.fade", json!({"opacity": 50})).unwrap();
+    assert!(faded.is_some() && faded == pixels(&cached, kept), "the cache-free Fade blends towards other pixels");
+}
+
+fn pixels(s: &Session, layer: photocraft_doc::LayerId) -> Option<photocraft_raster::Surface> {
+    s.active().unwrap().doc.layer(layer).unwrap().surface().cloned()
 }

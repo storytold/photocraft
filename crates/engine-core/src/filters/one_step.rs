@@ -22,6 +22,9 @@ pub(crate) struct Unrasterize {
     pub before: DocState,
     /// The document the job runs on.
     pub rasterized: Arc<Document>,
+    /// The history's current state id right after the rasterizing: a step recorded since (a Color Sampler edit
+    /// shares the document) moved it.
+    pub history_state: u64,
     /// Where the journal has the rasterizing.
     pub journal: usize,
     pub typed_layer: Option<(DocId, LayerId)>,
@@ -32,7 +35,8 @@ pub(crate) struct Unrasterize {
 }
 
 impl Unrasterize {
-    /// Takes the rasterizing back, unless the document was closed or changed meanwhile, or the recorded action took the
+    /// Takes the rasterizing back, unless the document was closed or changed meanwhile (a step was recorded, even one
+    /// that leaves the document as it is), or the recorded action took the
     /// rasterizing in (an edit of its steps or Stop did, and the action can't give a step back). The view and the layer
     /// selection stay as they are now: the user could change them while the job ran.
     pub fn restore(&self, s: &mut Session) {
@@ -40,6 +44,10 @@ impl Unrasterize {
             return;
         }
         let Some(st) = s.docs.iter_mut().find(|st| Arc::ptr_eq(&st.doc, &self.rasterized)) else { return };
+        // A history step recorded meanwhile can't be told from the document: it would go with the history taken back.
+        if !st.history.was_purged_since(&self.before.history) && st.history.current_id() != self.history_state {
+            return;
+        }
         let damage = crate::damage::step_damage(&self.before.doc, &st.doc);
         // States purged while the job ran stay purged.
         if !st.history.was_purged_since(&self.before.history) {

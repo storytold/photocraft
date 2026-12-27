@@ -430,7 +430,8 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     s.shared_step = shared;
     if let (true, Ok(crate::jobs::Started::Job(job)), Some((_, state)), Some(rasterized)) = (one_step, &result, &checkpoint, rasterized) {
         let list_revision = crate::actions_cmds::ActionsExt::actions(s).list.revision();
-        let before = one_step::Unrasterize { before: (**state).clone(), rasterized, journal, typed_layer, provenance, list_revision };
+        let history_state = s.active().map_or(0, |active| active.history.current_id());
+        let before = one_step::Unrasterize { before: (**state).clone(), rasterized, history_state, journal, typed_layer, provenance, list_revision };
         s.unrasterize_unless_applied(*job, before);
     }
     if result.is_err()
