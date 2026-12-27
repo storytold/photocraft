@@ -37,6 +37,7 @@ fn entries(h: &PanelHarness) -> Vec<String> {
 fn panel() -> PanelHarness {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
+    app.ui.tool = crate::state::Tool::Type;
     app.sync_views();
     let mut h: PanelHarness =
         Harness::builder().with_size(egui::vec2(400.0, 500.0)).with_max_steps(64).build_app(|ui, app: &mut PhotocraftApp| body(app, ui), app);
@@ -62,8 +63,8 @@ fn a_chosen_font_changes_the_type_tool_or_the_selected_type_layer() {
 
     // A pixel layer is active: the Type tool takes the font, the document nothing.
     let before = entries(&h);
-    pick(&mut h, "Style", "Bold");
-    assert_eq!(tool(&h), ["Inter", "Bold"]);
+    pick(&mut h, "Style", "SemiBold");
+    assert_eq!(tool(&h), ["Inter", "SemiBold"]);
     pick(&mut h, "Font", other);
     assert_eq!(tool(&h)[0], other);
     assert_eq!(shown(&h)[0], other);
@@ -73,15 +74,15 @@ fn a_chosen_font_changes_the_type_tool_or_the_selected_type_layer() {
     create(&mut h, "Inter");
     assert_eq!(shown(&h), ["Inter", "Regular"]);
     let before = entries(&h);
-    pick(&mut h, "Style", "Bold");
-    assert_eq!(layer(&h), ["Inter", "Bold"]);
-    assert_eq!(shown(&h), ["Inter", "Bold"]);
+    pick(&mut h, "Style", "SemiBold");
+    assert_eq!(layer(&h), ["Inter", "SemiBold"]);
+    assert_eq!(shown(&h), ["Inter", "SemiBold"]);
     pick(&mut h, "Font", other);
     assert_eq!(layer(&h)[0], other);
     assert_eq!(shown(&h)[0], other);
     assert_eq!(entries(&h)[before.len()..], ["Set Character Style", "Set Character Style"]);
     h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(layer(&h), ["Inter", "Bold"]);
+    assert_eq!(layer(&h), ["Inter", "SemiBold"]);
 }
 
 /// #30292: after a pick the panel still follows the layers, and a style goes to all of them without their family.
@@ -90,12 +91,12 @@ fn the_panel_follows_the_type_layer_and_a_style_keeps_each_family() {
     let other = &*other_family();
     let mut h = panel();
     let inter = create(&mut h, "Inter");
-    pick(&mut h, "Style", "Bold");
+    pick(&mut h, "Style", "SemiBold");
     let second = create(&mut h, other);
     assert_eq!(shown(&h)[0], other);
     h.state_mut().run("layer.select", json!({"layer": inter})).unwrap();
     h.run_steps(4);
-    assert_eq!(shown(&h), ["Inter", "Bold"]);
+    assert_eq!(shown(&h), ["Inter", "SemiBold"]);
 
     h.state_mut().run("layer.select", json!({"layer": second})).unwrap();
     h.state_mut().run("layer.select", json!({"layer": inter, "mode": "add"})).unwrap();
