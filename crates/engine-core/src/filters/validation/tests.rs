@@ -136,7 +136,14 @@ fn median_limits_scripted_radii_and_keeps_type_errors_atomic() {
             rejected(&mut s, ID, "radius", value);
         }
         for radius in [0.99, 1.0, 500.0, 500.01] {
-            s.precheck(ID, &json!({"radius": radius})).unwrap();
+            validate_params(ID, &json!({"radius": radius})).unwrap();
+            // Median is not offered in 32-bit documents, whatever the radius.
+            let checked = s.precheck(ID, &json!({"radius": radius}));
+            if depth == 32 {
+                assert!(matches!(checked, Err(EngineError::Disabled(..))), "{checked:?}");
+            } else {
+                checked.unwrap();
+            }
         }
     }
 
