@@ -757,7 +757,8 @@ impl PhotocraftApp {
             self.ui.status = loaded_type_styles_status(reply);
             self.ui.status_error = false;
         }
-        // The preset is applied but its shape is gone: the message stays until the next command that succeeds.
+        // The tool is switched but part of the preset was not applied (its shape is gone, or its options do not
+        // decode): the message stays until the next command that succeeds.
         if id == "tool.presets.select"
             && let Some(warning) = reply["warning"].as_str()
         {

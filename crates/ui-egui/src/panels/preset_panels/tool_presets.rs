@@ -406,16 +406,26 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
         app.session.tools.pending_preset_entry = None;
         app.session.tools.brush_changed();
     }
-    if let Some(stored) = reply["options"].get("toolOptions").filter(|o| o.is_object()) {
-        apply_tool_options(app, tool, stored.clone());
+    let mut warnings = Vec::new();
+    // A preset without `toolOptions` (or with null) has none to apply; one holding anything but an object cannot be read.
+    let stored = reply["options"].get("toolOptions").filter(|o| !o.is_null());
+    if let Some(stored) = stored
+        && !(stored.is_object() && apply_tool_options(app, tool, stored.clone()))
+    {
+        // The tool is switched but the options did not decode (hand-edited, or from a newer build), so none of them
+        // were applied: say so instead of reporting a plain success.
+        warnings.push(tl!("The options of this tool preset could not be read. The tool keeps its current options.").to_owned());
     }
     if tool == Some(Tool::CustomShape)
         && let Some(stored) = reply["options"].get(CUSTOM_SHAPE).filter(|shape| !shape.is_null())
         && let Err(warning) = apply_custom_shape(app, stored)
     {
+        warnings.push(warning);
+    }
+    if !warnings.is_empty() {
         // The rest of the preset is applied, so this is a notice, not a failed command. Whoever shows the reply (a
         // command's side results, an action's report) puts it in the status bar.
-        reply["warning"] = json!(warning);
+        reply["warning"] = json!(warnings.join(" "));
     }
     Ok(reply)
 }
@@ -481,7 +491,19 @@ fn same_path(a: &Path, b: &Path) -> bool {
         })
 }
 
-fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value) {
+/// Cuts a preset's `path_options` to what `tool`'s preset holds. The Ellipse's gear shows the Path Options' Color and
+/// Thickness alone (#13233): the others, the Rubber Band among them, are the Pen's.
+fn keep_own_path_options(tool: Tool, path_options: &mut Value) {
+    if tool == Tool::EllipseShape
+        && let Some(path_options) = path_options.as_object_mut()
+    {
+        path_options.retain(|name, _| matches!(name.as_str(), "color" | "thickness"));
+    }
+}
+
+/// Merges a preset's stored options into the tool options. Returns `false` when the merged options do not decode, in
+/// which case none of them are applied.
+fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value) -> bool {
     let crop_before = app.ui.tool_options.crop.clone();
     // A preset saved by an older build holds the old option keys: read them once, here.
     crate::tool_memory::upgrade(&mut stored);
@@ -533,6 +555,11 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             } else if NOT_IN_PRESETS.contains(&field) || keys.is_some_and(|keys| !keys.contains(&field)) {
                 continue;
             }
+            if field == "path_options"
+                && let Some(tool) = tool
+            {
+                keep_own_path_options(tool, &mut value);
+            }
             if field == "spot_mode" && !value.as_str().is_some_and(photocraft_engine::retouch_cmds::spot_healing_mode_supported) {
                 value = json!("normal");
             }
@@ -544,7 +571,9 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             }
         }
     }
-    if let Ok(mut opts) = serde_json::from_value(cur) {
+    let decoded = serde_json::from_value(cur);
+    let applied = decoded.is_ok();
+    if let Ok(mut opts) = decoded {
         crate::tool_memory::drop_default_edges(&mut opts);
         *app.ui.tool_options = opts;
         // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
@@ -572,15 +601,18 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             app.session.presets_mut().pattern = Some(id.to_owned());
         }
     }
-    if let Some(on) = zoom_resizes {
+    // Only with the rest of the preset: when its options did not decode, nothing of it is applied (the warning says so).
+    if let Some(on) = zoom_resizes.filter(|_| applied) {
         app.session.prefs.edit(|p| p.general.zoom_resizes_windows = on);
     }
     // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.
     crate::crop_ui::refit(app, &crop_before, false);
+    applied
 }
 
 /// The `tool.presets.new` params for the + button: `tool`'s own options only, so choosing the
-/// preset later leaves the other tools' settings alone.
+/// preset later leaves the other tools' settings alone. The Path Options' Color and Thickness are
+/// the Pen's and the Ellipse's alike, so an Ellipse preset holds and sets those two.
 pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
     let all = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
     let mut own: serde_json::Map<String, Value> = crate::tool_reset::option_keys(tool)
@@ -588,6 +620,9 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
         .filter(|k| !NOT_IN_PRESETS.contains(k))
         .filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone())))
         .collect();
+    if let Some(path_options) = own.get_mut("path_options") {
+        keep_own_path_options(tool, path_options);
+    }
     if tool == Tool::Type
         && let Some(size) = crate::type_tool::new_type_size(app)
     {

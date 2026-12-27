@@ -28,7 +28,9 @@ use crate::history_keys;
 struct BarOpen {
     path_options: bool,
     arrows: bool,
-    rect_gear: bool,
+    box_gear: bool,
+    /// The tool the bar last showed: another one starts with its gear closed.
+    tool: Option<Tool>,
 }
 
 /// A label from a translated string.
@@ -78,6 +80,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 
 /// The cells of the bar for `tool`.
 fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
+    if open.tool.replace(tool) != Some(tool) {
+        open.box_gear = false;
+    }
     let target = selected_shape(&app.session);
     let path_tool = matches!(tool, Tool::PathSelection | Tool::DirectSelection);
     // Select: which layers' shapes a press picks, one choice for both tools and first on their bars (#13272, #33164).
@@ -135,14 +140,24 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         path_alignment_menu(app, ui);
         path_arrangement_menu(app, ui);
     }
-    if tool == Tool::Rectangle {
-        // The gear: what a drag is kept to (square, fixed size, proportional) and From Center.
+    if let Some(gear) = super::shapes::constraints_of(&app.ui.tool_options, tool) {
+        // The gear: what a drag is kept to (square or circle, fixed size, proportional) and From Center. The Ellipse's
+        // leads with the Path Options it shares with the Pen (#13233).
         Divider::vertical().show(ui);
         let ppi = document_ppi(app);
-        let gear = super::shapes::constraints_of(&app.ui.tool_options);
-        let out = fw::BoxConstraintsPopover::new(Bind::given(gear), Bind::bound(&mut open.rect_gear), ppi).show(ui);
+        let mut popover = fw::BoxConstraintsPopover::new(Bind::given(gear), Bind::bound(&mut open.box_gear), ppi).kind(super::kind_of(tool));
+        if tool == Tool::EllipseShape {
+            popover = popover.path_options(app.ui.tool_options.path_options);
+        }
+        let out = popover.show(ui);
         if let Some(picked) = out.edits.iter().rev().find_map(EditEvent::value) {
-            super::shapes::store_constraints(&mut app.ui.tool_options, picked);
+            super::shapes::store_constraints(&mut app.ui.tool_options, tool, picked);
+        }
+        if let Some(path_options) = out.path_options {
+            app.ui.tool_options.path_options = path_options;
+        }
+        if let Some(request) = &out.pick_color {
+            pick_path_color(app, ui, request);
         }
         if let Some(alert) = out.out_of_range {
             crate::option_cells::range_alert(app, ui, &alert);
@@ -179,6 +194,15 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         Divider::vertical().show(ui);
         super::alignment::shape_tool_option(app, ui);
     }
+}
+
+/// Opens the Color Picker for the Path Options' colour (the Pen's, Path Selection's, Direct Selection's and Ellipse's
+/// gears), on the colour `request` carries, or on the overlay line's colour while the gear has none of its own.
+fn pick_path_color(app: &mut PhotocraftApp, ui: &egui::Ui, request: &craft::ui::runtime::requests::ColorRequest) {
+    // With no colour of its own the gear draws in the theme's overlay line colour: the picker opens on that.
+    let shown = request.color.unwrap_or_else(|| Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line));
+    // Main's title for this picker (#25246).
+    crate::color_picker_ui::open_for(app, "Color Picker (Path Color)", shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
 }
 
 /// The Path Selection bar, in the reference's order (#13808): the selected shape layer's cells (Fill, Stroke, stroke
@@ -288,19 +312,20 @@ fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, 
 /// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
 /// applied twice. The popover shows on the next pass. Its Color swatch opens the Color Picker,
 /// whose OK stores the colour in `path_options` ([`PickTarget::PathOptionsColor`](crate::color_picker_ui::PickTarget)).
+/// While the colour is the default, the swatch shows the overlay line's colour, which the picker opens on.
 fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
     let was = *open;
-    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
+    let line = Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line);
+    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
+        .default_color(line)
+        .show(ui, open);
     if clicked(&out.response) && *open == was {
         *open = !was;
         // The popover was drawn this frame with the old flag: draw it again with the new one.
         ui.ctx().request_repaint();
     }
     if let Some(request) = &out.pick_color {
-        // With no colour of its own the gear draws in the theme's overlay line colour: the picker opens on that.
-        let shown = request.color.unwrap_or_else(|| Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line));
-        // Main's title for this picker (#25246).
-        crate::color_picker_ui::open_for(app, "Color Picker (Path Color)", shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
+        pick_path_color(app, ui, request);
     }
     out
 }
