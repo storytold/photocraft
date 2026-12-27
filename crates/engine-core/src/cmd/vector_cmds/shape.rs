@@ -406,7 +406,9 @@ const MIN_DRAGGED_THICKNESS: f64 = 0.1;
 
 /// `factor` for a line `old` px thick, held so that the line gets no thinner than [`MIN_DRAGGED_THICKNESS`], or than it is.
 fn held_thickness_factor(old: f64, factor: f64) -> f64 {
-    factor.signum() * factor.abs().max(MIN_DRAGGED_THICKNESS.min(old) / old)
+    let held = factor.abs().max(MIN_DRAGGED_THICKNESS.min(old) / old);
+    // Not `signum`: a drag exactly onto what stays gives 0 or -0, and neither went past it.
+    if factor < 0.0 { -held } else { held }
 }
 
 /// A live line made `factor` times as thick across its own direction (`shape.edit` `scaleThickness`), with the side
@@ -1068,8 +1070,11 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         let scale = |key: &'static str| p.get(key).filter(|v| !v.is_null());
         let next = if let Some(v) = scale("scaleLength").or_else(|| scale("scaleThickness")) {
             let across = scale("scaleLength").is_none();
-            if has_geometry || p.get("path").is_some() || (!across && scale("scaleThickness").is_some()) {
-                return Err(bad(CMD, "give one of `scaleLength`, `scaleThickness` and the shape's geometry"));
+            if has_geometry
+                || ["path", "move", "transform"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null()))
+                || (!across && scale("scaleThickness").is_some())
+            {
+                return Err(bad(CMD, "give one of `scaleLength`, `scaleThickness`, `move`, `transform` and the shape's geometry"));
             }
             let factor = v.get("factor").and_then(Value::as_f64).filter(|f| f.is_finite() && (*f > 0.0 || (across && *f < 0.0)));
             let sides = if across { ["left", "right", "middle"] } else { ["from", "to", "middle"] };
@@ -1092,7 +1097,7 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
             });
             let (line, map) = resized.ok_or_else(|| bad(CMD, "`scaleLength` and `scaleThickness` need a live line they can resize"))?;
             // The linked masks go with the line, as with the shape tools' box.
-            if let Some(sampling) = mask_sampling {
+            if let Some(sampling) = mask_sampling.filter(|_| sh.live.as_ref() != Some(&line)) {
                 crate::transform_cmds::transform_linked_masks(layer, &map, sampling)?;
             }
             Some(line)

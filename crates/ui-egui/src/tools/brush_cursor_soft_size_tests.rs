@@ -32,9 +32,9 @@ fn ring(h: &mut Harness<'static, Box<PhotocraftApp>>, painting: &str, size: f32,
     }
 }
 
-/// The outer widths measured in the reference application at 100 % zoom: size, hardness, Normal, Full Size. The soft
-/// 40 px Full Size ring is 65 px wide; an earlier capture was clipped at 63 px (#25431).
-const MEASURED: [(f32, f32, f32, f32); 4] = [(40.0, 1.0, 41.0, 43.0), (40.0, 0.0, 31.0, 65.0), (20.0, 0.0, 15.0, 33.0), (20.0, 0.5, 19.0, 27.0)];
+/// The outer widths measured in the reference application at 100 % zoom: size, hardness, Normal, Full Size. The larger
+/// rings are in `brush_cursor_soft_ring_size_tests`.
+const MEASURED: [(f32, f32, f32, f32); 2] = [(20.0, 0.0, 15.0, 33.0), (20.0, 0.5, 19.0, 27.0)];
 
 /// Measured at 400 % and scaled back to 100 %: a ring narrower than the crosshair's reach shows the crosshair, a
 /// rule of its own that the 20 px soft Normal ring falls under at 100 %.
@@ -48,29 +48,6 @@ fn round_rings_match_the_measured_widths() {
             let width = 2.0 * ring(&mut h, painting, size, hardness) / ZOOM + STROKE;
             assert!((width - measured).abs() <= TOLERANCE, "{painting}, {size} px at hardness {hardness}: {width} px wide, measured {measured}");
         }
-    }
-}
-
-#[test]
-fn rings_scale_with_the_zoom() {
-    let mut h = harness(Tool::Brush);
-    for painting in ["normalTip", "fullSizeTip"] {
-        let at_100 = ring(&mut h, painting, 40.0, 0.0);
-        h.state_mut().ui.views[0].zoom = 2.0;
-        let at_200 = ring(&mut h, painting, 40.0, 0.0);
-        h.state_mut().ui.views[0].zoom = 1.0;
-        assert!((at_200 - 2.0 * at_100).abs() < 0.5, "{painting}: {at_100} at 100 %, {at_200} at 200 %");
-    }
-}
-
-#[test]
-fn a_soft_full_size_ring_is_wider_than_normal_and_the_nominal_tip() {
-    let mut h = harness(Tool::Brush);
-    for hardness in [0.0, 0.25, 0.5, 0.75] {
-        let normal = ring(&mut h, "normalTip", 40.0, hardness);
-        let full = ring(&mut h, "fullSizeTip", 40.0, hardness);
-        assert!(full > normal, "hardness {hardness}: Full Size {full} wider than Normal {normal}");
-        assert!(full > 20.0, "hardness {hardness}: Full Size {full} wider than the nominal radius");
     }
 }
 

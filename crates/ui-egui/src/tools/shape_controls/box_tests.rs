@@ -68,6 +68,32 @@ const CORNER: [f64; 2] = [726.0, 454.0];
 const CORNER_TO: [f64; 2] = [626.0, 394.0];
 
 #[test]
+fn one_shapes_corner_follows_the_pointer_and_shift_keeps_its_proportions() {
+    // #33299: the measured drags of a 400,300-600,400 ellipse's bottom-right corner.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("shape.create", json!({"kind": "ellipse", "rect": [400, 300, 200, 100]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("view.actualPixels", json!({})).unwrap();
+    // The last drag goes past the opposite corner.
+    for (tool, to, mods, want) in [
+        (Tool::EllipseShape, [700.0, 420.0], NONE, [400.0, 300.0, 700.0, 420.0]),
+        (Tool::PathSelection, [700.0, 420.0], Modifiers::SHIFT, [400.0, 300.0, 688.0, 444.0]),
+        (Tool::EllipseShape, [380.0, 280.0], NONE, [380.0, 280.0, 400.0, 300.0]),
+    ] {
+        app.ui.tool = tool;
+        testing::frame(&mut app);
+        testing::press(&mut app, [600.0, 400.0], mods);
+        testing::move_to(&mut app, [(600.0 + to[0]) / 2.0, (400.0 + to[1]) / 2.0], mods);
+        testing::move_to(&mut app, to, mods);
+        testing::release(&mut app, to, mods);
+        near(bounds(&app, id), want);
+        assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
+        app.run("edit.undo", json!({})).unwrap();
+    }
+}
+
+#[test]
 fn an_edge_handle_scales_one_way_and_undo_restores_both_shapes() {
     let (mut app, a, b) = app_with_two_shapes(Tool::PathSelection);
     // The right edge's middle, dragged 100 px left: x scales about the left edge (100), y not at all.
@@ -338,20 +364,28 @@ fn a_line_side_drag_makes_the_line_thicker() {
     }
 }
 
-/// #33981: with Snap on, a small drag of a level line's side is not pulled back to where that side was.
+/// #33981: with Snap on, a small drag of a level line's side is not pulled back to where that side was, while another
+/// layer's edge catches it.
 #[test]
 fn a_small_line_side_drag_does_not_snap_to_the_line_itself() {
     use photocraft_doc::vector::LiveShape;
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 600, "y": 260, "width": 100, "height": 100})).unwrap();
+    app.run("edit.fill", json!({"color": "#5a5a5a"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
     app.run("shape.create", json!({"kind": "line", "from": [200, 200], "to": [500, 200], "weight": 40})).unwrap();
     app.ui.tool = Tool::Line;
     app.ui.extras.snap = true;
     app.run("view.actualPixels", json!({})).unwrap();
     testing::frame(&mut app);
-    drag(&mut app, [350.0, 220.0], [350.0, 224.0]);
-    let st = app.session.active().unwrap();
-    let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
-    let Some(LiveShape::Line { weight, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
-    assert!((weight - 44.0).abs() < 1.5, "weight {weight}");
+    // The upper side stays at 180, so the weight says where the lower one went.
+    for (from, to, side, reach) in [(220.0, 224.0, 224.0, 1.5), (224.0, 256.0, 260.0, 0.01)] {
+        drag(&mut app, [350.0, from], [350.0, to]);
+        let st = app.session.active().unwrap();
+        let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
+        let Some(LiveShape::Line { weight, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
+        assert!((180.0 + weight - side).abs() < reach, "the side went to {}, expected {side}", 180.0 + weight);
+    }
 }

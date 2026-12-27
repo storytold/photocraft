@@ -183,7 +183,7 @@ fn a_side_drag_only_changes_the_thickness() {
         // Past the side that stays the line lies on the other side of it; just short of it, the line is as thin as it gets.
         (&plain, true, off(-40.0), false, 30.0, 0.0, -25.0),
         (&plain, true, off(-9.99), false, 0.1, 0.0, -9.95),
-        (&arrow, true, off(-30.0), false, 0.1, 0.1, -29.95),
+        (&arrow, true, off(-29.99), false, 0.1, 0.1, -29.95),
         (&narrow, true, off(-9.0), false, 1.0, 0.1, -9.5),
     ] {
         let (got, recorded) = line_side_dragged(live, right, at, alt).expect("the side moves");
@@ -195,6 +195,11 @@ fn a_side_drag_only_changes_the_thickness() {
         assert!(near(w, weight) && near(head, width) && length == size(live).4, "{got:?}, expected {weight} {width}");
         let ends = [(a, from), (b, to)];
         assert!(ends.iter().all(|(g, o)| near(g[0], o[0] + n[0] * moved) && near(g[1], o[1] + n[1] * moved)), "{got:?}, moved {moved}");
+    }
+    // Exactly onto the axis with Alt, neither side went past it.
+    let level = LiveShape::Line { from: [0.0, 0.0], to: [100.0, 0.0], weight: 20.0 };
+    for right in [true, false] {
+        assert!(line_side_dragged(&level, right, [50.0, 0.0], true).unwrap().1["factor"].as_f64().unwrap() > 0.0, "right: {right}");
     }
     assert_eq!(line_side_dragged(&plain, true, off(10.0), false), None, "no movement is no edit");
     assert_eq!(line_side_dragged(&plain, true, [f64::NAN, 0.0], false), None);

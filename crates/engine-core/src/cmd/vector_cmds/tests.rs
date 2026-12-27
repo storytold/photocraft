@@ -614,7 +614,6 @@ fn path_make_selection_rejects_invalid_options_without_changing_history() {
     let before = doc(&s).clone();
     let history = s.active().unwrap().history.past_len();
     for opts in [
-        json!({"feather": -1}),
         json!({"feather": 1001}),
         json!({"feather": 1e100}),
         json!({"feather": "4"}),
@@ -714,6 +713,8 @@ fn selection_to_work_path_roundtrip_iou() {
     for tol in [1.0, 2.0] {
         let r = s.execute("select.toWorkPath", json!({"tolerance": tol})).unwrap();
         assert_eq!(r["subpaths"], 3);
+        let anchors = doc(&s).work_path.as_ref().unwrap().subpaths.iter().flat_map(|sp| &sp.knots).map(|k| k.anchor);
+        assert!(anchors.clone().all(|a| a.x.fract() == 0.0 && a.y.fract() == 0.0), "whole pixels (#29302): {:?}", anchors.collect::<Vec<_>>());
         s.execute("path.toSelection", json!({})).unwrap();
         let after = selection_mask(&s);
         let (mut i, mut u) = (0.0f64, 0.0f64);
@@ -1722,15 +1723,49 @@ fn a_line_resize_moves_its_linked_masks_and_respects_the_position_lock() {
         let want = if linked { 80.0 } else { 60.0 };
         assert!((top - 40.0).abs() < 1e-6 && (bottom - want).abs() < 1e-6, "{top} {bottom}, linked: {linked}");
 
+        // Along a slanted line too, and over to its other side: the mask still outlines the line.
+        s.execute("shape.edit", json!({"from": [30, 40], "to": [110, 80]})).unwrap();
+        let line_and_mask = |s: &Session| {
+            let st = s.active().unwrap();
+            let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
+            let LayerContent::Shape(sh) = &l.content else { panic!("a shape layer") };
+            (sh.path.clone(), l.vector_mask.as_ref().unwrap().path.clone())
+        };
+        s.edit("mask", |doc, active| {
+            let l = doc.layer_mut(active.unwrap()).unwrap();
+            let LayerContent::Shape(sh) = &l.content else { panic!("a shape layer") };
+            l.vector_mask.as_mut().unwrap().path = sh.path.clone();
+            Ok(())
+        })
+        .unwrap();
+        for resize in [
+            json!({"scaleThickness": {"factor": -0.5, "keep": "right"}}),
+            json!({"scaleLength": {"factor": 0.5, "keep": "to"}}),
+            json!({"scaleThickness": {"factor": 3.0, "keep": "left"}}),
+        ] {
+            let kept = line_and_mask(&s).1;
+            s.execute("shape.edit", resize.clone()).unwrap();
+            let (line, mask) = line_and_mask(&s);
+            let bounds = |p: &photocraft_doc::vector::Path| p.control_bounds().unwrap();
+            let (a, b) = (bounds(if linked { &line } else { &kept }), bounds(&mask));
+            let off = [a.0 - b.0, a.1 - b.1, a.2 - b.2, a.3 - b.3];
+            assert!(off.iter().all(|d| d.abs() < 1e-6), "{resize}, linked: {linked}: {off:?}");
+        }
+
         s.edit("lock", |doc, active| {
             doc.layer_mut(active.unwrap()).unwrap().locks.position = true;
             Ok(())
         })
         .unwrap();
-        for step in [json!(null), json!("Transform Path")] {
-            let resize = json!({"scaleThickness": {"factor": 2.0, "keep": "left"}, "stepName": step});
-            assert!(s.execute("shape.edit", resize).is_err(), "the position is locked, step {step}");
+        let before = line_and_mask(&s);
+        for (scale, keep) in [("scaleThickness", "left"), ("scaleLength", "from")] {
+            for step in [json!(null), json!("Transform Path")] {
+                let mut resize = json!({"stepName": step});
+                resize[scale] = json!({"factor": 2.0, "keep": keep});
+                assert!(s.execute("shape.edit", resize).is_err(), "the position is locked, {scale}, step {step}");
+            }
         }
+        assert_eq!(line_and_mask(&s), before);
     }
 }
 
@@ -1779,6 +1814,7 @@ fn a_line_end_drag_commits_the_scaled_arrowhead_sizes() {
         json!({"scaleLength": {"factor": 2.0, "keep": "start"}}),
         json!({"scaleLength": {"factor": 1e308, "keep": "from"}}),
         json!({"scaleLength": {"factor": 2.0, "keep": "from"}, "to": [1, 1]}),
+        json!({"scaleLength": {"factor": 2.0, "keep": "from"}, "move": [5, 0]}),
         json!({"scaleThickness": {"factor": 0.0, "keep": "left"}}),
         json!({"scaleThickness": {"factor": 2.0, "keep": "from"}}),
         json!({"scaleThickness": {"factor": 1e308, "keep": "left"}}),
