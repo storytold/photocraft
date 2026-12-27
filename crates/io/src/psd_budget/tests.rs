@@ -1,4 +1,5 @@
 use super::*;
+use craft_psd::layer::{CHANNEL_REAL_USER_MASK, CHANNEL_USER_MASK};
 use craft_psd::{ColorMode, Compression, Version, testgen};
 
 #[test]
@@ -78,6 +79,26 @@ fn user_mask_bounds_count_even_when_the_layer_is_small() {
     }
     assert!(estimate(&file) > before);
     assert!(matches!(check(&file, before), Err(IoError::PsdImportBudget { .. })));
+}
+
+#[test]
+fn only_the_mask_selected_for_import_spends_the_budget() {
+    let mut file = testgen::small(Version::Psd, Compression::Raw);
+    let rec = &mut file.layers_mut()[0];
+    let craft_psd::MaskData::Mask(mask) = &mut rec.mask else { panic!("fixture needs a parsed mask") };
+    // A large combined mask and a much smaller real user mask on the same layer.
+    mask.rect = Rect::from_xywh(0, 0, 1024, 512);
+    mask.real = Some(craft_psd::RealMask { flags: 0, background: 255, rect: Rect::from_xywh(0, 0, 2, 2) });
+    rec.channels.retain(|c| c.id != CHANNEL_USER_MASK && c.id != CHANNEL_REAL_USER_MASK);
+    rec.channels.push(ChannelData::encode(CHANNEL_USER_MASK, Compression::Zip, &vec![0; 1024 * 512], 1024, 512, 8, Version::Psd).unwrap());
+    let fallback = super::estimate(&file).unwrap();
+    file.layers_mut()[0].channels.push(ChannelData::encode(CHANNEL_REAL_USER_MASK, Compression::Raw, &[0; 4], 2, 2, 8, Version::Psd).unwrap());
+    let both = super::estimate(&file).unwrap();
+    assert!(both.tile_bytes < fallback.tile_bytes && both.workspace_bytes < fallback.workspace_bytes);
+    file.layers_mut()[0].channels.retain(|c| c.id != CHANNEL_USER_MASK);
+    assert_eq!(super::estimate(&file).unwrap(), both, "the unused combined mask costs no decoded pixels");
+    file.layers_mut()[0].channels.retain(|c| c.id != CHANNEL_REAL_USER_MASK);
+    assert!(super::estimate(&file).unwrap().tile_bytes < both.tile_bytes, "the real mask still pays for its surface");
 }
 
 /// One layer of `w` x `h` 8-bit RGBA, every channel stored with `compression`.
