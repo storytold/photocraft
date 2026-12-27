@@ -125,7 +125,7 @@ pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp, parent: Option<
 
 /// Asks before the reset on quit, over the open Preferences window `parent` as [`ask_reset_warning_dialogs`].
 pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp, parent: Option<DialogId>) {
-    let prompt = StandardPrompt::custom(tl!("Reset preferences when you next quit PhotoCraft?"))
+    let prompt = StandardPrompt::custom(tl!("Are you sure you want to reset preferences when quitting PhotoCraft?"))
         .title(tl!("Preferences"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK"))
