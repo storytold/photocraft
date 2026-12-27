@@ -15,6 +15,7 @@ fn titles(opener: impl FnOnce(&mut PhotocraftApp) -> DialogId, choose: Option<&s
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     app.run("channel.new", json!({"name": "Alpha"})).unwrap();
+    // The spot channel is above the alpha channel.
     app.run("channel.newSpot", json!({"name": "Ink"})).unwrap();
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 750.0)).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
@@ -46,7 +47,7 @@ fn has(titles: &[String], title: &str) -> bool {
 fn a_spot_channels_ink_names_the_picker() {
     let new_spot = titles(|app| open_new_spot(app).unwrap(), None);
     assert!(has(&new_spot, "Color Picker (Spot Color)"), "New Spot Channel: {new_spot:?}");
-    let options = titles(|app| open(app, &json!(1)).unwrap(), None);
+    let options = titles(|app| open(app, &json!(0)).unwrap(), None);
     assert!(has(&options, "Color Picker (Spot Color)"), "a spot channel's options: {options:?}");
 }
 
@@ -54,8 +55,8 @@ fn a_spot_channels_ink_names_the_picker() {
 fn an_alpha_channels_picker_keeps_its_title() {
     let new_channel = titles(|app| open_new_channel(app).unwrap(), None);
     assert!(has(&new_channel, "Color Picker (Color)"), "New Channel: {new_channel:?}");
-    let alpha = titles(|app| open(app, &json!(0)).unwrap(), None);
+    let alpha = titles(|app| open(app, &json!(1)).unwrap(), None);
     assert!(has(&alpha, "Color Picker (Color)"), "an alpha channel's options: {alpha:?}");
-    let turning_spot = titles(|app| open(app, &json!(0)).unwrap(), Some("Spot Color"));
+    let turning_spot = titles(|app| open(app, &json!(1)).unwrap(), Some("Spot Color"));
     assert!(has(&turning_spot, "Color Picker (Color)"), "Spot Color chosen, not a spot channel yet: {turning_spot:?}");
 }
