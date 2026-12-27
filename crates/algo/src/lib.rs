@@ -50,6 +50,8 @@ pub mod exif;
 pub mod faces;
 pub mod features;
 #[cfg(test)]
+mod filter_gallery_glass_tests;
+#[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
 #[cfg(test)]
 mod filter_gallery_stained_glass_cells_tests;
@@ -1405,6 +1407,7 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     };
     windows
         .saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads))
+        .saturating_add(gallery_glass_bytes(params, area, bounds, tile, threads))
         .saturating_add(stagger_bytes(params, bounds, threads))
         .saturating_add(lens_flare_bytes(params, area, tile, threads))
         .max(relight::prepared_bytes(params, area, bounds, channels as u64))
@@ -1426,6 +1429,20 @@ fn lens_flare_bytes(params: &FilterParams, area: Rect, tile: u64, threads: u64) 
     }
     let pixels = tile.saturating_mul(tile).min(area.size().area());
     pixels.saturating_mul(4 * 3 * 4).saturating_mul(threads)
+}
+
+/// What the Glass effects of a Filter Gallery stack hold beside the working windows [`working_bytes`] counts: texture grids and
+/// the shift of every pixel (see [`artistic_fx::glass_bytes`]). A stack with a Cutout runs the effects before it over the whole
+/// image, which is the bounds and the area, as [`global_source_bytes`] counts it.
+fn gallery_glass_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u64, threads: u64) -> u64 {
+    let FilterParams::FilterGallery { effects } = params else { return 0 };
+    match params.halo_for(bounds) {
+        Halo::Radius(r) => artistic_fx::glass_bytes(effects, None, tile.saturating_add((r.max(0) as u64).saturating_mul(2)), threads),
+        Halo::Bounds => {
+            let whole = bounds.union(&area);
+            artistic_fx::glass_bytes(effects, Some((u64::from(whole.width()), u64::from(whole.height()))), tile, threads)
+        }
+    }
 }
 
 /// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur
