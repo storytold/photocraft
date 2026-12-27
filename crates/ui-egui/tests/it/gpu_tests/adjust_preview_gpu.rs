@@ -163,6 +163,13 @@ const GRAY_COLOUR: [&str; 7] = ["vibrance", "colorBalance", "blackWhite", "photo
 /// is no preview to composite.
 const GRAY_REFUSED: [&str; 1] = ["hueSaturation"];
 
+/// Whether the command itself refuses `kind` in such a document: [`GRAY_REFUSED`], and Threshold (#26665) and
+/// Posterize (#25893) at 32 bits.
+fn command_refuses(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
+    let float = depth == SampleType::F32;
+    (mode == ColorMode::Grayscale && !float && GRAY_REFUSED.contains(&kind)) || (matches!(kind, "threshold" | "posterize") && float)
+}
+
 fn pm(p: &[f32; 4]) -> [f32; 4] {
     [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
 }
@@ -205,7 +212,7 @@ fn preview_layer_composites_on_the_gpu_like_the_command() {
                     if !full_sweep && selection != (kind_index + depth_index).is_multiple_of(2) {
                         continue;
                     }
-                    if mode == ColorMode::Grayscale && depth != SampleType::F32 && GRAY_REFUSED.contains(&kind) {
+                    if command_refuses(kind, mode, depth) {
                         continue;
                     }
                     let params = sample(kind);
@@ -262,10 +269,9 @@ fn clipped_target_preview_composites_on_the_gpu_like_the_command() {
         [(SampleType::U8, false), (SampleType::U16, true), (SampleType::F32, false), (SampleType::U8, true), (SampleType::U16, false), (SampleType::F32, true)];
     for (mode, offset) in [(ColorMode::Rgb, 0), (ColorMode::Grayscale, 3)] {
         for (i, kind) in photocraft_ui_egui::adjust_editors::KINDS.into_iter().enumerate() {
-            let (depth, selection) = PAIRS[(i + offset) % PAIRS.len()];
-            if mode == ColorMode::Grayscale && depth != SampleType::F32 && GRAY_REFUSED.contains(&kind) {
-                continue;
-            }
+            // A kind the command refuses at its pair's depth takes the next pair it accepts, so it keeps its case here.
+            let mut pairs = PAIRS.iter().cycle().skip((i + offset) % PAIRS.len()).take(PAIRS.len());
+            let Some(&(depth, selection)) = pairs.find(|(depth, _)| !command_refuses(kind, mode, *depth)) else { continue };
             let (doc, target) = clipped_document(mode, depth, selection);
             let params = sample(kind);
             let preview = match preview_document(&doc, target, kind, &params) {
