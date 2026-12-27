@@ -2248,7 +2248,8 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = crate::file_cmds::forward_slashes(dir);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = (*d.doc).clone();
-    let document = d.path.clone();
+    // Relative links in an Edit Contents document resolve as they do when it renders (#12239).
+    let document = d.link_path().map(str::to_string);
     let name = stem(&d.path.clone().unwrap_or_else(|| doc.name.clone()));
     // The native format keeps external links; our PSD writer has no `lnkE` (external linked
     // file) support yet, so a PSD package would embed or flatten them.
