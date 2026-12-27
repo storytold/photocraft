@@ -194,11 +194,11 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     if id == "image.calculations" {
         portable_calculations_sources(s, before, doc, &mut params);
     }
-    if id == "layer.renameLayer" {
-        portable_rename_layers(doc, &before.selected, &mut params);
-    }
     if id == "layer.setProps" && s.recording.target.is_some() {
         portable_prop_layers(doc, &before.selected, &mut params);
+    }
+    if id == "layer.renameLayer" {
+        portable_rename_layers(doc, &before.selected, &mut params);
     }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
     let Some(obj) = params.as_object_mut() else { return params };
