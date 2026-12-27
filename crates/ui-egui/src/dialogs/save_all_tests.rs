@@ -224,6 +224,35 @@ fn the_report_waits_to_hear_whose_file_a_save_took() {
     assert!(reported, "the document that lost its file is named: {:?}", h.state().ui.notices);
 }
 
+/// Esc ends the wait for a file that has not answered: a document the run saved, and a later save may have written over, is not
+/// known to be saved, so it is not counted as saved and is named.
+#[test]
+fn a_saved_document_still_held_when_esc_ends_the_run_is_reported_unsaved() {
+    fn silent(_: &str, _: &str) -> Option<bool> {
+        loop {
+            std::thread::park();
+        }
+    }
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(Some("/link/a.psd"), true), (None, true)], &written);
+    h.state_mut().other_files.same_file = silent;
+    let first = h.state().session.documents()[0].doc.id;
+    save_all(&mut h);
+    files.answer(Picked::Paths(vec!["/pics/a.psd".into()]));
+    h.run_steps(6);
+    assert!(h.state().save_all.is_some(), "the run waits to hear about the first document's file");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().save_all.is_none());
+    assert_eq!(*written.borrow(), ["/link/a.psd", "/pics/a.psd"]);
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    assert!(h.state().ui.status.contains("Documents saved: 1. Not saved: 1"), "only the second counts: {}", h.state().ui.status);
+    // A save names the document after its file.
+    let name = h.state().session.documents().iter().find(|d| d.doc.id == first).map(|d| d.doc.name.clone()).expect("still open");
+    let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
+    assert!(reported, "the held document is named: {:?}", h.state().ui.notices);
+}
+
 /// A file that never answers can be given up with Esc, and one that cannot be read is not waited for: the run ends, and a
 /// document without edits is neither saved nor reported.
 #[test]

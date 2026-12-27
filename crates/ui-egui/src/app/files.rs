@@ -1432,6 +1432,30 @@ mod tests {
         assert_eq!((answer.doc, answer.written_over), (DocId(1), Some("b".into())));
     }
 
+    /// The thread is asked about the file a save wrote as it was resolved when the save was recorded, not about the name, which
+    /// may point elsewhere by the time the thread looks.
+    #[test]
+    fn the_check_is_about_the_file_resolved_when_it_was_written() {
+        static ASKED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        fn same_file(_: &str, path: &str) -> Option<bool> {
+            *ASKED.lock().unwrap() = Some(path.to_string());
+            Some(false)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        std::fs::write(&file, "a").unwrap();
+        // Another spelling of the same file, as a link or a mapped drive letter is.
+        let spelled = dir.path().join(".").join("a").to_string_lossy().into_owned();
+        let mut files = other_files::OtherFiles::default();
+        files.same_file = same_file;
+        let ctx = egui::Context::default();
+        files.written(&spelled, DocId(0), vec![(DocId(1), "other".into())]);
+        while files.wait(&spelled, &ctx).is_empty() {}
+        let asked = ASKED.lock().unwrap().clone().expect("asked");
+        assert_eq!(asked, std::fs::canonicalize(&file).unwrap().to_string_lossy());
+        assert_ne!(asked, spelled);
+    }
+
     /// #32920: a document whose file answers after the save has stopped waiting is not closed without asking or saved over that
     /// file meanwhile, and is detached or given its file back by the answer.
     #[test]

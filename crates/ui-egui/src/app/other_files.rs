@@ -29,6 +29,9 @@ struct Waiting {
 
 struct Written {
     path: String,
+    /// The file `path` named when it was written, as the thread is to find it: a link or a mapped drive letter may point
+    /// elsewhere by the time it looks. The same `path` written to another file is another entry.
+    target: String,
     /// The write it was last written by (see [`OtherFiles::written`]): a comparison started before that does not clear it.
     write: u64,
     /// The first write of it since its document waits: a comparison started after that and finding the same file proves the
@@ -49,6 +52,7 @@ impl Waiting {
 struct Check {
     own: String,
     path: String,
+    target: String,
     /// The writes made when it started: that the files are another one holds for those of `path` up to this one, not for a later
     /// write, after which the file or its names may be other than the thread read them. That they are the same holds for a
     /// document written over by any write of `path` up to this one, also when `path` was written again since.
@@ -105,21 +109,33 @@ impl Default for OtherFiles {
     }
 }
 
+/// The file `path` names, with links followed, as it was just written: `path` itself where that cannot be told (the web has no
+/// links). Looked at where the file has just been written, which is a file that answers.
+fn written_file(path: &str) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(resolved) = std::fs::canonicalize(path) {
+        return resolved.to_string_lossy().into_owned();
+    }
+    path.to_string()
+}
+
 impl OtherFiles {
     /// `path` was just written by `saver`: each of `bound` (a document and its file), and each document still waiting from
-    /// an earlier save but `saver`, is to be compared with it.
+    /// an earlier save but `saver`, is to be compared with it, with the file that `path` names now, not the one it names when
+    /// the thread looks.
     pub(crate) fn written(&mut self, path: &str, saver: DocId, bound: Vec<(DocId, String)>) {
         self.writes += 1;
+        let target = written_file(path);
         let bound = bound.into_iter().filter(|(doc, _)| !self.waiting.iter().any(|w| w.doc == *doc)).collect::<Vec<_>>();
         self.waiting.extend(bound.into_iter().map(|(doc, own)| Waiting { doc, own, written: Vec::new(), held: false }));
         for waiting in self.waiting.iter_mut().filter(|w| w.doc != saver) {
-            match waiting.written.iter_mut().find(|w| w.path == path) {
+            match waiting.written.iter_mut().find(|w| w.path == path && w.target == target) {
                 Some(written) => {
                     written.write = self.writes;
                     // Asked about again at once.
                     written.unread = written.unread.map(|_| 0.0);
                 }
-                None => waiting.written.push(Written { path: path.to_string(), write: self.writes, first: self.writes, unread: None }),
+                None => waiting.written.push(Written { path: path.to_string(), target: target.clone(), write: self.writes, first: self.writes, unread: None }),
             }
         }
     }
@@ -165,8 +181,8 @@ impl OtherFiles {
             let due = waiting.written.iter().filter(|w| w.unread.is_none_or(|again| again <= now));
             // One not asked about yet first, then the one that has waited longest.
             let asked = |w: &Written| w.unread.unwrap_or(f64::MIN);
-            let next = due.min_by(|a, b| asked(a).total_cmp(&asked(b))).map(|w| w.path.clone());
-            let Some(path) = next.filter(|_| !busy) else {
+            let next = due.min_by(|a, b| asked(a).total_cmp(&asked(b))).map(|w| (w.path.clone(), w.target.clone()));
+            let Some((path, target)) = next.filter(|_| !busy) else {
                 if let Some(again) = waiting.written.iter().filter_map(|w| w.unread).reduce(f64::min).filter(|_| !busy) {
                     // Renewed each time: a frame drawn for something else uses up the last request.
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64((again - now).max(0.0) + 0.05));
@@ -175,8 +191,8 @@ impl OtherFiles {
                 continue;
             };
             let own = waiting.own.clone();
-            self.running.push(Check { own: own.clone(), path: path.clone(), write: self.writes });
-            match self.start(own.clone(), path, ctx) {
+            self.running.push(Check { own: own.clone(), path, target: target.clone(), write: self.writes });
+            match self.start(own.clone(), target, ctx) {
                 #[cfg(not(target_arch = "wasm32"))]
                 Started::OnThread => i += 1,
                 // Answered at once, which may have settled earlier entries.
@@ -198,10 +214,10 @@ impl OtherFiles {
     /// Asks on a thread of its own: on a network share that is off, Windows takes about 21 s to answer. With no thread to
     /// be had it is not asked here instead, which could hold the window just as long.
     #[cfg(not(target_arch = "wasm32"))]
-    fn start(&self, own: String, path: String, ctx: &egui::Context) -> Started {
+    fn start(&self, own: String, target: String, ctx: &egui::Context) -> Started {
         let (same_file, sender, ctx) = (self.same_file, self.sender.clone(), ctx.clone());
         let thread = std::thread::Builder::new().name("same-file-check".into()).spawn(move || {
-            let same = same_file(&own, &path);
+            let same = same_file(&own, &target);
             if sender.send((own, same)).is_ok() {
                 ctx.request_repaint();
             }
@@ -211,9 +227,9 @@ impl OtherFiles {
 
     /// The web build has no threads and no network shares: the answer is read here.
     #[cfg(target_arch = "wasm32")]
-    fn start(&self, own: String, path: String, _ctx: &egui::Context) -> Started {
+    fn start(&self, own: String, target: String, _ctx: &egui::Context) -> Started {
         let _ = &self.sender;
-        Started::Answered((self.same_file)(&own, &path))
+        Started::Answered((self.same_file)(&own, &target))
     }
 
     /// `same` is what the thread found out about `own` and the file it compared it with. A file that could not be read says
@@ -223,12 +239,12 @@ impl OtherFiles {
     /// started, also if the file was written again since.
     fn answer(&mut self, own: &str, same: Option<bool>, ctx: &egui::Context) {
         let Some(at) = self.running.iter().position(|c| c.own == own) else { return };
-        let Check { path, write, .. } = self.running.swap_remove(at);
+        let Check { path, target, write, .. } = self.running.swap_remove(at);
         let mut i = 0;
         while let Some(waiting) = self.waiting.get_mut(i) {
             // The same file stands for an earlier write too, which a later write of the name does not undo; another file
             // says nothing about a write that came after the thread looked.
-            let at = waiting.written.iter().position(|w| w.path == path && if same == Some(true) { w.first } else { w.write } <= write);
+            let at = waiting.written.iter().position(|w| w.path == path && w.target == target && if same == Some(true) { w.first } else { w.write } <= write);
             let Some(at) = at.filter(|_| waiting.own == own) else {
                 i += 1;
                 continue;

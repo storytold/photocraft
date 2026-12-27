@@ -140,7 +140,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             let held = app.other_files.any_awaited();
             // Before the wait, in which the user may turn to another tab.
             show_first_tab(app);
-            // Esc ends the run, which reports the held documents with edits as not saved.
+            // Esc ends the run, which reports the held documents with edits, and those it saved, as not saved.
             if held.is_none_or(|held| app.wait_for_held(held)) {
                 ctx.request_repaint();
                 finish(app);
@@ -287,22 +287,28 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
 /// Ends the run: shows the tab that was active before it (or, if that one closed, the last used one), and says what was saved and what not.
 /// The report is of the documents open now: any that has unsaved changes again is named, whether
 /// a later save took its file (#6597, also from a document that had nothing to save) or it was
-/// edited meanwhile; one saved since its own save in the run failed, and a closed one, are left
+/// edited meanwhile, or a document saved in the run is still held for the answer about its file (Esc
+/// ended the wait); one saved since its own save in the run failed, and a closed one, are left
 /// out. A download the platform couldn't confirm counts as saved while its document holds the
 /// revision it wrote.
 fn finish(app: &mut PhotocraftApp) {
     show_first_tab(app);
     let Some(mut run) = app.save_all.take() else { return };
     // A document closed since its save was written, so it counts.
+    // One still held, as Esc ended the wait for its file, may have been written over by a later save: not known to be saved.
     let kept = |app: &PhotocraftApp, (doc, revision): (DocId, Option<u64>)| {
-        index_of(app, doc).map(|i| &app.session.documents()[i]).is_none_or(|st| revision.map_or(st.at_saved_revision(), |r| st.revision == r))
+        index_of(app, doc)
+            .map(|i| &app.session.documents()[i])
+            .is_none_or(|st| !st.file_in_question && revision.map_or(st.at_saved_revision(), |r| st.revision == r))
     };
     let saved = run.saved.iter().filter(|&&saved| kept(app, saved)).count();
     run.unsaved.retain(|&(doc, _)| index_of(app, doc).is_some_and(|i| !app.session.documents()[i].at_saved_revision()));
     for st in app.session.documents() {
         let id = st.doc.id;
         let downloaded = run.saved.contains(&(id, Some(st.revision)));
-        if !st.at_saved_revision() && !downloaded && !run.unsaved.iter().any(|(doc, _)| *doc == id) {
+        // A document this run saved, whose file is in question since.
+        let unknown = st.file_in_question && run.saved.iter().any(|&(doc, _)| doc == id);
+        if (unknown || (!st.at_saved_revision() && !downloaded)) && !run.unsaved.iter().any(|(doc, _)| *doc == id) {
             run.unsaved.push((id, st.doc.name.clone()));
         }
     }
