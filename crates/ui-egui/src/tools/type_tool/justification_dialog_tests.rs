@@ -160,8 +160,8 @@ fn without_a_type_layer_it_sets_the_next_types_values() {
     assert_eq!((&new["wordSpacing"]["desired"], &new[AUTO_LEADING]), (&json!(120.0), &json!(170.0)));
 }
 
-#[test]
-fn typed_text_is_held_to_the_rows_range_and_enter_keeps_the_dialog_open_after_an_alert() {
+/// The open dialog, to be driven with the mouse and keys.
+fn harness() -> (Harness<'static, Box<PhotocraftApp>>, DialogId) {
     let mut app = new_app();
     let id = open_dialog(&mut app);
     let mut h = Harness::builder()
@@ -170,6 +170,12 @@ fn typed_text_is_held_to_the_rows_range_and_enter_keeps_the_dialog_open_after_an
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
+    (h, id)
+}
+
+#[test]
+fn typed_text_is_held_to_the_rows_range_and_enter_keeps_the_dialog_open_after_an_alert() {
+    let (mut h, id) = harness();
     let mut enter = |text: &str, key: egui::Key| {
         h.get_by_role_and_label(Role::SpinButton, "Word Spacing: Minimum").click();
         h.run_steps(2);
@@ -194,4 +200,36 @@ fn typed_text_is_held_to_the_rows_range_and_enter_keeps_the_dialog_open_after_an
     assert_eq!(enter("abc", Tab), ([50.0, 100.0, 133.0], 0), "no number: the last value, silently");
     assert_eq!(enter("-", Tab), ([50.0, 100.0, 133.0], 1), "a lone minus is reported");
     assert_eq!(enter("200", Enter), ([133.0, 133.0, 133.0], 1), "past the row's maximum: the nearest limit and an alert");
+}
+
+#[test]
+fn escape_undoes_a_label_drag_and_cancel_takes_the_alert_of_its_entry_along() {
+    let (mut h, id) = harness();
+    let field = h.get_by_role_and_label(Role::SpinButton, "Word Spacing: Minimum").rect();
+    let label = field.left_center() - egui::vec2(40.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(egui::Event::PointerMoved(label));
+    h.run_steps(2);
+    h.event(button(label, true));
+    h.run_steps(2);
+    for step in 1..=4 {
+        h.event(egui::Event::PointerMoved(label + egui::vec2(10.0 * step as f32, 0.0)));
+        h.run_steps(1);
+    }
+    let dragged = word(h.state(), id);
+    assert!(dragged[0] > 100.0 && dragged[1] == dragged[0], "Desired follows the drag: {dragged:?}");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.event(button(label + egui::vec2(40.0, 0.0), false));
+    h.run_steps(2);
+    assert_eq!(word(h.state(), id), [80.0, 100.0, 133.0]);
+
+    h.get_by_role_and_label(Role::SpinButton, "Word Spacing: Minimum").click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("2000".to_owned()));
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    let open: Vec<_> = h.state().framework.dialogs.open_dialogs().iter().map(|dialog| dialog.key.clone()).collect();
+    assert!(open.is_empty(), "{open:?}");
 }
