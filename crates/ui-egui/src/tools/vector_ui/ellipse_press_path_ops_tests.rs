@@ -75,7 +75,8 @@ fn the_press_modifiers_add_to_the_active_ellipse_for_one_drag() {
     for (mods, later, from, to, want) in [
         (shift, shift, [450.0, 100.0], [550.0, 180.0], [450.0, 100.0, 530.0, 180.0]),
         (alt, Modifiers::NONE, [450.0, 250.0], [550.0, 330.0], [450.0, 250.0, 550.0, 330.0]),
-        (shift | alt, shift | alt, [450.0, 250.0], [550.0, 330.0], [370.0, 170.0, 530.0, 330.0]),
+        // Starts inside the ellipse just added, clear of its box's handles (#34018): a press on one resizes it.
+        (shift | alt, shift | alt, [480.0, 270.0], [580.0, 350.0], [400.0, 190.0, 560.0, 350.0]),
     ] {
         let history = counts(&app).1;
         drag(&mut app, from, to, mods, later);
@@ -146,10 +147,14 @@ fn path_mode_presses_choose_the_work_path_operation() {
         app.ui.tool = tool;
         app.ui.tool_options.shape_mode = VectorMode::Path;
         // The first component combines whatever the press asks for; modifiers held only later do not count.
-        for (press, rest) in
-            [(Modifiers::ALT, Modifiers::ALT), (Modifiers::ALT, Modifiers::NONE), (Modifiers::SHIFT, Modifiers::ALT), (Modifiers::NONE, Modifiers::SHIFT)]
-        {
-            drag(&mut app, [450.0, 250.0], [550.0, 350.0], press, rest);
+        // Each drag starts on its own spot: a press on a handle of the Ellipse tool's box resizes the last one (#34025).
+        for (from, press, rest) in [
+            ([200.0, 180.0], Modifiers::ALT, Modifiers::ALT),
+            ([450.0, 180.0], Modifiers::ALT, Modifiers::NONE),
+            ([200.0, 450.0], Modifiers::SHIFT, Modifiers::ALT),
+            ([450.0, 450.0], Modifiers::NONE, Modifiers::SHIFT),
+        ] {
+            drag(&mut app, from, [from[0] + 80.0, from[1] + 80.0], press, rest);
         }
         let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
         let ops: Vec<PathOp> = path.subpaths.iter().map(|sub| sub.op).collect();

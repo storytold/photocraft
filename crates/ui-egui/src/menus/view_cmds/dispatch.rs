@@ -74,7 +74,7 @@ pub fn handles(id: &str) -> bool {
         return FontPreview::parse(k).is_some();
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        return LANGUAGE.contains(&k) || k == "middleEasternAndSouthAsianComposer";
+        return LANGUAGE.contains(&k);
     }
     if let Some(k) = id.strip_prefix("window.arrange.") {
         return arrange_command(k).is_some();
@@ -357,17 +357,13 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return SCREEN_MODES.contains(&k).then(|| screen_mode_names::name(o.screen_mode) == k);
     }
     if let Some(k) = id.strip_prefix("view.pixelAspectRatio.") {
-        return super::is_factory_pixel_aspect(k).then(|| o.pixel_aspect == k);
+        return super::is_factory_pixel_aspect(k).then(|| crate::workspace_ui::factory_par_in_use(app) == Some(k));
     }
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {
         return FontPreview::parse(k).map(|size| app.session.prefs().type_.font_preview == size);
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        return if k == "middleEasternAndSouthAsianComposer" {
-            Some(o.middle_eastern_composer)
-        } else {
-            LANGUAGE.contains(&k).then(|| o.language_features == k)
-        };
+        return LANGUAGE.contains(&k).then(|| o.language_features == k);
     }
     if let Some(k) = id.strip_prefix("window.arrange.")
         && let Some(on) = layout_checked(app, k)
@@ -423,6 +419,10 @@ pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
 /// menu can't change an item's kind in place.
 fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let t = crate::type_tool::target_text(app);
+    if id == "type.warpText" {
+        let single = app.ui.text_edit.is_none() && app.session.active().is_some_and(|state| state.selected_layers().len() == 1);
+        return Some(single && t.and_then(|text| text.warp.as_ref()).is_some_and(|warp| warp.style != "warpNone"));
+    }
     if let Some(k) = id.strip_prefix("type.antiAlias.") {
         // Selected layers come in bottom-to-top order.
         let topmost = crate::type_tool::formatting_targets(app).pop();
@@ -468,6 +468,16 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag).unwrap_or(false));
     }
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
+}
+
+/// Whether the Type › OpenType item `id` shows the dash in place of its check (#32341): it is on in only some of the
+/// type layers a click would format, each read at its first character. An inline edit formats one layer, so it never
+/// dashes. The Japanese entries, Numerals and Stylistic Sets keep the mark `type_checked` gives: they are not measured.
+pub fn opentype_dashed(app: &PhotocraftApp, id: &str) -> bool {
+    let key = id.strip_prefix("type.openType.").filter(|k| !matches!(*k, "kana" | "romanItalics") && !k.starts_with("stylisticSets."));
+    let Some(tag) = key.and_then(opentype_tag) else { return false };
+    let mut on = crate::type_tool::formatting_targets(app).into_iter().map(|(t, _)| photocraft_engine::type_extra_cmds::feature_on_at(t, 0, tag));
+    on.next().is_some_and(|first| on.any(|other| other != first))
 }
 
 /// The OpenType tag a Type › OpenType toggle row (the part of its id after `type.openType.`) turns on.
@@ -548,14 +558,14 @@ fn defer_opentype() {
 
 /// Whether a Type › OpenType row is available for the text the command behind it formats (the characters selected
 /// while editing a range, else every run of the layer; every selected type layer otherwise: the scope of
-/// `formatting_params`), when all of those runs have a language: the face of any run must offer the row's feature for
-/// the script of its text and its language (#18314). A selection that mixes languages keeps a row that any of its
-/// runs has the feature for, as the command formats all of them. A face that offers no feature any row sets for those
-/// languages greys every row, and with them the submenu (`opentype_submenu_availability` in the menu model); Numerals ›
-/// Default stays available otherwise. `None` leaves the row to the engine: other ids, Kana and Roman Italics, no type
-/// layer, a run with no language (the engine's lock is not taken for it), a missing font, while the font scan still
-/// runs, or while a background job holds the font engine (the menu is built again once it is free, see
-/// [`opentype_deferral`]).
+/// `formatting_params`): the face of any run must offer the row's feature for the script of its text and its language
+/// (#18314), or list it at all for a run with no language, as in an opened PSD (#32343). A selection that mixes
+/// languages keeps a row that any of its runs has the feature for, as the command formats all of them. A face that
+/// offers no feature any row sets for those runs greys every row, and with them the submenu
+/// (`opentype_submenu_availability` in the menu model); Numerals › Default stays available otherwise. `None` leaves the
+/// row to the engine: other ids, Kana and Roman Italics, no type layer, a missing font, text a fallback font draws,
+/// while the font scan still runs, or while a background job holds the font engine (the menu is built again once it is
+/// free, see [`opentype_deferral`]).
 fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
     let key = id.strip_prefix("type.openType.")?;
@@ -569,8 +579,7 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
         None => opentype_tag(key).map(|_| None),
     }?;
     let targets = crate::type_tool::formatting_targets(app);
-    // A run with no language keeps today's rows: the font-only result is not looked at, so the engine is not asked.
-    if targets.is_empty() || !targets.iter().all(|(layer, range)| photocraft_text::opentype_features::runs_have_language(layer, *range)) {
+    if targets.is_empty() {
         return None;
     }
     let engine = photocraft_text::try_shared()?;
@@ -600,6 +609,22 @@ fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
         (None, key) => opentype_tag(key).is_some_and(|tag| offered.contains(tag)),
     };
     Some(any_row && row)
+}
+
+/// A pixel layer selected beside the type layers greys every row of Type › OpenType, and with them the submenu, as in
+/// the reference application (#32344). The Background, a video layer and other kinds of layers beside a type layer were
+/// not measured and keep the rows, as does an open text edit, whose layer the rows format whatever is selected. Only
+/// the menu, its shortcuts and clicks on it follow this: the Character panel's buttons and requests that name their
+/// layers do not.
+pub(crate) fn opentype_greyed_by_pixel_layer(app: &PhotocraftApp, id: &str) -> bool {
+    id.starts_with("type.openType.")
+        && app.ui.text_edit.is_none()
+        && app.session.active().is_some_and(|st| {
+            let pixels = |layer: &photocraft_doc::Layer| {
+                matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && layer.video.is_none() && !st.doc.is_background(layer.id)
+            };
+            st.selected_layers().iter().filter_map(|id| st.doc.layer(*id)).any(pixels)
+        })
 }
 
 /// Type › OpenType's Japanese 78 / Expert / Traditional rows: enabled only when the font where the
@@ -855,10 +880,6 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         return Ok(json!({"pixelAspectRatio": pixel_aspect_ratio(k)}));
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        if k == "middleEasternAndSouthAsianComposer" {
-            o.middle_eastern_composer = flag_param(p, o.middle_eastern_composer);
-            return Ok(json!(o.middle_eastern_composer));
-        }
         o.language_features = k.to_string();
         return Ok(json!(k));
     }
@@ -886,8 +907,13 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             Ok(json!(o.flip_horizontal))
         }
         "view.pixelAspectRatioCorrection" => {
-            o.pixel_aspect_correction = flag_param(p, o.pixel_aspect_correction);
-            Ok(json!(o.pixel_aspect_correction))
+            let was = o.pixel_aspect_correction;
+            let on = flag_param(p, was);
+            o.pixel_aspect_correction = on;
+            if on && !was {
+                crate::view_pixel_aspect_correction_note::turned_on(app);
+            }
+            Ok(json!(on))
         }
         "view.patternPreview" => {
             let was = o.pattern_preview;
@@ -962,6 +988,10 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
     }
     Ok(crate::canvas::document_display::kept_angle(f64::from(r)) as f32)
 }
+
+#[cfg(test)]
+#[path = "../warp_text_check_tests.rs"]
+mod warp_text_check_tests;
 
 #[cfg(test)]
 #[path = "../window_menu_preset_panels_tests.rs"]

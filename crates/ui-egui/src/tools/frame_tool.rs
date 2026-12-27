@@ -24,7 +24,7 @@ use craft::draw::ui::{
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::canvas_controls::line_run;
-use craft::ui::choice::Segmented;
+use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
@@ -45,6 +45,8 @@ mod content_drag_tests;
 #[cfg(test)]
 mod options_stroke_target_tests;
 mod properties;
+#[cfg(test)]
+mod properties_field_tooltip_tests;
 #[cfg(test)]
 mod properties_stroke_picker_tests;
 #[cfg(test)]
@@ -88,6 +90,8 @@ pub struct FrameToolUi {
     pub radius: f32,
     /// A Polygon frame's star ratio in whole percents, 100 for a plain polygon (#13876).
     pub star_ratio: f32,
+    /// Smooth Star Indents: a star frame's inner points become curves (#33935).
+    pub smooth_indents: bool,
     /// The stroke new frames take: the options bar's, not the selected frame's (#13874).
     pub stroke: Option<photocraft_doc::ShapeStroke>,
     /// The options bar's stroke width, alignment and colour, kept while the stroke is off (No
@@ -112,6 +116,7 @@ impl Default for FrameToolUi {
             sides: 5,
             radius: 0.0,
             star_ratio: 100.0,
+            smooth_indents: false,
             stroke: None,
             stroke_style: default_stroke_style(),
             target: Target::Frame,
@@ -210,13 +215,30 @@ pub(crate) struct FrameTool {
     image: Option<ImageMove>,
     content: Option<ContentPress>,
     next_gesture: GestureId,
+    /// The document point the press that draws a frame went down on, until the pointer has moved [`MIN_DRAG`] from it:
+    /// so long the gesture is a click that slipped.
+    slip: Option<KPoint>,
 }
 impl Default for FrameTool {
     fn default() -> Self {
-        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1) }
+        Self { draw: ShapeDragTool::new(), moving: None, image: None, content: None, next_gesture: GestureId::new(1), slip: None }
     }
 }
+
+/// The shortest drag that makes a frame, in screen (device) pixels along either screen axis. The pointer's way counts,
+/// not the box: the shape drag has rounded that to document pixels, which are large in a magnified view.
+const MIN_DRAG: f32 = 4.0;
+
 impl FrameTool {
+    /// Takes the pointer at `pos` in `view`, on a screen of `ppp` device pixels per point. A view that scrolls under a
+    /// still pointer draws too.
+    fn moved_to(&mut self, pos: Pos2, view: &craft::behavior::CanvasView, ppp: f32) {
+        // A way of 4 pixels may come out a hair shorter in points.
+        if self.slip.is_some_and(|press| (pos - view.to_screen(press)).abs().max_elem() * ppp >= MIN_DRAG - 0.01) {
+            self.slip = None;
+        }
+    }
+
     #[cfg(test)]
     /// Whether a gesture of the tool runs.
     pub(crate) fn busy(&self) -> bool {
@@ -253,8 +275,7 @@ fn content_layer(app: &PhotocraftApp, r: [i64; 4]) -> Result<Option<u64>, String
             if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) || st.doc.is_background(l.id) || !path_visible(&st.doc, &path) {
                 return None;
             }
-            let locks = st.doc.effective_locks(l.id);
-            if locks.position || locks.all || photocraft_engine::frame_cmds::frame_of(&st.doc, l.id).is_some() {
+            if photocraft_engine::frame_cmds::locked_out_of_new_frame(&st.doc, l.id) || photocraft_engine::frame_cmds::frame_of(&st.doc, l.id).is_some() {
                 return None;
             }
             let b = photocraft_engine::transform_cmds::transform_bounds(&st.doc, l);
@@ -362,6 +383,9 @@ fn shape_params(app: &PhotocraftApp, r: [i64; 4]) -> Value {
     }
     if let Some(percent) = star_percent(&app.ui.frame_tool) {
         p["starRatio"] = json!(percent);
+        if app.ui.frame_tool.smooth_indents {
+            p["smoothIndents"] = json!(true);
+        }
     }
     if shape == "custom"
         && let Some(sh) = crate::panels::preset_browser::chosen_shape(app)
@@ -850,6 +874,7 @@ impl CanvasTool for FramePass<'_> {
         match scope.with_app(|app| press_rule(app, at, clicks, reach, &style, mods)) {
             Pressed::Draw => {
                 if self.scope.with_app(|app| app.session.is_enabled("layer.new.frame")) {
+                    self.state.slip = Some(at);
                     self.state.draw.press(pointer, cx)
                 } else {
                     // Bitmap and Indexed Color documents make no frame (#13886): no drag, preview or
@@ -882,7 +907,7 @@ impl CanvasTool for FramePass<'_> {
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (scope, time) = (self.scope, cx.time);
-        let Some(view) = cx.space().map(|space| space.view) else { return };
+        let Some((view, ppp)) = cx.space().map(|space| (space.view, space.pixels_per_point)) else { return };
         let at = view.to_doc(pointer.pos);
         if let Some(c) = self.state.content.as_mut() {
             scope.with_app(|app| drag_content(app, c, at, pointer.mods, time));
@@ -899,13 +924,14 @@ impl CanvasTool for FramePass<'_> {
                 scope.with_app(|app| update_preview(app, layer, proposed));
             }
         } else {
+            self.state.moved_to(pointer.pos, &view, ppp);
             self.state.draw.drag(pointer, cx);
         }
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let scope = self.scope;
-        let Some(view) = cx.space().map(|space| space.view) else { return };
+        let Some((view, ppp)) = cx.space().map(|space| (space.view, space.pixels_per_point)) else { return };
         let at = view.to_doc(pointer.pos);
         if let Some(c) = self.state.content.take() {
             scope.with_app(|app| release_content(app, &c, at, pointer.mods));
@@ -933,7 +959,12 @@ impl CanvasTool for FramePass<'_> {
                 }
             });
         } else {
-            self.state.draw.release(pointer, cx);
+            self.state.moved_to(pointer.pos, &view, ppp);
+            if self.state.slip.take().is_some() {
+                self.state.draw.cancel(CancelReason::Dismissed, cx);
+            } else {
+                self.state.draw.release(pointer, cx);
+            }
         }
     }
 
@@ -943,8 +974,9 @@ impl CanvasTool for FramePass<'_> {
         self.state.moving = None;
         self.state.image = None;
         // Escape while a frame is drawn makes it as drawn, as the reference application does (#13866); a drag still
-        // inside the click distance has no shape and makes nothing.
-        let drawn = (reason == CancelReason::Escape).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
+        // inside the click distance makes nothing.
+        let slipped = self.state.slip.take().is_some();
+        let drawn = (reason == CancelReason::Escape && !slipped).then(|| self.state.draw.shape().map(|shape| shape.bounds())).flatten();
         scope.with_app(|app| {
             app.frame_preview = None;
             app.ui.frame_tool.moving = None;
@@ -1161,6 +1193,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
         if let Some(alert) = out.out_of_range {
             crate::option_cells::range_alert(app, ui, &alert);
         }
+        // Usable at every ratio, 100 % included, as in the reference application (#33935).
+        Checkbox::new(Bind::bound(&mut app.ui.frame_tool.smooth_indents)).label(tl!("Smooth Star Indents").to_owned()).show(ui);
     }
     if app.ui.frame_tool.shape == "custom" {
         crate::preset_panels::shape_picker(app, ui);
@@ -1222,11 +1256,11 @@ fn options_stroke(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<Option<p
     let stroke = app.ui.frame_tool.stroke.clone();
     let mut style = stroke.clone().unwrap_or_else(|| app.ui.frame_tool.stroke_style.clone());
     let mut changed: Option<Option<photocraft_doc::ShapeStroke>> = None;
-    let bg = app.session.tools.background;
     let recent: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| crate::shape_paint_ui::srgba([c[0], c[1], c[2], 1.0])).collect();
     let shown = crate::shape_paint_ui::paint_of(stroke.as_ref().map(|s| &s.paint));
-    let fallback = crate::shape_paint_ui::srgba(bg);
+    // Solid turns the stroke on in its own colour, kept while it is off (#33951).
+    let fallback = stroke::color_of(&style);
     // No gradient or pattern editor is supplied, so the chip offers only No Color and Solid Color.
     let picked = PaintChip::new(tl!("Stroke Color"), Bind::given(shown), fallback)
         .tooltip(tl!("Set Frame stroke type"))
