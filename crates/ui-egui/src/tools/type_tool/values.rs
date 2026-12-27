@@ -16,6 +16,7 @@ use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
 use craft::ui::runtime::env::UnitKind;
 use photocraft_doc::text::{CharStyle, Digits, Kinsoku, ListMarker, Mojikumi, ParagraphStyle};
+use photocraft_engine::type_cmds::touched_paragraph_styles;
 use photocraft_engine::type_extra_cmds::feature_on;
 
 use super::chosen_preset::{begin_gestures, finish_gestures, in_force};
@@ -111,24 +112,26 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<TargetStyles> {
             let t = text_layer(&st.doc, LayerId(layer))?;
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
             let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
-            // The whole text also reaches the empty paragraph after a trailing line break, which has no bytes to
-            // cover, as styling the whole text does (`type.setStyle`).
-            let paras = if a == 0 && b == t.text.len() && b > 0 {
-                t.paragraph_runs().into_iter().map(|r| r.style).collect()
-            } else {
-                covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b)
-            };
+            // Every run of the paragraphs the selection touches, as `type.setStyle` changes them, also the empty paragraph
+            // after a trailing line break that the whole text reaches.
+            let paras = touched_paragraph_styles(t, a, b);
             let roman = roman_at_target(app, &chars);
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras, roman));
         }
         let (mut c, p) = styles_at(app)?;
+        // A caret reaches every run of its paragraph.
+        let paras = match (app.ui.text_edit.as_ref(), text_layer(&st.doc, LayerId(layer))) {
+            (Some(ed), Some(t)) => touched_paragraph_styles(t, byte_of(&t.text, ed.caret), byte_of(&t.text, ed.caret)),
+            _ => Vec::new(),
+        };
+        let p = if paras.is_empty() { vec![p] } else { paras };
         // At a caret the kerning is the pair before it.
         if let Some((mode, kern)) = kerning_at(app) {
             c.kerning = mode;
             c.kern = kern;
         }
         let roman = roman_at_target(app, std::slice::from_ref(&c));
-        return Some((vec![c], vec![p], roman));
+        return Some((vec![c], p, roman));
     }
     let texts: Vec<_> = st.selected_layers().iter().copied().filter_map(|id| text_layer(&st.doc, id)).collect();
     if texts.is_empty() {

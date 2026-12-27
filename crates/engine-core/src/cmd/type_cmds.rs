@@ -1015,6 +1015,37 @@ pub fn shown_paragraph_style_at(t: &TextLayer, at: usize) -> ParagraphStyle {
     paragraph_style_at(t, start)
 }
 
+/// Whether the paragraph at bytes `start..end` of `text` is one a paragraph change to bytes `a..b` touches. The whole text
+/// reaches the empty paragraph after a trailing line break too, which has no bytes for a range to cover: a layer styled as
+/// a whole is styled in every paragraph (#26175).
+fn paragraph_touched(text: &str, start: usize, end: usize, a: usize, b: usize) -> bool {
+    let whole = a == 0 && b == text.len() && b > 0;
+    let trailing_break = text.ends_with(['\r', '\n']);
+    whole || (start < b && end > a) || (a == b && a >= start && (a < end || start == end || (end == text.len() && !trailing_break)))
+}
+
+/// The paragraph styles that a paragraph change to bytes `a..b` of `t` (`style_paragraphs`) changes: every run of each
+/// paragraph it touches, so a paragraph with runs of different styles shows them all, not only the ones inside `a..b`.
+pub fn touched_paragraph_styles(t: &TextLayer, a: usize, b: usize) -> Vec<ParagraphStyle> {
+    let runs = t.paragraph_runs();
+    let mut starts = Vec::with_capacity(runs.len());
+    let mut at = 0usize;
+    for r in &runs {
+        starts.push(at);
+        at = at.saturating_add(r.len);
+    }
+    let mut out = Vec::new();
+    for pr in photocraft_text::layout::split_paragraphs(&t.text).into_iter().filter(|pr| paragraph_touched(&t.text, pr.start, pr.end, a, b)) {
+        let inside: Vec<_> =
+            runs.iter().zip(&starts).filter(|(r, s)| pr.start < pr.end && **s < pr.end && s.saturating_add(r.len) > pr.start).map(|(r, _)| r).collect();
+        match inside.as_slice() {
+            [] => out.extend(starts.iter().rposition(|&s| s <= pr.start).or(Some(0)).and_then(|i| runs.get(i)).map(|r| r.style.clone())),
+            found => out.extend(found.iter().map(|r| r.style.clone())),
+        }
+    }
+    out
+}
+
 /// Applies `f` to every paragraph touching bytes `a..b` (paragraph runs follow paragraphs). `f` is applied to every
 /// run of a touched paragraph, so each run keeps the fields `f` leaves alone; the other paragraphs keep their runs.
 pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut ParagraphStyle)) {
@@ -1030,14 +1061,10 @@ pub fn style_paragraphs(t: &mut TextLayer, a: usize, b: usize, f: &dyn Fn(&mut P
     let style_at = |off: usize| old[starts.iter().rposition(|&s| s <= off).unwrap_or(0)].style.clone();
     let mut out: Vec<(usize, ParagraphStyle)> = Vec::new();
     let trailing_break = t.text.ends_with(['\r', '\n']);
-    // The whole text reaches the empty paragraph after a trailing line break too, which has no bytes for a range to
-    // cover: a layer styled as a whole is styled in every paragraph (#26175).
-    let whole = a == 0 && b == t.text.len() && b > 0;
     for pr in photocraft_text::layout::split_paragraphs(&t.text) {
         let mut st = style_at(pr.start);
         let terminal_empty = pr.start == pr.end;
-        let touches =
-            whole || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || terminal_empty || (pr.end == t.text.len() && !trailing_break)));
+        let touches = paragraph_touched(&t.text, pr.start, pr.end, a, b);
         if !terminal_empty {
             // Each run of the paragraph keeps its own fields: `f` is applied to every run of a touched paragraph, and an
             // untouched paragraph keeps the runs it has, also when they differ inside it.

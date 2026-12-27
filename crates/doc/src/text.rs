@@ -215,6 +215,10 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// The longest name, in bytes, of a kinsoku or mojikumi set of a file ([`Kinsoku::Other`], [`Mojikumi::Other`]): a PSD does not
+/// read a longer one back, as it would be copied into every paragraph that uses it.
+pub const MAX_SET_NAME: usize = 128;
+
 /// The set of characters a paragraph keeps off the start and end of a line (kinsoku). Kept with the
 /// text; the layout does not apply it yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]

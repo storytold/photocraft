@@ -303,3 +303,24 @@ fn a_refused_character_style_set_leaves_a_floating_selection_floating() {
     assert!(state.floating.is_some());
     assert_eq!(state.history.past_len(), steps);
 }
+
+/// #31542: a model-form set name that a PSD cannot read back (empty, or longer than its names may be) is refused by the style
+/// commands, as a name that does fit is accepted.
+#[test]
+fn a_paragraph_style_refuses_a_set_name_a_psd_does_not_read_back() {
+    let (mut s, id) = fixture();
+    let longest = "n".repeat(photocraft_doc::text::MAX_SET_NAME);
+    let styles = |s: &mut Session| s.execute("type.paragraphStyle.list", json!({})).unwrap();
+    s.execute("type.paragraphStyle.new", json!({"name": "Fits", "attrs": {"kinsoku": {"Other": longest}, "mojikumi": {"Other": "m"}}, "layer": id})).unwrap();
+    let before = styles(&mut s);
+    for refused in [json!({"Other": ""}), json!({"Other": format!("{longest}x")})] {
+        for key in ["kinsoku", "mojikumi"] {
+            let attrs = json!({ key: refused });
+            let new = s.execute("type.paragraphStyle.new", json!({"name": "Long", "attrs": attrs, "layer": id}));
+            assert!(new.is_err(), "{key} {refused}");
+            let set = s.execute("type.paragraphStyle.set", json!({"id": 1, "attrs": attrs}));
+            assert!(set.is_err(), "{key} {refused}");
+        }
+    }
+    assert_eq!(styles(&mut s), before);
+}

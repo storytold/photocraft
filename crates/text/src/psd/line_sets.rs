@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{Kinsoku, Mojikumi, ParagraphRun, ParagraphStyle};
+use photocraft_doc::text::{Kinsoku, MAX_SET_NAME, Mojikumi, ParagraphRun, ParagraphStyle};
 
 use super::E;
 use super::build::set_paragraph_keys;
@@ -22,8 +22,6 @@ const NONE: &str = "None";
 /// The sets the reference writes into every file, in its order.
 const KINSOKU_SETS: [&str; 2] = ["PhotoshopKinsokuHard", "PhotoshopKinsokuSoft"];
 const MOJIKUMI_SETS: [&str; 4] = ["Photoshop6MojiKumiSet1", "Photoshop6MojiKumiSet2", "Photoshop6MojiKumiSet3", "Photoshop6MojiKumiSet4"];
-/// A longer name is no set's: it would be copied into every paragraph that uses it.
-const MAX_SET_NAME: usize = 128;
 
 fn kinsoku_named(name: &str) -> Kinsoku {
     match name {

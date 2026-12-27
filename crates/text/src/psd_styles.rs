@@ -190,9 +190,13 @@ fn named_para_sheet(def: &ParagraphStyleDef, basic: &ParagraphStyle, char_sheet:
     // Basic Paragraph is not in the file (#31482): what the style takes from it stays with the style.
     // A value it would have without Basic Paragraph needs no entry.
     let changed = diff_attrs(basic, &ParagraphStyle::default());
-    let inherited = changed.keys().filter(|attr| !def.para_attrs.contains_key(*attr));
+    // The kinsoku and mojikumi sets are in the properties, so they stay with the style when they read back as Basic Paragraph's.
+    let inherited = changed.iter().filter(|(attr, _)| !def.para_attrs.contains_key(*attr)).filter(|(attr, v)| match attr.as_str() {
+        "kinsoku" | "mojikumi" => read.get(*attr) == Some(*v),
+        _ => held(attr),
+    });
     let set = def.para_attrs.iter().filter(|(attr, v)| held(attr) || read.get(*attr) == Some(*v)).map(|(attr, _)| attr);
-    let set = set.chain(inherited.filter(|attr| held(attr))).map(|attr| E::String(attr.clone())).collect();
+    let set = set.chain(inherited.map(|(attr, _)| attr)).map(|attr| E::String(attr.clone())).collect();
     E::Dict(vec![
         ("Name".into(), E::String(def.name.clone())),
         ("DefaultStyleSheet".into(), E::Int(char_sheet as i64)),
@@ -546,6 +550,32 @@ mod tests {
         let sheets = read_style_sheets(&write_style_sheets(&write_tysh(&t).unwrap(), &layer, &styles, 72.0).unwrap(), 72.0).unwrap();
         assert_eq!(sheets.para_sheets[0].2.kinsoku, sheets.normal_para.kinsoku);
         assert_eq!(sheets.normal_para.kinsoku, photocraft_doc::text::Kinsoku::JisWeak);
+    }
+
+    /// #31542: Basic Paragraph is not in the file, so the sets a style takes from it stay with the style when it is read back.
+    #[test]
+    fn a_style_keeps_the_sets_it_takes_from_basic_paragraph() {
+        use photocraft_doc::text::{Kinsoku, Mojikumi};
+        let mut styles = TextStyles::default();
+        let sets = ParagraphStyle { kinsoku: Kinsoku::JisWeak, mojikumi: Mojikumi::Set2, ..Default::default() };
+        styles.basic.para_attrs = diff_attrs(&sets, &ParagraphStyle::default());
+        let centered = diff_attrs(&ParagraphStyle { align: TextAlign::Center, ..Default::default() }, &ParagraphStyle::default());
+        styles.paragraph.push(ParagraphStyleDef { id: 2, name: "Centered".into(), para_attrs: centered, ..Default::default() });
+        let own = diff_attrs(&ParagraphStyle { kinsoku: Kinsoku::JisMaximum, ..Default::default() }, &ParagraphStyle::default());
+        styles.paragraph.push(ParagraphStyleDef { id: 3, name: "Own".into(), para_attrs: own, ..Default::default() });
+        let layer = TextLayer {
+            text: "One".into(),
+            paragraphs: vec![photocraft_doc::text::ParagraphRun { len: 3, style: styles.resolve_para(Some(2)) }],
+            ..Default::default()
+        };
+        let tysh = crate::psd::build_tysh(&layer, 72.0, None).unwrap();
+        let read = read_style_sheets(&write_style_sheets(&tysh, &layer, &styles, 72.0).unwrap(), 72.0).unwrap();
+        let named = |i: usize| read.para_attrs[i].as_ref().unwrap();
+        assert!(named(0).contains_key("kinsoku") && named(0).contains_key("mojikumi"), "{:?}", named(0));
+        assert_eq!((read.para_sheets[0].2.kinsoku.clone(), read.para_sheets[0].2.mojikumi.clone()), (Kinsoku::JisWeak, Mojikumi::Set2));
+        // A set of its own is its own, not Basic Paragraph's.
+        assert_eq!(read.para_sheets[1].2.kinsoku, Kinsoku::JisMaximum);
+        assert!(named(1).contains_key("kinsoku"));
     }
 
     #[test]

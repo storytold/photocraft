@@ -79,3 +79,37 @@ fn the_lists_show_with_east_asian_features_and_set_the_targeted_paragraphs() {
     pick(&mut h, "Mojikumi", "Mojikumi Set 3");
     assert_eq!(sets(&h), [(Kinsoku::JisMaximum, Mojikumi::None), (Kinsoku::JisMaximum, Mojikumi::Set3)]);
 }
+
+/// #31542: a pick sets every run of the paragraphs the selection or caret touches, so the lists describe all of them: a
+/// paragraph whose runs differ shows mixed, also when the selection covers only one of its runs.
+#[test]
+fn a_paragraph_with_runs_of_two_sets_shows_them_mixed_for_a_selection_inside_one_run() {
+    use photocraft_doc::LayerContent;
+    use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
+    let _ = photocraft_text::shared();
+    let mut app = new_app(Tool::Type);
+    let id = LayerId(app.run("type.create", json!({"text": "abcd", "x": 300, "y": 80})).unwrap()["layer"].as_u64().unwrap());
+    app.session
+        .edit("two runs", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("not type") };
+            let run = |len, mojikumi| ParagraphRun { len, style: ParagraphStyle { mojikumi, ..Default::default() } };
+            t.paragraphs = vec![run(2, Mojikumi::Set1), run(2, Mojikumi::None)];
+            Ok(())
+        })
+        .unwrap();
+    let edit = |caret, anchor| crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret,
+        anchor,
+        session: "mixed".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    };
+    for (caret, anchor) in [(1, 0), (1, 1)] {
+        app.ui.text_edit = Some(edit(caret, anchor));
+        let (_, mojikumi) = super::super::values::kinsoku_mojikumi(&app);
+        assert!(matches!(mojikumi, craft::behavior::Mixed::Mixed), "caret {caret}, anchor {anchor}");
+    }
+}
