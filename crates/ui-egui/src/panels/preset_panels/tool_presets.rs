@@ -180,8 +180,10 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
         app.session.tools.brush_changed();
     }
     let mut warnings = Vec::new();
-    if let Some(stored) = reply["options"].get("toolOptions").filter(|o| o.is_object())
-        && !apply_tool_options(app, tool, stored.clone())
+    // A preset without `toolOptions` (or with null) has none to apply; one holding anything but an object cannot be read.
+    let stored = reply["options"].get("toolOptions").filter(|o| !o.is_null());
+    if let Some(stored) = stored
+        && !(stored.is_object() && apply_tool_options(app, tool, stored.clone()))
     {
         // The tool is switched but the options did not decode (hand-edited, or from a newer build), so none of them
         // were applied: say so instead of reporting a plain success.
@@ -372,7 +374,8 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
             app.session.presets_mut().pattern = Some(id.to_owned());
         }
     }
-    if let Some(on) = zoom_resizes {
+    // Only with the rest of the preset: when its options did not decode, nothing of it is applied (the warning says so).
+    if let Some(on) = zoom_resizes.filter(|_| applied) {
         app.session.prefs.edit(|p| p.general.zoom_resizes_windows = on);
     }
     // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.

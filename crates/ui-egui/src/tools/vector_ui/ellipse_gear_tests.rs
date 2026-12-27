@@ -104,3 +104,25 @@ fn an_ellipse_preset_with_an_unreadable_gear_value_reports_it() {
     let reply = crate::preset_panels::tool_presets::select_for_action(&mut app, json!({"preset": "Damaged"}), false).unwrap();
     assert!(reply["warning"].is_string(), "desktop Action playback gets the notice too: {reply}");
 }
+
+/// `toolOptions` that is not an object cannot be read either; a preset without it has nothing to apply and no notice.
+#[test]
+fn a_preset_whose_tool_options_are_not_an_object_reports_it() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("tool.presets.new", json!({"name": "Text", "tool": Tool::EllipseShape.id(), "options": {"toolOptions": "x"}})).unwrap();
+    app.run("tool.presets.new", json!({"name": "Bare", "tool": Tool::EllipseShape.id(), "options": {}})).unwrap();
+    assert!(app.run("tool.presets.select", json!({"preset": "Text"})).unwrap()["warning"].is_string());
+    assert!(app.run("tool.presets.select", json!({"preset": "Bare"})).unwrap()["warning"].is_null());
+}
+
+/// A preset whose options do not decode applies nothing of itself, Resize Windows to Fit (a preference) included.
+#[test]
+fn an_unreadable_zoom_preset_leaves_resize_windows_to_fit_alone() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
+    let options = json!({"toolOptions": {"zoom_in": "x", "zoom_resizes_windows": true}});
+    app.run("tool.presets.new", json!({"name": "Damaged zoom", "tool": Tool::Zoom.id(), "options": options})).unwrap();
+    let reply = app.run("tool.presets.select", json!({"preset": "Damaged zoom"})).unwrap();
+    assert!(reply["warning"].is_string(), "{reply}");
+    assert!(!app.session.prefs().general.zoom_resizes_windows);
+}
