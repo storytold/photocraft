@@ -568,6 +568,10 @@ pub struct UiState {
     /// The guide a Move-tool click selected (`guide_select`): drawn blue, Delete removes it.
     #[serde(default)]
     pub selected_guide: Option<crate::guide_select::SelectedGuide>,
+    /// What a Path Selection click on another layer's shape (Select: Active Layers) left active with its path not
+    /// selected (#27735); read it through `vector_ui::shape_path_unselected`.
+    #[serde(skip)]
+    pub(crate) unselected_shape_path: Option<crate::direct_select::Owner>,
     /// The brush is a per-tool option (the Brush, the Eraser and every retouching tool each keep
     /// their own size, hardness, tip and dynamics, as in Photoshop): the tool whose brush the
     /// session brush holds, and the other tools' saved brushes.
@@ -608,6 +612,9 @@ pub struct UiState {
     /// Direct Selection tool: selected anchors and the drag in progress (#790).
     #[serde(default)]
     pub direct_selection: crate::direct_select::DirectSelection,
+    /// The component a shape tool's drag added last to a shape layer: the scale box goes round it (#34018).
+    #[serde(skip)]
+    pub(crate) added_component: Option<crate::shape_controls::AddedComponent>,
     #[serde(skip)]
     pub type_path_geometry_cache: crate::type_path_placement::GeometryCache,
     /// Selected row in the Paths panel ("work" or a saved path name).
@@ -625,10 +632,13 @@ pub struct UiState {
     /// added. ⌫ / Delete removes the drawn shape while the Work Path is still that one (#33236).
     #[serde(skip)]
     pub(crate) drawn_work_path: Option<(u64, photocraft_doc::Path, usize)>,
-    /// The document and shape layer whose path Escape put away with Add Anchor Point (#33102): see
-    /// [`crate::direct_select::escape_put_away_shape`].
+    /// The document, shape layer, tool and path of the shape that Escape put away with Add Anchor Point (#33102) or
+    /// Convert Point (#12745): see [`crate::direct_select::escape_put_away_shape`]. The shape's path changing ends it.
     #[serde(skip)]
-    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64)>,
+    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64, Tool, photocraft_doc::Path)>,
+    /// The document and Work Path that Convert Point's Escape put away (#12745), for that tool only.
+    #[serde(skip)]
+    pub(crate) put_away_work: Option<(photocraft_doc::DocId, photocraft_doc::Path)>,
     /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
     /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
     /// (Undo, Redo, another edit), leaves it alone.
@@ -901,6 +911,7 @@ impl Default for UiState {
             color_hud_hue: 0.0,
             canvas_tool_menu: None,
             selected_guide: None,
+            unselected_shape_path: None,
             brush_tool: Tool::Brush,
             tool_brushes: Vec::new(),
             brush_reset_pattern: None,
@@ -940,12 +951,14 @@ impl Default for UiState {
             arrow_default: None,
             path_align_to: 0,
             direct_selection: Default::default(),
+            added_component: None,
             type_path_geometry_cache: Default::default(),
             selected_path: None,
             selected_path_saved: false,
             hidden_work_path: None,
             drawn_work_path: None,
             put_away_shape: None,
+            put_away_work: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),

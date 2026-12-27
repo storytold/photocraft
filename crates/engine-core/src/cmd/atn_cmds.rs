@@ -92,6 +92,7 @@ pub use menu_item::{MENU_ITEM, menu_item_command, menu_item_commands, menu_item_
 pub(crate) use steps_artboard_section::omit_recorded_artboard_name;
 pub(crate) use steps_content_aware::caf_remembered;
 pub use steps_content_aware::{CAF_CUSTOM_AREA_NOT_REMEMBERED, CAF_WORKSPACE_PREFS};
+pub use steps_doc::bitmap_seed_unsupported;
 #[cfg(test)]
 use steps_doc::crop_from;
 pub(crate) use steps_gallery::RECORDED_EVENT;

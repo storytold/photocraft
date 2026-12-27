@@ -28,9 +28,9 @@ fn fill_color(c: &Color) -> (i64, Vec<E>) {
 /// `tag` as Photoshop's on/off flag for it: the style's first entry for the tag, on at value 1 (the
 /// first alternate). A character's own alternate (`import::txt2_alternate`), which Photoshop keeps
 /// apart from the flags, follows that entry, so it never decides the flag. `None` when the style
-/// doesn't set the feature.
+/// doesn't set the feature. `calt` is drawn, so on, at any value but 0.
 fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
-    s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1)
+    s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1 || (tag == "calt" && f.value > 0))
 }
 
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
@@ -319,7 +319,8 @@ impl std::error::Error for Txt2Error {}
 /// italic, leading, scales, tracking, fill colour and the OpenType keys. A key the file's run
 /// lacks, or holds as another type, is no evidence of an edit and is skipped, so an unedited
 /// save still gets the file's block back byte for byte (#2374); a key that disagrees means the
-/// layer's style was edited since the file was written (#8415).
+/// layer's style was edited since the file was written (#8415). The one absence that counts is the
+/// Contextual Alternates flag `/20` of a layer with it off: a run without it reads back as on.
 fn txt2_style_matches(layer: &TextLayer, model: &E, fonts: &[E], dpi: f32) -> bool {
     let Some(file_runs) = model.path(&["6", "0"]).and_then(E::as_array) else { return true };
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
@@ -406,7 +407,10 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
         }
     }
     let feature = |tag: &str| flag_feature(s, tag);
-    if !TXT2_FEATURES.iter().all(|&(key, tag)| flag(key, feature(tag).unwrap_or(tag == "calt"))) {
+    // A run without the `/20` flag reads back as Contextual Alternates on (`add_txt2_features` only restores an off it
+    // finds), so an off style cannot keep that run: it is written again with its flag (#32338).
+    let calt_off_unwritten = feature("calt") == Some(false) && style.get("20").and_then(E::as_bool).is_none();
+    if calt_off_unwritten || !TXT2_FEATURES.iter().all(|&(key, tag)| flag(key, feature(tag).unwrap_or(tag == "calt"))) {
         return false;
     }
     // A mask beyond the 20 sets is ignored on import (`add_txt2_features`), so here too.

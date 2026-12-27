@@ -7,7 +7,7 @@ use photocraft_doc::text::{ParagraphStyle, SpacingRange};
 
 use super::E;
 use super::build::set_paragraph_keys;
-use super::edit::copies_fit_plus;
+use super::edit::CopyBudget;
 use super::import::{MAX_ENGINE_RUNS, real};
 
 const NAMES: [&str; 3] = ["WordSpacing", "LetterSpacing", "GlyphSpacing"];
@@ -82,7 +82,7 @@ pub(super) fn set_older(model: &mut E, layer: &TextLayer) -> Written {
 }
 
 /// Sets the paragraph runs of `model` to the ranges of `layer`'s paragraphs, leaving a run that already says them as it
-/// is. A run whose paragraphs differ is split; where that would copy too much, or leave more runs than the import reads
+/// is. A run whose paragraphs differ is split; where the copies of all the runs split in the object would be too large together, or leave more runs than the import reads
 /// (counting the runs still to come), the run loses the ranges, so that no paragraph shows another's. A numbered object
 /// with no paragraph runs, or a run with no settings, is given them when a paragraph's ranges are not the defaults; an
 /// older object's are left as they are.
@@ -119,6 +119,8 @@ fn set(model: &mut E, layer: &TextLayer, shape: &Shape) -> Written {
     // The import reads this many runs and no more: a list the file has longer is not made longer.
     let total = runs.len();
     let most_runs = MAX_ENGINE_RUNS.max(total);
+    // The copies of all the runs split here fit one allowance together, not one each.
+    let mut copies = CopyBudget::new();
     for (n, mut run) in std::mem::take(runs).into_iter().enumerate() {
         let Some(len) = run.get(shape.len).and_then(E::as_i64).filter(|n| *n >= 0) else {
             written.complete &= plain;
@@ -149,7 +151,7 @@ fn set(model: &mut E, layer: &TextLayer, shape: &Shape) -> Written {
         }
         // The runs after this one are kept, one each at least.
         let to_come = total - n - 1;
-        if pieces.len() > 1 && (out.len() + pieces.len() + to_come > most_runs || !copies_fit_plus(&run, pieces.len(), 12, 64)) {
+        if pieces.len() > 1 && (out.len() + pieces.len() + to_come > most_runs || !copies.take(&run, pieces.len(), 12, 64)) {
             written.complete = false;
             if let Some(properties) = properties(&mut run, shape) {
                 let before = properties.len();

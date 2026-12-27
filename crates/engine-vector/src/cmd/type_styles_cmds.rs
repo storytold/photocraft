@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use photocraft_doc::text::{CharStyle, ParagraphRun, ParagraphStyle, SpacingRange, TextRun};
+use photocraft_doc::text::{CharStyle, ParagraphStyle, SpacingRange};
 use photocraft_doc::text_styles::{self as ts, CharacterStyleDef, ParagraphStyleDef, StyleAttrs};
 use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 use serde_json::{Map, Value, json};
@@ -21,6 +21,7 @@ use crate::type_cmds::{
     KERN_MAX, KERN_MIN, LEADING_MAX_PT, LEADING_MIN_PT, SCALE_MAX_PERCENT, apply_char_props, apply_para_props, check_kerning, check_list, check_list_marker,
     check_size_tracking, check_spacing, refresh_at, type_size_in_range,
 };
+use crate::type_restyle::{Op, Target, apply_styles, reached_paragraphs};
 use crate::{EngineError, Result, Session};
 
 const FAMILY: &str = photocraft_text::fonts::DEFAULT_FAMILY;
@@ -264,12 +265,24 @@ fn usable_panel_key(key: &str, value: &Value) -> bool {
     }
 }
 
-/// Refuses unusable `attrs` of the style commands that take them, before a floating selection
-/// drops: the same refusal `parse_attrs` gives when the command runs, so a refused call changes
-/// nothing and adds no History step.
-pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+/// Refuses, before a floating selection drops, unusable `attrs` of the style commands that take them, and
+/// every parameter `type.characterStyle.rename` and `.set` refuse when they run (the style, its name, paragraph
+/// attributes): such a call changes nothing and adds no History step.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
     if matches!(id, "type.characterStyle.new" | "type.characterStyle.set" | "type.paragraphStyle.new" | "type.paragraphStyle.set") {
-        parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+        let (_, paragraph) = parse_attrs(id, p.get("attrs").unwrap_or(&Value::Null))?;
+        if id == "type.characterStyle.set" {
+            refuse_paragraph_attrs(id, &paragraph)?;
+        }
+    }
+    if matches!(id, "type.characterStyle.rename" | "type.characterStyle.set")
+        && let Some(st) = s.active()
+    {
+        let style = lookup_id(id, &st.doc.text_styles, p, false, false)?;
+        check_name_param(id, &st.doc.text_styles, style, p)?;
+        if id == "type.characterStyle.rename" {
+            new_name(id, p, false)?;
+        }
     }
     Ok(())
 }
@@ -391,42 +404,6 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
 
 // ---------- restyling ----------
 
-/// What to do to the targeted text while re-resolving against new styles.
-#[derive(Clone, Copy, Default)]
-struct Op {
-    /// Set the character style of the range (`Some(None)` = "None").
-    set_char: Option<Option<u32>>,
-    /// Set the paragraph style of paragraphs touching the range (`Some(None)` = Basic).
-    set_para: Option<Option<u32>>,
-    /// Drop character overrides in the range.
-    clear_char: bool,
-    /// Drop paragraph overrides of paragraphs touching the range.
-    clear_para: bool,
-}
-
-/// The paragraphs of `t`: byte range, style, and whether a paragraph change to `range` (`None` = the whole layer)
-/// reaches it. A caret reaches the paragraph it is in; at the end of the text that is every paragraph that ends there.
-fn reached_paragraphs(t: &TextLayer, range: Option<(usize, usize)>) -> Vec<(std::ops::Range<usize>, ParagraphStyle, bool)> {
-    let (a, b) = range.unwrap_or((0, t.text.len()));
-    let runs = t.paragraph_runs();
-    let starts: Vec<usize> = runs
-        .iter()
-        .scan(0, |acc, r| {
-            let s = *acc;
-            *acc += r.len;
-            Some(s)
-        })
-        .collect();
-    photocraft_text::layout::split_paragraphs(&t.text)
-        .into_iter()
-        .map(|pr| {
-            let style = runs[starts.iter().rposition(|&s| s <= pr.start).unwrap_or(0)].style.clone();
-            let reached = range.is_none() || (pr.start < b && pr.end > a) || (a == b && a >= pr.start && (a < pr.end || pr.end == t.text.len()));
-            (pr, style, reached)
-        })
-        .collect()
-}
-
 /// Whether every paragraph that a change to `target` reaches has the paragraph style `id` (`None` = Basic) already. A
 /// deleted line break can leave runs of two styles in one paragraph, which the change makes one: all of them count.
 fn paragraph_style_in_use(doc: &Document, target: &[Target], id: Option<u32>) -> bool {
@@ -443,75 +420,6 @@ fn paragraph_style_in_use(doc: &Document, target: &[Target], id: Option<u32>) ->
         }
         reached_paragraphs(t, range).iter().all(|(pr, style, reached)| !reached || (has(style) && !others.iter().any(|o| o.start < pr.end && o.end > pr.start)))
     })
-}
-
-/// Re-resolves every run and paragraph of `t` against `new` (keeping overrides made against
-/// `old`), applying `op` to bytes `a..b`. Returns whether anything changed.
-fn restyle(t: &mut TextLayer, old: &TextStyles, new: &TextStyles, range: Option<(usize, usize)>, op: Op) -> bool {
-    let before = (t.runs.clone(), t.paragraphs.clone());
-    let text = t.text.clone();
-    let (a, b) = range.unwrap_or((0, text.len()));
-    let whole = range.is_none();
-    // Paragraphs.
-    let mut paras: Vec<(std::ops::Range<usize>, ParagraphStyle, Option<u32>)> = Vec::new(); // range, new style, old ref
-    for (pr, old_p, touches) in reached_paragraphs(t, range) {
-        let new_ref = match op.set_para {
-            Some(r) if touches => r,
-            _ => old_p.style_sheet,
-        };
-        let np = if op.clear_para && touches { new.resolve_para(new_ref) } else { new.restyle_para(old, &old_p, new_ref) };
-        paras.push((pr, np, old_p.style_sheet));
-    }
-    // Character runs, split at paragraph boundaries and the range edges.
-    let mut cuts: Vec<usize> = paras.iter().map(|p| p.0.start).collect();
-    cuts.extend([a, b, text.len()]);
-    let mut runs: Vec<(usize, CharStyle)> = Vec::new();
-    let mut at = 0;
-    for r in t.char_runs() {
-        let (rs, re) = (at, at + r.len);
-        at = re;
-        let mut edges: Vec<usize> = cuts.iter().copied().filter(|&c| c > rs && c < re).collect();
-        edges.sort_unstable();
-        edges.dedup();
-        let mut s0 = rs;
-        for e in edges.into_iter().chain(std::iter::once(re)) {
-            if e <= s0 && rs != re {
-                continue;
-            }
-            let pi = paras.iter().rposition(|p| p.0.start <= s0).unwrap_or(0);
-            let (old_pref, new_pref) = (paras[pi].2, paras[pi].1.style_sheet);
-            let inside = whole || (s0 >= a && e <= b && a < b);
-            let chr = match op.set_char {
-                Some(c) if inside => c,
-                _ => r.style.style_sheet,
-            };
-            let st = if op.clear_char && inside {
-                new.resolve_char(new_pref, chr, FAMILY)
-            } else {
-                new.restyle_char(old, &r.style, old_pref, new_pref, chr, FAMILY)
-            };
-            match runs.last_mut() {
-                Some(last) if last.1 == st => last.0 += e - s0,
-                _ => runs.push((e - s0, st)),
-            }
-            s0 = e;
-        }
-    }
-    let mut pruns: Vec<(usize, ParagraphStyle)> = Vec::new();
-    for (r, st, _) in paras {
-        match pruns.last_mut() {
-            Some(last) if last.1 == st => last.0 += r.len(),
-            _ => pruns.push((r.len(), st)),
-        }
-    }
-    if runs.is_empty() {
-        let first = t.char_runs().into_iter().next().map(|r| r.style).unwrap_or_default();
-        runs.push((0, new.restyle_char(old, &first, None, pruns.first().and_then(|p| p.1.style_sheet), op.set_char.unwrap_or(first.style_sheet), FAMILY)));
-    }
-    t.runs = runs.into_iter().map(|(len, style)| TextRun { len, style }).collect();
-    t.paragraphs = pruns.into_iter().map(|(len, style)| ParagraphRun { len, style }).collect();
-    t.sync_summary();
-    (t.runs.clone(), t.paragraphs.clone()) != before
 }
 
 /// Replaces the document's styles with `new` and re-resolves every type layer (as one history
@@ -554,31 +462,6 @@ fn commit_character_list(s: &mut Session, label: &str, new: TextStyles) -> Resul
 fn character_style_in_use(doc: &Document, id: u32) -> bool {
     doc.walk().into_iter().any(|(_, _, l)| matches!(&l.content, LayerContent::Text(t) if t.runs.iter().any(|r| r.style.style_sheet == Some(id))))
 }
-
-// Shared by history-backed commands and isolated preview documents.
-fn apply_styles(doc: &mut Document, new: &TextStyles, target: &[Target], op: Op) -> usize {
-    let old = doc.text_styles.clone();
-    doc.text_styles = new.clone();
-    let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-    let ids: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
-    let mut changed = 0;
-    for id in ids {
-        let tgt = target.iter().find(|(t, _)| *t == id);
-        let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) else { continue };
-        let did = match tgt {
-            Some((_, r)) => restyle(t, &old, new, *r, op),
-            None => restyle(t, &old, new, Some((0, 0)), Op::default()),
-        };
-        if did {
-            refresh_at(dpi, format, t);
-            changed += 1;
-        }
-    }
-    changed
-}
-
-/// A type layer and an optional byte range in it.
-type Target = (LayerId, Option<(usize, usize)>);
 
 /// Target list with byte ranges (`range` applies only to a single layer).
 fn target_ranges(s: &Session, p: &Value) -> Result<Vec<Target>> {
@@ -651,10 +534,23 @@ fn current(s: &Session, p: &Value) -> Option<Value> {
         for x in t.char_runs() {
             let (s0, e0) = (at, at + x.len);
             at = e0;
-            if (s0 < b && e0 > a) || (a == b && a >= s0 && a <= e0) || t.text.is_empty() {
-                let pref = para_spans.iter().rev().find(|p| p.0 <= s0).and_then(|p| p.2);
+            let targeted = |s0: usize, e0: usize| (s0 < b && e0 > a) || (a == b && a >= s0 && a <= e0) || t.text.is_empty();
+            if targeted(s0, e0) {
                 chars.push(x.style.style_sheet.unwrap_or(0));
-                c_over |= !styles.char_overrides(&x.style, pref, FAMILY).is_empty();
+                // One run can cover paragraphs of different styles: each part overrides its own paragraph's (#31484).
+                // A part is (start, end, paragraph style, end of its paragraph).
+                let mut parts: Vec<_> = para_spans.iter().filter(|p| p.0 < e0 && p.1 > s0).map(|p| (p.0.max(s0), p.1.min(e0), p.2, p.1)).collect();
+                if parts.is_empty() {
+                    let own = para_spans.iter().rev().find(|p| p.0 <= s0);
+                    parts.push((s0, e0, own.and_then(|p| p.2), own.map_or(e0, |p| p.1)));
+                }
+                // A caret belongs to the paragraph it is in: a part ending at the end of its paragraph does not own a caret
+                // there, unless that is the end of the text.
+                let len = t.text.len();
+                let owns = |ps: usize, pe: usize, para_end: usize| {
+                    if a == b && !t.text.is_empty() { a >= ps && (a < pe || (a == pe && (pe < para_end || pe == len))) } else { targeted(ps, pe) }
+                };
+                c_over |= parts.into_iter().any(|(ps, pe, pref, para_end)| owns(ps, pe, para_end) && !styles.char_overrides(&x.style, pref, FAMILY).is_empty());
             }
         }
     }
@@ -843,11 +739,66 @@ fn delete(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     Ok(json!({ "deleted": id, "layers": n }))
 }
 
+/// Why a character style can't take a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleNameFault {
+    /// The name is empty or only spaces.
+    Empty,
+    /// Another character style has the name.
+    InUse,
+}
+
+impl StyleNameFault {
+    fn error(self, cmd: &str, name: &str) -> EngineError {
+        bad(
+            cmd,
+            match self {
+                StyleNameFault::Empty => "the style name is empty".to_owned(),
+                StyleNameFault::InUse => format!("another character style is already named \"{name}\""),
+            },
+        )
+    }
+}
+
+/// Whether character style `id` can be named `name`: not empty and no other character style's name. A name the style
+/// has already is fine, also when a file gave it to two styles. Names compare exactly, without the spaces around them.
+pub fn check_character_style_name(styles: &TextStyles, id: u32, name: &str) -> std::result::Result<(), StyleNameFault> {
+    let name = name.trim();
+    if styles.char_style(id).is_some_and(|d| d.name.trim() == name) {
+        return Ok(());
+    }
+    if name.is_empty() {
+        return Err(StyleNameFault::Empty);
+    }
+    if styles.character.iter().any(|d| d.id != id && d.name.trim() == name) {
+        return Err(StyleNameFault::InUse);
+    }
+    Ok(())
+}
+
+/// [`check_character_style_name`] of the `name` in the parameters of `cmd`, when it has one.
+fn check_name_param(cmd: &str, styles: &TextStyles, id: u32, p: &Value) -> Result<()> {
+    let Some(name) = p.get("name").and_then(Value::as_str).map(str::trim) else { return Ok(()) };
+    check_character_style_name(styles, id, name).map_err(|fault| fault.error(cmd, name))
+}
+
+/// The `name` that a rename needs. An empty one of a character style is for [`check_name_param`] to judge.
+fn new_name(cmd: &str, p: &Value, paragraph: bool) -> Result<String> {
+    p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !(paragraph && n.is_empty())).map(str::to_string).ok_or_else(|| bad(cmd, "missing `name`"))
+}
+
+fn refuse_paragraph_attrs(cmd: &str, attrs: &StyleAttrs) -> Result<()> {
+    if attrs.is_empty() { Ok(()) } else { Err(bad(cmd, "character styles have no paragraph attributes")) }
+}
+
 fn rename(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     let cmd = if paragraph { "type.paragraphStyle.rename" } else { "type.characterStyle.rename" };
     let mut st = styles(s)?;
     let id = lookup_id(cmd, &st, p, paragraph, false)?;
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
+    if !paragraph {
+        check_name_param(cmd, &st, id, p)?;
+    }
+    let name = new_name(cmd, p, paragraph)?;
     if paragraph {
         if let Some(d) = st.para_style_mut(id) {
             d.name = name.clone();
@@ -894,9 +845,8 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
             d.name = n;
         }
     } else {
-        if !pa.is_empty() {
-            return Err(bad(cmd, "character styles have no paragraph attributes"));
-        }
+        refuse_paragraph_attrs(cmd, &pa)?;
+        check_name_param(cmd, &st, id, p)?;
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         merge(&mut d.attrs, ca);
         if let Some(n) = name {
@@ -904,6 +854,11 @@ fn prepare_options(mut st: TextStyles, p: &Value, paragraph: bool) -> Result<(Te
         }
     }
     Ok((st, id))
+}
+
+/// `styles` with the Style Options `p` applied by the command's rules, for a dialog that holds an edit until OK.
+pub fn edited_styles(styles: &TextStyles, p: &Value, paragraph: bool) -> Result<TextStyles> {
+    Ok(prepare_options(styles.clone(), p, paragraph)?.0)
 }
 
 /// Apply Style Options to an isolated document, using exactly the command's resolution and
@@ -915,14 +870,36 @@ pub fn preview_options(doc: &Document, p: &Value, paragraph: bool) -> Result<Doc
     Ok(shown)
 }
 
-/// The reference application's History names for two steps, which Redefine records one after the other (#27592).
+/// The reference application's History names for two steps, which Redefine records one after the other (#27592, #31558).
 const CLEAR_CHARACTER_OVERRIDES: &str = "Clear Character Overrides";
 const MODIFY_CHARACTER_STYLE: &str = "Modify named Character Style";
+const CLEAR_PARAGRAPH_OVERRIDES: &str = "Clear Paragraph Overrides";
+const MODIFY_PARAGRAPH_STYLE: &str = "Modify named Paragraph Style";
 
-/// Whether the active layer is type with text in the character style `id`.
-fn active_layer_uses(s: &Session, id: u32) -> bool {
+/// Whether the active layer is type with text in the named character or paragraph style `id`.
+fn active_layer_uses(s: &Session, id: u32, paragraph: bool) -> bool {
     let text = s.active().and_then(|st| text_of(&st.doc, st.active_layer?));
-    text.is_some_and(|t| t.char_runs().iter().any(|run| run.style.style_sheet == Some(id)))
+    text.is_some_and(|t| {
+        if paragraph {
+            id != 0 && t.paragraph_runs().iter().any(|run| run.style.style_sheet == Some(id))
+        } else {
+            t.char_runs().iter().any(|run| run.style.style_sheet == Some(id))
+        }
+    })
+}
+
+/// Whether `target` is one type layer, and every paragraph of it that the range touches is in a named style.
+fn in_named_paragraph_styles(s: &Session, target: &[Target]) -> bool {
+    let [(layer, range)] = target else { return false };
+    let Some(t) = s.active().and_then(|st| text_of(&st.doc, *layer)) else { return false };
+    let (a, b) = range.unwrap_or((0, t.text.len()));
+    let mut at = 0;
+    t.paragraph_runs().into_iter().all(|run| {
+        let start = at;
+        at += run.len;
+        let touched = range.is_none() || (start < b && at > a) || (a == b && a >= start && (a < at || at == t.text.len()));
+        !touched || run.style.style_sheet.is_some_and(|id| id != 0)
+    })
 }
 
 fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
@@ -938,14 +915,13 @@ fn set_options(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     };
     let mut v = list(s, &json!({}), paragraph)?;
     v["layers"] = json!(layers);
-    // A style of a layer that isn't active was not measured and keeps the name (#27592), and so does a state that an
-    // earlier command made and this one joined.
-    if !paragraph
-        && state(s) != before
-        && active_layer_uses(s, id)
+    // A style of a layer that isn't active was not measured and keeps the name (#27592, #31558), as Basic Paragraph does,
+    // and so does a state that an earlier command made and this one joined.
+    if state(s) != before
+        && active_layer_uses(s, id, paragraph)
         && let Some(st) = s.active_mut()
     {
-        st.history.set_current_label(MODIFY_CHARACTER_STYLE);
+        st.history.set_current_label(if paragraph { MODIFY_PARAGRAPH_STYLE } else { MODIFY_CHARACTER_STYLE });
     }
     v["id"] = json!(id);
     Ok(v)
@@ -1053,8 +1029,9 @@ fn apply(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     } else {
         Op { set_char: Some(r), clear_char: clear, ..Op::default() }
     };
-    // None and several layers at once were not measured and keep the name (#27592).
+    // None, Basic Paragraph and several layers at once were not measured and keep the name (#27592, #31558).
     let label = match (r, target.as_slice()) {
+        (Some(_), [_]) if paragraph => "Apply named Paragraph Style",
         _ if paragraph => "Apply Paragraph Style",
         (Some(_), [_]) => "Apply named Character Style",
         _ => "Apply Character Style",
@@ -1067,8 +1044,13 @@ fn clear_override(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> 
     let st = styles(s)?;
     let target = target_ranges(s, p)?;
     let op = if paragraph { Op { clear_para: true, clear_char: true, ..Op::default() } } else { Op { clear_char: true, ..Op::default() } };
-    // In a text edit it was not measured and keeps the name (#27592).
-    let label = if paragraph || s.coalesce_request.is_some() { "Clear Override" } else { CLEAR_CHARACTER_OVERRIDES };
+    // In a text edit and on text in Basic Paragraph it was not measured and keeps the name (#27592, #31558).
+    let label = match paragraph {
+        _ if s.coalesce_request.is_some() => "Clear Override",
+        true if in_named_paragraph_styles(s, &target) => CLEAR_PARAGRAPH_OVERRIDES,
+        true => "Clear Override",
+        false => CLEAR_CHARACTER_OVERRIDES,
+    };
     let n = commit(s, label, st, &target, op)?;
     Ok(json!({ "layers": n, "current": current(s, p) }))
 }
@@ -1102,13 +1084,22 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         None if paragraph => para.style_sheet.unwrap_or(0),
         None => run.style_sheet.ok_or_else(|| bad(cmd, "the selected text has no character style"))?,
     };
-    // Redefine was measured outside a text edit, on text with something the style lacks (#27592).
-    let mut two_states = !paragraph && s.coalesce_request.is_none();
+    // Redefine was measured outside a text edit, on text with something the style lacks (#27592, #31558).
+    let mut two_states = s.coalesce_request.is_none() && span.0 < span.1;
+    // All the text that lets go of its overrides in the first state, when that is more than the sampled run.
+    let mut cleared = Vec::new();
     if paragraph {
+        cleared = target_ranges(s, p)?;
+        let overridden = current(s, p).is_some_and(|c| c["paragraphOverride"] == true || c["characterOverride"] == true);
+        // The style of the text itself was measured, on one active layer in named styles.
+        let active = s.active().is_some_and(|d| d.active_layer == Some(layer));
+        two_states &= id != 0 && para.style_sheet == Some(id) && active && overridden && in_named_paragraph_styles(s, &cleared);
         let char_keys: HashSet<String> = run.style_sheet.and_then(|c| st.char_style(c)).map(|d| d.attrs.keys().cloned().collect()).unwrap_or_default();
         let c_over: StyleAttrs = st.char_overrides(&run, Some(id).filter(|i| *i != 0), FAMILY).into_iter().filter(|(k, _)| !char_keys.contains(k)).collect();
         let base_para = st.resolve_para(Some(id));
         let p_over = ts::diff_attrs(&para, &base_para);
+        // Overrides past the sampled run are not the style's to take.
+        two_states &= !(c_over.is_empty() && p_over.is_empty());
         let d = st.para_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         d.char_attrs.extend(c_over);
         d.para_attrs.extend(p_over);
@@ -1119,7 +1110,7 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         let in_style = run.style_sheet == Some(id);
         let run = CharStyle { style_sheet: Some(id), ..run };
         let over = st.char_overrides(&run, para.style_sheet, FAMILY);
-        two_states &= span.0 < span.1 && !(in_style && over.is_empty());
+        two_states &= !(in_style && over.is_empty());
         let d = st.char_style_mut(id).ok_or_else(|| bad(cmd, "no such style"))?;
         // Text that already looks like another style than its own adds nothing to that one.
         if fill && !over.is_empty() {
@@ -1129,20 +1120,29 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
     }
     // The sampled run gets the style (its overrides are now part of it); others follow.
     let target = [(layer, Some(span))];
+    let op = if paragraph { Op { set_para: Some(Some(id).filter(|i| *i != 0)), ..Op::default() } } else { Op { set_char: Some(Some(id)), ..Op::default() } };
     // Two states, as in the reference application: the text lets go of its overrides, then the style takes them.
     // Anything else stays the one state it was.
     if two_states {
         let old = styles(s)?;
         let written = s.active().and_then(|st| text_of(&st.doc, layer)).cloned();
-        let take = Op { set_char: Some(Some(id)), ..Op::default() };
-        commit(s, CLEAR_CHARACTER_OVERRIDES, old, &target, Op { clear_char: true, ..take })?;
-        let modified = s.edit(MODIFY_CHARACTER_STYLE, |doc, _| {
+        let (clear, modify) = if paragraph { (CLEAR_PARAGRAPH_OVERRIDES, MODIFY_PARAGRAPH_STYLE) } else { (CLEAR_CHARACTER_OVERRIDES, MODIFY_CHARACTER_STYLE) };
+        s.edit(clear, |doc, _| {
+            let drop = Op { clear_char: true, clear_para: paragraph, ..Op::default() };
+            if !cleared.is_empty() {
+                apply_styles(doc, &old, &cleared, drop);
+            }
+            // The paragraphs keep their styles until the second state: the run can go on into one of another style.
+            // Their overrides were dropped above, for the requested paragraphs only: the run's span can reach others.
+            Ok(apply_styles(doc, &old, &target, Op { set_char: op.set_char, clear_para: false, ..drop }))
+        })?;
+        let modified = s.edit(modify, |doc, _| {
             // From the text as it was before the first state: a run over paragraphs of different styles can have more
             // overrides than the style took, and those stay.
             if let (Some(LayerContent::Text(t)), Some(written)) = (doc.layer_mut(layer).map(|l| &mut l.content), written) {
                 *t = written;
             }
-            Ok(apply_styles(doc, &st, &target, take))
+            Ok(apply_styles(doc, &st, &target, op))
         });
         return match modified {
             Ok(n) => Ok(json!({ "id": id, "layers": n, "current": current(s, p) })),
@@ -1152,7 +1152,6 @@ fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
             }
         };
     }
-    let op = if paragraph { Op { set_para: Some(Some(id).filter(|i| *i != 0)), ..Op::default() } } else { Op { set_char: Some(Some(id)), ..Op::default() } };
     let n = commit(s, if paragraph { "Redefine Paragraph Style" } else { "Redefine Character Style" }, st, &target, op)?;
     Ok(json!({ "id": id, "layers": n, "current": current(s, p) }))
 }
@@ -1249,6 +1248,9 @@ pub fn specs() -> Vec<CommandSpec> {
 #[path = "../character_styles_history_names_tests.rs"]
 mod character_styles_history_names_tests;
 #[cfg(test)]
+#[path = "../paragraph_styles_history_names_tests.rs"]
+mod paragraph_styles_history_names_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1278,3 +1280,7 @@ mod paragraph_styles_click_in_use_tests;
 #[cfg(test)]
 #[path = "../character_style_set_features_tests.rs"]
 mod character_style_set_features_tests;
+
+#[cfg(test)]
+#[path = "../character_style_name_check_tests.rs"]
+mod character_style_name_check_tests;

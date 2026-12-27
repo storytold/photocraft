@@ -24,7 +24,7 @@ fn app() -> Box<PhotocraftApp> {
 }
 
 fn select(app: &mut PhotocraftApp, i: usize) {
-    app.ui.analysis.note_selected = Some(i);
+    crate::analysis::select_note(app, Some(i));
     show_note_options(app, i);
 }
 
@@ -118,7 +118,7 @@ fn with_nothing_selected_the_bar_shows_and_sets_the_defaults() {
     select(&mut app, 0);
     assert!(close(app.ui.analysis.note_color, BLUE));
     // … and the defaults come back once nothing is selected.
-    app.ui.analysis.note_selected = None;
+    crate::analysis::select_note(&mut app, None);
     let mut h = harness(app);
     if !has_fonts(&h) {
         return;
@@ -186,7 +186,8 @@ fn switching_documents_shows_and_edits_that_documents_selected_note() {
     app.run("notes.set", json!({"index": 0, "author": "Ann"})).unwrap();
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     app.run("notes.add", json!({"x": 20, "y": 20, "author": "Bob", "color": [1.0, 0.0, 0.0]})).unwrap();
-    // Note 0 of the first document is selected, then the second document comes to the front.
+    // Note 0 of each document is selected, then the second document comes to the front.
+    select(&mut app, 0);
     assert!(app.session.set_active(0));
     select(&mut app, 0);
     assert!(app.session.set_active(1));

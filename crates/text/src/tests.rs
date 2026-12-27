@@ -1311,7 +1311,7 @@ fn warp_bends_rendered_text_and_outlines() {
     assert!(arced.rect.height() > flat.rect.height() + 10, "{:?} vs {:?}", arced.rect, flat.rect);
     assert!(alpha_sum(&arced.surface, arced.rect) > 0.0);
     // Outlines follow the same warp: the first glyph's outline sits lower than the middle one's.
-    let warp = crate::render::layout_warp(&layout, t.warp.as_ref());
+    let warp = crate::render::layout_warp(&layout, &t);
     let outs = crate::render::outlines(&layout, &t.transform, warp.as_ref());
     assert_eq!(outs.len(), layout.glyphs.iter().filter(|g| g.id != 0).count() - 1, "space has no outline");
     let low_y = |els: &Vec<crate::render::PathEl>| {
@@ -1525,6 +1525,31 @@ fn txt2_glyph_alternates_pick_the_characters_glyph() {
     let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
     crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&txt2_with_alternates(text, &[(5, "/11 1".into())], &odd)).unwrap());
     assert_eq!(feats(&back), vec![(4, vec![])]);
+}
+
+/// #32338: a run of the file's `Txt2` without the Contextual Alternates flag `/20` reads back as on, so a layer that
+/// switched it off does not reuse that run: it is written again with `/20` false. With the flag on (or unset), the
+/// unedited save still writes the file's block back byte for byte.
+#[test]
+fn contextual_alternates_off_is_written_where_the_file_had_no_flag() {
+    let text = "MIKA";
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled(text, CharStyle::default()), 72.0, None).unwrap(), 0);
+    let prev = txt2_with_alternates(text, &[(5, "/11 1".into())], &[(3, ""), (1, "")]);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert_eq!(crate::psd::build_txt2(&[(0, &back)], Some(&prev)), prev, "no flag reads as on, so the file's block stays");
+    let flags = |l: &TextLayer| {
+        let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, l)], Some(&prev))).unwrap();
+        let runs = out.path(&["1", "1"]).and_then(|o| o.as_array()).and_then(|a| a.first()).and_then(|o| o.path(&["0", "6", "0"])).and_then(|r| r.as_array());
+        runs.unwrap().iter().map(|r| r.path(&["0", "0", "6", "20"]).and_then(|v| v.as_bool())).collect::<Vec<_>>()
+    };
+    let mut off = back.clone();
+    off.runs.iter_mut().for_each(|r| r.style.features.push(FontFeature { tag: "calt".into(), value: 0 }));
+    let written = flags(&off);
+    assert!(!written.is_empty() && written.iter().all(|v| *v == Some(false)), "{written:?}");
+    let mut on = back.clone();
+    on.runs.iter_mut().for_each(|r| r.style.features.push(FontFeature { tag: "calt".into(), value: 1 }));
+    assert_eq!(crate::psd::build_txt2(&[(0, &on)], Some(&prev)), prev, "on needs no flag");
 }
 
 /// A `Txt2` written by [`crate::psd::build_txt2`] (what PSD export writes for the type layers)
@@ -6325,4 +6350,30 @@ fn a_split_never_leaves_more_runs_than_the_import_reads() {
         .unwrap();
     assert!(["17", "18", "19"].iter().all(|k| props.get(k).is_none()), "the old spacing is taken out");
     assert_eq!(props.get("6").and_then(E::as_i64), Some(1), "the other keys stay");
+}
+
+/// The copies of the runs split for spacing count together: many large runs that each fit alone do not, once they have
+/// used the allowance, copy more. The runs left whole hold no spacing, as a run too large to split alone does.
+#[test]
+fn the_copies_of_split_runs_share_one_allowance() {
+    use crate::engine_data::Value as E;
+    const RUNS: usize = 60;
+    let text = "A\nB\n".repeat(RUNS).trim_end().to_string();
+    let words: Vec<(usize, f32)> = (0..RUNS * 2).map(|i| (if i + 1 == RUNS * 2 { 1 } else { 2 }, if i % 2 == 0 { 2.0 } else { 1.0 })).collect();
+    let layer = spaced_layer(&text, &words);
+    // Each run covers two paragraphs and holds a large value: 60 of them fit the allowance once, 120 copies do not.
+    let big = E::Array(vec![E::Int(1); 50_000]);
+    let run = || {
+        let props = E::Dict(vec![("99".into(), big.clone())]);
+        E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("5".into(), props)]))])), ("1".into(), E::Int(4))])
+    };
+    let model = E::Dict(vec![
+        ("0".into(), E::String(format!("{}\r", text.replace('\n', "\r")))),
+        ("5".into(), E::Dict(vec![("0".into(), E::Array((0..RUNS).map(|_| run()).collect()))])),
+    ]);
+    let kept = crate::psd::keep_txt2(&[(0, &layer)], Some(&numbered_block(vec![model])));
+    let runs = numbered_word_spacing(&kept);
+    let split = runs.iter().filter(|r| r.1.is_some()).count();
+    assert!(runs.len() > RUNS && runs.len() < RUNS * 2, "some runs were split and some were not: {} runs", runs.len());
+    assert_eq!(split, 2 * (runs.len() - RUNS), "a run is split in two or left whole, holding no spacing");
 }

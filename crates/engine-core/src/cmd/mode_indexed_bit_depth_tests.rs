@@ -26,11 +26,15 @@ fn indexed_greys_16_and_32_bits_and_refuses_them() {
 
 #[test]
 fn other_modes_keep_16_and_32_bits_enabled() {
-    for mode in ["rgb", "cmyk", "lab", "gray"] {
+    for mode in ["rgb", "gray"] {
         let s = session(mode);
         for cmd in DEPTHS {
             assert!(s.is_enabled(cmd), "{mode}: {cmd}");
         }
+    }
+    // CMYK and Lab keep 16 Bits/Channel; their 32 Bits/Channel is greyed (#25415).
+    for mode in ["cmyk", "lab"] {
+        assert!(session(mode).is_enabled("image.mode.bits16"), "{mode}: image.mode.bits16");
     }
     let mut s = session("rgb");
     s.execute("image.mode.multichannel", json!({})).unwrap();
