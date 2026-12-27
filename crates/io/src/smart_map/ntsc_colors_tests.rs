@@ -39,23 +39,22 @@ fn ntsc_colors_with_unexpected_settings_stays_verbatim() {
     }
 }
 
+/// Entries of other writers differ from ours in what isn't a setting: a localized name, the colours in use when the filter was
+/// applied, and colour records whose name is one NUL. They open as the filter, with their blending.
 #[test]
-fn ntsc_metadata_survives_visibility_and_opacity_edits() {
-    let filter = SmartFilter { command: COMMAND.into(), params: json!({}), blend: BlendMode::Normal, opacity: 1.0, visible: true };
-    let Value::Descriptor(mut named) = rgbc(0.0) else { unreachable!() };
-    named.name = UnicodeString::new_nul("");
-    for (key, value) in
-        [("FrgC", Value::Descriptor(named)), ("FrgC", rgbc(32.0)), ("BckC", rgbc(192.0)), ("Nm  ", Value::Text(UnicodeString::new_nul("Custom")))]
-    {
-        let mut entry = item_for_filter(&filter).unwrap();
-        set(&mut entry, key, value);
-        let kept = filter_from_item(&entry);
-        assert_eq!(kept.command, COMMAND, "{key}");
-        assert_eq!(item_for_filter(&kept).unwrap().to_bytes(), entry.to_bytes(), "{key}");
-        let hidden = SmartFilter { visible: false, opacity: 0.5, ..kept };
-        let saved = item_for_filter(&hidden).unwrap();
-        assert_eq!(saved.get(key), entry.get(key));
-        assert_eq!(filter_from_item(&saved), hidden);
+fn ntsc_colors_of_other_writers_stays_editable() {
+    let colour = |level: f64| {
+        let Value::Descriptor(mut colour) = rgbc(level) else { panic!("a colour is a descriptor") };
+        colour.name = UnicodeString::new_nul("");
+        Value::Descriptor(colour)
+    };
+    let filter = SmartFilter { command: COMMAND.into(), params: json!({}), blend: BlendMode::Multiply, opacity: 0.75, visible: false };
+    for (name, foreground, background) in [("NTSC Colors", colour(0.0), colour(255.0)), ("NTSC-Farben", colour(32.0), rgbc(192.0))] {
+        let mut item = item_for_filter(&filter).unwrap();
+        set(&mut item, "Nm  ", Value::Text(UnicodeString::new_nul(name)));
+        set(&mut item, "FrgC", foreground);
+        set(&mut item, "BckC", background);
+        assert_eq!(filter_from_item(&Descriptor::from_bytes(&item.to_bytes()).unwrap()), filter, "{name}");
     }
 }
 

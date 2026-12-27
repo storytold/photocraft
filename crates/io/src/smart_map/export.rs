@@ -353,17 +353,6 @@ pub fn item_for_filter(f: &SmartFilter) -> Result<Descriptor, String> {
         .with("hasoptions", Value::Boolean(fltr.is_some()))
         .with("FrgC", fg)
         .with("BckC", bg);
-    if k.class == "NTSC"
-        && let Some(data) = f.params.get("psdMetadata")
-    {
-        let raw = data.as_str().and_then(from_hex).ok_or("invalid NTSC metadata")?;
-        let metadata = Descriptor::from_bytes(&raw).map_err(|e| format!("unreadable NTSC metadata ({e})"))?;
-        for key in ["Nm  ", "FrgC", "BckC"] {
-            if let Some(value) = metadata.get(key) {
-                set(&mut d, key, value.clone());
-            }
-        }
-    }
     if let Some(x) = fltr {
         d = d.with("Fltr", Value::Descriptor(x));
     }
