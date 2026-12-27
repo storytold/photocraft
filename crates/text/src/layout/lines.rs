@@ -960,7 +960,7 @@ impl Para<'_> {
             return kept;
         }
         // The most each character may change: as a word space, by its letter spacing and by its width.
-        let limits: Vec<[f32; 3]> = slots
+        let mut limits: Vec<[f32; 3]> = slots
             .iter()
             .enumerate()
             .map(|(j, s)| {
@@ -973,30 +973,36 @@ impl Para<'_> {
                 [word * s.scale, if j < last { letter * s.scale } else { 0.0 }, glyph * s.scale]
             })
             .collect();
-        let total = limits.iter().fold([0.0f32; 3], |t, l| [t[0] + l[0], t[1] + l[1], t[2] + l[2]]);
+        let sum = |limits: &[[f32; 3]]| limits.iter().fold([0.0f32; 3], |t, l| [t[0] + l[0], t[1] + l[1], t[2] + l[2]]);
         // Text that may not break can be wider than any squeeze makes room for: it stays as it is. Kerning comes on top
         // of the limits.
         let spare = kerning.abs() + 0.5;
-        if squeezed && -change > total.iter().sum::<f32>().abs() + spare {
+        if squeezed && -change > sum(&limits).iter().sum::<f32>().abs() + spare {
             return kept;
         }
-        let (used, left) = split(change, total);
-        // What much kerning adds can't make a word space narrower than nothing.
-        let narrowest = inside()
-            .filter(|(j, s)| is_space(*j, s))
-            .filter_map(|(j, s)| {
-                let own = s.advance - widened(s) + kern_px.get(j).copied().unwrap_or(0.0);
-                limits.get(j).map(|l| own + l.iter().zip(used).map(|(limit, used)| limit * used).sum::<f32>())
-            })
-            .fold(f32::INFINITY, f32::min);
-        let rest = if spaces > 0 { (left / spaces as f32).max(-narrowest.max(0.0)) } else { 0.0 };
+        if squeezed {
+            // Kerning can leave a word space less than the minimum takes: it gives no more than it has.
+            for (j, (s, (limit, kern))) in slots.iter().zip(limits.iter_mut().zip(kern_px.iter())).enumerate().filter(|(j, (s, _))| is_space(*j, s)) {
+                let mut own = if hangs.get(j) == Some(&false) { (s.advance - widened(s) + kern).max(0.0) } else { 0.0 };
+                for change in limit {
+                    *change = change.max(-own);
+                    own += change.min(0.0);
+                }
+            }
+        }
+        let (used, left) = split(change, sum(&limits));
+        let taken = |limit: &[f32; 3]| limit.iter().zip(used).map(|(limit, used)| limit * used).sum::<f32>();
+        // What much kerning adds comes off the word spaces by what each still has, so none gets narrower than nothing.
+        let still =
+            |j: usize, s: &KernSlot, kern: f32, limit: &[f32; 3]| if is_space(j, s) { (s.advance - widened(s) + kern + taken(limit)).max(0.0) } else { 0.0 };
+        let spare: f32 = inside().filter_map(|(j, s)| Some(still(j, s, *kern_px.get(j)?, limits.get(j)?))).sum();
+        let narrower = if left < 0.0 && spare > 0.0 { (left / spare).max(-1.0) } else { 0.0 };
+        let wider = if left > 0.0 && spaces > 0 { left / spaces as f32 } else { 0.0 };
         for (j, (s, (kern, limit))) in slots.iter().zip(kern_px.iter_mut().zip(&limits)).enumerate() {
-            *kern += limit.iter().zip(used).map(|(limit, used)| limit * used).sum::<f32>();
+            let rest = if is_space(j, s) { wider + narrower * still(j, s, *kern, limit) } else { 0.0 };
+            *kern += taken(limit) + rest;
             if hangs.get(j) == Some(&false) {
                 *kern -= widened(s);
-            }
-            if is_space(j, s) {
-                *kern += rest;
             }
         }
         Fitted { x_scale: 1.0 + reach.glyph * used[2], squeezed, letters: used[1] != 0.0 || used[2] != 0.0 }
@@ -1378,12 +1384,14 @@ impl Para<'_> {
             if own.is_none() || drawn.0 != own {
                 drawn = (own, 0.0);
             }
-            let within = (drawn.1 + g.x) * (x_scale - 1.0);
+            // The shaper's offset of an accent from its letter is as wide as the glyphs are drawn.
+            let offset = g.x * hs;
+            let within = (drawn.1 + offset) * (x_scale - 1.0);
             drawn.1 += g.advance * hs;
             out.glyphs.push(PlacedGlyph {
                 face,
                 id,
-                x: lc.dx + pen + g.x + within + state.extra,
+                x: lc.dx + pen + offset + within + state.extra,
                 y: lc.baseline + g.y,
                 style: gr.style().brush.0,
                 orient: GlyphOrient::Horizontal,

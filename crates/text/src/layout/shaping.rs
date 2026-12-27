@@ -725,7 +725,9 @@ impl<'a> Para<'a> {
     /// The share of its shaped width that the hyphen at `point` takes of a squeezed line's room, which is divided by the
     /// paragraph's largest horizontal scale.
     fn squeezed_hyphen(&self, point: usize) -> f32 {
-        let scale = self.env.styles.get(self.env.style_at(point)).map_or(1.0, effective_horizontal_scale);
+        // The hyphen belongs to the letter before it.
+        let run = self.env.style_at(point.saturating_sub(1).max(self.start));
+        let scale = self.env.styles.get(run).map_or(1.0, effective_horizontal_scale);
         (1.0 + self.least.glyph) * scale / self.break_scale
     }
 

@@ -214,7 +214,6 @@ fn drawing_applies_the_width_of_the_glyphs() {
     let text = format!("q\u{303}{TEXT}");
     let list = Some(ListStyle::bullet("\u{2022}"));
     let plain = lay(&text, 4000.0, ParagraphStyle { list: list.clone(), ..Default::default() });
-    let l = lay(&text, 300.0, ParagraphStyle { list, ..style([1.0; 3], [0.0; 3], [1.0, 1.0, 2.0]) });
     let bounds = |l: &TextLayout| -> Vec<(f64, f64)> {
         crate::render::outlines(l, &photocraft_geom::Affine::IDENTITY, None)
             .iter()
@@ -227,17 +226,44 @@ fn drawing_applies_the_width_of_the_glyphs() {
             })
             .collect()
     };
-    let (wide, own) = (bounds(&l), bounds(&plain));
-    let scale = f64::from(l.glyphs.iter().map(|g| g.x_scale).fold(0.0, f32::max));
-    assert!(scale > 1.01, "the first line stretches its glyphs: {scale}");
-    let width = |b: (f64, f64)| b.1 - b.0;
-    assert!((width(wide[0]) - width(own[0])).abs() < 0.01, "the marker keeps its width");
-    let (q, tilde) = (1, 2);
-    for i in [q, tilde] {
-        assert!((width(wide[i]) - scale * width(own[i])).abs() < 0.05, "glyph {i} is drawn {scale} as wide");
+    // Desired glyph scaling of its own, on top of which the line is stretched.
+    for desired in [1.0, 1.5] {
+        let l = lay(&text, 300.0, ParagraphStyle { list: list.clone(), ..style([1.0; 3], [0.0; 3], [desired, desired, 2.0]) });
+        let (wide, own) = (bounds(&l), bounds(&plain));
+        let scale = f64::from(l.glyphs.iter().map(|g| g.x_scale).fold(0.0, f32::max));
+        assert!(scale > 1.01, "the first line stretches its glyphs: {scale}");
+        // From the letters as shaped.
+        let scale = scale * f64::from(desired);
+        let width = |b: (f64, f64)| b.1 - b.0;
+        assert!((width(wide[0]) - f64::from(desired) * width(own[0])).abs() < 0.01, "the marker keeps its width");
+        let (q, tilde) = (1, 2);
+        for i in [q, tilde] {
+            assert!((width(wide[i]) - scale * width(own[i])).abs() < 0.05, "glyph {i} is drawn {scale} as wide");
+        }
+        let offset = |b: &[(f64, f64)]| b[tilde].0 - b[q].0;
+        assert!((offset(&wide) - scale * offset(&own)).abs() < 0.1, "the accent is {} from its letter, not {scale} x {}", offset(&wide), offset(&own));
     }
-    let offset = |b: &[(f64, f64)]| b[tilde].0 - b[q].0;
-    assert!((offset(&wide) - scale * offset(&own)).abs() < 0.1, "the accent is {} from its letter, not {scale} x {}", offset(&wide), offset(&own));
+}
+
+/// A word space that kerning narrows gives only what it has left: no space gets narrower than nothing, and the others
+/// take what is missing.
+#[test]
+fn a_kerned_word_space_is_not_squeezed_past_nothing() {
+    let plain = lay(SQUEEZED, 4000.0, ParagraphStyle::default());
+    let space = plain.clusters[5].advance;
+    let width = end(&plain, SQUEEZED, 0) - 0.8 * 8.0 * space;
+    // The first word space loses 60 % to kerning; a letter gains as much.
+    let kern = 0.6 * space / 18.0 * 1000.0;
+    let base = layer(TEXT, width, style([0.0, 1.0, 1.0], [0.0; 3], [1.0; 3]));
+    let font = base.runs[0].style.clone();
+    let run = |len: usize, manual: f32| TextRun { len, style: CharStyle { kern: manual, ..font.clone() } };
+    let runs = vec![run(5, 0.0), run(1, -kern), run(1, kern), run(TEXT.len() - 7, 0.0)];
+    let l = TextEngine::new().layout(&TextLayer { runs, ..base }, 72.0);
+    assert_eq!(TEXT[l.lines[0].range.clone()].trim_end(), SQUEEZED);
+    assert!((end(&l, TEXT, 0) - width).abs() < 0.1, "the line ends at {} of {width}", end(&l, TEXT, 0));
+    for c in l.clusters.iter().filter(|c| c.line == 0) {
+        assert!(c.advance > -0.01, "{:?} is {} wide", &TEXT[c.range.clone()], c.advance);
+    }
 }
 
 /// Text in a shape is not squeezed: a lower minimum moves nothing. It stretches its letters and glyphs up to their maximum.
