@@ -22,7 +22,7 @@ use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs, apply_attrs, ch
 use photocraft_doc::{TextLayer, TextStyles};
 
 use crate::engine_data::Value as E;
-use crate::psd::{char_style, engine_data, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, write_tysh};
+use crate::psd::{char_style, engine_data, k_of, para_style, paragraph_properties, parse_tysh, postscript_for, style_sheet_data, write_tysh};
 
 /// Style sheets read from one type layer.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,10 +53,6 @@ pub struct PsdStyleSheets {
     pub run_char_lens: Vec<usize>,
     /// Per `ParagraphRun` entry: the paragraph sheet index it refers to, if any.
     pub run_para: Vec<Option<usize>>,
-}
-
-fn k_of(dpi: f32) -> f32 {
-    72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 }
 }
 
 /// A sheet index from EngineData. A negative or overflowing index is not a slot (#4429).
@@ -198,13 +194,13 @@ fn named_attrs(sheet: &E, read: &StyleAttrs) -> Option<StyleAttrs> {
 /// The character attributes the style of the named `sheet` sets, as [`SET_ATTRS`] names them.
 /// `None` for a sheet without that entry: one of another application (what it means by a value
 /// equal to the normal sheet's isn't known) or of a version before #27571, which wrote every value.
-fn set_attrs(sheet: &E, fonts: &[String], k: f32) -> Option<StyleAttrs> {
+fn set_attrs(sheet: &E, fonts: &[String], k: f64) -> Option<StyleAttrs> {
     named_attrs(sheet, &char_attrs(&char_style(&[], sheet.get("StyleSheetData")?, fonts, k)))
 }
 
 /// The paragraph attributes the style of the named `sheet` sets, as [`SET_ATTRS`] and [`MORE_ATTRS`]
 /// name them; `None` for a sheet without the first.
-fn set_para_attrs(sheet: &E, k: f32) -> Option<StyleAttrs> {
+fn set_para_attrs(sheet: &E, k: f64) -> Option<StyleAttrs> {
     let props = E::dict();
     let mut set = named_attrs(sheet, &para_attrs(&para_style(&[], sheet.get("Properties").unwrap_or(&props), k)))?;
     set.extend(valid_attrs(sheet.get(MORE_ATTRS), all_para_attrs).into_iter().filter(|(a, _)| not_in_properties(a)));
@@ -214,7 +210,7 @@ fn set_para_attrs(sheet: &E, k: f32) -> Option<StyleAttrs> {
 /// The sheet `name` of a style that sets the character attributes `attrs`, whose resolved attributes
 /// are `style`; its font is added to `fonts` when it sets one. Only what the style sets: a filled-in default would read as
 /// set by it (#27571).
-fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts: &mut Vec<String>, k: f32) -> E {
+fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts: &mut Vec<String>, k: f64) -> E {
     let sets = |key: &str| attrs_of(key).iter().any(|a| attrs.contains_key(*a));
     let mut font = 0;
     if sets("Font") {
@@ -251,7 +247,7 @@ fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts:
 
 /// The named sheet of the paragraph style `def`, whose resolved paragraph attributes are `style` and
 /// whose character attributes are in the character sheet `char_sheet`.
-fn named_para_sheet(def: &ParagraphStyleDef, style: &ParagraphStyle, char_sheet: usize, k: f32) -> E {
+fn named_para_sheet(def: &ParagraphStyleDef, style: &ParagraphStyle, char_sheet: usize, k: f64) -> E {
     let set = def.para_attrs.keys().filter(|a| !not_in_properties(a)).map(|a| E::String(a.clone())).collect();
     let more = json_dict(def.para_attrs.iter().filter(|(a, _)| not_in_properties(a)));
     E::Dict(vec![
