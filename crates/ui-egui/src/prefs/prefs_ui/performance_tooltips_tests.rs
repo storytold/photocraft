@@ -89,7 +89,11 @@ fn every_performance_control_shows_a_tooltip_and_no_caption_line() {
         let (description, shown) = hover(&mut h, which);
         assert_eq!(shown.len(), 1, "{which:?} shows one tooltip: {shown:?}");
         // A field's combo-box value may stand in its description; the tooltip is what the hover shows.
-        if which.0 != Role::ComboBox {
+        if which == (Role::CheckBox, "Foreground Composite Caching") {
+            let help = "Cache layers above the active layer, for potentially improved compositing performance.";
+            assert_eq!(shown[0], help);
+            assert_eq!(description.as_deref(), Some(help));
+        } else if which.0 != Role::ComboBox {
             let described = description.as_deref().map(|d| d.strip_suffix(" Applies at next launch.").unwrap_or(d).trim_end_matches('.'));
             let tip = shown[0].strip_suffix(" Applies at next launch.").unwrap_or(&shown[0]).trim_end_matches('.');
             assert_eq!(described, Some(tip), "{which:?}: the tooltip is also the accessible description");
