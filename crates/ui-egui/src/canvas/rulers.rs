@@ -262,6 +262,18 @@ fn document_looks(g: &GuidesGridAndSlices) -> Looks {
     Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_style_line(g.guide_style)))
 }
 
+/// The colour [`show`] draws a guide of `doc` at `position` in when it has no colour of its own: its look's, so the
+/// Artboard or Inactive Artboard preference for a guide on an artboard and the Guides preference otherwise. A guide
+/// that is not drawn (an inactive board's while Show Inactive Artboard Guides is off) has the Guides preference's.
+pub(crate) fn unstored_guide_rgb(app: &PhotocraftApp, doc: &photocraft_doc::Document, vertical: bool, position: f64) -> [u8; 3] {
+    let looks = document_looks(&app.session.prefs().guides_grid_and_slices);
+    let active_layer = app.session.documents().iter().find(|st| st.doc.id == doc.id).and_then(|st| st.active_layer);
+    match place(&boards_of(doc, active_layer), GuideKinds::ALL, &looks, vertical, position) {
+        Some(((rgb, _), _)) => rgb,
+        None => looks.canvas.0,
+    }
+}
+
 /// A guide of the document as [`show`] draws it.
 pub(crate) struct DrawnGuide {
     /// The axis it runs along.
