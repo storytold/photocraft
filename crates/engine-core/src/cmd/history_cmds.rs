@@ -192,7 +192,13 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     st.next_snapshot = id.saturating_add(1);
     // An action's New Snapshot with "replace existing": a snapshot of that name gives way.
     if p.get("replaceExisting").and_then(Value::as_bool) == Some(true) {
+        let count = st.snapshots().len();
         st.snapshots_mut().retain(|snap| snap.name != name);
+        // A held snapshot deletion knows its place by index, which may now be another: it can't be
+        // undone any more (#30343).
+        if st.snapshots().len() != count && st.history.deleted().is_some_and(|d| matches!(d.rows, DeletedRows::Snapshot { .. })) {
+            st.history.take_deleted();
+        }
     }
     st.snapshots_mut().push(Snapshot { id, name: name.clone(), doc, layers });
     Ok(json!({ "snapshot": id, "name": name }))
@@ -242,6 +248,9 @@ fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.deleteSnapshot";
     let i = snapshot_index(s, CMD, p)?;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    // A later edit must not merge into the current step while the deletion is held, as for deleted
+    // states: it records a step of its own, which Undo then takes back first.
+    st.coalesce = None;
     let snap = st.snapshots_mut().remove(i);
     let (id, count) = (snap.id, st.snapshots().len());
     let Snapshot { id: _, name, doc, layers } = snap;

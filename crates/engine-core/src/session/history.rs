@@ -162,6 +162,12 @@ impl Session {
                         break;
                     }
                 }
+                // A playing action's boundary has the rows back too, so its one state keeps them.
+                crate::action_history::undo_history_removal(self);
+                // The list holds more again: the History & Cache memory budget applies to it as it is now.
+                if let Some(st) = self.active_mut() {
+                    st.trim_history();
+                }
                 true
             }
         }

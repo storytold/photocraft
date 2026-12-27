@@ -928,11 +928,16 @@ impl History {
 
     /// The ids of every state that can still come back: the rows, the states Clear History took
     /// off while it can be undone, the states the latest record evicted while a rollback can put
-    /// them back, and the state legacy ⌘Z took off the list ([`Self::hold_current`]).
+    /// them back, the state legacy ⌘Z took off the list ([`Self::hold_current`]), and the states
+    /// a History panel deletion took off while Undo can put them back ([`Self::hold_deleted`]).
     pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()));
         let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|held| &held.state));
-        self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id))
+        let deleted = self.deleted.iter().flat_map(|d| match &d.rows {
+            DeletedRows::States { history, .. } => Some(history.row_ids()),
+            DeletedRows::Snapshot { .. } => None,
+        });
+        self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id)).chain(deleted.flatten())
     }
 
     /// The History panel row of the state with id `id`, if it is still held.
@@ -966,6 +971,9 @@ impl History {
     pub fn set_brush_source(&mut self, i: usize) -> bool {
         self.changed();
         let Some(id) = self.row_id(i) else { return false };
+        // A held History panel deletion would bring back the old source with its rows: it can't
+        // be undone any more (#30343).
+        self.deleted = None;
         if self.kept_source.is_some_and(|kept| kept != id) {
             self.drop_kept_source();
         }
@@ -1007,6 +1015,11 @@ impl History {
         self.deleted.is_some()
     }
 
+    /// The held History panel deletion, if the next Undo takes one back.
+    pub fn deleted(&self) -> Option<&Deleted> {
+        self.deleted.as_deref()
+    }
+
     /// Take the held deletion for Undo to put back. Deleted states come back by
     /// [`Self::restore_deleted`].
     pub fn take_deleted(&mut self) -> Option<Deleted> {
@@ -1041,6 +1054,11 @@ impl History {
     /// compound commands use [`Self::purge_last`] to fold their records without this boundary.
     pub fn purge_undo(&mut self) -> bool {
         self.changed();
+        // Undo would take back a History panel deletion: purging forgets only that, as it forgets
+        // only Clear History's rows (#30343).
+        if self.deleted.take().is_some() {
+            return true;
+        }
         let purged = self.purge_last();
         if purged {
             self.purge_generation = self.purge_generation.wrapping_add(1);
@@ -1299,6 +1317,8 @@ impl History {
     /// and letting go of any state a step kept only because it was the source (#12844).
     pub fn reset_brush_source(&mut self) {
         self.changed();
+        // As in [`Self::set_brush_source`]: a held deletion can't be undone any more (#30343).
+        self.deleted = None;
         self.brush_source = None;
         self.brush_source_snapshot = None;
         self.drop_kept_source();

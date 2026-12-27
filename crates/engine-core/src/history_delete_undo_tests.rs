@@ -166,3 +166,169 @@ fn undo_takes_back_the_last_of_two_deletions() {
     assert_eq!(all_rows(&s), after_first);
     assert_eq!(rows(&s).1, 2);
 }
+
+/// Labels and ids of every row in list order.
+fn row_ids(s: &Session) -> Vec<(u64, String)> {
+    let st = s.active().unwrap();
+    st.history.row_ids().zip(all_rows(s)).collect()
+}
+
+/// Plays one action of `steps` with Create Single History State on.
+fn play(s: &mut Session, steps: Vec<(&str, serde_json::Value)>) {
+    use crate::actions_cmds::{Action, ActionList, ActionStep, ActionsExt, ActionsFile};
+    s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+    let action = Action::new("Spell", steps.into_iter().map(|(id, p)| ActionStep::from((id.to_string(), p))).collect());
+    s.actions_mut().list = ActionList::from_file(ActionsFile::new(vec![action], Vec::new()));
+    let result = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert!(result.get("failed").is_none(), "{result}");
+}
+
+/// Review of #34317: an action that deletes a past state (and the rows after it, linear history) and
+/// takes the deletion back with Undo ends with the deleted rows still there. Its one state is made
+/// from the history before the deletion.
+#[test]
+fn an_action_that_undoes_its_deletion_of_a_past_state_keeps_the_rows() {
+    let mut s = session(4, false);
+    let before = row_ids(&s);
+    play(&mut s, vec![("history.deleteState", json!({"state": 2})), ("history.undo", json!({}))]);
+    let after = row_ids(&s);
+    assert_eq!(after.len(), before.len() + 1, "every row is back, and the action's one state after them: {after:?}");
+    assert_eq!(after[..before.len()], before[..], "with their ids and labels");
+    assert_eq!(after.last().map(|(_, label)| label.as_str()), Some("Action: Spell"));
+    assert_eq!(rows(&s).3, 3, "the action's state is the restored one: Background, L1 and L2");
+}
+
+/// Review of #34317: an action that deletes the current state, its starting point, and takes the
+/// deletion back with Undo: the document is as the action found it, so the action makes no state,
+/// and the row keeps its label.
+#[test]
+fn an_action_that_undoes_its_deletion_of_the_current_state_makes_no_state() {
+    let mut s = session(4, false);
+    let before = row_ids(&s);
+    play(&mut s, vec![("history.deleteState", json!({})), ("history.undo", json!({}))]);
+    assert_eq!(row_ids(&s), before, "no Action state, and the deleted row is back as it was");
+    assert_eq!(rows(&s).1, 4);
+}
+
+/// Review of #34317: a coalesced edit after Delete Snapshot is a step of its own, which Undo takes
+/// back first. The snapshot stays deleted.
+#[test]
+fn an_edit_after_deleting_a_snapshot_is_undone_first() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let id = s.execute("layer.newAdjustmentLayer.vibrance", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let vibrance = |s: &Session| match &s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
+        photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Vibrance { vibrance, .. }) => *vibrance,
+        other => panic!("{other:?}"),
+    };
+    let edit = |s: &mut Session, v: i32| {
+        s.execute("layer.setAdjustment", json!({"layer": id, "vibrance": v, "coalesce": "properties:layer-1"})).unwrap();
+    };
+    edit(&mut s, 20);
+    let snap = s.execute("history.newSnapshot", json!({})).unwrap()["snapshot"].as_u64().unwrap();
+    let snapshots = s.active().unwrap().snapshots().len();
+    s.execute("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+    edit(&mut s, 40);
+    assert_eq!(undo_label(&s).as_deref(), Some("Modify Color and vibrance Layer"));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(vibrance(&s), 20.0, "Undo takes back the edit made after the deletion");
+    assert_eq!(s.active().unwrap().snapshots().len(), snapshots - 1, "the snapshot stays deleted");
+}
+
+/// Review of #34317: New Snapshot with Replace Existing takes another snapshot off the list while
+/// a snapshot deletion is held. Its place would be another one now, so it can't be undone any more.
+#[test]
+fn replacing_a_snapshot_forgets_a_held_snapshot_deletion() {
+    let mut s = session(1, false);
+    for name in ["A", "B", "C"] {
+        s.execute("history.newSnapshot", json!({"name": name})).unwrap();
+    }
+    let names = |s: &Session| s.active().unwrap().snapshots().iter().map(|snap| snap.name.clone()).collect::<Vec<_>>();
+    let b = s.active().unwrap().snapshots().iter().find(|snap| snap.name == "B").unwrap().id;
+    s.execute("history.deleteSnapshot", json!({"snapshot": b})).unwrap();
+    s.execute("history.newSnapshot", json!({"name": "A", "replaceExisting": true})).unwrap();
+    let after = names(&s);
+    assert!(!s.active().unwrap().history.is_deleted(), "the deletion can't be undone any more");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(names(&s), after, "Undo doesn't put B back in another snapshot's place");
+}
+
+/// Review of #34317: the History Brush source is a snapshot that is deleted. While it is deleted
+/// there is no source; Undo of the deletion brings it back as the source, as before the delete.
+#[test]
+fn undo_of_a_deleted_source_snapshot_makes_it_the_source_again() {
+    use crate::history_source_cmds::{HistorySource, source};
+    let mut s = session(2, false);
+    let snap = s.execute("history.newSnapshot", json!({})).unwrap()["snapshot"].as_u64().unwrap();
+    s.execute("history.setSource", json!({"snapshot": snap})).unwrap();
+    s.execute("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+    assert_eq!(source(s.active().unwrap()), None);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(source(s.active().unwrap()), Some(HistorySource::Snapshot(snap)));
+}
+
+/// Review of #34317: choosing another History Brush source after a deletion. Undo would bring back
+/// the old source with the rows, beside the new choice: the deletion can't be undone any more.
+#[test]
+fn choosing_a_source_forgets_a_held_deletion() {
+    let mut s = session(4, false);
+    s.execute("history.deleteState", json!({"state": 3})).unwrap();
+    s.execute("history.setSource", json!({"state": 1})).unwrap();
+    assert!(!s.active().unwrap().history.is_deleted());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(all_rows(&s).len(), 3, "Undo steps back instead: the deleted rows stay gone");
+    assert_eq!(rows(&s).1, 1);
+}
+
+/// Review of #34317: a state the deletion took off keeps its painting symmetry while the deletion is
+/// held, also when the symmetry is set as a tool setting meanwhile; Undo brings both back.
+#[test]
+fn undo_of_a_deletion_brings_back_the_states_symmetry() {
+    let mut s = session(3, false);
+    s.execute("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
+    let vertical = s.active().unwrap().symmetry.clone();
+    assert!(vertical.is_some());
+    s.execute("history.deleteState", json!({})).unwrap();
+    s.execute("paint.setSymmetry", json!({"mode": "horizontal"})).unwrap();
+    assert_ne!(s.active().unwrap().symmetry, vertical);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(rows(&s).1, 3, "the deleted state is current");
+    assert_eq!(s.active().unwrap().symmetry, vertical, "with its own symmetry");
+}
+
+/// Review of #34317: the History & Cache memory budget was lowered while a deletion was held. The
+/// list Undo puts back fits it as well: a trim right after drops nothing more.
+#[test]
+fn undo_of_a_deletion_keeps_the_memory_budget() {
+    let mut s = crate::session();
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+    for _ in 0..5 {
+        s.execute("image.adjustments.invert", json!({})).unwrap();
+    }
+    s.execute("history.deleteState", json!({"state": 3})).unwrap();
+    let st = s.active_mut().unwrap();
+    // As a lower History & Cache budget applies: `prefs` sets it and trims each document.
+    st.history.max_bytes = 1;
+    assert!(st.trim_history() > 0, "the live list is trimmed");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_mut().unwrap().trim_history(), 0, "the restored list already fits the budget");
+}
+
+/// Review of #34317: Edit › Purge › Undo while a deletion is held purges only that deletion, as it
+/// purges only Clear History's rows: the later states stay.
+#[test]
+fn purge_undo_forgets_only_a_held_deletion() {
+    let mut s = session(3, false);
+    for _ in 0..3 {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert!(!s.is_enabled("edit.purge.undo"), "nothing to purge at the oldest state");
+    let first = s.active().unwrap().snapshots()[0].id;
+    let before = rows(&s);
+    s.execute("history.deleteSnapshot", json!({"snapshot": first})).unwrap();
+    s.execute("edit.purge.undo", json!({})).unwrap();
+    assert_eq!(rows(&s), before, "the later states stay");
+    assert!(!s.active().unwrap().history.is_deleted());
+    assert!(s.active().unwrap().snapshots().is_empty(), "the snapshot stays deleted");
+}
