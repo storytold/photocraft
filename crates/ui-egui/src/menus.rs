@@ -25,6 +25,8 @@ pub mod parity;
 pub mod plugin_ui;
 mod state;
 #[cfg(test)]
+mod type_anti_alias_locked_alert_tests;
+#[cfg(test)]
 mod type_convert_editing_greyed_tests;
 #[cfg(test)]
 mod type_menu_convert_slot_tests;
@@ -225,6 +227,9 @@ mod layer_mask_block_order_tests;
 
 #[cfg(test)]
 mod rasterize_layers_label_tests;
+
+#[cfg(test)]
+mod altered_video_label_tests;
 
 #[cfg(test)]
 mod layer_style_check_marks_tests;
