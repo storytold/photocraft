@@ -235,6 +235,12 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     None
 }
 
+/// Undo, Redo and the like while a Free Transform box, a pending crop or a dropped patch's box is open: the open one
+/// answers for `id`, else `None`.
+fn open_box_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    crate::transform_tool::is_enabled(app, id).or_else(|| crate::crop_ui::is_enabled(app, id)).or_else(|| crate::cam_transform::is_enabled(app, id))
+}
+
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id)
 }
@@ -318,13 +324,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
     if let Some(e) = crate::plugin_ui::is_enabled(app, id) {
         return e;
     }
-    if let Some(e) = crate::transform_tool::is_enabled(app, id) {
-        return e;
-    }
-    if let Some(e) = crate::crop_ui::is_enabled(app, id) {
-        return e;
-    }
-    if let Some(e) = crate::cam_transform::is_enabled(app, id) {
+    if let Some(e) = open_box_enabled(app, id) {
         return e;
     }
     if let Some(e) = crate::type_tool::edit_steps::is_enabled(app, id) {
