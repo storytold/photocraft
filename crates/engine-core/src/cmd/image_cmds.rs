@@ -629,6 +629,17 @@ pub(crate) fn resample_doc_with_noise(
         {
             stroke.width *= k;
         }
+        // Mask feather is drawn in document pixels, so its soft edge scales with them too, within
+        // the 0..1000 px the Properties panel allows.
+        let feathers = [l.mask.as_mut().map(|m| &mut m.feather), l.vector_mask.as_mut().map(|m| &mut m.feather)];
+        let content = match &mut l.content {
+            LayerContent::Shape(sh) => Some(&mut sh.feather),
+            LayerContent::Smart(so) => so.filter_mask.as_mut().map(|m| &mut m.feather),
+            _ => None,
+        };
+        for feather in feathers.into_iter().chain([content]).flatten() {
+            *feather = (*feather * k).clamp(0.0, 1000.0);
+        }
     });
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = resize_surface_in_canvas(&ch.surface, sx, sy, Resample::Bilinear, canvas);
@@ -1366,7 +1377,10 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         if content_aware {
             filled = crate::crop_fill::fill_uncovered(doc, *active, &crate::crop_fill::Coverage::crop(r, original.width, original.height), layer_0)?;
         }
-        doc.selection = None;
+        // crop_doc already translated the selection to the new origin.
+        if tool_frame || target.size.is_some() {
+            doc.selection = None;
+        }
         target.apply(doc)
     })?;
     if filled && let Some(st) = s.active_mut() {
@@ -2586,3 +2600,7 @@ mod image_size_layer_edge_tests;
 
 #[cfg(test)]
 mod trim_bitmap_tests;
+
+#[cfg(test)]
+#[path = "image_crop_keeps_selection_tests.rs"]
+mod image_crop_keeps_selection_tests;
