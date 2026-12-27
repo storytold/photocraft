@@ -1549,12 +1549,12 @@ fn arrange_that_cannot_move_is_a_noop_in_playback() {
     s.execute("layer.select", json!({"layer": a})).unwrap();
     s.execute("layer.groupLayers", json!({})).unwrap();
     s.execute("layer.new.layer", json!({"name": "B"})).unwrap();
-    let cmds = [("layer.arrange.bringForward", 1), ("layer.arrange.bringToFront", 1), ("layer.arrange.sendBackward", -1), ("layer.arrange.sendToBack", -1)];
+    let cmds = ["layer.arrange.bringForward", "layer.arrange.bringToFront", "layer.arrange.sendBackward", "layer.arrange.sendToBack"];
     let ids: Vec<_> = s.active().unwrap().doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     let bg = crate::background_cmds::background_id(&s.active().unwrap().doc);
     for id in ids.into_iter().filter(|id| Some(*id) != bg) {
-        for (cmd, dir) in cmds {
-            let at_end = super::super::ops::arrange_at_end(&s.active().unwrap().doc, id, dir);
+        for cmd in cmds {
+            let at_end = noop_step(&s, cmd, &json!({"layer": id.0}));
             let history = s.active().unwrap().history.past_len();
             let ran = s.execute(cmd, json!({"layer": id.0}));
             if at_end {

@@ -1,8 +1,8 @@
 //! Artboard tool (Move group, V / ⇧V cycles with the Move tool): drag on an empty spot to draw a
-//! new artboard, click a board to select it, drag it to move it with its contents, and drag the
+//! new artboard, drag a board's name label to move it with its contents, and drag the
 //! selected board's edge and corner handles to resize it (⇧ on a corner keeps its proportions).
-//! A board moves by its name label or its content; a press on an empty part of a board selects the
-//! Move tool, which takes that drag (#19827). With the Move tool, a press on a board's name label selects the board and
+//! A board moves by its name label; a press inside a board selects the Move tool, which picks the
+//! layer there and takes the drag (#19827, #33046). With the Move tool, a press on a board's name label selects the board and
 //! this tool, which takes the press's drag (#25451).
 //! The "+" buttons beside the selected board's sides add a board of the same size there (⌥: a copy
 //! with its contents). The options bar sets the selected board's size and switches on Add New
@@ -16,23 +16,23 @@
 // `craft::ui::runtime::commands::CommandState` facade paths are assumed from the other `craft::` paths in this crate.
 
 use craft::behavior::kurbo::{Rect as DocRect, Size, Vec2 as DocVec};
-use craft::behavior::{Cursor, CursorIcon, EditEvent, GesturePhase, PaintedCursor, PointerGlyph};
+use craft::behavior::{CanvasView, Cursor, CursorIcon, EditEvent, GesturePhase, PaintedCursor, PointerButton, PointerGlyph};
 use craft::draw::ui::add_beside::{AddBesideHandles, AddSide};
 use craft::draw::ui::artboard::{ArtboardBackground as Shown, ArtboardCommand, ArtboardEvent, ArtboardItem, ArtboardOverlay, ArtboardRules, ArtboardTool};
-use craft::keymap::CommandRef;
+use craft::keymap::{CommandRef, Mods};
 use craft::theme::Srgba;
-use craft::ui::canvas::{ReadoutCorner, ShowReadouts, ToolHostResponse};
+use craft::ui::canvas::{ReadoutCorner, ShowReadouts, ToolHost, ToolHostResponse};
 use craft::ui::contract::{Show as _, ghost};
 
 use craft::ui::runtime::commands::CommandState;
 use craft::ui::runtime::env::{Env, Label};
-use photocraft_doc::{ArtboardBackground, Layer, LayerContent, LayerId};
+use photocraft_doc::{ArtboardBackground, Layer, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
-use crate::canvas::tools::move_tool::MoveTool;
+use crate::canvas::tools::move_tool::{MoveTool, click_handed_over, drag_handed_over};
 use crate::canvas::tools::{FamilyTool, ToolScope};
 use crate::state::Tool;
 
@@ -43,7 +43,8 @@ pub(crate) mod bar;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArtboardToolUi {
-    /// Add New Artboard's placing mode: a click on empty canvas puts a board there (#11386).
+    /// Add New Artboard's placing mode: a click on empty canvas puts one board there and ends
+    /// the mode (#11386, #33160).
     pub adding: bool,
     /// The size of the next board, with no board selected.
     pub width: u32,
@@ -147,9 +148,9 @@ pub(crate) fn items(app: &PhotocraftApp) -> Boards {
         let r = b.2.rect;
         let name = st.doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
         let rect = DocRect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1));
+        // No `content`: a press on a layer goes to the Move tool like any other press inside the board (#33046).
         let mut item = ArtboardItem::new(name, rect);
         item.background = shown_of(b.2.background);
-        item.content = content_rects(&st.doc, id);
         if Some(id) == active {
             out.selected = vec![out.items.len()];
         }
@@ -157,40 +158,6 @@ pub(crate) fn items(app: &PhotocraftApp) -> Boards {
         out.ids.push(id);
     }
     out
-}
-
-/// Where board `id` has content: the whole bounds of each visible layer in it, whatever a pixel selection holds of it,
-/// a group by its layers, in document pixels. A Fill layer without bounds of its own fills the whole board, unless a
-/// Hide All mask hides it. A press there moves the board; a press on the rest of the board goes to the Move tool.
-fn content_rects(doc: &photocraft_doc::Document, id: LayerId) -> Vec<DocRect> {
-    let mut out = Vec::new();
-    let board = doc.layer(id).and_then(Layer::artboard).map(|a| a.rect);
-    let mut stack: Vec<&Layer> = doc.layer(id).and_then(Layer::children).unwrap_or_default().iter().collect();
-    while let Some(layer) = stack.pop() {
-        if !layer.visible {
-            continue;
-        }
-        if let Some(children) = layer.children() {
-            stack.extend(children);
-        } else if let Some([x0, y0, x1, y1]) = photocraft_engine::snap::target_rect_of(doc, layer) {
-            out.push(DocRect::new(x0, y0, x1, y1));
-        } else if !hidden_by_mask(layer)
-            && let (LayerContent::Fill(_), Some(r)) = (&layer.content, board)
-        {
-            out.push(DocRect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)));
-        }
-    }
-    out
-}
-
-/// An enabled layer mask hides `layer` wherever nothing is painted on it: a Hide All mask at full density shows it
-/// nowhere. The untouched pixels' value counts the density as `LayerMask::value` does, so a Hide All mask at density
-/// 0 hides nothing, and a Reveal All mask shows it everywhere.
-fn hidden_by_mask(layer: &Layer) -> bool {
-    layer.mask.as_ref().is_some_and(|m| {
-        let untouched = m.surface.default_pixel().first().copied().unwrap_or(0.0);
-        m.enabled && 1.0 - m.density * (1.0 - untouched) <= 0.0
-    })
 }
 
 /// The size a click places while Add New Artboard's mode is on.
@@ -213,23 +180,60 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut ArtboardTool, _h
     Box::new(state)
 }
 
-/// Takes the tool's events after the host ran. A press on an empty part of a board selects the Move tool and hands it
-/// the press: the host keeps the press open, so the Move tool takes its drag from the next pass (#19827). A press the
-/// host already ended in the same pass (a quick click) leaves the Move tool nothing to take.
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &mut MoveTool, response: &ToolHostResponse) {
-    let mut events = state.take_events();
-    let ended = matches!(response.gesture, Some(GesturePhase::Commit | GesturePhase::Cancel));
-    events.retain(|event| match event {
-        ArtboardEvent::HandOff { at, mods, .. } => {
-            crate::tool_memory::select(app, Tool::Move);
-            if !ended {
-                mover.take_over([at.x, at.y], *mods);
+/// Takes the tool's events after the host ran: a press inside a board is the Move tool's ([`hand_over`]), the rest are
+/// applied to the boards. The events go in the order they came: those before a hand-off are applied before the Move
+/// tool is selected, which ends Add New Artboard's mode (a click that placed a board in a slow pass still counts).
+pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &mut MoveTool, host: CanvasHost, response: &ToolHostResponse) {
+    let mut before = Vec::new();
+    for event in state.take_events() {
+        match event {
+            ArtboardEvent::HandOff { at, mods, .. } => {
+                apply(app, std::mem::take(&mut before));
+                hand_over(app, mover, host, [at.x, at.y], mods, response.gesture);
             }
-            false
+            other => before.push(other),
         }
-        _ => true,
-    });
-    apply(app, events);
+    }
+    apply(app, before);
+}
+
+/// A press inside a board at `press` with `mods`, in a pass whose host reported `gesture`: selects the Move tool and
+/// hands it the press. The host keeps the press open, so the Move tool takes its drag from the next pass (#19827). A
+/// press the host already ended in the same pass is the Move tool's at once: a click when the pointer came up less than
+/// half a document pixel from the press on each axis, else the drag from the press to the primary button's release point. A cancelled one
+/// only selects the tool.
+fn hand_over(app: &mut PhotocraftApp, mover: &mut MoveTool, host: CanvasHost, press: [f64; 2], mods: Mods, gesture: Option<GesturePhase>) {
+    crate::tool_memory::select(app, Tool::Move);
+    match gesture {
+        Some(GesturePhase::Commit) => match released_at(app, host) {
+            Some((to, release_mods, view, slop)) if to != press => drag_handed_over(app, press, to, mods, release_mods, &view, slop),
+            _ => click_handed_over(app, press, mods),
+        },
+        Some(GesturePhase::Cancel) => {}
+        _ => mover.take_over(press, mods),
+    }
+}
+
+/// Where the pass's primary pointer went up, in document space on the canvas `host` showed, with the modifiers held at
+/// the release, that view and the pointer's slop. When the pass's last release was another button's, its position is not
+/// the press's: the primary release's own position is read from the frame's input events instead. `None` when the
+/// canvas shows no view, the pointer is not in the window, or no primary release position can be found: the press then
+/// counts as a click.
+fn released_at(app: &PhotocraftApp, host: CanvasHost) -> Option<([f64; 2], Mods, CanvasView, f64)> {
+    let frame = craft::ui::runtime::pointer::frame(app.ctx());
+    let release_pos = if frame.release.is_some_and(|button| button != PointerButton::Primary) {
+        app.ctx().input(|input| {
+            input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
+                _ => None,
+            })
+        })?
+    } else {
+        frame.pick_pos.or(frame.pos)?
+    };
+    let view = ToolHost::shown_space(app.ctx(), host.canvas_id())?.view;
+    let at = view.to_doc(release_pos);
+    Some(([at.x, at.y], frame.click_mods, view, f64::from(frame.slop)))
 }
 
 /// The overlay over the boards and the "+" buttons over the selected one, shown in the Canvas body before the tool
@@ -404,18 +408,29 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 app.run("layer.new.artboard", params)
             }
             ArtboardEvent::Place { rect, .. } => {
-                if app.session.active().is_none() {
+                // A slow pass can bring a double click's two clicks at once; the first one ended the mode.
+                if !app.ui.artboard_tool.adding {
                     continue;
                 }
+                let Some(st) = app.session.active() else { continue };
                 let r = xywh(pixel_edges(rect));
                 let mut params = json!({"rect": r, "exactFit": true});
+                // The first board takes the Background in, as a drawn one does (#33188). Only then: a recorded step with
+                // the param does not export as an action, and would convert the Background of the document it plays in.
+                if st.doc.artboards().is_empty() && st.doc.background().is_some() {
+                    params["takeBackground"] = json!(true);
+                }
                 // With no board selected the size is the tool option's, so the board keeps its preset name (the engine
                 // stores it, and with an explicit `rect` the rect still decides the size).
                 let preset = bar::preset_name(r[2], r[3]);
                 if !preset.is_empty() && active_board(app).is_none() {
                     params["preset"] = json!(preset);
                 }
-                app.run("layer.new.artboard", bar::with_background(app, params))
+                let placed = app.run("layer.new.artboard", bar::with_background(app, params));
+                if placed.is_ok() {
+                    app.ui.artboard_tool.adding = false;
+                }
+                placed
             }
             ArtboardEvent::Move { indices, event, copy, .. } => {
                 let Some(by) = finished(&event) else { continue };
@@ -608,10 +623,10 @@ mod tests {
         app.session.active().unwrap().history.past_len()
     }
 
-    /// Drawing on empty canvas makes a board; its right-edge handle resizes it in one undo step;
-    /// dragging it from inside, on its content, moves it in one.
+    /// Drawing on empty canvas makes a board; its right-edge handle resizes it in one undo step.
+    /// A press inside a board is the Move tool's (`artboard_press_inside_tests`).
     #[test]
-    fn artboard_tool_draws_resizes_and_moves_boards() {
+    fn artboard_tool_draws_and_resizes_boards() {
         let mut app = app();
         let s0 = steps(&app);
         drag(&mut app, [20.0, 30.0], [120.0, 110.0]);
@@ -625,10 +640,6 @@ mod tests {
         assert_eq!(steps(&app), s0 + 2);
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(boards(&app), vec![photocraft_geom::Rect::new(20, 30, 120, 110)]);
-        // From inside, on its content (the white background the board took in): the board moves. A press on an empty
-        // part of a board goes to the Move tool (`artboard_press_inside_tests`, #19827).
-        drag(&mut app, [60.0, 60.0], [70.0, 50.0]);
-        assert_eq!(boards(&app), vec![photocraft_geom::Rect::new(30, 20, 130, 100)]);
         // A click on empty canvas draws nothing.
         drag(&mut app, [300.0, 250.0], [300.0, 250.0]);
         assert_eq!(boards(&app).len(), 1);

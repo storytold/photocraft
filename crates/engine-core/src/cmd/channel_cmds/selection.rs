@@ -8,6 +8,9 @@ use super::{
 use crate::color_cmds::{ColorExt, cms_err, document_profile};
 use craft_cms::TransformOptions;
 
+/// The most characters of a name typed in Save Selection that the channel keeps.
+const MAX_CHANNEL_NAME: usize = 255;
+
 pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "select.saveSelection";
     let op = p.get("operation").and_then(Value::as_str).unwrap_or("new").to_string();
@@ -18,11 +21,13 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let src = s.active().ok_or(EngineError::NoDocument)?;
     let area = src.doc.bounds();
     let selection = sel::mask_from_surface(src.doc.selection.as_ref(), area);
+    let deep = src.doc.selection.as_ref().is_some_and(|mask| mask.format().sample != photocraft_color::SampleType::U8);
     if s.documents()[di].doc.size != src.doc.size {
         return Err(bad(cmd, "the destination document must have the same size"));
     }
     let channel = p.get("channel").cloned().unwrap_or(Value::Null);
-    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    // As typed, spaces included, but no longer than the reference application keeps it (#31820).
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).map(|n| n.chars().take(MAX_CHANNEL_NAME).collect::<String>());
     let indicates = indicates_param(p.get("indicates"));
     let color = color_value(cmd, p, "color")?;
     let opacity = opacity_param(p);
@@ -67,13 +72,19 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
                 // Combine selection strengths; a Selected Areas channel stores them inverted (#17641).
                 let ch = &doc.channels[i];
                 let old: Vec<f32> = read_plane(&ch.surface, area).into_iter().map(|v| ch.selection_strength(v)).collect();
-                let vals: Vec<f32> = match op {
-                    "add" => old.iter().zip(&selection).map(|(a, b)| a.max(*b)).collect(),
-                    "subtract" => old.iter().zip(&selection).map(|(a, b)| (a - b).max(0.0)).collect(),
-                    "intersect" => old.iter().zip(&selection).map(|(a, b)| a.min(*b)).collect(),
-                    _ => selection.clone(),
+                // The channel arithmetic of Load Selection (#31815). Not measured, so as before: a spot channel, and a
+                // selection of more than 8 bits in an 8-bit channel.
+                let measured = ch.spot.is_none() && !(deep && fmt.sample == photocraft_color::SampleType::U8);
+                let combine: fn(f32, f32) -> f32 = match (op, measured) {
+                    ("add", true) => |a, b| a + b - a * b,
+                    ("subtract", true) => |a, b| a * (1.0 - b),
+                    ("intersect", true) => |a, b| a * b,
+                    ("add", false) => f32::max,
+                    ("subtract", false) => |a, b| (a - b).max(0.0),
+                    ("intersect", false) => f32::min,
+                    _ => |_, b| b,
                 };
-                let vals: Vec<f32> = vals.into_iter().map(|v| ch.selection_strength(v)).collect();
+                let vals: Vec<f32> = old.iter().zip(&selection).map(|(a, b)| ch.selection_strength(combine(*a, *b))).collect();
                 doc.channels[i].surface = plane_surface(&vals, area, fmt);
                 if let Some(n) = &name {
                     doc.channels[i].name = n.clone();
@@ -91,19 +102,15 @@ pub(super) fn save_selection(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "channel": i, "name": name, "document": di }))
 }
 
-/// The history name of `select.loadSelection` with `p`. The Layers panel names its layer by id (a thumbnail
-/// ⌘-click, Select Pixels), and those loads take Photoshop's names (#16786): `Selection Change` for a shape's
-/// path or a vector mask, `Load Selection` for another layer's transparency or a layer mask. Calls that don't
-/// name a layer by id (Select › Load Selection) keep their names.
+/// The Load Selection dialog omits the layer id and uses one name for every operation.
+/// Layers panel gestures include an id and keep their thumbnail-specific names (#16786).
 fn load_label(doc: &Document, p: &Value) -> &'static str {
     let channel = p.get("channel").and_then(|v| parse_ref(v, doc));
     let layer = p.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(super::LayerId(id)));
     match (channel, layer) {
         (Some(ChanRef::Transparency), Some(l)) if matches!(l.content, super::LayerContent::Shape(_)) => "Selection Change",
-        (Some(ChanRef::Transparency), Some(l)) if !l.is_group() => "Load Selection",
+        (Some(ChanRef::Transparency), Some(l)) if l.is_group() => "Load Transparency",
         (Some(ChanRef::VectorMask), Some(l)) if l.vector_mask.is_some() => "Selection Change",
-        (Some(ChanRef::Transparency), _) => "Load Transparency",
-        (Some(ChanRef::LayerMask), None) => "Load Layer Mask",
         _ => "Load Selection",
     }
 }
@@ -270,6 +277,11 @@ pub(super) fn load_channel(s: &mut Session, p: &Value, always_report: bool) -> R
                 ctx.progress(0.5, "Making selection");
                 return Ok(with_weak(sel::combine_band_scaled(old.as_ref(), &plane, band, mode)));
             }
+            // Combining an empty mask with a selection that is there is not measured: it keeps its values.
+            if (old.is_none() || mode == SelectionMode::Replace) && src.is_empty_vector_mask() {
+                let whole = vec![1.0; area.width() as usize * area.height() as usize];
+                return Ok(with_weak(sel::combine_scaled(old.as_ref(), &whole, area, mode)));
+            }
             let mut plane = match luminosity.map(|l| l.gray(cmd)).transpose()?.flatten() {
                 Some(plane) => plane,
                 None => src.planes(cmd)?.into_iter().next().ok_or_else(|| bad(cmd, "the channel has no pixels"))?,
@@ -361,8 +373,13 @@ pub(super) fn unselected_surface(area: Rect, fmt: PixelFormat, indicates: ColorI
 }
 
 /// Every pixel of `vals` reads as `target` on the 8-bit grid.
-pub(super) fn uniform(vals: &[f32], target: f32) -> bool {
+fn uniform(vals: &[f32], target: f32) -> bool {
     vals.iter().all(|v| (v - target).abs() <= 0.5 / 255.0)
+}
+
+/// Whether a mask of `vals` selects nothing. A 32-bit Quick Mask can hold values below zero (#28221).
+pub(super) fn selects_nothing(vals: &[f32]) -> bool {
+    vals.iter().all(|v| *v <= 0.5 / 255.0)
 }
 
 /// The selection a Quick Mask channel turns back into. All white is Select All, unless Quick
@@ -399,6 +416,8 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     if want {
         let mut before = super::view_before_step(s);
         let mask = mask_targeted_before_quick_mask(s);
+        // Entering takes the target off any mask, also of a layer that is not a pixel layer.
+        let off_mask = s.active().is_some_and(|st| matches!(st.channel_view.target, ChannelTarget::LayerMask | ChannelTarget::VectorMask));
         if mask && let Some((_, view)) = before.as_mut() {
             view.target = ChannelTarget::LayerMask;
         }
@@ -427,6 +446,12 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         // (#19872). Neither adds a history state.
         if multichannel || mask {
             super::keep_view_for_undo_and_redo(s, before, super::RedoView::EnterQuickMask);
+        } else if off_mask
+            && let Some((from, _)) = before
+            && let Some(st) = s.active_mut()
+        {
+            // Redoing the step targets the Quick Mask again; undoing it leaves the view alone, as before.
+            super::keep_step_view(st, from, None, Some(super::RedoView::EnterQuickMask));
         }
     } else {
         // A channel that selects nothing, after entering with a selection, leaves "no pixels
@@ -448,7 +473,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         let no_pixels = match s.edit("Exit Quick Mask", |doc, _| {
             let Some(q) = doc.quick_mask.take() else { return Ok(false) };
             doc.selection = selection_from(doc, &q);
-            Ok(!doc.quick_mask_unselected && doc.selection.is_none() && uniform(&read_plane(&q.surface, doc.bounds()), 0.0))
+            Ok(!doc.quick_mask_unselected && doc.selection.is_none() && selects_nothing(&read_plane(&q.surface, doc.bounds())))
         }) {
             Ok(no_pixels) => no_pixels,
             Err(e) => {

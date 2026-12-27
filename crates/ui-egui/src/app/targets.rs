@@ -89,6 +89,11 @@ impl PhotocraftApp {
         if photocraft_engine::channel_cmds::follows_vector_mask_target(id) && !matches!(params.get("layer"), None | Some(Value::Null)) {
             return params;
         }
+        // A Magic Eraser call that names another layer erases that one, as the engine's admission has it (#34062).
+        if id == "paint.magicEraser" && photocraft_engine::cmd::layer_param(&self.session, &params).ok() != self.session.active().and_then(|st| st.active_layer)
+        {
+            return params;
+        }
         // A filter mask is painted, filled and filtered in place; it doesn't float or move, and
         // Edit › Transform, Apply Image and the dialog filters act on the smart object.
         // The Mixer Brush on measured adjustment content takes the mask only when it is targeted, not by a fallback.
@@ -108,6 +113,9 @@ impl PhotocraftApp {
             // The Layers panel targets a vector mask: the Rotate/Flip presets turn its path
             // alone, whether it is linked or not (#12283).
             "vectorMask"
+        } else if id == "paint.remove" && photocraft_engine::channel_cmds::remove_fills_pixels(&self.session, &params) {
+            // The Remove tool leaves a pixel layer's selected mask alone (#32972).
+            return params;
         } else if self.layer_mask_targeted_with_fallbacks(!layer_itself && !mixer_content, !mixer_content) {
             "mask"
         } else {

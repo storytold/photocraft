@@ -108,7 +108,7 @@ pub struct DirectSelection {
     /// A clicked segment (`[subpath, knot]` it leaves): its two handles show.
     pub segment: Option<[usize; 2]>,
     /// The subpaths of the target whose anchors show; `None` shows every subpath's (a Delete Anchor click on a
-    /// saved path narrows it, #12769). Mirrors `PathSelection::shown`.
+    /// saved path narrows it, #12769, and so does ⌫ / Delete on an anchor, #33084). Mirrors `PathSelection::shown`.
     pub shown: Option<Vec<usize>>,
     /// The document, revision and target the running overlay gesture began on: its commit runs
     /// only while they still hold.
@@ -125,6 +125,9 @@ pub struct DirectSelection {
     /// the pointer's own move, which the Convert Point ⇧ handle lock reads (#12739).
     #[serde(skip)]
     pub(crate) press_at: Option<craft::behavior::kurbo::Point>,
+    /// The path the primary press still down landed on, until a drag begins: its release is a click on that path (#33489).
+    #[serde(skip)]
+    pub(crate) pressed: Option<PathRef>,
     #[serde(skip)]
     pub(crate) owner: Option<Owner>,
     /// The saved path whose anchors the first Escape hid (#13072): the next Escape deactivates it,
@@ -134,6 +137,10 @@ pub struct DirectSelection {
     /// The tool whose first Escape set `escape_hidden`: another tool starts at the first Escape again.
     #[serde(skip)]
     pub(crate) escape_tool: Option<Tool>,
+    /// The document and its revision when the Freeform Pen's first Escape hid the Work Path's anchors (#33955): see
+    /// [`work_anchors_hidden`].
+    #[serde(skip)]
+    pub(crate) escape_work: Option<(photocraft_doc::DocId, u64)>,
     /// Path Selection only: the target path's [`crate::path_components::SelectionSignature`] when
     /// the selection was made — a structural identity that survives history revisions (a click
     /// activates the layer, colours change, components move), so the component selection lives
@@ -213,7 +220,7 @@ impl Owner {
             && app.ui.selected_path_saved == self.saved
     }
 
-    fn valid(&self, app: &PhotocraftApp) -> bool {
+    pub(crate) fn valid(&self, app: &PhotocraftApp) -> bool {
         self.valid_path(app) && app.ui.tool == self.tool
     }
 
@@ -284,6 +291,14 @@ fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> boo
     matches
 }
 
+/// Whether the Freeform Pen's first Escape hid the anchors of the selected Work Path (#33955): the next one deselects it.
+/// Another tool, document or path, any change to the document and picking an anchor end it.
+pub(crate) fn work_anchors_hidden(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::FreeformPen
+        && app.ui.selected_path.as_deref() == Some("work")
+        && app.session.active().is_some_and(|st| app.ui.direct_selection.escape_work == Some((st.doc.id, st.revision)))
+}
+
 /// The saved path whose handles the current tool's first Escape hid, while it stays targeted.
 pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     let index = app.ui.direct_selection.escape_hidden?;
@@ -294,17 +309,76 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
 }
 
-/// Drop the first Escape's hidden handles once its saved path is no longer targeted.
+/// The active shape layer whose path Escape put away with Add Anchor Point (#33102): the tool neither shows nor edits
+/// it until another tool, layer, document or path is chosen, or something on it is picked, which ⌘/Ctrl (Direct
+/// Selection while held, so it shows the path) can do.
+pub(crate) fn escape_put_away_shape(app: &PhotocraftApp) -> Option<u64> {
+    (app.ui.tool == Tool::AddAnchorPoint).then(|| put_away_target(app)).flatten()
+}
+
+/// The layer of `put_away_shape` while it is still the active shape layer, with nothing picked on it and no path
+/// selected in the Paths panel.
+fn put_away_target(app: &PhotocraftApp) -> Option<u64> {
+    let (doc, layer) = app.ui.put_away_shape.filter(|(_, layer)| app.ui.direct_selection.target != Some(PathRef::Layer(*layer)))?;
+    let st = app.session.active().filter(|st| st.doc.id == doc && app.ui.selected_path.is_none())?;
+    let active = st.active_layer.filter(|id| id.0 == layer).and_then(|id| st.doc.layer(id))?;
+    matches!(active.content, LayerContent::Shape(_)).then_some(layer)
+}
+
+/// The active shape layer whose path Add Anchor Point shows and edits: what its Escape puts away (#33102). A path
+/// selected in the Paths panel is the target instead. Asked every frame, so it applies the rules of [`edit_paths`]
+/// without copying the path.
+pub(crate) fn escape_shape_target(app: &PhotocraftApp) -> Option<u64> {
+    let st = app.session.active()?;
+    if app.ui.tool != Tool::AddAnchorPoint || !crate::vector_ui::overlay::paths_shown(app, Some(st.doc.id)) {
+        return None;
+    }
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| matches!(l.content, LayerContent::Shape(_)))?;
+    if app.ui.selected_path.as_deref() == Some("work") || crate::vector_ui::selected_saved_path_index(app).is_some() {
+        return None;
+    }
+    let (id, target) = (layer.id.0, PathRef::Layer(layer.id.0));
+    (escape_put_away_shape(app) != Some(id) && writable(app, &target) && !ignores(app, &target)).then_some(id)
+}
+
+/// Escape with Add Anchor Point on the path of the active shape layer `id`: the first deselects the picked anchors or
+/// segment, the next (the first with nothing picked) puts the path away (#33102).
+pub(crate) fn escape_shape(app: &mut PhotocraftApp, id: u64) {
+    let ds = &mut app.ui.direct_selection;
+    if !ds.anchors.is_empty() || ds.segment.is_some() {
+        ds.anchors.clear();
+        ds.segment = None;
+        return;
+    }
+    app.ui.put_away_shape = app.session.active().map(|st| (st.doc.id, id));
+    app.ui.direct_selection = DirectSelection::default();
+    // Only the layer's own path can be selected here, and it is no longer the target.
+    app.ui.selected_path = None;
+}
+
+/// Drop the first Escape's hidden handles once its saved path is no longer targeted, and a put away shape path once
+/// it no longer applies.
 pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
+    // A tool held by its key gives Add Anchor Point back on release, so it ends nothing.
+    if put_away_target(app).is_none() || (app.ui.tool != Tool::AddAnchorPoint && app.ui.spring.is_none()) {
+        app.ui.put_away_shape = None;
+    }
     app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
     if app.ui.direct_selection.escape_hidden.is_none() {
         app.ui.direct_selection.escape_tool = None;
+    }
+    if !work_anchors_hidden(app) {
+        app.ui.direct_selection.escape_work = None;
     }
 }
 
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
     clear_stale_escape(app);
+    // Once anything ended it the shape layer's path stays selected (#27735).
+    if app.ui.unselected_shape_path.is_some() && !crate::vector_ui::shape_path_unselected(app) {
+        app.ui.unselected_shape_path = None;
+    }
     let ds = &app.ui.direct_selection;
     // A running gesture is held to the owner it began on, a selection to its own: a marquee begun with nothing
     // selected has a gesture and no selection yet.
@@ -434,7 +508,8 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
             paths
         }
         BezierTool::AddAnchor | BezierTool::DeleteAnchor => {
-            let mut paths: Vec<(PathRef, Path)> = targeted(app).into_iter().filter(|(r, _)| !ignores(app, r)).collect();
+            let mut paths = if bezier == BezierTool::DeleteAnchor { drafted_and_active(app) } else { targeted(app) };
+            paths.retain(|(r, _)| !ignores(app, r));
             // A path the Paths panel selects (a saved one or the work path) is the only target (#12762).
             if let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app) {
                 paths.retain(|(r, _)| *r == PathRef::Saved(index));
@@ -446,6 +521,12 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
         _ => active_paths(app).into_iter().take(1).collect(),
     };
     front.retain(|(r, _)| (draft_shown || *r != PathRef::Pen) && writable(app, r));
+    // Direct Selection (⌘ held) still finds a path Escape put away.
+    if bezier != BezierTool::Direct
+        && let Some(id) = escape_put_away_shape(app)
+    {
+        front.retain(|(r, _)| *r != PathRef::Layer(id));
+    }
     let stood_for = front.iter().any(|(r, _)| *r == PathRef::Pen).then(|| drafted_subpath(app)).flatten();
     let (mut paths, mut refs) = (Vec::new(), Vec::new());
     for (r, path) in front.into_iter().rev() {
@@ -468,7 +549,8 @@ pub(crate) fn edit_paths(app: &PhotocraftApp, bezier: BezierTool) -> (Vec<EditPa
     (paths, refs)
 }
 
-/// The anchor tools ignore a click on a shape with only its own position lock set (#12730, #12825).
+/// The gestures of the Add, Delete and Convert Point tools leave a shape with only its own position lock set as it is
+/// (#12730, #12825, #33383). Convert Point's ⌘ form and its ⌫ and Insert keys were not measured and still edit it.
 pub(crate) fn ignores(app: &PhotocraftApp, r: &PathRef) -> bool {
     if let PathRef::Layer(id) = *r
         && let Some(st) = app.session.active()
@@ -485,7 +567,7 @@ pub(crate) fn ignores(app: &PhotocraftApp, r: &PathRef) -> bool {
 
 /// The path and subpath of the active document that the Pen path being drawn stands for: the one it carries on
 /// (#6593), or the live Work Path's or shape layer's subpath it writes as it is drawn (#12890, #12909).
-fn drafted_subpath(app: &PhotocraftApp) -> Option<(PathRef, usize)> {
+pub(crate) fn drafted_subpath(app: &PhotocraftApp) -> Option<(PathRef, usize)> {
     let r = drafted(app)?.resumes.as_ref()?;
     let st = app.session.active().filter(|st| st.doc.id.0 == r.doc)?;
     let target = match (r.layer, r.path.as_str()) {
@@ -538,8 +620,8 @@ pub(crate) fn active_paths(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     out
 }
 
-/// The paths Direct Selection edits, front first: the Pen path being drawn, the active paths, every
-/// visible shape layer, then the work path.
+/// The paths Direct Selection edits, front first: the Pen path being drawn, the active paths (with the work path
+/// only while it is shown, #33499), then every other visible shape layer.
 pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
     let mut out: Vec<_> = pen.into_iter().chain(active_paths(app)).collect();
@@ -553,9 +635,6 @@ pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
             {
                 out.push((PathRef::Layer(l.id.0), sh.path.clone()));
             }
-        }
-        if !out.iter().any(|(r, _)| *r == PathRef::Work) {
-            out.extend(st.doc.work_path.clone().map(|p| (PathRef::Work, p)));
         }
     }
     out
@@ -581,11 +660,11 @@ pub(crate) fn writable(app: &PhotocraftApp, target: &PathRef) -> bool {
 }
 
 /// The anchors ⌫ / Delete removes when the key reaches the app and not the path overlay, and their path: the
-/// selected ones of the Add Anchor Point tool. An anchor the tool just added is selected but does not have the
-/// keyboard, so the overlay does not see the key.
+/// selected ones of the Add Anchor Point and Convert Point tools. An anchor the tool just added or converted is
+/// selected but does not always have the keyboard, and then the overlay does not see the key (#33039, #33113).
 pub(crate) fn delete_key_added_anchors(app: &PhotocraftApp) -> Option<(PathRef, Vec<[usize; 2]>)> {
     let ds = &app.ui.direct_selection;
-    let usable = app.ui.tool == Tool::AddAnchorPoint
+    let usable = matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::ConvertPoint)
         && app.ui.transform.is_none()
         && ds.editing.is_none()
         && !ds.anchors.is_empty()
@@ -595,22 +674,33 @@ pub(crate) fn delete_key_added_anchors(app: &PhotocraftApp) -> Option<(PathRef, 
     Some((target, ds.anchors.clone()))
 }
 
-/// The Pen draft (as `candidates` builds it), then the active paths, then (not measured, so as today,
-/// #12762, #12705) every shown, unlocked shape layer inside a group, front first. A top-level shape
-/// layer is a target only as the active layer.
+/// The Pen draft (as `candidates` builds it), then the active paths: what Delete Anchor Point edits. A
+/// shape layer, in a group or not, is a target only as the active layer (#12762, #33480).
+fn drafted_and_active(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
+    // The draft's destination is private to `vector_ui`, so it is not filtered here.
+    let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
+    pen.into_iter().chain(active_paths(app)).collect()
+}
+
+/// The targets of Add Anchor Point and Convert Point: [`drafted_and_active`], then (not measured for
+/// these two, so as before, #12705, #12735) every shown, unlocked shape layer inside a group, front
+/// first. A top-level shape layer is a target only as the active layer, and with Convert Point as any
+/// selected layer (#33381) unless a saved path or the Work Path is selected in the Paths panel (not
+/// measured, so as today).
 fn targeted(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
     let Some(st) = app.session.active() else {
         return Vec::new();
     };
-    // The draft's destination is private to `vector_ui`, so it is not filtered here.
-    let pen = drafted(app).map(|p| (PathRef::Pen, crate::vector_ui::pen_path(p)));
-    let mut out: Vec<(PathRef, Path)> = pen.into_iter().chain(active_paths(app)).collect();
+    let mut out = drafted_and_active(app);
+    let path_row = app.ui.selected_path.as_deref() == Some("work") || crate::vector_ui::selected_saved_path_index(app).is_some();
+    let selected = if app.ui.tool == Tool::ConvertPoint && !path_row { st.selected_layers() } else { &[] };
     let layers = st.doc.walk();
-    let grouped = layers.iter().rev().filter(|(at, depth, _)| *depth > 0 && st.doc.shown_at(at)).filter_map(|(_, _, l)| match &l.content {
-        photocraft_doc::LayerContent::Shape(sh) => Some((PathRef::Layer(l.id.0), sh.path.clone())),
-        _ => None,
-    });
-    for (r, path) in grouped {
+    let more =
+        layers.iter().rev().filter(|(at, depth, l)| (*depth > 0 || selected.contains(&l.id)) && st.doc.shown_at(at)).filter_map(|(_, _, l)| match &l.content {
+            photocraft_doc::LayerContent::Shape(sh) => Some((PathRef::Layer(l.id.0), sh.path.clone())),
+            _ => None,
+        });
+    for (r, path) in more {
         if writable(app, &r) && !out.iter().any(|(have, _)| *have == r) {
             out.push((r, path));
         }
@@ -632,6 +722,9 @@ mod convert_point_history_tests;
 
 #[cfg(test)]
 mod convert_point_shift_tests;
+
+#[cfg(test)]
+mod convert_point_alt_drag_tests;
 
 #[cfg(test)]
 mod handle_shift_lock_tests;
@@ -689,8 +782,9 @@ mod freeform_command_tests {
 
     #[test]
     fn command_with_freeform_and_curvature_edits_the_selected_saved_path_after_modifier_release() {
+        let mut app = app(Tool::FreeformPen);
         for tool in [Tool::FreeformPen, Tool::CurvaturePen] {
-            let mut app = app(tool);
+            app.ui.tool = tool;
             let original = app.session.active().unwrap().doc.clone();
             let n = app.session.active().unwrap().history.past_len();
             let command = Modifiers { command: true, ctrl: true, ..Default::default() };

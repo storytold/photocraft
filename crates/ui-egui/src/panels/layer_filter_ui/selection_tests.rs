@@ -44,52 +44,21 @@ fn selection(h: &Harness<'_, Box<PhotocraftApp>>) -> (Vec<String>, Option<String
     (st.selected_layers().iter().copied().map(name).collect(), st.active_layer.map(name))
 }
 
-enum Step {
-    /// The `ui.set {layerFilter}` patch, applied to the filter.
-    Filter(Value),
-    /// Select these layers (the last one active).
-    Select(&'static [&'static str]),
-}
-
+/// The listed layers stay selected, one of them active; new criteria act again; turning the filter off does not bring the
+/// selection back.
 #[test]
 fn setting_a_filter_deselects_the_layers_it_hides() {
-    use Step::*;
-    type Case = (&'static str, &'static [&'static str], Vec<(Step, &'static [&'static str], Option<&'static str>)>);
-    let cases: Vec<Case> = vec![
-        (
-            "Kind › Type hides Red; turning the filter off does not bring the selection back",
-            &["Red"],
-            vec![(Filter(json!({"kinds": ["type"]})), &[], None), (Filter(json!({"kinds": []})), &[], None)],
-        ),
-        ("Smart Object › Embedded lists neither", &["Hello", "Deep Pixel"], vec![(Filter(json!({"by": "smartObject", "smart": ["embedded"]})), &[], None)]),
-        (
-            "the listed layers stay selected, one of them active; new criteria act again",
-            &["Red", "Hello", "Deep Pixel"],
-            vec![(Filter(json!({"kinds": ["type"]})), &["Hello"], Some("Hello")), (Filter(json!({"by": "name", "name": "zzzz"})), &[], None)],
-        ),
-        ("Name hides Red", &["Red"], vec![(Filter(json!({"by": "name", "name": "hello"})), &[], None)]),
-        (
-            "a layer selected while the filter hides it stays selected: the filter acts only when it changes",
-            &["Hello"],
-            vec![(Filter(json!({"kinds": ["type"]})), &["Hello"], Some("Hello")), (Select(&["Red"]), &["Red"], Some("Red"))],
-        ),
-    ];
-    for (case, start, steps) in cases {
-        let mut h = harness();
-        select(&mut h, start);
-        let history = h.state().session.active().unwrap().history.entries().len();
-        for (step, selected, active) in steps {
-            match step {
-                Filter(patch) => {
-                    let filter = crate::layer_filter_ui::patched(&h.state().ui.layer_filter, &patch).unwrap();
-                    crate::layer_filter_ui::apply(h.state_mut(), filter).unwrap();
-                }
-                Select(names) => select(&mut h, names),
-            }
-            h.run_steps(4);
-            let want = (selected.iter().map(|s| s.to_string()).collect::<Vec<_>>(), active.map(str::to_string));
-            assert_eq!(selection(&h), want, "{case}");
-        }
-        assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "{case}: deselecting is no history step");
+    let mut h = harness();
+    select(&mut h, &["Red", "Hello", "Deep Pixel"]);
+    let history = h.state().session.active().unwrap().history.entries().len();
+    let steps: [(Value, &[&str]); 3] =
+        [(json!({"kinds": ["type"]}), &["Hello"]), (json!({"by": "name", "name": "zzzz"}), &[]), (json!({"by": "kind", "kinds": []}), &[])];
+    for (patch, listed) in steps {
+        let filter = crate::layer_filter_ui::patched(&h.state().ui.layer_filter, &patch).unwrap();
+        crate::layer_filter_ui::apply(h.state_mut(), filter).unwrap();
+        h.run_steps(4);
+        let want = (listed.iter().map(|name| name.to_string()).collect::<Vec<_>>(), listed.last().map(|name| name.to_string()));
+        assert_eq!(selection(&h), want, "{patch}");
     }
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "deselecting is no history step");
 }

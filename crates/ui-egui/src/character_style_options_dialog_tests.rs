@@ -180,10 +180,12 @@ fn abandoning_closes_the_dialog_and_its_preview() {
     options_dialog::open(h.state_mut(), style).unwrap();
     h.run_steps(SETTLE);
     set(&mut h, "attrs", json!({"size_pt": 44.0})).unwrap();
+    let active = h.state().session.active_index().unwrap();
+    assert!(color_picker::display_doc(h.state_mut(), active).is_some(), "the canvas shows the pending size");
     options_dialog::abandon(h.state_mut());
+    assert!(h.state().text_style_preview.is_none(), "its preview ends");
     h.run_steps(SETTLE);
     assert!(!is_open(&h) && !h.state().dialog_open(), "the dialog is closed");
-    assert!(h.state().text_style_preview.is_none(), "its preview ends");
     assert_eq!(state(&h, layer), before, "nothing was applied");
 }
 
