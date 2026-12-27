@@ -424,6 +424,9 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
                 v.push(Some((tl!("Export Contents…"), "layer.smartObjects.exportContents")));
                 v.push(Some((tl!("Convert to Linked…"), "layer.smartObjects.convertToLinked")));
                 v.push(Some((tl!("Convert to Layers"), "layer.smartObjects.convertToLayers")));
+                if !l.locks.all && crate::smart_ui::has_filters(l) {
+                    v.push(Some((tl!("Clear Smart Filters"), "layer.smartFilter.clearSmartFilters")));
+                }
                 mask_all_objects(&mut v, common);
                 v.push(Some(("Rasterize Layer", "layer.rasterize.smartObject")));
             }

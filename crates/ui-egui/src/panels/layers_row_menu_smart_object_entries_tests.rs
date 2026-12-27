@@ -47,6 +47,35 @@ fn embedded_smart_object_row_lists_the_measured_entries() {
 }
 
 #[test]
+fn clear_smart_filters_from_the_layer_row_keeps_the_object_and_undo_restores_the_stack() {
+    const CLEAR: &str = "layer.smartFilter.clearSmartFilters";
+    let (mut app, id) = setup();
+    let listed = |app: &PhotocraftApp| menu(app, id).into_iter().flatten().find(|(key, _)| key == CLEAR).map(|(_, enabled)| enabled);
+    let count = |app: &PhotocraftApp| {
+        let layer = app.session.active().unwrap().doc.layer(id).expect("the smart object stays");
+        let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { panic!("the layer stays smart") };
+        sm.smart_filters.len()
+    };
+    assert_eq!(listed(&app), None, "nothing to clear");
+    app.run("filter.blur.gaussianBlur", json!({"radius": 1})).unwrap();
+    app.run("filter.other.offset", json!({"horizontal": 2})).unwrap();
+    assert_eq!(count(&app), 2);
+    assert_eq!(listed(&app), Some(true));
+    let doc = app.session.active().unwrap().doc.id;
+    crate::smart_ui::pick(&mut app.smart_filter_picks, doc, (id.0, Some(0)));
+    let ctx = app.ctx().clone();
+    let pick = craft::layers::ui::panel::LayersEvent::menu(MenuTarget::new(Some(LayerRowKey::Layer(id))), CLEAR);
+    crate::panels::layers_events::apply_layers_events(&mut app, &ctx, vec![pick]);
+    assert_eq!(count(&app), 0);
+    assert_eq!(listed(&app), None);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(count(&app), 2, "one Undo brings both filters back");
+    assert!(crate::panels::listed_filter(&app).is_none(), "Delete must not follow an old filter index");
+    app.run("layer.setProps", json!({"layer": id.0, "locks": {"all": true}})).unwrap();
+    assert_eq!(listed(&app), None, "Lock All keeps the stack");
+}
+
+#[test]
 fn convert_to_smart_object_from_a_smart_object_row_nests_it() {
     let (mut app, id) = setup();
     let ctx = app.ctx().clone();
