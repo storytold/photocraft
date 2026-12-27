@@ -1925,6 +1925,8 @@ mod shape_stroke_width_alert_title_tests;
 #[cfg(test)]
 mod adjustment_brush_mode_discard_tests;
 #[cfg(test)]
+mod extrude_scripted_values_tests;
+#[cfg(test)]
 mod view_menu_no_document_tests;
 
 #[cfg(test)]
