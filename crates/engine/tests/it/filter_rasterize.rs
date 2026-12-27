@@ -165,6 +165,24 @@ fn a_locked_layer_is_refused_before_it_is_rasterized() {
     }
 }
 
+/// A document the Filter Gallery refuses is judged before anything is rasterized, and a locked
+/// layer there gets the document's reason, not the lock's.
+#[test]
+fn the_gallery_in_an_unsupported_document_rasterizes_nothing() {
+    for lock in [None, Some(json!({"pixels": true}))] {
+        let mut s = blob();
+        s.execute("image.mode.bits16", json!({})).unwrap();
+        if let Some(lock) = &lock {
+            s.execute("layer.lockLayers", lock.clone()).unwrap();
+        }
+        let before = s.journal.len();
+        let r = s.execute("filter.filterGallery", json!({"effects": [{"filter": "cutout"}], "rasterize": true}));
+        assert!(r.is_err_and(|e| e.to_string().contains("16-bit")), "{lock:?}");
+        assert!(active_is_shape(&s), "{lock:?} rasterized the shape");
+        assert_eq!(s.journal.len(), before, "{lock:?}");
+    }
+}
+
 #[test]
 fn a_catalogue_query_does_not_rasterize() {
     let mut s = blob();

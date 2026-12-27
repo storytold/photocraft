@@ -123,6 +123,11 @@ const OPENABLE: &[&str] = &[
     "nrw", "arw", "pef", "tx",
 ];
 
+/// `path` as an absolute path (as given when the working directory can't be told).
+pub(super) fn absolute_path(path: &str) -> String {
+    std::path::absolute(path).map_or_else(|_| path.to_string(), |a| a.to_string_lossy().into_owned())
+}
+
 pub(crate) fn file_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
@@ -296,6 +301,15 @@ pub fn is_template(path: &str) -> bool {
 /// The first "`base`-N" that isn't `taken`.
 pub fn untitled_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     (1..).map(|i| format!("{base}-{i}")).find(|n| !taken(n)).unwrap_or_default()
+}
+
+/// "`base`-N" with N one above the highest number of that form among the `open` names, or the next
+/// one above it that isn't `taken` (#28389). With no number left above it, the first free one.
+pub(super) fn name_after_highest<'a>(base: &str, open: impl Iterator<Item = &'a str>, taken: impl Fn(&str) -> bool) -> String {
+    let number = |name: &str| name.strip_prefix(base)?.strip_prefix('-')?.parse::<u64>().ok();
+    let highest = open.filter_map(number).max().unwrap_or(0);
+    let above = highest.checked_add(1).and_then(|next| (next..=u64::MAX).map(|i| format!("{base}-{i}")).find(|n| !taken(n)));
+    above.unwrap_or_else(|| untitled_name(base, taken))
 }
 
 /// The name a document opened from `path` gets when `path` is a template: the first "Untitled-N"
