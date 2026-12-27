@@ -345,6 +345,9 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             move_expand_group_on_click,
             move_show_layers_hover_bounds,
             transform,
+            content_aware_amount,
+            content_aware_protect,
+            content_aware_skin_tones,
             warp_guides
         ),
         Tool::RectMarquee | Tool::EllipseMarquee => {

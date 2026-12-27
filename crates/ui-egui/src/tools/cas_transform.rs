@@ -353,12 +353,27 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
     if let Some(on) = skin.value().copied() {
         next.protect_skin_tones = on;
     }
-    if next != o
-        && let Some(s) = app.ui.transform.as_mut()
-    {
-        s.content_aware = Some(next);
+    if next != o {
+        // The next session starts with what was left here, after Commit and after Cancel (#30921).
+        let remembered = &mut app.ui.tool_options;
+        if next.amount != o.amount {
+            remembered.content_aware_amount = next.amount;
+        }
+        if next.protect != o.protect {
+            remembered.content_aware_protect = next.protect.clone();
+        }
+        if next.protect_skin_tones != o.protect_skin_tones {
+            remembered.content_aware_skin_tones = next.protect_skin_tones;
+        }
+        if let Some(s) = app.ui.transform.as_mut() {
+            s.content_aware = Some(next);
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "cas_options_remembered_tests.rs"]
+mod cas_options_remembered_tests;
 
 #[cfg(test)]
 #[path = "cas_link_default_tests.rs"]
