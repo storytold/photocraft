@@ -155,3 +155,59 @@ fn an_end_drag_only_changes_the_length() {
         assert_eq!(line_end_dragged(&live, true, [f64::NAN, 400.0], false), None);
     }
 }
+
+/// #33981: a side handle's drag of the line 400,300 to 600,400. The first case is the reference application's measured
+/// one; the others follow its rule that the opposite side stays.
+#[test]
+fn a_side_drag_only_changes_the_thickness() {
+    let (from, to) = ([400.0, 300.0], [600.0, 400.0]);
+    let plain = LiveShape::Line { from, to, weight: 20.0 };
+    let arrow = LiveShape::ArrowLine { from, to, weight: 20.0, start: false, end: true, width: 60.0, length: 40.0, concavity: 0.0 };
+    // An arrowhead far narrower than its line, whose width stops on its own.
+    let narrow = LiveShape::ArrowLine { from, to, weight: 20.0, start: false, end: true, width: 1.0, length: 40.0, concavity: 0.0 };
+    // Across the line, to its right.
+    let n = [-1.0 / 5f64.sqrt(), 2.0 / 5f64.sqrt()];
+    let off = |by: f64| [500.0 + n[0] * by, 350.0 + n[1] * by];
+    let size = |l: &LiveShape| match *l {
+        LiveShape::Line { from, to, weight } => (from, to, weight, 0.0, 0.0),
+        LiveShape::ArrowLine { from, to, weight, width, length, .. } => (from, to, weight, width, length),
+        _ => panic!("a line, not {l:?}"),
+    };
+    // The pointer of the measured drag went from 487,377 to 473,404, and the handle with it.
+    let handle = line_sides(&arrow).unwrap()[1];
+    for (live, right, at, alt, weight, width, moved) in [
+        (&arrow, true, [handle[0] - 14.0, handle[1] + 27.0], false, 30.14, 90.41, 15.2),
+        (&plain, true, off(25.0), false, 35.0, 0.0, 7.5),
+        (&plain, false, off(-25.0), false, 35.0, 0.0, -7.5),
+        (&plain, false, off(-25.0), true, 50.0, 0.0, 0.0),
+        // Past the side that stays the line lies on the other side of it; just short of it, the line is as thin as it gets.
+        (&plain, true, off(-40.0), false, 30.0, 0.0, -25.0),
+        (&plain, true, off(-9.99), false, 0.1, 0.0, -9.95),
+        (&arrow, true, off(-29.99), false, 0.1, 0.1, -29.95),
+        (&narrow, true, off(-9.0), false, 1.0, 0.1, -9.5),
+    ] {
+        let (got, recorded) = line_side_dragged(live, right, at, alt).expect("the side moves");
+        let factor = recorded["factor"].as_f64().unwrap().abs();
+        let thickness = |l| line_frame_size(l).unwrap().1;
+        assert!((thickness(&got) - thickness(live) * factor).abs() < 1e-6, "the recorded factor is the one shown: {recorded} {got:?}");
+        let (a, b, w, head, length) = size(&got);
+        let near = |g: f64, w: f64| (g - w).abs() < 0.03;
+        assert!(near(w, weight) && near(head, width) && length == size(live).4, "{got:?}, expected {weight} {width}");
+        let ends = [(a, from), (b, to)];
+        assert!(ends.iter().all(|(g, o)| near(g[0], o[0] + n[0] * moved) && near(g[1], o[1] + n[1] * moved)), "{got:?}, moved {moved}");
+    }
+    // Exactly onto the axis with Alt, or onto the opposite side without, neither side went past it.
+    let level = LiveShape::Line { from: [0.0, 0.0], to: [100.0, 0.0], weight: 20.0 };
+    for (line, centre, n) in [(&level, [50.0, 0.0], [0.0, 1.0]), (&plain, [500.0, 350.0], n)] {
+        for (right, side) in [(true, 1.0), (false, -1.0)] {
+            for (alt, across) in [(true, 0.0), (false, -10.0 * side)] {
+                let at = [centre[0] + n[0] * across, centre[1] + n[1] * across];
+                let factor = line_side_dragged(line, right, at, alt).unwrap().1["factor"].as_f64().unwrap();
+                assert!(factor > 0.0, "{line:?}, right: {right}, alt: {alt}: {factor}");
+            }
+        }
+    }
+    assert_eq!(line_side_dragged(&plain, true, off(10.0), false), None, "no movement is no edit");
+    assert_eq!(line_side_dragged(&plain, true, [f64::NAN, 0.0], false), None);
+    assert_eq!(line_side_dragged(&LiveShape::Line { from, to, weight: 0.0 }, true, off(5.0), false), None, "nothing to scale");
+}
