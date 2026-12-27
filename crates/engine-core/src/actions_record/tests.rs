@@ -474,6 +474,7 @@ fn a_recorded_edit_of_several_artboards_finds_them_by_name_on_another_document()
 
     s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
     new_layer(&mut s, "Unrelated");
+    new_layer(&mut s, "Another");
     let ids = [board(&mut s, "Left", 0), board(&mut s, "Right", 40)];
     new_layer(&mut s, "Left");
     let played = s.execute("actions.play", json!({"action": "Size boards"})).unwrap();
@@ -506,7 +507,8 @@ fn a_recorded_edit_of_artboards_that_share_a_name_finds_the_same_ones_on_another
     // The same layers in the same order, so an id would find a board too, but the boards have other names.
     s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
     boards(&mut s, ["Other", "Other", "Other"]);
-    let _ = s.execute("actions.play", json!({"action": "Size cards"}));
+    let played = s.execute("actions.play", json!({"action": "Size cards"}));
+    assert!(!played.is_ok_and(|p| p.get("failed").is_none()), "the step is refused");
     assert_eq!(widths(&s), [20, 20, 20], "no board of that name is there");
 
     s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();

@@ -832,7 +832,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(_) => return Err(bad(cmd, "`historyName` must be \"Move\" or null")),
     };
-    if p.get("layers").is_some() {
+    if p.get("layers").is_some_and(|v| !v.is_null()) {
         return set_several(s, p);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -896,14 +896,16 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layer.artboard.set";
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut ids: Vec<LayerId> = Vec::new();
-    let not_a_list = || bad(cmd, "`layers` must be an array of layer ids or names");
+    let not_a_list = || bad(cmd, "`layers` must be an array of layer ids, names or {\"name\", \"occurrence\"}");
     for v in p.get("layers").and_then(Value::as_array).ok_or_else(not_a_list)? {
         let id = match v {
             Value::String(name) => artboard_named(&d.doc, name).ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\"")))?,
             Value::Object(o) if o.len() == 2 => {
                 let (name, nth) = o.get("name").and_then(Value::as_str).zip(o.get("occurrence").and_then(Value::as_u64)).ok_or_else(not_a_list)?;
                 let mut same = d.doc.walk().into_iter().map(|(_, _, l)| l).filter(|l| l.artboard().is_some() && l.name == name);
-                same.nth(usize::try_from(nth).unwrap_or(usize::MAX)).map(|l| l.id).ok_or_else(|| bad(cmd, format!("no artboard {nth} named \"{name}\"")))?
+                same.nth(usize::try_from(nth).unwrap_or(usize::MAX))
+                    .map(|l| l.id)
+                    .ok_or_else(|| bad(cmd, format!("no artboard named \"{name}\" with occurrence {nth}")))?
             }
             _ => LayerId(v.as_u64().ok_or_else(not_a_list)?),
         };
@@ -939,7 +941,7 @@ fn set_several(s: &mut Session, p: &Value) -> Result<Value> {
     let (width, height) = (side("width")?, side("height")?);
     let resize = width.is_some() || height.is_some();
     if background.is_none() && !resize {
-        return Err(bad(cmd, "`layers` needs a `width`, `height` or `background`"));
+        return Err(bad(cmd, "`layers` needs a `width`, `height`, `background` or `color`"));
     }
     let mut rects = Vec::with_capacity(ids.len());
     for id in &ids {
