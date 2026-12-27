@@ -1346,7 +1346,18 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
             }
         }
     };
-    windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
+    windows
+        .saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads))
+        .saturating_add(stagger_bytes(params, bounds, threads))
+        .max(relight::prepared_bytes(params, area, bounds, channels as u64))
+}
+
+/// What Wind's Stagger holds beyond the float windows: each active worker's brightness and
+/// source-order buffers, one entry per column of the whole bounds (`stylize2::stagger::rows`).
+fn stagger_bytes(params: &FilterParams, bounds: Rect, threads: u64) -> u64 {
+    let FilterParams::Wind { method: WindMethod::Stagger, .. } = params else { return 0 };
+    let entry = (std::mem::size_of::<i64>() + std::mem::size_of::<usize>()) as u64;
+    u64::from(bounds.width()).saturating_mul(entry).saturating_mul(threads)
 }
 
 /// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur

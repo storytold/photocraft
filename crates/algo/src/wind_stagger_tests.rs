@@ -85,3 +85,21 @@ fn stagger_turns_a_row_by_the_dark_run_after_a_drop() {
         }
     }
 }
+
+/// Stagger admits each active worker's two bounds-wide row buffers beside the float windows.
+#[test]
+fn stagger_admission_counts_each_workers_row_buffers() {
+    let stagger = FilterParams::Wind { method: WindMethod::Stagger, from_right: false, seed: 1 };
+    let wind = FilterParams::Wind { method: WindMethod::Wind, from_right: false, seed: 1 };
+    let entry = (std::mem::size_of::<i64>() + std::mem::size_of::<usize>()) as u64;
+    let narrow = Rect::new(0, 0, 64, 1);
+    assert_eq!(stagger_bytes(&stagger, narrow, 1), 64 * entry);
+    assert_eq!(stagger_bytes(&stagger, narrow, 8), 8 * 64 * entry);
+    assert_eq!(stagger_bytes(&wind, narrow, 8), 0);
+    // A very wide, one-row frame holds one tile row of work per worker, far above its float windows.
+    let wide = Rect::new(0, 0, 300_000, 1);
+    let tiles = u64::from(wide.width()).div_ceil(auto_tile(&stagger, wide).max(1) as u64);
+    let workers = (rayon::current_num_threads().max(1) as u64).min(tiles);
+    // The shared source (one float per column) and the row buffers of every active worker.
+    assert!(working_bytes(&stagger, wide, wide, 1) >= 300_000 * 4 + 300_000 * entry * workers);
+}
