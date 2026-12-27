@@ -640,6 +640,29 @@ fn arrange_does_not_nest_groups_past_the_limit() {
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.max_group_depth(), photocraft_doc::MAX_GROUP_DEPTH);
     assert_eq!(doc.layers.last().map(|l| l.id.0), g.as_u64());
+
+    // A selected block passes it too when its deepest layer would nest too deep, though the leading one fits.
+    let mut s = session_with_doc();
+    let g = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().map(photocraft_doc::LayerId).unwrap();
+    s.execute("layer.setExpanded", json!({"layer": g.0, "expanded": true})).unwrap();
+    let block = s
+        .edit("Nest", |doc, _| {
+            let lead = doc.insert_above(None, photocraft_doc::Layer::raster("Lead", doc.pixel_format()));
+            let leaf = photocraft_doc::Layer::raster("Leaf", doc.pixel_format());
+            let nested = (0..photocraft_doc::MAX_GROUP_DEPTH).fold(leaf, |l, _| photocraft_doc::Layer::group("N", vec![l]));
+            Ok(vec![lead, doc.insert_above(None, nested)])
+        })
+        .unwrap();
+    crate::layer_multi_cmds::set_selection(&mut s, block.clone(), block.last().copied(), None).unwrap();
+    let top_three = |s: &Session| s.active().unwrap().doc.layers.iter().rev().take(3).rev().map(|l| l.id).collect::<Vec<_>>();
+    let (stack, states) = (top_three(&s), s.active().unwrap().history.past_len());
+    assert_eq!(stack, [g, block[0], block[1]]);
+    assert!(!crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})));
+    s.execute("layer.arrange.sendBackward", json!({})).unwrap();
+    assert_eq!(top_three(&s), [block[0], block[1], g], "the block passes the open group");
+    assert_eq!(s.active().unwrap().history.past_len(), states + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(top_three(&s), stack, "one Undo takes it back");
 }
 
 #[test]
