@@ -81,8 +81,9 @@ pub(super) fn same_physical(a: &FileMark, b: &FileMark) -> Option<bool> {
 /// A sidecar that goes to the trash with its raw, as it was before anything moved.
 pub(super) struct OwnSidecar {
     pub(super) path: String,
-    /// Which file it was and what it held; `None` when it is not a plain file that the system can tell from another.
-    was: Option<photocraft_io::OpenedFile>,
+    /// Which file it was and what it held, or why it stays: it is not a plain file that the system can tell from another,
+    /// or larger than a sidecar can be.
+    was: Result<photocraft_io::OpenedFile, String>,
     /// The files beside the raw whose names differ from its own in letter case only.
     twins: std::sync::Arc<Vec<String>>,
 }
@@ -94,8 +95,17 @@ pub(super) struct OwnSidecar {
 pub(super) fn own_sidecars(path: &str) -> Result<Vec<OwnSidecar>, String> {
     let owned = photocraft_io::xmp_sidecar::owned(path).map_err(|e| e.to_string())?;
     let twins = std::sync::Arc::new(photocraft_io::xmp_sidecar::twins(path).map_err(|e| e.to_string())?);
+    // The window waits while they are read: no more is read than a sidecar may hold.
+    let max = photocraft_io::camera_raw_xmp::MAX_XMP_BYTES as u64;
     let seen = |path: String| {
-        let was = file_mark(&path).and_then(|mark| photocraft_io::OpenedFile::at(std::path::Path::new(&path)).filter(|was| was.identity == mark));
+        let was = match file_mark(&path) {
+            Some(mark) if mark.len > max => Err(tl!("not a readable file of a supported size")),
+            Some(mark) => {
+                photocraft_io::OpenedFile::at_most(std::path::Path::new(&path), max).filter(|was| was.identity == mark).ok_or(tl!("it is not a plain file"))
+            }
+            None => Err(tl!("it is not a plain file")),
+        }
+        .map_err(str::to_string);
         OwnSidecar { path, was, twins: twins.clone() }
     };
     Ok(owned.into_iter().map(seen).collect())
@@ -111,7 +121,7 @@ pub(super) fn own_sidecars(_: &str) -> Result<Vec<OwnSidecar>, String> {
 /// not. Asked right before the move, which goes by the name: a sidecar replaced after this check would be moved.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn follows(path: &str, sidecar: &OwnSidecar) -> Result<(), String> {
-    let Some(was) = &sidecar.was else { return Err(tl!("it is not a plain file").to_string()) };
+    let was = sidecar.was.as_ref().map_err(String::clone)?;
     let left = photocraft_io::xmp_sidecar::left_behind(path, &sidecar.twins).map_err(|e| e.to_string())?;
     if !left.contains(&sidecar.path) {
         return Err(tl!("it may be another photo's now").to_string());
@@ -124,7 +134,7 @@ pub(super) fn follows(path: &str, sidecar: &OwnSidecar) -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 pub(super) fn follows(_: &str, sidecar: &OwnSidecar) -> Result<(), String> {
-    Err(if sidecar.was.is_none() { "it is not a plain file" } else { "it can't be checked here" }.to_string())
+    Err(sidecar.was.as_ref().err().map_or("it can't be checked here", String::as_str).to_string())
 }
 
 /// A write that was started and could not be verified: what the file would hold, and what would then have been saved.

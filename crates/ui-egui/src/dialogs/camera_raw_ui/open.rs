@@ -811,8 +811,8 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, ctx: &egui::Context, layer: La
 const MAX_RAW_REREAD_BYTES: u64 = 2 << 30;
 
 /// The bytes of the regular file at `path`, at most [`MAX_RAW_REREAD_BYTES`]: the opened handle
-/// must be a regular file, so a pathname swapped for a never-ending device is refused, and reading
-/// stops one byte past the cap.
+/// must be a regular file, so a pathname swapped for a pipe or a never-ending device is refused without
+/// waiting for it, and reading stops one byte past the cap.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_raw_file(path: &str) -> std::io::Result<Vec<u8>> {
     read_raw_handle(&std::fs::File::open(path)?)

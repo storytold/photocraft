@@ -272,7 +272,7 @@ fn a_raw_already_trashed_is_not_retried_when_another_stays_open() {
 
         let result = done(&mut app, &ctx);
         let moved = "Moved IMG_0100.cr2 to the trash";
-        assert!(matches!(&result, Err(e) if e.contains(moved)), "{result:?}");
+        assert!(matches!(&result, Err(e) if e.contains(moved) && e.contains("Kept IMG_0101.cr2")), "{result:?}");
         for _ in 0..3 {
             frame(&mut app);
         }
@@ -642,6 +642,13 @@ fn bytes_opened_in_the_background_are_the_file_they_were_read_from() {
         let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("read-bytes-{case}-{marked}"), None);
         let ctx = app.ctx().clone();
         let moved = recording_trash(&mut app);
+        let (sink, sidecars) = (moved.clone(), written.clone());
+        app.services.trash = Some(Box::new(move |path: &str| {
+            let rating = sidecars.lock().unwrap().first().map(|(_, bytes)| marks_of(bytes).rating);
+            assert_eq!(rating, Some(3), "the rating is saved before the photo is moved");
+            sink.lock().unwrap().push(path.to_string());
+            Ok(())
+        }));
         let (bytes, file) = photocraft_io::OpenedFile::read(std::path::Path::new(&raw_path)).unwrap();
         let file = file.filter(|_| case != "unknown");
         assert!(file.is_some() || case == "unknown");
@@ -660,7 +667,7 @@ fn bytes_opened_in_the_background_are_the_file_they_were_read_from() {
         let result = done(&mut app, &ctx);
         if case == "same" {
             result.unwrap();
-            assert!(marked || written.lock().unwrap().len() == 1, "its rating is saved while it stays");
+            assert_eq!(written.lock().unwrap().len(), 1, "its rating is saved, marked: {marked}");
             assert_eq!(moved.lock().unwrap().first(), marked.then_some(&raw_path));
         } else {
             assert!(result.is_err() && app.raw.is_some(), "{case}, marked: {marked}: {result:?}");
@@ -728,6 +735,34 @@ fn no_sidecar_is_written_beside_a_file_that_replaced_an_unmarked_one() {
     assert!(app.ui.notices.iter().any(|n| n.title.contains("the file has changed since it was opened")));
     assert!(written.lock().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sidecar that already holds what Done would write is no reason to close a changed photo whose file is another one
+/// now: the changes are not that photograph's. One nobody changed is not looked at.
+#[test]
+fn a_matching_sidecar_beside_a_replaced_file_does_not_close_a_changed_photo() {
+    for changed in [true, false] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("replaced-matching-{changed}"), None);
+        let ctx = app.ctx().clone();
+        let sidecar = sidecar::sidecar_path(&raw_path);
+        if !changed {
+            std::fs::write(&sidecar, own_sidecar(20.0, 3, None)).unwrap();
+        }
+        open_read(&mut app, &raw_path, &dng);
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        if changed {
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3, "contrast": 20}}})).unwrap().unwrap();
+            std::fs::write(&sidecar, own_sidecar(20.0, 3, None)).unwrap();
+        }
+        let put = dir.join("other.tmp");
+        std::fs::write(&put, b"another photograph").unwrap();
+        std::fs::rename(&put, &raw_path).unwrap();
+        let result = done(&mut app, &ctx);
+        assert_eq!((result.is_err(), app.raw.is_some()), (changed, changed), "{result:?}");
+        assert_eq!(app.ui.notices.iter().any(|n| n.title.contains("the file has changed since it was opened")), changed);
+        assert!(written.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Writes other bytes of the same length into the file at `path` and puts its modification time back.

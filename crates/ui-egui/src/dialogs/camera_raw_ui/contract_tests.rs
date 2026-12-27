@@ -1992,6 +1992,25 @@ fn a_marked_raw_takes_its_own_sidecars_to_the_trash_and_never_a_shared_one() {
     }
 }
 
+/// A file with the sidecar's name that is larger than any sidecar is not read, which would keep the window waiting, and
+/// stays where it is: the photo goes alone, and the user is told.
+#[test]
+fn a_file_too_large_for_a_sidecar_does_not_follow_the_raw_to_the_trash() {
+    let mut shoot = Shoot::new("large-sidecar", "nef", &[Seed::Ours, Seed::Ours]);
+    let moved = moving_trash(&mut shoot);
+    let large = format!("{}.xmp", shoot.raws[0]);
+    // Sparse: one byte past the limit, never stored or read.
+    std::fs::File::create(&large).unwrap().set_len(photocraft_io::camera_raw_xmp::MAX_XMP_BYTES as u64 + 1).unwrap();
+    shoot.ui(json!({"set": {"show": 0}}));
+    shoot.ui(json!({"set": {"markedForDeletion": true}}));
+    shoot.done().unwrap();
+    land(&mut shoot);
+    let own = shoot.dir.join("IMG_0000.xmp").to_string_lossy().into_owned();
+    assert_eq!(calls(&moved), [shoot.raws[0].clone(), own].into_iter().collect::<BTreeSet<String>>());
+    assert!(std::path::Path::new(&large).is_file());
+    assert!(shoot.app.ui.status.contains("not a readable file of a supported size"), "{}", shoot.app.ui.status);
+}
+
 /// Two marked raws of one name leave the sidecar they share, whichever goes first; and a sidecar that does not
 /// follow its raw is told of, with the raw moved.
 #[test]
