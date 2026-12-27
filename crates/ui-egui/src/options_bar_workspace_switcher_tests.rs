@@ -181,7 +181,7 @@ fn saved_workspaces_come_first_by_name() {
     open_menu(&mut h);
     let rows = menu_rows(&h);
     let names = names(&rows);
-    assert_eq!(names.get(..3), Some(["My Layout", "zeta", "Essentials"].as_slice()), "above the built-in ones: {names:?}");
+    assert_eq!(names.get(..3), Some(["My Layout", "zeta", "Core Tools"].as_slice()), "above the built-in ones: {names:?}");
     assert!(rows.iter().any(|(n, on, _)| n == "My Layout" && *on), "a new workspace is current");
 }
 
