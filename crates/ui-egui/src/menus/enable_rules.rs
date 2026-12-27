@@ -163,7 +163,8 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         "layer.rasterize.shape" | "layer.rasterize.rasterizeShape" => !matches!(c, LayerContent::Shape(_)),
         "layer.rasterize.fillContent" => !matches!(c, LayerContent::Fill(_)),
         "layer.rasterize.smartObject" => !matches!(c, LayerContent::Smart(_)),
-        "layer.rasterize.vectorMask" => l.vector_mask.is_none(),
+        // Vector Mask › Enable and Link are greyed with their labels (`items::name_vector_mask_rows`), Delete here (#30654).
+        "layer.rasterize.vectorMask" | "layer.vectorMask.delete" => l.vector_mask.is_none(),
         // What the command converts: type, shape, fill, Smart Object and generative layers, and
         // vector masks ("all vector data"). Effects stay live: Rasterize › Layer Style bakes them.
         "layer.rasterize.layer" => {
@@ -449,6 +450,17 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
+    // The two fit rows take no params, so a request that passes some is refused as the bare one is (#32389).
+    if matches!(id, "view.fitLayersOnScreen" | "view.fitArtboardOnScreen") && !crate::menus::is_enabled(app, id) {
+        return Some(
+            if id == "view.fitLayersOnScreen" {
+                tl!("Fit Layer(s) on Screen needs a selected layer.")
+            } else {
+                tl!("Fit Artboard on Screen needs a selected artboard or a selected layer inside one.")
+            }
+            .into(),
+        );
+    }
     if hidden_layer_refuses(app, id, params) {
         return Some(tl!("This command is unavailable because the target layer is hidden.").into());
     }
@@ -544,6 +556,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // Layer Style › Copy Layer Style, Create Layer and Global Light… need a single selected layer: the first two would
     // act on the active one only (#30520). The commands themselves still take a named layer.
     if matches!(id, "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.createLayer" | "layer.layerStyle.globalLight") && st.selected_layers().len() > 1 {
+        return true;
+    }
+    // An adjustment layer on its own has nothing to export (#30550). With several layers selected the entry stays.
+    if id == "layer.quickExportAsPng" && st.selected_layers().len() == 1 && active.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_))) {
         return true;
     }
     // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
@@ -1041,6 +1057,10 @@ mod quick_mask_menus_greyed_tests;
 mod quick_mask_select_menu_tests;
 
 #[cfg(test)]
+#[path = "quick_export_adjustment_tests.rs"]
+mod quick_export_adjustment_tests;
+
+#[cfg(test)]
 #[path = "layer_style_multi_select_tests.rs"]
 mod layer_style_multi_select_tests;
 
@@ -1071,6 +1091,10 @@ mod several_layers_distort_greyed_tests;
 #[cfg(test)]
 #[path = "../vector_mask_add_enabled_tests.rs"]
 mod vector_mask_add_enabled_tests;
+
+#[cfg(test)]
+#[path = "../vector_mask_delete_enabled_tests.rs"]
+mod vector_mask_delete_enabled_tests;
 
 #[cfg(test)]
 #[path = "transform_hidden_layer_enabled_tests.rs"]

@@ -68,6 +68,8 @@ pub enum TaskBarContext {
     None,
     /// Free Transform's bar for one transform session.
     Transform { doc: u64, session: u64 },
+    /// The bar of the box Transform On Drop puts on a dropped patch: each drop's box is a new context (#33101).
+    DroppedPatch { doc: u64, session: u64 },
     /// The Crop tool's bar for one crop frame: `frame` counts the frames applied or discarded so far.
     Crop { doc: u64, frame: u64 },
     /// The Frame tool's bar for one frame layer.
@@ -558,6 +560,10 @@ pub struct UiState {
     /// The guide a Move-tool click selected (`guide_select`): drawn blue, Delete removes it.
     #[serde(default)]
     pub selected_guide: Option<crate::guide_select::SelectedGuide>,
+    /// What a Path Selection click on another layer's shape (Select: Active Layers) left active with its path not
+    /// selected (#27735); read it through `vector_ui::shape_path_unselected`.
+    #[serde(skip)]
+    pub(crate) unselected_shape_path: Option<crate::direct_select::Owner>,
     /// The brush is a per-tool option (the Brush, the Eraser and every retouching tool each keep
     /// their own size, hardness, tip and dynamics, as in Photoshop): the tool whose brush the
     /// session brush holds, and the other tools' saved brushes.
@@ -611,10 +617,10 @@ pub struct UiState {
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
-    /// What a Path Selection click on another layer's shape (Select: Active Layers) left active with its path not
-    /// selected (#27735); read it through `vector_ui::shape_path_unselected`.
+    /// What a shape tool's last drag in Path mode left: the document, its Work Path and the first subpath the drag
+    /// added. ⌫ / Delete removes the drawn shape while the Work Path is still that one (#33236).
     #[serde(skip)]
-    pub(crate) unselected_shape_path: Option<crate::direct_select::Owner>,
+    pub(crate) drawn_work_path: Option<(u64, photocraft_doc::Path, usize)>,
     /// The document and shape layer whose path Escape put away with Add Anchor Point (#33102): see
     /// [`crate::direct_select::escape_put_away_shape`].
     #[serde(skip)]
@@ -889,6 +895,7 @@ impl Default for UiState {
             color_hud_hue: 0.0,
             canvas_tool_menu: None,
             selected_guide: None,
+            unselected_shape_path: None,
             brush_tool: Tool::Brush,
             tool_brushes: Vec::new(),
             brush_reset_pattern: None,
@@ -932,7 +939,7 @@ impl Default for UiState {
             selected_path: None,
             selected_path_saved: false,
             hidden_work_path: None,
-            unselected_shape_path: None,
+            drawn_work_path: None,
             put_away_shape: None,
             freeform_enter_ready: None,
             panels: Panels::default(),

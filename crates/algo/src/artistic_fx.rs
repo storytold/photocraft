@@ -417,13 +417,27 @@ fn voronoi(x: f32, y: f32, cell: f32, seed: u32) -> (f32, f32, (f32, f32)) {
     (d1, d2, p1)
 }
 
-/// Brightens highlights (Film Grain / Smudge Stick "Highlight Area" and "Intensity").
-fn highlights(p: Px, l: f32, area: f32, intensity: f32) -> Px {
-    if area <= 0.0 {
-        return p;
-    }
-    let m = smoothstep(1.0 - area / 20.0 * 0.75, 1.02, l) * (1.0 - intensity / 10.0 * 0.6);
-    map(p, |v| v + (1.0 - v) * m)
+/// The strongest channel.
+fn brightness(p: &Px) -> f32 {
+    p[0].max(p[1]).max(p[2])
+}
+
+/// `p` with `to` as its strongest channel and the proportions between the channels kept. Black has none and turns gray.
+fn with_brightness(p: Px, to: f32) -> Px {
+    let from = brightness(&p);
+    if from > 0.0 { map(p, |v| v / from * to) } else { grey(to) }
+}
+
+/// Lifts the light tones of `p`. `before` is its brightness without Film Grain's grain or the darker tones of Smudge Stick.
+/// Highlight Area 0 to 20 moves the start of the lift from 201 down to 0 and the tone lifted all the way to white from 255
+/// down to 145, both measured (#28520). Intensity is how much of the lift is added.
+fn highlights(p: Px, before: f32, area: f32, intensity: f32) -> Px {
+    let area = area / 20.0;
+    let (start, full) = (0.787 * (1.0 - area), 1.0 - 0.432 * area);
+    let lift = clamp01((before - start) / (full - start)) * intensity / 10.0;
+    let own = brightness(&p);
+    // Brighter than white, as in a 32-bit picture, there is nothing left to lift.
+    with_brightness(p, own.max(clamp01(own + lift)))
 }
 
 /// Pixels an effect reads around an output pixel.
@@ -738,9 +752,10 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             let (area, inten) = (g("highlightArea"), g("intensity"));
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = lum(&win.c[i]);
-                let n = (hash01(x, y, 0, 31) - 0.5) * grain * 0.5 * (0.3 + 2.8 * l * (1.0 - l));
-                win.c[i] = highlights(map(win.c[i], |v| v + n), l, area, inten);
+                // Grain 20 leaves only noise, and at 4 a fifth of every tone is noise, as strong on black as on gray (#28464).
+                let v = brightness(&win.c[i]);
+                let grainy = with_brightness(win.c[i], v + (hash01(x, y, 0, 31) - v) * grain);
+                win.c[i] = highlights(grainy, v, area, inten);
             }
         }
         F::NeonGlow => {
@@ -836,9 +851,8 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             line_blur3(&mut win.c, w, h, (1, 1), (g("strokeLength") * 1.5) as usize);
             let (area, inten) = (g("highlightArea"), g("intensity"));
             for p in &mut win.c {
-                let l = lum(p);
-                let q = map(*p, |v| v * (0.7 + 0.3 * l));
-                *p = highlights(q, l, area, inten);
+                // All tones get darker by the same share, white too (#28520).
+                *p = highlights(map(*p, |v| v * 0.8275), brightness(p), area, inten);
             }
         }
         F::Sponge => {
@@ -1004,7 +1018,8 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
 /// Ocean Ripple's noise amplitude and its drift, in pixels per axis. Both grow much faster than
 /// Ripple Magnitude: low values only bend the picture, high values tear it apart.
 fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
-    (0.9 * magnitude + magnitude.powi(4) / 3200.0, magnitude * magnitude / 32.0)
+    let amplitude = 1.8 * magnitude / (1.0 + 0.1 * magnitude) + magnitude.powi(4) / 2400.0;
+    (amplitude, magnitude.powi(3) / 400.0)
 }
 
 /// Distort filters.
@@ -1047,13 +1062,21 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
         F::OceanRipple => {
             let s = 2.0 + g("rippleSize") * 1.2;
             // Reading from below and to the right moves the content up and to the left.
-            let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
+            let magnitude = g("rippleMagnitude");
+            let (amplitude, drift) = ocean_ripple_shift(magnitude);
+            // At high magnitudes the measured peaks grow faster than the mean.
+            // Attenuate intermediate noise values while retaining the halo bound.
+            let attenuation = 0.3 * (magnitude / 20.0).powi(3);
+            let shift = |noise: f32| {
+                let v = (noise - 0.5) * 2.0;
+                v * (1.0 - attenuation * (1.0 - v.abs())) * amplitude + drift
+            };
             let src = Win { r: win.r, w, h, c: win.c.clone() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 / s, y as f32 / s);
-                let dx = (vnoise(fx, fy, 111) - 0.5) * 2.0 * amplitude + drift;
-                let dy = (vnoise(fx, fy, 112) - 0.5) * 2.0 * amplitude + drift;
+                let dx = shift(vnoise(fx, fy, 111));
+                let dy = shift(vnoise(fx, fy, 112));
                 win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
             }
         }
