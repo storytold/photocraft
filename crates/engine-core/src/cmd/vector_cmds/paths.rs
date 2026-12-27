@@ -531,10 +531,21 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
                 None => Ok(default),
             }
         };
+        // A translation is a distance on the path's own plane, which work and saved paths let reach f32's
+        // range: scaling a far-off path about its centre needs a shift beyond 1000000 (#34025).
+        let translation = |key: &str| -> Result<f64> {
+            match p.get(key) {
+                Some(value) => value
+                    .as_f64()
+                    .filter(|n| n.is_finite() && n.abs() <= f64::from(f32::MAX))
+                    .ok_or_else(|| bad(CMD, format!("`{key}` must be a finite number representable as f32"))),
+                None => Ok(0.0),
+            }
+        };
         if !["translateX", "translateY", "scaleX", "scaleY", "angle"].iter().any(|key| p.get(*key).is_some()) {
             return Err(bad(CMD, "pass `matrix`, `quad`, a warp (`style`, `mesh` or `warp`) or translate/scale/angle parameters"));
         }
-        let (tx, ty) = (number("translateX", 0.0)?, number("translateY", 0.0)?);
+        let (tx, ty) = (translation("translateX")?, translation("translateY")?);
         let (sx, sy) = (number("scaleX", 1.0)?, number("scaleY", 1.0)?);
         let angle = number("angle", 0.0)?;
         // An explicit `layer` parameter determines both the transformed path and its pivot (#3062);

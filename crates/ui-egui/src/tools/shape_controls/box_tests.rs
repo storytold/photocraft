@@ -309,6 +309,35 @@ fn a_line_end_drag_keeps_the_line_live_and_its_weight() {
     assert!(from == [100.0, 100.0] && to[0] == 100.0 && to[1] > 200.0, "{from:?} {to:?}");
 }
 
+/// #34025: the rounding a file leaves is allowed per axis, so a long thin ellipse with one anchor moved along its
+/// short side by less than the long side's allowance (1 px at 10000 px) has no box, and the same ellipse as it was does.
+#[test]
+fn the_work_path_ellipse_tolerance_follows_each_axis() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.ui.tool = Tool::EllipseShape;
+    app.ui.tool_options.shape_mode = craft::draw::ui::VectorMode::Path;
+    let ellipse = super::shapes::ellipse(0.0, 0.0, 10000.0, 100.0);
+    let knots = &ellipse.subpaths[0].knots;
+    let right = (0..knots.len()).max_by(|a, b| knots[*a].anchor.x.total_cmp(&knots[*b].anchor.x)).unwrap();
+    // The work path with the right-most anchor moved `dy` along the short side, its handles where they were.
+    let set = |app: &mut PhotocraftApp, dy: f64| {
+        let knots: Vec<_> = knots
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let lift = if i == right { dy } else { 0.0 };
+                json!({"anchor": [k.anchor.x, k.anchor.y + lift], "in": [k.in_ctrl.x, k.in_ctrl.y], "out": [k.out_ctrl.x, k.out_ctrl.y]})
+            })
+            .collect();
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+    };
+    set(&mut app, 0.0);
+    assert!(super::work_ellipse(&app).is_some(), "the ellipse as drawn has a box");
+    set(&mut app, 0.9);
+    assert!(super::work_ellipse(&app).is_none(), "an anchor moved 0.9 along the short side is an edited ellipse");
+}
+
 /// #34025: the measured drags with the Ellipse tool in Path mode. The box goes round the ellipse drawn last.
 #[test]
 fn the_ellipse_just_drawn_on_the_work_path_has_a_box() {

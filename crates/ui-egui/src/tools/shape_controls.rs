@@ -294,9 +294,9 @@ fn work_ellipse(app: &PhotocraftApp) -> Option<(usize, [f64; 4])> {
     let [x, y, w, h] = normal_rect([x0, y0, x1 - x0, y1 - y0])?;
     let ellipse = shapes::ellipse(x, y, w, h);
     let knots = &ellipse.subpaths.first()?.knots;
-    // A file rounds the points of a path, and a resize scales that error with the ellipse.
-    let reach = (w.max(h) * 1e-4).max(0.01);
-    let near = |a: photocraft_geom::Point, b: photocraft_geom::Point| (a.x - b.x).abs() < reach && (a.y - b.y).abs() < reach;
+    // A file rounds the points of a path, and a resize scales that error with the ellipse, each axis with its own size.
+    let (reach_x, reach_y) = ((w * 1e-4).max(0.01), (h * 1e-4).max(0.01));
+    let near = |a: photocraft_geom::Point, b: photocraft_geom::Point| (a.x - b.x).abs() < reach_x && (a.y - b.y).abs() < reach_y;
     let same = sub.closed
         && sub.knots.len() == knots.len()
         && sub.knots.iter().zip(knots).all(|(a, b)| near(a.anchor, b.anchor) && near(a.in_ctrl, b.in_ctrl) && near(a.out_ctrl, b.out_ctrl));

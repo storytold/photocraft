@@ -900,6 +900,24 @@ fn transform_work_saved_and_shape_paths() {
     assert!(shape(&s, id).cache.is_some());
 }
 
+/// #34025: a path far from the origin scaled up about its centre needs a shift beyond 1000000, which stays valid; a
+/// shift outside f32's range, or not a number, is refused and changes nothing.
+#[test]
+fn transform_translation_reaches_beyond_a_million() {
+    let mut s = session(100, 100, 8);
+    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[0, 0], [100000, 0], [100000, 10]]}]}})).unwrap();
+    s.execute("path.transform", json!({"scaleX": 22, "translateX": 1_050_000, "anchors": [[0, 0], [0, 1], [0, 2]], "stepName": "Transform Path"})).unwrap();
+    // The centre (50000) is the pivot: 50000 + 22 * (x - 50000) + 1050000 sends 0 to 0 and 100000 to 2200000.
+    let xs: Vec<f64> = doc(&s).work_path.as_ref().unwrap().subpaths[0].knots.iter().map(|k| k.anchor.x).collect();
+    assert_eq!(xs, [0.0, 2_200_000.0, 2_200_000.0]);
+    let steps = s.active().unwrap().history.past_len();
+    for bad in [json!(1e39), json!("far"), json!(null)] {
+        assert!(s.execute("path.transform", json!({"translateX": bad})).is_err());
+    }
+    assert!(s.execute("path.transform", json!({"scaleX": 1e7})).is_err(), "the scale keeps its limit");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
 /// Distort / Perspective and Warp of a path (#3027): the anchors land on the quad's corners, one
 /// undo step; hostile quads and warps are refused without a step.
 #[test]
