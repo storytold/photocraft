@@ -276,3 +276,32 @@ fn tiles_without_an_id_keep_their_own_binding() {
         .collect();
     assert_eq!(shown, [&green.surface, &red.surface]);
 }
+
+/// The other document's tile is stored without an id and shown by its display name. The pasted tile, stored under
+/// exactly that name, does not take its place.
+#[test]
+fn a_paste_leaves_a_tile_stored_without_an_id() {
+    let green = tile("shared", "Water", [0.0, 1.0, 0.0, 1.0]);
+    let mut s = session();
+    add_patterns(&mut s, std::slice::from_ref(&green));
+    overlay(&mut s, &green, "shared", "Water");
+    s.execute("edit.copy", json!({})).unwrap();
+
+    let red = tile("own", "$$$/Patterns/Water=Water", [1.0, 0.0, 0.0, 1.0]);
+    s.execute("file.new", json!({"width": 90, "height": 60})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    add_patterns(&mut s, std::slice::from_ref(&red));
+    overlay(&mut s, &red, "", "Water");
+    s.edit("store the tile without an id", |doc, _| {
+        doc.patterns.iter_mut().for_each(|p| p.id.clear());
+        Ok(())
+    })
+    .unwrap();
+    let own = active(&s).id;
+    assert_eq!(drawn(&s), &red.surface);
+
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(drawn(&s), &green.surface);
+    s.execute("layer.select", json!({"layer": own.0})).unwrap();
+    assert_eq!(drawn(&s), &red.surface);
+}

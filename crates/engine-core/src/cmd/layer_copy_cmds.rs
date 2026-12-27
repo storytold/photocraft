@@ -496,21 +496,36 @@ pub(crate) fn bind_copied_patterns(copies: &mut Document, dest: &Document) {
 }
 
 /// Adds `patterns`, none of an id `doc` holds, to `doc` without changing what it shows: a reference of its own that
-/// found its tile by display name, and would now find an added one stored under exactly the recorded name, is bound to
-/// the id of the tile it showed.
+/// found its tile by name, and would now find an added one (stored under exactly the recorded name), is bound to the
+/// id of the tile it showed. A tile stored without an id gets a free one for that.
 pub(crate) fn add_landed_patterns(doc: &mut Document, patterns: Vec<Pattern>) {
     if patterns.is_empty() {
         return;
     }
     let held = doc.patterns.len();
     doc.patterns.extend(patterns);
-    let (before, _) = doc.patterns.split_at(held);
-    for (id, name) in document_pattern_refs(&mut doc.layers, &mut doc.layer_comps, doc.last_document_state.as_mut()) {
-        if let Some(shown) = photocraft_doc::pattern::find(before, id, name)
-            && photocraft_doc::pattern::find(&doc.patterns, id, name).is_some_and(|now| now.id != shown.id)
-        {
-            id.clone_from(&shown.id);
+    let refs = document_pattern_refs(&mut doc.layers, &mut doc.layer_comps, doc.last_document_state.as_mut());
+    let recorded: HashSet<String> = refs.iter().map(|(id, _)| (**id).clone()).collect();
+    for (id, name) in refs {
+        let (before, _) = doc.patterns.split_at(held);
+        let Some(shown) = photocraft_doc::pattern::find(before, id, name) else { continue };
+        if photocraft_doc::pattern::find(&doc.patterns, id, name).is_none_or(|now| now.id == shown.id) {
+            continue;
         }
+        let mut to = shown.id.clone();
+        if to.is_empty() {
+            let Some(at) = before.iter().position(|p| std::ptr::eq(p, shown)) else { continue };
+            to = "pattern".to_string();
+            let mut n = 2u32;
+            while recorded.contains(&to) || doc.patterns.iter().any(|p| p.id == to) {
+                to = format!("pattern-{n}");
+                n = n.saturating_add(1);
+            }
+            if let Some(tile) = doc.patterns.get_mut(at) {
+                tile.id.clone_from(&to);
+            }
+        }
+        *id = to;
     }
 }
 
