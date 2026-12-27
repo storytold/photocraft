@@ -37,10 +37,10 @@ fn the_new_mask_takes_the_edits_and_undo_gives_the_alpha_channel_back() {
         assert_eq!(*view(&s), before, "{round}");
         s.execute("edit.redo", json!({})).unwrap();
     }
-    s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
+    s.execute("image.adjustments.invert", json!({})).unwrap();
     let st = s.active().unwrap();
     let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
-    assert!(mask.surface.sample_channel(8, 8, 0) < 0.9, "Fill changes the mask");
+    assert!(mask.surface.sample_channel(8, 8, 0) < 0.9, "Invert changes the mask");
     assert_eq!(alpha_sample(&s), alpha, "and not the alpha channel");
 }
 
