@@ -72,13 +72,15 @@ impl Default for SelectionTools {
         lasso.snapping(SNAP);
         let mut polygon = PolygonLassoTool::new();
         polygon.snapping(SNAP);
+        // PLAN: assumed `PcEdges: Default` (tools-w64).
+        let mut magnetic = MagneticLassoTool::new(PcEdges::default());
+        magnetic.snapping(SNAP);
         Self {
             marquee,
             lasso,
             outline_canvas: None,
             polygon,
-            // PLAN: assumed `PcEdges: Default` (tools-w64).
-            magnetic: MagneticLassoTool::new(PcEdges::default()),
+            magnetic,
             wand: WandState::default(),
             lock_prompted: false,
             line_click_deselect: false,

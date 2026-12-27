@@ -191,6 +191,24 @@ fn the_bin_deletes_the_highlighted_one_of_two_presets_with_the_same_name() {
     }
 }
 
+/// A delete shifts the occurrences of the later presets with that name, which their keys name them by.
+#[test]
+fn the_bin_deletes_each_selected_preset_of_several_with_the_same_name() {
+    let mut h = panel_over(PresetView::List, &["Twin", "Beta", "Twin", "Twin"]);
+    let presets = std::sync::Arc::make_mut(&mut *h.state_mut().session.tools.presets);
+    for (at, angle) in [(0, 10.0), (2, 20.0), (3, 30.0)] {
+        presets[at].brush.angle = angle;
+    }
+    h.run_steps(3);
+    click_row(&mut h, "Twin");
+    let second = rows(&h, "Twin")[1];
+    click_with(&mut h, second, PointerButton::Primary, Modifiers::COMMAND);
+    click_bin(&mut h);
+    let twins: Vec<f32> = h.state().session.tools.presets.iter().filter(|p| p.name == "Twin").map(|p| p.brush.angle).collect();
+    assert_eq!(twins, [30.0], "the one that was not selected stays");
+    assert_eq!(names(&h), ["Beta", "Twin"], "Beta, between two selected ones, stays");
+}
+
 #[test]
 fn the_bin_deletes_the_preset_whose_name_ends_with_a_space_and_not_its_unpadded_namesake() {
     let mut h = panel_over(PresetView::List, &["Ink ", "Ink"]);
