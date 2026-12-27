@@ -83,11 +83,10 @@ fn the_menu_entry_and_the_parameter_names_stay() {
 }
 
 #[test]
-fn the_other_modify_dialogs_keep_their_texts() {
-    for (command, title) in [("select.modify.expand", "Expand"), ("select.modify.contract", "Contract"), ("select.modify.smooth", "Smooth")] {
-        let (shown, rows) = texts(command);
-        assert_eq!(shown, title);
-        assert_eq!(rows.first(), Some(&pair("radius", "Radius")), "{command}");
-        assert!(rows.iter().all(|(_, label)| !label.contains("Feather") && label != "Apply effect at canvas bounds"), "{command}: {rows:?}");
-    }
+fn the_smooth_dialog_keeps_its_texts() {
+    let command = "select.modify.smooth";
+    let (shown, rows) = texts(command);
+    assert_eq!(shown, "Smooth");
+    assert_eq!(rows.first(), Some(&pair("radius", "Radius")), "{command}");
+    assert!(rows.iter().all(|(_, label)| !label.contains("Feather") && label != "Apply effect at canvas bounds"), "{command}: {rows:?}");
 }

@@ -1474,13 +1474,16 @@ pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
 }
 
-/// Feather's texts, not the ones made from its parameter keys (#27217).
+/// The texts of Feather, Expand and Contract, not the ones made from their parameter keys (#27217, #26986, #26974).
 fn name_feather_row(command: &str, p: &mut Param) {
-    if command != "select.modify.feather" {
-        return;
-    }
+    let radius = match command {
+        "select.modify.feather" => tl!("Feather Radius"),
+        "select.modify.expand" => tl!("Expand By"),
+        "select.modify.contract" => tl!("Contract By"),
+        _ => return,
+    };
     match p.key.as_str() {
-        "radius" => p.label = Label::from(tl!("Feather Radius")),
+        "radius" => p.label = Label::from(radius),
         "applyAtCanvasBounds" => p.label = Label::from(tl!("Apply effect at canvas bounds")),
         _ => {}
     }
@@ -1497,6 +1500,12 @@ fn dialog_title(command: &str, label: &str) -> Label {
     }
     if command == "select.modify.feather" {
         return Label::from(tl!("Feather Selection"));
+    }
+    if command == "select.modify.expand" {
+        return Label::from(tl!("Expand Selection"));
+    }
+    if command == "select.modify.contract" {
+        return Label::from(tl!("Contract Selection"));
     }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
@@ -3543,6 +3552,9 @@ mod artboard_from_layers_size_range_tests;
 #[path = "color_halftone_angle_range_tests.rs"]
 mod color_halftone_angle_range_tests;
 #[cfg(test)]
+#[path = "contract_selection_labels_tests.rs"]
+mod contract_selection_labels_tests;
+#[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
 #[cfg(test)]
@@ -3551,6 +3563,9 @@ mod custom_filter_remember_tests;
 #[cfg(test)]
 #[path = "define_brush_name_length_tests.rs"]
 mod define_brush_name_length_tests;
+#[cfg(test)]
+#[path = "expand_selection_labels_tests.rs"]
+mod expand_selection_labels_tests;
 #[cfg(test)]
 #[path = "fade_layout_tests.rs"]
 mod fade_layout_tests;
