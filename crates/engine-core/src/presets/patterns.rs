@@ -149,6 +149,13 @@ fn drop_point(at: &Value) -> Result<(i32, i32)> {
     .ok_or_else(|| bad(APPLY, "`at` must be [x, y] in whole document pixels"))
 }
 
+/// Whether `pattern.presets.apply` with `p` leaves the document alone: a drop outside the canvas, or a point it refuses.
+/// A floating selection then stays floating.
+pub(crate) fn drop_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
+    let Some(at) = p.get("at").filter(|at| id == APPLY && !at.is_null()) else { return false };
+    s.active().is_some_and(|st| drop_point(at).map_or(true, |(x, y)| !st.doc.bounds().contains(x, y)))
+}
+
 /// Applies `pat` to layer `id` as `effect` says, in one History step with the measured name.
 fn drop_on(s: &mut Session, id: LayerId, effect: &Drop, pat: &Pattern, p: &Value) -> Result<LayerId> {
     let (scale, angle, link, phase) = crate::pattern_cmds::placement(APPLY, p)?;
@@ -213,6 +220,10 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some((id, effect)) = super::gradients::drop_target(doc, x, y).and_then(|id| Some((id, drop_effect(doc, id)?))) {
             let pat = crate::pattern_cmds::resolve_param(s, APPLY, &q)?;
+            // A new fill layer answers to the session's authorization hook like the command that makes one, as without `at`.
+            if let (Drop::NewFill { .. }, Some(gate)) = (&effect, s.authorize) {
+                gate(crate::pattern_fill_cmds::CREATE, &q)?;
+            }
             return Ok(json!({"layer": drop_on(s, id, &effect, &pat, &q)?.0, "pattern": pat.id}));
         }
     }
@@ -319,7 +330,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Pattern Fill Layer from Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"pattern":id|name?=selected,"scale":1..1000=100,"angle":deg=0,"at":[x,y]? (a drop on the canvas, in document pixels: the topmost visible layer with content there takes the pattern: a pixel layer a new fill layer above it, a shape its fill, a Pattern Fill layer or a shape already filled with a pattern the pattern alone, a type layer a Pattern Overlay; outside the canvas nothing changes; default: a new fill layer above the active one)} → {layer}"##,
+            params: r##"{"pattern":id|name?=selected,"scale":1..1000=100,"angle":deg=0,"at":[x,y]? (a drop on the canvas, in document pixels: the topmost visible layer with content there takes the pattern: a pixel layer a new fill layer above it, a shape its fill, a Pattern Fill layer or a shape already filled with a pattern the pattern alone, a type layer a Pattern Overlay; outside the canvas nothing changes. A new fill layer above the active layer without `at`, and also with it where nothing visible or another kind of layer is there, or a locked shape, type or fill layer)} → {layer}"##,
             // The gate of the command it runs, so a refusal comes before a floating selection drops.
             enabled: crate::pattern_cmds::new_fill_layer_enabled,
             run: apply,

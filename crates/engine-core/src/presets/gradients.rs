@@ -1310,7 +1310,8 @@ pub(super) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Opt
                 let frame = photocraft_compose::fill_frame(layer, canvas);
                 photocraft_compose::gradient_fill::render(fill, at, frame).first().is_some_and(|rgba| rgba[3] > 0.0)
             }
-            LayerContent::Fill(_) => rendered_alpha(layer) > 0.0,
+            // A shape with Fill 0 % shows only through its effects, so its drawing alone does not tell.
+            LayerContent::Fill(_) | LayerContent::Shape(_) => rendered_alpha(layer) > 0.0,
             // Effects can still paint at the drop point when Normal raster pixels have zero Fill.
             LayerContent::Raster(_) if layer.fill_opacity <= 0.0 && layer.blend == BlendMode::Normal && layer.advanced.knockout == Knockout::None => {
                 photocraft_compose::effects::has_effects(layer) && rendered_alpha(layer) > 0.0

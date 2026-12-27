@@ -135,3 +135,51 @@ fn outside_the_canvas_nothing_changes_and_the_unmeasured_targets_keep_the_active
     assert_eq!(order(&app), [background, fill, shape]);
     assert!(!layer(&app, fill).clipped);
 }
+
+/// A drop that changes nothing leaves a floating selection floating, as does a point that is refused.
+#[test]
+fn a_drop_that_does_nothing_leaves_a_floating_selection_alone() {
+    let mut app = app();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.run("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let steps = app.session.active().unwrap().history.past_len();
+    let before = app.session.active().unwrap().doc.clone();
+    for (at, refused) in [(json!([160, 10]), false), (json!([1]), true)] {
+        assert_eq!(app.run("pattern.presets.apply", json!({"pattern": "Dots", "at": at})).is_err(), refused, "{at}");
+        let state = app.session.active().unwrap();
+        assert!(state.floating.is_some(), "{at}: the piece was dropped");
+        assert_eq!(state.history.past_len(), steps, "{at}");
+        assert!(std::sync::Arc::ptr_eq(&state.doc, &before), "{at}");
+    }
+    app.run("pattern.presets.apply", json!({"pattern": "Dots", "at": [100, 100]})).unwrap();
+    assert!(app.session.active().unwrap().floating.is_none(), "a drop that adds a layer places the piece first");
+}
+
+/// A session that may not make fill layers gets none from a drop either.
+#[test]
+fn a_drop_makes_no_fill_layer_where_the_command_for_one_is_denied() {
+    fn deny(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id == "layer.newFillLayer.pattern" { Err(photocraft_engine::EngineError::Other("denied".into())) } else { Ok(()) }
+    }
+    let mut app = app();
+    let layers = order(&app);
+    app.session.authorize = Some(deny);
+    assert!(app.session.execute("pattern.presets.apply", json!({"pattern": "Dots", "at": [5, 5]})).is_err());
+    assert_eq!(order(&app), layers);
+}
+
+/// A shape with Fill 0 % draws nothing, so the drop goes to what shows there.
+#[test]
+fn a_drop_passes_through_a_shape_that_does_not_show() {
+    let mut app = app();
+    let background = active(&app);
+    let shape = made(app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#ff0000"})).unwrap());
+    app.session
+        .edit("fill opacity", |doc, _| {
+            doc.layer_mut(shape).unwrap().fill_opacity = 0.0;
+            Ok(())
+        })
+        .unwrap();
+    let fill = drop_pattern(&mut app, "Dots", [30, 30], "New Pattern Fill Layer");
+    assert_eq!(order(&app), [background, fill, shape]);
+}
