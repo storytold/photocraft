@@ -135,6 +135,12 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
 
+/// The version of the docked Search panel: the query, the row the arrows reached and the commands last run; the rows'
+/// labels and enabled states follow what a command changes.
+pub(crate) fn search_panel(app: &PhotocraftApp) -> u64 {
+    version(app, crate::palette::shown(app))
+}
+
 /// The version of the status bar: the readout's values (the active document's, cached by its revision, and the tool's
 /// name), its item and the zoom of the active canvas, the status message, the render-path note, and the background
 /// redraw's and the job's progress. A command that changes none of them, such as one step of an opacity scrub, runs no
@@ -192,7 +198,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
             crate::i18n::current().code(),
             app.services.native_menu.is_none().then(|| crate::menus::holdings(app)),
             keys,
-            crate::menus::zoom_out_at_minimum(app),
+            (crate::menus::zoom_out_at_minimum(app), crate::menus::zoom_in_at_maximum(app)),
             rows,
             // A menu shown whole, and its reopen after Show All Menu Items (#14333).
             (app.menu_show_all.full.as_deref(), app.menu_show_all.reopen.is_some()),
@@ -677,8 +683,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (&ui.canvas_tool_menu, &ui.brush_picker),
         &ui.selected_guide,
         &ui.direct_selection,
-        &ui.hidden_work_path,
-        (&ui.analysis, ui.analysis.hide_color_samplers, &ui.slices, &ui.frame_tool, &ui.artboard_tool),
+        (&ui.hidden_work_path, ui.put_away_shape.map(|(doc, layer)| (doc.0, layer))),
+        (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
     ));
     let sessions = (
         crate::transform_tool::bar_key(app),

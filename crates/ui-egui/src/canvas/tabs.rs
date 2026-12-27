@@ -222,7 +222,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentT
             }
             DocumentTabsEvent::ContextMenu(request) => {
                 if let DocTab::View(key) = request.key {
-                    menu = Some((key, request.at));
+                    menu = Some((key, request.pointer.unwrap_or(request.at)));
                 }
             }
             _ => {}

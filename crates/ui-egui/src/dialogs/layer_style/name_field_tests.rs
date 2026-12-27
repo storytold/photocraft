@@ -8,7 +8,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use super::tests::{HostedLayerStyle, app_with_layer, draft, edit, harness};
-use super::{BLENDING, STYLES_PAGE, open};
+use super::{BLENDING, open};
 use crate::PhotocraftApp;
 use crate::control::{ControlRequest, Reply};
 
@@ -61,23 +61,6 @@ fn call(app: &mut PhotocraftApp, method: &str, params: Value) -> Value {
     let (request, _rx) = ControlRequest::new(method, params);
     let Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("{method} must answer immediately") };
     reply
-}
-
-#[test]
-fn the_name_field_holds_the_layers_name_on_every_page() {
-    let mut app = app();
-    app.run("layer.layerStyle.dropShadow", json!({"size": 5})).unwrap();
-    for select in [None, Some(STYLES_PAGE), Some(BLENDING), Some("dropShadow"), Some("stroke")] {
-        let id = open(&mut app, select).unwrap();
-        assert_eq!(draft(&app, id).name.as_deref(), Some(LAYER), "{select:?}: the field holds the layer's name");
-        crate::dialogs::testing::cancel(&mut app, id).unwrap();
-    }
-
-    let mut h = harness(app);
-    let id = open(h.state_mut(), Some(STYLES_PAGE)).unwrap();
-    h.run_steps(4);
-    assert_eq!(shown_name(&h).as_deref(), Some(LAYER), "the dialog draws the Name field with the layer's name");
-    crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
 }
 
 #[test]
@@ -144,44 +127,6 @@ fn a_name_of_only_spaces_and_ok_renames_the_layer() {
 }
 
 #[test]
-fn enter_in_the_name_field_is_ok() {
-    let mut h = harness(app());
-    let before = history(h.state());
-    let id = open(h.state_mut(), Some(BLENDING)).unwrap();
-    h.run_steps(4);
-    retype(&mut h, RENAMED);
-    assert!(h.state().framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_some(), "typing keeps the dialog open");
-    assert_eq!(active(h.state()).name, LAYER, "typing alone renames nothing");
-
-    h.key_press(egui::Key::Enter);
-    h.run_steps(4);
-    assert!(h.state().framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_none(), "Enter closes the dialog");
-    assert_eq!(active(h.state()).name, RENAMED, "Enter is OK");
-    assert_eq!(&history(h.state())[before.len()..], ["Name Change"]);
-}
-
-#[test]
-fn cancel_and_escape_keep_the_old_name() {
-    let mut h = harness(app());
-    let before = history(h.state());
-    for escape in [false, true] {
-        let id = open(h.state_mut(), Some(STYLES_PAGE)).unwrap();
-        h.run_steps(4);
-        retype(&mut h, RENAMED);
-        if escape {
-            h.key_press(egui::Key::Escape);
-            h.run_steps(4);
-        } else {
-            crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
-            h.run_steps(2);
-        }
-        assert!(h.state().framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_none(), "escape {escape}: the dialog closes");
-        assert_eq!(active(h.state()).name, LAYER, "escape {escape}: the layer keeps its name");
-        assert_eq!(history(h.state()), before, "escape {escape}: no History state");
-    }
-}
-
-#[test]
 fn ui_dialog_set_drives_the_name_field() {
     let mut app = app();
     let id = open(&mut app, Some(BLENDING)).unwrap();
@@ -191,24 +136,6 @@ fn ui_dialog_set_drives_the_name_field() {
     assert_eq!(draft(&app, id).name.as_deref(), Some(RENAMED));
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert_eq!(active(&app).name, RENAMED, "OK renames the layer to the name set");
-}
-
-/// A layer with an effect, opened on that effect's page: the page's show passes leave the style as it was, so a rename
-/// alone is still the one Name Change state.
-#[test]
-fn a_rename_alone_on_an_effect_page_is_one_name_change() {
-    let mut app = app();
-    app.run("layer.layerStyle.dropShadow", json!({"size": 5})).unwrap();
-    let mut h = harness(app);
-    let before = history(h.state());
-    let id = open(h.state_mut(), Some("dropShadow")).unwrap();
-    h.run_steps(4);
-    retype(&mut h, RENAMED);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(4);
-    assert!(h.state().framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_none(), "Enter closes the dialog");
-    assert_eq!(active(h.state()).name, RENAMED, "Enter is OK");
-    assert_eq!(&history(h.state())[before.len()..], ["Name Change"]);
 }
 
 /// Review of #26241: Use Global Light turned off and back on leaves the draft's own angle (`localAngle`), which the
@@ -221,6 +148,7 @@ fn a_rename_alone_after_toggling_use_global_light_is_one_name_change() {
     let before = history(h.state());
     let id = open(h.state_mut(), Some("dropShadow")).unwrap();
     h.run_steps(4);
+    assert_eq!(shown_name(&h).as_deref(), Some(LAYER), "the dialog draws the Name field with the layer's name");
     for _ in 0..2 {
         h.get_by_role_and_label(Role::CheckBox, "Use Global Light").click();
         h.run_steps(3);

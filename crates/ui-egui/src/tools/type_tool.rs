@@ -19,6 +19,7 @@ pub(crate) mod chosen_preset;
 mod controls;
 mod defaults;
 mod dynamic_text;
+pub(crate) mod edit_marks;
 pub mod edit_steps;
 mod editing;
 mod fonts;
@@ -54,7 +55,7 @@ pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
     WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, drop_ctrl_shift_deletes,
     end_empty_mask_before, end_find_match, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard, note_text_edit_open,
-    paste_from_menu, step_bare_caret_size, tell_edited_layer, typing_mask_rows,
+    paste_from_menu, run_keeping_caret_style, step_bare_caret_size, tell_edited_layer, typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
@@ -168,6 +169,8 @@ mod panels_toggle_tests;
 #[cfg(test)]
 mod paragraph_mixed_alignment_tests;
 #[cfg(test)]
+mod paragraph_panel_commit_key_tests;
+#[cfg(test)]
 mod paragraph_panel_list_buttons_tests;
 
 #[cfg(test)]
@@ -267,3 +270,6 @@ mod mask_nested_query_tests;
 
 #[cfg(test)]
 mod mask_overlay_colour_tests;
+
+#[cfg(test)]
+mod traditional_points_tests;

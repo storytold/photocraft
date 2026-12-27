@@ -228,7 +228,7 @@ impl Session {
     }
 
     /// [`Self::disabled_reason_with`] for the catalogue entry `spec` of `id`.
-    fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
+    pub(crate) fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
         hidden_target::menu_refusal(self, id, params)
             .map(String::from)
             .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
@@ -284,6 +284,11 @@ impl Session {
         if spec.id == "layer.smartFilter.deleteFilterMask" && params.get("ifPresent").and_then(Value::as_bool) == Some(true) {
             return smart_cmds::smart_layer_active(self);
         }
+        // Older files can still have off-canvas pixels on a lone Background (#7086).
+        // Keep explicit Reveal All calls working without scanning pixels to build the menu.
+        if spec.id == "image.revealAll" && params.is_object() {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         // Artboard from Group run directly (a script or a recorded action, which pass an object)
         // on a layer that is not a plain group does nothing without an error; the menu, which
         // asks without params, stays greyed (#14560).
@@ -323,11 +328,24 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
+        // A repeat uses the current target too. Keep grayscale targets and rendering
+        // of previously stored smart filters independent of the RGB restriction (#30194).
+        const DESPECKLE: &str = "filter.noise.despeckle";
+        if matches!(spec.id, DESPECKLE | "filter.lastFilter")
+            && self.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
+            && channel_cmds::gray_target(params).is_none()
+            && (spec.id == DESPECKLE || crate::filters::last_filter(self).is_some_and(|(id, _)| id == DESPECKLE))
+        {
+            return Err("not available in 32-bit documents".into());
+        }
         if let Some(why) = indexed_filter_refusal(self, spec.id, params) {
             return Err(why.into());
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
+        }
+        if sharpen_edges_refused(self, spec.id, params) {
+            return Err("not available in 32-bit documents".into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
@@ -362,6 +380,10 @@ impl Session {
         // Kana and Roman Italics listing their `layers` are judged on those layers, not on the
         // selection the menu reads (#18312).
         if let Some(r) = crate::type_extra_cmds::japanese_feature_enabled_with(spec.id, self, params) {
+            return r;
+        }
+        // Reset Paragraph listing its `layers` is judged on those layers, not on the selection the menu reads (#31471).
+        if let Some(r) = crate::type_extra_cmds::reset_paragraph_enabled_with(spec.id, self, params) {
             return r;
         }
         // A type convert command naming its layer is judged on that layer, not on the selection the
@@ -408,6 +430,7 @@ impl Session {
             .or_else(|| smart_cmds::explicit_convert_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
+            .or_else(|| crate::layer_menu_cmds::explicit_mask_from_transparency_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::arrange_enabled(self, spec.id, params))
             .unwrap_or_else(|| (spec.enabled)(self))
@@ -527,7 +550,7 @@ impl Session {
         // Every mutation path (linked-file refresh, transform, place) re-renders smart objects
         // through this entry; the requesting session's authority must reach those renders.
         let _authorization = crate::jobs::render_authorization_scope(self.authorize);
-        let _document = crate::doc_path::scope(self.active().and_then(|d| d.path.as_deref()).map(std::path::Path::new));
+        let _document = crate::doc_path::scope(self.active().and_then(|d| d.link_path()).map(std::path::Path::new));
         photocraft_compose::discard_unreadable_pixel_caches();
         let scratch_generation = photocraft_raster::spill::read_error_generation();
         let restrict = self.color_restrict;
@@ -572,23 +595,19 @@ impl Session {
         // keeps both lists, for Undo and Redo. A mapped edit (the four above) gives the exact map; any other
         // size change falls back to dropping whatever is now outside.
         let mut samplers_removed = 0;
-        let samplers_before = st.color_samplers.clone();
+        let (samplers_before, sampler_ids_before) = (st.color_samplers.clone(), st.sampler_ids());
         // The points sit on pixel centres (#11725), so they follow the geometry map, the one the
         // symmetry gets: `sampler_map` is that map shifted for pixel indices (a flip or rotation).
         if let Some(a) = sampler_map.and(symmetry_map) {
             let bounds = st.doc.bounds();
-            let n = st.color_samplers.len();
-            st.color_samplers.retain_mut(|p| {
+            samplers_removed = st.retain_samplers(|p| {
                 let q = a.apply(photocraft_geom::Point::new(p[0], p[1]));
                 *p = [q.x, q.y];
                 bounds.contains(q.x.floor() as i32, q.y.floor() as i32)
             });
-            samplers_removed = n - st.color_samplers.len();
         } else if st.doc.size != before.size {
             let bounds = st.doc.bounds();
-            let n = st.color_samplers.len();
-            st.color_samplers.retain(|p| bounds.contains(p[0].floor() as i32, p[1].floor() as i32));
-            samplers_removed = n - st.color_samplers.len();
+            samplers_removed = st.retain_samplers(|p| bounds.contains(p[0].floor() as i32, p[1].floor() as i32));
         }
         // The painting symmetry stays on its pixels too (Photoshop keeps it as a path).
         let symmetry_before = st.symmetry.clone();
@@ -644,7 +663,7 @@ impl Session {
             let redo = channel_cmds::RedoView::ChangeMode { before: channel_cmds::color_count(&before), after: channel_cmds::color_count(&st.doc) };
             channel_cmds::keep_step_view(st, from, Some(view), Some(redo));
         }
-        st.note_moved_samplers(&samplers_before);
+        st.note_dropped_samplers(&samplers_before, &sampler_ids_before);
         // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
         // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
         if record || symmetry_before != st.symmetry {
@@ -703,6 +722,22 @@ fn makes_selection(params: &Value) -> bool {
     params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
         edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
     })
+}
+
+/// Last Filter repeats on the current target. Only RGB pixels have the measured depth restriction (#30251).
+fn sharpen_edges_refused(s: &Session, id: &str, params: &Value) -> bool {
+    const EDGES: &str = "filter.sharpen.sharpenEdges";
+    if !matches!(id, EDGES | "filter.lastFilter")
+        || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
+    {
+        return false;
+    }
+    if id == EDGES {
+        return channel_cmds::gray_target(params).is_none();
+    }
+    // A repeat is redirected before dispatch, so resolve the target as the repeated filter does.
+    crate::filters::repeat_last_filter(s, id, params)
+        .is_some_and(|(filter, p)| filter == EDGES && channel_cmds::gray_target(&channel_cmds::inject_target(s, EDGES, p)).is_none())
 }
 
 /// The image of an Indexed Color document takes no filter: the whole Filter menu is greyed there
