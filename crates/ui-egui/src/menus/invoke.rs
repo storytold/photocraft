@@ -1696,6 +1696,10 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         flatten if crate::dialogs::flatten_hidden_alert::asks(app, flatten, params) => {
             crate::dialogs::flatten_hidden_alert::open(app).map(|id| Ok(dialog_reply(id)))
         }
+        // Convert for Smart Filters first says what it does to the layer (#30216).
+        convert if crate::dialogs::convert_smart_filters_info::asks(app, convert, params) => {
+            crate::dialogs::convert_smart_filters_info::open(app).map(|id| Ok(dialog_reply(id)))
+        }
         // Edit › Purge asks before it deletes the clipboard or the histories (#29699).
         "edit.purge.clipboard" | "edit.purge.histories" | "edit.purge.all" => {
             let command = crate::dialogs::purge_prompt::asks(app, id, params)?;
