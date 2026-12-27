@@ -77,6 +77,9 @@ impl PartialEq<&str> for PlaybackFrame {
 pub struct ActionRecording {
     /// Journal length when recording started, and the action index being recorded into.
     pub target: Option<(usize, usize)>,
+    /// While resuming a desktop Close, its current tab index and whether it was active when requested.
+    /// A save or a hook can change focus before the command reaches the recorder.
+    pub deferred_close: Option<(usize, bool)>,
     /// Painting-tool strokes are recorded only when the user enables them for this session.
     pub record_tools: bool,
     /// Bumped by each `actions.record`, so a background job knows whether the recording it was
@@ -170,7 +173,10 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     // tab on replay, but keep a background target. After Close the original tab is already gone.
     if (id == crate::file_cmds::SET_CONTENT_CREDENTIALS || (id == "file.close" && s.recording.target.is_some()))
         && let Some(index) = params.get("document").and_then(Value::as_u64)
-        && before.active_index.is_some_and(|active| active as u64 == index)
+        && match (id, s.recording.deferred_close) {
+            ("file.close", Some((target, was_active))) if target as u64 == index => was_active,
+            _ => before.active_index.is_some_and(|active| active as u64 == index),
+        }
         && let Some(object) = params.as_object_mut()
     {
         object.remove("document");

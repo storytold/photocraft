@@ -78,6 +78,34 @@ fn closing_a_dirty_document_waits_for_an_answer() {
 }
 
 #[test]
+fn recorded_deferred_close_uses_the_original_focus_even_if_the_tab_moves() {
+    for was_active in [true, false] {
+        let mut app = app_with_docs(3);
+        let ctx = app.ctx().clone();
+        make_dirty(&mut app, 1);
+        let keep = doc_id(&app, 2);
+        app.session.set_active(if was_active { 1 } else { 2 });
+        app.run("actions.record", json!({"name": "Finish"})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, "file.close", json!({"document": 1})).unwrap();
+        assert!(app.discard.is_some());
+
+        // A save hook removes the first tab. Save can focus a background target, or a hook
+        // can switch away from a foreground one before the prompt resumes.
+        app.session.close(0).unwrap();
+        app.session.set_active(if was_active { 1 } else { 0 });
+        advance(&mut app, &ctx);
+        assert_eq!(app.session.documents().len(), 1);
+        assert_eq!(doc_id(&app, 0), keep);
+        assert_eq!(app.session.recording.deferred_close, None);
+
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.run("actions.get", json!({"action": "Finish"})).unwrap();
+        assert_eq!(action["steps"][0][0], "file.close");
+        assert_eq!(action["steps"][0][1].get("document"), (!was_active).then_some(&json!(0)));
+    }
+}
+
+#[test]
 fn only_documents_that_would_be_discarded_are_asked_about() {
     let mut app = app_with_docs(3);
     make_dirty(&mut app, 0);

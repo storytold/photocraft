@@ -537,7 +537,13 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// Restore an enclosing close context even when invocation refuses the close.
 fn invoke_after_prompt(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value, origin: CloseOrigin) -> Result<Value, String> {
     let previous = app.close_request_active.replace(origin);
+    let previous_close = app.session.recording.deferred_close;
+    if id == "file.close" {
+        app.session.recording.deferred_close =
+            target_tab(app, &params).and_then(|i| app.session.documents().get(i).map(|state| (i, Some(state.doc.id) == origin.active)));
+    }
     let result = crate::menus::invoke_unguarded(app, ctx, id, params);
+    app.session.recording.deferred_close = previous_close;
     app.close_request_active = previous;
     result
 }
