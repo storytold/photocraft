@@ -145,26 +145,10 @@ fn names_a_face(attrs: &StyleAttrs) -> bool {
     attrs.get("postscript_name").and_then(|v| v.as_str()).is_some_and(|ps| !ps.is_empty())
 }
 
-/// `attrs` with the family, weight and slant of the face they name: the name itself is not kept when
-/// the file is opened.
-fn with_face_parts(attrs: &StyleAttrs) -> StyleAttrs {
-    let mut all = attrs.clone();
-    if names_a_face(attrs) {
-        let style = apply_attrs(&CharStyle::default(), attrs).unwrap_or_default();
-        let read = char_attrs(&char_style(&[], &style_sheet_data(&style, 0, 1.0), &[postscript_for(&style)], 1.0));
-        for part in FACE_PARTS {
-            if let Some(value) = read.get(part).filter(|_| !attrs.contains_key(part)) {
-                all.insert(part.into(), value.clone());
-            }
-        }
-    }
-    all
-}
-
 /// The value of [`BASIC_PARAGRAPH_ATTRS`] for `basic`, `None` when it sets nothing.
 fn basic_entry(basic: &ParagraphStyleDef) -> Option<E> {
     let set = !basic.para_attrs.is_empty() || !basic.char_attrs.is_empty();
-    set.then(|| E::Dict(vec![("Paragraph".into(), json_dict(&basic.para_attrs)), ("Character".into(), json_dict(&with_face_parts(&basic.char_attrs)))]))
+    set.then(|| E::Dict(vec![("Paragraph".into(), json_dict(&basic.para_attrs)), ("Character".into(), json_dict(&basic.char_attrs))]))
 }
 
 /// What [`basic_entry`] wrote into the resource dictionary `res`: the paragraph and the character attributes.
@@ -196,7 +180,7 @@ fn valid_attrs(entry: Option<&E>, applied: impl Fn(&StyleAttrs) -> Option<StyleA
 }
 
 /// Our own entry of a named sheet: the names of the attributes the style sets and the data can hold
-/// (a paragraph style's others are in [`MORE_ATTRS`]). The data
+/// (the direction and the list of a paragraph style are in [`MORE_ATTRS`]). The data
 /// alone does not tell them: one font name holds family, weight and slant, whichever are set.
 const SET_ATTRS: &str = "PhotoCraftSetAttributes";
 
@@ -234,7 +218,7 @@ fn named_char_sheet(name: &str, attrs: &StyleAttrs, mut style: CharStyle, fonts:
     let mut font = 0;
     if sets("Font") {
         // An inherited face name is not the face of the style's own family, weight or slant.
-        if !attrs.contains_key("postscript_name") {
+        if !names_a_face(attrs) {
             style.postscript_name = None;
         }
         let ps = postscript_for(&style);

@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef, diff_attrs};
+use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef, StyleAttrs, diff_attrs};
 use photocraft_doc::{Document, LayerContent, LayerId, TextLayer, TextStyles};
 
 use crate::IoError;
@@ -32,8 +32,6 @@ pub fn import(doc: &mut Document) -> Vec<String> {
             && styles.basic.char_attrs.is_empty()
         {
             (styles.basic.para_attrs, styles.basic.char_attrs) = (para_attrs, char_attrs);
-            // As for the named styles, whose own family would otherwise come with this face name.
-            styles.basic.char_attrs.remove("postscript_name");
         }
         let cmap = merge_character_sheets(&sh, &mut styles, &mut char_ids, &mut warnings);
         let mut pmap: HashMap<usize, u32> = HashMap::new();
@@ -46,7 +44,7 @@ pub fn import(doc: &mut Document) -> Vec<String> {
                     continue;
                 };
                 let mut char_attrs = char_set.clone().or_else(|| cs.as_ref().map(|c| diff_attrs(c, &sh.normal_char))).unwrap_or_default();
-                char_attrs.remove("postscript_name");
+                drop_face_name(&mut char_attrs, &styles.basic);
                 let para_attrs = para_set.clone().unwrap_or_else(|| diff_attrs(p, &sh.normal_para));
                 styles.paragraph.push(ParagraphStyleDef { id, name: name.clone(), para_attrs, char_attrs });
                 para_ids.insert(name.clone(), id);
@@ -58,6 +56,16 @@ pub fn import(doc: &mut Document) -> Vec<String> {
     }
     doc.text_styles = styles;
     warnings
+}
+
+/// Takes the exact face name out of the attributes of a named style: every sheet with a font has one, set or not.
+/// A style with a whole font of its own then says so, as it would show the face `basic` names instead.
+fn drop_face_name(attrs: &mut StyleAttrs, basic: &ParagraphStyleDef) {
+    attrs.remove("postscript_name");
+    let whole_font = ["font_family", "weight", "italic"].iter().all(|a| attrs.contains_key(*a));
+    if whole_font && basic.char_attrs.get("postscript_name").is_some_and(|name| !name.is_null()) {
+        attrs.insert("postscript_name".into(), Default::default());
+    }
 }
 
 /// Adds the named character sheets of one type layer to `styles`, a name already there keeping its style. Returns
@@ -78,7 +86,7 @@ fn merge_character_sheets(
                 continue;
             };
             let mut attrs = set.clone().unwrap_or_else(|| diff_attrs(st, &sh.normal_char));
-            attrs.remove("postscript_name");
+            drop_face_name(&mut attrs, &styles.basic);
             styles.character.push(CharacterStyleDef { id, name: name.clone(), attrs });
             ids.insert(name.clone(), id);
             id

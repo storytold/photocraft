@@ -2,7 +2,7 @@
 
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::text::{ParagraphRun, TextAlign, TextRun};
-use photocraft_doc::text_styles::{ParagraphStyleDef, StyleAttrs, TextStyles};
+use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef, StyleAttrs, TextStyles};
 use photocraft_doc::{Document, Layer, LayerContent, Size, TextLayer};
 use serde_json::{Value, json};
 
@@ -76,17 +76,22 @@ fn basic_paragraph_keeps_what_it_sets() {
 fn the_face_name_of_basic_paragraph_does_not_replace_a_styles_font() {
     let font = |name: &str| attrs(json!({"font_family": name, "postscript_name": name}));
     let mut styles = TextStyles::default();
-    styles.basic.char_attrs = font("Georgia");
-    styles.paragraph.push(ParagraphStyleDef { id: 1, name: "Verdana".into(), char_attrs: font("Verdana"), ..Default::default() });
-    let back = reopened(&document(styles, None)).text_styles;
-    let resolved = back.resolve_char(Some(1), None, "Inter");
-    assert_eq!((resolved.font_family.as_str(), resolved.postscript_name), ("Verdana", None));
-    assert_eq!(back.resolve_char(None, None, "Inter").font_family, "Georgia");
-    // Named alone, the face still gives Basic Paragraph its family, weight and slant.
-    let mut styles = TextStyles::default();
+    // The name alone is all that is set, and stays so.
     styles.basic.char_attrs = attrs(json!({"postscript_name": "Georgia-Bold"}));
-    let back = reopened(&document(styles, None)).text_styles;
-    assert_eq!(back.basic.char_attrs, attrs(json!({"font_family": "Georgia", "weight": 700, "italic": false})));
+    styles.paragraph.push(ParagraphStyleDef { id: 1, name: "Verdana".into(), char_attrs: font("Verdana"), ..Default::default() });
+    styles.paragraph.push(ParagraphStyleDef { id: 2, name: "Size".into(), char_attrs: attrs(json!({"size_pt": 20.0})), ..Default::default() });
+    styles.character.push(CharacterStyleDef { id: 1, name: "Arial".into(), attrs: font("Arial") });
+    let once = reopened(&document(styles.clone(), None));
+    for back in [&once.text_styles, &reopened(&once).text_styles] {
+        assert_eq!(back.basic, styles.basic);
+        let font = |para, chr| {
+            let style = back.resolve_char(para, chr, "Inter");
+            (style.font_family, style.postscript_name)
+        };
+        assert_eq!(font(Some(1), None), ("Verdana".into(), None));
+        assert_eq!(font(None, Some(1)), ("Arial".into(), None));
+        assert_eq!(font(Some(2), None).1.as_deref(), Some("Georgia-Bold"));
+    }
 }
 
 #[test]
