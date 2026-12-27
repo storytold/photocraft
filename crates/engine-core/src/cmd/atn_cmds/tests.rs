@@ -1007,6 +1007,95 @@ fn settings_at_the_value_the_event_plays_still_export() {
     }
 }
 
+/// #34417: Play on a fresh input since the recorded document is already at the Output resolution.
+#[test]
+fn bitmap_output_resolution_survives_save_load_and_play() {
+    use photocraft_geom::Rect;
+
+    let fresh = || {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "depth": 8, "resolution": 72, "background": "white"})).unwrap();
+        // A grey edge makes smoothing before the conversion visible in the dithered pixels.
+        s.edit("Grey stripe", |doc, _| {
+            let surface = doc.layers[0].surface_mut().unwrap();
+            let grey = photocraft_raster::from_rgba(&surface.format(), [0.25, 0.25, 0.25, 1.0]);
+            surface.fill_rect(Rect::new(5, 0, 9, 12), &grey);
+            Ok(())
+        })
+        .unwrap();
+        s
+    };
+    let result = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        (doc.size.width, doc.size.height, doc.resolution_dpi, doc.mode)
+    };
+    let pixels = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        doc.layers[0].surface().unwrap().read_region(doc.bounds())
+    };
+    for (method, code) in [("threshold", "Thrh"), ("pattern", "PtnD"), ("diffusion", "DfnD")] {
+        let mut direct = fresh();
+        direct.execute("actions.record", json!({"name": "Bitmap"})).unwrap();
+        direct.execute("image.mode.bitmap", json!({"method": method, "resolution": 300})).unwrap();
+        direct.execute("actions.stop", json!({})).unwrap();
+        let expected = result(&direct);
+        assert_eq!(expected, (100, 50, 300.0, photocraft_color::ColorMode::Bitmap));
+
+        let saved = direct.execute("actions.save", json!({"action": "Bitmap", "skipUnsupported": false})).unwrap();
+        assert_eq!(saved["skipped"], json!([]), "{saved}");
+        let data = saved["data"].as_str().unwrap();
+        let file = atn::parse(&photocraft_paint::tile::b64_decode(data).unwrap()).unwrap();
+        let items = &file.actions[0].items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].event.id(), "CnvM");
+        let options = get_obj(items[0].descriptor.as_ref().unwrap(), "T   ").unwrap();
+        assert!(options.class_id.is("BtmM"));
+        assert_eq!(get_enum(options, "Mthd").as_deref(), Some(code));
+        assert_eq!(options.get("Rslt"), Some(&D::UnitFloat { unit: *b"#Rsl", value: 300.0 }));
+
+        let mut replay = fresh();
+        assert_eq!(result(&replay), (24, 12, 72.0, photocraft_color::ColorMode::Grayscale));
+        let loaded = replay.execute("actions.load", json!({"data": data})).unwrap();
+        assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
+        assert_eq!(loaded["warnings"], json!([]), "{loaded}");
+        let played = replay.execute("actions.play", json!({"action": "Bitmap"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+        assert_eq!(played["ran"], 1, "one Bitmap conversion: {played}");
+        assert_eq!(result(&replay), expected, "{method}");
+        assert_eq!(pixels(&replay), pixels(&direct), "{method}");
+    }
+}
+
+#[test]
+fn bitmap_output_defaults_only_when_omitted_or_null() {
+    crate::install().unwrap();
+    for params in [json!({}), json!({"resolution": null})] {
+        let item = export_item("image.mode.bitmap", &params, "S").unwrap();
+        let options = get_obj(item.descriptor.as_ref().unwrap(), "T   ").unwrap();
+        assert_eq!(get_enum(options, "Mthd").as_deref(), Some("DfnD"));
+        assert!(options.get("Rslt").is_none());
+    }
+    for resolution in [json!("300"), json!(0), json!(30_001)] {
+        assert!(export_item("image.mode.bitmap", &json!({"resolution": resolution}), "S").is_none());
+    }
+    assert!(export_item("image.mode.bitmap", &json!({"method": "halftone", "resolution": 300}), "S").is_none());
+}
+
+#[test]
+fn bitmap_import_keeps_the_default_method_and_legacy_resolution_forms() {
+    let import = |options: Descriptor| {
+        let d = desc("null").with("T   ", D::Descriptor(options));
+        let Mapped::Steps(steps) = steps_doc::convert_mode_from(&d) else { panic!("unsupported Bitmap step: {d:?}") };
+        steps
+    };
+    let convert = ("image.mode.bitmap".to_string(), json!({"method": "diffusion"}));
+    for options in [desc("BtmM"), desc("BtmM").with("Rslt", D::Boolean(false))] {
+        assert_eq!(import(options), std::slice::from_ref(&convert));
+    }
+    let resize = ("image.imageSize".to_string(), json!({"resolution": 144.0, "resample": "bicubic", "keepPrintSize": true}));
+    assert_eq!(import(desc("BtmM").with("Rslt", D::Double(144.0))), [resize, convert]);
+}
+
 /// Every exported command has a canonical import, including recorded full-stack navigation.
 #[test]
 /// 32 Bits/Channel with an explicit `flatten` choice (`false` is OK in the mode prompt, `true` is Flatten) has no ATN field, so it is not written as a plain `Dpth` that replays as the merge.
