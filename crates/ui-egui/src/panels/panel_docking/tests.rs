@@ -104,13 +104,14 @@ fn window_panel_ids_drive_the_workspace() {
             minimized(a, "layers") && !is_front(a, "layers")
         }),
         row("window.panel.layers", json!({}), |a| is_front(a, "layers") && !minimized(a, "layers")),
-        // The Type panels' ids: the style panels and Glyphs toggle; Character and Paragraph only show.
+        // The Type panels' ids: the style panels toggle, Glyphs down to its icon (#30298); Character and Paragraph
+        // only show.
         row("type.panels.characterStyles", json!({}), |a| is_front(a, "characterStyles")),
         row("type.panels.characterStyles", json!({}), |a| !is_shown(a, "characterStyles")),
         row("type.panels.paragraphStyles", json!({}), |a| is_front(a, "paragraphStyles")),
         row("type.panels.paragraphStyles", json!({}), |a| !is_shown(a, "paragraphStyles")),
         row("type.panels.glyphs", json!({}), |a| is_front(a, "glyphs")),
-        row("type.panels.glyphs", json!({}), |a| !is_shown(a, "glyphs")),
+        row("type.panels.glyphs", json!({}), |a| iconic(a, "glyphs") && !is_front(a, "glyphs")),
         row("type.panels.character", json!({}), |a| is_front(a, "character")),
         row("type.panels.character", json!({}), |a| is_front(a, "character")),
         row("type.panels.paragraph", json!({}), |a| is_front(a, "paragraph")),
