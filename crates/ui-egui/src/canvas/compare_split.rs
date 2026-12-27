@@ -176,6 +176,8 @@ fn start(app: &mut PhotocraftApp) -> Result<(), String> {
 /// Ends the mode and gives the earlier tool back, unless another tool than the mode's two was picked.
 pub(crate) fn end(app: &mut PhotocraftApp) {
     let Some(compare) = app.ui.compare_split.take() else { return };
+    // The Duotone copy of the opened image would else stay held after the mode, also past its document's close.
+    forget_duotone(app.ctx());
     if matches!(app.ui.tool, Tool::Hand | Tool::Zoom) {
         crate::tool_memory::select(app, compare.tool_before);
     } else if let Some(spring) = app.ui.spring.as_mut().filter(|spring| matches!(spring.previous, Tool::Hand | Tool::Zoom)) {
@@ -442,12 +444,22 @@ impl RasterSource for BeforePicture {
     }
 }
 
+/// Where [`displayed`] keeps the opened Duotone image and the copy made to show its inks.
+fn duotone_slot() -> egui::Id {
+    egui::Id::unique("pc-compare-duotone")
+}
+
+/// Lets go of the kept Duotone pair, and with it the pixels of both documents.
+fn forget_duotone(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<(Arc<Document>, Arc<Document>)>(duotone_slot()));
+}
+
 /// `before` as the canvas draws a document: a Duotone one through its inks, as the current image is, else as it is. The
 /// document made for the inks is kept while `before` is the same one.
 pub(crate) fn displayed(ctx: &egui::Context, before: Arc<Document>) -> Arc<Document> {
-    let id = egui::Id::unique("pc-compare-duotone");
+    let id = duotone_slot();
     if before.mode != photocraft_color::ColorMode::Duotone {
-        ctx.data_mut(|data| data.remove::<(Arc<Document>, Arc<Document>)>(id));
+        forget_duotone(ctx);
         return before;
     }
     // Holding `before` keeps its address its own, so the pointer comparison cannot mistake a new document for it.
