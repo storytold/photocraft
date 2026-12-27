@@ -166,6 +166,7 @@ struct UiRuleFacts<'a> {
     /// Layer › Vector Mask › Current Path: a work or saved path is selected or drawn (#30657).
     current_path: bool,
     pin_warp: bool,
+    warp_history: Option<(bool, bool)>,
 }
 
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
@@ -333,6 +334,7 @@ impl<'a> RuleFacts<'a> {
                 panel_path_selected: app.path_selected(),
                 current_path: crate::vector_ui::current_path_params(app).is_some(),
                 pin_warp: app.distort.puppet.is_some(),
+                warp_history: crate::distort_ui::session_history(app),
             },
         }
     }
