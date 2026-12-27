@@ -2794,3 +2794,23 @@ fn picture_frame_on_a_small_area_shows_a_message_and_a_reduced_preview_still_dra
     let drawn = preview.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
     assert!(!drawn.is_empty(), "the frame is in the preview");
 }
+
+/// #31608: a lone selected pixel widens the selection's bounds, but the reduced copy keeps fewer of its pixels than the
+/// bounds divided by the factor. The preview still draws the frame then.
+#[test]
+fn picture_frame_preview_measures_the_selection_on_the_reduced_copy() {
+    let mut doc = Document::with_background(
+        "p",
+        photocraft_doc::Size::new(200, 200),
+        photocraft_doc::ColorMode::Rgb,
+        photocraft_doc::SampleType::U8,
+        photocraft_doc::Color::gray(0.5),
+    );
+    let bg = doc.layers[0].id;
+    let mut sel = photocraft_raster::Surface::new(photocraft_doc::PixelFormat::GRAY8);
+    sel.fill_rect(photocraft_geom::Rect::new(0, 0, 40, 40), &[1.0]);
+    sel.fill_rect(photocraft_geom::Rect::new(65, 65, 66, 66), &[1.0]);
+    doc.selection = Some(sel);
+    let preview = preview_document(&doc, Some(bg), PICTURE_FRAME, &json!({"frame": 13}), 2).expect("a preview");
+    assert_eq!(preview.size.width, 100);
+}

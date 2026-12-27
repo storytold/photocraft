@@ -63,3 +63,14 @@ fn a_refused_call_leaves_a_floating_selection_floating() {
     refused(&mut s);
     assert!(crate::float_cmds::drops_for(&s, PICTURE_FRAME));
 }
+
+#[test]
+fn a_floating_selection_dropped_partly_off_the_canvas_is_refused_before_the_drop() {
+    let mut s = session(120, 100);
+    select(&mut s, 40, 40);
+    // Only 20 px of the piece stay on the canvas once it has dropped.
+    s.execute("select.float", json!({"dx": 90, "dy": 0})).unwrap();
+    assert!(crate::float_cmds::drops_for(&s, PICTURE_FRAME));
+    refused(&mut s);
+    assert!(crate::float_cmds::drops_for(&s, PICTURE_FRAME));
+}

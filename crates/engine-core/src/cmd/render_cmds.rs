@@ -205,8 +205,12 @@ pub fn picture_frame_area(doc: &Document) -> Rect {
 }
 
 /// Why Picture Frame can't draw in the active document: its area is too small. The menu shows it instead of the dialog.
+/// The area is the one once a floating piece has dropped ([`crate::float_cmds::selection_after_drop`]): a piece moved
+/// partly off the canvas leaves less of its selection inside, and the refusal must come before the drop.
 pub fn picture_frame_refusal(s: &Session) -> Option<&'static str> {
-    let area = picture_frame_area(&s.active()?.doc);
+    let st = s.active()?;
+    let bounds = st.doc.bounds();
+    let area = crate::float_cmds::selection_after_drop(st).map_or(bounds, |sel| bounds.intersect(&sel.content_bounds()));
     (area.width().min(area.height()) < PICTURE_FRAME_MIN_SIDE).then_some(PICTURE_FRAME_TOO_SMALL)
 }
 

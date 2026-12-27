@@ -3200,10 +3200,14 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
     })
 }
 
-/// Whether the area Picture Frame draws in is too small for it on a copy of `doc` reduced by `k`.
+/// Whether the area Picture Frame draws in is too small for it on a copy of `doc` reduced by `k`. The selection is
+/// reduced the way [`crate::proxy::proxy_document`] reduces it (nearest neighbour keeps fewer pixels than its bounds
+/// divided by `k`), so the check and the run on the copy see one area.
 fn too_small_reduced(doc: &Document, k: u32) -> bool {
-    let area = photocraft_engine::render_cmds::picture_frame_area(doc);
-    area.width().min(area.height()) / k.max(1) < photocraft_engine::render_cmds::PICTURE_FRAME_MIN_SIDE
+    let k = k.max(1);
+    let canvas = photocraft_geom::Rect::from_size(photocraft_doc::Size::new(doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)));
+    let area = doc.selection.as_ref().map_or(canvas, |sel| canvas.intersect(&crate::proxy::downsample(sel, k).content_bounds()));
+    area.width().min(area.height()) < photocraft_engine::render_cmds::PICTURE_FRAME_MIN_SIDE
 }
 
 /// Compute a preview document: run `command` with `params` on the proxy (scaled) copy of `doc`.
