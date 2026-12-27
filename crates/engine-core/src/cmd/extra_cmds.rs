@@ -885,9 +885,13 @@ pub fn background_to_layer(doc: &mut photocraft_doc::Document, id: photocraft_do
 
 fn toggle_mask(s: &mut Session, p: &Value, key: &str) -> Result<Value> {
     let id = layer_param(s, p)?;
-    // A call that says the direction (the Layers panel's ⇧-click and chain) is named by it, as in Photoshop
-    // (#16786); a plain toggle (Layer › Layer Mask) keeps its two-way name.
-    let label = match (key, p.get(key).and_then(Value::as_bool)) {
+    // The step is named by the way it goes, as in Photoshop: a call that says the direction (the Layers panel's
+    // ⇧-click and chain, #16786) by that, a plain toggle (Layer › Layer Mask) by what it does to the mask (#30529).
+    let to = p.get(key).and_then(Value::as_bool).or_else(|| {
+        let m = s.active()?.doc.layer(id)?.mask.as_ref()?;
+        Some(!if key == "enabled" { m.enabled } else { m.linked })
+    });
+    let label = match (key, to) {
         ("enabled", Some(true)) => "Enable Layer Mask",
         ("enabled", Some(false)) => "Disable Layer Mask",
         ("enabled", None) => "Enable/Disable Layer Mask",
@@ -900,7 +904,7 @@ fn toggle_mask(s: &mut Session, p: &Value, key: &str) -> Result<Value> {
         let anchor = crate::pattern_cmds::fill_anchor(doc, id);
         let m = doc.layer_mut(id).and_then(|l| l.mask.as_mut()).ok_or(EngineError::Other("the layer has no layer mask".into()))?;
         let slot = if key == "enabled" { &mut m.enabled } else { &mut m.linked };
-        *slot = p.get(key).and_then(Value::as_bool).unwrap_or(!*slot);
+        *slot = to.unwrap_or(!*slot);
         let v = *slot;
         crate::pattern_cmds::keep_tiles_in_place(doc, id, anchor);
         Ok(v)

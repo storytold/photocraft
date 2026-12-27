@@ -1286,6 +1286,8 @@ mod type_missing_font_edit_alert_tests;
 
 #[cfg(test)]
 mod type_manage_missing_fonts_dialog_tests;
+#[cfg(test)]
+mod type_paste_attributes_shortcut_tests;
 
 #[cfg(test)]
 mod input_tests;
@@ -1360,6 +1362,8 @@ mod edit_copy_empty_area_tests;
 mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
+#[cfg(test)]
+mod smart_object_transform_preview_method_tests;
 #[cfg(test)]
 mod transform_blend_tests;
 #[cfg(test)]
@@ -1553,6 +1557,9 @@ mod hidden_layer_tests;
 mod layer_content_options_multi_select_tests;
 
 #[cfg(test)]
+mod lock_layers_initial_state_tests;
+
+#[cfg(test)]
 mod warp_text_dialog_tests;
 
 #[cfg(test)]
@@ -1654,6 +1661,9 @@ mod guide_lock_deselect_tests;
 
 #[cfg(test)]
 mod canvas_menu_tests;
+
+#[cfg(test)]
+mod clone_source_scale_range_tests;
 
 #[cfg(test)]
 mod nudge_bundle_tests;
@@ -1802,6 +1812,8 @@ mod mixer_reset_transfer_flow_tests;
 #[cfg(test)]
 #[path = "tools/quick_selection_reset_tests.rs"]
 mod quick_selection_reset_tests;
+#[cfg(test)]
+mod radial_blur_slider_integer_tests;
 #[cfg(test)]
 mod reset_tip_tests;
 #[cfg(test)]
