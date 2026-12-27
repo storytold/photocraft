@@ -1639,3 +1639,35 @@ fn a_greyed_shortcut_says_why_it_did_nothing() {
     assert_eq!(app.session.active().unwrap().revision, revision);
     assert!(matches!(take_log(app.ctx()).as_slice(), [(id, Outcome::Disabled(_))] if id == "layer.new.layer"));
 }
+
+/// #32777: picking a tool in Edit › Search or a menu (FireSource::Palette / Menu) selects exactly
+/// that tool, whichever tool of its group was used last. A shared letter key still picks within
+/// its group as before.
+#[test]
+fn a_search_or_menu_pick_selects_exactly_the_named_tool() {
+    use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, id: &str, source: FireSource| {
+        super::run_fired(h.state_mut(), &ctx, &[Fired::new(CommandRef::new(id), source, FirePhase::Press, 0.0)]);
+        h.state().ui.tool
+    };
+    // Start from the Move tool, with the Crop group's last-used tool set to Crop.
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().ui.group_tools.retain(|t| *t != Tool::PerspectiveCrop && *t != Tool::Crop);
+    h.state_mut().ui.group_tools.insert(0, Tool::Crop);
+    for source in [FireSource::Palette, FireSource::Menu] {
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::PerspectiveCrop), source), Tool::PerspectiveCrop, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::EllipseMarquee), source), Tool::EllipseMarquee, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+        assert_eq!(pick(&mut h, &crate::tool_shortcuts::id(Tool::PolygonLasso), source), Tool::PolygonLasso, "{source:?}");
+        h.state_mut().ui.tool = Tool::Move;
+    }
+    // A shared letter key still picks within its group: C goes to the group's last-used tool.
+    h.state_mut().ui.tool = Tool::Move;
+    h.state_mut().ui.group_tools.retain(|t| *t != Tool::Crop && *t != Tool::PerspectiveCrop);
+    h.state_mut().ui.group_tools.insert(0, Tool::PerspectiveCrop);
+    let picked = pick(&mut h, &crate::tool_shortcuts::id(Tool::Crop), FireSource::Key);
+    assert!(matches!(picked, Tool::Crop | Tool::PerspectiveCrop), "a key picks in the Crop group: {picked:?}");
+}
