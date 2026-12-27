@@ -161,3 +161,172 @@ fn psd_keeps_each_paragraphs_limits() {
     assert_eq!(edited[0].1.get("13").and_then(E::as_i64), Some(1));
     assert_eq!(edited[0].1.get("8").and_then(E::as_f64), Some(1.75));
 }
+
+/// The Hyphenate switch comes from the layer's own type data, which every release writes on an
+/// edit; the block's copy of it (`/9`) may be what an earlier release found in the file. The
+/// limits and capitalized words still come from the block.
+#[test]
+fn the_hyphenate_switch_is_read_from_the_layers_type_data_not_the_text_block() {
+    let off = ParagraphStyle { hyphenate: false, hyphenate_limit: 3, hyphenate_capitalized: false, ..Default::default() };
+    let layer = boxed("One", 20.0, 100.0, off.clone());
+    let tysh = crate::psd::set_text_index(&crate::psd::build_tysh(&layer, 144.0, None).unwrap(), 0).unwrap();
+    let mut block = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &layer)], None)).unwrap();
+    let Some(E::Array(objects)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else { panic!("text objects") };
+    let Some(E::Array(runs)) = objects[0].get_mut("0").and_then(|m| m.get_mut("5")).and_then(|p| p.get_mut("0")) else { panic!("paragraph runs") };
+    for run in runs.iter_mut() {
+        let props = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|s| s.get_mut("5")).unwrap();
+        assert_eq!(props.get("9").and_then(E::as_bool), Some(false));
+        props.set("9", E::Bool(true));
+    }
+    let mut opened = crate::psd::text_layer_from_tysh(&tysh, 144.0).unwrap();
+    crate::psd::apply_txt2(&mut opened, &tysh, &block);
+    let styles: Vec<_> = opened.paragraph_runs().iter().map(|r| r.style.clone()).collect();
+    assert!(!styles.is_empty());
+    assert!(styles.iter().all(|s| !s.hyphenate && s.hyphenate_limit == 3 && !s.hyphenate_capitalized), "{styles:?}");
+}
+
+/// A save that cannot rewrite the file's shared text block keeps it, with the hyphenation settings
+/// the layers have now: the layers' own type data is new, and the block's old settings would be
+/// read over it.
+#[test]
+fn a_kept_text_block_follows_the_hyphenation_edit() {
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    let mut layer = boxed("One\nTwo", 20.0, 100.0, off.clone());
+    layer.paragraphs = vec![ParagraphRun { len: 4, style: off.clone() }, ParagraphRun { len: 3, style: off.clone() }];
+    let block = crate::psd::build_txt2(&[(0, &layer)], None);
+    let keys = |block: &[u8]| txt2_paragraphs(block).iter().map(|p| (p.1.get("9").and_then(E::as_bool), p.1.get("13").and_then(E::as_i64))).collect::<Vec<_>>();
+    assert_eq!(keys(&block), [(Some(false), Some(0)), (Some(false), Some(0))]);
+
+    layer.paragraphs[1].style.hyphenate = true;
+    layer.paragraphs[1].style.hyphenate_limit = 3;
+    let kept = crate::psd::keep_txt2(&[(0, &layer)], Some(&block));
+    assert_eq!(keys(&kept), [(Some(false), Some(0)), (Some(true), Some(3))]);
+    assert_eq!(crate::psd::keep_txt2(&[(0, &layer)], None), Vec::<u8>::new());
+
+    // Text the block no longer has is left as it is (the import ignores that object).
+    layer.text = "One\nTwo three".into();
+    assert_eq!(crate::psd::keep_txt2(&[(0, &layer)], Some(&block)), block);
+}
+
+/// A layer whose paragraph run is too large to split cannot take its settings, which leaves every
+/// other layer's edit in the kept block, and its own old settings out of it (they would be read over
+/// the layer's new ones). The count tells the export to say so.
+#[test]
+fn a_layer_the_kept_block_cannot_take_does_not_stop_the_others() {
+    let text = "a\n".repeat(599) + "a";
+    let mut big = boxed(&text, 20.0, 100.0, ParagraphStyle::default());
+    let mut small = boxed("One", 20.0, 100.0, ParagraphStyle::default());
+    let block = crate::psd::build_txt2(&[(0, &big), (1, &small)], None);
+    // One run over all of the first layer's paragraphs, its properties too large to copy for each.
+    let mut file = crate::psd::parse_txt2(&block).unwrap();
+    let Some(E::Array(objects)) = file.get_mut("1").and_then(|o| o.get_mut("1")) else { panic!("text objects") };
+    let Some(E::Array(runs)) = objects[0].get_mut("0").and_then(|m| m.get_mut("5")).and_then(|p| p.get_mut("0")) else { panic!("paragraph runs") };
+    let mut run = runs[0].clone();
+    run.set("1", E::Int(runs.iter().filter_map(|r| r.get("1").and_then(E::as_i64)).sum()));
+    let Some(props) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|s| s.get_mut("5")) else { panic!("properties") };
+    for i in 0..130 {
+        props.set(&format!("{}", 100 + i), E::String("x".repeat(1000)));
+    }
+    *runs = vec![run];
+    let E::Dict(items) = &file else { panic!("a dictionary") };
+    let file = crate::engine_data::write_bare(items);
+
+    big.paragraphs = (0..600)
+        .map(|i| ParagraphRun { len: 2.min(text.len() - i * 2), style: ParagraphStyle { hyphenate_limit: 1 + (i as u32 % 2), ..Default::default() } })
+        .collect();
+    small.paragraphs[0].style.hyphenate_limit = 4;
+    let (kept, refused) = crate::psd::keep_txt2_counting(&[(0, &big), (1, &small)], Some(&file));
+    assert_eq!(refused, 1);
+    let paragraphs = |block: &[u8], slot: usize| {
+        let txt2 = crate::psd::parse_txt2(block).unwrap();
+        let object = &txt2.path(&["1", "1"]).and_then(E::as_array).unwrap()[slot];
+        object
+            .path(&["0", "5", "0"])
+            .and_then(E::as_array)
+            .unwrap()
+            .iter()
+            .map(|r| r.path(&["0", "0", "5"]).cloned().unwrap_or_else(E::dict))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paragraphs(&kept, 1)[0].get("13").and_then(E::as_i64), Some(4), "the other layer's edit is in the block");
+    let first = &paragraphs(&kept, 0)[0];
+    assert!(["9", "10", "11", "12", "13", "14", "15"].iter().all(|k| first.get(k).is_none()), "the refused layer's old settings are gone");
+    assert!(first.get("100").is_some(), "and nothing else of its run");
+    assert_eq!(crate::psd::keep_txt2(&[(0, &big), (1, &small)], Some(&file)), kept);
+}
+
+/// A save with no block to keep cannot take capitalized words off into one: the count names the
+/// layers that lose it, and not the ones that have nothing to lose. Same for a layer the kept block
+/// has no object for, or an object of other text.
+#[test]
+fn layers_the_kept_block_has_no_object_for_are_counted() {
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    let capitalized_off = boxed("One", 20.0, 100.0, off.clone());
+    let plain = boxed("Two", 20.0, 100.0, ParagraphStyle::default());
+    assert_eq!(crate::psd::keep_txt2_counting(&[(0, &capitalized_off), (1, &plain)], None), (Vec::new(), 1));
+
+    let block = crate::psd::build_txt2(&[(0, &capitalized_off)], None);
+    // No object at slot 1 of the block.
+    assert_eq!(crate::psd::keep_txt2_counting(&[(0, &capitalized_off), (1, &capitalized_off)], Some(&block)).1, 1);
+    assert_eq!(crate::psd::keep_txt2_counting(&[(0, &capitalized_off), (1, &plain)], Some(&block)).1, 0);
+    // An object whose text is no longer the layer's.
+    let mut edited = capitalized_off.clone();
+    edited.text = "Other".into();
+    edited.paragraphs[0].len = 5;
+    assert_eq!(crate::psd::keep_txt2_counting(&[(0, &edited)], Some(&block)).1, 1);
+    // A block that is not one.
+    assert_eq!(crate::psd::keep_txt2_counting(&[(0, &capitalized_off)], Some(b"junk")).1, 1);
+}
+
+/// An object whose paragraph run list is empty is given runs when capitalized words are off, in a
+/// rebuilt block and in a kept one: the setting would be lost on reopen otherwise.
+#[test]
+fn an_empty_paragraph_run_list_is_given_runs_for_capitalized_words() {
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    let layer = boxed("One\nTwo", 20.0, 100.0, off.clone());
+    let block = crate::psd::build_txt2(&[(0, &layer)], None);
+    let mut file = crate::psd::parse_txt2(&block).unwrap();
+    let Some(E::Array(objects)) = file.get_mut("1").and_then(|o| o.get_mut("1")) else { panic!("text objects") };
+    objects[0].get_mut("0").and_then(|m| m.get_mut("5")).unwrap().set("0", E::Array(vec![]));
+    let E::Dict(items) = &file else { panic!("a dictionary") };
+    let file = crate::engine_data::write_bare(items);
+    let capitalized = |block: &[u8]| txt2_paragraphs(block).iter().map(|p| p.1.get("15").and_then(E::as_bool)).collect::<Vec<_>>();
+
+    let all_off = |block: &[u8]| {
+        let runs = capitalized(block);
+        !runs.is_empty() && runs.iter().all(|c| *c == Some(false))
+    };
+    assert!(all_off(&crate::psd::build_txt2(&[(0, &layer)], Some(&file))));
+    let (kept, refused) = crate::psd::keep_txt2_counting(&[(0, &layer)], Some(&file));
+    assert!(all_off(&kept));
+    assert_eq!(refused, 0);
+}
+
+/// The import reads a limited number of paragraph runs, and capitalized words are only in them: a
+/// layer with more paragraphs than that gets fewer runs, and settings that differ between more
+/// pieces than the import reads are refused rather than lost past its limit.
+#[test]
+fn the_paragraph_runs_written_stay_within_what_the_import_reads() {
+    let off = ParagraphStyle { hyphenate_capitalized: false, ..Default::default() };
+    let text = "a\n".repeat(70_000);
+    let layer = boxed(&text, 20.0, 100.0, off.clone());
+    let runs = txt2_paragraphs(&crate::psd::build_txt2(&[(0, &layer)], None));
+    assert!(runs.len() <= 65_536, "the most the import reads");
+    assert!(runs.iter().all(|r| r.1.get("15").and_then(E::as_bool) == Some(false)), "every paragraph keeps the setting");
+
+    let mut mixed = layer.clone();
+    mixed.paragraphs = (0..70_000).map(|i| ParagraphRun { len: 2, style: ParagraphStyle { hyphenate_limit: 1 + i % 2, ..off.clone() } }).collect();
+    // The refusal is that layer's: the other layer's object, with the Optical kerning only the
+    // block holds, is written all the same, and the layer refused is counted.
+    let mut optical = boxed("Two", 20.0, 100.0, ParagraphStyle::default());
+    optical.runs[0].style.kerning = photocraft_doc::text::Kerning::Optical;
+    let (block, refused) = crate::psd::build_txt2_counting(&[(0, &mixed), (1, &optical)], None, 72.0).unwrap();
+    assert_eq!(refused, 1);
+    let parsed = crate::psd::parse_txt2(&block).unwrap();
+    let objects = parsed.path(&["1", "1"]).and_then(E::as_array).unwrap();
+    assert_eq!(objects[1].path(&["0", "6", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "6", "11"]).and_then(E::as_i64), Some(2));
+    assert_eq!(crate::psd::build_txt2_at(&[(0, &mixed), (1, &optical)], None, 72.0).unwrap(), block);
+    // The refused layer's paragraph runs say nothing about hyphenation, so its own type data does.
+    let refused_runs = objects[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap();
+    assert!(refused_runs.iter().all(|r| ["9", "10", "11", "12", "13", "14", "15"].iter().all(|k| r.path(&["0", "0", "5", k]).is_none())));
+}

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
+use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextShape, TextWarp};
 use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer, TextStyles};
@@ -19,9 +19,10 @@ use photocraft_text::render::PathEl;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
+use crate::preset_store::PresetStoreExt;
 use crate::type_cmds::{
     apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
-    style_range, typed_name, with_text_targets,
+    style_paragraphs, style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -302,8 +303,8 @@ fn set_aa(s: &mut Session, p: &Value, aa: AntiAlias) -> Result<Value> {
         AntiAlias::Crisp => "Anti Alias Crisp",
         AntiAlias::Strong => "Anti Alias Strong",
         AntiAlias::Smooth => "Anti Alias Smooth",
-        AntiAlias::WindowsLcd => "Anti Alias Windows LCD",
-        AntiAlias::Windows => "Anti Alias Windows",
+        AntiAlias::WindowsLcd => "Anti Alias System",
+        AntiAlias::Windows => "Anti Alias System Gray",
     };
     with_text_targets(s, p, label, |t, _| {
         t.antialias = aa;
@@ -603,6 +604,7 @@ fn rasterize_type_layer(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = unlocked_targets(s, p, |_| None, check_text_unlocked).map_err(EngineError::Other)?;
+    let names = crate::type_cmds::names_before_convert(s, &ids);
     let n = s.edit("Convert to Shape", |doc, _| {
         let snapshot = doc.clone();
         let mut n = 0;
@@ -616,8 +618,12 @@ fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
             l.content = LayerContent::Shape(sh);
             l.psd_blocks.retain(|(k, _)| k != b"TySh");
         }
+        for (id, name) in &names {
+            doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.name.clone_from(name);
+        }
         Ok(n)
     })?;
+    crate::type_cmds::end_provisional_names(s, &names);
     Ok(json!({"layer": ids.get(lead_index(s, &ids)).map(|id| id.0), "layers": id_list(&ids), "subpaths": n}))
 }
 
@@ -1172,8 +1178,26 @@ fn apply_numerals(st: &mut photocraft_doc::text::CharStyle, style: NumeralsStyle
     }
 }
 
+/// Changes the OpenType features of the targets as one history step with the reference application's name (#27153): Set
+/// Character Style, or Edit Type Layer inside a text edit. The type editor sends its layer with its typing session's
+/// key, `type-` and a number.
+fn with_opentype_targets(s: &mut Session, p: &Value, f: impl FnMut(&mut TextLayer, (usize, usize)) -> Result<()>) -> Result<()> {
+    const EDIT: &str = "Edit Type Layer";
+    let key = p.get("coalesce").and_then(Value::as_str).filter(|key| p.get("layer").is_some() && key.starts_with("type-"));
+    with_text_targets(s, p, if key.is_some() { EDIT } else { "Set Character Style" }, f)?;
+    // A size or colour chosen before it in the same edit opened the edit's state under `type.setStyle`'s name.
+    if let Some(st) = s.active_mut()
+        && key.is_some()
+        && st.coalesce.as_deref() == key
+        && matches!(st.history.current_label(), "Set Character Style" | "Set Paragraph Style" | "Set Type Style")
+    {
+        st.history.set_current_label(EDIT);
+    }
+    Ok(())
+}
+
 fn set_numerals(s: &mut Session, p: &Value, style: NumeralsStyle) -> Result<Value> {
-    with_text_targets(s, p, "Change OpenType Numerals", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| apply_numerals(st, style));
         Ok(())
     })?;
@@ -1215,7 +1239,7 @@ fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<V
     let (t, start_char) = representative_start(s, p)?;
     let cur = t.is_some_and(|t| japanese_form_at(t, start_char) == form);
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| {
             if on {
                 apply_japanese_form(st, form);
@@ -1229,11 +1253,19 @@ fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<V
 }
 
 fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
-    // The toggle direction follows the style where the edit starts.
-    let (t, start_char) = representative_start(s, p)?;
-    let cur = t.is_some_and(|t| feature_on_at(t, start_char, tag));
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    let on = if let Some(on) = p.get("on").and_then(Value::as_bool) {
+        on
+    } else if matches!(tag, "liga" | "calt" | "dlig" | "swsh" | "onum" | "salt" | "titl" | "ornm" | "ordn" | "frac")
+        && (p.get("range").is_none() || (p.get("layers").is_some() && p.get("layer").is_none()))
+    {
+        // A mixed layer selection turns on. Each whole layer votes with its first character.
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        format_targets(s, p)?.into_iter().any(|id| matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(t)) if !feature_on_at(t, 0, tag)))
+    } else {
+        let (t, start_char) = representative_start(s, p)?;
+        !t.is_some_and(|t| feature_on_at(t, start_char, tag))
+    };
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| set_feature(st, tag, on));
         Ok(())
     })?;
@@ -1378,7 +1410,7 @@ pub fn japanese_feature_current(s: &Session, p: &Value, tag: &str) -> Result<Opt
 fn toggle_japanese_feature(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
     let cur = japanese_feature_current(s, p, tag)?;
     let on = p.get("on").and_then(Value::as_bool).unwrap_or_else(|| !cur.unwrap_or(false));
-    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+    with_opentype_targets(s, p, |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|style| {
             if language_is_japanese(style.language.as_deref()) {
                 set_feature(style, tag, on);
@@ -1776,12 +1808,20 @@ fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Type › Save Default Type Styles (#27923): the document's named character and paragraph styles become the set
 /// Load adds, replacing the earlier one. The active layer and its own formatting play no part, and a document
-/// without named styles leaves an empty set.
+/// without named styles leaves an empty set. The set goes to the preset store at once (#28284); a session without
+/// one keeps it in memory and replies `written: false`. A failed write leaves the earlier set.
 fn save_defaults(s: &mut Session) -> Result<Value> {
     let styles = &s.active().ok_or(EngineError::NoDocument)?.doc.text_styles;
     let saved = TextStyles { character: styles.character.clone(), paragraph: styles.paragraph.clone(), ..Default::default() };
-    let out = json!({"saved": true, "characterStyles": saved.character.len(), "paragraphStyles": saved.paragraph.len()});
-    s.default_type_styles = saved;
+    let store = s.preset_store();
+    let out = json!({"saved": true, "written": store.is_some(), "characterStyles": saved.character.len(), "paragraphStyles": saved.paragraph.len()});
+    s.default_type_styles = match store {
+        Some(store) => {
+            store.write_type_styles(&saved).map_err(|e| EngineError::Other(format!("couldn't save the default type styles: {e}")))?;
+            None
+        }
+        None => Some(saved),
+    };
     Ok(out)
 }
 
@@ -1792,7 +1832,12 @@ fn save_defaults(s: &mut Session) -> Result<Value> {
 /// style of that name: it keeps its own, which its text may use.
 fn load_defaults(s: &mut Session) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let saved = &s.default_type_styles;
+    // The file as it is now, not as this session last saw it (#28284).
+    let saved = match (&s.default_type_styles, s.preset_store()) {
+        (Some(unwritten), _) => unwritten.clone(),
+        (None, Some(store)) => store.read_type_styles().map_err(|e| EngineError::Other(format!("couldn't read the default type styles: {e}")))?,
+        (None, None) => TextStyles::default(),
+    };
     let reply = |added: (usize, usize), skipped: (&[&str], &[&str]), reason: Option<&str>| {
         let mut out = json!({
             "loaded": added != (0, 0),
@@ -1926,6 +1971,29 @@ fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
     }
     Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>(), "size": size, "antialias": aa_name(AntiAlias::Sharp)}))
+}
+
+// ---------- Reset Paragraph ----------
+
+/// Reset Paragraph (#31471): every paragraph setting of the targeted type layers back to its
+/// default, or of the paragraphs `range` touches. Character settings stay. The applied paragraph
+/// style and the auto leading percentage stay too: the reference application was not measured there.
+fn reset_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
+    let ids = with_text_targets(s, p, "Clear Paragraph Overrides", |t, (a, b)| {
+        style_paragraphs(t, a, b, &|st| {
+            *st = ParagraphStyle { auto_leading: st.auto_leading, style_sheet: st.style_sheet, ..Default::default() };
+        });
+        Ok(())
+    })?;
+    Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}))
+}
+
+/// The precondition of Reset Paragraph for a call that lists its `"layers"`: judged on those layers, which are the
+/// ones the command writes, not on the selection. A call naming one `"layer"` is judged with that layer active
+/// (`explicit_layer_enabled`). `None` for other commands and calls.
+pub(crate) fn reset_paragraph_enabled_with(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    (id == "type.resetParagraph" && p.get("layers").is_some_and(|l| !l.is_null()) && p.get("layer").is_none())
+        .then(|| format_targets(s, p).map(|_| ()).map_err(|e| e.to_string()))
 }
 
 // ---------- registry ----------
@@ -2117,7 +2185,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.saveDefaultTypeStyles",
             "Save Default Type Styles",
             &["Type"],
-            "{} (every named character and paragraph style of the document; replaces the set saved before)",
+            "{} (every named character and paragraph style of the document; replaces the set saved before; `written` is false when the session has no settings store and only keeps the set in memory)",
             has_doc,
             |s, _| save_defaults(s)
         ),
@@ -2136,6 +2204,14 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.01..=1296, the Type tool's size option; default 12),"metricsAsShown":bool=false (size is as shown, after each layer's transform scale)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
             has_format_target,
             reset_character
+        ),
+        spec!(
+            "type.resetParagraph",
+            "Reset Paragraph",
+            &[],
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; the paragraphs it touches, an empty range the caret's; default all)} (alignment, indents, spaces, direction, hyphenation and list back to their defaults; the paragraph style, the auto leading percentage and every character setting stay)"##,
+            has_format_target,
+            reset_paragraph
         ),
     ];
     all.extend(sets);
@@ -2183,6 +2259,10 @@ mod type_convert_decoration_tests;
 mod type_reset_character_tests;
 
 #[cfg(test)]
+#[path = "type_reset_paragraph_tests.rs"]
+mod type_reset_paragraph_tests;
+
+#[cfg(test)]
 #[path = "type_opentype_justification_alternates_tests.rs"]
 mod type_opentype_justification_alternates_tests;
 
@@ -2227,6 +2307,10 @@ mod default_styles_enabled_tests;
 mod default_styles_named_tests;
 
 #[cfg(test)]
+#[path = "type_default_styles_persist_tests.rs"]
+mod default_styles_persist_tests;
+
+#[cfg(test)]
 #[path = "type_missing_fonts_enabled_tests.rs"]
 mod missing_fonts_enabled_tests;
 
@@ -2236,3 +2320,7 @@ mod font_download;
 #[cfg(test)]
 #[path = "type_missing_fonts_download_tests.rs"]
 mod missing_fonts_download_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_mixed_toggle_tests.rs"]
+mod type_opentype_mixed_toggle_tests;

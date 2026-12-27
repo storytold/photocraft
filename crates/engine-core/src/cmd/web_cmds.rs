@@ -1,5 +1,5 @@
 //! File › Export › Save for Web (Legacy), File › Export › Export Preferences, the Quick Export
-//! pipeline that honours them, and File › Generate › Image Assets (Photoshop's Generator).
+//! pipeline that honours them, and File › Automate › Generator Plug-Ins › Image Assets.
 //!
 //! Save for Web optimises the flattened (optionally resized, sRGB-converted) image as GIF,
 //! PNG-8, PNG-24, JPEG or WBMP, per slice, into a folder with an optional HTML table; without an
@@ -46,7 +46,7 @@ fn other(e: impl std::fmt::Display) -> EngineError {
     EngineError::Other(e.to_string())
 }
 
-/// After a save: regenerate the document's image assets when Generate › Image Assets is on.
+/// After a save: regenerate the document's image assets when Generator Plug-Ins › Image Assets is on.
 pub fn on_saved(s: &Session, index: usize) -> Option<Value> {
     let d = s.documents().get(index)?;
     if !s.file_menu.image_assets.contains(&d.doc.id) || !s.prefs().plug_ins.generator_enabled || cfg!(target_arch = "wasm32") {
@@ -76,7 +76,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }
     }
 
-    /// Generate ▸ Image Assets needs Preferences ▸ Plug-ins ▸ Enable Generator, as in
+    /// Generator Plug-Ins ▸ Image Assets needs Preferences ▸ Plug-ins ▸ Enable Generator, as in
     /// Photoshop (where "Enable Generator" is unchecked until turned on).
     fn generator_enabled(s: &Session) -> std::result::Result<(), String> {
         has_doc(s)?;
@@ -91,7 +91,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save for Web (Legacy)…",
             &["File", "Export"],
             Some("Cmd+Alt+Shift+S"),
-            r##"{"preset":"GIF 128 Dithered|JPEG High|PNG-24|…"?,"format":"gif|png8|png24|jpeg|wbmp|webp"="png24","palette":"perceptual|selective|adaptive|restrictive|exact|systemMac|systemWindows|uniform"="selective","colors":2..256=256,"colorTable":["#rrggbb",…]? (fixed opaque source palette, 1–256 entries; 255 with transparency),"colorTableEdits":{"0":"#rrggbb",…}? (replace entries after indexing; requires colorTable),"dither":"none|diffusion|pattern|noise"="diffusion","ditherAmount":0..100=88,"transparency":bool=true,"matte":"#rrggbb|none"="none" (a preset's own: white; formats without transparency go over white),"interlaced":bool=false,"webSnap":0..100=0,"quality":0..100=60 (JPEG, lossy WebP),"lossless":bool=false (WebP),"progressive":bool=false,"optimized":bool=true,"embedIcc":bool=false,"metadata":"none|copyright|copyrightAndContact|allExceptCameraInfo|all"="copyright" (EXIF only with all),"convertToSrgb":bool=true,"width"|"height"|"percent"? (image size),"resample":"bicubic|bilinear|nearest"?,"path":file? (whole image; when the slices are written, with "dir" or with "slices" on a document with slices, its name replaces the document name in the HTML page and the generated slice file names, and without "dir" they go next to it),"folder":folder? (whole image, named after the document; ignored with "path" or "dir"),"dir":folder? (one file per slice in images/),"imagesFolder":relative-folder?="images","html":bool=false,"trustedSliceHtml":bool=false (only for trusted documents; emit raw no-image cell HTML),"slices":"all|user|selected"="all" (selected requires numbers when the document has slices),"numbers":[n]? (slice numbers, each an existing slice; chooses the slices whatever the mode; with `path` or `folder` alone on a document with slices, refused: use `dir`)} → no path/dir: {bytes,width,height,colors,colorTable,transparentIndex} estimate; else {files, html, bytes, warnings}"##,
+            r##"{"preset":"GIF 128 Dithered|JPEG High|PNG-24|…"?,"format":"gif|png8|png24|jpeg|wbmp|webp"="png24","palette":"perceptual|selective|adaptive|restrictive|exact|systemMac|systemWindows|uniform"="selective","colors":2..256=256,"colorTable":["#rrggbb",…]? (fixed opaque source palette, 1–256 entries; 255 with transparency),"colorTableEdits":{"0":"#rrggbb",…}? (replace entries after indexing; requires colorTable),"dither":"none|diffusion|pattern|noise"="diffusion","ditherAmount":0..100=88,"transparency":bool=true,"matte":"#rrggbb|none"="none" (a preset's own: white; formats without transparency go over white),"interlaced":bool=false,"webSnap":0..100=0,"quality":0..100=60 (JPEG, lossy WebP),"lossless":bool=false (WebP),"lossy":0..100=0 (GIF),"progressive":bool=false,"optimized":bool=true,"embedIcc":bool=false,"metadata":"none|copyright|copyrightAndContact|allExceptCameraInfo|all"="copyright" (EXIF only with all),"convertToSrgb":bool=true,"width"|"height"|"percent"? (image size),"resample":"bicubic|bilinear|nearest"?,"path":file? (whole image; when the slices are written, with "dir" or with "slices" on a document with slices, its name replaces the document name in the file names of the HTML page and the generated slices, and without "dir" they go next to it),"folder":folder? (whole image, named after the document; ignored with "path" or "dir"),"dir":folder? (one file per slice in images/),"imagesFolder":relative-folder?="images","html":bool=false,"trustedSliceHtml":bool=false (only for trusted documents; emit raw no-image cell HTML),"slices":"all|user|selected"="all" (selected requires numbers when the document has slices),"numbers":[n]? (slice numbers, each an existing slice; chooses the slices whatever the mode; with `path` or `folder` alone on a document with slices, refused: use `dir`)} → no path/dir: {bytes,width,height,colors,colorTable,transparentIndex} estimate; else {files, html, bytes, warnings}"##,
             save_for_web_enabled,
             save_for_web
         ),
@@ -117,7 +117,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "file.generate.imageAssets",
             "Image Assets",
-            &["File", "Generate"],
+            &["File", "Automate", "Generator Plug-Ins"],
             None,
             r##"{"on":bool? (default: toggle),"dir":folder? (default <document>-assets next to the file)} → {enabled, files, errors}; layers named like "foo.png", "200% foo@2x.png", "48x48 icons/a.png8", "photo.jpg80%" are exported, now and after each save"##,
             generator_enabled,
@@ -131,8 +131,16 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+#[path = "web_cmds/html_line_ending_tests.rs"]
+mod html_line_ending_tests;
+
+#[cfg(test)]
 #[path = "web_cmds/slice_file_name_tests.rs"]
 mod slice_file_name_tests;
+
+#[cfg(test)]
+#[path = "web_cmds/html_title_tests.rs"]
+mod html_title_tests;
 
 #[cfg(test)]
 mod save_for_web_enabled_tests;

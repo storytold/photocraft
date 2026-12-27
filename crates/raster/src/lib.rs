@@ -11,6 +11,7 @@ pub mod headroom;
 mod interrupt;
 pub use interrupt::{Cancelled, Interrupt};
 pub mod scratch;
+pub mod serial;
 mod shift;
 pub use shift::TranslateSteps;
 
@@ -86,6 +87,8 @@ impl fmt::Display for RowWriteError {
 }
 
 impl std::error::Error for RowWriteError {}
+#[cfg(any(unix, windows))]
+pub mod drives;
 pub mod memory;
 mod scratch_file;
 pub mod spill;
@@ -568,7 +571,7 @@ fn copy_tiles(tiles: &mut [(TileCoord, Arc<Tile>)], r: Rect, bytes: &[u8], w: us
         // A partial tile can still need a full copy when its backing storage is shared.
         const INLINE_TILE_BYTES: usize = 2 << 20;
         let tile_bytes = (TILE_SIZE as usize).pow(2) * bpp;
-        if tiles.len().saturating_mul(tile_bytes) > INLINE_TILE_BYTES {
+        if tiles.len().saturating_mul(tile_bytes) > INLINE_TILE_BYTES && serial::parallel_allowed() {
             return tiles.par_iter_mut().try_for_each(|(tc, t)| copy_tile(*tc, t, r, bytes, w, bpp));
         }
     }

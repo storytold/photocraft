@@ -116,7 +116,7 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
     let shown = values::character_values(app);
-    let families = fonts::families();
+    let families = fonts::families_unless_scanning();
     let styles = values::style_names(app, &shown);
     let face = values::face_axes(app);
     let mut font_state = fonts::font_state(app);
@@ -201,7 +201,7 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
 /// kind, as in the reference application. Without a type target it sets the list of new type.
 fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let shown = values::paragraph_panel_list(app);
-    Text::new(tl!("Lists")).role(TypeRole::BodyStrong).show(ui);
+    Text::new(tl!("Bullets and Numbering")).role(TypeRole::BodyStrong).show(ui);
     let buttons =
         [(values::ListKind::Bulleted, tl!("Bulleted list"), "list", "bullet"), (values::ListKind::Numbered, tl!("Numbered list"), "list_numbered", "numbered")];
     let mut picked = None;
