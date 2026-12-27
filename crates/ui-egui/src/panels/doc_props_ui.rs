@@ -100,13 +100,10 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     // The fields keep pixels and show the ruler unit, so showing commits nothing (#5661).
     let lengths = LengthUnits::new(UnitKind::Pixels, kind, f.ppi);
     let shown = extent.map(|px| Mixed::Same(Some(px)));
-    // W and H stacked with their link in the gutter before the captions, so the fields start in the control
-    // column; the greyed X and Y in the second column, each half the row.
-    Row::new().fill_width().show(ui, |ui, _| {
+    let mut fields = |ui: &mut egui::Ui| {
         let out = LinkedFields::new(tl!("Canvas Size"), Bind::given(shown), Bind::kept())
             .captions([tl!("W"), tl!("H")])
             .layout(LinkedLayout::Gutter)
-            // A control keeps its measured width in a row unless it fills; this one takes its half.
             .sizing(Sizing::FillWidth)
             .lengths(lengths)
             .range(1.0..=MAX_SIDE)
@@ -131,7 +128,15 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
                 });
             }
         });
-    });
+    };
+    // Give each column room for the link, caption and a six-digit pixel value. Below that
+    // width put the read-only X and Y below the editable dimensions (#8349).
+    const TWO_COLUMNS_FROM: f32 = 240.0;
+    if ui.available_width() < TWO_COLUMNS_FROM {
+        Stack::new().fill_width().show(ui, |ui, _| fields(ui));
+    } else {
+        Row::new().fill_width().show(ui, |ui, _| fields(ui));
+    }
     let portrait = f.height > f.width;
     let square = f.width == f.height;
     Row::new().show(ui, |ui, _| {
@@ -309,6 +314,25 @@ mod tests {
         // A wider panel widens the rows instead of leaving room after them.
         let wide = harness(420.0).get_by_role_and_label(Role::ComboBox, "Color Mode").rect();
         assert!(wide.width() > mode.width(), "Mode stays {} wide in a wider panel", mode.width());
+    }
+
+    /// #8349: at the dock's minimum width the size fields get the control column to themselves.
+    #[test]
+    fn narrow_canvas_stacks_position_below_the_editable_size() {
+        use egui::accesskit::Role;
+        let fields = |width| {
+            let h = harness(width);
+            let mode = h.get_by_role_and_label(Role::ComboBox, "Color Mode").rect();
+            let [w, h, x, y] = ["W", "H", "X", "Y"].map(|name| h.get_by_role_and_label(Role::SpinButton, name).rect());
+            (mode, w, h, x, y)
+        };
+        let (mode, w, h, x, y) = fields(220.0);
+        assert!(w.bottom() <= h.top() && h.bottom() <= x.top() && x.bottom() <= y.top(), "{w:?} {h:?} {x:?} {y:?}");
+        for size in [w, h] {
+            assert!((size.right() - mode.right()).abs() < 0.5, "size field {size:?} stops short of {mode:?}");
+        }
+        let (_, w, h, x, y) = fields(420.0);
+        assert!(w.right() <= x.left() && h.right() <= y.left(), "a wide panel keeps two columns");
     }
 
     /// #20811: orientation, rulers, grids and guides are icon buttons, not text buttons whose width follows their words.
