@@ -546,6 +546,20 @@ pub(super) fn in_document(app: &PhotocraftApp, pen: &PenPath) -> bool {
     sub.zip(pen_path(pen).subpaths.first()).is_some_and(|(a, b)| same_subpath(a, b))
 }
 
+/// Would [`save_draft`] write `pen`'s draft into the active document? Its owner is that document and still valid, it has
+/// enough anchors (two, or one when it carries on a path a save wrote) and the document does not have them yet.
+fn commits_draft(app: &PhotocraftApp, pen: &PenPath) -> bool {
+    let here = pen.owner.as_ref().is_some_and(|o| o.valid(app));
+    let too_short = pen.draft.knots.len() < if pen.saved { 1 } else { 2 };
+    here && !too_short && !in_document(app, pen)
+}
+
+/// Does the active document lack the drawing the Pen has open, which a save would write (#33131)? Such a drawing does
+/// not mark the document as changed, so Save must stay available for it.
+pub(crate) fn draft_unsaved(app: &PhotocraftApp) -> bool {
+    app.ui.pen.as_ref().is_some_and(|pen| commits_draft(app, pen))
+}
+
 /// Before a save: the path being drawn goes into the document as finishing it would put it there, one History step, so
 /// the file has it, and the Pen carries on drawing it from there (#33131). A live draft whose anchors are in the
 /// document already is skipped like any draft that is; one with anchors the document has not taken (a refused or unnamed
@@ -561,9 +575,7 @@ pub(crate) fn save_draft(app: &mut PhotocraftApp) -> Result<(), String> {
     }
     cancel_stale_pen(app);
     let Some(pen) = app.ui.pen.clone() else { return Ok(()) };
-    let here = pen.owner.as_ref().is_some_and(|o| o.valid(app));
-    let too_short = pen.draft.knots.len() < if pen.saved { 1 } else { 2 };
-    if !here || too_short || in_document(app, &pen) {
+    if !commits_draft(app, &pen) {
         return Ok(());
     }
     let before = super::pen_resume::current_doc(app);
@@ -1275,7 +1287,7 @@ fn set_role_inks(app: &mut PhotocraftApp, inks: [Option<[f32; 4]>; 2]) {
 
 /// Make Shape on a Pen draft (#10934), as one History step: a draft begun in Shape mode is
 /// committed (it is a shape already, and a resumed subpath keeps its layer's other subpaths);
-/// otherwise a new shape layer, with the shape tools' fill and stroke, of what the commit would
+/// otherwise a new shape layer, with the shape tools' fill and the Pen's stroke, of what the commit would
 /// have made, worked out as the commit does, with the settings drawing began with.
 pub(super) fn make_shape_from_draft(app: &mut PhotocraftApp, pen: &PenPath) -> Result<Value, String> {
     let owner = pen.owner.clone();
