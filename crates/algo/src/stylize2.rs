@@ -1,5 +1,6 @@
 //! Stylize: Diffuse, Extrude, Tiles, Trace Contour, Wind.
 
+use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
 
 mod extrude;
@@ -16,16 +17,43 @@ fn read_px(src: &Image, x: i32, y: i32, buf: &mut [f32]) {
     }
 }
 
+/// Darken Only or Lighten Only of Diffuse: every channel of `px`, alpha too,
+/// becomes the smaller or larger of its own and `nb`'s value. The colour
+/// stored in a fully transparent pixel does not count, and a pixel that turns
+/// transparent keeps its own for a transparency lock to bring back.
+fn darken_or_lighten(px: &mut [f32], nb: &[f32], alpha: bool, darken: bool) {
+    let visible = |p: &[f32]| !alpha || p.last().is_some_and(|a| *a > 0.0);
+    match (visible(px), visible(nb)) {
+        (true, true) => {
+            for (own, other) in px.iter_mut().zip(nb) {
+                *own = if darken { own.min(*other) } else { own.max(*other) };
+            }
+        }
+        (true, false) if darken => {
+            if let Some(own) = px.last_mut() {
+                *own = 0.0;
+            }
+        }
+        (false, true) if !darken => px.copy_from_slice(nb),
+        _ => {}
+    }
+}
+
 /// Offsets of the 8 neighbours.
 const RING: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 
 /// Diffuse: every pixel takes the value of one of its 8 neighbours, picked at random;
-/// Darken/Lighten Only accept the neighbour only when darker/lighter;
-/// Anisotropic picks the most similar neighbour, softening noise.
+/// Darken/Lighten Only take the smaller/larger value of each channel of the
+/// two instead ([`darken_or_lighten`]), or where the reference application was
+/// not measured (outside RGB and Grayscale, and where one of the two is partly
+/// transparent) the whole neighbour when it is darker/lighter; Anisotropic
+/// picks the most similar neighbour, softening noise.
 pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let mut res = src.crop(out);
     let mut nb = [0.0f32; MAXC];
+    let by_channel = mode != DiffuseMode::Normal && matches!(ctx.mode, ColorMode::Rgb | ColorMode::Grayscale);
+    let partly = |p: &[f32]| ctx.alpha && p.last().is_some_and(|a| *a > 0.0 && *a < 1.0);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         match mode {
@@ -52,6 +80,10 @@ pub(crate) fn diffuse(src: &Image, out: Rect, ctx: &Ctx, mode: DiffuseMode, seed
             _ => {
                 let (dx, dy) = RING[(hash01(x, y, 1, seed) * 8.0) as usize % 8];
                 read_px(src, x + dx, y + dy, &mut nb[..n]);
+                if by_channel && !partly(px) && !partly(&nb[..n]) {
+                    darken_or_lighten(px, &nb[..n], ctx.alpha, mode == DiffuseMode::DarkenOnly);
+                    continue;
+                }
                 if ctx.alpha && nb[n - 1] <= 0.0 && px[n - 1] > 0.0 && mode != DiffuseMode::Normal {
                     continue;
                 }
@@ -83,6 +115,16 @@ pub(crate) struct ExtrudeSpec {
 /// Max on-screen displacement of an extruded block's front face, px.
 pub(crate) fn extrude_reach(depth: f32) -> f32 {
     depth.clamp(0.0, 255.0) * 0.25
+}
+
+/// How high a cell with this average colour rises with Level-based heights, 0 to 1: in RGB the plain
+/// average of the three channels, not their luminance. The other modes were not measured and keep theirs.
+fn level_height(ctx: &Ctx, col: &[f32]) -> f32 {
+    let level = match (ctx.mode, col) {
+        (ColorMode::Rgb, [r, g, b, ..]) => (r + g + b) / 3.0,
+        _ => luma(ctx, col),
+    };
+    level.clamp(0.0, 1.0)
 }
 
 /// Top-left corner of the first cell of Extrude's grid. The grid is centred in `b`: its first line
@@ -142,7 +184,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
             }
         }
         crate::fxutil::unpremul_px(&mut acc[..n], ctx.alpha);
-        let h = if spec.level_based { luma(ctx, &acc[..n]).clamp(0.0, 1.0) } else { hash01(gx, gy, 21, spec.seed) };
+        let h = if spec.level_based { level_height(ctx, &acc[..n]) } else { hash01(gx, gy, 21, spec.seed) };
         (acc, h)
     };
     let shade = |px: &mut [f32], col: &[f32], k: f32| {
@@ -264,14 +306,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         }
                     }
                 } else {
-                    // Light from the top-left: the left/top sides are lit.
-                    let k = match face {
-                        1 => 0.85, // left side (block shifted right)
-                        2 => 0.55, // right side
-                        3 => 0.95, // top side
-                        _ => 0.45, // bottom side
-                    };
-                    shade(px, &col, k);
+                    shade(px, &col, extrude::face_shade(face));
                 }
             }
         }
@@ -340,25 +375,58 @@ pub(crate) fn tiles(src: &Image, out: Rect, ctx: &Ctx, count: u32, max_offset: f
     res
 }
 
+/// How far a value may miss a level by rounding. 16-bit files made on a scale of 0 to 32768 hold half of the 256 levels
+/// one step of 1/65535 off, so this is just over one step. It also covers 1 minus the ink of a CMYK pixel.
+/// Samples of 32 bits are compared exactly (see `level_rounding`).
+const LEVEL_ROUNDING: f32 = 2e-5;
+
+/// What 1 minus the ink of a 32-bit CMYK pixel can be off by, far below a step of any 16-bit file.
+const FLOAT_ROUNDING: f32 = 1e-6;
+
+/// The allowance for a value that misses the level by rounding: none for floating-point samples, which hold their
+/// value exactly, so that the line stays where an exact comparison puts it; only the ink of a CMYK pixel is turned
+/// into light by a subtraction that is not exact.
+fn level_rounding(sample: photocraft_color::SampleType, subtractive: bool) -> f32 {
+    match sample {
+        photocraft_color::SampleType::F32 if subtractive => FLOAT_ROUNDING,
+        photocraft_color::SampleType::F32 => 0.0,
+        _ => LEVEL_ROUNDING,
+    }
+}
+
 /// Trace Contour: per channel, outlines where values cross `level` (0–255)
 /// with a 1 px line (dark in additive models) on a white canvas.
-pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper: bool) -> Vec<f32> {
+/// Lower draws it on the pixels at or above the level that touch a lower one, Upper on
+/// those at or below it that touch a higher one (#32261). In an 8-bit image Upper also
+/// draws it on pure white next to anything darker, at every level (#32262).
+/// In Lab it traces the lightness only (#32264). A transparent neighbour does not count (#32266).
+pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper: bool, sample: photocraft_color::SampleType) -> Vec<f32> {
+    let eight_bit = sample == photocraft_color::SampleType::U8;
     let n = src.ch;
     let cc = ncol(ctx, n);
+    let traced = if ctx.mode == photocraft_color::ColorMode::Lab { 1 } else { cc };
     let sub = subtractive(ctx);
+    let rounding = level_rounding(sample, sub);
     let bounds = ctx.bounds.intersect(&src.rect);
     let area = if bounds.is_empty() { src.rect } else { bounds };
     let t = level.clamp(0.0, 255.0) / 255.0;
-    let bright = |x: i32, y: i32, c: usize| {
-        let v = src.get_edge(x, y, c, crate::image::Edge::Repeat, area);
-        if sub { 1.0 - v } else { v }
-    };
+    let read = |(x, y): (i32, i32), c: usize| src.get_edge(x, y, c, crate::image::Edge::Repeat, area);
+    let value = |at: (i32, i32), c: usize| if sub { 1.0 - read(at, c) } else { read(at, c) };
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
-        for (c, v) in px.iter_mut().enumerate().take(cc) {
-            let me = bright(x, y, c) > t;
-            let line = me == upper && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| (bright(x + dx, y + dy, c) > t) != me);
+        let near = [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)].map(|at| (!ctx.alpha || read(at, cc) > 0.0).then_some(at));
+        for (c, v) in px.iter_mut().enumerate().take(traced) {
+            let own = value((x, y), c);
+            // Whether this pixel, at `limit` or above it, touches one below it.
+            let touches_lower = |limit: f32| own >= limit && near.iter().flatten().any(|at| value(*at, c) < limit);
+            let line = if upper {
+                let limit = t + rounding;
+                let touches_higher = own <= limit && near.iter().flatten().any(|at| value(*at, c) > limit);
+                touches_higher || (eight_bit && touches_lower(1.0 - rounding))
+            } else {
+                touches_lower(t - rounding)
+            };
             let paper = if line { 0.0 } else { 1.0 };
             *v = if sub { 1.0 - paper } else { paper };
         }
@@ -375,7 +443,7 @@ pub(crate) fn wind_reach(method: WindMethod) -> f32 {
     }
 }
 
-/// Wind: streaks trail downwind from edges (Blast: longer and denser);
+/// Wind: bright areas streak downwind into darker ones (Blast: longer and denser);
 /// Stagger shifts random row segments along the wind.
 pub(crate) fn wind(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Vec<f32> {
     wind::streaks(src, out, ctx, method, from_right, seed).unwrap_or_else(|| wind_direct(src, out, ctx, method, from_right, seed))
@@ -406,25 +474,28 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
             px.copy_from_slice(&tmp[..n]);
             continue;
         }
-        let strength = if method == WindMethod::Blast { 8.0 } else { 4.0 };
-        let mut best = (0.0f32, x);
+        // How much the best streak brightens this pixel, its weight, and its source.
+        let mut best = (0.0f32, 0.0f32, x);
+        let target = lum(x, y, &mut tmp);
         for k in 1..=lmax {
             let s = x - d * k;
-            // Each source pixel starts a streak of random length; only edges start visible ones.
+            // Each source pixel starts a streak of random length; only drops start visible ones.
             let len = (hash01(s, y, 44, seed).powi(2) * lmax as f32).max(1.0);
             if (k as f32) > len {
                 continue;
             }
-            let edge = ((lum(s, y, &mut tmp) - lum(s - d, y, &mut tmp2)).abs() * strength).min(1.0);
+            let bright = lum(s, y, &mut tmp);
+            let edge = wind::edge_strength(ctx.mode, method, bright, lum(s + d, y, &mut tmp2));
             let wgt = edge * (1.0 - k as f32 / (len + 1.0));
-            if wgt > best.0 {
-                best = (wgt, s);
+            let gain = wgt * (bright - target);
+            if gain > best.0 {
+                best = (gain, wgt, s);
             }
         }
         if best.0 > 0.0 {
-            read_px(src, best.1, y, &mut tmp[..n]);
+            read_px(src, best.2, y, &mut tmp[..n]);
             for c in 0..n {
-                px[c] += (tmp[c] - px[c]) * best.0;
+                px[c] += (tmp[c] - px[c]) * best.1;
             }
         }
     }
@@ -437,3 +508,7 @@ mod diffuse_neighbour_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "diffuse_darken_lighten_tests.rs"]
+mod diffuse_darken_lighten_tests;
