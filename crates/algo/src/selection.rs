@@ -1606,6 +1606,7 @@ mod wand_antialias_tests;
 pub use distance::edt;
 pub use inverse::inverse_surface;
 pub(crate) use lasso::clip_segment;
+use lasso::{FillRule, direction, filled_spans};
 pub use lasso::{MAX_EDGE_SAMPLES, MAX_PAINTED_TILES, polygon_edge_samples, polygon_edge_tiles, polygon_surface};
 pub use marquee::{combine_sparse, combine_surfaces, ellipse_surface};
 
@@ -1685,8 +1686,18 @@ pub fn polygon(points: &[(f32, f32)], area: Rect, anti_alias: bool) -> Vec<f32> 
 
 /// Rasterizes only `window` intersected with `canvas`, retaining the coordinate arithmetic of
 /// [`polygon`] over the whole canvas. Keeping that origin avoids rounding changes in fractional
-/// edge coverage when a feathered lasso uses a smaller working mask.
+/// edge coverage when a caller works on a smaller mask.
 pub fn polygon_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_alias: bool) -> Vec<f32> {
+    fill_window(points, canvas, window, anti_alias, FillRule::EvenOdd)
+}
+
+/// [`polygon_window`] as a lasso outline fills (#33243): whatever the outline winds round a
+/// non-zero number of times, so one that runs over itself leaves no hole.
+pub fn lasso_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_alias: bool) -> Vec<f32> {
+    fill_window(points, canvas, window, anti_alias, FillRule::NonZero)
+}
+
+fn fill_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_alias: bool, rule: FillRule) -> Vec<f32> {
     let area = window.intersect(&canvas);
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut m = vec![0.0f32; w * h];
@@ -1727,7 +1738,7 @@ pub fn polygon_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_al
         let band_edges = edges.get(..reach).unwrap_or_default();
         let mut pending = band_edges.iter().filter(|e| e.bottom > first).peekable();
         let mut active: Vec<&Edge> = Vec::new();
-        let mut xs: Vec<f32> = Vec::new();
+        let mut xs: Vec<(f32, i32)> = Vec::new();
         for (r, row) in rows.chunks_exact_mut(w).enumerate() {
             for s in 0..sub {
                 // Sub-row ys never decrease, so an edge whose bottom is passed stays out.
@@ -1740,10 +1751,10 @@ pub fn polygon_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_al
                     continue;
                 }
                 xs.clear();
-                xs.extend(active.iter().map(|&&Edge { a, b, .. }| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)));
-                xs.sort_by(|a, b| a.total_cmp(b));
-                for span in xs.as_chunks::<2>().0 {
-                    let (x0, x1) = ((span[0] - canvas.x0 as f32).max(0.0), (span[1] - canvas.x0 as f32).min(canvas.width() as f32));
+                xs.extend(active.iter().map(|&&Edge { a, b, .. }| (a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0), direction(a, b))));
+                xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for span in filled_spans(&xs, rule) {
+                    let (x0, x1) = ((span.0 - canvas.x0 as f32).max(0.0), (span.1 - canvas.x0 as f32).min(canvas.width() as f32));
                     if x1 <= x0 {
                         continue;
                     }
