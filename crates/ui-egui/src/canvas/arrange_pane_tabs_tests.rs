@@ -16,8 +16,8 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 /// The six documents' sizes: each different, so each readout differs.
 const SIZES: [(u32, u32); 6] = [(640, 480), (480, 640), (800, 360), (360, 360), (560, 400), (400, 560)];
 
-/// The app at `width` points with six documents named W1..W6 followed by `suffix`, W1 active, after 3-up Vertical.
-fn three_up(width: f32, suffix: &str) -> H {
+/// The app at `width` points with six documents named W1..W6 followed by `suffix` in one tab strip, W1 active.
+fn six_documents(width: f32, suffix: &str) -> H {
     let suffix = suffix.to_owned();
     let mut h = Harness::builder().with_size(vec2(width, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
@@ -30,6 +30,12 @@ fn three_up(width: f32, suffix: &str) -> H {
     h.run_steps(4);
     h.state_mut().session.set_active(0);
     h.run_steps(2);
+    h
+}
+
+/// [`six_documents`] after 3-up Vertical.
+fn three_up(width: f32, suffix: &str) -> H {
+    let mut h = six_documents(width, suffix);
     run(&mut h, "window.arrange.threeUpVertical");
     h
 }
@@ -119,6 +125,41 @@ fn each_pane_shows_a_tab_bar_of_exactly_its_documents() {
             assert!(rect.bottom() <= pane.canvas.top() + 0.5, "{name}'s tab is above its pane's canvas");
         }
     }
+}
+
+/// #32247: the first pane's tab bar, left to right, after 3-up from Tile All with W4 active, as measured. A second view
+/// stays beside its document's first one, and a tab moved in the pane stays where it was put when the layout changes.
+#[test]
+fn a_pane_tab_bar_keeps_the_panes_own_order() {
+    let first_pane = |h: &H| {
+        let pane = panes(h)[0].rect;
+        let mut tabs: Vec<(String, Rect)> = doc_tabs(h).into_iter().filter(|(_, rect)| pane.contains_rect(*rect)).collect();
+        tabs.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+        tabs.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+    };
+    let index = |h: &H, name: &str| h.state().session.documents().iter().position(|st| st.doc.name == name).expect("the document is open");
+
+    // Wide enough for five tabs side by side in one pane.
+    let mut h = six_documents(2800.0, "");
+    run(&mut h, "window.arrange.tileAllVertically");
+    let w4 = index(&h, "W4");
+    h.state_mut().session.set_active(w4);
+    h.run_steps(2);
+    run(&mut h, "window.arrange.threeUpVertical");
+    assert_eq!(first_pane(&h), ["W4", "W3", "W5", "W6"]);
+    assert_eq!(panes(&h)[0].shown, index(&h, "W4"), "W4 stays shown");
+    assert_eq!(h.state().session.active_index(), Some(index(&h, "W4")), "and active");
+
+    let (from, to) = (index(&h, "W6"), index(&h, "W4"));
+    h.state_mut().run("document.move", json!({"document": from, "to": to})).unwrap();
+    h.run_steps(2);
+    run(&mut h, "window.arrange.threeUpHorizontal");
+    run(&mut h, "window.arrange.threeUpVertical");
+    assert_eq!(first_pane(&h), ["W6", "W4", "W3", "W5"], "the moved tab stays in front");
+
+    run(&mut h, "window.arrange.newWindowForDocument");
+    // The fifth tab may not fit.
+    assert_eq!(first_pane(&h)[..4], ["W6", "W4", "W4", "W3"], "W4's second view is beside its first");
 }
 
 #[test]
