@@ -379,7 +379,7 @@ pub(crate) fn source_geometry(name: &str, bytes: &[u8], ctl: &photocraft_raster:
         return Ok(((w, h), 72.0));
     }
     let cancel = || ctl.cancelled();
-    let doc = crate::import_with(name, bytes, &photocraft_raster::Interrupt::cancel_only(&cancel)).map_err(|e| e.to_string())?.document;
+    let doc = crate::import_contents(name, bytes, &photocraft_raster::Interrupt::cancel_only(&cancel)).map_err(|e| e.to_string())?.document;
     Ok(((f64::from(doc.size.width), f64::from(doc.size.height)), f64::from(doc.resolution_dpi)))
 }
 
