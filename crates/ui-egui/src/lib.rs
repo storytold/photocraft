@@ -1298,6 +1298,8 @@ mod color_swatch_tests;
 #[cfg(test)]
 mod crystallize_slider_whole_numbers_tests;
 #[cfg(test)]
+mod deinterlace_scripted_values_tests;
+#[cfg(test)]
 mod dialog_title_ellipsis_tests;
 #[cfg(test)]
 mod displace_scripted_values_tests;

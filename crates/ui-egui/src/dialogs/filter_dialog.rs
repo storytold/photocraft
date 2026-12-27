@@ -571,6 +571,7 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// Ripple (#31800), Spherize (#32056) and Twirl (#32310). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
+    "filter.video.deInterlace",
     "filter.distort.displace",
     "filter.distort.pinch",
     "filter.distort.ripple",
