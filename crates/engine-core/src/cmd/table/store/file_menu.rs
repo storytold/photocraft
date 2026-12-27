@@ -57,6 +57,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 // Photoshop's New Document › Color Profile: tag the document with another profile
                 // than the working space (#321). Checked before the document opens.
                 if let Some(spec) = p.get("profile").and_then(Value::as_str).filter(|spec| !matches!(*spec, "working" | "none")) {
+                    s.color().await_working(Some(spec), doc.mode);
                     let prof = s.color().resolve(spec, Some(&doc), None)?;
                     if prof.color_space != crate::color_cmds::mode_space(doc.mode) {
                         return Err(EngineError::BadParams {

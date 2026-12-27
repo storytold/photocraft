@@ -138,7 +138,9 @@ fn a_small_move_after_the_hand_over_moves_the_selected_pixels() {
     let (mut app, board) = board();
     let square = app.session.active().unwrap().doc.layer(board).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id).unwrap();
     app.session.execute("layer.select", json!({"layer": square.0})).unwrap();
-    app.session.execute("select.rect", json!({"x": 150, "y": 150, "width": 60, "height": 60})).unwrap();
+    // The selection reaches past the square to the press, on an empty part of the board: only a press inside it drags the
+    // selected pixels (#27053).
+    app.session.execute("select.rect", json!({"x": 150, "y": 150, "width": 200, "height": 200})).unwrap();
     // Two screen points: inside the host's click slop, which a Move tool press takes all the same.
     let zoom = testing::view(&app).expect("the canvas was shown").zoom;
     let (from, to) = ([330.0, 330.0], [330.0 + 2.0 / zoom, 330.0]);

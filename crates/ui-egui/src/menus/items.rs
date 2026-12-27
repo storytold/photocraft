@@ -671,24 +671,41 @@ fn set_scale_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// Whether `node` is available, and with it every submenu below that has none of its rows available is greyed.
+fn settle(node: &mut Node) -> bool {
+    match node {
+        Node::Item(item) => item.enabled,
+        Node::Submenu { children, enabled, .. } => {
+            // Every child is settled, so no nested submenu is skipped.
+            let any = children.iter_mut().fold(false, |any, child| settle(child) | any);
+            *enabled = *enabled && any;
+            *enabled
+        }
+        _ => false,
+    }
+}
+
+/// While a text edit is open in the active document the Layer menu greys the submenus of whole-layer commands (New Fill
+/// Layer, Arrange, Align, ...) row by row (#32918). The native menu reads only each submenu's own state, so it would keep
+/// such a submenu open with every row greyed inside: grey each Layer submenu that has no row available, as the in-window
+/// bar does by itself.
+fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
+    if !super::enable_rules::editing_here(app) {
+        return;
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Layer") else { return };
+    for node in &mut menu.children {
+        if matches!(node, Node::Submenu { .. }) {
+            settle(node);
+        }
+    }
+}
+
 /// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
 /// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
 /// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
 /// for a font that offers none of its features to the text's language.
 fn opentype_submenu_availability(bar: &mut MenuBar) {
-    /// Whether `node` is available, and with it every submenu below that has none of its rows available is greyed.
-    fn settle(node: &mut Node) -> bool {
-        match node {
-            Node::Item(item) => item.enabled,
-            Node::Submenu { children, enabled, .. } => {
-                // Every child is settled, so no nested submenu is skipped.
-                let any = children.iter_mut().fold(false, |any, child| settle(child) | any);
-                *enabled = *enabled && any;
-                *enabled
-            }
-            _ => false,
-        }
-    }
     let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type") else { return };
     for node in &mut menu.children {
         if let Node::Submenu { label, children, enabled, .. } = node
@@ -762,6 +779,7 @@ fn build(app: &PhotocraftApp) -> Built {
     customization.tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
     opentype_submenu_availability(&mut bar);
+    layer_submenu_availability(app, &mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
         && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")
