@@ -73,7 +73,7 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     // View › Pattern Preview: both tools carry a stroke on across the canvas edges (#8883).
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
     let aligned = if stroke_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
-    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": app.ui.view.pattern_preview});
+    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": crate::view_cmds::pattern_preview_on(app)});
     if stroke_tool == Tool::Healing {
         p["ignoreAdjustments"] = json!(o.healing_ignore_adjustments);
     }
