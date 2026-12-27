@@ -2,7 +2,7 @@
 
 use photocraft_geom::Rect;
 
-use crate::fxutil::{MAXC, luma, rgba, set_rgba, smoothstep, xy};
+use crate::fxutil::{MAXC, luma, native, ncol, rgba, set_rgba, smoothstep, subtractive, xy};
 use crate::image::Image;
 use crate::noise::hash01;
 use crate::{Ctx, Light, LightKind, TextureChannel};
@@ -153,11 +153,25 @@ pub(crate) fn clouds(src: &Image, out: Rect, ctx: &Ctx, seed: u32, difference: b
     let (fg, bg) = colours;
     let scale = cloud_scale(ctx.bounds.width(), ctx.bounds.height());
     let lattice = Lattice::new(scale, (tile_period(ctx.bounds.width()), tile_period(ctx.bounds.height())));
+    // Plain Clouds in a CMYK document mix the two colours' inks by one fraction (#30231), so every ink lies between
+    // the foreground's and the background's; mixing in sRGB and converting each pixel moves the inks unevenly.
+    let inks = (!difference && subtractive(ctx)).then(|| (native(ctx, fg), native(ctx, bg)));
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         let (x, y) = (x - ctx.bounds.x0, y - ctx.bounds.y0);
         let t = clouds_at(x as f32, y as f32, &lattice, seed);
+        if let Some((nf, nb)) = &inks {
+            for (v, (f, b)) in px.iter_mut().zip(nf.iter().zip(nb)).take(ncol(ctx, n)) {
+                *v = f + (b - f) * t;
+            }
+            if ctx.alpha
+                && let Some(a) = px.last_mut()
+            {
+                *a = 1.0;
+            }
+            continue;
+        }
         let c: [f32; 3] = std::array::from_fn(|k| fg[k] + (bg[k] - fg[k]) * t);
         if difference {
             let p = rgba(ctx, px);

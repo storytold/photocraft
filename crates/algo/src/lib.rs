@@ -2057,3 +2057,6 @@ mod paint_bucket_alpha_edge_tests;
 mod paint_bucket_transparent_seed_tests;
 #[cfg(test)]
 mod pinch_profile_tests;
+
+#[cfg(test)]
+mod clouds_cmyk_tests;
