@@ -536,6 +536,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
     super::custom_rows::forget_scratch_disk_selection(app.ctx());
     super::custom_rows::forget_advanced_gpu(app.ctx());
+    super::custom_rows::forget_memory_amount(app.ctx());
     // A save dialog a closed window left out is not this window's to answer: its answer would land on a draft that
     // never asked for the file.
     super::custom_rows::drop_stray_log_file_pick(app.ctx(), app.framework.host().files(), false);
