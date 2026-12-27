@@ -8,6 +8,24 @@ use super::{
 };
 use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, tiff_options_ui};
 
+/// A portal grant is how the sandbox reaches the file, not the folder the user chose
+/// (#9630). Use the host location only for display. Older portals may not report it.
+fn saved_location(path: &str, kind: SaveKind) -> std::borrow::Cow<'_, str> {
+    use photocraft_format::atomic::{AtomicFs, RealFs, in_document_portal};
+    let grant = std::path::Path::new(path);
+    if !cfg!(any(target_os = "linux", test)) || !matches!(kind, SaveKind::User) || !in_document_portal(grant) {
+        return path.into();
+    }
+    if let Some(host) = RealFs.portal_host_path(grant)
+        && host.is_absolute()
+        && host.file_name() == grant.file_name()
+        && let Ok(name) = host.into_os_string().into_string()
+    {
+        return name.into();
+    }
+    crate::i18n::fmt(tl!("{name} (document portal)"), &[("name", &file_open::display_name(path))]).into()
+}
+
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
     /// first, capped at Preferences › File Handling › Recent File List Contains. The list lives in
@@ -916,7 +934,8 @@ impl PhotocraftApp {
                 (false, holds)
             }
         };
-        self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+        let location = saved_location(path, kind);
+        self.ui.status = crate::i18n::fmt(tl!("Saved {name}"), &[("name", &location)]);
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
         if !copy {
@@ -969,7 +988,7 @@ impl PhotocraftApp {
                         "Saved {path}; image assets: {n} in {dir} ({e} failed)"
                     };
                     let e = asset_errors.len().to_string();
-                    app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path), ("n", &n), ("dir", dir), ("e", &e)]);
+                    app.ui.status = crate::i18n::fmt(tl!(template), &[("path", &location), ("n", &n), ("dir", dir), ("e", &e)]);
                 }
                 // A Save Document script may have picked a preset: it applies to the tool active now.
                 app.apply_picked_preset_captures();
@@ -1001,7 +1020,7 @@ impl PhotocraftApp {
         // documents only differ by their folder) and what did go out, the notice lists every failure.
         if !asset_errors.is_empty() {
             let e = asset_errors.len();
-            let full = crate::i18n::fmt(tl!("Saved {name}"), &[("name", path)]);
+            let full = crate::i18n::fmt(tl!("Saved {name}"), &[("name", &location)]);
             let title = crate::i18n::fmt(
                 &crate::i18n::trn(crate::i18n::current(), e as u64, "{what}: {n} Image Assets output failed", "{what}: {n} Image Assets outputs failed"),
                 &[("what", &full), ("n", &e.to_string())],

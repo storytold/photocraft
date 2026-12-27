@@ -36,6 +36,29 @@ fn identity(app: &PhotocraftApp) -> (String, Option<String>, u64, u64) {
     (st.doc.name.clone(), st.path.clone(), st.revision, st.saved_revision)
 }
 
+/// #9630: with no host path from the portal, identify the file without calling the
+/// sandbox mount its destination. The next Save must still use the exact grant.
+#[test]
+fn portal_save_status_keeps_the_grant_for_writes_and_recent_files() {
+    let mut app = app();
+    let written = Rc::new(RefCell::new(Vec::new()));
+    let log = written.clone();
+    app.services.write = Some(Box::new(move |path, _| {
+        log.borrow_mut().push(path.to_owned());
+        Ok(())
+    }));
+    let path = "/run/user/4294967296/doc/mock-grant/Poster.psd";
+    app.save_as(Some(path.into())).unwrap();
+    assert!(app.ui.status.contains("Poster.psd") && app.ui.status.contains("document portal"), "{}", app.ui.status);
+    assert!(!app.ui.status.contains("/run/user/"), "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(path));
+    assert_eq!(app.ui.recent_files.first().map(String::as_str), Some(path));
+    app.run("layer.new.layer", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(written.borrow().as_slice(), [path, path]);
+}
+
 #[test]
 fn save_settings_share_only_the_open_documents_native_cache() {
     let mut app = app();
