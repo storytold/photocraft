@@ -131,7 +131,7 @@ fn ok_and_the_next_opening_use_the_dragged_whole_size() {
 /// A size remembered with a fraction, from before the slider moved in whole numbers.
 #[test]
 fn a_remembered_fraction_runs_as_the_number_shown() {
-    for (kept, whole) in [(47.55, 48.0), (250.5, 250.0), (7.2, 7.0)] {
+    for (kept, whole) in [(47.55, 48.0), (250.5, 251.0), (7.2, 7.0)] {
         let (h, id) = dialog(move |app| {
             let key = SaveKey::named(crate::dialogs::params::memory_scope(CRYSTALLIZE));
             let values = DialogFields::from_pairs([("cellSize", FieldValue::Number(kept))]);

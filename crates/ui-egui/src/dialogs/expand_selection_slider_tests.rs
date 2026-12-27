@@ -125,8 +125,8 @@ fn expanding_a_rectangle_by_a_dragged_radius_leaves_no_half_selected_edge() {
 #[test]
 fn a_remembered_fraction_expands_by_the_number_shown() {
     let (mut h, id) = dialog(EXPAND, |app| remember(app, EXPAND, 250.5));
-    assert_eq!(shown(&h), "250");
-    assert_eq!(sent(&h, id, EXPAND), 250.0, "OK expands by the number in the field");
+    assert_eq!(shown(&h), "251");
+    assert_eq!(sent(&h, id, EXPAND), 251.0, "OK expands by the number in the field");
 
     let ctx = h.ctx.clone();
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
