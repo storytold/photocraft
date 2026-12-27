@@ -19,8 +19,14 @@ fn sets(layer: &TextLayer) -> Vec<(Kinsoku, Mojikumi)> {
     layer.paragraph_runs().into_iter().map(|p| (p.style.kinsoku, p.style.mojikumi)).collect()
 }
 
+/// The layer of the type data `file`, which an edit then builds on.
+fn opened(file: Vec<u8>) -> TextLayer {
+    let layer = text_layer_from_tysh(&file, 72.0).unwrap();
+    TextLayer { psd_raw: Some(file.into()), ..layer }
+}
+
 fn reopened(layer: &TextLayer) -> TextLayer {
-    text_layer_from_tysh(&build_tysh(layer, 72.0, None).unwrap(), 72.0).unwrap()
+    opened(build_tysh(layer, 72.0, None).unwrap())
 }
 
 #[test]
@@ -46,7 +52,7 @@ fn none_wins_over_the_set_of_the_files_normal_sheet() {
     props.set("Kinsoku", E::Int(0));
     props.set("MojiKumi", E::Int(1));
     t.text.items.iter_mut().find(|(k, _)| k.is("EngineData")).unwrap().1 = craft_psd::descriptor::Value::RawData(crate::engine_data::write(&e));
-    let mut open = text_layer_from_tysh(&write_tysh(&t).unwrap(), 72.0).unwrap();
+    let mut open = opened(write_tysh(&t).unwrap());
     open.paragraphs[1].style = ParagraphStyle::default();
     let weak = (Kinsoku::JisWeak, Mojikumi::Set1);
     assert_eq!(sets(&reopened(&open)), [weak.clone(), (Kinsoku::None, Mojikumi::None), weak]);
@@ -156,7 +162,7 @@ fn an_index_to_no_set_stays_none_after_a_pick_elsewhere() {
         };
         props.unwrap().set("Kinsoku", E::Int(1));
         t.text.items.iter_mut().find(|(k, _)| k.is("EngineData")).unwrap().1 = craft_psd::descriptor::Value::RawData(crate::engine_data::write(&e));
-        let mut open = text_layer_from_tysh(&write_tysh(&t).unwrap(), 72.0).unwrap();
+        let mut open = opened(write_tysh(&t).unwrap());
         assert_eq!(sets(&open), sets(&plain));
         open.paragraphs[1].style.kinsoku = Kinsoku::JisWeak;
         let want = [Kinsoku::None, Kinsoku::JisWeak, Kinsoku::None].map(|k| (k, Mojikumi::None));
