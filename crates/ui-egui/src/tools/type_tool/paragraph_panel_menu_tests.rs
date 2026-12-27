@@ -204,3 +204,24 @@ fn the_composer_rows_set_the_selected_type_layer_and_show_its_composer() {
     let greyed = crate::menus::invoke(h.state_mut(), &ctx, &single_line, json!({}));
     assert!(greyed.is_err(), "a greyed row does not report success");
 }
+
+/// A framework command row of another panel with a state of its own (Layers › Clip Thumbnails to Layer Bounds) is listed as the dock
+/// shows it: enabled while no dialog is open, greyed under an open one, though its fresh state says enabled.
+#[test]
+fn a_framework_row_with_a_fresh_state_is_greyed_under_an_open_dialog() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    panel_docking::show_panel(&mut app, "layers", Some(true)).unwrap();
+    let mut h = app_harness(app);
+    let ctx = h.ctx.clone();
+    let enabled = |h: &AppHarness| {
+        let seen = crate::control::inspect(h.state(), &ctx)["panelMenus"]["layers"].clone();
+        seen.as_array().unwrap().iter().find(|row| row["label"] == "Clip Thumbnails to Layer Bounds").map(|row| row["enabled"].clone())
+    };
+    assert_eq!(enabled(&h), Some(json!(true)), "no dialog is open");
+    crate::menus::invoke(h.state_mut(), &ctx, "image.imageSize", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().dialog_open(), "Image Size is open");
+    assert_eq!(enabled(&h), Some(json!(false)), "the open dialog refuses the row");
+}

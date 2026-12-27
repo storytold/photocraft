@@ -18,7 +18,7 @@ fn entry_json(entry: &Entry<String>) -> Value {
 /// The menu rows of a panel as they show: without the ones the user hid and the separators that would then stand at an
 /// end or twice in a row. `ui.menu.invoke` runs a command row's `id`, with its `params` when it has some; its title, check
 /// and enabled state come from `states`, which a command run in the same batch has already changed, else from the last
-/// frame. A submenu row has `entries`, and the `key` that names it in Edit › Menus when it has one.
+/// frame; a row is also not enabled while the gate, an open dialog's modal rule or its instance's liveness refuses it. A submenu row has `entries`, and the `key` that names it in Edit › Menus when it has one.
 fn panel_rows_json(app: &PhotocraftApp, states: &SourceStates, rows: &[PanelRow]) -> Vec<Value> {
     fn row_json(app: &PhotocraftApp, states: &SourceStates, row: &PanelRow) -> Option<Value> {
         let ctx = app.ctx();
@@ -43,9 +43,15 @@ fn panel_rows_json(app: &PhotocraftApp, states: &SourceStates, rows: &[PanelRow]
                 let now = states.iter().find(|(of, _)| of == command).map(|(_, state)| state);
                 let title = now.and_then(|state| state.title_ref()).unwrap_or(&shown.label);
                 let label = if let PanelRow::Labelled(label, _) = row { label.as_str() } else { &**title };
-                // A fresh state's check is shown at once; its enabled flag still answers to the gate and the modal rule.
-                let (enabled, checked) =
-                    now.map_or((shown.enabled, shown.checked), |state| (state.is_enabled() && crate::menus::allows(app, command), state.is_checked()));
+                // A fresh state's check is shown at once; its enabled flag still answers to what the last frame's resolution
+                // refused besides the state (the runtime's modal rule, the instance's liveness: the last published state
+                // was enabled and the command resolves disabled) and to the app's gate as it is now, for the commands it
+                // judges.
+                let (enabled, checked) = now.map_or((shown.enabled, shown.checked), |state| {
+                    let published = app.framework.held_states.states.get(command).is_none_or(|published| published.is_enabled());
+                    let refused_besides_state = published && !shown.enabled;
+                    (state.is_enabled() && !refused_besides_state && crate::menus::allows(app, command), state.is_checked())
+                });
                 let mut json = json!({"label": label, "id": command.id.as_str(), "enabled": enabled, "checked": checked});
                 if command.params.as_object().is_some_and(|params| !params.is_empty()) {
                     json["params"] = command.params.clone();
