@@ -864,15 +864,44 @@ fn raws_still_opening_in_the_background_join_the_filmstrip() {
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
     land(&mut app);
     take(&mut app, &ctx);
-    let tiles = app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open").workspace().items().len();
-    assert_eq!(tiles, app.session.documents().len(), "one tile per raw opened");
+    let tiles = |app: &PhotocraftApp| {
+        let hosted = app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open");
+        hosted.workspace().items().iter().map(|item| item.name.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(tiles(&app), ["one.dng", "two.dng"], "the second raw joins after the first");
     assert_eq!((shown(&app), settings(&app).map(|s| s.exposure)), (Some(first), Some(1.0)), "the raw shown stays, with its edit");
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"undo": true}})).unwrap().unwrap();
+    assert_eq!(settings(&app).map(|s| s.exposure), Some(0.0), "and its undo steps");
 
+    // One raw still loads from its bytes, one from its path, and one waits for a free job.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("four.dng").to_string_lossy().into_owned();
+    std::fs::write(&path, &dng).unwrap();
     app.open_bytes("three.dng", &dng).unwrap();
+    app.open_path(&path).unwrap();
+    app.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path, order: None });
+    assert_eq!(app.jobs.opens.len(), 2, "both load in the background");
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
     land(&mut app);
     take(&mut app, &ctx);
-    assert!(app.raw.is_none() && app.session.documents().is_empty(), "the raw still opening does not bring the dialog back");
+    assert!(app.raw.is_none() && app.session.documents().is_empty(), "the raws still opening do not bring the dialog back");
+}
+
+/// A raw that landed too late to have a tile was not on screen: Open and Done leave it queued, and the dialog comes back
+/// for it.
+#[test]
+fn open_and_done_leave_a_raw_without_a_tile_queued() {
+    for finish in ["commit", "done"] {
+        let (mut app, dng) = raw_app();
+        let ctx = app.ctx().clone();
+        app.open_bytes("one.dng", &dng).unwrap();
+        take(&mut app, &ctx);
+        app.open_bytes("two.dng", &dng).unwrap();
+        let late = app.raw_shelf[1].raw.document;
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {finish: true}})).unwrap().unwrap();
+        take(&mut app, &ctx);
+        assert_eq!(app.raw.as_ref().map(|session| session.document), Some(late), "{finish}: the dialog shows the late raw");
+    }
 }
 
 /// A raw whose Open fails stays in the filmstrip with its settings, and the dialog comes back

@@ -854,7 +854,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         None => {}
     }
     // After the answers above: their filmstrip places are those of the tiles the user saw.
-    filmstrip::join_late(app);
+    filmstrip::join_late(app, ctx);
     reply
 }
 
@@ -891,8 +891,9 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             filmstrip::take_workspace_items(app);
             // Apply Previous Settings, in this window and the next, gives a raw the settings of the raw
             // shown at a Done, or at an Open once that raw has opened (`open_all`).
+            let tiles = hosted(app).map_or(0, |h| h.workspace().filmstrip().len());
             if result.finish == RawFinish::Done {
-                let reply = filmstrip::done(app, settings, &raw, &original);
+                let reply = filmstrip::done(app, settings, &raw, &original, tiles);
                 // Keep the workspace and every raw open when Done cannot save the edits.
                 if reply.get("done").and_then(Value::as_bool) == Some(false) {
                     return Err(app.ui.status.clone());
@@ -900,7 +901,6 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
                 RawDevelopWorkspace::remember_previous(app.ctx(), settings);
                 reply
             } else {
-                let tiles = hosted(app).map_or(0, |h| h.workspace().filmstrip().len());
                 filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles))?
             }
         }

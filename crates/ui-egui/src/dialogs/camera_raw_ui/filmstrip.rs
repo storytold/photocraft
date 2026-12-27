@@ -178,7 +178,7 @@ pub(super) fn sync_marks(app: &mut PhotocraftApp) {
 }
 
 /// Gives each raw that was queued after the open-time dialog opened its tile, after the others: the shelf's order.
-pub(super) fn join_late(app: &mut PhotocraftApp) {
+pub(super) fn join_late(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.raw.as_ref().is_none_or(|session| session.target != Target::OpenRaw) {
         return;
     }
@@ -189,7 +189,12 @@ pub(super) fn join_late(app: &mut PhotocraftApp) {
         .skip(tiles)
         .map(|held| (with_settings(app, held, film_item(app, &held.raw)), super::save_images::name_input(app, &held.raw)))
         .collect();
+    if late.is_empty() {
+        return;
+    }
     let Some(shown) = hosted_mut(app) else { return };
+    // The dialog was already drawn this frame, and the next `sync_pictures` gives the tiles their pictures.
+    ctx.request_repaint();
     for (item, input) in late {
         shown.workspace_mut().push_item(item, input);
     }
@@ -432,7 +437,7 @@ fn default_auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw
 
 /// Open with raws in the filmstrip: the shown one as the dialog has it, then every other selected
 /// raw with its own settings. `selected` holds the selected filmstrip places and how many tiles the
-/// filmstrip has; a raw queued after the dialog opened has no tile and opens as well. The raws not
+/// filmstrip has; a raw that landed since has no tile yet and stays queued: the dialog comes back for it. The raws not
 /// selected close, as Cancel closes them, once a raw has opened; when none opens, every raw stays at
 /// its place in the filmstrip, so the dialog's tiles still name them. One reply for one raw, `{"opened": [...]}` for several. A
 /// raw leaves the filmstrip once it has opened or its background develop has started: one that
@@ -448,7 +453,8 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         .filter(|(at, h)| *at < tiles && !places.contains(at) && h.raw.document != raw.document)
         .map(|(_, h)| h.raw.document)
         .collect();
-    let others: Vec<photocraft_doc::DocId> = app.raw_shelf.iter().map(|h| h.raw.document).filter(|id| *id != raw.document && !dropped.contains(id)).collect();
+    let others: Vec<photocraft_doc::DocId> =
+        app.raw_shelf.iter().take(tiles).map(|h| h.raw.document).filter(|id| *id != raw.document && !dropped.contains(id)).collect();
     let first = open_entry(app, raw.clone(), Some((params.clone(), original.clone()))).map(|(v, params)| {
         // Only a shown raw that opened gives Apply Previous Settings its settings.
         super::open::remember_on_success(app, &params, &v);
@@ -576,10 +582,11 @@ fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
     app.sync_views();
 }
 
-/// Done: saves settings and marks to sidecars and moves explicitly marked raws to the trash.
-pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw) -> Value {
+/// Done: saves settings and marks to sidecars and moves explicitly marked raws to the trash. A raw past the filmstrip's
+/// `tiles` landed since and stays queued: the dialog comes back for it.
+pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw, tiles: usize) -> Value {
     use super::sidecar::{Stored, store_sidecar};
-    let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
+    let others = app.raw_shelf.iter().take(tiles).filter(|held| held.raw.document != raw.document);
     let shown_edited = has_done_edits(raw, Some((settings, original)));
     let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
     let ignore = app.session.prefs().raw_defaults.ignore_xmp_sidecars;
@@ -627,7 +634,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     };
     app.ui.status_error = saved.is_empty() && stored.contains(&Stored::Skipped);
     let mut saved: Vec<String> = saved.into_iter().cloned().collect();
-    app.raw_shelf.clear();
+    app.raw_shelf.drain(..tiles.min(app.raw_shelf.len()));
     let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
     let (trashed, kept) = trash_marked(app, &marked);
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog. When

@@ -614,7 +614,7 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
 }
 
 /// Cancel: closes the dialog; for the open-time dialog also the documents it was opening (every
-/// raw in its filmstrip).
+/// raw in its filmstrip) and the opens of raws still loading.
 pub(super) fn cancel(app: &mut PhotocraftApp) {
     let Some(d) = app.raw.take() else { return };
     if let (Target::OpenRaw, Some(raw)) = (d.target, &d.raw_open) {
@@ -639,11 +639,15 @@ fn cancel_raws_still_opening(app: &mut PhotocraftApp) {
         std::path::Path::new(path).extension().is_some_and(|ext| photocraft_io::raw::EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
     };
     app.jobs.pending_opens.retain(|open| !raw_path(&open.path));
-    for open in &app.jobs.opens {
-        if app.jobs.open_bytes.contains_key(&open.job) || open.path.as_deref().is_some_and(raw_path) {
-            app.session.cancel_job(open.job);
+    let (jobs, session) = (&mut app.jobs, &mut app.session);
+    jobs.opens.retain(|open| {
+        let raw = jobs.open_bytes.contains_key(&open.job) || open.path.as_deref().is_some_and(raw_path);
+        if raw {
+            session.cancel_job(open.job);
         }
-    }
+        !raw
+    });
+    crate::jobs_ui::end_batch(app);
 }
 
 /// What limits the preview: the document selection (a new filter applies through it, as the
