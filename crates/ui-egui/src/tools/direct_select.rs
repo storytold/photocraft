@@ -108,7 +108,8 @@ pub struct DirectSelection {
     /// A clicked segment (`[subpath, knot]` it leaves): its two handles show.
     pub segment: Option<[usize; 2]>,
     /// The subpaths of the target whose anchors show; `None` shows every subpath's (a Delete Anchor click on a
-    /// saved path narrows it, #12769, and so does ⌫ / Delete on an anchor, #33084). Mirrors `PathSelection::shown`.
+    /// saved path, #12769, or a shape layer, #33484, narrows it, and so does ⌫ / Delete on an anchor, #33084).
+    /// Mirrors `PathSelection::shown`.
     pub shown: Option<Vec<usize>>,
     /// The document, revision and target the running overlay gesture began on: its commit runs
     /// only while they still hold.
@@ -311,6 +312,81 @@ pub(crate) fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
     (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
 }
 
+/// The active shape layer while Delete Anchor Point edits its path and its anchors have not been drawn yet: only its
+/// outline shows, and a first click on an anchor selects it (#33484).
+fn undrawn_shape(app: &PhotocraftApp) -> Option<PathRef> {
+    let shape = targeted_shape(app).filter(|shape| app.canvas_tools.vector.drawn_shape != Some(*shape))?;
+    Some(PathRef::Layer(shape.1))
+}
+
+/// The active layer and its document, when it is a shape layer whose own path is the target (no path of the Paths panel
+/// is) and can be edited.
+fn targeted_shape(app: &PhotocraftApp) -> Option<(crate::view_cmds::DocInstance, u64)> {
+    let st = app.session.active()?;
+    let layer = st.doc.layer(st.active_layer?)?;
+    let own = matches!(layer.content, LayerContent::Shape(_))
+        && app.ui.selected_path.as_deref() != Some("work")
+        && crate::vector_ui::selected_saved_path_index(app).is_none();
+    (own && writable(app, &PathRef::Layer(layer.id.0))).then_some((crate::view_cmds::doc_instance(app, st.doc.id)?, layer.id.0))
+}
+
+/// The active shape layer's anchors show from now on, if `layer` is that one.
+pub(crate) fn mark_shape_drawn(app: &mut PhotocraftApp, layer: u64) {
+    if let Some(shape) = targeted_shape(app).filter(|(_, id)| *id == layer) {
+        app.canvas_tools.vector.drawn_shape = Some(shape);
+    }
+}
+
+/// Keeps `drawn_shape` until another layer of its document is active, a shape of another document is drawn, its
+/// document closes (a document reopened under the same id is another instance and does not take the mark), or a Delete
+/// Anchor click on empty canvas hides the anchors (`edits::hide_anchors`). The other path tools draw the anchors of the
+/// targeted shape at once while the paths show (Path Selection, the Pen tools, Direct Selection and Convert Point also
+/// draw it beside a selected saved path or the Work Path), so they are still drawn when Delete Anchor Point is picked
+/// after them.
+/// With the paths hidden (Extras off, or Target Path off) nothing is marked.
+fn track_drawn_shape(app: &mut PhotocraftApp) {
+    let active = app.session.active().map(|st| (st.doc.id, st.active_layer));
+    if let Some((of, shape)) = app.canvas_tools.vector.drawn_shape
+        && (crate::view_cmds::doc_instance(app, of.0) != Some(of) || active.is_some_and(|(doc, layer)| of.0 == doc && layer != Some(LayerId(shape))))
+    {
+        app.canvas_tools.vector.drawn_shape = None;
+    }
+    let Some((doc, layer)) = active else { return };
+    let drawn = app.canvas_tools.vector.drawn_shape;
+    let draws = matches!(
+        app.ui.tool,
+        Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::ConvertPoint | Tool::PathSelection | Tool::DirectSelection
+    );
+    // Already drawn: no need to look the layer up again on every sync. Paths hidden with Extras draw no anchors, so
+    // nothing is drawn then.
+    if draws
+        && crate::vector_ui::overlay::paths_shown(app, Some(doc))
+        && let Some(LayerId(layer)) = layer
+        && drawn.is_none_or(|(of, shape)| of.0 != doc || shape != layer)
+    {
+        // Direct Selection and Convert Point edit the active shape layer's path with the selected saved path or Work
+        // Path (`active_paths`), unless it is locked.
+        let beside_selected = matches!(app.ui.tool, Tool::DirectSelection | Tool::ConvertPoint) && writable(app, &PathRef::Layer(layer));
+        if crate::vector_ui::overlay::shows_anchors(app.ui.tool) || beside_selected {
+            mark_shown_shape_drawn(app, layer);
+        } else {
+            mark_shape_drawn(app, layer);
+        }
+    }
+}
+
+/// The active shape layer's anchors show from now on, if `layer` is that one, whichever path is selected in the Paths
+/// panel: Path Selection and the Pen tools draw the anchors of the active shape layer beside the selected path
+/// (`overlay::shown_paths`), and so do Direct Selection and Convert Point while it can be edited (`active_paths`). Add
+/// Anchor Point only draws them when the layer is its target.
+fn mark_shown_shape_drawn(app: &mut PhotocraftApp, layer: u64) {
+    let Some(st) = app.session.active() else { return };
+    let is_shape = st.doc.layer(LayerId(layer)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
+    if is_shape && let Some(instance) = crate::view_cmds::doc_instance(app, st.doc.id) {
+        app.canvas_tools.vector.drawn_shape = Some((instance, layer));
+    }
+}
+
 /// The active shape layer whose path Escape put away with Add Anchor Point (#33102): the tool neither shows nor edits
 /// it until another tool, layer, document or path is chosen, or something on it is picked, which ⌘/Ctrl (Direct
 /// Selection while held, so it shows the path) can do.
@@ -377,6 +453,7 @@ pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
     clear_stale_escape(app);
+    track_drawn_shape(app);
     // Once anything ended it the shape layer's path stays selected (#27735).
     if app.ui.unselected_shape_path.is_some() && !crate::vector_ui::shape_path_unselected(app) {
         app.ui.unselected_shape_path = None;
@@ -464,6 +541,14 @@ pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelectio
         && let Some(index) = escape_hidden_path(app)
     {
         return PathSelection::new(Some(PathRef::Saved(index).key()), Vec::new(), None).shown(Some(Vec::new()));
+    }
+    // An anchor or segment selected on another path keeps the overlay's one selection.
+    let holds = still_valid(app, ds) && (!ds.anchors.is_empty() || ds.segment.is_some());
+    if bezier == BezierTool::DeleteAnchor
+        && !holds
+        && let Some(shape) = undrawn_shape(app)
+    {
+        return PathSelection::new(Some(shape.key()), Vec::new(), None).shown(Some(Vec::new()));
     }
     // ⌘ on a Pen path being drawn, or Direct Selection picked while it is open and with no selection of its own: its
     // last anchor is the one selected, as it is drawn, so the handles drawn on it take a drag (under ⌘ a press on them
@@ -673,11 +758,12 @@ pub(crate) fn writable(app: &PhotocraftApp, target: &PathRef) -> bool {
 }
 
 /// The anchors ⌫ / Delete removes when the key reaches the app and not the path overlay, and their path: the
-/// selected ones of the Add Anchor Point and Convert Point tools. An anchor the tool just added or converted is
-/// selected but does not always have the keyboard, and then the overlay does not see the key (#33039, #33113).
+/// selected ones of the Add Anchor Point, Delete Anchor Point and Convert Point tools. An anchor the tool just added or
+/// converted, or that a first Delete Anchor Point click selected while its anchors were still hidden, is selected but
+/// does not always have the keyboard, and then the overlay does not see the key (#33039, #33113, #33484).
 pub(crate) fn delete_key_added_anchors(app: &PhotocraftApp) -> Option<(PathRef, Vec<[usize; 2]>)> {
     let ds = &app.ui.direct_selection;
-    let usable = matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::ConvertPoint)
+    let usable = matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint)
         && app.ui.transform.is_none()
         && ds.editing.is_none()
         && !ds.anchors.is_empty()

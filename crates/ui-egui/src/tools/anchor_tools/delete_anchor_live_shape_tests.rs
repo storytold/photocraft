@@ -20,6 +20,10 @@ const CORNER: [f64; 2] = [650.0, 250.0];
 fn live(tool: Tool) -> (Box<PhotocraftApp>, u64) {
     let (mut app, shape) = setup_asking(tool);
     select_layer(&mut app, shape);
+    if tool == Tool::DeleteAnchorPoint {
+        // The first click only shows the anchors (#33484).
+        click(&mut app, CORNER);
+    }
     (app, shape)
 }
 

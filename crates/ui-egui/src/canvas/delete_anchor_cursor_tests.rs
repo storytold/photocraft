@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::guide_cursor_tests::{harness, hover};
+use crate::guide_cursor_tests::{harness, hover, screen};
 use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
@@ -78,6 +78,13 @@ fn untargeted_paths_and_locked_shapes_show_the_white_arrow() {
     }
     let shape = h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [40, 40, 120, 100]})).unwrap()["layer"].as_u64().unwrap();
     h.state_mut().run("layer.select", json!({"layer": shape})).unwrap();
+    // The first click on the outline of a shape layer only shows its anchors (#33484).
+    assert_eq!(cursor(&mut h, [40.0, 40.0], Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::arrow(false))));
+    let pos = screen(&h, 40.0, 40.0);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
     assert!(
         matches!(cursor(&mut h, [40.0, 40.0], Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Tool { icon, badge: Some(CursorBadge::Subtract), .. })) if icon == ToolIcon::Pen.icon()),
         "the same anchor is an editable targeted hit before locking"
