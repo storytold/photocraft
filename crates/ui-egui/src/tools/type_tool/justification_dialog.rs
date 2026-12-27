@@ -57,7 +57,7 @@ const SPACINGS: [Spacing; 3] = [
             || tl!("Widest space between words, in percent of the font's own space"),
         ],
         limits: SpacingRange::WORD_LIMITS,
-        get: |p| p.word_spacing.unwrap_or(SpacingRange::WORD),
+        get: |p| p.word_spacing,
     },
     Spacing {
         key: "letterSpacing",
@@ -69,7 +69,7 @@ const SPACINGS: [Spacing; 3] = [
             || tl!("Most extra space between letters, in percent of the font's own space"),
         ],
         limits: SpacingRange::LETTER_LIMITS,
-        get: |p| p.letter_spacing.unwrap_or(SpacingRange::LETTER),
+        get: |p| p.letter_spacing,
     },
     Spacing {
         key: "glyphScaling",
@@ -81,7 +81,7 @@ const SPACINGS: [Spacing; 3] = [
             || tl!("Widest letters may be drawn, in percent of their own width"),
         ],
         limits: SpacingRange::GLYPH_LIMITS,
-        get: |p| p.glyph_scaling.unwrap_or(SpacingRange::GLYPH),
+        get: |p| p.glyph_scaling,
     },
 ];
 
