@@ -280,3 +280,107 @@ fn not_measured_removing_all_planes_keeps_the_filter() {
     assert_eq!(filters(&app, layer), before);
     assert_eq!(past_len(&app), past);
 }
+
+// ---- Review follow-ups (PR #33897) ----
+
+/// Another warp: the right edge moves out and down, so it differs from `planes()`.
+fn other_planes() -> Value {
+    json!([{"src": LAYOUT, "dst": [[10.0, 10.0], [100.0, 20.0], [100.0, 60.0], [10.0, 70.0]]}])
+}
+
+/// Filters moved while the session is open: commit refuses instead of writing the edited planes over the other
+/// Perspective Warp filter that now sits at the opened index.
+#[test]
+fn commit_refuses_when_the_filter_stack_changed_meanwhile() {
+    let (mut app, layer) = warped_app("layer.smartObjects.perspectiveWarp");
+    app.session.execute("layer.smartObjects.perspectiveWarp", json!({"planes": other_planes(), "layer": layer.0})).unwrap();
+    assert_eq!(filters(&app, layer).len(), 2);
+    double_click(&mut app, layer, 1);
+    assert!(app.distort.perspective.is_some(), "the second filter re-opens ({})", app.ui.status);
+    drag_pin_up(&mut app);
+    app.session.execute("layer.smartFilter.move", json!({"layer": layer.0, "index": 1, "to": 0})).unwrap();
+    let before = filters(&app, layer);
+    let past = past_len(&app);
+    app.ui.status_error = false;
+    commit(&mut app);
+    assert!(app.distort.perspective.is_none());
+    assert_eq!(filters(&app, layer), before, "no filter is overwritten");
+    assert_eq!(past_len(&app), past, "no History step");
+    assert!(app.ui.status_error, "the refusal is shown as an error: {}", app.ui.status);
+}
+
+/// A double-click while a warp session is open keeps that session and its edits.
+#[test]
+fn reopen_is_refused_while_another_warp_is_open() {
+    let (mut app, layer) = warped_app("layer.smartObjects.perspectiveWarp");
+    double_click(&mut app, layer, 0);
+    drag_pin_up(&mut app);
+    let held = app.distort.perspective.as_ref().unwrap().describe();
+    app.ui.status_error = false;
+    double_click(&mut app, layer, 0);
+    assert_eq!(app.distort.perspective.as_ref().map(PerspSession::describe), Some(held), "the open session and its edits stay");
+    assert!(app.ui.status_error, "the refusal is shown as an error: {}", app.ui.status);
+}
+
+/// A double-click while a background job holds the document opens nothing, as the menu's Perspective Warp refuses.
+#[test]
+fn reopen_is_refused_while_a_job_runs_on_the_document() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (mut app, layer) = warped_app("layer.smartObjects.perspectiveWarp");
+    let gate = Arc::new(AtomicBool::new(false));
+    let open = gate.clone();
+    let started = app
+        .session
+        .start_job(
+            "test.slow",
+            json!({}),
+            "Slow",
+            true,
+            move |job| {
+                while !open.load(Ordering::Relaxed) {
+                    job.check()?;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(())
+            },
+            |_, ()| Ok(json!({})),
+        )
+        .unwrap();
+    let photocraft_engine::jobs::Started::Job(job) = started else { panic!("ran inline") };
+    app.ui.status_error = false;
+    double_click(&mut app, layer, 0);
+    let opened = app.distort.perspective.is_some();
+    gate.store(true, Ordering::Relaxed);
+    app.session.wait_job(job).unwrap();
+    assert!(!opened, "nothing opens while the job runs");
+    assert!(app.ui.status_error, "the refusal is shown as an error: {}", app.ui.status);
+}
+
+/// Planes reset onto their layout in a reopened session update the filter: the warp is removed, in one step.
+#[test]
+fn identity_planes_commit_to_a_reopened_filter() {
+    let (mut app, layer) = warped_app("layer.smartObjects.perspectiveWarp");
+    let past = past_len(&app);
+    double_click(&mut app, layer, 0);
+    control(&mut app, &json!({"planes": [{"src": LAYOUT, "dst": LAYOUT}]})).unwrap();
+    commit(&mut app);
+    assert!(app.distort.perspective.is_none());
+    let after = filters(&app, layer);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].params["planes"][0]["dst"], json!(LAYOUT), "the filter's warp is reset");
+    assert_eq!(past_len(&app), past + 1, "one History step");
+}
+
+/// A reopen after a failed one shows its hint as a normal message, not in the error tone.
+#[test]
+fn a_successful_reopen_clears_an_earlier_error() {
+    let (mut app, layer) = warped_app("layer.smartObjects.perspectiveWarp");
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 40})).unwrap();
+    double_click(&mut app, layer, 0);
+    assert!(app.distort.perspective.is_none() && app.ui.status_error, "the selection refuses the first try");
+    app.session.execute("select.deselect", json!({})).unwrap();
+    double_click(&mut app, layer, 0);
+    assert!(app.distort.perspective.is_some(), "{}", app.ui.status);
+    assert!(!app.ui.status_error, "the hint is not an error: {}", app.ui.status);
+}
