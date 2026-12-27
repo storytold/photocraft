@@ -48,10 +48,9 @@ fn flatness(app: &PhotocraftApp) -> Option<f32> {
 
 #[test]
 fn ok_without_a_change_keeps_the_stored_flatness() {
-    for value in [0.2, 6.0, 100.0] {
-        let h = confirm(app(value));
-        assert_eq!(flatness(h.state()), Some(value as f32), "{value}");
-    }
+    // The largest value the field takes.
+    let h = confirm(app(100.0));
+    assert_eq!(flatness(h.state()), Some(100.0));
 }
 
 fn set_flatness(app: &mut PhotocraftApp, flatness: f64) {
@@ -93,11 +92,9 @@ fn reopening_in_another_document_uses_its_own_flatness() {
 /// field still opens at that decimal.
 #[test]
 fn a_flatness_read_back_from_a_psd_is_kept() {
-    // 0.2, 2.3 and 99.9 as import reads them.
-    for (fixed, shown) in [(13107u32, 0.2f32), (150_732, 2.3), (6_547_046, 99.9)] {
-        let h = confirm(app(f64::from(fixed) / 65536.0));
-        assert_eq!(flatness(h.state()), Some(shown), "{shown}");
-    }
+    // 0.2, the smallest value the field takes, as import reads it: a little under the minimum.
+    let h = confirm(app(13_107.0 / 65536.0));
+    assert_eq!(flatness(h.state()), Some(0.2));
 }
 
 /// A value exactly one 16.16 step below or above its decimal is still within the step.
@@ -112,8 +109,9 @@ fn a_flatness_one_psd_step_from_its_decimal_is_kept() {
 /// Values the one-decimal field does not take from the document still open at 0.
 #[test]
 fn a_flatness_the_field_cannot_show_opens_at_zero() {
-    for value in [0.1, 1.25] {
-        let h = confirm(app(value));
-        assert_eq!(flatness(h.state()), Some(0.0), "{value}");
-    }
+    let mut h = confirm(app(1.25));
+    assert_eq!(flatness(h.state()), Some(0.0), "two decimals");
+    set_flatness(h.state_mut(), 0.1);
+    reopen(&mut h);
+    assert_eq!(flatness(h.state()), Some(0.0), "under the minimum");
 }

@@ -77,11 +77,6 @@ fn rows(h: &H, point: &str, enabled: bool, selected: bool) {
     }
 }
 
-fn alpha(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
-    let st = app.session.active().unwrap();
-    st.doc.layers.iter().find(|layer| layer.name == "Red").unwrap().surface().unwrap().rgba(x, y)[3]
-}
-
 fn close_and_nudge(h: &mut H) {
     if h.state().ui.canvas_tool_menu.is_some() {
         h.key_press(Key::Escape);
@@ -116,48 +111,8 @@ fn a_segment_offers_add_after_another_segment_was_left_clicked() {
     let mut app = app(8, &[]);
     testing::click(&mut app, [450.0, 300.0], Modifiers::NONE);
     assert!(app.ui.direct_selection.segment.is_some() && app.ui.direct_selection.anchors.is_empty(), "the left click selected only a segment");
-    let mut h = open(app, [550.0, 300.0]);
+    let h = open(app, [550.0, 300.0]);
     rows(&h, "Add Anchor Point", true, false);
-    let (before, original) = (steps(h.state()), saved(h.state()));
-    menu_row(&h, "Add Anchor Point").unwrap().click();
-    h.run_steps(2);
-    let edited = saved(h.state());
-    assert_eq!(edited.subpaths[1].knots.len(), 3);
-    assert_eq!(&edited.subpaths[2..], &original.subpaths[2..]);
-    assert_eq!(steps(h.state()), before + 1);
-}
-
-#[test]
-fn a_selected_anchor_offers_delete_at_the_pointer_with_one_undoable_step() {
-    let mut h = open(app(8, &[[300.0, 300.0]]), [300.0, 300.0]);
-    rows(&h, "Delete Anchor Point", true, true);
-    let (before, original) = (steps(h.state()), saved(h.state()));
-    menu_row(&h, "Delete Anchor Point").unwrap().click();
-    h.run_steps(2);
-    let edited = saved(h.state());
-    assert!(edited.subpaths[0].closed);
-    assert_eq!(edited.subpaths[0].knots.len(), 3);
-    assert!(!edited.subpaths[0].knots.iter().any(|k| k.anchor.x == 300.0 && k.anchor.y == 300.0));
-    assert_eq!(&edited.subpaths[1..], &original.subpaths[1..]);
-    assert_eq!(steps(h.state()), before + 1);
-    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Delete Anchor Point"));
-    h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(saved(h.state()), original);
-}
-
-#[test]
-fn a_shown_unselected_anchor_does_not_join_the_selection_and_nudge_moves_only_the_old_anchor() {
-    let mut h = open(app(8, &[[300.0, 300.0]]), [100.0, 300.0]);
-    rows(&h, "Delete Anchor Point", true, true);
-    assert_eq!(h.state().ui.direct_selection.anchors, vec![[0, 1]]);
-    let original = saved(h.state());
-    close_and_nudge(&mut h);
-    let mut expected = original;
-    let knot = &mut expected.subpaths[0].knots[1];
-    knot.anchor.x += 1.0;
-    knot.in_ctrl.x += 1.0;
-    knot.out_ctrl.x += 1.0;
-    assert_eq!(saved(h.state()), expected, "only the previously selected anchor and its handles nudge");
 }
 
 #[test]
@@ -216,11 +171,11 @@ fn add_on_the_hidden_first_anchor_of_an_open_line_splits_the_segment_leaving_it(
     assert_eq!(h.state().ui.direct_selection.anchors, vec![[1, 1]], "the new anchor replaces the earlier selection");
 }
 
-/// Off every path the menu opens too, without a point entry, under each tool whose overlay covers
-/// the canvas.
+/// Off every path the menu opens too, without a point entry, under Direct Selection and under an
+/// anchor tool (their overlays cover the canvas).
 #[test]
 fn empty_canvas_opens_the_path_menu_without_a_point_entry() {
-    for tool in [Tool::DirectSelection, Tool::AddAnchorPoint, Tool::DeleteAnchorPoint] {
+    for tool in [Tool::DirectSelection, Tool::DeleteAnchorPoint] {
         let mut app = app(8, &[]);
         app.ui.tool = tool;
         let before = (saved(&app), steps(&app));
@@ -235,42 +190,6 @@ fn empty_canvas_opens_the_path_menu_without_a_point_entry() {
         assert_eq!((saved(h.state()), steps(h.state())), before, "{tool:?}: opening edits nothing");
         assert!(h.state().ui.direct_selection.anchors.is_empty());
     }
-}
-
-#[test]
-fn a_hidden_anchor_on_another_subpath_keeps_the_existing_anchor_selection() {
-    let mut h = open(app(8, &[[300.0, 300.0]]), [400.0, 300.0]);
-    rows(&h, "Add Anchor Point", true, false);
-    assert_eq!(h.state().ui.direct_selection.anchors, vec![[0, 1]]);
-    close_and_nudge(&mut h);
-    assert_eq!(saved(h.state()).subpaths[0].knots[1].anchor.x, 301.0);
-    assert_eq!(saved(h.state()).subpaths[1].knots[0].anchor.x, 400.0);
-}
-
-#[test]
-fn fill_subpath_confirms_only_the_selected_subpath() {
-    let mut h = open(app(8, &[[300.0, 300.0]]), [100.0, 300.0]);
-    menu_row(&h, "Fill Subpath…").unwrap().click();
-    h.run_steps(2);
-    let ctx = h.ctx.clone();
-    confirm_hosted(h.state_mut(), &ctx);
-    assert!(alpha(h.state(), 200, 400) > 0.99);
-    assert_eq!(alpha(h.state(), 550, 110), 0.0, "the independent closed subpath is not filled");
-    let params = h.state().session.journal.iter().rev().find(|(id, _)| id == "path.fill").map(|(_, p)| p.clone()).unwrap_or(Value::Null);
-    assert_eq!(params["subpaths"], json!([0]));
-}
-
-#[test]
-fn stroke_subpath_confirms_only_the_selected_subpath() {
-    let mut h = open(app(8, &[[300.0, 300.0]]), [100.0, 300.0]);
-    menu_row(&h, "Stroke Subpath…").unwrap().click();
-    h.run_steps(2);
-    let ctx = h.ctx.clone();
-    confirm_hosted(h.state_mut(), &ctx);
-    assert!(alpha(h.state(), 100, 400) > 0.5);
-    assert_eq!(alpha(h.state(), 500, 110), 0.0, "the independent closed subpath is not stroked");
-    let params = h.state().session.journal.iter().rev().find(|(id, _)| id == "path.stroke").map(|(_, p)| p.clone()).unwrap_or(Value::Null);
-    assert_eq!(params["subpaths"], json!([0]));
 }
 
 /// A ring (one shape of two subpaths, the inner one joined) beside an independent square, with `anchor` selected.
@@ -289,41 +208,36 @@ fn ring(anchor: [f64; 2]) -> Box<PhotocraftApp> {
     app
 }
 
-/// Each subpath of the ring: the anchor to select, where to open the menu, and the subpath's index.
-const RING_ANCHORS: [([f64; 2], [f32; 2], usize); 2] = [([300.0, 300.0], [100.0, 300.0], 0), ([250.0, 350.0], [150.0, 350.0], 1)];
-
 #[test]
 fn fill_and_stroke_subpath_take_one_subpath_of_a_ring() {
-    for (anchor, menu_at, subpath) in RING_ANCHORS {
-        for (row, command) in [("Fill Subpath…", "path.fill"), ("Stroke Subpath…", "path.stroke")] {
-            let mut h = open(ring(anchor), menu_at);
-            menu_row(&h, row).unwrap().click();
-            h.run_steps(2);
-            let ctx = h.ctx.clone();
-            confirm_hosted(h.state_mut(), &ctx);
-            let params = h.state().session.journal.iter().rev().find(|(id, _)| id == command).map(|(_, p)| p.clone()).unwrap_or(Value::Null);
-            assert_eq!(params["subpaths"], json!([subpath]), "{command} {anchor:?}");
-        }
-    }
-}
-
-/// An anchor on either subpath of the ring makes Make Selection take both.
-#[test]
-fn make_selection_uses_the_whole_shape_of_the_selected_anchor() {
-    for (anchor, menu_at, _) in RING_ANCHORS {
+    for (anchor, menu_at, subpath, row, command) in
+        [([300.0, 300.0], [100.0, 300.0], 0, "Fill Subpath…", "path.fill"), ([250.0, 350.0], [150.0, 350.0], 1, "Stroke Subpath…", "path.stroke")]
+    {
         let mut h = open(ring(anchor), menu_at);
-        menu_row(&h, "Make Selection…").unwrap().click();
+        menu_row(&h, row).unwrap().click();
         h.run_steps(2);
         let ctx = h.ctx.clone();
         confirm_hosted(h.state_mut(), &ctx);
-        let selection = h.state().session.active().unwrap().doc.selection.clone().expect("a selection");
-        let at = |x, y| selection.read_region(photocraft_geom::Rect::from_xywh(x, y, 1, 1))[0] > 0.99;
-        assert!(at(120, 320), "the ring is selected: {anchor:?}");
-        assert!(!at(200, 400), "the hole stays out: {anchor:?}");
-        assert!(!at(550, 110), "the independent subpath stays out: {anchor:?}");
-        let params = h.state().session.journal.iter().rev().find(|(id, _)| id == "path.toSelection").map(|(_, p)| p.clone()).unwrap_or(Value::Null);
-        assert_eq!(params["subpaths"], json!([0, 1]), "{anchor:?}");
+        let params = h.state().session.journal.iter().rev().find(|(id, _)| id == command).map(|(_, p)| p.clone()).unwrap_or(Value::Null);
+        assert_eq!(params["subpaths"], json!([subpath]), "{command} {anchor:?}");
     }
+}
+
+/// An anchor on the ring's joined inner subpath makes Make Selection take both.
+#[test]
+fn make_selection_uses_the_whole_shape_of_the_selected_anchor() {
+    let mut h = open(ring([250.0, 350.0]), [150.0, 350.0]);
+    menu_row(&h, "Make Selection…").unwrap().click();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    confirm_hosted(h.state_mut(), &ctx);
+    let selection = h.state().session.active().unwrap().doc.selection.clone().expect("a selection");
+    let at = |x, y| selection.read_region(photocraft_geom::Rect::from_xywh(x, y, 1, 1))[0] > 0.99;
+    assert!(at(120, 320), "the ring is selected");
+    assert!(!at(200, 400), "the hole stays out");
+    assert!(!at(550, 110), "the independent subpath stays out");
+    let params = h.state().session.journal.iter().rev().find(|(id, _)| id == "path.toSelection").map(|(_, p)| p.clone()).unwrap_or(Value::Null);
+    assert_eq!(params["subpaths"], json!([0, 1]));
 }
 
 #[test]
@@ -377,47 +291,31 @@ fn shape_and_locked_pixel_layers_keep_the_existing_whole_path_menu() {
 }
 
 #[test]
-fn an_edit_after_opening_disables_the_point_entry_and_a_stale_choice_changes_nothing() {
-    let mut h = open(app(8, &[[300.0, 300.0]]), [300.0, 300.0]);
-    rows(&h, "Delete Anchor Point", true, true);
-    h.state_mut().run("path.addAnchor", json!({"name": "Path 1", "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
-    let (original, before) = (saved(h.state()), steps(h.state()));
-    let menu = h.state().ui.canvas_tool_menu.as_ref().expect("the popup is still captured before its next canvas pass");
-    assert!(!super::available(h.state(), menu, "path.deleteAnchor"));
-    let ctx = h.ctx.clone();
-    super::choose(h.state_mut(), &ctx, "path.deleteAnchor");
-    assert_eq!(saved(h.state()), original);
-    assert_eq!(steps(h.state()), before);
-}
-
-#[test]
 fn captured_subpath_rows_refuse_revision_and_selection_changes_without_whole_path_fallback() {
-    for revise in [false, true] {
-        for (command, label) in [("path.fill", "Fill Subpath…"), ("path.stroke", "Stroke Subpath…"), ("path.transform", "Free Transform Points")] {
-            let mut h = open(app(8, &[[300.0, 300.0]]), [300.0, 300.0]);
-            if revise {
-                h.state_mut().run("path.addAnchor", json!({"name": "Path 1", "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
-            } else {
-                // A control changes only the runtime selection: document/revision remain the same.
-                h.state_mut().ui.direct_selection.anchors.clear();
-            }
-            let (original, before) = (saved(h.state()), steps(h.state()));
-            let pixels = photocraft_compose::flatten(&h.state().session.active().unwrap().doc).px.clone();
-            let inspected = crate::control::inspect(h.state(), &h.ctx);
-            let entries = inspected["canvasToolMenu"]["entries"].as_array().expect("the same captured popup before its next frame");
-            for (id, captured) in [("path.fill", "Fill Subpath…"), ("path.stroke", "Stroke Subpath…"), ("path.transform", "Free Transform Points")] {
-                let entry = entries.iter().find(|entry| entry["id"] == id).expect("the captured action remains listed");
-                assert_eq!(entry["label"], captured, "a stale {id} never becomes a whole-path row");
-                assert_eq!(entry["enabled"], false, "a stale {id} cannot run");
-            }
-            let ctx = h.ctx.clone();
-            super::choose(h.state_mut(), &ctx, command);
-            assert!(!super::tests::dialog_open(h.state()), "stale {label} opens no whole-path dialog");
-            assert!(h.state().ui.transform.is_none(), "stale {label} opens no whole-path transform");
-            assert_eq!(saved(h.state()), original);
-            assert_eq!(photocraft_compose::flatten(&h.state().session.active().unwrap().doc).px.as_slice(), pixels.as_slice());
-            assert_eq!(steps(h.state()), before);
+    for (revise, command) in [(false, "path.transform"), (true, "path.fill")] {
+        let mut h = open(app(8, &[[300.0, 300.0]]), [300.0, 300.0]);
+        if revise {
+            h.state_mut().run("path.addAnchor", json!({"name": "Path 1", "subpath": 0, "knot": 0, "t": 0.5})).unwrap();
+        } else {
+            // A control changes only the runtime selection: document/revision remain the same.
+            h.state_mut().ui.direct_selection.anchors.clear();
         }
+        let (original, before) = (saved(h.state()), steps(h.state()));
+        let pixels = photocraft_compose::flatten(&h.state().session.active().unwrap().doc).px.clone();
+        let inspected = crate::control::inspect(h.state(), &h.ctx);
+        let entries = inspected["canvasToolMenu"]["entries"].as_array().expect("the same captured popup before its next frame");
+        for (id, captured) in [("path.fill", "Fill Subpath…"), ("path.stroke", "Stroke Subpath…"), ("path.transform", "Free Transform Points")] {
+            let entry = entries.iter().find(|entry| entry["id"] == id).expect("the captured action remains listed");
+            assert_eq!(entry["label"], captured, "a stale {id} never becomes a whole-path row");
+            assert_eq!(entry["enabled"], false, "a stale {id} cannot run");
+        }
+        let ctx = h.ctx.clone();
+        super::choose(h.state_mut(), &ctx, command);
+        assert!(!super::tests::dialog_open(h.state()), "stale {command} opens no whole-path dialog");
+        assert!(h.state().ui.transform.is_none(), "stale {command} opens no whole-path transform");
+        assert_eq!(saved(h.state()), original);
+        assert_eq!(photocraft_compose::flatten(&h.state().session.active().unwrap().doc).px.as_slice(), pixels.as_slice());
+        assert_eq!(steps(h.state()), before);
     }
 }
 

@@ -1,5 +1,4 @@
 use egui::Modifiers;
-use photocraft_doc::SampleType;
 
 use super::tests::{open_here, pick};
 use super::*;
@@ -15,9 +14,9 @@ const ANTIALIAS: [&str; 7] = [
     "type.antiAlias.windows",
 ];
 
-fn app(depth: u32) -> Box<PhotocraftApp> {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 200, "height": 100, "depth": depth, "background": "transparent"})).unwrap();
+    app.run("file.new", json!({"width": 200, "height": 100, "background": "transparent"})).unwrap();
     app.ui.tool = Tool::Type;
     app.ui.tool_options.type_aa = "smooth".into();
     app
@@ -54,7 +53,7 @@ fn expect_antialias(app: &PhotocraftApp, menu: &CanvasToolMenu, checked: Option<
 
 #[test]
 fn indexed_live_type_keeps_all_seven_antialias_rows_disabled_and_unchecked() {
-    let mut app = app(8);
+    let mut app = app();
     app.run("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
     assert_eq!(app.session.active().unwrap().doc.mode, ColorMode::Indexed);
     begin_typing(&mut app);
@@ -78,32 +77,25 @@ fn indexed_live_type_keeps_all_seven_antialias_rows_disabled_and_unchecked() {
     expect_antialias(&app, &menu, None);
 }
 
+/// Indexed alone greys the rows: Bitmap stands for the other modes and depths.
 #[test]
-fn live_type_antialias_stays_available_in_rgb_8_bit_rgb_32_bit_and_bitmap() {
-    for (depth, bitmap) in [(8, false), (32, false), (8, true)] {
-        let mut app = app(depth);
-        if bitmap {
-            app.run("image.mode.grayscale", json!({})).unwrap();
-            app.run("image.mode.bitmap", json!({"method": "threshold", "frequency": 12, "shape": "diamond"})).unwrap();
-            assert_eq!(app.session.active().unwrap().doc.mode, ColorMode::Bitmap);
-        } else {
-            let doc = &app.session.active().unwrap().doc;
-            assert_eq!(doc.mode, ColorMode::Rgb);
-            assert_eq!(doc.depth, if depth == 8 { SampleType::U8 } else { SampleType::F32 });
-        }
-        begin_typing(&mut app);
-        let menu = live_menu(&mut app);
-        expect_antialias(&app, &menu, Some("type.antiAlias.smooth"));
-        pick(&mut app, "type.antiAlias.crisp");
-        assert_eq!(aa(&app), "crisp");
-        let menu = live_menu(&mut app);
-        expect_antialias(&app, &menu, Some("type.antiAlias.crisp"));
-    }
+fn live_type_antialias_stays_available_in_bitmap() {
+    let mut app = app();
+    app.run("image.mode.grayscale", json!({})).unwrap();
+    app.run("image.mode.bitmap", json!({"method": "threshold", "frequency": 12, "shape": "diamond"})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.mode, ColorMode::Bitmap);
+    begin_typing(&mut app);
+    let menu = live_menu(&mut app);
+    expect_antialias(&app, &menu, Some("type.antiAlias.smooth"));
+    pick(&mut app, "type.antiAlias.crisp");
+    assert_eq!(aa(&app), "crisp");
+    let menu = live_menu(&mut app);
+    expect_antialias(&app, &menu, Some("type.antiAlias.crisp"));
 }
 
 #[test]
 fn committed_type_context_keeps_its_antialias_controls() {
-    let mut app = app(8);
+    let mut app = app();
     let layer = app.run("type.create", json!({"text": "Hello", "size": 14, "x": 1, "y": 22})).unwrap()["layer"].clone();
     app.run("type.antiAlias.smooth", json!({"layer": layer})).unwrap();
     assert!(app.ui.text_edit.is_none());

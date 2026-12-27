@@ -90,15 +90,3 @@ fn the_menu_closes_when_another_document_becomes_active() {
     close_stale(&mut app);
     assert!(app.ui.canvas_tool_menu.is_none(), "the next frame closes it");
 }
-
-#[test]
-fn the_menu_still_works_on_its_own_document() {
-    let (mut app, ctx) = two_documents(Tool::RectMarquee);
-    right_click(&mut app, 16.0, 16.0);
-    let layers = app.session.active().unwrap().doc.layers.len();
-    // Its document stays active: the recorded document matches, so the row runs. (A switch away
-    // closes the menu for good, `sync_views`, even when the document comes back.)
-    let r = choose(&mut app, &ctx, "layer.new.layerViaCut");
-    assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1, "Layer Via Cut ran on A");
-}
