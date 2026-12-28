@@ -147,19 +147,11 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
         Some(PivotPlan::Known { pivot, .. }) => with_legacy_pivot(params, *pivot),
         _ => params,
     };
-    // The key this request's pivot is (or will be) cached under: a worker measurement counts only if it was
-    // measured under this same key. No mean-pivot target, no key.
-    let current_key = pivot.as_ref().and_then(PivotPlan::key).cloned();
-    // The worker measures the pivot when the request has none cached (a `Measure` plan), under the request's key.
-    let mut measure = match pivot {
-        Some(PivotPlan::Measure { layer, legacy, key }) => Some((layer, legacy, key)),
-        _ => None,
-    };
     // While every ink is targeted the view's target names the first alone, but these filters run on all of them, or on
     // a layer with pixels (#27246). The one ink of a document without another channel is that target.
     let only_ink = st.doc.is_multichannel_inks_only() && !photocraft_engine::channel_cmds::uses_multichannel_shortcuts(&st.doc);
     let every_ink = st.channel_view.all_inks && !only_ink && photocraft_engine::channel_cmds::INK_FILTERS.contains(&cmd.as_str());
-    let mut request = crate::filter_dialog::FilterPreviewKey {
+    let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
         sources: crate::filter_dialog::preview_source_revisions(&app.session, &cmd, &params),
@@ -188,6 +180,16 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     // cancelled at once; any other preview once the slider settles.
     #[cfg(not(target_arch = "wasm32"))]
     if app.background_jobs {
+        // Native only, and this block always returns, so the request it refines (a shadow of the one above) is
+        // refined only here. The key this request's pivot is (or will be) cached under: a worker measurement
+        // counts only if it was measured under this same key. No mean-pivot target, no key.
+        let mut request = request;
+        let current_key = pivot.as_ref().and_then(PivotPlan::key).cloned();
+        // The worker measures the pivot when the request has none cached (a `Measure` plan), under the request's key.
+        let mut measure = match pivot {
+            Some(PivotPlan::Measure { layer, legacy, key }) => Some((layer, legacy, key)),
+            _ => None,
+        };
         let now = crate::gpu_canvas::now_ms();
         app.filter_preview_worker.supersede(&request, now);
         if let Some((mut finished, computed)) = app.filter_preview_worker.poll() {
@@ -417,18 +419,18 @@ pub(crate) fn with_legacy_pivot(mut params: serde_json::Value, pivot: Option<f32
 /// or, on the desktop background worker, a measurement that worker makes off the UI thread under `key`.
 enum PivotPlan {
     /// The pivot is known now: `pivot` (`None`: the fixed pivot) under `key`, or no key at all when there is no
-    /// mean-pivot measurement to match.
+    /// mean-pivot measurement to match. Only the desktop worker's match reads the key.
     Known {
+        #[cfg(not(target_arch = "wasm32"))]
         key: Option<crate::dialogs::adjust_preview::MeanPivotKey>,
         pivot: Option<f32>,
     },
-    Measure {
-        layer: photocraft_doc::LayerId,
-        legacy: bool,
-        key: crate::dialogs::adjust_preview::MeanPivotKey,
-    },
+    /// Desktop background worker only: the pivot is measured off the UI thread under `key`.
+    #[cfg(not(target_arch = "wasm32"))]
+    Measure { layer: photocraft_doc::LayerId, legacy: bool, key: crate::dialogs::adjust_preview::MeanPivotKey },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl PivotPlan {
     /// The [`MeanPivotKey`](crate::dialogs::adjust_preview::MeanPivotKey) the request's pivot is cached under, if it has one.
     fn key(&self) -> Option<&crate::dialogs::adjust_preview::MeanPivotKey> {
@@ -444,10 +446,18 @@ impl PivotPlan {
 /// thread never scans the full-size pixels; else measured here (inline and web sessions).
 fn mean_pivot_plan(app: &mut PhotocraftApp, idx: usize, layer: photocraft_doc::LayerId, params: &serde_json::Value) -> PivotPlan {
     let Some((key, _)) = crate::dialogs::adjust_preview::mean_pivot_key(app, idx, layer, params) else {
-        return PivotPlan::Known { key: None, pivot: None };
+        return PivotPlan::Known {
+            #[cfg(not(target_arch = "wasm32"))]
+            key: None,
+            pivot: None,
+        };
     };
     if let Some(pivot) = crate::dialogs::adjust_preview::cached_mean_pivot(app, &key) {
-        return PivotPlan::Known { key: Some(key), pivot };
+        return PivotPlan::Known {
+            #[cfg(not(target_arch = "wasm32"))]
+            key: Some(key),
+            pivot,
+        };
     }
     #[cfg(not(target_arch = "wasm32"))]
     if app.background_jobs {
@@ -455,7 +465,11 @@ fn mean_pivot_plan(app: &mut PhotocraftApp, idx: usize, layer: photocraft_doc::L
         return PivotPlan::Measure { layer, legacy, key };
     }
     let pivot = crate::dialogs::adjust_preview::mean_pivot_at_full_size(app, idx, layer, params);
-    PivotPlan::Known { key: Some(key), pivot }
+    PivotPlan::Known {
+        #[cfg(not(target_arch = "wasm32"))]
+        key: Some(key),
+        pivot,
+    }
 }
 
 /// Start with a detail-preserving frame only when the preview would otherwise need
