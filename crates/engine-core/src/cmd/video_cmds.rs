@@ -122,21 +122,26 @@ fn one_stack(s: &Session) -> std::result::Result<Stack<'_>, String> {
         LayerContent::Raster(content) if video.show_altered || video.original_frames.is_none() => Some(content),
         _ => None,
     };
-    // Selected pixels moved over that frame float until they drop, so the content does not hold them yet. A piece back
-    // where it was cut, a mask's or a blank one leaves the frame as it is, as does a drop while the original is shown.
-    let floating = shown.is_some()
-        && crate::float_cmds::floating(st)
-            .is_some_and(|f| f.layer == layer.id && f.offset != (0, 0) && !f.parts.is_mask() && !is_blank(f.parts.selected_pixels()));
+    // Selected pixels moved over that frame float until they drop, so the content does not hold them yet: the frame is
+    // judged as the drop leaves it. A piece back where it was cut, a mask's or a blank one leaves the frame as it is,
+    // as does a drop while the original is shown.
+    let dropped = shown
+        .filter(|_| {
+            crate::float_cmds::floating(st)
+                .is_some_and(|f| f.layer == layer.id && f.offset != (0, 0) && !f.parts.is_mask() && !is_blank(f.parts.selected_pixels()))
+        })
+        .and_then(|_| crate::float_cmds::displayed(st, (0, 0)))
+        .and_then(|doc| doc.layer(layer.id).and_then(|l| l.surface().cloned()));
     let playhead = st.doc.timeline.as_ref().map_or(0, |t| t.current);
-    Ok(Stack { video, shown, floating, at: playhead.min(video.frames.len().saturating_sub(1)) })
+    Ok(Stack { video, shown, dropped, at: playhead.min(video.frames.len().saturating_sub(1)) })
 }
 
 struct Stack<'a> {
     video: &'a VideoData,
     /// The frame at the playhead as the layer shows it; `None` while it shows the original footage.
     shown: Option<&'a Surface>,
-    /// Moved pixels float over the frame shown, which counts as painted until they drop.
-    floating: bool,
+    /// The frame shown as it is once the piece floating over it drops, if one does.
+    dropped: Option<Surface>,
     /// The index of the frame at the playhead.
     at: usize,
 }
@@ -146,13 +151,11 @@ impl Stack<'_> {
         matches!(self.video.source, photocraft_doc::VideoSource::File { .. })
     }
 
-    /// Whether Restore Frame would change frame `i`: moved pixels float over it, it differs from its footage, or it is
-    /// not blank in a layer without any.
+    /// Whether Restore Frame would change frame `i`: it differs from its footage (for the frame shown, once the piece
+    /// floating over it drops), or it is not blank in a layer without any.
     fn painted(&self, i: usize) -> bool {
-        let Some(frame) = self.shown.filter(|_| i == self.at).or_else(|| self.video.frames.get(i)) else { return false };
-        if self.floating && i == self.at {
-            return true;
-        }
+        let at = if i == self.at { self.dropped.as_ref().or(self.shown) } else { None };
+        let Some(frame) = at.or_else(|| self.video.frames.get(i)) else { return false };
         match &self.video.original_frames {
             Some(footage) => footage.get(i).map_or_else(|| !is_blank(frame), |original| pixels_differ(frame, original)),
             // A file layer saved before footage frames were stored: nothing says what its frames were.
@@ -199,9 +202,10 @@ fn kept_answer(key: (u64, u64), ask: impl FnOnce() -> bool) -> bool {
     answer
 }
 
-/// The commands whose precondition reads the frames' pixels, which a floating piece can change as it drops. When one is
-/// refused after the drop, `dispatch` puts the piece back.
-pub(crate) const PIXEL_CHECKED_IDS: [&str; 3] = ["layer.videoLayers.duplicateFrame", "layer.videoLayers.restoreFrame", "layer.videoLayers.restoreAllFrames"];
+/// The commands that read the frames' pixels to refuse, which a floating piece can change as it drops (Reload Frame
+/// may find a tile it can't read). When one is refused after the drop, `dispatch` puts the piece back.
+pub(crate) const PIXEL_CHECKED_IDS: [&str; 4] =
+    ["layer.videoLayers.duplicateFrame", "layer.videoLayers.restoreFrame", "layer.videoLayers.restoreAllFrames", "layer.videoLayers.reloadFrame"];
 
 /// Insert Blank Frame and Delete Frame: not on footage, whose frames are the file's.
 fn change_frames_enabled(s: &Session) -> std::result::Result<(), String> {

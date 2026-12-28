@@ -215,8 +215,9 @@ fn a_restore_refused_after_the_drop_leaves_the_piece_floating() {
     .unwrap();
     float(&mut s, 6, -6, true);
     let steps = s.active().unwrap().history.entries();
-    for name in ["restoreFrame", "restoreAllFrames"] {
-        assert!(s.execute(&format!("{FRAMES}{name}"), json!({})).is_err(), "{name}");
+    for (name, reason) in [("restoreFrame", "the current frame is not painted"), ("restoreAllFrames", "no frame is painted")] {
+        let error = s.execute(&format!("{FRAMES}{name}"), json!({})).unwrap_err().to_string();
+        assert!(error.contains(reason), "{name}: {error}");
         let st = s.active().unwrap();
         assert!(crate::float_cmds::floating(st).is_some(), "{name}");
         assert_eq!(st.history.entries(), steps, "{name}");
@@ -244,4 +245,30 @@ fn an_erased_frame_of_transparent_footage_follows_the_file_on_reload() {
     let (shown, original) = shown_and_footage(&s);
     assert!(shown.has_content() && shown.same_pixels(&original));
     assert_eq!(enabled(&mut s, &COLUMNS), ["reloadFrame"]);
+}
+
+/// A copy that lands on pixels it equals leaves the frame as it is: dropping it is no paint, so Restore stays greyed.
+#[test]
+fn floating_pixels_that_change_nothing_are_no_paint() {
+    let mut s = footage("same-copy");
+    float(&mut s, 0, 6, true);
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    assert_eq!(enabled(&mut s, &COLUMNS), ["reloadFrame"]);
+}
+
+/// A reload refused after the drop (the file is gone) leaves the piece floating and adds no step.
+#[test]
+fn a_reload_refused_after_the_drop_leaves_the_piece_floating() {
+    let dir = tmpdir("states-reload-refused");
+    let file = format!("{dir}/f.png");
+    write_png(&file, 16, 12, "#ff0000");
+    let mut s = session();
+    s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap();
+    float(&mut s, 0, 6, false);
+    std::fs::remove_file(&file).unwrap();
+    let steps = s.active().unwrap().history.entries();
+    assert!(s.execute("layer.videoLayers.reloadFrame", json!({})).is_err());
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some());
+    assert_eq!(st.history.entries(), steps);
 }
