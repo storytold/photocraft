@@ -74,7 +74,7 @@ pub(crate) fn smart(app: &PhotocraftApp, layer: LayerId) -> &SmartObject {
 
 /// A copy of the Smart Object's filters, for comparing before and after an edit.
 fn filters(app: &PhotocraftApp, layer: LayerId) -> Vec<SmartFilter> {
-    smart(app, layer).smart_filters.clone()
+    smart(app, layer).smart_filters.to_vec()
 }
 
 /// Closing a document cancels its open Smart Filter dialog, and a document reopened from the same data never answers it.

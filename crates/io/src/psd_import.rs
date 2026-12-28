@@ -889,7 +889,7 @@ impl Ctx<'_> {
             // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
             svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
             transform,
-            smart_filters: stack.filters,
+            smart_filters: stack.filters.into(),
             cache: Some(cache),
             psd_raw: principal(k),
             filters_enabled: stack.enabled,

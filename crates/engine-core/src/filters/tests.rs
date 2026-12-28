@@ -537,7 +537,7 @@ fn smart_object_records_smart_filter() {
                 source: SmartSource::Linked { path: String::new() },
                 source_size: None,
                 transform: photocraft_geom::Affine::IDENTITY,
-                smart_filters: vec![],
+                smart_filters: Default::default(),
                 cache: Some(cache),
                 psd_raw: None,
                 vector_preview: None,

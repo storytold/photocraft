@@ -881,6 +881,34 @@ fn replace_source(doc: &mut Document, id: photocraft_doc::LayerId, source: photo
 }
 
 #[test]
+fn displace_map_counts_once_until_the_last_snapshot_releases_it() {
+    use photocraft_doc::{BlendMode, LayerContent, SmartFilter};
+    let (mut doc, id) = smart_document(embedded(SOURCE));
+    let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart object") };
+    let mut filter =
+        SmartFilter { command: "filter.distort.displace".into(), params: Default::default(), blend: BlendMode::Normal, opacity: 1.0, visible: true };
+    let map = "aa".repeat(32_768);
+    let bytes = map.len();
+    filter.params["__displacePsd"] = map.into();
+    sm.smart_filters.push(filter);
+    let mut cur = Arc::new(doc);
+    let mut h = History { max_bytes: usize::MAX, ..History::default() };
+    edit(&mut h, &mut cur, "Rename", |d| d.name = "new".into());
+    assert_eq!(h.pixel_bytes(&cur), TILE + SOURCE + bytes);
+    assert_eq!(h.unique_bytes(&cur), 0);
+    edit(&mut h, &mut cur, "Clear", |d| {
+        let LayerContent::Smart(sm) = &mut d.layer_mut(id).unwrap().content else { panic!("smart object") };
+        sm.smart_filters.clear();
+    });
+    assert_eq!(h.unique_bytes(&cur), bytes);
+    edit(&mut h, &mut cur, "Rename", |d| d.name = "again".into());
+    h.max_bytes = TILE + SOURCE;
+    assert_eq!(h.trim(&cur), 2);
+    assert_eq!(h.pixel_bytes(&cur), TILE + SOURCE);
+    assert_counter(&h, &cur);
+}
+
+#[test]
 fn embedded_smart_object_contents_count_toward_history_bytes() {
     let (with, _) = smart_document(embedded(SOURCE));
     let without = base();

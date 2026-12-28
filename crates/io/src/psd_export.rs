@@ -982,7 +982,7 @@ impl Ex<'_> {
         self.smart.used.insert(src.uuid.clone());
         let stack = FilterStack {
             enabled: sm.filters_enabled,
-            filters: sm.smart_filters.clone(),
+            filters: sm.smart_filters.to_vec(),
             mask_enabled: sm.filter_mask.as_ref().is_none_or(|m| m.enabled),
             mask_linked: sm.filter_mask.as_ref().is_some_and(|m| m.linked),
         };
