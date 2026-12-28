@@ -1250,6 +1250,13 @@ fn same_pixels_ignores_stored_clear_tiles_and_the_colour_of_clear_pixels() {
         let mut seen = dot.clone();
         seen.fill_rect(Rect::new(TILE_SIZE, 0, TILE_SIZE + 4, 4), &[1.0, 0.0, 0.0, 0.5]);
         assert!(!seen.same_pixels(&dot) && !dot.same_pixels(&seen), "{fmt:?}");
+        // Clear default pixels of another colour show nothing either; an opaque one does.
+        let tinted = Surface::with_default(fmt, &[0.0, 0.5, 0.5, 0.0]);
+        assert!(tinted.same_pixels(&Surface::new(fmt)) && Surface::new(fmt).same_pixels(&tinted), "{fmt:?}");
+        assert!(tinted.same_pixels(&erased) && erased.same_pixels(&tinted), "{fmt:?}");
+        assert!(!tinted.same_pixels(&dot) && !dot.same_pixels(&tinted), "{fmt:?}");
+        let opaque = Surface::with_default(fmt, &[0.0, 0.5, 0.5, 1.0]);
+        assert!(!opaque.same_pixels(&tinted) && !tinted.same_pixels(&opaque), "{fmt:?}");
     }
 }
 

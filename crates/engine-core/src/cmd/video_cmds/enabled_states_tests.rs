@@ -1,5 +1,6 @@
 //! #30678: Layer › Video Layers offers a frame command only while it can act on the current frame.
 
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use super::tests::{paint, tmpdir, write_png};
@@ -177,4 +178,70 @@ fn past_the_last_frame_the_commands_act_on_the_one_shown() {
     assert!(frames(&s)[0] == frames(&s)[1] && frames(&s)[0].has_content());
     s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
     assert!(!frames(&s)[1].has_content() && frames(&s)[0].has_content());
+}
+
+/// The shown frame and the footage of the first frame of the active video layer.
+fn shown_and_footage(s: &Session) -> (Surface, Surface) {
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    (layer.surface().unwrap().clone(), layer.video.as_ref().unwrap().original_frames.as_ref().unwrap()[0].clone())
+}
+
+fn float(s: &mut Session, x: i32, dx: i32, copy: bool) {
+    s.execute("select.rect", json!({"x": x, "y": 0, "width": 4, "height": 12})).unwrap();
+    s.execute("select.float", json!({"dx": dx, "dy": 0, "copy": copy})).unwrap();
+}
+
+/// Moved pixels float over the frame until they drop: the screen shows it altered.
+#[test]
+fn floating_pixels_count_as_paint_on_the_current_frame() {
+    let mut s = footage("floating");
+    float(&mut s, 0, 6, false);
+    assert_eq!(enabled(&mut s, &COLUMNS), ["restoreFrame", "restoreAllFrames", "reloadFrame"]);
+    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
+    let (shown, original) = shown_and_footage(&s);
+    assert!(shown.same_pixels(&original));
+}
+
+/// The drop can put the frame back to its footage: the refusal then leaves the piece floating and adds no step.
+#[test]
+fn a_restore_refused_after_the_drop_leaves_the_piece_floating() {
+    let mut s = footage("put-back");
+    s.edit("Erase", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        (0..4).for_each(|x| (0..12).for_each(|y| surface.write_pixel(x, y, &[0.0; 4])));
+        Ok(())
+    })
+    .unwrap();
+    float(&mut s, 6, -6, true);
+    let steps = s.active().unwrap().history.entries();
+    for name in ["restoreFrame", "restoreAllFrames"] {
+        assert!(s.execute(&format!("{FRAMES}{name}"), json!({})).is_err(), "{name}");
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{name}");
+        assert_eq!(st.history.entries(), steps, "{name}");
+        let (shown, original) = shown_and_footage(&s);
+        assert!(!shown.same_pixels(&original), "{name}");
+    }
+}
+
+/// Reload Frame judges paint as the menu does: a transparent part painted and erased again is no paint.
+#[test]
+fn an_erased_frame_of_transparent_footage_follows_the_file_on_reload() {
+    let dir = tmpdir("states-reload-erased");
+    let file = format!("{dir}/f.png");
+    write_png(&file, 16, 12, "transparent");
+    let mut s = session();
+    s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap();
+    paint(&mut s);
+    s.edit("Erase", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[0.0, 0.0, 1.0, 0.0]);
+        Ok(())
+    })
+    .unwrap();
+    write_png(&file, 16, 12, "#00ff00");
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    let (shown, original) = shown_and_footage(&s);
+    assert!(shown.has_content() && shown.same_pixels(&original));
+    assert_eq!(enabled(&mut s, &COLUMNS), ["reloadFrame"]);
 }
