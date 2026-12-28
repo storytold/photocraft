@@ -206,19 +206,27 @@ impl VariablesState {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
     }
 
-    /// Gives every data set one value per variable.
-    fn fill_values(&mut self) {
+    /// Reset stale editors after a type change. Only the Data Sets page fills
+    /// missing values. Never reinterpret replacement text as a file path.
+    fn sync_values(&mut self, add_missing: bool) {
         for set in &mut self.data_sets {
             for def in &self.defs {
-                if set.values.iter().any(|v| v.variable == def.name) {
-                    continue;
-                }
                 let (kind, value) = match def.ty.as_str() {
                     "visibility" => ("visibility", Cell::Flag(true)),
                     "pixelReplacement" => ("pixels", Cell::Text(String::new())),
                     _ => ("text", Cell::Text(String::new())),
                 };
-                set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value });
+                let mut found = false;
+                for v in set.values.iter_mut().filter(|v| v.variable == def.name) {
+                    found = true;
+                    if v.kind != kind {
+                        kind.clone_into(&mut v.kind);
+                        v.value = value.clone();
+                    }
+                }
+                if !found && add_missing {
+                    set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value });
+                }
             }
         }
     }
@@ -339,6 +347,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     let type_entries = entries(TYPES);
     let method_entries = entries(METHODS);
     let mut remove = None;
+    let mut retyped = false;
     for (i, def) in state.defs.iter_mut().enumerate() {
         with_env(
             ui,
@@ -358,6 +367,7 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
                     }
                     let ty = Select::new(label(tl!("Type")), Bind::given(def.ty.clone()), &type_entries).show(ui);
                     if let Some(value) = ty.value() {
+                        retyped |= def.ty != *value;
                         def.ty.clone_from(value);
                     }
                     if ty.response.container_hovered() {
@@ -388,6 +398,9 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     if let Some(i) = remove {
         state.defs.remove(i);
     }
+    if retyped {
+        state.sync_values(false);
+    }
     if Button::new(label(tl!("Add Variable"))).show(ui).clicked() {
         let n = state.defs.len() + 1;
         let layer = layers.first().map_or(0, |l| l.0);
@@ -415,7 +428,7 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
         Text::new(label(tl!("Define at least one variable first."))).show(ui);
         return None;
     }
-    state.fill_values();
+    state.sync_values(true);
     state.clamp();
     let total = state.data_sets.len();
     Row::new().show(ui, |ui, _| {
@@ -434,7 +447,7 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
             let name = default_data_set_name(&state.data_sets);
             state.data_sets.push(DataSetRow { name, values: Vec::new() });
             state.cur = state.data_sets.len() - 1;
-            state.fill_values();
+            state.sync_values(true);
         }
         if total > 0 && Button::new(label(tl!("Delete"))).show(ui).clicked() {
             state.data_sets.remove(state.cur);
@@ -528,7 +541,10 @@ impl StackDialog for VariablesDialog {
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
         match field {
-            "defs" => self.state.defs = serde_json::from_value(value).map_err(bad)?,
+            "defs" => {
+                self.state.defs = serde_json::from_value(value).map_err(bad)?;
+                self.state.sync_values(false);
+            }
             "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
             "page" => self.state.page = serde_json::from_value(value).map_err(bad)?,
             "cur" => self.state.cur = usize::try_from(serde_json::from_value::<u64>(value).map_err(bad)?).unwrap_or(usize::MAX),
