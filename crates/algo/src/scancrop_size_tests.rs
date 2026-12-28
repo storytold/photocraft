@@ -427,3 +427,27 @@ fn a_light_stripe_in_a_photo_at_the_edge_keeps_the_strip_before_it() {
     let found = find(w, h, &px);
     assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0)], "{found:?}");
 }
+
+/// A band of 3 to `r + 2` working pixels along the edge, which the closing used to take off, stays out of a photo that touches
+/// it and of one 2 px from it, on the same scan.
+#[test]
+fn a_band_along_the_edge_stays_out_of_photos_touching_it_and_near_it() {
+    let same = |f: &[FoundPhoto]| f.iter().map(|f| (f.center, f.width, f.height, f.angle)).collect::<Vec<_>>();
+    // `r` is 4 on 800 px and 3 on 3100 px, where a working pixel is 4 px.
+    for (w, h, bands) in [(800, 600, vec![3, 4, 5, 6]), (3100, 2300, vec![12, 20])] {
+        let (pw, ph) = (w as f64 / 5.0, h as f64 / 5.0);
+        for band in bands {
+            let touching = ([band as f64 + pw / 2.0, h as f64 * 0.25], pw, ph, 0.0, 90.0);
+            let near = ([(band + 2) as f64 + pw / 2.0, h as f64 * 0.7], pw, ph, 0.0, 90.0);
+            let clean = scan(w, h, &[touching, near]);
+            let mut px = clean.clone();
+            for i in (0..h).flat_map(|y| y * w..y * w + band).filter(|i| clean[*i][0] > 0.9) {
+                px[i] = [0.1, 0.1, 0.1, 1.0];
+            }
+            let found = find(w, h, &px);
+            assert_eq!(found.len(), 2, "{band} px on {w} x {h}: {found:?}");
+            assert_eq!(same(&found), same(&find(w, h, &clean)), "{band} px on {w} x {h}");
+            assert!(found.iter().all(|f| (f.width - pw).abs() <= 2.0 && (f.height - ph).abs() <= 2.0), "{band} px on {w} x {h}: {found:?}");
+        }
+    }
+}
