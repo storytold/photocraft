@@ -310,16 +310,18 @@ fn a_recorded_reload_frame_step_reloads_only_the_current_frame() {
 /// Before the clip starts no frame would keep the paint. Its mask, another layer and the clip's own frames still take it.
 #[test]
 fn painting_a_clip_before_it_starts_is_refused() {
-    let mut s = session();
+    let mut s = Session::new();
+    // Picture Frame needs an area of at least 32 x 32 pixels.
+    s.execute("file.new", json!({"width": 48, "height": 48})).unwrap();
     let path = format!("{}/still.png", tmpdir("before-start"));
-    write_png(&path, 16, 12, "#808080");
+    write_png(&path, 48, 48, "#808080");
     s.execute("timeline.create", json!({"duration": 4, "fps": 30})).unwrap();
     s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();
     let background = s.active().unwrap().active_layer.unwrap().0;
     let clip = s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap()["layer"].clone();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[1, 1], [9, 1], [9, 9]]}]}})).unwrap();
-    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 8, "height": 8})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 40, "height": 40})).unwrap();
     let points = json!([[2, 2], [9, 2], [9, 9]]);
     let plane = json!({"corners": [[1, 1], [12, 1], [12, 10], [1, 10]]});
     let new_layer = json!({"newLayer": true});

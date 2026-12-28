@@ -376,6 +376,13 @@ type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 /// layout by layer id.
 pub(crate) type TypeLayouts = ((u64, u64, u64), HashMap<u64, std::sync::Arc<photocraft_text::TextLayout>>);
 
+/// A copy converted for the OS clipboard: width, height, RGBA8 bytes and the hash of its pixels.
+type ConvertedClip = (u32, u32, Vec<u8>, u64);
+
+/// A document or preview the canvas shows under View › Show Active Layer Only, the active layer it was built for, and
+/// that document with the other layers hidden (`canvas::display::active_only`).
+type ActiveOnlyCopy = (std::sync::Weak<Document>, photocraft_doc::LayerId, std::sync::Arc<Document>);
+
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
@@ -394,6 +401,10 @@ pub struct PhotocraftApp {
     /// `canvas::display_doc`'s live-adjust and Duotone documents per document: (snapshot,
     /// preview key, the document shown).
     display_memo: HashMap<DocId, (std::sync::Weak<Document>, u64, std::sync::Arc<Document>)>,
+    /// View › Show Active Layer Only's canvas documents per document (`canvas::display_doc`, #9705): for each document
+    /// or preview shown, (that document, the active layer, that document with the other layers hidden). Only while the
+    /// view is on.
+    active_only_memo: HashMap<DocId, Vec<ActiveOnlyCopy>>,
     /// The main canvas's last GPU view of each document while it shows the plain document on
     /// the GPU canvas: the Navigator draws the same texture at its own size (#4518).
     navigator_gpu: HashMap<DocId, crate::gpu_canvas::ViewParams>,
@@ -636,6 +647,8 @@ pub struct PhotocraftApp {
     pub(crate) vanishing: Option<vp_ui::VpApp>,
     /// Vanishing Point commits running as background jobs, each with the session it closed (`vp_ui::on_job_event`).
     pub(crate) vanishing_committing: Vec<vp_ui::VpCommitting>,
+    /// The bar of the last Vanishing Point workspace: the next opening takes its Stamp options and Grid Size.
+    pub(crate) vanishing_settings: craft::imaging::ui::vanishing_point::VanishingPointSettings,
     /// The Layer Style, Select and Mask and parameter dialogs' open targets, one field per family,
     /// keyed by the dialog.
     pub(crate) opened_on_satin: bool,
@@ -778,14 +791,22 @@ pub struct PhotocraftApp {
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
     /// Last mirrored or imported OS image; this can predate the current internal copy.
     os_clip_sig: Option<u64>,
+    /// Hash of the last copy we exported; `None` once another image was imported or the copy was purged.
+    os_clip_ours: Option<u64>,
+    /// Hash of the last copy exported before Edit › Purge ran, not pasted again until the next export (#29695).
+    os_clip_purged: Option<u64>,
     /// Last observed SVG bytes, to distinguish an unchanged OS source from a newer internal copy.
     os_clip_svg: Option<std::sync::Arc<Vec<u8>>>,
     /// The session copy, if any, need not track the OS clipboard. An older OS signature is kept
     /// to recognize unchanged system contents when exporting a newer copy failed or was disabled.
     clip_unmirrored: bool,
-    /// The session clipboard's RGBA8 pixels, being converted on a worker for the OS clipboard
-    /// (see `export_os_clipboard`); `None` when no conversion is running.
-    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>)>>,
+    /// The session clipboard's RGBA8 pixels and their hash, being converted on a worker for the OS
+    /// clipboard (see `export_os_clipboard`); `None` when no conversion is running.
+    os_clip_export: Option<std::sync::mpsc::Receiver<ConvertedClip>>,
+    /// The session clipboard's revision (source, write count) that `os_clip_export` converts: a result
+    /// is handed to the OS clipboard only while the session clipboard is still that one, as a
+    /// script file's purge and copy replace it without telling the app (#29695).
+    os_clip_export_source: Option<(u64, u64)>,
     /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
     /// is dropped and the current clip exported instead, so at most one conversion runs.
     os_clip_export_again: bool,
@@ -1023,6 +1044,8 @@ mod cam_no_pixels_alert_tests;
 #[cfg(test)]
 mod character_styles_flyout_tests;
 #[cfg(test)]
+mod character_styles_rename_tests;
+#[cfg(test)]
 mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
@@ -1032,6 +1055,8 @@ mod custom_pixel_aspect_list_tests;
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
+#[cfg(test)]
+mod displace_dialog_reset_tests;
 #[cfg(test)]
 mod displace_scale_unit_tests;
 #[cfg(test)]
@@ -1108,6 +1133,8 @@ mod pencil_behind_clear_refused_tests;
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
 mod per_tool_fill_options_tests;
+#[cfg(test)]
+mod radial_blur_spin_centre_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
@@ -1377,6 +1404,8 @@ mod live_retouch_tests;
 #[cfg(test)]
 mod lock_layers_shortcut_tests;
 #[cfg(test)]
+mod paragraph_styles_multi_select_tests;
+#[cfg(test)]
 mod pencil_field_range_alerts_tests;
 #[cfg(test)]
 mod pencil_smoothing_options_tests;
@@ -1408,6 +1437,8 @@ mod pixel_aspect_tests;
 mod edit_clear_targeted_path_tests;
 #[cfg(test)]
 mod edit_copy_empty_area_tests;
+#[cfg(test)]
+mod edit_paste_centre_tests;
 #[cfg(test)]
 mod edit_paste_no_document_tests;
 #[cfg(test)]
@@ -1990,6 +2021,12 @@ mod lens_blur_shape_menu_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod view_compare_split_mode_tests;
+
+#[cfg(test)]
+mod view_compare_views_tests;
+
+#[cfg(test)]
 mod character_style_options_dialog_tests;
 
 #[cfg(test)]
@@ -2009,3 +2046,9 @@ mod guide_layout_preset_memory_tests;
 
 #[cfg(test)]
 mod warp_session_undo_tests;
+
+#[cfg(test)]
+mod vanishing_point_settings_kept_tests;
+
+#[cfg(test)]
+mod guide_layout_preview_color_tests;

@@ -43,9 +43,9 @@ pub use path_ops::{
 };
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, current_path_params, delete_key_deletes_anchors, delete_key_edits_path, deselect_loaded_path, edit_path,
-    free_transform_path, free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, path_selection_moving_layer,
-    path_selection_pick, path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path, targeted_vector_mask,
-    task_bar_free_transform_path, with_current_path, work_path_shown,
+    free_transform_path, free_transform_point_anchors, free_transform_point_bounds, free_transform_points, outline_bounds, panel_path,
+    path_selection_moving_layer, path_selection_pick, path_selection_skips_locked, saved_path_components_selected, select_picked_layer, selected_work_path,
+    targeted_vector_mask, task_bar_free_transform_path, tool_free_transform_path, transforms_document_path, with_current_path, work_path_shown,
 };
 #[cfg(test)]
 pub(crate) use paths_panel::apply as apply_paths_event;
@@ -67,7 +67,7 @@ pub(crate) use host::{VectorTools, replace_draft, replace_draft_as_moved};
 pub(crate) use path_ops::delete_key_deletes_work_path;
 #[cfg(test)]
 pub(crate) use pen::freeform_finish_owned;
-pub(crate) use pen::{draft_adds_layer, save_draft};
+pub(crate) use pen::{draft_adds_layer, draft_unsaved, save_draft};
 pub(crate) use pen_resume::keeping_draft;
 
 /// Copy only the selected arrow's live parameters into new-arrow defaults.
@@ -195,6 +195,9 @@ impl PenPath {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod paths_duplicate_tests;
 
 #[cfg(test)]
 mod paths_saved_layer_stroke_dialog_tests;
@@ -482,7 +485,8 @@ impl VectorOwner {
 use photocraft_doc::DocId;
 use std::sync::{Arc, Weak};
 
-use path_ops::{selected_document_geometry, targeted_vector_mask_id};
+use path_ops::selected_document_geometry;
+pub(crate) use path_ops::targeted_vector_mask_id;
 use shapes::{fill_param, stroke_param};
 
 /// Whether Edit Undo currently belongs to the active tool's live or refused Freeform draft.

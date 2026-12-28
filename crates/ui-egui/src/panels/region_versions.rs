@@ -119,7 +119,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).
     let focus = (app.ui.focus_selection_brush_opacity, app.ui.focus_brush_opacity);
     let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), focus, app.held_erase);
-    let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
+    let hidden =
+        app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id), crate::direct_select::work_path_put_away(app)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
     // the workspace switcher's menu the workspaces and the current one (the New and Delete dialogs change them without
@@ -130,7 +131,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let right_end = (right_end, super::options_bar::grip_enabled(app));
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
-    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
+    let compare = crate::canvas::compare_split::view(app);
+    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare);
     let view = (bar_view(app), new_type_size(app));
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
@@ -259,7 +261,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // The missing-font badges need the scan's result (#18326).
             let fonts = crate::type_tool::families_key();
             // Remove strokes (#12545) and a Type Mask's editing lifetime disable the panel without a command.
-            let shut = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
+            let shut = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app) || crate::canvas::compare_split::on(app);
             // A transform box opens, changes and closes without a document edit; what it holds in the header still
             // changes (#17889, #20038).
             let transform_hold = super::layers::transform_hold(app);
@@ -357,7 +359,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
         "swatches" => settings(app, (colours(app), super::swatches_ui::panel_key(app))),
         "gradients" => settings(app, (colours(app), super::preset_browser::panel_key(app, id))),
-        "patterns" | "styles" | "shapes" | "toolPresets" => settings(app, super::preset_browser::panel_key(app, id)),
+        "patterns" | "styles" | "shapes" => settings(app, super::preset_browser::panel_key(app, id)),
+        // The panel menu lists the saved sets, which follow the files on disk without a command (#28404). Asked for in
+        // every pass that shows the panel, they also keep the frame scheduled in which they are read again.
+        "toolPresets" => settings(app, (super::preset_browser::panel_key(app, id), super::preset_panels::tool_preset_sets::listed(app))),
         // With a gradient fill layer selected, the editor shows that layer's Properties.
         "gradientEditor" => version(app, colours(app)),
         _ => version(app, ()),
@@ -578,6 +583,7 @@ fn previews(app: &PhotocraftApp) -> u64 {
             crate::gradient_ui::canvas_key(app),
             crate::layers_panel_ui::reorder_canvas_key(app),
             crate::cam_preview::canvas_key(app),
+            crate::canvas::compare_split::canvas_key(app),
         ),
     );
     let followed = (
@@ -691,7 +697,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (&ui.canvas_tool_menu, &ui.brush_picker),
         (&ui.selected_guide, crate::vector_ui::shape_path_unselected(app)),
         &ui.direct_selection,
-        (&ui.hidden_work_path, ui.put_away_shape.map(|(doc, layer)| (doc.0, layer))),
+        (&ui.hidden_work_path, ui.put_away_work.as_ref().map(|(doc, _)| doc.0), ui.put_away_shape.as_ref().map(|(doc, layer, _, _)| (doc.0, *layer))),
         (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
         // The selected note decides what Delete does on the canvas, and its map is not in `ui.analysis`'s serial form.
         crate::analysis::selected_note(app),

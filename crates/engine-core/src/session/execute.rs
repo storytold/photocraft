@@ -101,8 +101,8 @@ impl Session {
     /// refused command leaves it floating) and again after: a hidden layer the Edit commands and
     /// filters would change, the precondition (on a named layer for commands that take one), a job
     /// running on the document, a hidden target of the painting tools and Move, a refusal
-    /// that would otherwise come after the drop (Black & White, Shadows/Highlights, a Levels
-    /// pick in CMYK or Lab), then the
+    /// that would otherwise come after the drop (such as Black & White, a Levels pick in CMYK
+    /// or Lab, or Warp Text on a locked position), then the
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
@@ -189,6 +189,13 @@ impl Session {
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
         }
+        // Warp Text on a layer with a locked position likewise (#32434).
+        if id == "type.warpText"
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::type_extra_cmds::warp_text_refusal(self, &run_params)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
         // Type › Orientation on a locked type layer, named or selected, likewise (#32350).
         if crate::float_cmds::drops_for(self, id) {
             crate::type_extra_cmds::orientation_lock_refusal(self, id, &run_params)?;
@@ -217,6 +224,13 @@ impl Session {
         if id == "image.autoTone" {
             crate::edit_cmds::auto_tone_kind(self, &run_params)?;
         }
+        // Picture Frame in an area too small for it likewise (#31608).
+        if id == crate::render_cmds::PICTURE_FRAME
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::render_cmds::picture_frame_refusal(self)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
         // Trim based on Transparent pixels over a visible Background likewise (#26687).
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
@@ -228,6 +242,10 @@ impl Session {
         // Make Selection with a wrong `subpaths` list likewise (#29267).
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
+        }
+        // A `layer.translate` step name other than Free Transform likewise (#31368).
+        if id == "layer.translate" && crate::float_cmds::drops_for(self, id) {
+            crate::layer_multi_cmds::translate_step_name(params)?;
         }
         // Copy and Cut of an area that is empty once the floating piece is placed likewise (#29664).
         if crate::float_cmds::drops_for(self, id) {
@@ -266,6 +284,13 @@ impl Session {
     /// which `rasterize_then_filter` asks before it rasterizes or checks locks for a filter that is then refused.
     pub(crate) fn lab_refuses_difference_clouds(&self, id: &str, params: &Value) -> bool {
         difference_clouds_refused(self, id, &channel_cmds::inject_target(self, id, params.clone()))
+    }
+
+    /// Whether Sharpen Edges, Reduce Noise or Despeckle (or Last Filter repeating one) on `params`' target is refused for an
+    /// RGB 32-bit document, which `rasterize_then_filter` asks before it rasterizes a layer for a filter that is then refused.
+    pub(crate) fn rgb_32_bit_refuses_filter(&self, id: &str, params: &Value) -> bool {
+        let params = channel_cmds::inject_target(self, id, params.clone());
+        ["filter.sharpen.sharpenEdges", "filter.noise.reduceNoise", "filter.noise.despeckle"].iter().any(|filter| rgb_32_bit_refused(self, id, &params, filter))
     }
 
     /// Is the command currently runnable? (drives menu enablement)
@@ -329,6 +354,9 @@ impl Session {
         if !params.is_null()
             && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
         {
+            return r;
+        }
+        if let Some(r) = channel_cmds::merge_call_enabled(self, spec.id, params) {
             return r;
         }
         if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
@@ -424,10 +452,13 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = deinterlace_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = filter_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
-        if sharpen_edges_refused(self, spec.id, params) {
+        if sharpen_edges_refused(self, spec.id, params) || reduce_noise_refused(self, spec.id, params) {
             return Err("not available in 32-bit documents".into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
@@ -518,6 +549,7 @@ impl Session {
             .or_else(|| smart_cmds::explicit_filter_lock_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_filter_edit_enabled(self, spec.id, params))
             .or_else(|| crate::layer_menu_cmds::explicit_mask_from_transparency_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::arrange_enabled(self, spec.id, params))
@@ -590,6 +622,15 @@ impl Session {
     /// Apply an undoable edit to the active document.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
         self.edit_with(label, true, f)
+    }
+
+    /// Lets a playing action that makes one history state take the active document as the one its state starts from,
+    /// before a change that adds no history state of its own (such an edit through [`Self::edit_with`] with `record`
+    /// off does not). Without one, the action's state would start from the document after that change and its Undo
+    /// would leave the change in place. Nothing outside an action; a change that then fails leaves the document as
+    /// it was, and the action adds no state for it.
+    pub fn begin_unrecorded_action_edit(&mut self) {
+        crate::actions_cmds::before_action_edit(self);
     }
 
     /// Apply a change of layer visibility (and nothing else): a history state when History
@@ -824,18 +865,27 @@ fn makes_selection(params: &Value) -> bool {
 
 /// Last Filter repeats on the current target. Only RGB pixels have the measured depth restriction (#30251).
 fn sharpen_edges_refused(s: &Session, id: &str, params: &Value) -> bool {
-    const EDGES: &str = "filter.sharpen.sharpenEdges";
-    if !matches!(id, EDGES | "filter.lastFilter")
+    rgb_32_bit_refused(s, id, params, "filter.sharpen.sharpenEdges")
+}
+
+/// Reduce Noise is greyed in RGB 32-bit documents like Sharpen Edges; a grayscale target stays filterable (#31762).
+fn reduce_noise_refused(s: &Session, id: &str, params: &Value) -> bool {
+    rgb_32_bit_refused(s, id, params, "filter.noise.reduceNoise")
+}
+
+/// `filter` (or Last Filter about to repeat it) on RGB pixels of a 32-bit document.
+fn rgb_32_bit_refused(s: &Session, id: &str, params: &Value, filter: &str) -> bool {
+    if !(id == filter || id == "filter.lastFilter")
         || !s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
     {
         return false;
     }
-    if id == EDGES {
+    if id == filter {
         return channel_cmds::gray_target(params).is_none();
     }
     // A repeat is redirected before dispatch, so resolve the target as the repeated filter does.
     crate::filters::repeat_last_filter(s, id, params)
-        .is_some_and(|(filter, p)| filter == EDGES && channel_cmds::gray_target(&channel_cmds::inject_target(s, EDGES, p)).is_none())
+        .is_some_and(|(last, p)| last == filter && channel_cmds::gray_target(&channel_cmds::inject_target(s, filter, p)).is_none())
 }
 
 /// The image of an Indexed Color document takes no filter: the whole Filter menu is greyed there
@@ -868,6 +918,23 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// CMYK and Indexed Color documents refuse De-Interlace on a layer's pixels, also when Last Filter
+/// would repeat it (#28024). A targeted mask, alpha channel or Quick Mask still takes it.
+fn deinterlace_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let repeated = crate::filters::repeat_last_filter(s, id, params);
+    let (id, params) = repeated.as_ref().map_or((id, params), |(id, params)| (id.as_str(), params));
+    if id != "filter.video.deInterlace" {
+        return None;
+    }
+    let why = match s.active()?.doc.mode {
+        photocraft_color::ColorMode::Cmyk => "not available in CMYK Color mode",
+        photocraft_color::ColorMode::Indexed => "not available in Indexed Color mode",
+        _ => return None,
+    };
+    let target = channel_cmds::target_of(&channel_cmds::inject_target(s, id, params.clone()));
+    (target == channel_cmds::Target::Pixels).then_some(why)
 }
 
 /// Difference Clouds is not available in a Lab document, nor is a Last Filter that would repeat it (#30233). A targeted

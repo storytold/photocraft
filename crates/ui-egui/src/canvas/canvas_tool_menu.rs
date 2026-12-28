@@ -342,7 +342,7 @@ pub const SHOW_ALTERNATES: &str = "type.showAlternatesForSelection";
 
 /// Paste Text Attributes, in the type edit menu and in Edit › Paste Special: applies copied character attributes to the
 /// selected characters (#19578) and the copied paragraph's to their paragraphs, or to the caret's (#28246), without
-/// changing the text.
+/// changing the text. At a caret the copied character attributes wait for the characters typed next (#28247).
 pub const PASTE_TEXT_ATTRIBUTES: &str = "type.pasteTextAttributes";
 
 /// The right-click menu while a Type Mask tool edits its mask text (#12084): the type edit rows
@@ -1181,9 +1181,34 @@ pub fn shape_tool_menu(tool: Tool) -> bool {
 }
 
 /// Shape tools whose menu was measured in Path mode too, over a Work Path with a pixel layer
-/// active: the Rectangle (#13341), the Triangle (#13367) and the Polygon (#13323).
+/// active: the Rectangle (#13341), the Triangle (#13367), the Polygon (#13323), the Ellipse and the
+/// Line (#33967).
 fn shape_menu_in_path_mode(tool: Tool) -> bool {
-    matches!(tool, Tool::Rectangle | Tool::Triangle | Tool::Polygon)
+    matches!(tool, Tool::Rectangle | Tool::Triangle | Tool::Polygon) || path_mode_without_path(tool)
+}
+
+/// Shape tools whose Path mode menu was measured before any path is drawn too (#33967). Their Path
+/// mode menus grey Copy Fill and Paste Fill.
+fn path_mode_without_path(tool: Tool) -> bool {
+    matches!(tool, Tool::EllipseShape | Tool::Line)
+}
+
+/// The subpaths Fill Subpath… and Stroke Subpath… act on in the Ellipse's and Line's Path mode menu:
+/// the shape a shape tool just added to a Work Path that already held another (#33967). `None` with
+/// one shape, or while the path is not the one that shape left, after Undo of the shape too: the rows
+/// then act on the whole path.
+fn drawn_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usize>> {
+    if !path_mode_without_path(menu.tool)
+        || app.ui.tool_options.shape_mode != craft::draw::ui::VectorMode::Path
+        || menu.path_name.as_deref() != Some("work")
+        || pen_pending(app)
+    {
+        return None;
+    }
+    let st = app.session.active_tracked()?;
+    let path = st.doc.work_path.as_ref()?;
+    let (drawn, first) = app.ui.drawn_work_paths.get(&st.source())?;
+    (*first > 0 && drawn == path).then(|| (*first..path.subpaths.len()).collect())
 }
 
 /// The Polygon's Path mode menu (#13323), measured over a Work Path of two polygons: the fill and
@@ -1207,10 +1232,11 @@ fn ellipse_menu_layer(layer: &photocraft_doc::Layer) -> bool {
 /// Does a right-click with shape tool `tool` at document point `doc` open its menu? Only where
 /// measured: in Shape mode over a pixel or shape layer, for the Ellipse over an [`ellipse_menu_layer`]
 /// too, and for [`shape_menu_in_path_mode`]'s tools in Path mode over a pixel layer with the Work Path
-/// shown. Pixels mode, Path mode elsewhere and other layer kinds keep opening nothing; so does the
-/// Rectangle's right-click on a shape where [`rectangle_keeps_right_click`] says so, and the Ellipse's
-/// with a path active or being drawn, except on a shape layer, which #13232 left unmeasured. `zoom` is
-/// the clicked canvas's, in points per document pixel.
+/// shown, for [`path_mode_without_path`]'s also with no path active, but not while a Pen path is being
+/// drawn. Pixels mode, Path mode elsewhere and other layer kinds keep opening nothing; so does the
+/// Rectangle's right-click on a shape where [`rectangle_keeps_right_click`] says so, and in Shape mode
+/// the Ellipse's with a path active or being drawn, except on a shape layer, which #13232 left
+/// unmeasured. `zoom` is the clicked canvas's, in points per document pixel.
 fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2], zoom: f64) -> bool {
     use craft::draw::ui::VectorMode;
     let Some(st) = app.session.active() else { return false };
@@ -1219,7 +1245,14 @@ fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2], zoom: f64
     let ellipse_path = tool == Tool::EllipseShape && (crate::vector_ui::active_path_name(app).is_some() || pen_pending(app));
     let opens = match app.ui.tool_options.shape_mode {
         VectorMode::Shape => (pixel && !ellipse_path) || matches!(layer.content, LayerContent::Shape(_)),
-        VectorMode::Path => shape_menu_in_path_mode(tool) && pixel && crate::vector_ui::active_path_name(app).as_deref() == Some("work"),
+        VectorMode::Path => {
+            pixel
+                && !(path_mode_without_path(tool) && pen_pending(app))
+                && match crate::vector_ui::active_path_name(app).as_deref() {
+                    Some(name) => name == "work" && shape_menu_in_path_mode(tool),
+                    None => path_mode_without_path(tool),
+                }
+        }
         _ => false,
     };
     let ellipse_kind = tool == Tool::EllipseShape && app.ui.tool_options.shape_mode == VectorMode::Shape && !ellipse_path && ellipse_menu_layer(layer);
@@ -1344,7 +1377,7 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
     if command == PASTEBOARD_TASK_BAR && !app.ui.panels.context_task_bar {
         return "Show Contextual Task Bar";
     }
-    if polygon_path_menu(app, menu) {
+    if polygon_path_menu(app, menu) || (matches!(command, "path.fill" | "path.stroke") && drawn_subpaths(app, menu).is_some()) {
         match command {
             "path.fill" => return "Fill Subpath…",
             "path.stroke" => return "Stroke Subpath…",
@@ -1407,7 +1440,7 @@ pub(crate) fn subpaths_selected_on(app: &PhotocraftApp, name: &str, saved: bool)
 
 /// The components Path Selection has selected on the path the menu was opened for, as the subpath ranges of each;
 /// `None` for another tool, with nothing selected, or with the selection on another path (the menu's rows then act on
-/// the whole path).
+/// the whole path, or on the shape drawn last: [`drawn_subpaths`]).
 fn selected_components(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<std::ops::Range<usize>>> {
     if menu.tool != Tool::PathSelection || pen_pending(app) {
         return None;
@@ -1452,7 +1485,8 @@ fn anchor_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Option<Vec<usi
 /// The subpath indices Fill Subpath…, Stroke Subpath… and Make Selection… act on: every subpath of the selected
 /// components, or with Add Anchor Point those with selected anchors (Fill and Stroke only). With Direct Selection, the
 /// selected anchors' subpath; Make Selection… takes the shape (component) that holds it, so a joined inner subpath that
-/// cuts a hole stays with its outer one.
+/// cuts a hole stays with its outer one. With the Ellipse or the Line in Path mode, fill and stroke take the shape
+/// drawn last ([`drawn_subpaths`]).
 fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> Option<Vec<usize>> {
     if let Some(subpath) = direct_menu_subpath(menu) {
         if command != "path.toSelection" {
@@ -1465,6 +1499,11 @@ fn selected_subpaths(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     }
     if menu.tool == Tool::AddAnchorPoint && command != "path.toSelection" {
         return anchor_subpaths(app, menu);
+    }
+    if command != "path.toSelection"
+        && let Some(drawn) = drawn_subpaths(app, menu)
+    {
+        return Some(drawn);
     }
     selected_components(app, menu).map(|components| components.into_iter().flatten().collect())
 }
@@ -2603,7 +2642,11 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         // Copy Fill and Paste Fill are measured enabled over a pixel layer as well (#13705, #13706),
         // copied fill or not; Copy Complete Stroke and Paste Complete Stroke grey there. While a Pen
         // path is being drawn, which wasn't measured, they stay greyed like the other style rows.
+        // The Ellipse and the Line grey both in Path mode (#33967).
         if matches!(command, "path.style.copyFill" | "path.style.pasteFill") && active_is_pixel_layer(app) {
+            if path_mode_without_path(menu.tool) && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Path {
+                return false;
+            }
             return !pen_pending(app);
         }
         if shape_layer_row(command) {
@@ -2639,7 +2682,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         // #13289: Path Selection lists both enabled with or without a targeted path (what they do then was not measured
         // and is unchanged).
         "view.newGuidesFromShape" => (shape || menu.tool == Tool::PathSelection || pen_rows) && !pending,
-        "path.fill" | "path.stroke" => has_path && can_paint && !pending_layer,
+        // The engine also refuses Fill Path with several layers selected.
+        "path.fill" => has_path && can_paint && !pending_layer && app.session.is_enabled("path.fill"),
+        "path.stroke" => has_path && can_paint && !pending_layer,
         "path.clippingPath.set" => (saved || menu.tool == Tool::PathSelection || (pen_rows && !st.doc.paths.is_empty())) && !pending,
         "layer.combineShapes.unite"
         | "layer.combineShapes.subtractFrontShape"
@@ -3158,20 +3203,32 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
         PASTE_TEXT_ATTRIBUTES if editing => {
             let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
             // Text without attributes (#28245) changes nothing, the edit's history name included. A bare caret takes
-            // the copied paragraph's attributes for its paragraph (#28246), and no character's.
+            // the copied paragraph's attributes for its paragraph (#28246), and the characters typed next the style.
             let Some((style, paragraph)) = crate::type_tool::insertion_style::copied_attributes(app)? else { return Ok(()) };
             if let Some([start, end]) = crate::type_tool::selected_range(app) {
                 p["range"] = json!([start, end]);
                 p["style"] = pasted_char_style_json(&style);
+                if let Some(paragraph) = &paragraph {
+                    p["paragraph"] = photocraft_engine::type_cmds::pasted_paragraph(paragraph);
+                }
+                crate::type_tool::insertion_style::run_keeping_caret_style(app, PASTE_TEXT_ATTRIBUTES, p)?;
             } else {
-                let Some(_) = paragraph else { return Ok(()) };
-                let caret = app.ui.text_edit.as_ref().map_or(0, |e| e.caret);
-                p["range"] = json!([caret, caret]);
+                // The copied paragraph's attributes go to the caret's paragraph (#28246).
+                let mut changed = false;
+                if let Some(paragraph) = &paragraph {
+                    changed = true;
+                    let caret = app.ui.text_edit.as_ref().map_or(0, |e| e.caret);
+                    p["range"] = json!([caret, caret]);
+                    p["paragraph"] = photocraft_engine::type_cmds::pasted_paragraph(paragraph);
+                    crate::type_tool::insertion_style::run_keeping_caret_style(app, PASTE_TEXT_ATTRIBUTES, p)?;
+                }
+                // #28247: the copied style waits for the characters typed next; no existing character changes.
+                changed |= crate::type_tool::insertion_style::paste_attributes_at_caret(app)?;
+                if !changed {
+                    // Nothing in the document changed: no history step to name.
+                    return Ok(());
+                }
             }
-            if let Some(paragraph) = &paragraph {
-                p["paragraph"] = photocraft_engine::type_cmds::pasted_paragraph(paragraph);
-            }
-            crate::type_tool::insertion_style::run_keeping_caret_style(app, PASTE_TEXT_ATTRIBUTES, p)?;
         }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
         EDIT_CLEAR if app.ui.text_edit.is_some() => clear_selected_text(app)?,
@@ -3323,8 +3380,9 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         return Ok(());
     }
     // The shape menu's fill rows act on the active layer, not on a path. Over a pixel layer, where
-    // they stay live (#13705), there is no path to name: they run as they are, and the command
-    // reports the layer it can't use, as New Guides From Shape does there.
+    // they stay live (#13705; not for the Ellipse and the Line in Path mode, #33967), there is no path
+    // to name: they run as they are, and the command reports the layer it can't use, as New Guides
+    // From Shape does there.
     if shape_tool_menu(menu.tool) && matches!(command, "path.style.copyFill" | "path.style.pasteFill") {
         app.run(command, json!({}))?;
         return Ok(());
@@ -3342,7 +3400,8 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         return Err(NO_PATH.to_string());
     }
     // Fill Subpath…, Stroke Subpath… and Make Selection… act on the selected components only (#13289, #29267); Fill
-    // and Stroke also on the subpaths with selected anchors (#33081). Make Selection… takes a path that is selected whole as the path itself, inversion included.
+    // and Stroke also on the subpaths with selected anchors (#33081) and on the shape the Ellipse or the Line drew
+    // last (#33967). Make Selection… takes a path that is selected whole as the path itself, inversion included.
     if matches!(command, "path.fill" | "path.stroke" | "path.toSelection")
         && !pending
         && let Some(subpaths) = selected_subpaths(app, menu, command)
@@ -3466,6 +3525,9 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
         // The same label as Edit › Fade (#13803).
         let text = if shown == "Fade…" {
             crate::menus::fade_label(app)
+        } else if command == "filter.lastFilter" {
+            // The name of the filter it repeats, as Filter › Last Filter reads (#30205).
+            crate::menus::last_filter_label(app)
         } else {
             match shown {
                 // Spelled out so `cargo xtask i18n-coverage` lists the new label.
@@ -3740,6 +3802,9 @@ mod path_selection_nothing_selected_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
+
+#[cfg(test)]
+mod last_filter_row_tests;
 
 #[cfg(test)]
 mod make_selection_labels_tests;
