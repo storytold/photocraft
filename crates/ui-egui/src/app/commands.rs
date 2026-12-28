@@ -506,7 +506,12 @@ impl PhotocraftApp {
             return r.map_err(EngineError::Other);
         }
         // Deleting the selected snapshot is a History jump to the snapshot above it (#30344).
-        if let Some(r) = crate::crop_ui::intercept(self, crate::panels::history::waits_as(self, id, &params)) {
+        let waits_as = crate::panels::history::waits_as(self, id, &params);
+        // That jump moves the document under an open Free Transform box, as the panel's own hold avoids.
+        if waits_as != id && self.ui.transform.is_some() {
+            return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+        }
+        if let Some(r) = crate::crop_ui::intercept(self, waits_as) {
             return r.map_err(EngineError::Other);
         }
         // An open type edit takes back its own last change first (#16374).

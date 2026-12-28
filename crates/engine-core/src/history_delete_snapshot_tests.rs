@@ -94,3 +94,19 @@ fn a_bad_selected_param_is_refused() {
     assert!(err.to_string().contains("selected"), "{err}");
     assert_eq!(snapshot_names(&s).len(), 2, "nothing was deleted");
 }
+
+/// A session that may delete a snapshot but not restore one gets neither effect from a selected delete,
+/// while deleting a snapshot that is not selected, which restores nothing, still runs.
+#[test]
+fn a_session_denied_the_restore_keeps_the_snapshot_and_the_document() {
+    let (mut s, first, snap) = session();
+    let (layers, before) = (layer_names(&s), states(&s));
+    s.authorize = Some(|id, _| if id == "history.selectSnapshot" { Err(crate::EngineError::Other("denied".into())) } else { Ok(()) });
+    assert!(s.execute("history.deleteSnapshot", json!({"snapshot": snap, "selected": true})).is_err(), "the restore is denied");
+    assert_eq!(snapshot_names(&s).len(), 2, "nothing was deleted");
+    assert_eq!(layer_names(&s), layers);
+    assert_eq!(states(&s), before);
+    s.execute("history.deleteSnapshot", json!({"snapshot": first})).unwrap();
+    s.authorize = None;
+    assert_eq!(snapshot_names(&s), ["Snapshot 1"], "a delete that restores nothing is not refused");
+}

@@ -278,6 +278,33 @@ fn the_trash_on_the_selected_topmost_snapshot_keeps_the_document() {
     assert_eq!(selected_snapshot(&app), None);
 }
 
+/// Deleting the selected snapshot moves the document, so `app.run` refuses it while a Free Transform box is open,
+/// as the panel does: the snapshot, the document and the box stay. Deleting a snapshot that is not selected moves
+/// nothing and still runs.
+#[test]
+fn deleting_the_selected_snapshot_waits_for_an_open_transform() {
+    let mut app = with_snapshot();
+    let first = app.session.active().unwrap().snapshots()[0].id;
+    let id = last_snapshot(&app);
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 60, "height": 40})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let app_ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &app_ctx).unwrap();
+    assert!(app.ui.transform.is_some());
+    let (rows, layers, snaps, revision) = (steps(&app), app.session.active().unwrap().doc.layers.len(), snapshots(&app), state(&app).2);
+
+    let error = app.run("history.deleteSnapshot", json!({"snapshot": id, "selected": true})).unwrap_err();
+    assert_eq!(error, "Commit or cancel the transform first");
+    assert!(app.ui.transform.is_some(), "the box stays");
+    assert_eq!((steps(&app), app.session.active().unwrap().doc.layers.len(), snapshots(&app), state(&app).2), (rows, layers, snaps, revision));
+
+    app.run("history.deleteSnapshot", json!({"snapshot": first})).unwrap();
+    assert_eq!(snapshots(&app), snaps - 1, "a snapshot that is not selected is deleted");
+    assert!(app.ui.transform.is_some(), "the box stays");
+    assert_eq!(steps(&app), rows);
+}
+
 /// Not measured (#30344): a snapshot that is not the selected one, dragged onto the trash while another is
 /// selected. Only it goes; the selected snapshot, the document and the states stay.
 #[test]

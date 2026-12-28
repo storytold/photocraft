@@ -225,7 +225,8 @@ fn rename_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Deleting a snapshot. With `selected` (it is the History panel's selected snapshot) the snapshot
 /// above it becomes current and the document returns to it, as a click on that row does (#30344).
-/// Otherwise, and for the topmost snapshot, the document and its history are unchanged.
+/// Otherwise, and for the topmost snapshot, the document and its history are unchanged. The return
+/// answers to the session's authorization gate as `history.selectSnapshot`, before anything changes.
 fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.deleteSnapshot";
     let i = snapshot_index(s, CMD, p)?;
@@ -239,7 +240,12 @@ fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     let above = if selected { i.checked_sub(1).and_then(|j| st.snapshots().get(j)).map(|snap| snap.id) } else { None };
     // The return comes first: when it can't happen (a background job), nothing is deleted.
     if let Some(above) = above {
-        select_snapshot(s, &json!({ "snapshot": above }))?;
+        // The return is a command of its own: a session that may delete but not restore gets neither effect.
+        let restore = json!({ "snapshot": above });
+        if let Some(gate) = s.authorize {
+            gate("history.selectSnapshot", &restore)?;
+        }
+        select_snapshot(s, &restore)?;
     }
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let i = st.snapshots().iter().position(|snap| snap.id == id).ok_or_else(|| bad(CMD, format!("no snapshot {id}")))?;
