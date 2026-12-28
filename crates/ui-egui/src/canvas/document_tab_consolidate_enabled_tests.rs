@@ -7,7 +7,7 @@ use crate::{PhotocraftApp, Services};
 
 fn enabled(app: &PhotocraftApp) -> bool {
     let id = app.session.documents()[0].doc.id;
-    tab_context_items(id, 0, app.session.documents().len(), can_consolidate(app), false)[0].3
+    tab_context_items(id, 0, app.session.documents().len(), can_consolidate(app), false, false, false)[0].3
 }
 
 #[test]

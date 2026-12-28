@@ -117,16 +117,44 @@ fn a_style_clicked_without_an_edit_is_its_own_state() {
     assert_eq!(entries(&h)[before..], ["Apply named Character Style"]);
 }
 
-/// Not measured: None in the list, and the Paragraph Styles panel.
+/// Not measured: None in the list, and Basic Paragraph.
 #[test]
-fn none_and_paragraph_styles_keep_the_names_they_had_in_an_edit() {
-    for (paragraph, row, name) in [(false, "None", "Apply Character Style"), (true, "Centered", "Apply Paragraph Style")] {
+fn none_and_basic_paragraph_keep_the_names_they_had_in_an_edit() {
+    for (paragraph, row, name) in [(false, "None", "Apply Character Style"), (true, "Basic Paragraph", "Apply Paragraph Style")] {
         let mut h = harness(paragraph);
         let layer = add_type(&mut h);
+        if paragraph {
+            click(&mut h, "Centered");
+        }
         let before = entries(&h).len();
         edit(&mut h, layer, 0, 5);
         click(&mut h, row);
         crate::type_tool::commit(h.state_mut());
         assert_eq!(entries(&h)[before..], [name], "{row}");
     }
+}
+
+/// #31560: Delete in the Paragraph Styles panel, as the first step of a text edit.
+#[test]
+fn cancel_takes_back_an_edit_that_deleted_a_paragraph_style() {
+    let mut h = harness(true);
+    let layer = add_type(&mut h);
+    let style = h.state().session.active().unwrap().doc.text_styles.paragraph[0].id;
+    h.state_mut().run("type.paragraphStyle.apply", json!({"id": style, "layer": layer})).unwrap();
+    let kept = |h: &PanelHarness| {
+        let st = h.state().session.active().unwrap();
+        (st.doc.text_styles.clone(), format!("{:?}", st.doc.layer(LayerId(layer)).unwrap().content), st.history.entries())
+    };
+    let before = kept(&h);
+    edit(&mut h, layer, 0, 5);
+    h.state_mut().ui.type_panels.style_selection[1] = craft::behavior::Selection::single(u64::from(style));
+    h.run_steps(4);
+    click(&mut h, "Delete style");
+    assert!(h.state().session.active().unwrap().doc.text_styles.paragraph.is_empty(), "deleted");
+    type_x(&mut h, 0, 1);
+    assert_eq!(entries(&h)[before.2.len()..], ["Edit Type Layer"], "one state for the whole edit");
+    crate::type_tool::cancel(h.state_mut());
+    let after = kept(&h);
+    assert_eq!((&after.0, &after.2), (&before.0, &before.2));
+    assert!(after.1 == before.1, "the text is as before the edit");
 }
