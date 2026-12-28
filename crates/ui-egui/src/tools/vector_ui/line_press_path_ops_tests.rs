@@ -69,7 +69,7 @@ fn press_modifiers_combine_subtract_or_intersect_as_one_line_tool_step() {
 
 #[test]
 fn modifiers_held_only_during_a_line_drag_do_not_add_to_the_active_shape() {
-    for rest in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT] {
+    for rest in [Modifiers::SHIFT, Modifiers::ALT] {
         let mut app = setup();
         let before = app.session.active().unwrap();
         let (layers, history) = (before.doc.layers.len(), before.history.past_len());

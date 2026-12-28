@@ -7,7 +7,7 @@ fn bounds(w: f32, h: f32) -> f32 {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     app.run("notes.add", json!({"x": 10, "y": 10, "text":"a long note\n".repeat(250)})).unwrap();
-    app.ui.analysis.note_selected = Some(0);
+    super::select_note(&mut app, Some(0));
     let height = h;
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(w, h)).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
