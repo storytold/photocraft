@@ -2278,7 +2278,8 @@ fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: 
 }
 
 fn whole_slider_row(command: &str, p: Param) -> Param {
-    if whole_slider(command) == Some(p.key.as_str()) { p.decimals(0) } else { p }
+    // Keep integer slider stops, but round typed halves away from zero instead of snapping to the higher stop.
+    if whole_slider(command) == Some(p.key.as_str()) { p.decimals(0).arrow_step(1.0) } else { p }
 }
 
 /// These sliders display whole percentages or pixels.

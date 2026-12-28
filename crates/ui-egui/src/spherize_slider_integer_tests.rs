@@ -4,6 +4,11 @@ use serde_json::json;
 use crate::dialogs::filter_dialog::{command_params, params};
 
 #[test]
+fn spherize_shows_a_whole_saved_amount_and_rounds_typed_halves_away_from_zero() {
+    crate::ripple_slider_integer_tests::check_amount("filter.distort.spherize");
+}
+
+#[test]
 fn spherize_keeps_its_linear_track_and_applies_the_displayed_amount() {
     let command = "filter.distort.spherize";
     let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
