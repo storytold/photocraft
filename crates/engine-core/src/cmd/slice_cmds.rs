@@ -76,7 +76,7 @@ fn slice_target_refusal(s: &Session, id: LayerId, named: bool) -> std::result::R
         return Err("groups and artboards can't have a layer-based slice".into());
     }
     // One adjustment layer stays available; inside a multi-layer selection it keeps today's refusal.
-    if matches!(l.content, LayerContent::Adjustment(_)) && selected.len() > 1 {
+    if matches!(l.content, LayerContent::Adjustment(_)) && selected.len() > 1 && selected.contains(&id) {
         return Err("adjustment layers have no bounds to slice".into());
     }
     if d.doc.is_background(id) {

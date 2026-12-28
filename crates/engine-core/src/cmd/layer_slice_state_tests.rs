@@ -124,6 +124,24 @@ fn a_refused_adjustment_layer_leaves_a_floating_piece_floating() {
     assert_eq!(st.history.past_len(), steps, "a step was recorded");
 }
 
+/// An adjustment layer named by the call but outside a multi-layer selection is judged alone, as the
+/// call runs it: enabled, then the same empty-layer error as one selected adjustment layer.
+#[test]
+fn a_named_adjustment_layer_outside_the_selection_is_judged_alone() {
+    let mut s = session();
+    let adj = adjustment(&mut s);
+    let a = raster(&mut s, "a", Rect::new(1, 2, 6, 8));
+    let b = raster(&mut s, "b", Rect::new(10, 4, 17, 12));
+    select(&mut s, &[a, b]);
+    let named = json!({"layer": adj.0});
+    assert!(s.is_enabled_with(SLICE, &named), "{:?}", s.disabled_reason_with(SLICE, &named));
+    let e = s.execute(SLICE, named).unwrap_err();
+    assert!(matches!(&e, EngineError::Other(m) if m == "Could not create a layer based slice because the layer is empty"), "{e:?}");
+    // Named inside the multi-layer selection, it keeps the refusal.
+    select(&mut s, &[a, adj]);
+    assert!(!s.is_enabled_with(SLICE, &json!({"layer": adj.0})), "adjustment layer inside a multi-layer selection");
+}
+
 /// Cases the issue marks "not measured" or leaves out: they behave as before the fix.
 #[test]
 fn unchanged_cases_keep_today_s_behaviour() {
