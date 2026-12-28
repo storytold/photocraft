@@ -28,7 +28,7 @@ const MAX_TOKEN: usize = 64;
 /// Longest recorded script path kept.
 const MAX_PATH_BYTES: usize = 4096;
 /// Largest recorded descriptor kept with a step.
-const MAX_DESCRIPTOR_BYTES: usize = 16 * 1024;
+pub(super) const MAX_DESCRIPTOR_BYTES: usize = 16 * 1024;
 
 const DECO_KEYS: [&str; 5] = ["Usng", "Opct", "Md  ", "decoScriptFile", "decoScriptParameters"];
 
@@ -434,5 +434,10 @@ pub(super) fn to(_: &str, p: &Value) -> Option<Descriptor> {
         (Some(a), Some(b)) => same(*kind, a, b),
         _ => false,
     });
-    exact.then(|| with_script(&d, &text))
+    if !exact {
+        return None;
+    }
+    // The import refuses a descriptor past the limit, so a longer rewrite is not written as Flame.
+    let rewritten = with_script(&d, &text);
+    (rewritten.to_bytes().len() <= MAX_DESCRIPTOR_BYTES).then_some(rewritten)
 }

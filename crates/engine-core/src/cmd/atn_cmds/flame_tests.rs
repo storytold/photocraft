@@ -423,6 +423,30 @@ fn imported_steps_with_settings_the_text_cant_hold_are_not_written_as_flame() {
     assert!(export_item("filter.render.flame", &without, "S").is_none_or(|item| item.event != AtnEvent::name("decoRenderFlame")));
 }
 
+/// A rewrite that makes the descriptor longer than the import reads is not written as `decoRenderFlame`.
+#[test]
+fn an_edit_that_grows_the_descriptor_past_the_import_limit_is_not_written_as_flame() {
+    // A long text path and a padded parameter text: the most padding the import still reads.
+    let descriptor = |pad: usize| {
+        let mut d = flame(PATH, &DEFAULT_TEXT.replacen("({", &format!("({}{{", " ".repeat(pad)), 1));
+        d.items.iter_mut().filter(|(k, _)| k.is("decoScriptFile")).for_each(|(_, v)| *v = text(&"a".repeat(4090)));
+        d
+    };
+    let mut pad = 0;
+    while descriptor(pad + 1).to_bytes().len() <= super::steps_flame::MAX_DESCRIPTOR_BYTES {
+        pad += 1;
+    }
+    let loaded = import(&file(descriptor(pad))).unwrap();
+    assert!(loaded.unsupported.is_empty());
+    assert_eq!(loaded.actions[0].steps[0].command, "filter.render.flame");
+    let mut p = loaded.actions[0].steps[0].params.clone();
+    // Same-length edits still write; a longer text does not fit.
+    p["length"] = json!(101.0);
+    assert!(export_item("filter.render.flame", &p, "S").is_some_and(|item| item.event == AtnEvent::name("decoRenderFlame")));
+    p["color"] = json!("#010101");
+    assert!(export_item("filter.render.flame", &p, "S").is_none_or(|item| item.event != AtnEvent::name("decoRenderFlame")));
+}
+
 /// Not measured: another script path and another key order (text and descriptor) are kept from the import.
 #[test]
 fn another_path_and_key_order_are_kept_from_the_import() {
