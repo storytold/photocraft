@@ -1923,6 +1923,40 @@ fn revert_batch_and_stack_open_a_raw_at_the_raw_defaults_resolution() {
     assert_eq!(doc(&s).resolution_dpi, 240.0, "Load Files into Stack");
 }
 
+/// Suppressing only the profile warnings must not change how a RAW is developed: Batch keeps
+/// the factory rendering and ignores the opening preset, as it does with both options off.
+#[test]
+fn batch_with_only_profile_warnings_suppressed_ignores_the_opening_preset() {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (48, 32);
+    let dir = tmp("raw-batch-quiet-preset");
+    let path = join(&dir, "studio.dng");
+    std::fs::write(&path, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    let mut s = crate::session();
+    s.execute(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.openingDefault": "preset:Bright",
+            "rawDefaults.developPresets": [{"name": "Bright", "settings": {"exposure": 0.75}}]
+        }}),
+    )
+    .unwrap();
+    let mut sample = |name: &str, quiet: bool| {
+        let out = join(&dir, name);
+        let r = s.execute("file.automate.batch", json!({"input":[path.clone()],"output":out,"format":"psd","suppressWarnings":quiet,"steps":[]})).unwrap();
+        assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+        let bytes = std::fs::read(join(&out, "studio.psd")).unwrap();
+        let mut reader = crate::session();
+        open_bytes_as(&mut reader, "studio.psd", &bytes, None, None).unwrap();
+        let state = reader.active().unwrap();
+        let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
+        (8..32).map(|x| surface.rgba(x, 16)[0]).sum::<f32>()
+    };
+    let both_off = sample("both-off", false);
+    let profiles_only = sample("profiles-only", true);
+    assert_eq!(profiles_only, both_off);
+}
+
 #[test]
 fn revert_reloads_as_one_undoable_step() {
     let dir = tmp("revert");

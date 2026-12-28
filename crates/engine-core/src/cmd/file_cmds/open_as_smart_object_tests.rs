@@ -406,3 +406,37 @@ fn a_psd_over_the_soft_memory_limit_waits_for_approval_and_then_opens_as_a_smart
         });
     });
 }
+
+/// The wrapper keeps a developed RAW's camera, so the opening default chosen for that camera
+/// (not the global one) is what the RAW Develop dialog starts from.
+#[test]
+fn a_raw_smart_object_keeps_its_camera_for_the_opening_defaults() {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (48, 32);
+    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+    spec.make = "PhotoCraft Test".into();
+    spec.model = "Studio".into();
+    let dir = tmp("raw-camera");
+    let path = join(&dir, "studio.dng");
+    std::fs::write(&path, spec.build()).unwrap();
+    let mut s = crate::session();
+    s.execute(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.openingDefault": "preset:Bright",
+            "rawDefaults.overrideOpeningByCamera": true,
+            "rawDefaults.cameraOpeningDefaults": [
+                {"camera": {"make": "PhotoCraft Test", "model": "Studio"}, "default": "preset:Dark"}
+            ],
+            "rawDefaults.developPresets": [
+                {"name": "Bright", "settings": {"exposure": 0.75}},
+                {"name": "Dark", "settings": {"exposure": -0.5}}
+            ]
+        }}),
+    )
+    .unwrap();
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    let exif = active(&s).metadata.exif.as_deref().map(Vec::as_slice);
+    let preset = s.prefs().raw_defaults.opening_preset(exif).expect("the camera's override resolves");
+    assert!(preset.exposure < 0.0, "the camera's override, not the global preset");
+}

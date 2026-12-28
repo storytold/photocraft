@@ -760,14 +760,22 @@ fn save_local_preferences(text: &str, raw_base: &mut serde_json::Value) -> Resul
     // bindings, including removals, belong to the same IndexedDB record as their definitions.
     crate::preset_bridge::replace_action_keys(&mut ordinary, &legacy)?;
     let raw = crate::raw_preferences::take(&mut ordinary);
-    let stored_raw = storage.get_item(RAW_OPENING_KEY).map_err(|e| format!("{e:?}"))?;
-    let latest = stored_raw.as_deref().map(serde_json::from_str).transpose().map_err(|e| e.to_string())?;
-    if crate::raw_preferences::should_write(raw_base, &raw, latest.as_ref())? {
-        storage.set_item(RAW_OPENING_KEY, &raw.to_string()).map_err(|e| format!("{e:?}"))?;
+    // The separate RAW record never keeps the ordinary record from being saved: a refused or
+    // failed RAW write is reported after the ordinary write. A stored value that does not
+    // parse is treated as missing, as loading does, so this save replaces it.
+    let raw_saved = storage.get_item(RAW_OPENING_KEY).map_err(|e| format!("{e:?}")).and_then(|stored_raw| {
+        let latest = stored_raw.as_deref().and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        if crate::raw_preferences::should_write(raw_base, &raw, latest.as_ref())? {
+            storage.set_item(RAW_OPENING_KEY, &raw.to_string()).map_err(|e| format!("{e:?}"))?;
+        }
+        Ok(())
+    });
+    // A committed RAW value is the new baseline even when the ordinary write below fails.
+    if raw_saved.is_ok() {
+        *raw_base = raw;
     }
     storage.set_item(PREFS_KEY, &ordinary.to_string()).map_err(|e| format!("{e:?}"))?;
-    *raw_base = raw;
-    Ok(())
+    raw_saved
 }
 
 /// Trigger a browser download of `bytes` named after the last component of `path`.

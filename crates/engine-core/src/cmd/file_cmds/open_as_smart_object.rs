@@ -164,6 +164,11 @@ fn apply(s: &mut Session, file: &str, Decoded { r, pixels, bytes, damaged }: Dec
     doc.icc_profile = src.icc_profile.clone();
     doc.color_table = src.color_table.clone();
     doc.duotone = src.duotone.clone();
+    // A developed RAW keeps its camera, so the opening defaults chosen for that camera apply
+    // when the wrapper reaches the RAW Develop dialog, as they do for File › Open.
+    if warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+        doc.metadata.exif = src.metadata.exif.clone();
+    }
 
     // Embedded (not linked): the original file name keeps its extension, so Edit Contents opens it.
     let source = SmartSource::Embedded { file_name: file.to_string(), bytes };
