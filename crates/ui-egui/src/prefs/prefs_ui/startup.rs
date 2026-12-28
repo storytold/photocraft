@@ -64,6 +64,10 @@ pub fn load(app: &mut PhotocraftApp) {
     {
         app.prefs_rt.saved_colors = Some(app.session.prefs().tool_colors.0.clone());
     }
+    // Ctrl+Alt held at launch (#25984): the scratch disks can be changed before anything is written to them.
+    if app.services.scratch_disk_keys_held == Some(true) {
+        super::scratch_launch::open(app);
+    }
     // Applies Memory Usage and the scratch disks even when the stored preferences were reset.
     app.session.apply_prefs();
     crate::dock::restore(app);
@@ -157,6 +161,12 @@ fn repair_invalid(app: &mut PhotocraftApp, reset: &[craft::settings::SectionErro
 /// Discover recovery entries after construction, then decode one at a time without blocking
 /// the window. Only the completed job's apply step touches the session.
 pub(super) fn recovery(app: &mut PhotocraftApp) {
+    if super::scratch_launch_waiting(app) {
+        return;
+    }
+    for paths in std::mem::take(&mut app.prefs_rt.held_launch_files) {
+        app.open_paths(&paths);
+    }
     if !app.prefs_rt.recovery_started {
         app.prefs_rt.recovery_started = true;
         if app.session.prefs().file_handling.recover_on_launch

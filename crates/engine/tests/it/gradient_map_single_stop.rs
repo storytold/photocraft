@@ -71,10 +71,14 @@ fn gradient_map_single_stop_is_refused_without_an_edit_at_32_bits() {
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
 
-/// The Gradient Map adjustment layer still works in a 32-bit document.
+/// The Gradient Map adjustment layer is still made where the destructive command is refused
+/// (#14696), here over a hidden pixel layer. In 32-bit RGB it is greyed by its own rule (#25658).
 #[test]
-fn gradient_map_single_stop_adjustment_layer_is_created_at_32_bits() {
-    let mut s = colourful("rgb", 32);
+fn gradient_map_single_stop_adjustment_layer_is_created_over_a_hidden_layer() {
+    let mut s = colourful("rgb", 8);
+    let bg = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("layer.setProps", json!({"layer": bg, "visible": false})).unwrap();
+    assert!(s.execute(EDIT, json!({"stops": [[-1, "#00ff00"]]})).is_err(), "the destructive command refuses a hidden layer");
     let created = s.execute(CREATE, json!({"stops": [[-1, "#00ff00"]]})).unwrap();
     assert!(created["layer"].is_u64(), "{created}");
     let state = s.active().unwrap();

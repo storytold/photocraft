@@ -244,8 +244,14 @@ fn gradient_map_works_on_supported_modes_depths_locks_and_smart_objects() {
 
 #[test]
 fn gradient_map_adjustment_layer_and_other_adjustments_still_work_in_32bit() {
-    let mut s = new_doc(32, "rgb");
-    assert!(s.is_enabled("layer.newAdjustmentLayer.gradientMap"), "32-bit must still enable Gradient Map adjustment layer");
+    // The adjustment layer keeps its own rule, which greys it in 32-bit RGB (#25658): the
+    // destructive command's refusal of a hidden pixel layer leaves it available.
+    let mut s = new_doc(8, "rgb");
+    let id = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    paint(&mut s, [0.5, 0.5, 0.5]);
+    s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+    assert!(!s.is_enabled("image.adjustments.gradientMap"));
+    assert!(s.is_enabled("layer.newAdjustmentLayer.gradientMap"), "a hidden pixel layer must still enable the Gradient Map adjustment layer");
     s.execute("layer.newAdjustmentLayer.gradientMap", gradient_params()).unwrap();
 
     let mut s = new_doc(32, "rgb");
