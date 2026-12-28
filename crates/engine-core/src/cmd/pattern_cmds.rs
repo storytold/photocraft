@@ -706,9 +706,7 @@ pub(crate) fn insert_fill_layer(
     origin_phase(doc, &mut l);
     // Like Photoshop, an empty pixel layer selected becomes the fill layer instead of getting one
     // above it; its properties stay as they were unless explicitly supplied.
-    if let Some(id) = *active
-        && crate::layer_place::is_empty_pixel_layer(doc, id)
-    {
+    if let Some(id) = reused_layer(doc, *active).map(|l| l.id) {
         let target = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if props.name.is_some() || is_default_layer_name(&target.name) {
             target.name = l.name;
@@ -783,8 +781,15 @@ fn origin_phase(doc: &Document, l: &mut Layer) {
     }
 }
 
+/// The layer a new Pattern Fill takes over instead of adding one above `active`: an empty pixel layer. Its name (unless
+/// [`is_default_layer_name`]), label, blend mode and opacity stay as they are unless the creation params give them.
+pub fn reused_layer(doc: &Document, active: Option<photocraft_doc::LayerId>) -> Option<&Layer> {
+    let id = active.filter(|id| crate::layer_place::is_empty_pixel_layer(doc, *id))?;
+    doc.layer(id)
+}
+
 /// A name new layers get ("Layer 3"), so not one the user chose.
-fn is_default_layer_name(name: &str) -> bool {
+pub fn is_default_layer_name(name: &str) -> bool {
     name.strip_prefix("Layer ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 

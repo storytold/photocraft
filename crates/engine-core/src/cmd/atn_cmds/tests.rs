@@ -6525,9 +6525,22 @@ fn pattern_layer_creation_with_unrepresented_properties_refuses_atn_export() {
 }
 
 #[test]
+fn pattern_layer_creation_with_explicit_default_properties_refuses_atn_export() {
+    // On a reused empty layer an explicit default resets the layer's own value; the descriptor would leave it alone.
+    for (key, value) in [("labelColor", json!("none")), ("mode", json!("Normal")), ("opacity", json!(1.0)), ("name", json!("Pattern Fill 1"))] {
+        let mut params = json!({"pattern": "Checkerboard"});
+        params[key] = value;
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_none(), "{key} would be lost");
+    }
+}
+
+/// A step that leaves the properties out (what an untouched menu form records) loses nothing, and neither does an
+/// unclipped one: a reused layer's clipping is never assigned.
+#[test]
 fn pattern_layer_creation_with_default_properties_still_exports() {
-    let params = json!({"pattern": "Checkerboard", "labelColor": "none", "mode": "Normal", "opacity": 1.0, "clipped": false});
-    assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_some());
+    for params in [json!({"pattern": "Checkerboard"}), json!({"pattern": "Checkerboard", "clipped": false})] {
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_some(), "{params}");
+    }
 }
 
 /// FredApps review on #10459: a set whose name has surrounding spaces (a Photoshop `.atn` or an

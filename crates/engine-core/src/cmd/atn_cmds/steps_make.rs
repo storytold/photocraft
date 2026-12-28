@@ -881,15 +881,13 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
         }
         "layer.newFillLayer.pattern" => {
             // The currently supported pattern descriptor carries only pattern placement.
-            // A recorded creation with layer properties must not silently lose them on export;
-            // a property at its default (what an unchanged form means) loses nothing.
-            let set = |key: &str, default: Value| p.get(key).is_some_and(|v| !v.is_null() && *v != default);
+            // A recorded creation with layer properties must not silently lose them on export. Even a
+            // property at its default is refused: on an empty layer the step reuses, it resets the
+            // layer's own value, while the descriptor leaves it alone. Only an omitted property, or
+            // `clipped: false` (a reused layer's clipping is never assigned), loses nothing.
             if p.get("path").is_some()
-                || p.get("name").is_some_and(|v| !v.is_null())
-                || set("labelColor", json!("none"))
-                || p.get("mode").is_some_and(|v| !v.is_null() && v.as_str().and_then(crate::commands::parse_blend) != Some(photocraft_doc::BlendMode::Normal))
-                || set("opacity", json!(1.0))
-                || set("clipped", Value::Bool(false))
+                || ["name", "labelColor", "mode", "opacity"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()))
+                || p.get("clipped").is_some_and(|v| !v.is_null() && *v != Value::Bool(false))
             {
                 return None;
             }

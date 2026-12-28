@@ -167,18 +167,37 @@ fn pattern_insertion(app: &PhotocraftApp) -> Option<Value> {
     Some(json!({"document": st.doc.id.0, "insert": st.active_layer.map(|layer| layer.0)}))
 }
 
+/// The values the Pattern Fill properties form opens with. A new layer starts from the form's defaults and the numbered
+/// name. When the active layer is an empty pixel layer, which the Pattern Fill takes over, the form shows that layer's own
+/// label, mode and opacity (and its name unless it is a default one the fill renames), so leaving a row alone keeps them
+/// and choosing the form's default for a row is a real change.
+fn pattern_opening(doc: &Document, active: Option<photocraft_doc::LayerId>) -> DialogFields {
+    let numbered = doc.next_numbered_layer_name("Pattern Fill");
+    let Some(layer) = photocraft_engine::pattern_cmds::reused_layer(doc, active) else {
+        return DialogFields::from_pairs([("name", numbered)]);
+    };
+    let name = if photocraft_engine::pattern_cmds::is_default_layer_name(&layer.name) { numbered } else { layer.name.clone() };
+    let mut fields = DialogFields::from_pairs([("name", name)]);
+    fields.set("color", layer.label.id());
+    fields.set("mode", layer.blend.key());
+    fields.set("opacity", f64::from(layer.opacity * 100.0).round().clamp(0.0, 100.0));
+    fields
+}
+
 /// Menu creation asks for the new layer's properties before opening Pattern Fill. This form
 /// never remembers values, and the document changes only after both windows are confirmed.
 pub(crate) fn open_pattern(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    let doc = &app.session.active().ok_or("no document open")?.doc;
+    let st = app.session.active().ok_or("no document open")?;
+    let doc = &st.doc;
     if photocraft_engine::pattern_cmds::resolve_id(&app.session, "").is_none() {
         return Err("no patterns".into());
     }
-    let name = doc.next_numbered_layer_name("Pattern Fill");
+    let opening = pattern_opening(doc, st.active_layer);
+    let name = opening.text("name").unwrap_or_default().to_owned();
     let mode_row = layer_mode_param(doc);
     let opacity_row = new_layer_opacity_param(app.ctx());
     let captured = pattern_insertion(app).ok_or("no document open")?;
-    Ok(params::open_param_unsaved(app, PATTERN_LAYER, DialogFields::new(), captured, move |fields| {
+    Ok(params::open_param_unsaved(app, PATTERN_LAYER, opening, captured, move |fields| {
         let rows = properties_rows(name.clone(), mode_row.clone(), opacity_row.clone());
         ParamDialog::command(PATTERN_LAYER, tl!("New Layer"), rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
     }))
@@ -206,23 +225,20 @@ fn open_pattern_fill(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<D
     if pattern_insertion(app).as_ref() != Some(&params::captured(app, PATTERN_LAYER)) {
         return Err(tl!("The active document or insertion layer changed. Reopen the dialog.").into());
     }
-    let default_name = app.session.active().map(|st| st.doc.next_numbered_layer_name("Pattern Fill"));
-    crate::pattern_fill_ui::open_new_with_props(app, pattern_properties(fields, default_name.as_deref()))
+    let opening = app.session.active().map(|st| pattern_opening(&st.doc, st.active_layer)).unwrap_or_default();
+    crate::pattern_fill_ui::open_new_with_props(app, pattern_properties(fields, &opening))
 }
 
-/// The properties the user changed on the Pattern Fill form. A value equal to the form's default is left out, so the
-/// creation command keeps its own naming, reuse policy and ATN export for an unchanged form.
-fn pattern_properties(fields: &DialogFields, default_name: Option<&str>) -> Value {
+/// The properties the user changed on the Pattern Fill form: each value that differs from what the form opened with
+/// (`opening`). A row left alone is left out, so the creation command keeps its own naming, reuse policy and ATN export;
+/// a row set to the form's default while the reused layer has another value differs from what it opened with and is
+/// kept, so the fill applies it.
+fn pattern_properties(fields: &DialogFields, opening: &DialogFields) -> Value {
     let mut all = properties_params(fields, "labelColor", "clipped");
-    let Some(props) = all.as_object_mut() else { return all };
-    props.retain(|key, value| match key.as_str() {
-        "name" => value.as_str() != default_name,
-        "labelColor" => *value != json!(LabelColor::default().id()),
-        "mode" => *value != json!(BlendMode::Normal.label()),
-        "opacity" => *value != json!(1.0),
-        "clipped" => *value != json!(false),
-        _ => true,
-    });
+    let base = properties_params(opening, "labelColor", "clipped");
+    if let Some(props) = all.as_object_mut() {
+        props.retain(|key, value| base.get(key) != Some(value));
+    }
     all
 }
 

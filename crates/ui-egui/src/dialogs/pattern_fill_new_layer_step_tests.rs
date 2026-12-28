@@ -176,3 +176,21 @@ fn edited_form_values_replace_the_reused_layers_properties() {
     let layer = app.session.active().unwrap().doc.layer(sky).unwrap();
     assert_eq!((layer.name.as_str(), layer.label, layer.blend, layer.opacity), ("Pat X", LabelColor::Blue, BlendMode::Screen, 0.5));
 }
+
+#[test]
+fn form_over_an_empty_layer_opens_with_its_properties_and_a_default_choice_is_an_edit() {
+    let mut app = app();
+    let sky = custom_empty_layer(&mut app);
+    menu(&mut app);
+    let f = fields(&app, top(&app));
+    assert_eq!((f.text("name"), f.text("color"), f.text("mode"), f.number("opacity")), (Some("Sky"), Some("red"), Some(BlendMode::Multiply.key()), Some(75.0)));
+    let id = top(&app);
+    // Away from the layer's value and onto the form's defaults: the user chose Normal, 100 % and no label.
+    for (field, value) in [("color", json!("none")), ("mode", json!(BlendMode::Normal.key())), ("opacity", json!(100))] {
+        set(&mut app, id, field, value).unwrap();
+    }
+    confirm(&mut app);
+    confirm(&mut app);
+    let layer = app.session.active().unwrap().doc.layer(sky).unwrap();
+    assert_eq!((layer.name.as_str(), layer.label, layer.blend, layer.opacity), ("Sky", LabelColor::None, BlendMode::Normal, 1.0));
+}
