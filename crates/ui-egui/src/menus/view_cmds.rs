@@ -146,6 +146,7 @@ pub struct ViewOptions {
     /// Pattern Preview of the other open documents, by document id, each with the tracked source of the opening it was
     /// set in ([`DocInstance`]): a document reopened under its id doesn't take it.
     #[serde(skip)]
+    #[memo_props(covered_by = "pattern_preview", reason = "the active document's mode is `pattern_preview`; the others are drawn only once active")]
     pub pattern_preview_docs: BTreeMap<u64, (u64, bool)>,
     /// The documents whose View › Show › Pattern Preview Tile Bounds is unchecked; every other document shows it
     /// while Pattern Preview is on. Turning Pattern Preview on checks it for that document again (#18315). A closed
