@@ -1103,6 +1103,14 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         }
         // Select › Find Layers: the Layers panel's Name filter (#10884).
         "select.findLayers" => crate::layer_filter_ui::find::invoke(app, params).map_err(EngineError::Other),
+        // Select › Subject from the menu replaces a selection only after the question (#31850); the options bar, the
+        // task bar, scripts and actions run the command as before.
+        "select.subject" if params.as_object().is_none_or(|o| o.is_empty()) && ask_before_subject(app) => {
+            if let Some(why) = app.session.disabled_reason(id) {
+                return Err(disabled(why));
+            }
+            ask_subject(app).map(dialog_reply).map_err(EngineError::Other)
+        }
         "select.sky" if params.as_object().is_none_or(|o| o.is_empty()) => {
             let result = app.run_typed(id, params)?;
             let no_sky = tl!("No sky was detected");
@@ -1302,6 +1310,56 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
         _ => None,
     };
     Ok(result)
+}
+
+/// Preference key for the Select › Subject question about the current selection (#31850).
+pub(crate) const SUBJECT_PREF: &str = "select.subject.discardSelection";
+
+/// Held while the question is open, with the document and the state of it the question was about.
+pub(crate) struct SubjectAsk {
+    document: photocraft_doc::DocId,
+    revision: u64,
+}
+
+/// Whether Select › Subject has a selection to discard and the question was not switched off.
+fn ask_before_subject(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.selection.is_some()) && !crate::dialogs::alerts::dismissed(app, SUBJECT_PREF)
+}
+
+/// Opens the question; the engine runs `select.subject` only on OK.
+fn ask_subject(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    use craft::behavior::IconId;
+    use craft::ui::dialog::{PromptChoice, StandardPrompt};
+    let (document, revision) = app.session.active().map(|st| (st.doc.id, st.revision)).ok_or_else(|| "no document is open".to_owned())?;
+    let prompt = StandardPrompt::custom(tl!("Your current selection will be discarded. Do you want to continue?").to_owned())
+        .title(tl!("Select Subject").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .dont_show_again()
+        .tag(SubjectAsk { document, revision });
+    crate::dialogs::alerts::open_prompt(app, prompt).map_err(|_| "another question is already open".to_owned())
+}
+
+/// `PROMPTS` row for the Select › Subject question: OK selects the subject and keeps a ticked "Don't show again";
+/// Cancel changes nothing. `false` for another family's answer.
+pub(crate) fn answer_subject(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
+    use craft::ui::dialog::PromptChoice;
+    let Some(ask) = answer.take_tag::<SubjectAsk>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    // The question was about one document as it was then; another one or an edit since would replace a different selection.
+    if app.session.active().is_none_or(|st| st.doc.id != ask.document || st.revision != ask.revision) {
+        crate::dialogs::alerts::report_error(app, tl!("The document changed. Choose Select > Subject again."));
+        return true;
+    }
+    match app.run_typed("select.subject", json!({})) {
+        Ok(_) if answer.skip => crate::dialogs::alerts::remember_skip(app, SUBJECT_PREF),
+        Ok(_) => {}
+        Err(error) => crate::dialogs::alerts::report_error(app, error.to_string()),
+    }
+    true
 }
 
 /// Preference key for the Convert to Point Text overflow warning (#18341).
@@ -1968,6 +2026,10 @@ fn boundary_step(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value, u
 #[cfg(test)]
 #[path = "select_sky_status_tests.rs"]
 mod select_sky_status_tests;
+
+#[cfg(test)]
+#[path = "subject_confirm_tests.rs"]
+mod subject_confirm_tests;
 #[cfg(test)]
 #[path = "view_extras_off_grid_tests.rs"]
 mod view_extras_off_grid_tests;
