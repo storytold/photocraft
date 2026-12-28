@@ -1590,3 +1590,44 @@ fn a_path_that_cannot_be_read_stays_a_possible_raw() {
     assert!(super::RawGuess::maybe_raw().may_be_raw());
     assert!(!super::RawGuess::not_raw().may_be_raw());
 }
+
+/// A TIFF too large to read whole is not held against RAW Develop: it is ruled out from its size, without being read.
+#[test]
+fn a_tiff_over_the_read_limit_is_not_a_possible_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("huge.tif");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(600 << 20).unwrap();
+    use std::io::Write;
+    let mut file = file;
+    file.write_all(b"II*\0").unwrap();
+    drop(file);
+    let guess = super::RawGuess::of_path(path.to_str().unwrap());
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
+    assert!(!guess.may_be_raw());
+}
+
+/// A file queued behind the job limit keeps its guess when it starts: it isn't read a second time.
+#[test]
+fn a_queued_open_hands_its_guess_to_the_open() {
+    let mut app = identity_app();
+    app.background_jobs = true;
+    let guess = super::RawGuess::maybe_raw();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queued.png");
+    let png = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        photocraft_io::export(&doc, "a.png", &Default::default()).unwrap().bytes
+    };
+    std::fs::write(&path, png).unwrap();
+    let path = path.to_str().unwrap().to_string();
+    app.jobs.pending_opens.push_back(super::PendingOpen { path, order: None, may_be_raw: guess.clone() });
+    app.drain_pending_opens();
+    assert!(app.jobs.pending_opens.is_empty());
+    let tab = app.jobs.opens.first().expect("the open started as a job");
+    // The file is a PNG: a fresh guess would end as "not a raw", the queued one never changes.
+    assert!(tab.may_be_raw.wait_settled(std::time::Duration::from_secs(30)));
+    assert!(tab.may_be_raw.may_be_raw(), "the open keeps the queued guess instead of reading the file again");
+}

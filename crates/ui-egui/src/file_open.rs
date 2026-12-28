@@ -361,6 +361,19 @@ impl PhotocraftApp {
     /// and order survive an inline memory/profile prompt and the document's final placement.
     #[cfg(not(target_arch = "wasm32"))]
     fn open_path_placed(&mut self, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
+        self.open_path_guessed(path, slot, order, None)
+    }
+
+    /// [`Self::open_path_placed`] for a queued open: `guess` is the answer already asked for its file
+    /// ([`crate::jobs_ui::PendingOpen::may_be_raw`]), kept by the open so the file isn't read again.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_path_guessed(
+        &mut self,
+        path: &str,
+        slot: Option<usize>,
+        order: Option<crate::jobs_ui::OpenOrder>,
+        guess: Option<crate::jobs_ui::RawGuess>,
+    ) -> Result<Vec<String>, String> {
         if self.show_if_open(path) {
             return Ok(Vec::new());
         }
@@ -368,13 +381,14 @@ impl PhotocraftApp {
         // would block the window). Preset files (brushes, gradients) go the usual way.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
-            crate::jobs_ui::start_open(
+            crate::jobs_ui::start_open_guessed(
                 self,
                 &display_name(path),
                 Some(path.to_string()),
                 photocraft_engine::jobs::OpenSource::Path(path.to_string()),
                 slot,
                 order,
+                guess,
             )?;
             return Ok(Vec::new());
         }
@@ -527,8 +541,8 @@ impl PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn drain_pending_opens(&mut self) {
         while let Some(next) = self.jobs.pending_opens.front() {
-            let (path, order) = (next.path.clone(), next.order);
-            match self.open_path_placed(&path, None, order) {
+            let (path, order, guess) = (next.path.clone(), next.order, next.may_be_raw.clone());
+            match self.open_path_guessed(&path, None, order, Some(guess)) {
                 Ok(_) => {
                     self.jobs.pending_opens.pop_front();
                     // An open that finished without a job leaves no later event to end the batch.

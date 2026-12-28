@@ -366,6 +366,20 @@ pub fn start_open(
     slot: Option<usize>,
     order: Option<OpenOrder>,
 ) -> Result<(), String> {
+    start_open_guessed(app, name, path, source, slot, order, None)
+}
+
+/// [`start_open`] for a file that was queued behind the job limit: `guess` is the answer already asked for it then,
+/// which the open keeps instead of reading the file again.
+pub(crate) fn start_open_guessed(
+    app: &mut PhotocraftApp,
+    name: &str,
+    path: Option<String>,
+    source: OpenSource,
+    slot: Option<usize>,
+    order: Option<OpenOrder>,
+    guess: Option<RawGuess>,
+) -> Result<(), String> {
     let source_name = name;
     let name = &app.open_name(source_name);
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
@@ -392,7 +406,7 @@ pub fn start_open(
             }
             // A path is guessed once the engine took the job, so a refusal at the job limit reads nothing.
             let may_be_raw = match source_path {
-                Some(p) => RawGuess::of_path(&p),
+                Some(p) => guess.unwrap_or_else(|| RawGuess::of_path(&p)),
                 None if bytes_are_raw => RawGuess::maybe_raw(),
                 None => RawGuess::not_raw(),
             };
