@@ -27,9 +27,13 @@ use crate::{ExportOptions, ExportResult, ImportResult, IoError};
 /// `true` when saving `doc` as TIFF writes layer data: anything beyond a single Background
 /// layer (one plain, transparency-locked raster layer), which a flat TIFF already represents
 /// exactly. A lone unlocked layer keeps its layer data, as in Photoshop, so it reopens as that
-/// layer rather than as a Background.
+/// layer rather than as a Background. A lone layer whose transparency is locked still counts as a
+/// Background only while its pixels are opaque over the canvas: the Index layer of an Indexed Color
+/// document holds clear pixels under that lock, and a flat TIFF would lose them.
 pub fn would_write_layers(doc: &Document) -> bool {
-    !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
+    let background = single_layer(doc)
+        .is_some_and(|s| doc.layers.first().is_some_and(|l| l.locks.transparency) && (!s.format().alpha || crate::flat::opaque_surface(s, doc.bounds())));
+    !background
 }
 
 /// `true` when a TIFF of `doc` keeps all of its layers: it has none, or nothing beyond a

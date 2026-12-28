@@ -35,3 +35,52 @@ fn every_palette_with_a_transparent_entry_gives_a_locked_index_layer() {
         assert_eq!(doc.layer(id).unwrap().surface().unwrap().rgba(1, 0)[3], 0.0, "{palette}");
     }
 }
+
+/// A 2 × 1 transparent document with one red pixel, converted to Indexed Color with `palette`.
+fn converted(palette: &str) -> crate::Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 1, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        surf.write_region(photocraft_geom::Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": palette, "colors": 8, "forced": "none", "dither": "none", "transparency": true})).unwrap();
+    s
+}
+
+#[test]
+fn a_transparent_canvas_extension_frees_the_index_layers_locks() {
+    for palette in ["selective", "perceptual", "adaptive", "web", "uniform", "exact"] {
+        let mut s = converted(palette);
+        let id = s.active().unwrap().doc.layers[0].id;
+        s.execute("image.canvasSize", json!({"width": 4, "height": 1, "extensionColor": "transparent"})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert!(!doc.is_background(id), "{palette}");
+        assert!(!doc.layer(id).unwrap().locks.any(), "{palette}: the layer in Indexed Color has no locks");
+
+        s.execute("image.mode.rgb", json!({})).unwrap();
+        assert!(!s.active().unwrap().doc.layer(id).unwrap().locks.any(), "{palette}: and none in RGB");
+    }
+}
+
+/// With an alpha channel in the document, a flat TIFF would composite the clear pixel over white.
+#[test]
+fn a_tiff_of_the_index_layer_keeps_its_clear_pixel() {
+    for palette in ["selective", "exact"] {
+        let mut s = converted(palette);
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("select.saveSelection", json!({"name": "Alpha 1"})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert!(!doc.channels.is_empty(), "{palette}: the document has an alpha channel");
+        assert!(photocraft_io::tiff_layers::would_write_layers(doc), "{palette}: the lone layer holds a clear pixel, so it is not a plain Background");
+
+        let opts = photocraft_io::ExportOptions { tiff_layers: true, ..Default::default() };
+        let bytes = photocraft_io::export(doc, "x.tif", &opts).unwrap().bytes;
+        let back = photocraft_io::import("x.tif", &bytes).unwrap().document;
+        let px = back.layers.first().and_then(|l| l.surface()).expect("a raster layer").rgba(1, 0);
+        assert_eq!(px[3], 0.0, "{palette}: the clear pixel is still clear after reopening");
+    }
+}

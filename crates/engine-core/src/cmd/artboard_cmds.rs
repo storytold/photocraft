@@ -538,14 +538,18 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
 /// old canvas leaves the layer at the bottom of the stack, before fitting the canvas to the board.
 fn move_background_into(doc: &mut Document, board: LayerId, rect: Rect) {
     if rect.intersect(&doc.bounds()).is_empty() {
-        if let Some(layer) = doc.background_mut() {
-            crate::extra_cmds::unlock_background(layer);
+        if let Some(id) = doc.background().map(|l| l.id) {
+            crate::extra_cmds::background_to_layer(doc, id);
         }
         return;
     }
     let Some(bg) = doc.background().map(|l| l.id) else { return };
+    let clear_artboard = crate::extra_cmds::is_transparent_index(doc);
     let Some(mut layer) = doc.remove(bg) else { return };
     crate::extra_cmds::unlock_background(&mut layer);
+    if clear_artboard {
+        layer.locks.artboard = false;
+    }
     match doc.layer_mut(board).and_then(Layer::children_mut) {
         Some(children) => children.push(layer),
         // Unreachable for a group; put the layer back rather than lose it.

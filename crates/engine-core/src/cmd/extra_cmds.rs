@@ -242,7 +242,7 @@ fn stroke(s: &mut Session, p: &Value) -> Result<Value> {
             .flat_map(|(o, i)| o.iter().zip(i).skip(pad).take(w).map(|(o, i)| (o - i).clamp(0.0, 1.0)))
             .collect();
         let band = sel::mask_to_surface(&band, canvas);
-        let (surf, lock) = crate::channel_cmds::target_surface(doc, Some(id), target)?;
+        let (surf, lock) = crate::channel_cmds::paint_target_surface(doc, Some(id), target, false)?;
         let area = band.content_bounds().intersect(&canvas);
         if !area.is_empty() {
             crate::pixel_fill::blend_color_mask(surf, area, color, picked, &band, mode, opacity, preserve || lock)?;
@@ -802,7 +802,7 @@ pub(crate) fn unlock_background(l: &mut Layer) {
 
 /// A transparent Exact Index document: its layer's Prevent Auto-Nesting lock is an Indexed-only
 /// Background trait, so it goes with them (an RGB Background keeps one it was given itself).
-fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
+pub(crate) fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
     doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
 }
 

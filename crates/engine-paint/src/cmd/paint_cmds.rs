@@ -223,7 +223,7 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit("Paint Bucket", |doc, _| {
             let area = doc.bounds();
             let sel = doc.selection.clone();
-            let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+            let (surf, lock) = crate::channel_cmds::paint_target_surface(doc, layer, p, mode == FillMode::Clear)?;
             let pre = table.as_ref().map(|_| surf.clone());
             let ok = if all && region.is_none() {
                 false
@@ -400,7 +400,7 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
         doc.scratch_health().map_err(EngineError::Other)?;
         let generation = photocraft_raster::spill::read_error_generation();
         let mut probe = (**doc).clone();
-        let (surface, lock) = crate::channel_cmds::target_surface(&mut probe, layer, p)?;
+        let (surface, lock) = crate::channel_cmds::paint_target_surface(&mut probe, layer, p, mode == FillMode::Clear)?;
         let fmt = surface.format();
         let paints = |region: Option<&Region>, alpha: f32| {
             alpha > 0.0
@@ -429,7 +429,7 @@ fn outline_fill(s: &mut Session, p: &Value) -> Result<Value> {
             } else {
                 (layer, p)
             };
-            let (surf, lock) = crate::channel_cmds::target_surface(doc, target, tp)?;
+            let (surf, lock) = crate::channel_cmds::paint_target_surface(doc, target, tp, mode == FillMode::Clear)?;
             if let Some(r) = &fill_region {
                 bucket_fill_region_inks(surf, r, paint_opacity, paint_sel.as_ref(), lock, |_, _| c, inks, mode);
             }
@@ -887,7 +887,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             mode
         };
         let doc_mode = Some(doc.mode);
-        let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+        let (surf, lock) = crate::channel_cmds::paint_target_surface(doc, layer, p, mode == FillMode::Clear)?;
         // Clear with Lock Transparent Pixels was not measured (#17532): refuse it rather than
         // erase nothing. The edit is dropped, so no History step is recorded.
         if mode == FillMode::Clear && lock {

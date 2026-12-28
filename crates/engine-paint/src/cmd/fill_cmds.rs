@@ -409,7 +409,7 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
                 }
                 return Ok(());
             }
-            let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+            let (surf, lock) = crate::channel_cmds::paint_target_surface(doc, id, p, false)?;
             let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
             let pre = how.table.as_ref().map(|_| surf.clone());
             if let Some(paint) = how.alpha_paint {

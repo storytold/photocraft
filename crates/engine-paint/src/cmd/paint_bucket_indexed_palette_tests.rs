@@ -54,13 +54,6 @@ fn indexed(width: u32, height: u32, background: &str, areas: &[(Rect, [u8; 3])],
     let palette = if transparency { "adaptive" } else { "exact" };
     s.execute("image.mode.indexedColor", json!({"palette": palette, "dither": "none", "forced": "none", "transparency": transparency})).unwrap();
     assert_eq!(s.active().unwrap().doc.mode, photocraft_color::ColorMode::Indexed);
-    if transparency {
-        // These tests paint a layer: an opacity below 1, then back, makes the Index layer ordinary.
-        let id = s.active().unwrap().active_layer.unwrap();
-        for opacity in [0.5, 1.0] {
-            s.execute("layer.setProps", json!({"layer": id.0, "opacity": opacity})).unwrap();
-        }
-    }
     s
 }
 
@@ -187,4 +180,77 @@ fn a_blend_mode_fill_stays_in_the_palette() {
     let after = levels(&s);
     assert_ne!(after, before, "the fill changed the patch");
     assert!(after.iter().all(|p| p[3] == 255 && table.colors.contains(&[p[0], p[1], p[2]])), "every pixel is a palette colour");
+}
+
+/// The Index layer of a transparent Indexed Color document has its transparency locked whichever palette made
+/// the transparent entry, but the Brush, Paint Bucket and Edit › Fill still paint its clear pixels
+/// (the pixels then take an opaque palette colour). The Eraser keeps the lock and paints the background colour.
+mod index_layer {
+    use photocraft_geom::Rect;
+    use serde_json::json;
+
+    use crate::Session;
+
+    /// A 4 × 1 transparent document with an opaque red pixel at x = 0, converted with the default (Selective)
+    /// palette. Pixels 1 to 3 are clear.
+    fn selective() -> Session {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 1, "background": "transparent"})).unwrap();
+        s.edit("setup", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let fmt = surf.format();
+            surf.write_region(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("image.mode.indexedColor", json!({"colors": 8, "forced": "none", "dither": "none", "transparency": true})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        assert!(layer.locks.transparency, "the Index layer has its transparency locked");
+        assert_eq!(layer.surface().unwrap().rgba(3, 0)[3], 0.0, "the pixel starts clear");
+        s
+    }
+
+    fn alpha(s: &Session, x: i32) -> f32 {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, 0)[3]
+    }
+
+    fn table_has(s: &Session, x: i32) -> bool {
+        let st = s.active().unwrap();
+        let px = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, 0);
+        let rgb = [px[0], px[1], px[2]].map(|v| (v * 255.0).round() as u8);
+        st.doc.color_table.as_ref().unwrap().colors.contains(&rgb)
+    }
+
+    #[test]
+    fn the_brush_paints_a_clear_pixel() {
+        let mut s = selective();
+        s.execute("paint.stroke", json!({"points": [[3, 0]], "size": 1, "hardness": 1.0, "opacity": 1.0, "color": "#ff0000"})).unwrap();
+        assert!(alpha(&s, 3) > 0.0, "the stroke painted the clear pixel");
+        assert!(table_has(&s, 3), "with a colour of the table");
+    }
+
+    #[test]
+    fn the_paint_bucket_fills_the_clear_area() {
+        let mut s = selective();
+        s.execute("paint.bucket", json!({"x": 3, "y": 0, "color": "#ff0000", "tolerance": 0, "contiguous": true, "antiAlias": false})).unwrap();
+        assert!(alpha(&s, 3) > 0.0 && alpha(&s, 1) > 0.0, "the clear area took a colour");
+    }
+
+    #[test]
+    fn edit_fill_paints_the_clear_pixels_unless_it_preserves_transparency() {
+        let mut s = selective();
+        s.execute("edit.fill", json!({"color": "#ff0000", "preserveTransparency": true})).unwrap();
+        assert_eq!(alpha(&s, 3), 0.0, "Preserve Transparency keeps the pixel clear");
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        assert!(alpha(&s, 3) > 0.0, "a plain fill paints it");
+    }
+
+    #[test]
+    fn the_eraser_still_paints_the_background_colour_and_keeps_the_pixel() {
+        let mut s = selective();
+        s.execute("paint.stroke", json!({"erase": true, "points": [[0, 0]], "size": 1, "hardness": 1.0, "opacity": 1.0})).unwrap();
+        assert_eq!(alpha(&s, 0), 1.0, "the eraser cannot remove the opacity of the locked layer");
+    }
 }
