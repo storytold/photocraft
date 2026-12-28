@@ -4,7 +4,7 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled};
+use crate::{Ctx, FilterParams, GalleryEffect, GalleryFilter, Image, apply_tiled, working_bytes};
 
 const W: usize = 45;
 
@@ -169,6 +169,8 @@ fn a_stack_with_a_cutout_ignores_transparent_pixels() {
         let out = run_in(effects, b, b, |x, _| if x < 23 { [0.5, 0.5, 0.5, 1.0] } else { [0.0; 4] });
         let (whole, edge) = (red_at(&out, b, 4, 4), red_at(&out, b, 22, 4));
         assert!((whole - edge).abs() < 0.03, "patchwork first {patchwork_first}: {whole} {edge}");
+        // The squares are brightened too, so a skipped Patchwork (the 0.5 source) cannot pass.
+        assert!(whole > 0.6, "patchwork first {patchwork_first}: {whole}");
     }
 }
 
@@ -184,4 +186,61 @@ fn a_picture_far_from_the_origin_still_gets_its_squares() {
         let v = red_at(&out, pic, x, 6);
         assert_eq!(v > 0.5, white(x), "column {x}: {v}");
     }
+}
+
+#[test]
+fn the_grid_line_is_found_far_from_the_origin() {
+    // Past 2^23 the centre of a pixel is not a float. Each square's first and last pixel lie on the
+    // line (5 px squares: its half width is 5/6), so both are darker than the square's middle.
+    let x0 = 1 << 23;
+    let pic = Rect::new(x0, 0, x0 + 30, 12);
+    let out = run_in(vec![patchwork(0.0)], pic, pic, |_, _| [0.5, 0.5, 0.5, 1.0]);
+    // The squares start at x0 + 2 (8388610 is a multiple of 5).
+    for first in [x0 + 2, x0 + 7, x0 + 12] {
+        let middle = red_at(&out, pic, first + 2, 6);
+        for edge in [first, first + 4] {
+            let v = red_at(&out, pic, edge, 6);
+            assert!(v < middle - 0.01, "column {edge}: {v} {middle}");
+        }
+    }
+}
+
+#[test]
+fn hidden_colour_that_is_not_finite_stays_out_of_the_average() {
+    let b = Rect::new(0, 0, W as i32, W as i32);
+    let pic = |hidden: f32| move |x: i32, _: i32| if x == 5 { [hidden, hidden, hidden, 0.0] } else { [0.5, 0.5, 0.5, 1.0] };
+    let clean = run_in(vec![patchwork(4.0)], b, b, pic(0.0));
+    for hidden in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let out = run_in(vec![patchwork(4.0)], b, b, pic(hidden));
+        for x in [2, 4, 6] {
+            let (got, want) = (red_at(&out, b, x, 4), red_at(&clean, b, x, 4));
+            assert!(got.is_finite() && (got - want).abs() < 0.01, "{hidden}, column {x}: {got} {want}");
+        }
+    }
+}
+
+#[test]
+fn windows_at_the_ends_of_the_coordinate_range_have_their_squares() {
+    // The first square of a window at the start of the range begins before the smallest `i32`, and
+    // the last one at the end of it ends past the largest.
+    for x0 in [i32::MIN, i32::MAX - 12] {
+        let rect = Rect::new(x0, 0, x0 + 12, 12);
+        let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
+        let mut img = Image::new(rect, 4);
+        img.data.iter_mut().for_each(|v| *v = 0.5);
+        let out = crate::artistic_fx::run(&[patchwork(0.0)], &img, rect, &ctx);
+        assert!(out.iter().step_by(4).all(|&v| v > 0.6 && v < 1.0), "window at {x0}");
+    }
+}
+
+#[test]
+fn a_cutout_stack_is_charged_for_the_patchwork_it_prepares() {
+    let area = Rect::new(0, 0, 2000, 2000);
+    let cutout = GalleryEffect::new(GalleryFilter::Cutout);
+    let bytes = |effects: Vec<GalleryEffect>| working_bytes(&FilterParams::FilterGallery { effects }, area, area, 4);
+    let plain = bytes(vec![cutout.clone()]);
+    // Before the last Cutout the Patchwork runs over the whole picture while the stack is prepared.
+    assert!(bytes(vec![patchwork(0.0), cutout.clone()]) > plain);
+    // After it, the tiles run it.
+    assert_eq!(bytes(vec![cutout, patchwork(0.0)]), plain);
 }

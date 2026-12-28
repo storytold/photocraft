@@ -1350,11 +1350,18 @@ fn shape_blur_bytes(params: &FilterParams, bounds: Rect, tile: u64, channels: u6
 
 /// What [`global_source`] allocates for `area`: the bounds and the area as floats, or for
 /// Displace the area grown by its map's reach (past the canvas, into a frame that takes in a
-/// layer's pixels there), however far that frame extends.
+/// layer's pixels there), however far that frame extends. A Filter Gallery stack adds what its
+/// preparation holds beside that source ([`artistic_fx::preparation_bytes`]).
 fn global_source_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: usize) -> u64 {
-    match *params {
-        FilterParams::Displace { horizontal, vertical, .. } => distort2::displace_source_bytes(area, (horizontal, vertical), channels),
-        _ => bounds.union(&area).size().area().saturating_mul((channels as u64).saturating_mul(4)),
+    let source = bounds.union(&area);
+    match params {
+        FilterParams::Displace { horizontal, vertical, .. } => distort2::displace_source_bytes(area, (*horizontal, *vertical), channels),
+        FilterParams::FilterGallery { effects } => source
+            .size()
+            .area()
+            .saturating_mul((channels as u64).saturating_mul(4))
+            .saturating_add(artistic_fx::preparation_bytes(effects, u64::from(source.width()), u64::from(source.height()))),
+        _ => source.size().area().saturating_mul((channels as u64).saturating_mul(4)),
     }
 }
 
