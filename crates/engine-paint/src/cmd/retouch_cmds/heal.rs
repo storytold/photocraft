@@ -615,9 +615,13 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     let threshold_stroke = threshold.then(|| Stroke { brush: threshold_brush(&stroke.brush, stroke.points.len() == 1), points: stroke.points.clone() });
     let painted = threshold_stroke.as_ref().unwrap_or(&stroke);
     // A stroke reads only its own region of the source, so an Indexed source is repainted there only.
-    let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
-        .then(|| photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS).map(|(bounds, _)| bounds.inflate(2)))
-        .flatten();
+    let within = if doc_mode == Some(photocraft_color::ColorMode::Indexed) {
+        let (bounds, _) = photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS)
+            .ok_or_else(|| bad(CMD, "History Brush exceeded the stroke budget or coverage allocation failed"))?;
+        Some(bounds.inflate(2))
+    } else {
+        None
+    };
     let HistorySource { surface: src_surface, past_end, indices: source_indices } = history_source_indexed(s, id, p, CMD, within)?;
     refuse_history_brush_layer(s, id, p)?;
     let label = if erase { "History Eraser" } else { "History Brush" };
