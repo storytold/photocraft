@@ -640,7 +640,8 @@ fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
                     if matches!(error, arboard::Error::ConversionFailure)
                         && let Some(image) = packed_windows_bitmap()
                     {
-                        return Answer::Image(Ok(Some(image)));
+                        // An opaque packed image still yields to a CF_DIB / CF_DIBV5 that has transparency.
+                        return Answer::Image(with_windows_dib_fallback(Ok(Some(image))));
                     }
                     #[cfg(target_os = "linux")]
                     if let Some(image) = wayland_clipboard_image() {
@@ -940,16 +941,16 @@ fn image_from_cf_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((image.width(), image.height(), image.to_rgba8()))
 }
 
-/// Whether `dib` can carry transparency: a 32-bit V4/V5 payload with an alpha mask, or a plain
-/// 32-bit BI_RGB one whose reserved byte holds alpha. Reads the header and, for the latter, the
-/// reserved bytes; nothing is decoded.
+/// Whether `dib` can carry transparency: a 32-bit V3 (56-byte, BI_BITFIELDS), V4 or V5 payload
+/// with an alpha mask, or a plain 32-bit BI_RGB one whose reserved byte holds alpha. Reads the
+/// header and, for the latter, the reserved bytes; nothing is decoded.
 #[cfg(any(target_os = "windows", test))]
 fn dib_can_carry_alpha(dib: &[u8]) -> bool {
     let Some(layout) = dib_layout(dib) else { return false };
     if layout.bit_count != 32 {
         return false;
     }
-    if matches!(layout.header_size, 108 | 124) {
+    if matches!(layout.header_size, 108 | 124) || (layout.header_size == 56 && layout.compression == BI_BITFIELDS) {
         return dib.get(52..56).is_some_and(|mask| mask != [0; 4]);
     }
     layout.compression == BI_RGB && layout.header_size == DIB_INFO_HEADER_SIZE && dib_reserved_byte_is_alpha(dib, &layout) == Some(true)

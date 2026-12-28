@@ -985,6 +985,21 @@ fn windows_cf_dib_alpha_only_read_skips_payloads_that_cannot_carry_transparency(
     assert_eq!(image_from_cf_dib_if(&v5, true), None);
     v5[52..56].copy_from_slice(&0xff00_0000u32.to_le_bytes());
     assert_eq!(image_from_cf_dib_if(&v5, true), Some((1, 1, vec![255, 0, 0, 128])));
+
+    // A 56-byte BI_BITFIELDS header with an alpha mask counts too; without the mask it does not.
+    let mut v3 = vec![0; 56];
+    v3[0..4].copy_from_slice(&56u32.to_le_bytes());
+    v3[4..8].copy_from_slice(&1i32.to_le_bytes());
+    v3[8..12].copy_from_slice(&1i32.to_le_bytes());
+    v3[12..14].copy_from_slice(&1u16.to_le_bytes());
+    v3[14..16].copy_from_slice(&32u16.to_le_bytes());
+    v3[16..20].copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+    v3[20..24].copy_from_slice(&4u32.to_le_bytes());
+    v3[40..52].copy_from_slice(&[0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0]);
+    v3.extend_from_slice(&[0, 0, 255, 128]);
+    assert_eq!(image_from_cf_dib_if(&v3, true), None);
+    v3[52..56].copy_from_slice(&0xff00_0000u32.to_le_bytes());
+    assert_eq!(image_from_cf_dib_if(&v3, true), Some((1, 1, vec![255, 0, 0, 128])));
 }
 
 #[test]
