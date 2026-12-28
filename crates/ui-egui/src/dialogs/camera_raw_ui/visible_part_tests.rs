@@ -270,6 +270,31 @@ fn back_at_fit_the_screen_develop_does_not_wait_for_the_running_refinement() {
     }
 }
 
+/// The develop at screen size keeps its own picture before the colour stages: the preview's kept picture stays, so the next
+/// change of a colour setting does not repeat the preview's tone stages.
+#[test]
+fn the_screen_develop_leaves_the_previews_toned_picture() {
+    let app = large_app();
+    let source = source(&app);
+    let whole = RasterRect::new(0, 0, 2400, 1200);
+    // Calibration keeps the develop on the CPU; the colour setting comes after the tone stages.
+    let warm = settings(|s| (s.calibration_hue[0], s.shadows, s.saturation) = (20.0, 40.0, 30.0));
+    source.preview(&request(1, &warm, whole, 0.45))(&Cancel::new()).unwrap();
+    let kept = source.toned.lock().unwrap().as_ref().expect("the preview kept its picture after the tone stages").picture();
+    wait_refined(&app);
+    let (block, shown) = source
+        .screen
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|(block, base, generation)| (*block, (base.toned.clone(), *generation)))
+        .expect("the develop at screen size ran");
+    assert!(block > 1 && shown.1 == source.generation.load(Ordering::Relaxed));
+    assert!(!Arc::ptr_eq(&source.toned, &shown.0), "the develop at screen size has its own slot");
+    assert!(shown.0.lock().unwrap().is_some(), "and keeps its picture there");
+    assert!(Arc::ptr_eq(&kept, &source.toned.lock().unwrap().as_ref().unwrap().picture()), "the preview's picture is still the one kept");
+}
+
 /// With the whole picture in view and more pixels on screen than the proxy has, a develop at screen size shows until the
 /// refinement lands: closer to the refinement than the proxy is, and only while its settings are the ones shown.
 #[test]

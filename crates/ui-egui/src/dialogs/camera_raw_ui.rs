@@ -492,7 +492,10 @@ impl PcRawSource {
                     let proxy = Arc::new(proxy);
                     let source_key = crate::camera_raw_gpu::source_key();
                     let gpu = base.gpu.as_ref().map(CameraRawGpu::for_screen);
-                    *kept = Some((block, ProxyBase { proxy, selection, size: (w, h), source_key, retoned: Arc::default(), gpu, ..base }, 0));
+                    // Its own caches: the preview's kept pictures belong to the proxy's pixels and are not replaced by this
+                    // develop's, nor this one's by the preview's.
+                    let (retoned, toned) = (Arc::default(), Arc::default());
+                    *kept = Some((block, ProxyBase { proxy, selection, size: (w, h), source_key, retoned, toned, gpu, ..base }, 0));
                 }
                 match kept.as_ref() {
                     Some((_, base, shown)) if *shown != generation => base.clone(),
