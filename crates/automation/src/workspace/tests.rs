@@ -1333,6 +1333,7 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("curves.presets.save", serde_json::json!({"curves": {"points": [[0, 0], [255, 255]]}})),
         ("hueSaturation.presets.load", serde_json::json!({"data": "QUJD"})),
         ("hueSaturation.presets.save", serde_json::json!({"hueSaturation": {"hue": 10}})),
+        ("hueSaturation.presets.save", serde_json::json!({"path": null, "hueSaturation": {"hue": 10}})),
         ("shadowsHighlights.presets.save", serde_json::json!({"shadowAmount": 40})),
         ("shadowsHighlights.presets.save", serde_json::json!({"path": null, "shadowAmount": 40})),
         ("shadowsHighlights.presets.load", serde_json::json!({"data": "QUJD"})),

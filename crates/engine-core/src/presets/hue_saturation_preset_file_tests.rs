@@ -68,6 +68,7 @@ fn bad_params_and_files_are_errors_not_crashes() {
     let under_a_file = format!("{}/Tint.ahu", blocker.to_string_lossy());
     for p in [
         json!({}),
+        json!({"hueSaturation": null}),
         json!({"hueSaturation": "tint"}),
         json!({"hueSaturation": {"colorize": "yes"}}),
         json!({"hueSaturation": values(), "path": ""}),

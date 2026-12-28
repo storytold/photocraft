@@ -42,7 +42,10 @@ pub fn from_bytes(cmd: &str, bytes: &[u8]) -> Result<Value> {
 
 fn save(_: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "hueSaturation.presets.save";
-    let values = p.get("hueSaturation").ok_or_else(|| bad(CMD, "missing `hueSaturation` (the values as image.adjustments.hueSaturation takes them)"))?;
+    let values = p
+        .get("hueSaturation")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| bad(CMD, "missing `hueSaturation` (the values as image.adjustments.hueSaturation takes them)"))?;
     let bytes = to_bytes(CMD, values)?;
     match p.get("path") {
         None | Some(Value::Null) => Ok(json!({"data": photocraft_paint::tile::b64_encode(&bytes), "bytes": bytes.len()})),
