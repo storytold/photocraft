@@ -247,3 +247,27 @@ fn a_layer_that_passes_a_tab_and_then_its_own_tab_keeps_the_grabbed_point() {
     assert_eq!(*docs[0].doc, *before, "the source document does not change");
     assert_grab_kept(copied(&docs[1].doc), [4.0, 6.0], [5.0, 7.0], at);
 }
+
+/// Stacked panes: a drag from the upper pane's canvas to the lower pane's canvas crosses the lower
+/// pane's tab on the way. That canvas was on screen already, so the tab did not bring the document
+/// into view, and the drop keeps the grabbed point under the pointer.
+#[test]
+fn a_layer_dragged_across_a_visible_pane_s_tab_keeps_the_grabbed_point() {
+    let (mut h, _, _) = harness();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.twoUpHorizontal", json!({})).unwrap();
+    h.run_steps(3);
+    h.state_mut().session.set_active(0);
+    h.run_steps(4);
+    let view = |d| ToolHost::shown_space(&h.ctx, CanvasHost::primary(h.state(), d).canvas_id()).unwrap().view;
+    let (grab, drop) = (to_screen(&view(0), 5.0, 7.0), to_screen(&view(1), 25.0, 35.0));
+    let over_dest = tab(&h, "dest-doc");
+    assert!(over_dest.y > grab.y && over_dest.y < drop.y, "the panes are stacked and the lower pane's tab lies between them");
+    let at = to_doc(&view(1), drop);
+    let before = h.state().session.documents()[0].doc.clone();
+    drag_along(&mut h, &[grab, over_dest, drop], Modifiers::NONE);
+    let docs = h.state().session.documents();
+    assert_eq!(docs[1].doc.layers.len(), 2, "the layer is copied");
+    assert_eq!(*docs[0].doc, *before, "the source document does not change");
+    assert_grab_kept(copied(&docs[1].doc), [4.0, 6.0], [5.0, 7.0], at);
+}

@@ -359,10 +359,20 @@ pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, view: ViewKey) {
     if !arm_move_transfer(app, ctx, index) {
         return;
     }
-    // The drag switches documents over this tab: remembered for a release on its canvas (`drop`). The source's own
-    // tab is remembered too, so that it replaces a tab passed before.
+    // A tab that brings its document into view is remembered for a release on that canvas (`drop`); the source's own
+    // tab counts too, so that it replaces a tab passed before. The tab of a canvas already on screen (a stacked pane's
+    // strip lies in the path of a drag between the panes) only forgets an earlier tab: the drag goes straight onto a
+    // visible canvas. Hovering the remembered tab again keeps it, its canvas being on screen since the first frame.
     if get(ctx).is_some() {
-        ctx.data_mut(|d| d.insert_temp(via_tab_key(), view.doc));
+        let remembered = ctx.data(|d| d.get_temp::<DocId>(via_tab_key())) == Some(view.doc);
+        let shown = crate::canvas::document_windows::host_of(app, view).is_some();
+        ctx.data_mut(|d| {
+            if !shown {
+                d.insert_temp(via_tab_key(), view.doc);
+            } else if !remembered {
+                d.remove::<DocId>(via_tab_key());
+            }
+        });
     }
     // The tab's own view: a document with two tabs (New Window for Document) shows the hovered one (#16893).
     if crate::canvas::document_windows::active_key(app) != Some(view) {
