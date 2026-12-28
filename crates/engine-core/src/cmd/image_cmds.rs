@@ -1369,11 +1369,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         return Err(EngineError::Other("nothing to crop: pass x/y/width/height or make a selection".into()));
     }
     s.set_sampler_map(target.sampler_map(r));
-    let extension = if keep_background && s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb) {
-        [1.0; 4]
-    } else {
-        crop_extension(s)
-    };
+    let extension = if keep_background && s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb) { [1.0; 4] } else { crop_extension(s) };
     // Only the Crop tool's frame (an explicit rectangle) resizes a canvas-sized artboard; a
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
