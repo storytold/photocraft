@@ -5896,9 +5896,9 @@ fn oil_paint_outside_the_commands_ranges_is_clamped_on_import_and_refused_on_exp
         ("microBrush", D::Double(10.5), "bristleDetail", 10.0),
         ("specularity", D::Double(-0.5), "shine", 0.0),
         ("specularity", D::Double(10.5), "shine", 10.0),
-        ("LghD", D::Integer(500), "angle", 180.0),
-        ("LghD", D::Integer(-500), "angle", -180.0),
-        ("LghD", D::Integer(181), "angle", 180.0),
+        ("LghD", D::Integer(500), "angle", 360.0),
+        ("LghD", D::Integer(-500), "angle", -360.0),
+        ("LghD", D::Integer(361), "angle", 360.0),
     ] {
         let (id, p) = mapped(newer("oilPaint", desc("null").with(key, v.clone())));
         assert_eq!((id.as_str(), &p[param]), ("filter.stylize.oilPaint", &json!(want)), "{key:?} = {v:?}");
@@ -5930,8 +5930,8 @@ fn oil_paint_outside_the_commands_ranges_is_clamped_on_import_and_refused_on_exp
         json!({"bristleDetail": 11}),
         json!({"shine": -0.5}),
         json!({"shine": 10.5}),
-        json!({"angle": 181}),
-        json!({"angle": -181}),
+        json!({"angle": 361}),
+        json!({"angle": -361}),
         json!({"angle": 1000}),
     ] {
         assert!(export_item("filter.stylize.oilPaint", &params, "S").is_none(), "{params} exported");
