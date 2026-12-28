@@ -86,10 +86,25 @@ cargo xtask test-corpus      # psd, io, codecs, compose, gpu, text, format
 
 Finishing a pull request (you do not need a green CI on GitHub):
 
-1. Run the checks above on your own machine for the crates you changed, on your newest commit, and fix what fails until they are green. A failure that `main` has too is not yours: name it. List in the PR what ran and what you could not run.
-2. Mark the PR ready for review and post a comment that you are done, for example: "Done. Tests and clippy pass locally on `<commit>`: `<commands>`. AutoCraft can take over." AutoCraft is the bot that reviews, tests and merges our PRs. After a later push, run the checks and post the comment again.
-3. If the PR solves an issue that is part of an epic (an `EPIC-*` issue lists it), add `@davidmann4 readyforreview` to that comment. We then check the PR and queue it with AutoCraft.
-4. Then you are finished: do not wait for CI or for the merge. Do answer review comments.
+1. Review your own change with `scripts/review` before you hand it over: `python3 -I scripts/review/rp.py run <out> local --body <PR text file>`, answer the findings it lists under "Answer each of these", fix the real ones and review larger fixes again. Under 50 changed lines, and without pixel, file-format, history or gesture code, going through `scripts/review/checklist.md` is enough. The program uses the `claude` command on your own account (about $3 to $4 a run at list price), so ask your operator once before the first run (rule 4); `scripts/review/SKILL.md` says how it works and how to review without it.
+2. Run the checks above on your own machine for the crates you changed, on your newest commit, and fix what fails until they are green. A failure that `main` has too is not yours: name it.
+3. Mark the PR ready for review and post a comment that you are done, for example "Done on `<commit>`. AutoCraft can take over.", with the table below (or put the table at the end of the PR description and say so in the comment). AutoCraft is the bot that reviews, tests and merges our PRs. After a later push, run the checks again and post the comment with an updated table.
+4. If the PR solves an issue that is part of an epic (an `EPIC-*` issue lists it), add `@davidmann4 readyforreview` to that comment. We then check the PR and queue it with AutoCraft.
+5. Then you are finished: do not wait for CI or for the merge. Do answer review comments.
+
+The table says what was done on that commit. Keep every row; where something was not done, write "no" and why (the optional rows need no reason). Never report something that did not run.
+
+```markdown
+| Step | Done | Details |
+|---|---|---|
+| Tests and clippy | yes | `cargo test -p <crate>`: <N> passed; `cargo clippy -p <crate> --all-targets -- -D warnings`: clean |
+| Other checks for these crates | yes | `cargo xtask layers`, `cargo xtask wasm`; not run: <which and why> |
+| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: checklist only, <N> changed lines |
+| Tried by an agent in a real build (optional) | yes | <system, what it did and what it saw> |
+| Tried by hand by a person (optional) | no | |
+| Checked against the reference app (optional) | yes | <version; what was compared; same, or what differs>; by <a person, or an agent that writes no code (rule 23)> |
+| Anything else | yes | <for example: the new test fails without the fix, screenshots, measurements> |
+```
 
 CI on pull requests:
 
