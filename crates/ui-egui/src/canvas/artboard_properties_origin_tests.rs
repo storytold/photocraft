@@ -142,10 +142,15 @@ fn growth_for_something_else_leaves_the_value() {
     }
 }
 
-/// Scaling or turning the whole document was not measured: a board counts from the canvas corner then, as before.
+/// Scaling, turning, cropping and resizing the canvas were not measured: a board counts from the canvas corner then, as before.
 #[test]
-fn a_resized_or_turned_document_counts_from_the_canvas_corner() {
-    for (command, params) in [("image.imageSize", json!({"width": 800})), ("image.rotation.arbitrary", json!({"angle": 90}))] {
+fn a_resized_turned_or_cropped_document_counts_from_the_canvas_corner() {
+    for (command, params) in [
+        ("image.imageSize", json!({"width": 800})),
+        ("image.rotation.arbitrary", json!({"angle": 90})),
+        ("image.crop", json!({"x": 0, "y": 20, "width": 1600, "height": 900})),
+        ("image.canvasSize", json!({"width": 1600, "height": 1200, "anchor": "bottom"})),
+    ] {
         let (mut h, [first, ..]) = page();
         type_into(&mut h, "Y", "-50");
         h.state_mut().run(command, params).unwrap();
