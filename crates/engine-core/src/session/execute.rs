@@ -122,6 +122,9 @@ impl Session {
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
+        if let Some(why) = commands::layer_style_background_refusal(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), why));
+        }
         // Both judge the target the command runs with, as `is_enabled_with` does (#10469).
         if let Err(why) = self.explicit_layer_enabled(spec, &run_params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
             return Err(EngineError::Disabled(id.to_string(), why));
@@ -366,6 +369,15 @@ impl Session {
         }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
+        }
+        // Resolve a named style receiver without changing the active layer; preserve Lock All on effects.
+        if commands::layer_style_rejects_background(spec.id) {
+            commands::layer_style_allowed_with(self, params)?;
+            if spec.id != "layer.layerStyle.blendingOptions" {
+                let target = commands::layer_param(self, params).map_err(|e| e.to_string())?;
+                crate::layer_style::check_not_lock_all(self, target).map_err(|e| e.to_string())?;
+            }
+            return Ok(());
         }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
@@ -637,6 +649,9 @@ impl Session {
         };
         let Some(d) = self.active_mut() else { return Ok(None) };
         if d.doc.layer(target).is_none() {
+            if commands::layer_style_rejects_background(spec.id) {
+                return Err(EngineError::UnknownLayer { id: target, known: commands::layer_listing(&d.doc) });
+            }
             return Ok(None);
         }
         let active = d.active_layer;
