@@ -14,7 +14,8 @@ impl AutomationError {
             Self::FileNotFound(_) => Code::FileNotFound,
             Self::CancelledWithPartial(_) => Code::Cancelled,
             Self::Import(IoError::Unsupported(_) | IoError::UnknownFormat(_)) => Code::InvalidParameters,
-            Self::BudgetExceeded(_) | Self::Import(IoError::PsdApprovalRequired { .. } | IoError::PsdImportBudget { .. } | IoError::OutOfMemory(_)) => {
+            Self::BudgetExceeded(_)
+            | Self::Import(IoError::PsdApprovalRequired { .. } | IoError::PsdImportBudget { .. } | IoError::OutOfMemory(_) | IoError::OverLimit(_)) => {
                 Code::BudgetExceeded
             }
             Self::ReportedApp { code, .. } => *code,

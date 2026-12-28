@@ -1,7 +1,7 @@
 use super::content_aware::channel_mask;
 use super::{
-    Document, EngineError, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, f32_or, json, pixel_layer, pixel_layer_id, to_rgba,
-    writable_surface,
+    Document, EngineError, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, f32_or, json, pixel_layer_id, to_rgba,
+    visible_pixel_layer, writable_surface,
 };
 
 // ------------------------------------------------------------------ Content-Aware Scale
@@ -30,10 +30,14 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
         pixel_layer_id(s, crate::commands::layer_param(s, p)?).map_err(EngineError::Other)?
     } else {
         crate::distort_cmds::one_layer_distort(s).map_err(EngineError::Other)?;
-        pixel_layer(s).map_err(EngineError::Other)?
+        visible_pixel_layer(s).map_err(EngineError::Other)?
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
+    // Only the shown pixels would be scaled, and they must stay one of the layer's variations.
+    if doc.layer(id).is_some_and(|l| l.generative.is_some()) {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
     let surf = doc.layer(id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(id))?;
     let region = match &doc.selection {
         Some(sel) => sel.content_bounds().intersect(&doc.bounds()),

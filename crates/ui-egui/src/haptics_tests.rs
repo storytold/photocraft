@@ -99,6 +99,8 @@ fn turning_a_transform_box_pulses_at_each_snapped_angle_only() {
 #[test]
 fn a_tool_flyout_pulses_as_it_opens() {
     let mut h = harness(Tool::PaintBucket);
+    // The clicks below open the flyout, not the pointer (#28430).
+    h.state_mut().run("prefs.set", json!({"path": "tools.showToolGroupsOnHoverInToolbar", "value": false})).unwrap();
     let at = h.query_all_by_label("Paint Bucket Tool").rfind(|node| node.rect().width() >= 16.0).expect("the tool's button").rect().center();
     h.event(Event::PointerMoved(at));
     h.run_steps(1);

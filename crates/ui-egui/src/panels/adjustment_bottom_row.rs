@@ -19,7 +19,7 @@ use crate::PhotocraftApp;
 const BASE: u64 = 1 << 38;
 
 /// What the row keeps for the adjustment layer the panel shows; started anew when another layer, document or a pass
-/// that showed no adjustment layer comes between.
+/// that showed no adjustment layer comes between, or the layer's adjustment changes kind.
 pub(crate) struct PreviousState {
     doc: DocId,
     layer: LayerId,
@@ -39,13 +39,40 @@ pub(crate) struct PreviousState {
     shown: Option<(u64, Arc<Document>)>,
 }
 
+/// The settings layer `layer` of document `doc` had when the panel started showing it, while that record is current;
+/// the Properties menu's Reset Photo Filters restores them (#25851).
+pub(crate) fn found(app: &PhotocraftApp, doc: DocId, layer: LayerId) -> Option<&Adjustment> {
+    app.adjust_previous.as_ref().filter(|p| p.doc == doc && p.layer == layer && p.hidden == app.properties_hidden).map(|p| &p.found)
+}
+
+/// After a successful Reset of a Posterize or Threshold layer from outside the row (the Properties menu): compares
+/// later edits with the settings the layer has now, as the row's Reset to defaults does, and keeps `found` so View
+/// previous state can still show the opening settings.
+pub(crate) fn reset_done(app: &mut PhotocraftApp, doc: DocId, id: LayerId) {
+    let now = app.session.active().filter(|s| s.doc.id == doc).and_then(|s| s.doc.layer(id)).and_then(|l| match &l.content {
+        LayerContent::Adjustment(now @ (Adjustment::Posterize { .. } | Adjustment::Threshold { .. })) => Some(now.clone()),
+        _ => None,
+    });
+    if let Some(now) = now
+        && let Some(p) = app.adjust_previous.as_mut().filter(|p| p.doc == doc && p.layer == id && p.hidden == app.properties_hidden)
+    {
+        p.reset_to = Some(now);
+        p.changed = false;
+    }
+}
+
+/// Whether `a` and `b` are one kind of adjustment: `layer.replaceAdjustment` changes a layer's kind and keeps its id.
+fn same_kind(a: &Adjustment, b: &Adjustment) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
 /// Follows the layer the panel shows and remembers the first change from its starting settings.
 fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
     let hidden = app.properties_hidden;
     let Some(st) = app.session.active() else { return false };
     let (doc, revision) = (st.doc.id, st.revision);
     let Some(LayerContent::Adjustment(adj)) = st.doc.layer(id).map(|l| &l.content) else { return false };
-    match app.adjust_previous.as_mut().filter(|p| p.doc == doc && p.layer == id && p.hidden == hidden) {
+    match app.adjust_previous.as_mut().filter(|p| p.doc == doc && p.layer == id && p.hidden == hidden && same_kind(&p.found, adj)) {
         Some(p) => {
             if p.seen != revision {
                 p.seen = revision;
@@ -172,7 +199,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     let mut doc = (*st.doc).clone();
     match doc.layer_mut(p.layer).map(|l| &mut l.content) {
-        Some(LayerContent::Adjustment(adj)) if *adj != p.found => *adj = p.found.clone(),
+        Some(LayerContent::Adjustment(adj)) if *adj != p.found && same_kind(adj, &p.found) => *adj = p.found.clone(),
         _ => return None,
     }
     // Duotone documents display through their inks.

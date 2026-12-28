@@ -42,14 +42,13 @@ struct Want {
     revision: u64,
     /// The preview's document, which holds the moving content.
     moving: Arc<Document>,
-    /// How the box reads its texels now ([`super::OpenPreview::bare`]): a composite that lays the layer's
-    /// opacity and fill on itself takes them without.
+    /// How the box reads its texels now ([`super::OpenPreview::bare`]): without the layer's style and the
+    /// adjustments over it under a composite that lays them on itself.
     bare: bool,
-    /// Whether a composite has read the box's texels ([`super::OpenPreview::styled`]): without the layer's opacity and
-    /// fill, which it, or the canvas tinting the texels, lays on once.
-    composited: bool,
     /// Whether the texels go back into the layer's place in the live document ([`super::preview::Flat::in_place`]).
     in_place: bool,
+    /// The layer View › Show Active Layer Only shows ([`super::preview::view_of`]).
+    view: Option<LayerId>,
 }
 
 impl Want {
@@ -61,8 +60,8 @@ impl Want {
             && Arc::ptr_eq(&self.live, &other.live)
             && Arc::ptr_eq(&self.moving, &other.moving)
             && self.bare == other.bare
-            && self.composited == other.composited
             && self.in_place == other.in_place
+            && self.view == other.view
     }
 }
 
@@ -196,7 +195,7 @@ fn wanted(app: &PhotocraftApp, max_side: usize) -> Option<Want> {
     if k < 2.0 || k <= density {
         return None;
     }
-    let in_place = super::has_uncovered_over(&st.doc, id);
+    let in_place = super::in_place::needed(&st.doc, id);
     Some(Want {
         id,
         scale: k,
@@ -205,8 +204,8 @@ fn wanted(app: &PhotocraftApp, max_side: usize) -> Option<Want> {
         revision: st.revision,
         moving: pv.doc.clone(),
         bare: pv.bare,
-        composited: pv.styled.is_some(),
         in_place,
+        view: super::preview::view_of(st),
     })
 }
 
@@ -243,10 +242,12 @@ fn render(want: &Want, max_side: usize, canceled: &dyn Fn() -> bool) -> Result<T
     let k = want.scale as i32;
     let a = want.area;
     let at = photocraft_geom::Rect::new(a.x0 * k, a.y0 * k, a.x1 * k, a.y1 * k);
-    // As the box reads its texels now: bare under a composite that lays the opacity and fill on itself, and still
-    // without them once that composite is gone, as the canvas tints the texels with them then.
-    let flat = super::preview::Flat::box_phase(want.bare, want.composited).in_place(want.in_place);
-    let ((image, uv), _) = super::preview::moving_preview_image(&scaled, want.id, None, at, max_side, flat, &[]);
+    // As the box reads its texels now: without the opacity and fill, which the composite or the canvas's tint lays on,
+    // and bare under a composite that lays the style on itself. Under View › Show Active Layer Only only the adjustments
+    // it draws reach them.
+    let flat = super::preview::Flat::box_phase(want.bare).in_place(want.in_place);
+    let how = super::preview::Texels { view: want.view, ..super::preview::Texels::flat(flat) };
+    let ((image, uv), _) = super::preview::moving_preview_image(&scaled, want.id, None, at, max_side, how, &[]);
     Ok((image, uv))
 }
 

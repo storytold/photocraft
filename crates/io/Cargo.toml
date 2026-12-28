@@ -24,6 +24,9 @@ pdf-editable = ["dep:kurbo"]
 photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
+# The dates a PDF/X file carries (pdf/pdfx.rs); web-time reads the clock in the browser too.
+chrono = { workspace = true }
+web-time = { workspace = true }
 photocraft-raster = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-compose = { workspace = true }

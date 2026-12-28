@@ -107,6 +107,9 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
     let mut row = Vec::new();
     row.try_reserve_exact(w * n).map_err(|_| Error::Allocation)?;
     let mut mean = Mean::default();
+    // The pixels that are at least half selected, each with full weight: the soft edge of a selection fades the
+    // colour and does not choose it (#30048).
+    let mut selected = Mean::default();
     for y in area.y0..area.y1 {
         check(ctl)?;
         surface.read_region_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
@@ -118,12 +121,15 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
             }
             if preserve_alpha {
                 mean.push_colour(p, k);
+                if k >= 0.5 {
+                    selected.push_colour(p, 1.);
+                }
             } else {
                 mean.push(p, k);
             }
         }
     }
-    let Some(avg) = mean.rgba() else { return Ok(surface.clone()) };
+    let Some(avg) = selected.rgba().or_else(|| mean.rgba()) else { return Ok(surface.clone()) };
     if avg.into_iter().any(|v| !v.is_finite()) {
         return Err(Error::NonFiniteSample);
     }
@@ -237,6 +243,10 @@ fn run_image_policy(src: &crate::image::Image, out: Rect, ctx: &crate::Ctx, pres
     };
     run().unwrap_or_else(|_| identity().unwrap_or_default())
 }
+
+#[cfg(test)]
+#[path = "average_feathered_selection_tests.rs"]
+mod average_feathered_selection_tests;
 
 #[cfg(test)]
 mod tests {

@@ -348,9 +348,8 @@ pub fn restore_coverage_threshold(target: &mut Surface, mix: &CoverageMix<'_>, p
     composite_coverage(target, mix, paint, blend, true, true, None)
 }
 
-/// [`restore_coverage`] in Dissolve mode for Indexed Color and Bitmap documents (#17839): each
-/// pixel is either left alone or replaced by its whole source pixel with probability
-/// `cov x opacity x selection`, never blended.
+/// [`restore_coverage`] in Dissolve mode (#17839): each pixel is either left alone or replaced by
+/// its whole source pixel with probability `cov x opacity x selection`, never blended.
 pub fn restore_coverage_dissolve(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, seed: u64) -> Rect {
     composite_coverage(target, mix, paint, BlendMode::Dissolve, true, false, Some(seed))
 }
@@ -446,7 +445,18 @@ fn composite_coverage(
 /// (after tips, dynamics and scattering place them) grown by the halo. Callers refuse an oversized
 /// stroke with this before the dense working copy is read (#8666).
 pub fn dab_stroke_area(stroke: &Stroke, halo: i32) -> u64 {
-    let ds = dabs(stroke);
+    dabs_area(stroke, &dabs(stroke), halo)
+}
+
+/// [`dab_stroke_area`] of the dabs [`apply_color_replacement`] paints, which leave the stroke's
+/// very end open.
+///
+/// [`apply_color_replacement`]: crate::replace::apply_color_replacement
+pub fn color_replacement_area(stroke: &Stroke) -> u64 {
+    dabs_area(stroke, &crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_color_replacement()), 0)
+}
+
+fn dabs_area(stroke: &Stroke, ds: &[crate::Dab], halo: i32) -> u64 {
     let ctx = crate::BrushContext::new(&stroke.brush);
     let b = ds.iter().fold(Rect::EMPTY, |r, d| r.union(&ctx.dab_rect(d, false)));
     if b.is_empty() {
