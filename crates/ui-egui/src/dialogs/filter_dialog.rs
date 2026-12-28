@@ -665,9 +665,6 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 p = p.decimals(GAUSSIAN_BLUR_RADIUS_DECIMALS);
             }
-            if command == "filter.distort.pinch" && p.key == "amount" {
-                p = p.access_key('A');
-            }
             p = feather_radius_row(command, p);
             if command == "image.rotation.arbitrary" && p.key == "angle" {
                 p = p.decimals(ARBITRARY_ANGLE_DECIMALS);
@@ -689,6 +686,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p
         })
+        .map(|p| if command == "filter.distort.pinch" && p.key == "amount" { p.access_key('A') } else { p })
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);

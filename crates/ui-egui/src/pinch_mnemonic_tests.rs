@@ -1,10 +1,11 @@
+#![cfg(not(target_os = "macos"))]
+
 use crate::{PhotocraftApp, filter_dialog};
 use egui::{Key, Modifiers, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 #[test]
-#[cfg(not(target_os = "macos"))]
 fn alt_a_targets_the_amount_number() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width":64,"height":64})).unwrap();
@@ -15,6 +16,12 @@ fn alt_a_targets_the_amount_number() {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h.run_steps(4);
+    h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    h.run_steps(2);
+    assert!(h.query_by_label("Reset").is_some());
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+    assert!(h.query_by_label("Cancel").is_some());
     h.key_press_modifiers(Modifiers::ALT, Key::A);
     h.run_steps(3);
     let amount = h.get_by_role_and_label(Role::SpinButton, "Amount");
