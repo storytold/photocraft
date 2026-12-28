@@ -208,7 +208,11 @@ pub fn import(name: &str, bytes: &[u8], sel: &Selection) -> Result<ImportResult,
     }
     let mut chosen_groups: Vec<&Group> = Vec::new();
     for want in &sel.groups {
-        let g = all_groups.iter().find(|g| g.prefix == *want).ok_or_else(|| IoError::Unsupported(format!("no channel group named {want}")))?;
+        let matches = || all_groups.iter().filter(|g| g.prefix == *want);
+        let g = matches()
+            .find(|g| info.get(g.part).is_some_and(|p| view_passes(&p.view)))
+            .or_else(|| matches().next())
+            .ok_or_else(|| IoError::Unsupported(format!("no channel group named {want}")))?;
         let part_view = info.get(g.part).and_then(|p| p.view.clone());
         if !view_passes(&part_view) {
             return Err(IoError::Unsupported(format!("the group {} is of the {:?} view, the filter is {}", want, part_view, sel.view)));
@@ -249,7 +253,12 @@ pub fn import(name: &str, bytes: &[u8], sel: &Selection) -> Result<ImportResult,
     }
 
     if sel.precomp {
-        let layer = precomp_layer(bytes, &all_groups, &opts, &mut max, &mut warnings)?;
+        let mut selected = all_groups;
+        let omitted = select_precomp_view(&mut selected, &sel.view, |part| info.get(part).and_then(|p| p.view.as_deref()));
+        if omitted > 0 && sel.view.eq_ignore_ascii_case("both") {
+            warnings.push(format!("beauty precomp uses one stereo view; {omitted} channel groups from other views were left out"));
+        }
+        let layer = precomp_layer(bytes, &selected, &opts, &mut max, &mut warnings)?;
         layers.push(layer);
     }
 
@@ -264,6 +273,21 @@ pub fn import(name: &str, bytes: &[u8], sel: &Selection) -> Result<ImportResult,
     // OpenEXR holds linear, scene-referred values: tag them linear sRGB, as File › Open does.
     doc.icc_profile = Some(Builtin::LinearSrgb.profile().to_bytes());
     Ok(ImportResult { document: doc, warnings, source_read_only: false, preview_only: false })
+}
+
+/// One beauty layer represents one view. Keep untagged channels shared between views.
+/// When both are requested, use the first named view contributing a required AOV.
+fn select_precomp_view<'a>(groups: &mut Vec<Group>, requested: &str, view: impl Fn(usize) -> Option<&'a str>) -> usize {
+    let chosen = if requested.eq_ignore_ascii_case("both") {
+        groups.iter().filter(|g| PRECOMP_REQUIRED.contains(&normalize(&g.prefix).as_str())).find_map(|g| view(g.part))
+    } else {
+        Some(requested)
+    };
+    let count = groups.len();
+    if let Some(chosen) = chosen {
+        groups.retain(|g| view(g.part).is_none_or(|v| v.eq_ignore_ascii_case(chosen)));
+    }
+    count - groups.len()
 }
 
 /// The groups a beauty precomp sums: the first group of each AOV in the light-path set, and how
@@ -355,6 +379,20 @@ mod precomp_tests {
 
     fn group(prefix: &str) -> Group {
         Group { prefix: prefix.into(), part: 0, channels: vec![format!("{prefix}.R"), format!("{prefix}.G"), format!("{prefix}.B")], alpha: None }
+    }
+
+    #[test]
+    fn stereo_selection_precedes_alias_detection() {
+        let left = group("emission");
+        let right = Group { part: 1, ..left.clone() };
+        for (requested, expected) in [("right", 1), ("LEFT", 0), ("both", 0)] {
+            let mut groups = vec![left.clone(), right.clone(), right.clone()];
+            let omitted = select_precomp_view(&mut groups, requested, |i| Some(["left", "right"][i]));
+            let (used, aliases) = precomp_groups(&groups);
+            assert_eq!(used[0].part, expected);
+            assert_eq!(aliases, expected);
+            assert_eq!(omitted, 2 - expected);
+        }
     }
 
     #[test]

@@ -606,10 +606,6 @@ impl Builder<'_> {
                         }
                         Some((w, h, d.to_rgba8()))
                     }
-                    Err(_) if max_pixels < MAX_PIXELS => {
-                        self.warn(OUT_OF_BUDGET);
-                        None
-                    }
                     Err(_) => {
                         self.warn("an embedded image that could not be decoded was left out");
                         None
@@ -799,6 +795,16 @@ mod tests {
         b.document(&d).unwrap();
         assert_eq!(b.doc.layers.len(), 1, "the image past the budget must not import");
         assert!(b.warnings.iter().any(|w| w.contains("pixel memory")), "{:?}", b.warnings);
+    }
+
+    #[test]
+    fn a_corrupt_image_with_room_reports_a_decode_failure() {
+        let d = affinity_document(vec![(8, 8, Pixels::Encoded(vec![1, 2, 3, 4]))]);
+        let mut b = Builder::new("budget", &d).unwrap();
+        b.pixel_budget = 1024;
+        b.document(&d).unwrap();
+        assert!(b.warnings.iter().any(|w| w.contains("could not be decoded")));
+        assert!(b.warnings.iter().all(|w| !w.contains("pixel memory")));
     }
 
     #[test]
