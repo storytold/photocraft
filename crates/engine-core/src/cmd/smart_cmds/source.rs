@@ -378,54 +378,62 @@ fn zero_transparent_pixels(surface: Surface) -> Surface {
     let mut out = if default_clear { Surface::new(fmt) } else { Surface::with_default(fmt, &dp) };
     let mut seen: std::collections::HashMap<*const photocraft_raster::Tile, Arc<photocraft_raster::Tile>> = std::collections::HashMap::new();
     let zero_coord = photocraft_geom::TileCoord::new(0, 0);
+    // A tile whose scratch copy cannot be read stays as it is (its failure state with it), and
+    // pruning would read it as zeros and could drop it.
+    let mut unreadable = false;
     for (&coord, tile) in surface.tiles() {
         let cleaned = seen
             .entry(Arc::as_ptr(tile))
             .or_insert_with(|| {
-                let src = tile.bytes();
+                let Ok(src) = tile.try_bytes() else {
+                    unreadable = true;
+                    return Arc::clone(tile);
+                };
+                if !src.chunks_exact(bpp).any(|px| !is_clear_zeroed(px, fmt.sample, bpp)) {
+                    return Arc::clone(tile);
+                }
                 let mut scratch = Surface::new(fmt);
                 {
                     let mut dst = scratch.tile_mut(zero_coord).bytes_mut();
-                    if dst.len() == src.len() {
-                        dst.copy_from_slice(&src);
-                        zero_clear_bytes(&mut dst, fmt.sample, bpp);
+                    if dst.len() != src.len() {
+                        return Arc::clone(tile);
                     }
+                    dst.copy_from_slice(&src);
+                    zero_clear_bytes(&mut dst, fmt.sample, bpp);
                 }
                 scratch.tile(zero_coord).cloned().unwrap_or_else(|| Arc::clone(tile))
             })
             .clone();
         out.put_tiles([(coord, cleaned)]);
     }
-    out.prune();
+    if !unreadable {
+        out.prune();
+    }
     out
 }
 
-fn zero_clear_bytes(bytes: &mut [u8], sample: SampleType, bpp: usize) {
+/// Whether the pixel `px` has zero alpha: the pixels [`zero_clear_bytes`] zeroes.
+fn is_clear(px: &[u8], sample: SampleType, bpp: usize) -> bool {
     match sample {
-        SampleType::U8 => {
-            let a = bpp - 1;
-            for px in bytes.chunks_exact_mut(bpp) {
-                if px[a] == 0 {
-                    px.fill(0);
-                }
-            }
-        }
-        SampleType::U16 => {
-            let a = bpp - 2;
-            for px in bytes.chunks_exact_mut(bpp) {
-                if px[a] == 0 && px[a + 1] == 0 {
-                    px.fill(0);
-                }
-            }
-        }
+        SampleType::U8 => px[bpp - 1] == 0,
+        SampleType::U16 => px[bpp - 2] == 0 && px[bpp - 1] == 0,
         SampleType::F32 => {
             let a = bpp - 4;
-            for px in bytes.chunks_exact_mut(bpp) {
-                let alpha = f32::from_ne_bytes([px[a], px[a + 1], px[a + 2], px[a + 3]]);
-                if alpha <= 0.0 || alpha.is_nan() {
-                    px.fill(0);
-                }
-            }
+            let alpha = f32::from_ne_bytes([px[a], px[a + 1], px[a + 2], px[a + 3]]);
+            alpha <= 0.0 || alpha.is_nan()
+        }
+    }
+}
+
+/// Whether `px` needs no zeroing: it is not clear, or all of its bytes are already zero.
+fn is_clear_zeroed(px: &[u8], sample: SampleType, bpp: usize) -> bool {
+    !is_clear(px, sample, bpp) || px.iter().all(|&b| b == 0)
+}
+
+fn zero_clear_bytes(bytes: &mut [u8], sample: SampleType, bpp: usize) {
+    for px in bytes.chunks_exact_mut(bpp) {
+        if is_clear(px, sample, bpp) {
+            px.fill(0);
         }
     }
 }
