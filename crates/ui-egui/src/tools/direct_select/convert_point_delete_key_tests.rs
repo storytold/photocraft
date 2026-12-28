@@ -65,13 +65,56 @@ fn delete_on_a_selected_anchor_removes_it_and_its_segments_not_the_layer() {
     }
 }
 
+/// #33113: with only a segment or nothing selected the key edits the targeted path, never the layer.
 #[test]
-fn without_a_selected_anchor_delete_keeps_its_usual_route() {
+fn without_a_selected_anchor_delete_edits_the_targeted_path_not_the_layer() {
     let mut app = app();
-    let before = path1(&app);
+    let names = layer_names(&app);
+    ctrl_click(&mut app, [200.0, 300.0]);
+    assert_eq!((app.ui.direct_selection.segment, app.ui.direct_selection.anchors.len()), (Some([0, 0]), 0), "the top edge");
     press(&mut app, egui::Key::Delete);
-    assert_eq!(path1(&app), before, "no anchor selected: the path stays");
-    assert_ne!(app.session.active().unwrap().history.undo_label(), Some("Delete Anchor Point"));
+    assert_eq!(layer_names(&app), names, "segment: every layer is still there");
+    let p = path1(&app);
+    assert_eq!((p.subpaths[0].closed, anchors(&p).len()), (false, 4), "only the segment goes");
+    assert!(app.session.undo());
+
+    // Converting an anchor selects it; Escape or a click on empty canvas clears that and keeps Path 1 targeted.
+    for by_click in [false, true] {
+        testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
+        testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "a second click on the anchor keeps it selected");
+        if by_click {
+            testing::click(&mut app, [550.0, 560.0], Modifiers::NONE);
+            assert_eq!(app.ui.direct_selection.anchors.len(), 0, "the click on empty canvas deselects");
+        } else {
+            press(&mut app, egui::Key::Escape);
+        }
+        press(&mut app, egui::Key::Delete);
+        let st = app.session.active().unwrap();
+        assert!(st.doc.paths.is_empty(), "by_click {by_click}: Path 1 is deleted");
+        assert_eq!(st.history.undo_label(), Some("Delete Path"), "by_click {by_click}");
+        assert_eq!(layer_names(&app), names, "by_click {by_click}: every layer is still there");
+        assert!(app.session.undo());
+        app.ui.selected_path = Some("Path 1".into());
+    }
+}
+
+/// #33113: the converted anchor is selected but the keyboard can be off the path overlay (after a click in a panel):
+/// the key still takes the anchor, not the layer.
+#[test]
+fn delete_without_the_keyboard_on_the_overlay_removes_the_converted_anchor() {
+    let mut app = app();
+    let names = layer_names(&app);
+    testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
+    app.ctx().memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    press(&mut app, egui::Key::Delete);
+    assert_eq!(layer_names(&app), names, "every layer is still there");
+    assert_eq!(anchors(&path1(&app)), vec![[300.0, 500.0], [100.0, 500.0], [100.0, 300.0]]);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Delete Anchor Point"));
 }
 
 #[test]

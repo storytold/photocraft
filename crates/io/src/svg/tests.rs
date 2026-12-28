@@ -349,7 +349,7 @@ fn text_without_any_font_is_reported_not_silently_dropped() {
     assert!(r.document.layers.is_empty());
     assert!(r.warnings.iter().any(|w| w.contains("font")), "{:?}", r.warnings);
     let (parsed, _) = parse_bounded_inner_with(svg, MAX_RASTER_PIXELS, no_fonts).unwrap();
-    let error = import_parsed_with_limits("t", parsed, MAX_GROUP_DEPTH, None, false, MAX_PIXEL_BYTES, OmissionPolicy::Reject).unwrap_err();
+    let error = import_parsed_with_limits("t", parsed, MAX_GROUP_DEPTH, None, false, MAX_PIXEL_BYTES, Policy::REJECT).unwrap_err();
     assert!(error.to_string().contains("incomplete smart object contents"));
     // A drawing without text never loads or misses fonts.
     let parsed =
@@ -491,6 +491,19 @@ fn percent_encoded_svg_child_text_renders_without_outer_text() {
     })
     .unwrap();
     assert_eq!(ink, [true, true], "glyph ink through ordinary import and bounded rendering");
+}
+
+/// `--no-system-fonts` draws SVG text in the bundled fonts, also in a build without the craft
+/// fonts, whatever family the file names (#27729).
+#[test]
+fn svg_text_is_drawn_with_the_installed_fonts_off() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><text x="5" y="32" font-family="Not Installed, sans-serif" font-size="30">HI</text></svg>"#;
+    let imported = on_svg_stack(|| import_parsed("off.svg", parse_with(svg, || font_database(true))?, MAX_GROUP_DEPTH, None, false)).unwrap();
+    assert!(photocraft_compose::flatten(&imported.document).px.iter().any(|pixel| pixel[3] > 0.5), "{:?}", imported.warnings);
+    let db = font_database(true);
+    for family in [photocraft_text::fonts::DEFAULT_FAMILY, photocraft_text::fonts::MONO_FAMILY] {
+        assert!(db.faces().any(|face| face.families.iter().any(|(name, _)| name == family)), "{family}");
+    }
 }
 
 #[test]
@@ -796,7 +809,7 @@ fn strict_conversion_rejects_missing_pixels_but_preserves_shapes_without_caches(
     let parse_strict = |svg: &str| {
         let parsed = parse_bounded(svg.as_bytes(), MAX_RASTER_PIXELS).unwrap();
         assert_eq!(omitted_image_count(parsed.image_usage), 0);
-        import_parsed_with_limits("budget", parsed, MAX_GROUP_DEPTH, None, false, 0, OmissionPolicy::Reject)
+        import_parsed_with_limits("budget", parsed, MAX_GROUP_DEPTH, None, false, 0, Policy::REJECT)
     };
     let error = parse_strict(&mixed).unwrap_err();
     assert!(error.to_string().contains("incomplete smart object contents"));

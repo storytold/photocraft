@@ -149,8 +149,7 @@ fn the_edges_round_as_measured() {
     assert_eq!(values(&h), [310.0, 288.0, 45.0, 31.0]);
 }
 
-/// The box frames what the mask shows; the values stay those of the whole layer, as measured on a layer whose mask
-/// hides its right half.
+/// The box and the values are those of the whole layer, as measured on a layer whose mask hides its right half.
 #[test]
 fn a_masked_layer_shows_the_bounds_of_all_its_pixels() {
     let mut h = harness(|app| {
@@ -164,8 +163,8 @@ fn a_masked_layer_shows_the_bounds_of_all_its_pixels() {
     assert_eq!(values(&h), before);
     open(&mut h);
     let framed = h.state().ui.transform.as_ref().unwrap().rect_array();
-    assert!(framed[2] < 300.0, "the box frames the shown half: {framed:?}");
-    edit(&mut h, |b| b.quad = [[100.0, 100.0], [225.0, 100.0], [225.0, 300.0], [100.0, 300.0]].map(|[x, y]| Point::new(x, y)));
+    assert_eq!(framed, [100.0, 100.0, 300.0, 250.0], "the box frames all of the layer's pixels, the hidden half too");
+    edit(&mut h, |b| b.quad = [[100.0, 100.0], [350.0, 100.0], [350.0, 300.0], [100.0, 300.0]].map(|[x, y]| Point::new(x, y)));
     assert_eq!(values(&h), [250.0, 200.0, 100.0, 100.0]);
     edit(&mut h, |b| {
         b.pivot = Point::new(225.0, 200.0);

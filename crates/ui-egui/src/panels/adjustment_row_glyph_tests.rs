@@ -40,30 +40,50 @@ fn every_new_adjustment_layer_row_shows_its_own_glyph() {
 }
 
 #[test]
+fn pattern_fill_menus_follow_the_active_document_mode() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let command = photocraft_engine::pattern_fill_cmds::CREATE;
+    for (mode, enabled) in [("rgb", true), ("bitmap", false), ("indexed", false), ("rgb", true)] {
+        let initial = if mode == "indexed" { "rgb" } else { mode };
+        app.run("file.new", json!({"width": 16, "height": 16, "mode": initial, "background": "white"})).unwrap();
+        if mode == "indexed" {
+            app.run("image.mode.indexedColor", json!({})).unwrap();
+        }
+        let tree = super::layers_tree::PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
+        let menu = tree.footer().adjustment_menu;
+        let pattern = menu.iter().find(|e| e.value().is_some_and(|id| id == command)).unwrap();
+        assert_eq!(pattern.is_enabled(), enabled, "Layers panel in {mode}");
+        assert_eq!(crate::menus::is_enabled(&app, command), enabled, "Layer menu in {mode}");
+    }
+}
+
+#[test]
 fn footer_menu_keeps_adjustments_and_fills_grouped_with_their_icons() {
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
     let app = PhotocraftApp::new(session, crate::Services::default());
     let tree = super::layers_tree::PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
     let footer = tree.footer();
-    // RAW Develop layers are made by command only until the RAW Develop window edits them (#1755): the footer offers the
-    // Adjustments panel's kinds.
+    // Every catalog kind's command, and Light (#6543), Clarity and Dehaze (#22746) and Grain (#1748), which the catalog doesn't have. RAW Develop
+    // layers are made by command only until the RAW Develop window edits them (#1755), so the footer leaves them out.
     let commands: Vec<_> = photocraft_engine::command_specs()
         .iter()
         .filter_map(|spec| spec.id.strip_prefix("layer.newAdjustmentLayer."))
         .filter(|key| *key != "rawDevelop")
         .collect();
-    assert_eq!(commands.len(), AdjustmentKind::ALL.len() + 1, "shared adjustment kinds plus Grain");
+    assert_eq!(commands.len(), AdjustmentKind::ALL.len() + 3, "shared adjustment kinds plus Light, Clarity and Dehaze and Grain");
     let (adjustments, rest) = footer.adjustment_menu.split_at(commands.len());
     let (separator, fills) = rest.split_first().expect("divider before the fills");
     for (entry, key) in adjustments.iter().zip(commands) {
-        let expected_icon = if key == "grain" {
-            IconId::new("grip")
-        } else {
-            AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key).expect("catalog kind for each command").icon()
+        let icon = match (AdjustmentKind::ALL.into_iter().find(|kind| kind.key() == key), key) {
+            (Some(kind), _) => kind.icon(),
+            (None, "light") => IconId::new(super::layers_tree::LIGHT_ICON),
+            (None, "clarityDehaze") => IconId::new(super::layers_tree::CLARITY_DEHAZE_ICON),
+            (None, "grain") => IconId::new("grip"),
+            (None, other) => panic!("{other} has no catalog kind"),
         };
         assert_eq!(entry.value().unwrap(), &format!("layer.newAdjustmentLayer.{key}"));
-        assert_eq!(entry.icon_spec(), Some(&IconSpec::svg(expected_icon)));
+        assert_eq!(entry.icon_spec(), Some(&IconSpec::svg(icon)));
     }
     assert!(separator.is_separator());
     // The divider between the two groups must be visible on the menu surface (#18699), not the faint default rule.

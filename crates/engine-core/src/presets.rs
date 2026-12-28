@@ -36,6 +36,10 @@ mod curves_preset_file_tests;
 #[path = "presets_pattern_selection_persist_tests.rs"]
 mod pattern_selection_persist_tests;
 #[cfg(test)]
+mod styles_apply_tests;
+#[cfg(test)]
+mod styles_history_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
@@ -149,8 +153,13 @@ pub struct PresetState {
     pub tool_presets: Vec<tools::ToolPreset>,
     /// Tool Presets › Sort by Tool is on: the list is in tool order, and new presets go to their sorted place.
     pub tool_presets_sorted: bool,
-    /// Tool Presets › Save Tool Presets…: the files saved there, oldest first; the panel menu lists them by name.
+    /// The sets `tool.presets.save` wrote outside the tool presets folder, oldest first; the panel menu lists them by
+    /// name while their file exists. A set saved into the folder is listed from there and is not kept here.
     pub tool_preset_sets: Vec<String>,
+    /// The user's tool presets folder, whose set files the panel menu lists too. The desktop app sets it at start; it
+    /// is not saved. `None` (headless, web) reads no folder; a set saved elsewhere is still dropped from the list once
+    /// its file is gone, except on the web.
+    pub tool_presets_folder: Option<std::path::PathBuf>,
     /// File › New: named snapshots, separate from the name of the document being created.
     pub documents: Vec<crate::document_preset_cmds::DocumentPreset>,
     /// File › New › Recent: the settings of documents recently created there, newest first.
@@ -188,6 +197,7 @@ impl Default for PresetState {
             tool_presets: tools::builtin(),
             tool_presets_sorted: false,
             tool_preset_sets: Vec::new(),
+            tool_presets_folder: None,
             documents: Vec::new(),
             recent_documents: Vec::new(),
             export_presets: Vec::new(),
@@ -211,6 +221,9 @@ struct Persisted {
     gradient: Option<gradients::GradientPreset>,
     #[serde(default)]
     styles: Option<Vec<Group<styles::StylePreset>>>,
+    /// The format of `styles`: [`styles::SAVED_VERSION`] when saved, absent in a library saved before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    styles_version: Option<u64>,
     #[serde(default)]
     shapes: Option<Vec<Group<shapes::ShapePreset>>>,
     #[serde(default)]
@@ -295,14 +308,16 @@ impl PresetState {
         fn keep<T: PartialEq + Clone>(set: &T, builtin: Option<&T>) -> Option<T> {
             (builtin != Some(set)).then(|| set.clone())
         }
+        let styles = keep(&self.styles, builtin.map(|b| &b.styles));
         let p = Persisted {
             gradients: keep(&self.gradients, builtin.map(|b| &b.gradients)),
             gradient: Some(self.gradient.clone()),
-            styles: keep(&self.styles, builtin.map(|b| &b.styles)),
+            styles: styles.clone(),
+            styles_version: styles.is_some().then_some(u64::from(styles::SAVED_VERSION)),
             shapes: keep(&self.shapes, builtin.map(|b| &b.shapes)),
             pattern_groups: keep(&self.pattern_groups, builtin.map(|b| &b.pattern_groups)),
             pattern: self.pattern.clone(),
-            tool_presets: keep(&self.tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(t)),
+            tool_presets: keep(&self.tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(tools::to_saved(&t))),
             tool_presets_sorted: Some(self.tool_presets_sorted),
             tool_preset_sets: Some(self.tool_preset_sets.clone()),
             documents: Some(json!(self.documents)),
@@ -368,10 +383,12 @@ impl PresetsExt for Session {
         fn take<T: serde::de::DeserializeOwned>(m: &mut serde_json::Map<String, Value>, key: &str) -> Option<T> {
             m.remove(key).filter(|v| !v.is_null()).and_then(|v| serde_json::from_value(v).ok())
         }
+        let styles_version: Option<u64> = take(&mut m, "styles_version");
         let p = Persisted {
             gradients: take(&mut m, "gradients"),
             gradient: take(&mut m, "gradient"),
-            styles: take(&mut m, "styles"),
+            styles: take(&mut m, "styles").map(|g| styles::upgrade_saved(g, styles_version)),
+            styles_version,
             shapes: take(&mut m, "shapes"),
             pattern_groups: take(&mut m, "pattern_groups"),
             pattern: take(&mut m, "pattern"),
@@ -639,6 +656,16 @@ pub(crate) fn unique_group(base: &str, taken: impl Fn(&str) -> bool) -> String {
 /// duplicates, but agents address presets by name).
 pub(crate) fn unique_name<T: Named>(groups: &[Group<T>], base: &str) -> String {
     unique_name_by(base, |n| find_loc(groups, n, None).is_some())
+}
+
+/// The name of the [`Group`] that holds a library's presets outside the groups (#32118). No command can name a group so:
+/// [`str_param`] takes an empty name for none.
+pub(crate) const OUTSIDE_GROUPS: &str = "";
+
+/// The groups of a library, and its presets outside them, which stand after the last group wherever they are stored.
+pub fn split_outside<T>(groups: &[Group<T>]) -> (Vec<&Group<T>>, Vec<&T>) {
+    let (outside, named): (Vec<_>, Vec<_>) = groups.iter().partition(|g| g.name == OUTSIDE_GROUPS);
+    (named, outside.into_iter().flat_map(|g| &g.items).collect())
 }
 
 /// Index of `group` (created at the end when missing), or the first group (created as
