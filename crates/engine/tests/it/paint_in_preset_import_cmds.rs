@@ -213,6 +213,10 @@ fn a_group_export_leaves_out_a_brush_with_an_erodible_dual_tip() {
     let out = s.execute("brush.presets.exportAbr", json!({"groups": [group]})).unwrap();
     let warnings = out["warnings"].as_array().unwrap();
     assert!(warnings.iter().any(|w| w.as_str().unwrap().contains(name.as_str())), "{warnings:?}");
+    // Asking for it by name, or as the current preset, is refused the same way.
+    assert!(s.execute("brush.presets.exportAbr", json!({"presets": [name]})).is_err());
+    s.tools.current_preset = Some(name.clone());
+    assert!(s.execute("brush.presets.exportAbr", json!({})).is_err());
 }
 
 /// An unknown or empty choice is an error, not a file that silently misses brushes.

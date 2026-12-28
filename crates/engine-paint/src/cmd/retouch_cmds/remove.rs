@@ -336,6 +336,9 @@ pub(super) fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     let id = plan.id;
     let new_layer = plan.new_layer;
     let smart = plan.smart;
+    // The strokes as planned from the brush at the start: the tip wears by what the job painted, not by
+    // the brush the session has when the job ends.
+    let painted: Vec<Stroke> = plan.strokes.iter().chain(&plan.subtracts).cloned().collect();
     crate::jobs::run(
         s,
         label,
@@ -350,30 +353,37 @@ pub(super) fn remove(s: &mut Session, p: &Value) -> Result<Value> {
             }
         },
         move |s, filled| {
-            let Some((out, hole)) = filled else { return Ok(json!({"changed": false})) };
-            let weights = fill_weights(&hole, out.rect, doc.selection.as_ref());
-            if new_layer {
-                let (damage, nid) = s.edit(HISTORY, |doc, active| {
-                    let r = fill_to_new_layer(doc, id, &out, weights)?;
-                    *active = Some(r.1);
-                    Ok(r)
-                })?;
-                s.hint_damage(damage);
-                // The caller runs this as a job, so the result is the only place the interface can
-                // learn what landed: `smartObject` says the new layer holds a Smart Object's edits
-                // and the smart object itself was left alone (#12555).
-                let edits = if smart {
-                    json!({ "damage": damage_json(damage), "layer": nid.0, "smartObject": true })
-                } else {
-                    json!({ "damage": damage_json(damage), "layer": nid.0 })
-                };
-                return Ok(edits);
-            }
-            let damage = s.edit(HISTORY, |doc, _| replace_weighted(doc, Target { id, all_layers: false }, &p, &out, weights))?;
-            s.hint_damage(damage);
-            Ok(json!({ "damage": damage_json(damage) }))
+            let applied = apply(s, filled, &doc, &p, id, new_layer, smart)?;
+            crate::brush_cmds::wear_tip_by_strokes(s, painted, 1.0);
+            Ok(applied)
         },
     )
+}
+
+/// Put the filled hole into the document.
+fn apply(s: &mut Session, filled: Option<(Region, Vec<bool>)>, doc: &Document, p: &Value, id: Option<LayerId>, new_layer: bool, smart: bool) -> Result<Value> {
+    let Some((out, hole)) = filled else { return Ok(json!({"changed": false})) };
+    let weights = fill_weights(&hole, out.rect, doc.selection.as_ref());
+    if new_layer {
+        let (damage, nid) = s.edit(HISTORY, |doc, active| {
+            let r = fill_to_new_layer(doc, id, &out, weights)?;
+            *active = Some(r.1);
+            Ok(r)
+        })?;
+        s.hint_damage(damage);
+        // The caller runs this as a job, so the result is the only place the interface can
+        // learn what landed: `smartObject` says the new layer holds a Smart Object's edits
+        // and the smart object itself was left alone (#12555).
+        let edits = if smart {
+            json!({ "damage": damage_json(damage), "layer": nid.0, "smartObject": true })
+        } else {
+            json!({ "damage": damage_json(damage), "layer": nid.0 })
+        };
+        return Ok(edits);
+    }
+    let damage = s.edit(HISTORY, |doc, _| replace_weighted(doc, Target { id, all_layers: false }, p, &out, weights))?;
+    s.hint_damage(damage);
+    Ok(json!({ "damage": damage_json(damage) }))
 }
 
 #[cfg(test)]

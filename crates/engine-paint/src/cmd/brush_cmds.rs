@@ -2461,10 +2461,17 @@ fn tip_command(cmd: &str) -> Option<bool> {
 
 /// After a stroke with the tool's own erodible tip, the tip is as worn as the stroke left it. The tip is
 /// tool state, so Undo of the stroke keeps the wear. A stroke that brings another tip wears nothing; the
-/// History Brush brings the tool's own. The strokes are resolved as the command painted them.
+/// History Brush brings the tool's own. The strokes are resolved as the command painted them. `paint.remove`
+/// runs as a job and wears its tip itself, from the strokes it planned (see [`wear_tip_by_strokes`]): the
+/// session's brush may have changed while the job ran.
 pub(crate) fn wear_tip(s: &mut Session, id: &str, p: &Value) {
-    let Some(tip) = s.tools.brush.tip.erodible().copied() else { return };
+    if s.tools.brush.tip.erodible().is_none() {
+        return;
+    }
     let Some(retouch) = tip_command(id) else { return };
+    if id == "paint.remove" {
+        return;
+    }
     let (strokes, zoom) = if retouch {
         let Ok(strokes) = crate::retouch_cmds::painted_strokes(s, p, id) else { return };
         (strokes, 1.0)
@@ -2477,6 +2484,13 @@ pub(crate) fn wear_tip(s: &mut Session, id: &str, p: &Value) {
         brush.smoothing.enabled &= has_smoothing(id);
         (vec![photocraft_paint::Stroke { brush, points }], num(p, "zoom").unwrap_or(1.0))
     };
+    wear_tip_by_strokes(s, strokes, zoom);
+}
+
+/// Wear the tool's erodible tip by `strokes` as they were painted. A stroke whose tip is not the tool's
+/// current one (another tip, or one sharpened or picked again since) wears nothing.
+pub(crate) fn wear_tip_by_strokes(s: &mut Session, strokes: Vec<photocraft_paint::Stroke>, zoom: f32) {
+    let Some(tip) = s.tools.brush.tip.erodible().copied() else { return };
     let mut worn = tip;
     for mut stroke in strokes {
         if stroke.brush.tip.erodible() != Some(&tip) {

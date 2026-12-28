@@ -281,8 +281,11 @@ fn export_abr(s: &mut Session, p: &Value) -> Result<Value> {
     let (mut written, mut left_out) = (false, false);
     for (i, asked, folder) in picked {
         let Some(mut preset) = s.tools.presets.get(i).cloned() else { continue };
-        // The Dual Brush tip counts too: the writer refuses it as well.
-        if !asked && (preset.brush.tip.erodible().is_some() || preset.brush.dual_brush.tip.erodible().is_some()) {
+        // The Dual Brush tip counts too, also while the Dual Brush is off: the writer only looks at it when it is on.
+        if preset.brush.tip.erodible().is_some() || preset.brush.dual_brush.tip.erodible().is_some() {
+            if asked {
+                return Err(bad(EXPORT_ABR, format!("brush preset {:?}: brushes with an erodible tip can't be saved in an .abr file yet", preset.name)));
+            }
             writer.leave_out_erodible(&preset);
             left_out = true;
             continue;

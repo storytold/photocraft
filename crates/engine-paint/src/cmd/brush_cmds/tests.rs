@@ -2345,3 +2345,26 @@ fn an_erodible_tip_wears_by_the_painted_strokes() {
     s.execute("paint.remove", json!({"strokes": [points, {"points": points, "subtract": true}]})).unwrap();
     assert!(single > 0.0 && wear(&s) > single, "{single} {}", wear(&s));
 }
+
+/// #28360: Remove wears the tip by the strokes it planned when it started, not by the brush the tool has when the
+/// background job ends.
+#[test]
+fn a_remove_job_wears_the_tip_by_the_strokes_it_planned() {
+    use crate::jobs::Started;
+    let setup = |s: &mut Session| {
+        s.execute("tools.setBrush", json!({"brush": {"size": 20, "tip": {"erodible": {"shape": "point", "softness": 1.0}}}})).unwrap();
+    };
+    let params = json!({"points": [[20, 30], [200, 30]]});
+    let mut expected = session(400, 60);
+    setup(&mut expected);
+    expected.execute("paint.remove", params.clone()).unwrap();
+    let mut s = session(400, 60);
+    setup(&mut s);
+    let Started::Job(job) = s.start("paint.remove", params).unwrap() else { panic!("paint.remove runs as a background job") };
+    // The tool's size changes while the job runs; its tip stays the same.
+    s.execute("tools.setBrush", json!({"brush": {"size": 60}})).unwrap();
+    s.wait_job(job).unwrap();
+    let wear = |s: &Session| s.tools.brush.tip.erodible().unwrap().wear;
+    assert!(wear(&expected) > 0.0);
+    assert_eq!(wear(&s), wear(&expected));
+}

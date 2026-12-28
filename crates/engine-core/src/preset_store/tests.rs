@@ -363,36 +363,132 @@ fn an_erodible_tip_survives_a_restart() {
     assert_eq!(user(&t)[0].brush.tip.erodible(), Some(&tip));
 }
 
-/// A build from before the erodible tip fails to read a whole group file with the tip inline and skips
-/// the group: the file keeps those presets apart, so the group's other presets stay readable there, and
-/// a reload puts each preset back where it was.
+fn erodible_tip() -> photocraft_paint::ErodibleTip {
+    photocraft_paint::ErodibleTip { shape: photocraft_paint::ErodibleShape::Flat, softness: 0.3, ..Default::default() }
+}
+
+fn worn(name: &str, group: &str) -> BrushPreset {
+    let mut p = sampled(name, group, tip8(2, 2, 1));
+    p.brush.tip = TipShape::Erodible(erodible_tip()).into();
+    p
+}
+
+/// A build from before the erodible tip reads a field it doesn't know as nothing, takes the group file for complete,
+/// rewrites it without the presets it does not hold and deletes the tips only they use. The erodible presets are in a
+/// file that build refuses to read, so it leaves them and their tips alone, and a reload puts each preset back where it
+/// was.
 #[test]
 fn an_erodible_preset_is_kept_apart_in_its_group_file() {
     let dir = TempDir::new("erodible-apart");
     let (mut s, _) = session(&dir);
-    let tip = photocraft_paint::ErodibleTip { shape: photocraft_paint::ErodibleShape::Flat, softness: 0.3, ..Default::default() };
-    let mut worn = sampled("Worn", "G", tip8(2, 2, 1));
-    worn.brush.tip = TipShape::Erodible(tip).into();
-    let mut worn_last = worn.clone();
-    worn_last.name = "Worn last".into();
-    let presets = vec![worn, sampled("Plain A", "G", tip8(3, 3, 2)), sampled("Plain B", "G", tip8(4, 4, 3)), worn_last];
+    let mut dual = worn("Worn", "G");
+    dual.brush.dual_brush.tip = TipShape::Sampled(tip8(5, 5, 9));
+    let worn_last = worn("Worn last", "G");
+    let presets = vec![dual, sampled("Plain A", "G", tip8(3, 3, 2)), sampled("Plain B", "G", tip8(4, 4, 3)), worn_last];
     Arc::make_mut(&mut *s.tools.presets).extend(presets);
     s.brush_presets_changed();
     s.sync_preset_store();
 
-    let file = DirBackend::new(&dir.0).list().unwrap().into_iter().map(|(n, _)| n).find(|n| n.ends_with(&format!(".{GROUP_EXT}"))).unwrap();
-    let saved: serde_json::Value = serde_json::from_slice(&DirBackend::new(&dir.0).read(&file, MAX_GROUP_BYTES).unwrap()).unwrap();
-    let names = |key: &str| saved[key].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert_eq!(names("presets"), ["Plain A", "Plain B"]);
-    assert!(!saved["presets"].to_string().contains("erodible"), "{}", saved["presets"]);
-    assert_eq!(saved["erodible"].as_array().unwrap().len(), 2);
+    let backend = DirBackend::new(&dir.0);
+    let main = group_file_name("G");
+    let apart = erodible_file_name(&main);
+    let files = dir.files();
+    assert!(files.contains(&main) && files.contains(&apart), "{files:?}");
+    let read = |name: &str| -> serde_json::Value { serde_json::from_slice(&backend.read(name, MAX_GROUP_BYTES).unwrap()).unwrap() };
+    let names = |v: &serde_json::Value, key: &str| v[key].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&read(&main), "presets"), ["Plain A", "Plain B"]);
+    assert!(!read(&main).to_string().contains("erodible"), "no erodible tip in the group file");
+    assert_eq!(read(&apart)["entries"].as_array().unwrap().len(), 2);
+    assert!(!read(&apart)["tips"].as_object().unwrap().is_empty(), "the tips of its other bitmaps are listed with it");
+    // The older build's group file reader refuses it, so it counts the file as one it couldn't read.
+    assert!(serde_json::from_slice::<GroupFile>(&backend.read(&apart, MAX_GROUP_BYTES).unwrap()).is_err());
 
     let (t, w) = session(&dir);
     assert!(w.is_empty(), "{w:?}");
     let loaded = user(&t);
     assert_eq!(loaded.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Worn", "Plain A", "Plain B", "Worn last"]);
-    assert_eq!(loaded[0].brush.tip.erodible(), Some(&tip));
-    assert_eq!(loaded[3].brush.tip.erodible(), Some(&tip));
+    assert_eq!(loaded[0].brush.tip.erodible(), Some(&erodible_tip()));
+    assert_eq!(loaded[3].brush.tip.erodible(), Some(&erodible_tip()));
+    assert!(loaded[0].brush.dual_brush.tip.bitmap_size().is_some(), "the erodible preset's other bitmap stays");
+}
+
+/// A build from before the erodible tip deletes the group file of a group with only erodible presets (it loads that
+/// file as an empty group) and sweeps nothing else; the group comes back from its erodible file, and when it is
+/// deleted, so is that file.
+#[test]
+fn a_group_of_only_erodible_presets_survives_an_older_build_and_goes_with_its_delete() {
+    let dir = TempDir::new("erodible-only");
+    let (mut s, _) = session(&dir);
+    let mut a = worn("Worn A", "Only");
+    a.brush.dual_brush.tip = TipShape::Sampled(tip8(5, 5, 9));
+    Arc::make_mut(&mut *s.tools.presets).extend([a, worn("Worn B", "Only")]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    drop(s);
+    let backend = DirBackend::new(&dir.0);
+    let main = group_file_name("Only");
+    let apart = erodible_file_name(&main);
+    assert!(dir.files().contains(&apart));
+    let tips_before: Vec<String> = dir.files().into_iter().filter(|f| f.starts_with("tips/")).collect();
+    assert!(!tips_before.is_empty());
+    backend.remove(&main).unwrap();
+
+    let (mut s, w) = session(&dir);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(user(&s).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Worn A", "Worn B"]);
+    assert!(user(&s)[0].brush.dual_brush.tip.bitmap_size().is_some());
+    // A change to another group writes nothing for this one and deletes none of its tips.
+    Arc::make_mut(&mut *s.tools.presets).push(sampled("Plain", "Other", tip8(3, 3, 2)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(dir.files().contains(&apart));
+    assert!(tips_before.iter().all(|t| dir.files().contains(t)), "{:?}", dir.files());
+    // Deleting the group takes its erodible file along: the group does not come back.
+    Arc::make_mut(&mut *s.tools.presets).retain(|p| p.group != "Only");
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(!dir.files().contains(&apart), "{:?}", dir.files());
+    let (t, _) = session(&dir);
+    assert_eq!(user(&t).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Plain"]);
+}
+
+/// The erodible file is the group's only while the group has an erodible preset.
+#[test]
+fn the_erodible_file_goes_when_the_group_has_no_erodible_preset_left() {
+    let dir = TempDir::new("erodible-left");
+    let (mut s, _) = session(&dir);
+    Arc::make_mut(&mut *s.tools.presets).extend([worn("Worn", "G"), sampled("Plain", "G", tip8(3, 3, 2))]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let apart = erodible_file_name(&group_file_name("G"));
+    assert!(dir.files().contains(&apart));
+    Arc::make_mut(&mut *s.tools.presets).retain(|p| p.name != "Worn");
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(!dir.files().contains(&apart), "{:?}", dir.files());
+    let (t, _) = session(&dir);
+    assert_eq!(user(&t).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Plain"]);
+}
+
+/// An erodible file that can't be read leaves its group as it is on disk, like an unreadable group file.
+#[test]
+fn an_unreadable_erodible_file_skips_its_group_and_is_never_rewritten() {
+    let dir = TempDir::new("erodible-bad");
+    let (mut s, _) = session(&dir);
+    Arc::make_mut(&mut *s.tools.presets).extend([worn("Worn", "G"), sampled("Plain", "G", tip8(3, 3, 2))]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    drop(s);
+    let backend = DirBackend::new(&dir.0);
+    let apart = erodible_file_name(&group_file_name("G"));
+    backend.write(&apart, b"{not json").unwrap();
+    let (mut t, w) = session(&dir);
+    assert!(w.iter().any(|w| w.contains("skipped")), "{w:?}");
+    assert!(user(&t).is_empty());
+    Arc::make_mut(&mut *t.tools.presets).push(sampled("New", "G", tip8(4, 4, 5)));
+    t.brush_presets_changed();
+    t.sync_preset_store();
+    assert_eq!(backend.read(&apart, MAX_GROUP_BYTES).unwrap(), b"{not json");
 }
 
 #[test]

@@ -235,14 +235,9 @@ pub fn queued_remove_brush(base: &BrushSettings, entry: &Value) -> BrushSettings
     brush
 }
 
-/// The strokes a retouching `cmd` painted with `p`, parsed as the command parses them: `paint.remove`
-/// can bring several (`strokes`, those that subtract included).
+/// The stroke a retouching `cmd` painted with `p`, parsed as the command parses it. `paint.remove` is not
+/// among them: it runs as a job and keeps the strokes it planned.
 pub(crate) fn painted_strokes(s: &Session, p: &Value, cmd: &str) -> Result<Vec<Stroke>> {
-    if cmd == "paint.remove" {
-        let (mut strokes, subtracts, _) = remove::parse_strokes(s, p)?;
-        strokes.extend(subtracts);
-        return Ok(strokes);
-    }
     Ok(vec![parse_brush_timed(s, p, cmd, dab::timed_points(cmd, &s.tools.brush))?.0])
 }
 

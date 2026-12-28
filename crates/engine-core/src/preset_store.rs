@@ -7,6 +7,11 @@
 //!   settings with every bitmap (sampled tip, Dual Brush tip, texture tile) replaced by a
 //!   reference to a tip file, plus each tip's size and the tip file of its small preview. A
 //!   preset in a nested folder of its group records the folder path (`folder`, #1851);
+//! - `<group>-<hash>.erodible.pcbrushes`: the group's presets with an erodible tip (#28360), each
+//!   with its position in the group, in a file of its own with another `format`. A build from
+//!   before that tip skips it with a warning and, for that, leaves it and every tip alone, where it
+//!   would load a field it doesn't know as a complete group, rewrite the file without those presets
+//!   and delete their tip files. A group that has only such presets may have no group file;
 //! - `tips/<hash>.pctip`: content-addressed bitmaps, deflated, stored at 8 bits per sample when
 //!   the tip came from 8-bit data and 16 bits otherwise. Renaming or re-grouping a preset only
 //!   rewrites a small JSON file; a tip no group references any more is deleted;
@@ -122,6 +127,11 @@ pub const MAX_GROUP_NAME_BYTES: usize = 4 * 255;
 pub const MAX_PRESETS_PER_GROUP: usize = 50_000;
 
 const GROUP_FORMAT: &str = "photocraft-brush-group";
+/// The format of the file that holds a group's erodible-tip presets (#28360), see [`ErodibleFile`].
+const ERODIBLE_FORMAT: &str = "photocraft-brush-group-erodible";
+/// What a group's erodible file's name has before [`GROUP_EXT`]: `<group file stem>.erodible.pcbrushes`. A group file
+/// name has no other `.` than the one before its extension, so the two never share a name.
+const ERODIBLE_SUFFIX: &str = ".erodible";
 
 /// Where the store's files live. File names are relative (`name.pcbrushes`, `tips/x.pctip`).
 pub trait PresetBackend: Send {
@@ -362,11 +372,25 @@ struct GroupFile {
     /// is kept as it is. Missing in older files, whose built-in group names load renamed.
     #[serde(default)]
     current_names: bool,
-    /// Presets with an erodible tip (#28360), kept apart from `presets`: a build from before that tip
-    /// fails to read a whole group file that holds one inline and skips the group, while it ignores
-    /// this field and still loads the group's other presets. Missing when the group has none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    erodible: Vec<StoredErodible>,
+}
+
+/// The presets of a group that have an erodible tip (#28360), in a file of their own next to the group file
+/// ([`erodible_file_name`]). A build from before that tip ignores a field it doesn't know, so it would load the
+/// rest of the group, take the file for complete, rewrite it without these presets and delete the tip files only
+/// they use. This file has no `presets` and another `format`: such a build skips it, with a warning, and for
+/// that reason leaves it and every tip alone.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ErodibleFile {
+    format: String,
+    version: u32,
+    /// The group's own name, as in its group file (that file may be missing: a build from before the tip deletes the
+    /// group file of a group that has only these presets).
+    group: String,
+    entries: Vec<StoredErodible>,
+    /// Tip hash → size and preview, for the tips these presets reference besides the erodible one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tips: BTreeMap<String, TipInfo>,
 }
 
 /// A preset with an erodible tip and where it stands among the group's presets.
@@ -506,6 +530,17 @@ pub fn group_file_name(group: &str) -> String {
     format!("{stem}-{}.{GROUP_EXT}", &h[..8])
 }
 
+/// The file that holds the erodible-tip presets of the group whose file is `group_file`.
+fn erodible_file_name(group_file: &str) -> String {
+    let stem = group_file.strip_suffix(&format!(".{GROUP_EXT}")).unwrap_or(group_file);
+    format!("{stem}{ERODIBLE_SUFFIX}.{GROUP_EXT}")
+}
+
+/// The group file an erodible file belongs to; `None` when `name` is a group file.
+fn erodible_file_group(name: &str) -> Option<String> {
+    Some(format!("{}.{GROUP_EXT}", name.strip_suffix(&format!("{ERODIBLE_SUFFIX}.{GROUP_EXT}"))?))
+}
+
 /// A preset bitmap as the settings hold it: embedded, or already a store reference.
 enum Bitmap<'a> {
     Full(&'a GrayTile),
@@ -593,6 +628,7 @@ struct Synced {
     presets: Vec<BrushPreset>,
     /// Tip files the group uses (full tips and previews).
     tips: Vec<String>,
+    /// The size of the group file and of its erodible file together.
     bytes: u64,
     /// Loaded from a file that lacks tip previews: rewrite it at the next sync.
     stale: bool,
@@ -837,7 +873,14 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         None
     };
     // Group files in index order, then the rest by name.
-    let mut group_files: Vec<(String, u64)> = files.iter().filter(|(n, _)| !n.contains('/') && n.ends_with(&format!(".{GROUP_EXT}"))).cloned().collect();
+    let top_level: Vec<&(String, u64)> = files.iter().filter(|(n, _)| !n.contains('/') && n.ends_with(&format!(".{GROUP_EXT}"))).collect();
+    // A group's erodible file by the name of its group file, which may be missing: then the group is its erodible presets.
+    let erodible_files: HashMap<String, (String, u64)> = top_level.iter().filter_map(|(n, sz)| Some((erodible_file_group(n)?, (n.clone(), *sz)))).collect();
+    let mut group_files: Vec<(String, u64)> = top_level.iter().filter(|(n, _)| erodible_file_group(n).is_none()).map(|&f| f.clone()).collect();
+    let on_disk: HashSet<String> = group_files.iter().map(|(n, _)| n.clone()).collect();
+    let mut orphans: Vec<&String> = erodible_files.keys().filter(|n| !on_disk.contains(*n)).collect();
+    orphans.sort();
+    group_files.extend(orphans.into_iter().map(|n| (n.clone(), 0)));
     group_files.sort_by(|a, b| a.0.cmp(&b.0));
     if let Some(ix) = &index {
         // First occurrence wins; a map, not a scan of the index per file.
@@ -855,11 +898,13 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         files.iter().filter_map(|(n, sz)| Some((n.strip_prefix(&format!("{TIPS_DIR}/"))?.strip_suffix(&format!(".{TIP_EXT}"))?.to_string(), *sz))).collect();
 
     // Parse the group files.
-    let mut parsed: Vec<(String, u64, GroupFile)> = Vec::new();
+    let mut parsed: Vec<(String, u64, GroupFile, ErodibleFile)> = Vec::new();
     let mut skipped = HashSet::new();
     let mut failed = false;
     for (name, size) in group_files {
-        let r = backend.read(&name, MAX_GROUP_BYTES).and_then(|b| serde_json::from_slice::<GroupFile>(&b).map_err(|e| e.to_string())).and_then(|g| {
+        let erodible_file = erodible_files.get(&name);
+        let companion = erodible_file.map_or("", |(n, _)| n.as_str());
+        let r = read_group(backend.as_ref(), &name, on_disk.contains(&name), erodible_file.map(|(n, _)| n.as_str())).and_then(|(g, e)| {
             if g.format != GROUP_FORMAT {
                 Err(format!("unknown format `{}`", g.format))
             } else if g.version != 1 {
@@ -867,14 +912,21 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
             } else if g.group.len() > MAX_GROUP_NAME_BYTES {
                 // Copied into every preset of the group.
                 Err(format!("group name of {} bytes (limit {MAX_GROUP_NAME_BYTES})", g.group.len()))
-            } else if g.presets.len() + g.erodible.len() > MAX_PRESETS_PER_GROUP {
-                Err(format!("{} presets (limit {MAX_PRESETS_PER_GROUP})", g.presets.len() + g.erodible.len()))
+            } else if g.presets.len() + e.entries.len() > MAX_PRESETS_PER_GROUP {
+                Err(format!("{} presets (limit {MAX_PRESETS_PER_GROUP})", g.presets.len() + e.entries.len()))
+            } else if erodible_file.is_some() && (e.format != ERODIBLE_FORMAT || e.version != 1) {
+                Err(format!("{companion}: unknown format `{}` or unsupported version {}", e.format, e.version))
+            } else if erodible_file.is_some() && e.group != g.group {
+                Err(format!("{companion} belongs to the group `{}`, not `{}`", e.group, g.group))
+            } else if !on_disk.contains(&name) && group_file_name(&g.group) != name {
+                // Only the erodible file is there: its group name has to lead to the group file it stands for.
+                Err(format!("{companion} belongs to the group `{}`, which has another file", g.group))
             } else {
-                Ok(g)
+                Ok((g, e))
             }
         });
         match r {
-            Ok(g) => parsed.push((name, size, g)),
+            Ok((g, e)) => parsed.push((name, size + erodible_file.map_or(0, |f| f.1), g, e)),
             Err(e) => {
                 failed = true;
                 warnings.push(format!("brush presets: {name} skipped: {e}"));
@@ -888,14 +940,14 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         let mut seen = HashSet::new();
         parsed
             .iter()
-            .flat_map(|(_, _, g)| g.presets.iter().chain(g.erodible.iter().map(|e| &e.preset)).flat_map(|p| p.tips.hashes()))
+            .flat_map(|(_, _, g, e)| g.presets.iter().chain(e.entries.iter().map(|e| &e.preset)).flat_map(|p| p.tips.hashes()))
             .filter(|h| seen.insert(h.as_str()))
             .cloned()
             .collect()
     };
     let mut info: HashMap<String, TipInfo> = HashMap::new();
-    for (_, _, g) in &parsed {
-        for (h, i) in &g.tips {
+    for (_, _, g, e) in &parsed {
+        for (h, i) in g.tips.iter().chain(&e.tips) {
             info.entry(h.clone()).or_insert_with(|| i.clone());
         }
     }
@@ -924,21 +976,22 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         pattern_cache: Mutex::new(None),
     };
     let mut presets = Vec::new();
-    for (file, size, g) in parsed {
+    for (file, size, g, e) in parsed {
         // A built-in group's old name in an older file loads into the renamed group (#17654); the
         // next sync writes it under the new name and removes the old file once that is saved.
         let group = if g.current_names { g.group.clone() } else { photocraft_paint::presets::current_group(&g.group).to_string() };
-        let mut items = Vec::with_capacity(g.presets.len() + g.erodible.len());
-        let mut erodible = Vec::with_capacity(g.erodible.len());
+        let mut items = Vec::with_capacity(g.presets.len() + e.entries.len());
+        let mut erodible = Vec::with_capacity(e.entries.len());
         let mut hashes = Vec::new();
         let mut missing = 0;
         let mut stale = false;
-        let stored = g.presets.into_iter().map(|sp| (None, sp)).chain(g.erodible.into_iter().map(|e| (Some(e.at), e.preset)));
+        let stored = g.presets.into_iter().map(|sp| (None, sp)).chain(e.entries.into_iter().map(|e| (Some(e.at), e.preset)));
         for (at, sp) in stored {
+            let known = if at.is_some() { &e.tips } else { &g.tips };
             match join_tips(sp.brush, &sp.tips, &tiles) {
                 Some(brush) => {
                     for h in sp.tips.hashes() {
-                        stale |= regenerated.contains(h) || !g.tips.contains_key(h);
+                        stale |= regenerated.contains(h) || !known.contains_key(h);
                         hashes.push(h.clone());
                         if let Some(i) = info.get(h).filter(|i| tip_sizes.contains_key(&i.preview)) {
                             hashes.push(i.preview.clone());
@@ -986,6 +1039,29 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     let order = index.as_ref().map(|i| i.order.clone()).unwrap_or_default();
     store.index = index;
     Opened { store, presets, hidden_builtins, order, warnings, actions, action_ids, patterns }
+}
+
+/// A group file and its erodible file (`erodible`, when the group has one) parsed. Without the group file
+/// (`exists` is false) the group is what the erodible file holds; without an erodible file that part is empty.
+fn read_group(backend: &dyn PresetBackend, name: &str, exists: bool, erodible: Option<&str>) -> Result<(GroupFile, ErodibleFile), String> {
+    let e = match erodible {
+        Some(file) => Some(
+            backend
+                .read(file, MAX_GROUP_BYTES)
+                .and_then(|b| serde_json::from_slice::<ErodibleFile>(&b).map_err(|e| e.to_string()))
+                .map_err(|e| format!("{file}: {e}"))?,
+        ),
+        None => None,
+    };
+    let g = if exists {
+        backend.read(name, MAX_GROUP_BYTES).and_then(|b| serde_json::from_slice::<GroupFile>(&b).map_err(|e| e.to_string()))?
+    } else {
+        let group = e.as_ref().map(|e| e.group.clone()).ok_or_else(|| format!("{name} is missing"))?;
+        GroupFile { format: GROUP_FORMAT.into(), version: 1, group, presets: Vec::new(), tips: BTreeMap::new(), current_names: true }
+    };
+    let e =
+        e.unwrap_or_else(|| ErodibleFile { format: ERODIBLE_FORMAT.into(), version: 1, group: g.group.clone(), entries: Vec::new(), tips: BTreeMap::new() });
+    Ok((g, e))
 }
 
 /// `actions.json`: a missing file is an empty list. Anything else unreadable is a warning.
@@ -1280,6 +1356,11 @@ impl PresetStore {
             }
         }
         for f in gone {
+            // Its erodible file first: left behind with the group file gone, it would bring the group back at the next start.
+            if let Err(e) = self.backend.remove(&erodible_file_name(&f)) {
+                self.warnings.push(format!("Couldn't delete brush presets file: {e}"));
+                continue;
+            }
             match self.backend.remove(&f) {
                 Ok(()) => {
                     drop(self.groups.remove(&f));
@@ -1478,7 +1559,10 @@ impl PresetStore {
         let mut infos = BTreeMap::new();
         let mut new_bytes = 0u64;
         let mut erodible = Vec::new();
+        let mut erodible_infos = BTreeMap::new();
         for (at, p) in items.iter_mut().enumerate() {
+            // A tip the build from before the erodible tip can't read marks the preset: it goes to the erodible file.
+            let apart = p.brush.tip.erodible().is_some();
             let mut refs: [Option<StoredTile>; 3] = [None, None, None];
             for (slot, bm) in refs.iter_mut().zip(bitmaps(&p.brush)) {
                 let tile = match bm {
@@ -1506,30 +1590,50 @@ impl PresetStore {
                 }
                 hashes.push(tile.key.clone());
                 hashes.push(ph.clone());
-                infos.insert(tile.key.clone(), TipInfo { width: tile.width, height: tile.height, preview: ph });
+                let info = TipInfo { width: tile.width, height: tile.height, preview: ph };
+                if apart { &mut erodible_infos } else { &mut infos }.insert(tile.key.clone(), info);
                 *slot = Some(tile);
             }
             let key = |r: &Option<StoredTile>| r.as_ref().map(|t| t.key.clone());
             let tips = TipRefs { tip: key(&refs[0]), dual_tip: key(&refs[1]), texture: key(&refs[2]) };
             let preset =
                 StoredPreset { name: p.name.clone(), brush: settings_only(&mut p.brush), tips, folder: p.folder.clone(), captures: p.captures.clone() };
-            // A group file an older build can read keeps its other presets in `presets`.
-            if preset.brush.tip.erodible().is_some() {
+            if apart {
                 erodible.push(StoredErodible { at, preset });
             } else {
                 stored.push(preset);
             }
             tiles.push(refs);
         }
-        let gf = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true, erodible };
+        let gf = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true };
         let bytes = serde_json::to_vec(&gf).map_err(|e| WriteError::permanent(e.to_string()))?;
-        if bytes.len() as u64 > MAX_GROUP_BYTES {
+        let erodible_bytes = if erodible.is_empty() {
+            None
+        } else {
+            let ef = ErodibleFile { format: ERODIBLE_FORMAT.into(), version: 1, group: group.to_string(), entries: erodible, tips: erodible_infos };
+            Some(serde_json::to_vec(&ef).map_err(|e| WriteError::permanent(e.to_string()))?)
+        };
+        let erodible_len = erodible_bytes.as_ref().map_or(0, |b| b.len() as u64);
+        if bytes.len() as u64 > MAX_GROUP_BYTES || erodible_len > MAX_GROUP_BYTES {
             return Err(WriteError::permanent(format!("the group is too large to save ({} MB limit)", MAX_GROUP_BYTES >> 20)));
         }
-        if others + new_bytes + bytes.len() as u64 > MAX_STORE_BYTES {
+        if others + new_bytes + bytes.len() as u64 + erodible_len > MAX_STORE_BYTES {
             return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20).into());
         }
-        self.backend.write(file, &bytes)?;
+        // The erodible file first: a failure between the two leaves the group file as it was, and the retry writes both.
+        let erodible_name = erodible_file_name(file);
+        // Without one it goes, also a stray one that an earlier write of this group left behind when its group file failed.
+        match &erodible_bytes {
+            Some(b) => self.backend.write(&erodible_name, b)?,
+            None => self.backend.remove(&erodible_name)?,
+        }
+        if let Err(e) = self.backend.write(file, &bytes) {
+            // A group that is not in the store yet has nothing that would delete the erodible file later.
+            if !self.groups.contains_key(file) && erodible_bytes.is_some() {
+                let _ = self.backend.remove(&erodible_name);
+            }
+            return Err(e.into());
+        }
         for (p, refs) in items.iter_mut().zip(tiles) {
             set_stored(&mut p.brush, refs);
         }
@@ -1537,7 +1641,7 @@ impl PresetStore {
         for h in &hashes {
             self.fresh_tips.remove(h);
         }
-        self.groups.insert(file.to_string(), Synced { presets, tips: hashes, bytes: bytes.len() as u64, stale: false });
+        self.groups.insert(file.to_string(), Synced { presets, tips: hashes, bytes: bytes.len() as u64 + erodible_len, stale: false });
         Ok(())
     }
 
