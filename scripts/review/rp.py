@@ -6,7 +6,8 @@
                                  --after: the review of the fixes: only what was written since round OUT1, and whether it settles that
                                  round's findings
   rp.py answer <out> <FILE|->    what was done with each finding, one line each: `<id> fixed|wrong|left <how, or why>`
-  rp.py ready  <out> [REV]       what is still missing before REV (default: the working tree) can be handed over: findings without an answer in
+  rp.py ready  <out> [REV]       what is still missing before REV (default for a local review: the working tree; REV is required after a
+                                 review of a numbered PR) can be handed over: findings without an answer in
                                  this round and those before it, and code written after the last review. Exit 1 when something is.
   rp.py check <out>              only the fixed rules, no model (needs a dossier: review.py prep, or a previous run)
   rp.py pack  <out>              only the evidence pack, <out>/pack.md, no model
@@ -128,6 +129,14 @@ class Src:
         self.head = self.meta["head"]
         self.cache = {}
         self.all, self.lock = None, threading.Lock()
+        self.libs_once = None
+
+    def libs(self):
+        """craft-libs for this run, looked for once: a fetch that failed is not tried again at each use."""
+        with self.lock:
+            if self.libs_once is None:
+                self.libs_once = Libs(self)
+        return self.libs_once
 
     def text(self, path, ref=None):
         ref = ref or self.head
@@ -179,14 +188,27 @@ class Libs:
         self.old, self.new = (self.rev(src.text("Cargo.toml", r)) for r in (src.meta["merge_base"], None))
         self.repo, self.ok = None, False
         for self.repo in self.places():
-            self.ok = bool(self.new) and self.git("cat-file", "-e", self.new + "^{commit}") is not None
+            self.ok = self.has(self.new)
             if self.ok:
-                return
-        self.repo = next(iter(self.places()), "")
-        if self.new and not self.ok and os.path.isdir(self.repo):
-            env = {k: v for k, v in os.environ.items() if k != "GIT_NO_LAZY_FETCH"}
-            subprocess.run(["git", "-C", self.repo, "fetch", "-q", "origin", self.new], env=env, capture_output=True, timeout=120)
-            self.ok = self.git("cat-file", "-e", self.new + "^{commit}") is not None
+                break
+        else:
+            self.repo = next(iter(self.places()), "")
+            if self.new and os.path.isdir(self.repo):
+                self.ok = self.pull(self.new)
+        # the old pin is needed too for the diff of a moved pin: a shallow clone may lack it
+        self.old_ok = not self.ok or not self.old or self.old == self.new or self.has(self.old) or self.pull(self.old)
+
+    def has(self, rev):
+        return bool(rev) and self.git("cat-file", "-e", rev + "^{commit}") is not None
+
+    def pull(self, rev):
+        """Fetch `rev` from the clone's origin; False when that fails or stalls (the review goes on without it)."""
+        env = {k: v for k, v in os.environ.items() if k != "GIT_NO_LAZY_FETCH"}
+        try:
+            subprocess.run(["git", "-C", self.repo, "fetch", "-q", "origin", rev], env=env, capture_output=True, timeout=120)
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+        return self.has(rev)
 
     @staticmethod
     def places():
@@ -214,8 +236,10 @@ class Libs:
         """The library's own change, one block per file, when the pin moves."""
         if not self.ok or not self.old or self.old == self.new:
             return []
-        base = (self.git("merge-base", self.old, self.new) or self.old).strip()
-        d = self.git("diff", "-U12", base, self.new, "--", "*.rs") or ""
+        # from the old pin itself: against the merge base a rollback to an ancestor would show nothing
+        d = self.git("diff", "-U12", self.old, self.new, "--", "*.rs") if self.old_ok else None
+        if d is None:
+            return [f"\n## The craft-libs diff of the moved pin is not available\n{self.old} to {self.new} could not be read in this clone"]
         parts = re.split(r"(?m)^(?=diff --git )", d)[1:]
         return ["\n" + x for x in sorted(parts, key=lambda x: is_test(x.split("\n", 1)[0].split(" b/")[-1]))]
 
@@ -249,17 +273,37 @@ def lib_code(libs, hits, most):
 def blank(text):
     """Rust source with comments, strings and chars blanked (same length), so braces and names can be read."""
     out, i, n = [], 0, len(text)
-    pat = re.compile(r'//[^\n]*|/\*.*?\*/|b?r(#*)".*?"\1|b?"(?:\\.|[^"\\])*"|b?\'(?:\\.[^\']*|[^\'\\])\'', re.S)
-    for m in pat.finditer(text):
+    pat = re.compile(r'//[^\n]*|/\*|b?r(#*)".*?"\1|b?"(?:\\.|[^"\\])*"|b?\'(?:\\.[^\']*|[^\'\\])\'', re.S)
+    while True:
+        m = pat.search(text, i)
+        if not m:
+            break
+        end = block_end(text, m.start()) if m.group(0) == "/*" else m.end()
         out.append(text[i:m.start()])
-        out.append(re.sub(r"[^\n]", " ", m.group(0)))
-        i = m.end()
+        out.append(re.sub(r"[^\n]", " ", text[m.start():end]))
+        i = end
     out.append(text[i:n])
     return "".join(out)
 
 
+def block_end(text, i):
+    """Where the block comment that starts at `i` ends: Rust block comments nest."""
+    depth, n = 0, len(text)
+    while i < n:
+        two = text[i:i + 2]
+        if two == "/*":
+            depth, i = depth + 1, i + 2
+        elif two == "*/":
+            depth, i = depth - 1, i + 2
+            if depth == 0:
+                return i
+        else:
+            i += 1
+    return n
+
+
 FN = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+|async\s+|unsafe\s+|extern\s+(?:\"C\"\s+)?)*fn\s+(\w+)", re.M)
-ITEM = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:(struct|enum|const|static|type|trait|macro_rules!)\s+(\w+))", re.M)
+ITEM = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:(struct|enum|const(?!\s+(?:fn|unsafe|async|extern)\b)|static|type|trait|macro_rules!)\s+(\w+))", re.M)
 
 
 def items(text):
@@ -298,7 +342,7 @@ def items(text):
 
 
 def hunks(diff):
-    """{path: {"add": set(new lines), "del": [(new line it precedes, text)]}} of a unified diff."""
+    """{path: {"add": set(new lines), "del": [(new line it precedes, text)]}} of a unified diff. Deleted files have no entry."""
     res, path, new = {}, None, 0
     for ln in diff.splitlines():
         if ln.startswith("+++ "):
@@ -306,7 +350,9 @@ def hunks(diff):
             if path:
                 res.setdefault(path, {"add": set(), "del": []})
         elif ln.startswith("@@"):
-            new = int(re.search(r"\+(\d+)", ln).group(1))
+            h = re.search(r"\+(\d+)(?:,(\d+))?", ln)
+            # a hunk with no new-side line gives the line after which the text was removed: the removal precedes the next one
+            new = int(h.group(1)) + (h.group(2) == "0")
         elif path and ln.startswith("+"):
             res[path]["add"].add(new)
             new += 1
@@ -336,15 +382,18 @@ class Change:
         ref = [m["merge_base"], src.head]
         self.files = [f["path"] for f in m["files"] if not f["generated"]]
         self.h = hunks(rv.run("git", "diff", "-U0", "--no-renames", *ref))
+        self.partly = []
+        self.gone = {}  # deleted Rust files: path -> old text
+        # deleted files have no hunk entry (`+++ /dev/null`); they are shown whole (Rust) or as a diff (the rest), so they are not lost
+        self.deleted = {f["path"] for f in m["files"] if not f["generated"] and f["add"] == "0" and not src.text(f["path"])}
+        for p in sorted(self.deleted):
+            if p.endswith(".rs"):
+                self.gone[p] = src.text(p, m["merge_base"])
         # changed, but not readable as a diff (a name git has to quote): never leave that out in silence
-        self.lost = [f["path"] for f in m["files"] if not f["generated"] and f["add"] + f["del"] not in ("--", "00") and f["path"] not in self.h]
+        self.lost = [f["path"] for f in m["files"] if not f["generated"] and f["add"] + f["del"] not in ("--", "00")
+                     and f["path"] not in self.h and f["path"] not in self.deleted]
         if self.lost and not self.h:
             sys.exit("no change could be read from `git diff`; check your git settings")
-        self.partly = []
-        self.gone = {}  # deleted files: path -> old text
-        for f in m["files"]:
-            if not f["generated"] and f["path"].endswith(".rs") and f["add"] == "0" and not src.text(f["path"]):
-                self.gone[f["path"]] = src.text(f["path"], m["merge_base"])
         if m.get("after"):
             self.since(m["after"])
         self.rs = [p for p in self.files if p.endswith(".rs") and self.h.get(p) and src.text(p)]
@@ -362,6 +411,13 @@ class Change:
         """Keep of the PR's own diff only what was written since the tree the last round reviewed (a merge of main in between
         brings lines that are not the PR's)."""
         new = hunks(rv.run("git", "diff", "-U0", "--no-renames", after["tree"], self.src.head))
+        # a Rust file the last round reviewed that a fix put back to the merge base has no change left in `self.h`: its removed lines
+        # are what was written since
+        reviewed = rv.run("git", "diff", "--name-only", "-z", "--no-renames", after["merge_base"], after["tree"], check=False).split("\0")
+        for p in reviewed:
+            if p.endswith(".rs") and p in new and p not in self.h and p not in rv.GENERATED:
+                self.h[p] = {"add": set(), "del": []}
+                self.files.append(p)
         for p in list(self.h):
             if p not in new:
                 del self.h[p]
@@ -371,8 +427,9 @@ class Change:
             self.h[p] = {"add": self.h[p]["add"] & new[p]["add"], "del": [(n, x) for n, x in new[p]["del"] if x in ours or x in base]}
             if not self.h[p]["add"] and not self.h[p]["del"]:
                 del self.h[p]
-        self.files = [p for p in self.files if p in self.h]
         self.gone = {p: x for p, x in self.gone.items() if self.src.text(p, after["tree"])}
+        self.deleted = {p for p in self.deleted if self.src.text(p, after["tree"])}
+        self.files = [p for p in self.files if p in self.h or p in self.deleted]
 
     def added(self, path):
         rows = self.src.lines(path)
@@ -561,7 +618,8 @@ def check(ch):
 
 # ---------------------------------------------------------------- evidence pack
 
-def excerpt(ch, path, a, z, mark=True, ref=None, limit=260):
+def excerpt(ch, path, a, z, mark=True, ref=None, limit=260, cut=None):
+    """`cut`: a list that gets (a, z) when lines of a long function are left out."""
     rows = ch.src.lines(path, ref)
     h = ch.h.get(path, {"add": set(), "del": []})
     dels = collections.defaultdict(list)
@@ -578,14 +636,17 @@ def excerpt(ch, path, a, z, mark=True, ref=None, limit=260):
             out.append(f"     -\t{t}")
         if keep is not None and i not in keep:
             gap = True
+            if cut is not None and (a, z) not in cut:
+                cut.append((a, z))
             continue
         if gap:
             out.append("       ...")
             gap = False
         out.append(f"{i:5}{'+' if mark and i in h['add'] else ' '}\t{rows[i - 1]}")
-    if mark:
-        for t in dels.get(z + 1, []):
-            out.append(f"     -\t{t}")
+    if mark:  # removals after the last line, also when the window reaches past the end of the file
+        for k in range(min(z, len(rows)) + 1, z + 2):
+            for t in dels.get(k, []):
+                out.append(f"     -\t{t}")
     return "\n".join(out)
 
 
@@ -616,28 +677,41 @@ class Budget:
 
 
 def past_findings(ch):
-    """Titles of confirmed findings on the same files in other PRs (findings.tsv), nearest file first."""
+    """Titles of confirmed findings on the same files in other PRs (findings.tsv): rows of the same path first, then, for a changed
+    file with no row of its own path, those of a file with the same name in the same crate; the newest PRs of each."""
     p = os.path.join(HERE, "findings.tsv")
     if not os.path.isfile(p):
         return []
     t = str(ch.src.meta["target"])
     top = int(t) if t.isdigit() else 10 ** 9  # earlier PRs only, so that a test on an old PR sees no later finding
-    names = {f.split("/")[-1] for f in ch.files if f.endswith(".rs")}
+    changed = {f for f in ch.files if f.endswith(".rs")}
+
+    def where(path):  # (crate folder, file name)
+        return "/".join(path.split("/")[:2]), path.split("/")[-1]
+
     rows = []
     with open(p, encoding="utf-8") as f:
         for ln in f:
             pr, path, title = ln.rstrip("\n").split("\t")
-            if int(pr) < top and path.split("/")[-1] in names:
-                rows.append(f"- {path.split('/')[-1]}: {title}")
-    return rows[-60:]
+            if int(pr) < top:
+                rows.append((int(pr), path, title))
+    own = {path for _, path, _ in rows} & changed
+    near = {where(f) for f in changed - own}
+    exact = sorted((r for r in rows if r[1] in changed), key=lambda r: -r[0])[:60]
+    other = sorted((r for r in rows if r[1] not in changed and where(r[1]) in near), key=lambda r: -r[0])[:60 - len(exact)]
+    return [f"- {path}: {title}" for _, path, title in exact + other]
 
 
 def pack(ch, rules, only=None):
     """`only`: the headings of the changed blocks this part holds (what did not fit into the part before)."""
     s, m, b = ch.src, ch.src.meta, Budget()
 
+    cuts = {}  # heading of a block -> what it leaves out
+
     def part(bs):
-        return [x for x in bs if only is None or heading(x) in only]
+        got = [x for x in bs if only is None or heading(x) in only]
+        b.partly += [cuts[heading(x)] for x in got if heading(x) in cuts]
+        return got
 
     b.add("pr", "The change in the author's words (claims to check)",
           [f"Title: {m['title']}\n\n{m['body'][:5000]}\n"] + [f"\nIssue #{i['number']}: {i['title']}\n{i['body'][:3500]}\n"
@@ -658,7 +732,10 @@ def pack(ch, rules, only=None):
                 else:
                     loose.append([max(1, n - 3), n + 3])
             for a, z in sorted(done + [tuple(x) for x in loose]):
-                out.append(f"\n## {p}:{a}-{z}\n{excerpt(ch, p, a, z)}")
+                cut = []
+                out.append(f"\n## {p}:{a}-{z}\n{excerpt(ch, p, a, z, cut=cut)}")
+                if cut:
+                    cuts[f"{p}:{a}-{z}"] = f"{p}:{a}-{z} (a long function: only the lines around each change)"
         return out
 
     b.add("changed", "Changed code, whole functions (+ added, - removed)", part(blocks(prod)))
@@ -670,14 +747,14 @@ def pack(ch, rules, only=None):
                for x in m["after"]["findings"]])
     docs = []
     for p in ch.files:
-        if p not in ch.rs and ch.h.get(p) and not p.endswith(".lock"):
+        if p not in ch.rs and p not in ch.gone and (ch.h.get(p) or p in ch.deleted) and not p.endswith(".lock"):
             d = rv.run("git", "diff", "-U2", m["merge_base"], s.head, "--", p)
             docs.append(f"\n## {p}\n" + d[:5000])
             if len(d) > 5000:
                 b.partly.append(f"{p} (after its first 5,000 characters)")
     b.add("docs", "Other changed files", docs)
 
-    b.add("libs", "craft-libs: what the moved pin brings in (part of this change)", [] if m.get("after") else Libs(s).diff())
+    b.add("libs", "craft-libs: what the moved pin brings in (part of this change)", [] if m.get("after") else s.libs().diff())
 
     # definitions of what the added lines call or name
     want = collections.Counter()
@@ -927,6 +1004,19 @@ this change alters, and then code from elsewhere that was searched for them. Do 
 """
 
 
+def reply_list(d, key):
+    """The list `key` of a reply, or None when the reply holds no JSON object or no such list."""
+    r = d.get("structured_output")
+    if r is None:
+        m = re.search(r"\{.*\}", str(d.get("result") or ""), re.S)
+        try:
+            r = json.loads(m.group(0)) if m else None
+        except ValueError:
+            r = None
+    rows = r.get(key) if isinstance(r, dict) else None
+    return rows if isinstance(rows, list) else None
+
+
 def ask(out, prompt, key, effort, model):
     """One call on the pack; the list `key` ("findings" or "results") of its answer, and what it cost."""
     cmd = [CLAUDE, "-p", "--system-prompt-file", os.path.join(out, "pack.md"), "--tools", "", "--setting-sources", "",
@@ -944,25 +1034,28 @@ def ask(out, prompt, key, effort, model):
         with open(kept, encoding="utf-8") as f:
             return tuple(json.load(f))
     for wait in (10, 40, 0):  # a busy or limited model answers a moment later
-        d, why = None, ""
+        d, why, rows = None, "", None
         try:
             p = subprocess.run(cmd, input=prompt + f"\n\nFill only `{key}`.", capture_output=True, text=True, encoding="utf-8", errors="replace",
                                cwd=out, timeout=1200)
             why = p.stderr[-400:] or p.stdout[-400:]
             d = json.loads(p.stdout)
+            if not isinstance(d, dict):
+                d = None
+                raise ValueError("the output is not a JSON object")
             why = str(d.get("result"))[:400]
         except (ValueError, subprocess.TimeoutExpired) as e:
             why = why or str(e)[:400]
         if d and not d.get("is_error"):
-            break
+            rows = reply_list(d, key)
+            if rows is not None:
+                break
+            why = f"the reply holds no `{key}` list: {why}"  # not kept: an empty answer made of nothing would read as a clean review
         if not wait:
             raise SystemExit(f"model call failed three times: {why}")
         time.sleep(wait)
-    r = d.get("structured_output")
-    if r is None:
-        r = json.loads(re.search(r"\{.*\}", d["result"], re.S).group(0))
     u = d.get("usage", {})
-    got = (r.get(key) or [], {"cost": d.get("total_cost_usd", 0), "write": u.get("cache_creation_input_tokens", 0),
+    got = (rows, {"cost": d.get("total_cost_usd", 0), "write": u.get("cache_creation_input_tokens", 0),
                               "read": u.get("cache_read_input_tokens", 0), "out": u.get("output_tokens", 0),
                               "sec": round(d.get("duration_ms", 0) / 1000)})
     os.makedirs(os.path.dirname(kept), exist_ok=True)
@@ -991,11 +1084,12 @@ def fetch(ch, needs, cap=70_000, seen=None):
     """The code the passes asked for; `seen` collects the requests already answered."""
     s, out, used, libs = ch.src, [], 0, None
     seen = set() if seen is None else seen
+    asked = set()  # in this call: a request that did not fit is not answered twice, and stays open for a later call
     for q in needs:
         q = q.strip().strip("`")
-        if q in seen:
+        if q in seen or q in asked:
             continue
-        seen.add(q)
+        asked.add(q)
         t = ""
         m = re.match(r"show\s+(\S+?)[\s:]+(\d+)\s*[-,]\s*(\d+)", q)
         if m:
@@ -1016,7 +1110,7 @@ def fetch(ch, needs, cap=70_000, seen=None):
         elif q.startswith("readers "):
             t = readers(ch, q[8:].strip().strip("\"'`"))
         if not t.strip():  # not in this repository: look in craft-libs at the pinned rev
-            libs = libs or Libs(s)
+            libs = s.libs()
             if m:
                 t = libs.show(m.group(1), int(m.group(2)), min(int(m.group(3)), int(m.group(2)) + 160))
             elif q.startswith("fn "):
@@ -1028,7 +1122,7 @@ def fetch(ch, needs, cap=70_000, seen=None):
                               libs.grep(re.escape(q.split(" ", 1)[-1].strip().strip("\"'`")))[:15])
         elif q.startswith(("grep ", "readers ")) and re.fullmatch(r"\W*(?:pub )?(?:struct |enum |trait |fn )?[A-Z]\w+(?:::\w+)?\W*", q.split(" ", 1)[1]):
             # used here, defined in the library: the definition decides more often than the uses
-            libs = libs or Libs(s)
+            libs = s.libs()
             names = re.findall(r"\b([A-Z]\w+)(?:::(\w+))?", q.split(" ", 1)[1])[0]
             pat = rf"\b(struct|enum|trait) {names[0]}\b" + (rf"|\bfn {names[1]}\b" if names[1] and names[1] != "new" else "")
             if not re.search(rf"\b(struct|enum|trait) {names[0]}\b", t):
@@ -1036,7 +1130,10 @@ def fetch(ch, needs, cap=70_000, seen=None):
         t = t or "(nothing found)"
         if used + len(t) > cap:
             out.append(f"\n## {q}\n(left out, size)")
+            if len(t) > cap:  # too large for any call: do not ask again
+                seen.add(q)
             continue
+        seen.add(q)
         used += len(t)
         out.append(f"\n## {q}\n{t}")
     return "".join(out)
@@ -1204,7 +1301,7 @@ def decide(ch, out, effort, model, found, cost, settle=True):
                                                     + (f"So far: {x['trace']}\n   " if k != "Close" and x.get("trace") else "") + x["reason"]
                                                     for i, x in enumerate(more, 1)) + "\n\n# Code\n" + far, "results", effort, model)
             for x in r:
-                for i in x["from"][:1]:
+                for i in x["from"]:
                     if 0 < i <= len(more):
                         more[i - 1].update({f: x[f] for f in ("verdict", "severity", "kind", "trace", "reason", "fix", "need") if f == "need" or x.get(f)})
     return res, found
@@ -1224,15 +1321,18 @@ def write_result(ch, out, rules, res, found, cost):
           f"list price ${total['cost']:.2f}.\n"]
     if data["unread"]:
         md.append("**Not reviewed, too large or not readable** (read these yourself, or split the change): " + ", ".join(data["unread"]) + "\n")
-    if not Libs(ch.src).ok:
+    libs = ch.src.libs()
+    if not libs.ok:
         md.append("**craft-libs was not found at the pinned commit**, so findings that depend on it are unproven (see `RP_CRAFT_LIBS` in SKILL.md).\n")
+    elif not libs.old_ok and not ch.src.meta.get("after"):
+        md.append("**The commit craft-libs was pinned to before this change is missing in the clone**, so the diff of the moved pin was not reviewed (see `RP_CRAFT_LIBS` in SKILL.md).\n")
     ask_for = [x for x in res if needs_answer(x)]
     if ask_for:
         md.append(f"**{len(ask_for)} findings need an answer** before the hand-over: `rp.py answer {out} -` with one line each, `<id> fixed <how>`, `<id> wrong "
                   "<the line that makes it impossible>` or `<id> left <why, as the PR body says it>`. Then `rp.py run <out2> local --after "
                   f"{out} --body FILE` reviews the fixes.\n")
     groups = [("Answer each of these", ask_for), ("True but trivial: chosen, at the very edge, or there before (take what costs a line)", [x for x in res if x["verdict"] == "confirmed" and x not in ask_for]),
-              ("Not proven (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open"]),
+              ("Not proven (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for]),
               ("Refuted (reopen one when its reason does not hold)", [x for x in res if x["verdict"] == "refuted"])]
     for name, rows in groups:
         md.append(f"\n## {name} ({len(rows)})\n")
@@ -1263,7 +1363,9 @@ def main():
         sys.exit(0 if answer(out, text) else 1)
     if a[0] == "ready":
         m = rv.load(out)
-        rev = a[2] if len(a) > 2 else "HEAD" if m.get("local") else m["head"]
+        if len(a) < 3 and not m.get("local"):  # the saved head is the reviewed one: it cannot show what was written after
+            sys.exit(f"{out} reviewed a pull request: name the revision to check, `rp.py ready {out} <REV>`")
+        rev = a[2] if len(a) > 2 else "HEAD"
         probs = ready(out, rev, rv.snapshot(out) if len(a) < 3 and m.get("local") else None)
         print("\n".join(probs) or "ready: every finding has an answer and nothing larger was written after the last review")
         sys.exit(1 if probs else 0)

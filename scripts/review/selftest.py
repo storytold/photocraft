@@ -44,21 +44,27 @@ def check(name, ok):
 
 
 check.bad = False
-A, T = "crates/a/src/lib.rs", "crates/a/tests/old.rs"
+A, T, K = "crates/a/src/lib.rs", "crates/a/tests/old.rs", "crates/a/src/keep.rs"
+KEEP = "pub fn keep() -> u32 {\n    7\n}\n"
 git("init", "-q", "-b", "main")
 put(A, "pub fn one() -> u32 {\n    1\n}\n\npub fn far() -> u32 {\n    2\n}\n")
 put(T, "#[test]\nfn gone_case() {\n    assert_eq!(1, 1);\n}\n")
+put(K, KEEP)
 git("add", "-A")
 git("commit", "-qm", "base")
 git("update-ref", "refs/remotes/origin/main", "HEAD")
 git("checkout", "-qb", "fix")
 put(A, "pub fn one() -> u32 {\n    let first_round = 10;\n    first_round\n}\n\npub fn far() -> u32 {\n    2\n}\n")
 put("crates/a/src/new.rs", "pub fn untracked() -> u32 {\n    let brand_new_file = 3;\n    brand_new_file\n}\n")
+put(K, "pub fn keep() -> u32 {\n    let round_one_keep = 8;\n    round_one_keep\n}\n")
 os.unlink(T)
 o1, o2 = os.path.join(d, "o1"), os.path.join(d, "o2")
 ch, pack = prep(o1)
 check("uncommitted and new files are in the pack", "first_round" in pack and "brand_new_file" in pack)
 check("a deleted test file is in the pack", "gone_case" in pack)
+check("a deleted file is not reported as unread", not ch.unread and not ch.partly and not ch.lost)
+check("a const fn is one item, with nested comments read", [(i[0], i[1], i[2], i[3]) for i in rp.items("pub const fn k() -> u32 {\n    /* a /* b */ } */\n    1\n}\n")] == [("k", "fn", 1, 4)])
+check("a removal is placed before the line that follows it", rp.hunks("--- a/x\n+++ b/x\n@@ -2,1 +1,0 @@\n-gone\n")["x"]["del"] == [(2, "gone")])
 check("the index is untouched", "new.rs" in git("status", "--porcelain", "-uall") and git("diff", "--cached", "--name-only") == "")
 res = [{"id": 1, "verdict": "confirmed", "kind": "behaviour", "path": A, "line": 2, "title": "one is wrong", "trigger": "t"},
        {"id": 2, "verdict": "open", "kind": "test", "path": A, "line": 2, "title": "weak test", "trigger": "t"},
@@ -93,12 +99,19 @@ git("checkout", "-q", "HEAD", "--", "crates")
 git("rm", "-qf", "--cached", "crates/a/src/moved.rs")
 os.unlink("crates/a/src/moved.rs")
 check("code after the review needs one", any("written after the last review" in p for p in rp.ready(o1, "HEAD")))
+put(K, KEEP)  # a fix that puts a reviewed file back
 ch, pack = prep(o2, o1)
 changed = pack[pack.index("# Changed code"):]
 check("--after shows only what is new", "second_round_1" in changed and "from_main_1" not in changed.split("\n# ")[0] and A not in ch.h)
+check("--after shows a reviewed file that was put back", "round_one_keep" in changed)
 check("--after carries the findings and answers", "one is wrong" in pack and "measured one" in pack)
 rv.write(o2, "result.json", json.dumps({"results": []}))
 check("ready after the second round", rp.ready(o2, "HEAD") == [])
+git("checkout", "-qf", "-b", "onlydel", "main")
+os.unlink(A)
+ch, pack = prep(os.path.join(d, "o4"))
+check("a change that only deletes files is read", "from_main_1" in pack and not ch.partly and not ch.lost)
+git("checkout", "-qf", "fix")
 git("remote", "add", "origin", "git@github.com:someone/photocraft.git")
 git("remote", "add", "upstream", "https://github.com/storytold/photocraft.git")
 del rv.remote.name

@@ -86,7 +86,7 @@ frame; mask unlinked or disabled, vector mask; empty layer; several selected.
 ## 10. Sibling paths of the fix
 - Who else writes or reads this value? `git grep` for the old function, the field, one sibling value.
 - Existing data: presets, prefs and files saved before the change still load and still work (26634).
-- After merging main: `git diff origin/main...HEAD` holds only our change. A merge that takes our side of a conflict
+- After merging main: `git diff <remote>/main...HEAD` holds only our change (`<remote>` is the one that points at storytold/photocraft: `upstream` in a fork's clone, where `origin` is the fork). A merge that takes our side of a conflict
   brings back what main fixed and drops its tests (27774, 27803).
 - **Hand-offs**: one part of the change writes a value, another reads it. Same unit, space, rounding, default and "nothing" value on both sides?
   The bots name these as "architecture"; each half looks right alone.

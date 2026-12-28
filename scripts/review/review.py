@@ -207,6 +207,7 @@ def prep(out, target, head_override, base_override=None, body=None, title=None):
             run("git", "cat-file", "-e", head_override)
         base_ref = main_ref()
         merged = subprocess.run(["git", "merge-base", "--is-ancestor", head, main_ref()]).returncode == 0
+        on_line = False  # the head itself is on main's first-parent line: its commits came in by rebase or fast-forward
         if merged:
             # already merged: diff against main as it was just before the merge commit that brought it in
             # (search main's first-parent line for its oldest commit that contains the head; also right for a PR that
@@ -220,8 +221,9 @@ def prep(out, target, head_override, base_override=None, body=None, title=None):
                 else:
                     hi = mid - 1
             base_ref = line[lo] + "^1"
+            on_line = line[lo] == head
         mb = base_override or merge_base(base_ref, head)
-        if mb == head:
+        if mb == head or (on_line and not base_override):
             # rebased or fast-forwarded onto main's first-parent line: the parent of the PR's first commit
             commits = json.loads(run("gh", "api", f"repos/{REPO}/pulls/{n}/commits?per_page=1"))
             if commits:
