@@ -104,6 +104,26 @@ fn all_controls_item() -> Descriptor {
 }
 
 #[test]
+fn a_different_camera_raw_id_survives_a_visibility_change_and_edit() {
+    // The synthetic descriptor above with the alternate ID reported in #34744.
+    let mut item = source_item();
+    set(&mut item, "filterID", Value::Integer(2874));
+    let mut filter = filter_from_item(&item);
+    assert_eq!(filter.command, COMMAND);
+    filter.visible = false;
+    let hidden = item_for_filter(&filter).unwrap();
+    let mut reopened = filter_from_item(&hidden);
+    assert!(!reopened.visible);
+    reopened.visible = true;
+    reopened.params["exposure"] = json!(0.5);
+    let edited = item_for_filter(&reopened).unwrap();
+    assert_eq!(edited.get("filterID"), item.get("filterID"));
+    let back = filter_from_item(&edited);
+    assert!(back.visible);
+    assert_eq!(back.params["exposure"], reopened.params["exposure"]);
+}
+
+#[test]
 fn all_observed_develop_controls_roundtrip_and_patch_only_the_edited_field() {
     let source = all_controls_item();
     let f = filter_from_item(&source);
