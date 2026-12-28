@@ -12,7 +12,7 @@ pub fn web_document(doc: &Document, p: &Value, st: &WebSettings) -> Result<(Docu
     tmp.add_document(doc.clone(), None);
     let mode = doc.mode;
     if mode != photocraft_color::ColorMode::Rgb {
-        tmp.execute("image.mode.rgb", json!({}))?;
+        crate::image_cmds::execute_mode(&mut tmp, "image.mode.rgb")?;
     }
     let (w0, h0) = (f64::from(doc.size.width), f64::from(doc.size.height));
     let pct = p.get("percent").and_then(Value::as_f64).filter(|v| *v > 0.0);

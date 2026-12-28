@@ -1,0 +1,67 @@
+//! Image > Mode in a Bitmap document: only Grayscale is enabled; RGB, CMYK, Lab and the depth entries are greyed (#30415).
+
+use super::*;
+
+fn bitmap() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "mode": "grayscale", "depth": 8, "background": "white"})).unwrap();
+    s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.mode, ColorMode::Bitmap);
+    s
+}
+
+const GREYED: [&str; 6] = ["image.mode.rgb", "image.mode.cmyk", "image.mode.lab", "image.mode.bits8", "image.mode.bits16", "image.mode.bits32"];
+
+#[test]
+fn bitmap_greys_everything_but_grayscale() {
+    let s = bitmap();
+    assert!(s.is_enabled("image.mode.grayscale"));
+    for id in GREYED {
+        assert!(!s.is_enabled(id), "{id} should be greyed");
+    }
+}
+
+#[test]
+fn a_greyed_entry_changes_nothing_and_adds_no_history_state() {
+    for id in GREYED {
+        let mut s = bitmap();
+        let past = s.active().unwrap().history.past_len();
+        let e = s.execute(id, json!({})).unwrap_err();
+        assert!(matches!(e, EngineError::Disabled(..)), "{id}: {e}");
+        let st = s.active().unwrap();
+        assert_eq!(st.history.past_len(), past, "{id}: no history state");
+        assert_eq!(st.doc.mode, ColorMode::Bitmap, "{id}: mode unchanged");
+        assert_eq!(st.doc.depth, SampleType::U8, "{id}: depth unchanged");
+    }
+}
+
+#[test]
+fn grayscale_still_leads_out_of_bitmap_and_back_to_rgb() {
+    let mut s = bitmap();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.mode, ColorMode::Grayscale);
+    assert!(s.is_enabled("image.mode.rgb"));
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.mode, ColorMode::Rgb);
+}
+
+/// Pins unchanged behaviour: other modes keep these entries enabled.
+#[test]
+fn rgb_and_gray_documents_keep_their_mode_entries() {
+    for mode in ["rgb", "grayscale"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": mode, "depth": 8, "background": "white"})).unwrap();
+        for id in GREYED {
+            assert!(s.is_enabled(id), "{mode}: {id}");
+        }
+    }
+}
+
+/// Conditional Mode Change still takes a Bitmap document to RGB, through Grayscale as the menu does.
+#[test]
+fn conditional_mode_change_takes_bitmap_to_rgb() {
+    let mut s = bitmap();
+    let r = s.execute("file.automate.conditionalModeChange", json!({"from": "bitmap", "to": "rgb"})).unwrap();
+    assert_eq!(r["changed"], json!(true), "{r}");
+    assert_eq!(s.active().unwrap().doc.mode, ColorMode::Rgb);
+}
