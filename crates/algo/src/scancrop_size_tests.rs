@@ -220,3 +220,60 @@ fn a_few_specks_together_beside_a_photo_are_dust() {
     let found = find(w, h, &px);
     assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0)], "{found:?}");
 }
+
+/// Nine specks in a grid, as many as the dots of the smallest print, still are dust beside a photo.
+#[test]
+fn a_grid_of_specks_beside_a_photo_is_dust() {
+    let (w, h) = (800, 600);
+    let mut px = scan(w, h, &[([100.0, 300.0], 200.0, 150.0, 0.0, 90.0)]);
+    for (x, y) in (0..3).flat_map(|y| (0..3).map(move |x| (205 + 3 * x, 297 + 3 * y))) {
+        px[y * w + x] = [0.0, 0.0, 0.0, 1.0];
+    }
+    let found = find(w, h, &px);
+    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0)], "{found:?}");
+}
+
+/// A light spot at the side of a photo makes the background between a line at the edge and the photo longer in its row,
+/// and the closing still joins them there.
+#[test]
+fn a_light_spot_in_the_photo_does_not_let_the_line_at_the_edge_in() {
+    let (w, h) = (800, 600);
+    let photo = ([109.0, 300.0], 200.0, 150.0, 0.0, 90.0);
+    let same = |f: &[FoundPhoto]| f.iter().map(|f| (f.center, f.width, f.height, f.angle)).collect::<Vec<_>>();
+    for gap in [8, 5] {
+        let photo = ([gap as f64 + 101.0, photo.0[1]], photo.1, photo.2, photo.3, photo.4);
+        let mut clean = scan(w, h, &[photo]);
+        let background = clean[0];
+        // The gap is `gap` cells; the spot is the photo's first pixel in row 300, and a deeper one in the rows around it.
+        for dy in 0..3 {
+            for dx in 0..gap - 5 {
+                clean[(300 + dy) * w + gap + 1 + dx] = background;
+            }
+        }
+        let mut px = clean.clone();
+        for y in 0..h {
+            px[y * w] = [0.1, 0.1, 0.1, 1.0];
+        }
+        assert_eq!(same(&find(w, h, &px)), same(&find(w, h, &clean)), "gap {gap}");
+    }
+}
+
+/// A light stripe in a photo that touches the corner of the scan leaves the dark strip before it in the photo.
+#[test]
+fn a_light_stripe_in_a_photo_at_the_edge_keeps_the_strip_before_it() {
+    let (w, h) = (800, 600);
+    let light = [230.0 / 255.0, 230.0 / 255.0, 230.0 / 255.0, 1.0];
+    let mut px = scan(w, h, &[([100.0, 75.0], 200.0, 150.0, 0.0, 90.0)]);
+    for y in 0..150 {
+        px[y * w + 4..y * w + 9].fill(light);
+    }
+    let found = find(w, h, &px);
+    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0)], "{found:?}");
+    // The same at the bottom edge, where the photo does not reach a corner.
+    let mut px = scan(w, h, &[([400.0, 525.0], 200.0, 150.0, 0.0, 90.0)]);
+    for y in h - 9..h - 4 {
+        px[y * w + 300..y * w + 500].fill(light);
+    }
+    let found = find(w, h, &px);
+    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0)], "{found:?}");
+}

@@ -132,14 +132,14 @@ fn edge_pixels(
     let on_edge = |&&(x, y): &&(usize, usize)| around(x, y, sw, sh).filter(|cell| cells.contains(cell)).count() < 9;
     let edge: Vec<(usize, usize)> = cells.iter().filter(on_edge).copied().collect();
     let pixels = || edge.iter().flat_map(|&(x, y)| (y * k..(y * k + k).min(h)).flat_map(move |v| (x * k..(x * k + k).min(w)).map(move |u| (u, v))));
-    // Noise makes a single pixel here and there, even a few close together; a print in dots has a field of them, at least
-    // three dots across and down, side by side.
+    // Noise makes a single pixel here and there, even a small group of them close together; a print in dots has a field
+    // of them side by side, at least 13 of them within 12 px.
     let single = |x: usize, y: usize| is_photo(x, y) && around(x, y, w, h).filter(|&(x, y)| is_photo(x, y)).count() <= 2;
     let printed = |x: usize, y: usize| {
-        (y.saturating_sub(8)..(y + 9).min(h))
-            .flat_map(|y| (x.saturating_sub(8)..(x + 9).min(w)).map(move |x| (x, y)))
+        (y.saturating_sub(12)..(y + 13).min(h))
+            .flat_map(|y| (x.saturating_sub(12)..(x + 13).min(w)).map(move |x| (x, y)))
             .filter(|&(x, y)| single(x, y))
-            .nth(6)
+            .nth(12)
             .is_some()
     };
     let mut points: Vec<(usize, usize)> = pixels().filter(|&(x, y)| is_photo(x, y) && (!single(x, y) || printed(x, y))).collect();
@@ -269,23 +269,28 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     };
     // The closing also joins such a line to a photo a little away from the edge, over the background between them, and the
     // line then goes on like the photo. It is no part of it: it is dark from the cell to the edge, no wider than the widest
-    // line, and has background (no more than the closing fills) and then more dark straight inwards. `at(d)` is the cell `d`
-    // cells inwards (`d` < 0: towards the edge); `out` cells lie between the cell and the edge, `room` beyond it.
-    let line_to = |out: usize, room: usize, at: &dyn Fn(i64) -> usize| {
+    // line, has background and then more dark straight inwards, and goes on along the edge, dark at the same depth, to both
+    // ends of it: a lid shadow does, a dark strip of a photo beside a light stripe in it does not. How long the background
+    // is does not matter, since a light spot in the photo's side makes it longer where the closing still fills it. `at(d)` is
+    // the cell `d` cells inwards (`d` < 0: towards the edge); `out` cells lie between the cell and the edge, `room` beyond it.
+    // `lane(j)` is the cell `j` cells along the edge at the same depth, with `ends` of them back and forward.
+    let line_to = |out: usize, room: usize, at: &dyn Fn(i64) -> usize, lane: &dyn Fn(i64) -> usize, ends: [usize; 2]| {
         let line = r as usize + 2;
         if out >= line || !(0..=out as i64).all(|d| dark[at(-d)]) {
             return false;
         }
         let run = (1..=room as i64).take_while(|&d| dark[at(d)]).take(line).count();
-        let gap = (1 + run as i64..=room as i64).take_while(|&d| !dark[at(d)]).take(line * 2).count();
-        out + 1 + run <= line && (1..=2 * r as usize).contains(&gap) && 1 + run + gap <= room
+        let gap = (1 + run as i64..=room as i64).take_while(|&d| !dark[at(d)]).count();
+        out + 1 + run <= line && gap > 0 && 1 + run + gap <= room && (1..=ends[0] as i64).all(|j| dark[lane(-j)]) && (1..=ends[1] as i64).all(|j| dark[lane(j)])
     };
     let edge_line = |x: usize, y: usize| {
         let (xi, yi, swi) = (x as i64, y as i64, sw as i64);
-        line_to(x, sw - 1 - x, &|d| (yi * swi + xi + d) as usize)
-            || line_to(sw - 1 - x, x, &|d| (yi * swi + xi - d) as usize)
-            || line_to(y, sh - 1 - y, &|d| ((yi + d) * swi + xi) as usize)
-            || line_to(sh - 1 - y, y, &|d| ((yi - d) * swi + xi) as usize)
+        let down = |j: i64| ((yi + j) * swi + xi) as usize;
+        let across = |j: i64| (yi * swi + xi + j) as usize;
+        line_to(x, sw - 1 - x, &|d| (yi * swi + xi + d) as usize, &down, [y, sh - 1 - y])
+            || line_to(sw - 1 - x, x, &|d| (yi * swi + xi - d) as usize, &down, [y, sh - 1 - y])
+            || line_to(y, sh - 1 - y, &|d| ((yi + d) * swi + xi) as usize, &across, [x, sw - 1 - x])
+            || line_to(sh - 1 - y, y, &|d| ((yi - d) * swi + xi) as usize, &across, [x, sw - 1 - x])
     };
     // Connected components (8-connected).
     let mut label = vec![u32::MAX; sw * sh];
