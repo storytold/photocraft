@@ -620,7 +620,8 @@ pub fn export(
                     // A known adapter refusing these parameters means it cannot express the step
                     // faithfully. Keep that error contract; only PhotoCraft-only command IDs use the
                     // library event as a portable representation.
-                    if has_photoshop_adapter(id) {
+                    // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317).
+                    if has_photoshop_adapter(id) && !super::steps_flame::refused_stays_native(id) {
                         let step_name = match params.get("layer") {
                             Some(Value::Number(n)) => format!("`{id}` with numeric layer {n}"),
                             _ => format!("`{id}`"),
