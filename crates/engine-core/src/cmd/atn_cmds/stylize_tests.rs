@@ -372,9 +372,14 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
         .collect();
     for single_state in [true, false] {
         for (depth, mode) in [(8, "rgb"), (16, "rgb"), (32, "rgb"), (8, "gray"), (8, "cmyk"), (16, "lab")] {
+            // #32466: Wind is refused in 16-bit and 32-bit RGB documents.
+            let wind_refused = mode == "rgb" && depth != 8;
             let mut imported = load_items(items.clone());
             imported.execute("actions.setHistory", json!({"singleState": single_state})).unwrap();
             imported.actions_mut().list.set_step(0, 10, false).unwrap();
+            if wind_refused {
+                imported.actions_mut().list.set_step(0, 2, false).unwrap();
+            }
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
             let steps = imported.actions().list.actions()[0].steps.clone();
             let mut direct = crate::session();
@@ -386,9 +391,9 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             let history = imported.active().unwrap().history.past_len();
             let result = imported.execute("actions.play", json!({"action":"A"})).unwrap();
             assert!(result.get("failed").is_none(), "{depth}/{mode}: {result}");
-            assert_eq!(result["ran"], 11);
+            assert_eq!(result["ran"], if wind_refused { 10 } else { 11 });
             for (index, ActionStep { command: id, params }) in steps.into_iter().enumerate() {
-                if index != 10 {
+                if index != 10 && !(wind_refused && index == 2) {
                     direct.execute(&id, params).unwrap();
                 }
             }

@@ -107,5 +107,21 @@ fn wind_keeps_allowed_modes_and_unmeasured_mask_channel_and_smart_filter_paths()
         s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
         assert!(s.is_enabled(WIND), "Quick Mask in {depth}-bit RGB");
         s.execute(WIND, json!({})).unwrap();
+
+        // A shown smart filter mask takes Wind, and Last Filter repeating it agrees.
+        let mut s = doc_session("rgb", depth);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 12, "height": 8})).unwrap();
+        s.execute(BOX_BLUR, json!({"radius": 2})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        s.execute("view.layerMask", json!({"mode": "gray", "mask": "filter"})).unwrap();
+        s.execute(WIND, json!({})).unwrap();
+        assert!(s.is_enabled(LAST_FILTER), "Last Filter on a filter mask in {depth}-bit RGB: {:?}", s.disabled_reason(LAST_FILTER));
+        s.execute(LAST_FILTER, json!({})).unwrap();
+
+        // With the mask view off, both would add a Wind smart filter, which is refused.
+        s.execute("view.layerMask", json!({"mode": "off", "mask": "filter"})).unwrap();
+        assert_refused(&mut s, WIND, &format!("{depth}-bit"));
+        assert_refused(&mut s, LAST_FILTER, &format!("{depth}-bit"));
     }
 }

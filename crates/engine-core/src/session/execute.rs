@@ -730,12 +730,17 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
 }
 
 /// Wind is not available in 16-bit or 32-bit RGB documents (#32466; Indexed Color and Bitmap are
-/// refused above). A targeted layer mask, alpha channel or Quick Mask is not measured in the
-/// reference application and keeps its previous behaviour.
+/// refused above). A targeted layer mask, smart filter mask, alpha channel or Quick Mask is not
+/// measured in the reference application and keeps its previous behaviour.
 fn wind_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     const WIND: &str = "filter.stylize.wind";
     let is_wind = id == WIND || (id == "filter.lastFilter" && crate::filters::last_filter(s).is_some_and(|(last, _)| last == WIND));
-    if !is_wind || channel_cmds::gray_target(params).is_some() {
+    if !is_wind {
+        return None;
+    }
+    // Last Filter runs as Wind, which takes a shown smart filter mask although Last Filter's own
+    // target does not: judge the target the run takes.
+    if channel_cmds::gray_target(&channel_cmds::inject_target(s, WIND, params.clone())).is_some() {
         return None;
     }
     let doc = &s.active()?.doc;
