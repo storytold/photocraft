@@ -81,6 +81,29 @@ pub(super) fn check_whole_layer(apply: impl Fn(&mut Session)) {
     }
 }
 
+/// Edit › Fade of a whole-layer step in a blend mode ignores the selection too: the same pixels
+/// as without one, flat areas included, and none of the step's own geometry left along a soft edge.
+pub(super) fn check_fade_whole_layer(apply: impl Fn(&mut Session)) {
+    let fade = json!({"mode": "multiply", "opacity": 100});
+    let mut whole = session(false);
+    apply(&mut whole);
+    let unfaded = pixels(&whole);
+    whole.execute("edit.fade", fade.clone()).unwrap();
+    assert!(pixels(&whole) != unfaded, "the Fade changes the whole-layer result");
+    for feather in [0, 8] {
+        let mut s = session(false);
+        select_left_half(&mut s, feather);
+        apply(&mut s);
+        s.execute("edit.fade", fade.clone()).unwrap();
+        assert!(pixels(&s) == pixels(&whole), "feather {feather}: Fade gives the same pixels as without a selection");
+    }
+}
+
+#[test]
+fn fade_in_a_blend_mode_after_the_wide_angle_filter_ignores_the_selection_too() {
+    check_fade_whole_layer(wide);
+}
+
 #[test]
 fn a_selected_background_still_becomes_layer_0_and_is_warped_whole() {
     let mut s = session(true);

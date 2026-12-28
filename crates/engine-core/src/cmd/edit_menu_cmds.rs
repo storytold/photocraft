@@ -81,8 +81,17 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     }
     let channel = channel.filter(|target| prev.is_none_or(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
     if let Some(target) = channel {
-        s.edit_state.fade =
-            Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
+        s.edit_state.fade = Some(FadeSource {
+            doc: st.doc.id,
+            revision: st.revision,
+            before,
+            before_doc,
+            target,
+            label,
+            op_state: current_state(st),
+            faded: None,
+            ignored_selection: false,
+        });
         return;
     }
     let Some(layer) = st.active_layer else { return };
@@ -95,7 +104,22 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
                 && !surf_eq(now.and_then(|l| l.mask.as_ref().map(|m| &m.surface)), was.and_then(|l| l.mask.as_ref().map(|m| &m.surface)))
         });
     let target = if mask { FadeTarget::Mask(layer) } else { FadeTarget::Pixels(layer) };
-    s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
+    // Lens Correction and Adaptive Wide Angle change the whole pixel layer, not just the selection;
+    // only a targeted set of colour channels still keeps them inside it (`lens_cmds::run_filter`).
+    let ignored_selection = matches!(target, FadeTarget::Pixels(_))
+        && matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE)
+        && crate::color_channels::target(s, params).is_ok_and(|colors| colors.is_none());
+    s.edit_state.fade = Some(FadeSource {
+        doc: st.doc.id,
+        revision: st.revision,
+        before,
+        before_doc,
+        target,
+        label,
+        op_state: current_state(st),
+        faded: None,
+        ignored_selection,
+    });
 }
 
 /// Hiding or showing another layer right after a fadeable step keeps Fade available, as in

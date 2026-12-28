@@ -112,6 +112,10 @@ pub struct FadeSource {
     /// The Fade applied to this step: its history id and the document revision right after it.
     /// Fading again right after it replaces it (#13804).
     pub faded: Option<(u64, u64)>,
+    /// The step changed the whole layer whatever was selected (Lens Correction and Adaptive Wide
+    /// Angle on a pixel layer, with no set of colour channels targeted): Fade then blends without
+    /// the selection's weight, which the step never had.
+    pub ignored_selection: bool,
 }
 
 /// What the faded command changed, and so what Fade blends back.
