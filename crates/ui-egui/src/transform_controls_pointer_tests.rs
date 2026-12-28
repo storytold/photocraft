@@ -698,7 +698,7 @@ fn a_snapped_distort_commits_one_undoable_transform() {
 /// 20.6 and 1040.4. Off, the box follows the pointer exactly.
 #[test]
 fn free_transform_of_a_shape_keeps_whole_pixels() {
-    for grid in [true, false] {
+    for (grid, stroked) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 1080, "height": 1080, "resolution": 72})).unwrap();
         app.run("prefs.set", json!({"path": "tools.snapVectorToolsAndTransformsToPixelGrid", "value": grid})).unwrap();
@@ -710,7 +710,11 @@ fn free_transform_of_a_shape_keeps_whole_pixels() {
         app.ui.views[0].clear_pending();
         app.ui.extras.snap = true;
         app.ui.view.show.smart_guides = true;
-        app.ui.tool = Tool::Rectangle;
+        crate::tool_memory::select(&mut app, Tool::Rectangle);
+        if !stroked {
+            let reply = crate::canvas::testing::control(&mut app, "ui.set", json!({"shapeStroke": null}));
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
         let m = Modifiers::NONE;
         press(&mut app, [40.0, 31.0], m);
         move_to(&mut app, [300.0, 700.0], m);
@@ -718,6 +722,15 @@ fn free_transform_of_a_shape_keeps_whole_pixels() {
         app.ui.tool = Tool::Move;
         let app_ctx = app.ctx().clone();
         crate::menus::invoke(&mut app, &app_ctx, "edit.freeTransform", json!({})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let path_bounds = |app: &PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let photocraft_doc::LayerContent::Shape(sh) = &st.doc.layer(layer).unwrap().content else { panic!("a shape layer") };
+            assert_eq!(sh.stroke.as_ref().map(|s| s.width), stroked.then_some(1.0));
+            sh.path.control_bounds().unwrap()
+        };
+        let original = path_bounds(&app);
+        let source = quad(&app);
         let whole = |q: [[f64; 2]; 4]| q.iter().flatten().all(|v| v.fract() == 0.0);
         // The left edge handle, grabbed 1.3 px inside, dropped away from any snap target.
         let q = quad(&app);
@@ -734,12 +747,22 @@ fn free_transform_of_a_shape_keeps_whole_pixels() {
         let q = quad(&app);
         assert_eq!(whole(q), grid, "grid {grid}: corner {q:?}");
         crate::transform_tool::commit(&mut app);
-        let st = app.session.active().unwrap();
-        let photocraft_doc::LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
-        let (x0, y0, x1, y1) = sh.path.control_bounds().unwrap();
-        if grid {
+        let (x0, y0, x1, y1) = path_bounds(&app);
+        if grid && !stroked {
             for v in [x0, y0, x1, y1] {
                 assert!((v - v.round()).abs() < 1e-6, "committed shape {:?}", (x0, y0, x1, y1));
+            }
+        }
+        if stroked {
+            // The snap applies to the outer, painted frame. The fill path sits inside the stroke
+            // and must land where the committed box maps it, not be rounded again independently.
+            let map = |axis: usize, v: f64| {
+                let fraction = (v - source[0][axis]) / (source[2][axis] - source[0][axis]);
+                q[0][axis] + fraction * (q[2][axis] - q[0][axis])
+            };
+            let expected = [map(0, original.0), map(1, original.1), map(0, original.2), map(1, original.3)];
+            for (actual, expected) in [x0, y0, x1, y1].into_iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-6, "grid {grid}: stroke frame maps the fill to {expected}, got {actual}");
             }
         }
     }
