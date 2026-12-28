@@ -444,3 +444,69 @@ fn a_recorded_no_resample_crop_takes_the_preference_once_the_user_adds_a_target_
     assert_eq!(doc_size(&app), (50, 25));
     assert!(layer_names(&app).contains(&"AfterNone".to_string()));
 }
+
+fn user_crop_options(app: &mut PhotocraftApp) {
+    let opts = &mut app.ui.tool_options.crop;
+    opts.delete_pixels = true;
+    opts.fill = craft::draw::ui::crop::CropFill::Background;
+    opts.ratio = CropRatio::sides(4.0, 3.0);
+}
+
+#[test]
+fn a_paused_crop_step_leaves_the_users_crop_options_alone_once_it_ends() {
+    use craft::draw::ui::crop::CropFill;
+
+    let step = json!({"x": 10, "y": 10, "width": 100, "height": 50, "deleteCroppedPixels": false, "contentAware": true});
+    for ending in ["cancel", "commit", "escape"] {
+        let mut app = new_doc_app(200, 100);
+        user_crop_options(&mut app);
+        let own = app.ui.tool_options.crop.clone();
+        add_action(&mut app, "Opts", vec![("image.crop", step.clone())], &[0]);
+        play(&mut app, &json!({"action": "Opts"})).unwrap();
+        assert!(!app.ui.tool_options.crop.delete_pixels, "the bar shows the step's options while paused");
+        assert_eq!(app.ui.tool_options.crop.fill, CropFill::ContentAware);
+
+        // What is remembered between sessions stays the user's while the step is paused.
+        let ctx = crate::canvas::testing::ctx(&app);
+        crate::tool_memory::persist(&mut app, &ctx);
+        let saved = app.session.prefs().tool_options.clone();
+        assert!(saved.pointer("/crop/deletePixels").is_none_or(|v| v != &json!(false)), "{saved}");
+        assert!(saved.pointer("/crop/fill").is_none_or(|v| v != &json!("contentAware")), "{saved}");
+
+        crate::canvas::testing::frame(&mut app);
+        match ending {
+            "cancel" => crop_ui::discard(&mut app),
+            "escape" => crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE),
+            _ => {
+                app.ui.tool_options.crop.ratio = CropRatio::Free;
+                assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+            }
+        }
+        assert!(app.paused_playbacks.crop.is_none(), "{ending}");
+        assert_eq!(app.ui.tool_options.crop, own, "{ending}: the options are the user's again");
+    }
+}
+
+#[test]
+fn consecutive_paused_crop_steps_put_back_the_first_users_options() {
+    let mut app = new_doc_app(200, 120);
+    user_crop_options(&mut app);
+    let own = app.ui.tool_options.crop.clone();
+    add_action(
+        &mut app,
+        "TwoOpts",
+        vec![
+            ("image.crop", json!({"x": 10, "y": 10, "width": 160, "height": 100, "deleteCroppedPixels": false})),
+            ("image.crop", json!({"x": 10, "y": 10, "width": 80, "height": 50, "deleteCroppedPixels": false})),
+        ],
+        &[0, 1],
+    );
+    play(&mut app, &json!({"action": "TwoOpts"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    assert!(crop_ui::apply(&mut app));
+    assert!(app.paused_playbacks.crop.is_some());
+    assert!(!app.ui.tool_options.crop.delete_pixels);
+    crate::canvas::testing::frame(&mut app);
+    assert!(crop_ui::apply(&mut app));
+    assert_eq!(app.ui.tool_options.crop, own);
+}

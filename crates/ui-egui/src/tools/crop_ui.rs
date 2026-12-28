@@ -166,6 +166,11 @@ pub(crate) fn open_for_action(app: &mut PhotocraftApp, params: &Value) -> Result
     let angle = action_crop_angle(params, doc_crop.upright)?;
     let (ratio, size, resample) = action_crop_target(params)?;
 
+    // The step's values stand in the options bar only while it is paused: the user's own come back when it ends
+    // (`restore_options`). A step that follows at once keeps the first copy.
+    if app.paused_playbacks.crop_options.is_none() {
+        app.paused_playbacks.crop_options = Some(Box::new(app.ui.tool_options.crop.clone()));
+    }
     let opts = &mut app.ui.tool_options.crop;
     opts.delete_pixels = delete;
     opts.fill = if content_aware { CropFill::ContentAware } else { CropFill::Background };
@@ -309,11 +314,29 @@ fn ensure_action_frame_loaded(app: &mut PhotocraftApp) {
     }
 }
 
+/// The user's own Crop options while an action's Crop step shows its recorded ones, for what remembers the options.
+pub(crate) fn remembered_options(app: &PhotocraftApp) -> Option<&CropSettings> {
+    app.paused_playbacks.crop_options.as_deref()
+}
+
+/// Puts the user's Crop options back once no action is paused at a Crop step (committed, cancelled, abandoned or its
+/// document changed), as the Crop step never touched them before it paused. Waits while a committed step's resume is
+/// queued, since the next step may pause at Crop again and keeps the same copy.
+pub(crate) fn restore_options(app: &mut PhotocraftApp) {
+    if app.paused_playbacks.crop.is_none()
+        && app.paused_playbacks.pending_crop_resume.is_none()
+        && let Some(saved) = app.paused_playbacks.crop_options.take()
+    {
+        app.ui.tool_options.crop = *saved;
+    }
+}
+
 /// Resumes a paused action whose interactive Crop step committed inside `canvas::tools::run`, once `canvas_tools` is back.
 pub(crate) fn drain_action_resume(app: &mut PhotocraftApp) {
     if let Some(token) = app.paused_playbacks.pending_crop_resume.take() {
         let _ = crate::actions::resume(app, token);
     }
+    restore_options(app);
 }
 
 /// Maps what a canvas pass reported and acknowledges the crop on the tool that emitted it.
@@ -338,6 +361,11 @@ pub(crate) fn finish(app: &mut PhotocraftApp, tool: &mut CropTool, output: CropO
 /// Runs once per pass: while another tool is current, a drawn frame is cropped as leaving the tool does, and the view
 /// is upright after it.
 pub(crate) fn each_pass(app: &mut PhotocraftApp) {
+    pass_of_tool(app);
+    restore_options(app);
+}
+
+fn pass_of_tool(app: &mut PhotocraftApp) {
     if let Some(paused) = app.paused_playbacks.crop
         && app.session.active().map(|st| st.doc.id) != Some(paused.doc)
     {
@@ -372,6 +400,12 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp) {
 
 /// The one commit: the menus, the bar, the task bar and the canvas menu call it. True when the document was cropped.
 pub(crate) fn apply(app: &mut PhotocraftApp) -> bool {
+    let applied = apply_frame(app);
+    restore_options(app);
+    applied
+}
+
+fn apply_frame(app: &mut PhotocraftApp) -> bool {
     if let Some(paused) = app.paused_playbacks.crop
         && app.session.active().map(|st| st.doc.id) != Some(paused.doc)
     {
@@ -392,6 +426,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp) -> bool {
 
 /// Drops the pending frame (Esc, the cancel button).
 pub(crate) fn discard(app: &mut PhotocraftApp) {
+    discard_frame(app);
+    restore_options(app);
+}
+
+fn discard_frame(app: &mut PhotocraftApp) {
     let event = app.canvas_tools.crop.tool.discard();
     if event.is_some() {
         handle_event(app, event);

@@ -983,6 +983,8 @@ pub(crate) struct PausedPlaybacks {
     pub(crate) crop: Option<crate::crop_ui::PausedActionCrop>,
     /// A committed Crop step's playback token queued until `canvas::tools::run` restores `canvas_tools`.
     pub(crate) pending_crop_resume: Option<u64>,
+    /// The user's own Crop options while an action's Crop step shows its recorded ones; put back once the pause ends.
+    pub(crate) crop_options: Option<Box<craft::draw::ui::crop::CropSettings>>,
 }
 
 impl PausedPlaybacks {

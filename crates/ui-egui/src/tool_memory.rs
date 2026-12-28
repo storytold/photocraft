@@ -115,11 +115,22 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
     persist_colors(app, ctx);
     persist_group_tools(app, ctx, tool);
     persist_brushes(app);
-    if app.prefs_rt.tool_options.as_ref() == Some(&*app.ui.tool_options) {
+    // An action paused at a Crop step shows its recorded Crop options in the bar: what is remembered stays the user's own.
+    let held;
+    let options = match crate::crop_ui::remembered_options(app) {
+        Some(own) => {
+            let mut options = (*app.ui.tool_options).clone();
+            options.crop = own.clone();
+            held = options;
+            &held
+        }
+        None => &*app.ui.tool_options,
+    };
+    if app.prefs_rt.tool_options.as_ref() == Some(options) {
         return;
     }
-    app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
-    let now = changed(&app.ui.tool_options);
+    let (now, seen) = (changed(options), options.clone());
+    app.prefs_rt.tool_options = Some(seen);
     if app.session.prefs().tool_options != now {
         app.session.prefs.remember(|p| p.tool_options = now);
     }
