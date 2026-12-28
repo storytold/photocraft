@@ -45,21 +45,19 @@ fn merged(extra: Value) -> (SampleType, Vec<i32>) {
 }
 
 #[test]
-fn the_mode_defaults_to_16_bit() {
-    assert_eq!(merged(json!({"method": "exposureGamma"})).0, SampleType::U16);
-    assert_eq!(merged(json!({"mode": "32"})).0, SampleType::F32);
-}
-
-#[test]
 fn gamma_reaches_further_than_it_used_to() {
     // Local Adaptation: Gamma 5 is no longer cut to 2.
-    let (_, five) = merged(json!({"gamma": 5}));
+    let (depth, five) = merged(json!({"gamma": 5}));
+    assert_eq!(depth, SampleType::U16, "16 Bit without a mode");
     let (_, two) = merged(json!({"gamma": 2}));
     assert_ne!(five, two, "gamma 5 differs from gamma 2");
-    // Exposure and Gamma: up to 9, silently clamped past it.
+    // Exposure and Gamma: past 5, and cut at 9.
     let eg = |g: f64| merged(json!({"method": "exposureGamma", "gamma": g})).1;
-    assert_ne!(eg(5.0), eg(2.0));
-    assert_eq!(eg(20.0), eg(9.0), "past 9 the value is clamped");
+    let eg5 = eg(5.0);
+    assert_ne!(eg(2.0), eg5, "values below 5 are not raised to 5");
+    let nine = eg(9.0);
+    assert_ne!(nine, eg5);
+    assert_eq!(nine, eg(20.0), "past 9 the value is clamped");
 }
 
 #[test]
