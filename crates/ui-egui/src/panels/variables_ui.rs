@@ -482,7 +482,7 @@ impl DisplayOrder<usize> for ValueRows<'_> {
 impl ItemSource<usize> for ValueRows<'_> {}
 
 impl ValueTable {
-    // Each visit starts in name order. Keep the selected variable, even if its row moves.
+    // Each visit, and each Reset, starts in name order. Keep the selected variable, even if its row moves.
     fn page_changed(&mut self, previous: Page, current: Page) {
         if previous != current && current == Page::DataSets {
             self.sort = ColumnSort::ascending(NAME);
@@ -673,6 +673,10 @@ impl StackDialog for VariablesDialog {
             }
             true
         });
+        if reset {
+            // Reset can return to Data Sets from another page without a page change on the next pass.
+            table.sort = ColumnSort::ascending(NAME);
+        }
         if reset || asked.is_some() || state.page != Page::DataSets {
             table.editing = None;
         }
