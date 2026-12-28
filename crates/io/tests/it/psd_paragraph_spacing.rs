@@ -93,6 +93,43 @@ fn a_document_from_before_the_ranges_takes_them_from_its_kept_type_data() {
     assert_eq!(ranges(text_of(&through_psd(&edited))), wanted);
 }
 
+/// `doc` as a build saved it after the paragraphs held their ranges but before the manifest marked them: the marker is
+/// missing, the ranges are in the paragraphs.
+fn saved_without_the_marker(doc: &Document) -> Vec<u8> {
+    let bytes = photocraft_format::save_to_bytes(doc, &Default::default()).unwrap();
+    let r = ZipReader::new(&bytes).unwrap();
+    let mut z = ZipWriter::new();
+    for e in &r.entries {
+        let mut data = r.read(e, usize::MAX).unwrap();
+        if e.name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            let text = manifest["document"]["layers"][0]["content"].as_object_mut().expect("a type layer");
+            assert_eq!(text.remove("paragraph_spacing"), Some(true.into()), "saved type layers carry the marker");
+            data = serde_json::to_vec(&manifest).unwrap();
+        }
+        z.add(&e.name, &data).unwrap();
+    }
+    z.finish().unwrap()
+}
+
+/// Ranges the user changed after the import are in the paragraphs and the layer's rebuilt type data, while the kept
+/// shared text block still holds the file's. Without the marker they are still the layer's own.
+#[test]
+fn ranges_saved_without_the_marker_are_not_read_back_from_the_stale_kept_data() {
+    let mut edited = through_psd(&document());
+    let imported = ranges(text_of(&edited));
+    assert!(edited.metadata.psd_global_blocks.iter().any(|b| &b.1 == b"Txt2"));
+    let LayerContent::Text(t) = &mut edited.layers[0].content else { unreachable!() };
+    t.paragraphs[0].style.word_spacing = SpacingRange::new(0.6, 1.4, 1.8);
+    t.psd_raw = photocraft_text::psd::build_tysh(t, 72.0, None).map(std::sync::Arc::new);
+    let wanted = ranges(text_of(&edited));
+    assert_ne!(wanted, imported);
+
+    let old = photocraft_format::load_from_bytes(&saved_without_the_marker(&edited)).unwrap();
+    assert_eq!(ranges(text_of(&old)), wanted, "the saved ranges stay");
+    assert_eq!(ranges(text_of(&through_psd(&old))), wanted, "and so do those of the export");
+}
+
 /// A layer with no paragraphs (the default one) gets the ranges of its kept data as well.
 #[test]
 fn a_layer_without_paragraphs_takes_the_ranges_of_its_kept_data() {

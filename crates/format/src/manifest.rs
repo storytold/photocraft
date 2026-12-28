@@ -337,7 +337,9 @@ pub enum ContentM {
         hyphenation_limits: bool,
         /// Whether `paragraphs` hold every paragraph's word spacing, letter spacing and glyph scaling (#29156).
         /// Written only when so; files from before the ranges existed lack it, and the load then reads a type
-        /// layer's ranges from its `psd_raw` and the document's shared text block, as they held them.
+        /// layer's ranges from its `psd_raw` and the document's shared text block, as they held them. A file whose
+        /// paragraphs carry the ranges without the marker (a build that saved them before it existed) has it set on
+        /// load instead: the ranges are the layer's own.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         paragraph_spacing: bool,
     },
