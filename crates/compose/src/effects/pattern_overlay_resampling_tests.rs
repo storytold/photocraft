@@ -112,6 +112,19 @@ fn scale_150_samples_at_pixel_indices() {
     check("scale 150 column", 1.5, (0.0, 0.0), true, &[(14, K), (1, [0, 85, 0]), (14, G), (1, [0, 170, 0]), (14, K), (1, [0, 85, 0]), (6, G)]);
 }
 
+/// A bilinear edge transition spans one texel, so higher magnification can mix several document
+/// pixels. The wrap at x = 130 for Scale 325 ends in pure red on that pixel's integer index.
+#[test]
+fn scale_325_keeps_a_wider_transition_aligned_to_pixel_indices() {
+    let row = read(&shape_doc(3.25, (0.0, 0.0)), 124, 150, 12, false);
+    assert_eq!(row.first(), Some(&G));
+    assert_eq!(row.last(), Some(&R));
+    let mixed = row.iter().filter(|p| p[0] > 0 && p[1] > 0).count();
+    assert!(mixed > 1, "magnification can produce multiple mixed pixels: {row:?}");
+    assert!(row[5][0] > 0 && row[5][1] > 0, "the pixel immediately before the wrap is mixed: {row:?}");
+    assert_eq!(row[6], R, "the texel at the wrap is pure at its scaled index");
+}
+
 /// Done when: a whole-pixel phase moves the Scale 200 tile without adding mixed pixels.
 #[test]
 fn scale_200_with_phase_keeps_one_mixed_pixel_per_edge() {

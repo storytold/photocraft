@@ -1155,19 +1155,11 @@ fn unmarked_droplets_refuse_nested_marked_actions_without_automation_policy() {
     marked.automation = true;
     named.actions_mut().list = list_of(vec![marked, Action::new("Mine", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])]);
     let err = named
-        .execute(
-            "file.automate.batch",
-            json!({"action": "Planted", "input": [input], "output": format!("{dir}/out-named"), "format": "png"}),
-        )
+        .execute("file.automate.batch", json!({"action": "Planted", "input": [input], "output": format!("{dir}/out-named"), "format": "png"}))
         .unwrap_err();
     assert!(err.to_string().contains("no automation policy"), "{err}");
     assert!(!std::path::Path::new(&format!("{dir}/out-named/img0.png")).exists());
-    let r = named
-        .execute(
-            "file.automate.batch",
-            json!({"action": "Mine", "input": [input], "output": format!("{dir}/out-mine"), "format": "png"}),
-        )
-        .unwrap();
+    let r = named.execute("file.automate.batch", json!({"action": "Mine", "input": [input], "output": format!("{dir}/out-mine"), "format": "png"})).unwrap();
     assert_eq!(r["errors"], json!([]), "{r}");
     assert!(std::path::Path::new(&format!("{dir}/out-mine/img0.png")).exists());
 }

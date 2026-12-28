@@ -272,6 +272,10 @@ fn new_adjustment_and_fill_layers_are_masked_by_the_selection() {
             ("layer.newFillLayer.gradient", json!({"from": "#000000", "to": "#000000"}), true),
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"}), false),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
             s.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
@@ -306,6 +310,10 @@ fn new_adjustment_and_fill_layers_have_white_masks_without_a_selection() {
             ("layer.newFillLayer.gradient", json!({})),
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"})),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             let mut s = crate::session();
             s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
             let history = s.active().unwrap().history.entries().len();
@@ -338,6 +346,10 @@ fn new_fill_and_adjustment_layers_take_the_active_path_as_their_vector_mask() {
             ("layer.newFillLayer.pattern", json!({"pattern": "Checkerboard"}), false),
             ("layer.newAdjustmentLayer.invert", json!({}), true),
         ] {
+            // Invert is refused in RGB 32-bit.
+            if id == "layer.newAdjustmentLayer.invert" && depth == 32 {
+                continue;
+            }
             for (path_name, setup) in [("work", "work"), ("Saved", "Saved")] {
                 let mut s = crate::session();
                 s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth})).unwrap();
@@ -552,6 +564,105 @@ fn arrange_and_group() {
     let doc = s.execute("document.inspect", json!({})).unwrap();
     assert_eq!(doc["layers"][0]["kind"], "Group");
     assert_eq!(doc["layers"][0]["children"][0]["name"], "A");
+}
+
+/// The Layers panel's rows above the Background, top first, a group's layers in brackets after it.
+fn panel_rows(s: &Session) -> String {
+    fn list(layers: &[photocraft_doc::Layer]) -> String {
+        let row = |l: &photocraft_doc::Layer| l.children().map_or_else(|| l.name.clone(), |c| format!("{}({})", l.name, list(c)));
+        layers.iter().rev().map(row).collect::<Vec<_>>().join(" ")
+    }
+    list(&s.active().unwrap().doc.layers[1..])
+}
+
+/// #11263, #27087: Bring Forward and Send Backward move one visible row of the Layers panel: into an
+/// open group or artboard, through it and out again, past a closed one, and one history step each.
+#[test]
+fn arrange_steps_a_row_at_a_time_through_open_groups() {
+    let through = ["X G(A B)", "G(X A B)", "G(A X B)", "G(A B X)", "G(A B) X"];
+    let past = ["X G(A B)", "G(A B) X"];
+    // A group moves as one unit with its layers.
+    let unit = ["X(Y) G(A B)", "G(X(Y) A B)", "G(A X(Y) B)", "G(A B X(Y))", "G(A B) X(Y)"];
+    for (container, open, inner, down) in [
+        ("layer.new.group", true, None, &through[..]),
+        ("layer.new.artboard", true, None, &through[..]),
+        ("layer.new.group", false, None, &past[..]),
+        ("layer.new.group", true, Some("Y"), &unit[..]),
+    ] {
+        let mut s = session_with_doc();
+        s.execute("actions.setHistory", json!({"singleState": false})).unwrap();
+        let mut run = |cmd: &str, p: Value| s.execute(cmd, p).unwrap()["layer"].clone();
+        let g = run(container, if container == "layer.new.artboard" { json!({"name": "G", "rect": [0, 0, 32, 32]}) } else { json!({"name": "G"}) });
+        for name in ["B", "A"] {
+            let layer = run("layer.new.layer", json!({"name": name}));
+            run("layer.moveTo", json!({"layer": layer, "target": g, "position": "into"}));
+        }
+        let x = run(if inner.is_some() { "layer.new.group" } else { "layer.new.layer" }, json!({"name": "X"}));
+        run("layer.moveTo", json!({"layer": x, "target": g, "position": "above"}));
+        if let Some(name) = inner {
+            let layer = run("layer.new.layer", json!({"name": name}));
+            run("layer.moveTo", json!({"layer": layer, "target": x, "position": "into"}));
+        }
+        run("layer.setExpanded", json!({"layer": g, "expanded": open}));
+        assert_eq!(panel_rows(&s), down[0], "{container}");
+        let up: Vec<&str> = down.iter().rev().copied().collect();
+        for (cmd, rows) in [("layer.arrange.sendBackward", down), ("layer.arrange.bringForward", &up[..])] {
+            let states = s.active().unwrap().history.past_len();
+            for want in &rows[1..] {
+                s.execute(cmd, json!({"layer": x})).unwrap();
+                assert_eq!(panel_rows(&s), *want, "{cmd}, {container} open: {open}");
+            }
+            assert!(s.execute(cmd, json!({"layer": x})).is_err(), "nothing further at the end of the document");
+            assert_eq!(s.active().unwrap().history.past_len(), states + rows.len() - 1);
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(panel_rows(&s), rows[rows.len() - 2], "one Undo takes one press back");
+            s.execute("edit.redo", json!({})).unwrap();
+        }
+        let g = photocraft_doc::LayerId(g.as_u64().unwrap());
+        let doc = &s.active().unwrap().doc;
+        assert!(matches!(&doc.layer(g).unwrap().content, photocraft_doc::LayerContent::Group(g) if g.expanded == open));
+    }
+}
+
+/// A stack of groups that would nest too deep inside the open group below passes it as one row.
+#[test]
+fn arrange_does_not_nest_groups_past_the_limit() {
+    let mut s = session_with_doc();
+    let g = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].clone();
+    let top = s
+        .edit("Nest", |doc, _| {
+            let leaf = photocraft_doc::Layer::raster("Leaf", doc.pixel_format());
+            let nested = (0..photocraft_doc::MAX_GROUP_DEPTH).fold(leaf, |l, _| photocraft_doc::Layer::group("N", vec![l]));
+            Ok(doc.insert_above(None, nested))
+        })
+        .unwrap();
+    s.execute("layer.arrange.sendBackward", json!({"layer": top.0})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.max_group_depth(), photocraft_doc::MAX_GROUP_DEPTH);
+    assert_eq!(doc.layers.last().map(|l| l.id.0), g.as_u64());
+
+    // A selected block passes it too when its deepest layer would nest too deep, though the leading one fits.
+    let mut s = session_with_doc();
+    let g = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().map(photocraft_doc::LayerId).unwrap();
+    s.execute("layer.setExpanded", json!({"layer": g.0, "expanded": true})).unwrap();
+    let block = s
+        .edit("Nest", |doc, _| {
+            let lead = doc.insert_above(None, photocraft_doc::Layer::raster("Lead", doc.pixel_format()));
+            let leaf = photocraft_doc::Layer::raster("Leaf", doc.pixel_format());
+            let nested = (0..photocraft_doc::MAX_GROUP_DEPTH).fold(leaf, |l, _| photocraft_doc::Layer::group("N", vec![l]));
+            Ok(vec![lead, doc.insert_above(None, nested)])
+        })
+        .unwrap();
+    crate::layer_multi_cmds::set_selection(&mut s, block.clone(), block.last().copied(), None).unwrap();
+    let top_three = |s: &Session| s.active().unwrap().doc.layers.iter().rev().take(3).rev().map(|l| l.id).collect::<Vec<_>>();
+    let (stack, states) = (top_three(&s), s.active().unwrap().history.past_len());
+    assert_eq!(stack, [g, block[0], block[1]]);
+    assert!(!crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})));
+    s.execute("layer.arrange.sendBackward", json!({})).unwrap();
+    assert_eq!(top_three(&s), [block[0], block[1], g], "the block passes the open group");
+    assert_eq!(s.active().unwrap().history.past_len(), states + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(top_three(&s), stack, "one Undo takes it back");
 }
 
 #[test]
@@ -1418,8 +1529,13 @@ fn delete_layer_neighbours_follow_group_row_order() {
     let child = LayerId(s.execute("layer.new.layer", json!({"name":"Child"})).unwrap()["layer"].as_u64().unwrap());
     let group = LayerId(s.execute("layer.groupLayers", json!({"name":"Group"})).unwrap()["layer"].as_u64().unwrap());
     s.execute("layer.select", json!({"layer":child.0})).unwrap();
+    let upper = LayerId(s.execute("layer.new.layer", json!({"name":"Upper child"})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("layer.select", json!({"layer":child.0})).unwrap();
     s.execute("layer.delete", json!({})).unwrap();
     assert_eq!(s.active().unwrap().active_layer, Some(lower), "the next row below a group's final child is outside the group");
+    s.execute("layer.select", json!({"layer":upper.0})).unwrap();
+    s.execute("layer.delete", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(group), "the emptied group, not the row below it (#32055)");
     s.undo();
     s.execute("layer.delete", json!({"layer":background.0})).unwrap();
     s.execute("layer.setExpanded", json!({"layer":group.0,"expanded":false})).unwrap();

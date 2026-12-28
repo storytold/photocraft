@@ -12,6 +12,7 @@ use photocraft_color::{BlendMode, PixelFormat};
 use photocraft_doc::vector::Path;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
+use photocraft_paint::BrushPreset;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -168,6 +169,15 @@ fn pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
     pixel_layer_id(s, id)
 }
 
+/// [`pixel_layer`] that is also not hidden by its own eye (#29665): Content-Aware Scale's precondition for a call
+/// with no named layer, which the menu and the plan behind the command and its preview share. A layer its group
+/// hides was not measured.
+pub(crate) fn visible_pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
+    let id = pixel_layer(s)?;
+    let hidden = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| !l.visible);
+    if hidden { Err("the active layer is hidden".into()) } else { Ok(id) }
+}
+
 /// `id` if it is an unlocked pixel layer of the active document.
 pub(crate) fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
     let d = s.active().ok_or("no document open")?;
@@ -217,6 +227,32 @@ fn surface_of_mut(doc: &mut Document, target: FadeTarget) -> Option<&mut Surface
     }
 }
 
+/// Which preset of the library each brush preset of a file replaces; `None` adds it. Presets may share a name, so each
+/// replaces at most one namesake: first its own copy in the same group, then any other, but a default brush only by
+/// a copy from that brush's group (the default changed in place) or by another default.
+fn replaced_brushes(library: &[BrushPreset], file: &[BrushPreset]) -> Vec<Option<usize>> {
+    let passes: [fn(&BrushPreset, &BrushPreset) -> bool; 3] =
+        [|old, new| old.group == new.group && old.builtin == new.builtin, |old, new| old.group == new.group, |old, new| !old.builtin || new.builtin];
+    let mut taken = vec![false; library.len()];
+    let mut replaces = vec![None; file.len()];
+    // Each name's slots in the library, in order, indexed once: a file of many distinct names
+    // must not rescan the whole library for each (quadratic, on the command thread).
+    let mut by_name: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (i, old) in library.iter().enumerate() {
+        by_name.entry(old.name.as_str()).or_default().push(i);
+    }
+    for fits in passes {
+        for (new, slot) in file.iter().zip(&mut replaces).filter(|(_, slot)| slot.is_none()) {
+            let free = by_name.get(new.name.as_str()).and_then(|slots| slots.iter().copied().find(|&i| !taken[i] && fits(&library[i], new)));
+            if let Some(i) = free {
+                taken[i] = true;
+                *slot = Some(i);
+            }
+        }
+    }
+    replaces
+}
+
 fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.presets.exportImportPresets";
     let kinds: Vec<String> = p
@@ -244,7 +280,13 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 custom_shapes: if want("customShapes") { s.edit_state.custom_shapes.clone() } else { Vec::new() },
                 tool_presets: if want("tools") {
                     let builtins = crate::presets::tools::builtin();
-                    s.presets().tool_presets.iter().filter(|preset| bool_or(p, "includeBuiltins", false) || !builtins.contains(preset)).cloned().collect()
+                    let all = &s.presets().tool_presets;
+                    // Import tells the presets of one name and tool apart by their order (#28405), so an unchanged
+                    // built-in goes into the file when another preset has its name and tool.
+                    let shared = |preset: &crate::presets::tools::ToolPreset| {
+                        all.iter().filter(|other| other.name == preset.name && other.tool.eq_ignore_ascii_case(&preset.tool)).count() > 1
+                    };
+                    all.iter().filter(|preset| bool_or(p, "includeBuiltins", false) || !builtins.contains(preset) || shared(preset)).cloned().collect()
                 } else {
                     Vec::new()
                 },
@@ -268,7 +310,13 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "too many tool presets"));
             }
             if want("tools") {
+                // Presets may share a name (#28405): the nth incoming row of a name and tool replaces the nth one
+                // there, and the rest are added.
+                let mut replaced = vec![false; tools.len()];
+                let mut added: Vec<crate::presets::tools::ToolPreset> = Vec::new();
                 for mut preset in file.tool_presets {
+                    // A preset an older build saved under a numbered name has its real name back before its slot is chosen.
+                    crate::presets::tools::take_real_name(&mut preset);
                     // Exact empty names are valid for tool presets (#19126); keep whitespace-only
                     // and otherwise malformed imported names on the ordinary validation path.
                     if !preset.name.is_empty() {
@@ -277,51 +325,64 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                     if preset.tool.trim().is_empty() || !preset.options.is_object() {
                         return Err(bad(cmd, "tool presets require a non-empty tool and an options object"));
                     }
-                    if let Some(old) = tools.iter_mut().find(|old| old.name == preset.name && old.tool.eq_ignore_ascii_case(&preset.tool)) {
+                    let slot = tools
+                        .iter_mut()
+                        .zip(&mut replaced)
+                        .find(|(old, replaced)| !**replaced && old.name == preset.name && old.tool.eq_ignore_ascii_case(&preset.tool));
+                    if let Some((old, replaced)) = slot {
                         *old = preset;
-                    } else if tools.iter().any(|old| old.name == preset.name) {
-                        return Err(bad(cmd, "a preset of that name belongs to another tool; rename it before importing"));
-                    } else if tools.len() < crate::presets::tools::MAX_PRESETS {
-                        crate::presets::tools::insert(&mut tools, preset, s.presets().tool_presets_sorted);
+                        *replaced = true;
+                    } else if preset.name.is_empty() && tools.iter().chain(&added).any(|old| old.name.is_empty()) {
+                        // The saved list keeps one empty name only (`presets::tools::load`).
+                        return Err(bad(cmd, "only one tool preset can have an empty name; rename it before importing"));
+                    } else if tools.len() + added.len() < crate::presets::tools::MAX_PRESETS {
+                        added.push(preset);
                     } else {
                         return Err(bad(cmd, "too many tool presets"));
                     }
                 }
+                for preset in added {
+                    crate::presets::tools::insert(&mut tools, preset, s.presets().tool_presets_sorted);
+                }
             }
             let (mut nb, mut ns) = (0, 0);
+            // Merge by name through an index built once: a file of many distinct names must not
+            // rescan the growing library for each (quadratic, on the command thread).
             if want("brushes") {
-                for mut b in file.brushes {
+                let previous_entry = s.tools.remembered_preset_entry();
+                let replaces = replaced_brushes(&s.tools.presets, &file.brushes);
+                for (mut b, replaces) in file.brushes.into_iter().zip(replaces) {
                     // Nested folders as the commands bound them (a hand-edited file can't build an
                     // absurd tree).
                     b.folder.retain(|f| !f.trim().is_empty());
                     b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
-                    match std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|x| x.name == b.name) {
+                    // Borrowed mutably (copying a shared list) only once the file has a brush.
+                    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+                    match replaces.and_then(|i| lib.get_mut(i)) {
                         Some(x) => *x = b,
-                        None => std::sync::Arc::make_mut(&mut *s.tools.presets).push(b),
+                        None => lib.push(b),
                     }
                     nb += 1;
                 }
                 s.brush_presets_changed();
+                // The current preset may be another group's now: save the brush's reference to it again.
+                if s.tools.remembered_preset_entry() != previous_entry {
+                    s.tools.brush_changed();
+                }
             }
             if want("customShapes") {
                 // Shapes may share a name, so each imported shape replaces a same-named shape of the
                 // library as it was before the import, each of those at most once: the nth "TriS" of
                 // the file replaces the nth "TriS" there, and the rest are added.
-                let before = s.edit_state.custom_shapes.len();
-                let mut replaced = vec![false; before];
+                // Each name's slots in that library, in order, indexed once.
+                let mut by_name: std::collections::HashMap<String, std::collections::VecDeque<usize>> = std::collections::HashMap::new();
+                for (i, x) in s.edit_state.custom_shapes.iter().enumerate() {
+                    by_name.entry(x.name.clone()).or_default().push_back(i);
+                }
                 for c in file.custom_shapes {
-                    let slot = s
-                        .edit_state
-                        .custom_shapes
-                        .iter()
-                        .take(before)
-                        .enumerate()
-                        .position(|(i, x)| x.name == c.name && !replaced.get(i).copied().unwrap_or(true));
-                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i).zip(replaced.get_mut(i))) {
-                        Some((x, done)) => {
-                            *x = c;
-                            *done = true;
-                        }
+                    let slot = by_name.get_mut(&c.name).and_then(std::collections::VecDeque::pop_front);
+                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i)) {
+                        Some(x) => *x = c,
                         None => s.edit_state.custom_shapes.push(c),
                     }
                     ns += 1;
@@ -355,6 +416,7 @@ mod purge;
 pub use presets::brush_default_name;
 
 pub(crate) use content_aware::channel_mask;
+pub(crate) use content_aware::content_aware_fill_refusal;
 pub use content_aware::{
     CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT, CafPlan, FillEdit, MAX_CAF_EDITS, MAX_CAF_POINTS, SelOp, content_aware_plan, content_aware_plan_with,
 };
@@ -410,7 +472,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false,"layer":id?}"##,
             |s| {
                 crate::distort_cmds::one_layer_distort(s)?;
-                pixel_layer(s).map(|_| ())
+                visible_pixel_layer(s).map(|_| ())
             },
             content_aware_scale
         ),
@@ -428,7 +490,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Custom Shape…",
             ["Edit"],
             None,
-            r##"{"name":text,"path":"work|<saved path name>"?}"##,
+            r##"{"name":text,"path":"work|layer|<saved path name>"?}"##,
             can_define_shape,
             define_custom_shape
         ),
@@ -446,7 +508,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Preset Manager…",
             ["Edit", "Presets"],
             None,
-            r##"{"action":"list|rename|delete|move","kind":"brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
+            r##"{"action":"list|rename|delete|move","kind":"contours|tools|brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
             always,
             preset_manager
         ),
@@ -522,3 +584,11 @@ mod find_replace_document_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/caf_availability_tests.rs"]
 mod caf_availability_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/fade_smart_filter_tests.rs"]
+mod fade_smart_filter_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/content_aware_scale_selection_follows_tests.rs"]
+mod content_aware_scale_selection_follows_tests;

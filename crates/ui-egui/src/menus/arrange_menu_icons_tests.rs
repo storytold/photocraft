@@ -7,7 +7,6 @@ use craft::keymap::CommandRef;
 use craft::ui::primitives::has_icon;
 use egui::vec2;
 use egui_kittest::Harness;
-use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::menu_catalog::{ARRANGE_ICONS, CATALOG};
@@ -40,16 +39,13 @@ const WITHOUT_ICON: [&str; 9] = [
     "window.arrange.newWindowForDocument",
 ];
 
-/// The running app with `documents` documents open.
-fn app(documents: usize) -> Harness<'static, Box<PhotocraftApp>> {
+/// The running app; the icons don't depend on the open documents.
+fn app() -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_max_steps(64).build_eframe(move |cc| {
         let theme = AppTheme::pro();
         PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.save_theme(&theme).unwrap();
-        for n in 0..documents {
-            app.run("file.new", json!({"width": 200, "height": 100, "name": format!("W{n}")})).unwrap();
-        }
         app
     });
     h.run_steps(4);
@@ -62,18 +58,11 @@ fn icon_of(h: &Harness<'_, Box<PhotocraftApp>>, id: &str) -> Option<String> {
 }
 
 #[test]
-fn the_ten_layout_entries_resolve_with_their_layout_icon() {
-    for documents in [0, 1, 6] {
-        let h = app(documents);
-        for (id, icon) in WITH_ICON {
-            assert_eq!(icon_of(&h, id).as_deref(), Some(icon), "{documents} documents: {id}");
-        }
+fn only_the_ten_layout_entries_resolve_with_a_layout_icon() {
+    let h = app();
+    for (id, icon) in WITH_ICON {
+        assert_eq!(icon_of(&h, id).as_deref(), Some(icon), "{id}");
     }
-}
-
-#[test]
-fn the_other_nine_entries_have_no_icon() {
-    let h = app(2);
     for id in WITHOUT_ICON {
         assert_eq!(icon_of(&h, id), None, "{id} shows no icon");
     }

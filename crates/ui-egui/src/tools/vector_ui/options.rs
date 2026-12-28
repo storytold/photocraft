@@ -3,7 +3,7 @@ use craft::behavior::kurbo::Rect;
 use craft::behavior::{EditEvent, IconId};
 use craft::color_ui::ui::Paint;
 use craft::draw::ui::pen::PathOptionsPopover;
-use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, StrokeCells, VectorMode, VectorModeSelect};
+use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, VectorMode, VectorModeSelect};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked, clicked};
@@ -50,6 +50,8 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 const PEN_MODES: [(VectorMode, bool); 3] = [(VectorMode::Shape, true), (VectorMode::Path, true), (VectorMode::Pixels, false)];
 const OTHER_PEN_MODES: [(VectorMode, bool); 2] = [(VectorMode::Path, true), (VectorMode::Shape, true)];
 const SHAPE_TOOL_MODES: [(VectorMode, bool); 2] = [(VectorMode::Shape, true), (VectorMode::Path, true)];
+/// While the Quick Mask or an alpha channel is edited there is no shape layer to draw (#33437).
+const CHANNEL_SHAPE_MODES: [(VectorMode, bool); 3] = [(VectorMode::Shape, false), (VectorMode::Path, true), (VectorMode::Pixels, true)];
 const SHAPE_ONLY: [(VectorMode, bool); 1] = [(VectorMode::Shape, true)];
 
 /// Options bar for vector tools; false for other tools.
@@ -73,9 +75,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 /// The cells of the bar for `tool`.
 fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     let target = selected_shape(&app.session);
-    // Select: which layers' shapes a press picks, first on the Path Selection bar (#13272). Direct Selection's picking
-    // does not read it, so its bar leaves it out.
-    if tool == Tool::PathSelection {
+    let path_tool = matches!(tool, Tool::PathSelection | Tool::DirectSelection);
+    // Select: which layers' shapes a press picks, one choice for both tools and first on their bars (#13272, #33164).
+    if path_tool {
         let choices = [craft::ui::contract::Entry::new(false, tl!("Active Layers")), craft::ui::contract::Entry::new(true, tl!("All Layers"))];
         let picked = Field::new(tl!("Select:"))
             .show(ui, |ui, _| {
@@ -93,14 +95,8 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         Divider::vertical().show(ui);
     }
     // Direct Selection shares the Path Selection bar (#13219).
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && !crate::direct_select::active_paths(app).is_empty() {
-        path_operations_menu(app, ui);
-        Divider::vertical().show(ui);
-    }
-    if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && target.is_none() {
-        if tool == Tool::PathSelection {
-            hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
-        }
+    if path_tool {
+        path_selection_bar(app, ui, tool, target, open);
         return;
     }
     if tool == Tool::AddAnchorPoint {
@@ -117,26 +113,32 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
     if is_shape_tool(tool) {
         // Shape draws a shape layer, Path adds the outline to the work path (#9453).
-        VectorModeSelect::new(bind_tracked!(app.ui.tool_options => shape_mode), &SHAPE_TOOL_MODES).show(ui);
+        if photocraft_engine::channel_cmds::edits_channel(&app.session) {
+            let shown = drawing_mode(app);
+            let mut mode = shown;
+            VectorModeSelect::new(Bind::bound(&mut mode), &CHANNEL_SHAPE_MODES).show(ui);
+            // Pixels is what Shape mode means here, so Shape is what is kept: it is back once the layers are edited again.
+            if mode != shown {
+                app.ui.tool_options.shape_mode = if mode == VectorMode::Path { VectorMode::Path } else { VectorMode::Shape };
+            }
+        } else {
+            VectorModeSelect::new(bind_tracked!(app.ui.tool_options => shape_mode), &SHAPE_TOOL_MODES).show(ui);
+        }
         if draws_path(&app.ui.tool_options) {
             Divider::vertical().show(ui);
             make_buttons(app, ui);
         }
-    } else {
-        // Path Selection and Direct Selection edit the selected shape layer: the Shape tools'
-        // Path mode isn't theirs to show or change.
-        let mut mode = VectorMode::Shape;
-        VectorModeSelect::new(Bind::bound(&mut mode), &SHAPE_ONLY).show(ui);
     }
     Divider::vertical().show(ui);
     // The Shape tools' Path mode hides Fill and Stroke (an outline has no paint); the tool's
-    // geometry, the Line's arrowheads included, stays.
-    let paint = !(is_shape_tool(tool) && draws_path(&app.ui.tool_options));
+    // geometry, the Line's arrowheads included, stays. A mask or channel takes the foreground colour instead.
+    let into_channel = shape_tool_paints_channel(app);
+    let paint = !(is_shape_tool(tool) && draws_path(&app.ui.tool_options)) && !into_channel;
     crate::shape_options::options_bar(app, ui, tool, paint);
     if is_shape_tool(tool) {
         // Path operations, alignment and arrangement, in Shape and Path mode.
         Divider::vertical().show(ui);
-        path_operations_menu(app, ui);
+        ui.add_enabled_ui(!into_channel, |ui| path_operations_menu(app, ui));
         path_alignment_menu(app, ui);
         path_arrangement_menu(app, ui);
     }
@@ -186,6 +188,129 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
 }
 
+/// The Path Selection bar, in the reference's order (#13808): the selected shape layer's cells (Fill, Stroke, stroke
+/// width, stroke type, W, link and H), then the Path operations button, then Align Edges, the gear and Constrain Path
+/// Dragging. With no shape layer selected, or with a saved or work path targeted, stroke width, stroke type, W and H show
+/// greyed and empty in place of the shape's cells.
+///
+/// Direct Selection draws the same bar (#13219) with the cells measured for it (#33507): no mode list, Path alignment and
+/// Path arrangement after Path operations, and every cell there with no shape too, greyed. It has no hint, and Constrain
+/// Path Dragging is an item of its own (#13214).
+fn path_selection_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
+    // A saved or work path targeted over a shape layer: Path Selection edits that path, not the shape.
+    let saved_path = matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Saved(_) | crate::direct_select::PathRef::Work, _)));
+    let shape = target.filter(|_| !saved_path);
+    let direct = tool == Tool::DirectSelection;
+    if shape.is_some() {
+        if !direct {
+            // Path Selection edits the selected shape layer: the Shape tools' Path mode isn't its to show or change.
+            let mut mode = VectorMode::Shape;
+            VectorModeSelect::new(Bind::bound(&mut mode), &SHAPE_ONLY).show(ui);
+            Divider::vertical().show(ui);
+        }
+        crate::shape_options::options_bar(app, ui, tool, true);
+        // W, link and H after the shape's cells, before the Path operations button (#22745).
+        if !crate::shape_options::path_selection_size_fields(app, ui, tool) && direct {
+            // A shape layer whose path is empty has no size.
+            greyed_size_cells(ui, direct);
+        }
+    } else {
+        if direct {
+            Row::new().enabled(false).show(ui, |ui, _| crate::shape_options::pen_paint_swatches(app, ui, false));
+        }
+        greyed_stroke_cells(ui);
+        greyed_size_cells(ui, direct);
+    }
+    // Direct Selection's anchors may be on a layer that is not active: the menu acts on those too.
+    let has_path = !crate::direct_select::active_paths(app).is_empty() || (direct && crate::path_components::operated(app).is_some());
+    if has_path || direct {
+        Divider::vertical().show(ui);
+        Row::new().enabled(has_path).show(ui, |ui, _| path_operations_menu(app, ui));
+    }
+    if direct {
+        Row::new().enabled(has_path).show(ui, |ui, _| {
+            path_alignment_menu(app, ui);
+            path_arrangement_menu(app, ui);
+        });
+    }
+    Divider::vertical().show(ui);
+    path_selection_cells(app, ui, tool, target, open);
+    if target.is_none() && !direct {
+        Divider::vertical().show(ui);
+        hint(ui, if app.ui.vector_mask_target { "Drag to move the targeted vector mask" } else { tl!("Drag to move the selected path") });
+    }
+}
+
+/// Stroke width and stroke type with no shape to show: greyed, the width empty and the type showing no stroke (#13808).
+fn greyed_stroke_cells(ui: &mut egui::Ui) {
+    let words = craft::ui::runtime::env::Env::of(ui).words::<fw::ShapeWords>();
+    Row::new().enabled(false).show(ui, |ui, _| {
+        let side = SideLabel::new().kind(craft::ui::contract::LabelKind::Hidden);
+        let _ = Field::new(words.stroke_width.clone()).id_salt("stroke-width-greyed").side(side).show(ui, |ui, _| {
+            let _ = NumberField::new(words.stroke_width.clone(), Bind::given(None)).unit_kind(UnitKind::Pixels).show(ui);
+        });
+        let _ = craft::draw::ui::StrokeButton::new(words.stroke_style.clone(), Bind::given(craft::draw::ui::StrokeStyle::default()), Bind::given(false))
+            .stroked(false)
+            .show(ui);
+    });
+}
+
+/// W and H with no shape to show: greyed and empty (#22745). `link` draws the link between them: measured for Direct
+/// Selection (#33507), not for Path Selection.
+fn greyed_size_cells(ui: &mut egui::Ui, link: bool) {
+    Divider::vertical().show(ui);
+    Row::new().enabled(false).show(ui, |ui, _| {
+        for (key, caption) in [("path-selection-w-greyed", tl!("W:")), ("path-selection-h-greyed", tl!("H:"))] {
+            let _ = Field::new(label(caption)).id_salt(key).side(SideLabel::new().scrub(false)).show(ui, |ui, _| {
+                let _ = NumberField::new(label(caption), Bind::given(None)).unit_kind(UnitKind::Pixels).show(ui);
+            });
+            if link && key == "path-selection-w-greyed" {
+                let _ = craft::ui::text::link_toggle(label(tl!("Maintain aspect ratio")), Bind::given(false)).show(ui);
+            }
+        }
+    });
+}
+
+/// The Path Selection bar's Align Edges, Path Options gear and Constrain Path Dragging, in that
+/// order after the path menus (#13279). Align Edges shows and edits the selected shape layer's
+/// flag; it is greyed with no shape layer selected, or while a saved path, the work path or a
+/// vector mask is the target. The gear edits the Pen's Path Options, the overlay's line thickness
+/// and colour. Constrain Path Dragging, on Path Selection's bar only, stores its value: its effect was not measured.
+fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, target: Option<photocraft_doc::LayerId>, open: &mut BarOpen) {
+    let live = target.filter(|id| {
+        matches!(super::path_ops::target_path(app), Some((crate::direct_select::PathRef::Layer(t), _)) if t == id.0)
+            && super::path_ops::targeted_vector_mask(app).is_none()
+    });
+    super::alignment::option(app, ui, live, false, live.is_some());
+    let _ = path_options_gear(app, ui, &mut open.path_options);
+    if tool == Tool::PathSelection {
+        Checkbox::new(bind_tracked!(app.ui.tool_options => path_constrain_dragging)).label(label(tl!("Constrain Path Dragging"))).show(ui);
+    }
+}
+
+/// The Path Options gear and its popover (the Pen's, Path Selection's and Direct Selection's), bound to the
+/// `path_options` the path overlay draws with. The popover's opener is manual and the pinned
+/// craft-libs `PathOptionsPopover` doesn't apply the gear's click (storytold/craft-libs#2228 moves
+/// that into the pattern), so a click toggles `open` here; one the pattern already applied is not
+/// applied twice. The popover shows on the next pass. Its Color swatch opens the Color Picker,
+/// whose OK stores the colour in `path_options` ([`PickTarget::PathOptionsColor`](crate::color_picker_ui::PickTarget)).
+fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
+    let was = *open;
+    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
+    if clicked(&out.response) && *open == was {
+        *open = !was;
+        // The popover was drawn this frame with the old flag: draw it again with the new one.
+        ui.ctx().request_repaint();
+    }
+    if let Some(request) = &out.pick_color {
+        // With no colour of its own the gear draws in the theme's overlay line colour: the picker opens on that.
+        let shown = request.color.unwrap_or_else(|| Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line));
+        // Main's title for this picker (#25246).
+        crate::color_picker_ui::open_for(app, "Color Picker (Path Color)", shown, None, crate::color_picker_ui::PickTarget::PathOptionsColor);
+    }
+    out
+}
+
 /// The Pen, Freeform Pen and Curvature Pen bar.
 fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     // Photoshop's Pen lists Shape, Path and a greyed Pixels; the other pens keep theirs.
@@ -199,12 +324,15 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     }
     let mode_before = app.ui.tool_options.vector_mode;
     VectorModeSelect::new(bind_tracked!(app.ui.tool_options => vector_mode), offered).show(ui);
-    // #12910 measured: in an Indexed Color document the Pen lists Shape and keeps the entry enabled,
-    // but picking it leaves the tool in Path mode. Only a pick through this dropdown counts: a Shape
-    // mode that arrived another way (a tool preset, `penMode`) is not measured and keeps today's
-    // behaviour, and the Curvature Pen keeps its.
+    // Measured for the Pen (#12910) and the Curvature Pen (#33443): in an Indexed Color document they
+    // list Shape and keep the entry enabled, but picking it leaves the tool in Path mode. Only a pick
+    // through this dropdown counts: a Shape mode that arrived another way (a tool preset, `penMode`)
+    // is not measured and keeps today's behaviour.
     if (path_only && app.ui.tool_options.vector_mode != VectorMode::Path)
-        || (tool == Tool::Pen && mode_before == VectorMode::Path && app.ui.tool_options.vector_mode == VectorMode::Shape && indexed_document(app))
+        || (matches!(tool, Tool::Pen | Tool::CurvaturePen)
+            && mode_before == VectorMode::Path
+            && app.ui.tool_options.vector_mode == VectorMode::Shape
+            && indexed_document(app))
     {
         app.ui.tool_options.vector_mode = VectorMode::Path;
     }
@@ -212,31 +340,9 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     if app.ui.tool_options.vector_mode == VectorMode::Shape {
         // #12907: the row leads with the Fill and Stroke swatches, the shape tools' chips with
         // their popups; a pick sets the tool defaults the next Pen shape is painted with.
-        crate::shape_options::pen_paint_swatches(app, ui);
+        crate::shape_options::pen_paint_swatches(app, ui, true);
         let ppi = document_ppi(app);
-        let o = &app.ui.tool_options;
-        let look = fw::ShapeAppearance::new(Paint::None, Paint::None, f64::from(o.stroke_width)).stroke_style((&o.shape_stroke).into());
-        // An options bar's field in the Shape tools' unit (#16812, #16814).
-        let unit = o.shape_stroke_width_unit;
-        let out = StrokeCells::new(&look, ppi).corners(true).bar_field().length_unit(unit).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
-        if let Some(unit) = out.unit {
-            app.ui.tool_options.shape_stroke_width_unit = unit;
-        }
-        for event in &out.events {
-            match event.value() {
-                Some(fw::ShapeChange::StrokeWidth(w)) => app.ui.tool_options.stroke_width = *w as f32,
-                Some(fw::ShapeChange::StrokeStyle { style, width, .. }) => {
-                    app.ui.tool_options.shape_stroke = crate::shape_stroke_ui::StrokeOptions::from_style(style);
-                    if let Some(w) = width {
-                        app.ui.tool_options.stroke_width = *w as f32;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(alert) = out.out_of_range {
-            crate::option_cells::range_alert(app, ui, &alert);
-        }
+        crate::shape_options::pen_stroke_cells(app, ui, ppi);
         // W and H (#12907): 0 px with no shape and the live size of the shape being drawn. What
         // typing into them does was not measured, so it keeps today's behaviour — there was no
         // field and no effect: these fields apply no edit (the Shape tools have no size fields
@@ -262,24 +368,12 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     // selection, so every entry stays greyed, as measured with no path or a single component.
     path_alignment_menu(app, ui);
     path_arrangement_menu(app, ui);
-    if tool == Tool::Pen {
+    if matches!(tool, Tool::Pen | Tool::CurvaturePen) {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
-        let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
-            .show(ui, &mut open.path_options);
-        // The popover's opener is manual and the host owns `open`: the gear's click toggles it (#25230).
-        if clicked(&out.response) {
-            open.path_options = !open.path_options;
-            // The popover was drawn this frame with the old flag: draw it again with the new one.
-            ui.ctx().request_repaint();
-        }
-        // The colour swatch asks the host for its picker; OK stores the colour in the options the pen host reads.
-        if out.pick_color.is_some() {
-            let rgb = app.ui.tool_options.path_options.color.map_or([0.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
-            if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
-                crate::notices::error(app, message);
-            }
-        }
+        let _ = path_options_gear(app, ui, &mut open.path_options);
+    }
+    if tool == Tool::Pen {
         Checkbox::new(bind_tracked!(app.ui.tool_options => pen_auto_add_delete)).label(label(tl!("Auto Add/Delete"))).show(ui);
     }
     let enter = crate::shortcuts::pretty("Enter");
@@ -321,23 +415,23 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     }
 }
 
-/// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, 0 px when
-/// there is none. The Pen and the Curvature Pen draw into `app.ui.pen`, measured with the crate's
-/// one finite-guarded path bounds helper (`photocraft_text::area::path_bounds`, anchors and
-/// handles): the measured shapes are straight (200 × 200 px), and what a handle beyond the anchors
-/// or a typed size does was not measured and changes nothing today. A Freeform Pen trace is not a
-/// path while the pointer is down: the tool keeps its live points in its own outline draft and fits
-/// them into a path only when the pass ends, so that tool's row measures the draft's points and
-/// falls back to `app.ui.pen` (the fitted path of a trace whose commit failed) once no trace is in
-/// progress.
+/// The W / H the Pen Shape-mode bar shows (#12907): the size of the shape being drawn, else the
+/// selected shape layer's (#26846), 0 px when there is neither. The Pen and the Curvature Pen draw
+/// into `app.ui.pen`, measured along the curve: a handle that reaches past it does not count. What
+/// a typed size does was not measured and changes nothing today. A Freeform Pen trace is not a path
+/// while the pointer is down: the tool keeps its live points in its own outline draft and fits them
+/// into a path only when the pass ends, so that tool's row measures the draft's points and falls back to `app.ui.pen` (the fitted
+/// path of a trace whose commit failed) once no trace is in progress.
 fn pen_shape_size(app: &PhotocraftApp, tool: Tool) -> (f64, f64) {
     if tool == Tool::FreeformPen
         && let Some(size) = freeform_trace_size(&app.canvas_tools.vector.freeform.draft)
     {
         return size;
     }
-    let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else { return (0.0, 0.0) };
-    photocraft_text::area::path_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |(x0, y0, x1, y1)| (x1 - x0, y1 - y0))
+    let Some(pen) = app.ui.pen.as_ref().filter(|p| !p.draft.knots.is_empty()) else {
+        return crate::shape_options::selected_shape_size(&app.session).unwrap_or((0.0, 0.0));
+    };
+    super::outline_bounds(&super::pen_path(pen)).map_or((0.0, 0.0), |b| (b.width(), b.height()))
 }
 
 /// The box the Freeform Pen's live trace covers, from the points the tool paints between presses
@@ -395,6 +489,26 @@ fn make_mask(app: &mut PhotocraftApp) -> Result<(), String> {
 /// Whether the Shape tools are in Path mode: a drag adds its outline to the work path.
 pub(crate) fn draws_path(o: &crate::state::ToolOptions) -> bool {
     o.shape_mode == VectorMode::Path
+}
+
+/// The mode a shape tool draws in now: its own, but Pixels instead of Shape while the Quick Mask or an alpha channel is
+/// edited, as the reference application switches it (#33437).
+pub(crate) fn drawing_mode(app: &PhotocraftApp) -> VectorMode {
+    match app.ui.tool_options.shape_mode {
+        VectorMode::Shape if photocraft_engine::channel_cmds::edits_channel(&app.session) => VectorMode::Pixels,
+        mode => mode,
+    }
+}
+
+/// Whether a shape tool's drag paints into the Quick Mask or the targeted alpha channel.
+pub(crate) fn paints_channel(app: &PhotocraftApp) -> bool {
+    !draws_path(&app.ui.tool_options) && photocraft_engine::channel_cmds::edits_channel(&app.session)
+}
+
+/// Whether the selected tool is a shape tool that paints a mask or channel ([`paints_channel`]): the selected shape
+/// layers' handles then neither show nor take the press.
+pub(crate) fn shape_tool_paints_channel(app: &PhotocraftApp) -> bool {
+    is_shape_tool(app.ui.tool) && paints_channel(app)
 }
 
 /// Whether the active layer supplies the selected-shape options.
@@ -533,7 +647,36 @@ fn edit_of(change: &fw::ShapeChange, sh: &photocraft_doc::ShapeLayer, gradients:
         fw::ShapeChange::StarRatio(f) => plain("star", json!({"starRatio": f})),
         fw::ShapeChange::Weight(w) => plain("weight", json!({"weight": w})),
         fw::ShapeChange::Arrowheads(a) => {
-            plain("arrow", json!({"arrowStart": a.start, "arrowEnd": a.end, "arrowWidth": a.width, "arrowLength": a.length, "arrowConcavity": a.concavity}))
+            // Only the field that changed, so the step is named after it, as in the reference application (#31390); a
+            // change of several at once sends them all, as before. A field reports the value it applied as typed again
+            // when it commits: that is no edit. Sent as all five, it is refused on a head scaled past a new size's range.
+            let now = match sh.live.as_ref() {
+                Some(photocraft_doc::vector::LiveShape::ArrowLine { start, end, width, length, concavity, .. }) => (*start, *end, *width, *length, *concavity),
+                _ => {
+                    let d = Arrowheads::new();
+                    (d.start, d.end, d.width, d.length, d.concavity)
+                }
+            };
+            let differs = |x: f64, y: f64| (x - y).abs() > f64::EPSILON;
+            let changed: Vec<(&str, Value)> = [
+                ("arrowStart", a.start != now.0, json!(a.start)),
+                ("arrowEnd", a.end != now.1, json!(a.end)),
+                ("arrowWidth", differs(a.width, now.2), json!(a.width)),
+                ("arrowLength", differs(a.length, now.3), json!(a.length)),
+                ("arrowConcavity", differs(a.concavity, now.4), json!(a.concavity)),
+            ]
+            .into_iter()
+            .filter(|(_, changed, _)| *changed)
+            .map(|(key, _, value)| (key, value))
+            .collect();
+            match changed.as_slice() {
+                [] => None,
+                [(key, value)] => plain("arrow", json!({ *key: value })),
+                _ => plain(
+                    "arrow",
+                    json!({"arrowStart": a.start, "arrowEnd": a.end, "arrowWidth": a.width, "arrowLength": a.length, "arrowConcavity": a.concavity}),
+                ),
+            }
         }
         _ => None,
     }
@@ -660,16 +803,15 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
 }
 
 #[cfg(test)]
+#[path = "arrowhead_panel_history_tests.rs"]
+mod arrowhead_panel_history_tests;
+#[cfg(test)]
 #[path = "line_arrow_concavity_field_tests.rs"]
 mod line_arrow_concavity_field_tests;
 
 #[cfg(test)]
 #[path = "pen_make_mask_tests.rs"]
 mod pen_make_mask_tests;
-
-#[cfg(test)]
-#[path = "custom_shape_path_make_tests.rs"]
-mod custom_shape_path_make_tests;
 
 #[cfg(test)]
 #[path = "triangle_path_make_tests.rs"]

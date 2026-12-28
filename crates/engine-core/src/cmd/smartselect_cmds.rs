@@ -20,6 +20,17 @@ use crate::{EngineError, Result, Session};
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
+/// The enabled check of `select.focusArea`: a document that is not in Bitmap or Indexed Color mode (#27013). The
+/// reference application greys the command in both; Duotone and Multichannel are not measured and stay enabled.
+fn has_focus_area_mode(s: &Session) -> std::result::Result<(), String> {
+    use photocraft_color::ColorMode;
+    has_doc(s)?;
+    match s.active().map(|d| d.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
 fn has_selection_or_mask(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or_else(|| "no document open".to_string())?;
     if d.doc.selection.is_some() {
@@ -1208,9 +1219,6 @@ pub struct SubjectCache {
     doc_id: Option<photocraft_doc::DocId>,
     /// The sampled layer; `None` = the composite.
     target: Option<LayerId>,
-    /// The name of the subject model that found it; `None` for the built-in method. Another model
-    /// (a person can choose one in another Craft app) finds it again.
-    model: Option<String>,
     region: Option<std::sync::Arc<Region>>,
 }
 
@@ -1227,47 +1235,19 @@ fn select_subject(s: &mut Session, p: &Value) -> Result<Value> {
     // The selected layer's pixels; the composite only when no pixel layer is selected.
     let all_layers = b(p, "sampleAllLayers", false);
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    // What the model reads: the active layer's subject area, else the canvas.
-    let area = d.active_layer.and_then(|id| d.doc.layer(id)).map_or(d.doc.bounds(), |l| crate::cutout_cmds::subject_area(l, d.doc.bounds(), all_layers));
-    let (model, by_model) = crate::subject_model_cmds::pick_named(s, "select.subject", p, area)?.unzip();
     // What `with_doc_sampler` samples: the active layer's pixels, else the composite.
     let target = d.active_layer.filter(|id| !all_layers && d.doc.layer(*id).and_then(Layer::surface).is_some());
     let c = s.slot_or_default::<SubjectCache>();
-    let hit = c.model == by_model && c.target == target && c.doc.upgrade().is_some_and(|old| crate::layer_multi_cmds::same_pixels(&old, &d.doc));
-    let selection = mode(p, "replace");
+    let hit = c.target == target && c.doc.upgrade().is_some_and(|old| crate::layer_multi_cmds::same_pixels(&old, &d.doc));
     let region = if hit {
         c.region.clone()
-    } else if let Some(model) = model {
-        // Seconds on a graphics card, longer on the processor: a job, unlike the built-in method.
-        let doc = std::sync::Arc::clone(&d.doc);
-        let layer = d.active_layer;
-        return crate::jobs::run(
-            s,
-            "Select Subject",
-            true,
-            move |ctx| {
-                let found = crate::subject_model_cmds::find_in(&model, &doc, layer, all_layers, area, ctx)?;
-                Ok((doc, found.map(std::sync::Arc::new)))
-            },
-            move |s, (doc, region)| {
-                *s.slot_or_default_mut::<SubjectCache>() =
-                    SubjectCache { doc: std::sync::Arc::downgrade(&doc), doc_id: Some(doc.id), target, model: by_model, region: region.clone() };
-                apply_subject(s, region.as_deref(), selection)
-            },
-        );
     } else {
         let doc = std::sync::Arc::clone(&d.doc);
         let region = with_doc_sampler(&doc, d.active_layer, all_layers, |smp, doc| subject::select_subject(smp, doc.bounds())).map(std::sync::Arc::new);
-        *s.slot_or_default_mut::<SubjectCache>() =
-            SubjectCache { doc: std::sync::Arc::downgrade(&doc), doc_id: Some(doc.id), target, model: by_model, region: region.clone() };
+        *s.slot_or_default_mut::<SubjectCache>() = SubjectCache { doc: std::sync::Arc::downgrade(&doc), doc_id: Some(doc.id), target, region: region.clone() };
         region
     };
-    apply_subject(s, region.as_deref(), selection)
-}
-
-/// Stores Select Subject's `region` as one history step.
-fn apply_subject(s: &mut Session, region: Option<&Region>, selection: SelectionMode) -> Result<Value> {
-    let out = apply(s, "Select Subject", region, selection)?;
+    let out = apply(s, "Select Subject", region.as_deref(), mode(p, "replace"))?;
     // Follow the document past the selection edit just made (same pixels), so a short history
     // dropping the older state doesn't turn the next repeat into a miss.
     let cache = s.slot_or_default::<SubjectCache>();
@@ -1283,7 +1263,19 @@ fn apply_subject(s: &mut Session, region: Option<&Region>, selection: SelectionM
 
 fn focus_area(s: &mut Session, p: &Value) -> Result<Value> {
     let (range, noise) = (f(p, "range", 0.5).clamp(0.0, 1.0), f(p, "noise", 0.0).clamp(0.0, 1.0));
-    let region = with_sampler(s, b(p, "sampleAllLayers", true), |smp, doc| focus::focus_area(smp, doc.bounds(), range, noise))?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let selected = d.doc.selection.is_some();
+    let empty = || d.active_layer.and_then(|id| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.content_bounds().is_empty());
+    // The active layer's own pixels decide, hidden or not (#27012). A targeted layer mask or channel, and an empty layer
+    // with a selection, were not measured and keep the composite unless `sampleAllLayers` says otherwise.
+    let all_layers = b(p, "sampleAllLayers", !pixels_targeted(s) || (selected && empty()));
+    if plain_group_active(s, all_layers) && !selected {
+        // A group has no pixels of its own: the step is added and nothing is selected. With a selection it was not
+        // measured, and the composite is read as before.
+        s.edit("Focus Area", |_, _| Ok(()))?;
+        return Ok(json!({ "selected": false, "changed": false }));
+    }
+    let region = with_sampler(s, all_layers, |smp, doc| focus::focus_area(smp, doc.bounds(), range, noise))?;
     apply(s, "Focus Area", region.as_ref(), mode(p, "replace"))
 }
 
@@ -1427,7 +1419,8 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
             };
             if output.starts_with("newDocument") {
                 // Same canvas, colour mode, depth and profile, so the pixels need no conversion.
-                let mut doc = Document::new("Untitled", d.doc.size, d.doc.mode, d.doc.depth);
+                let name = crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+                let mut doc = Document::new(name, d.doc.size, d.doc.mode, d.doc.depth);
                 doc.resolution_dpi = d.doc.resolution_dpi;
                 doc.icc_profile = d.doc.icc_profile.clone();
                 doc.color_table = d.doc.color_table.clone();
@@ -1436,7 +1429,10 @@ fn refine_edge(s: &mut Session, p: &Value) -> Result<Value> {
                 layer.mask = mask;
                 let layer_id = layer.id;
                 doc.layers.push(layer);
-                let i = s.add_document(doc, None);
+                let i = s.add_unsaved_document(doc);
+                if let Some(result) = s.active_mut() {
+                    result.history.set_current_label("Select and Mask");
+                }
                 return Ok(json!({ "output": output, "document": i, "layer": layer_id.0, "selected": false }));
             }
             let new_id = s.edit("Select and Mask", |doc, act| {
@@ -1484,8 +1480,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.subject",
             "Subject",
             ["Select"],
-            r##"{"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace","method":"auto|model|classic"="auto"} (samples the selected layer; the composite when no pixel layer is selected; auto uses the subject model when it is ready)"##,
-            has_doc,
+            r##"{"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the selected layer; the composite when no pixel layer is selected)"##,
+            crate::select_extra_cmds::subject_or_sky_enabled,
             select_subject
         ),
         spec!(
@@ -1500,13 +1496,17 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.focusArea",
             "Focus Area…",
             ["Select"],
-            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=true,"mode":"replace|add|subtract|intersect"="replace"}"##,
-            has_doc,
+            r##"{"range":0..1=0.5,"noise":0..1=0,"sampleAllLayers":bool=false,"mode":"replace|add|subtract|intersect"="replace"} (samples the active layer, hidden or not. By default the composite is read instead when the layer has no pixels of its own (an artboard, frame, adjustment or fill layer, or a group while a selection exists), when a selection exists and the layer is empty, or while a layer mask or channel is targeted. Without a selection, a plain group selects nothing and adds one Focus Area history step, and an empty layer is sampled as it is, finds nothing and leaves selection and history unchanged)"##,
+            has_focus_area_mode,
             focus_area
         ),
     ]
 }
 
+#[cfg(test)]
+mod focus_area_active_layer_tests;
+#[cfg(test)]
+mod focus_area_modes_tests;
 #[cfg(test)]
 mod object_hard_edge_tests;
 #[cfg(test)]
@@ -1534,3 +1534,10 @@ mod quick_add_full_tests;
 mod quick_edge_ring_depth_tests;
 #[cfg(test)]
 mod quick_pasteboard_tests;
+#[cfg(test)]
+#[path = "select_subject_background_bounds_tests.rs"]
+mod select_subject_background_bounds_tests;
+
+#[cfg(test)]
+#[path = "select_mask_new_document_tests.rs"]
+mod select_mask_new_document_tests;
