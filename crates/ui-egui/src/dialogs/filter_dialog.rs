@@ -219,7 +219,9 @@ fn range_unit(command: &str, p: Param) -> Param {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
         p.unit(UnitKind::Degrees)
-    } else if (p.key == "amount" && max <= 500.0) || (command == "filter.sharpen.smartSharpen" && p.key == "reduceNoise") {
+    } else if (p.key == "amount" && (max <= 500.0 || command == "filter.distort.ripple"))
+        || (command == "filter.sharpen.smartSharpen" && p.key == "reduceNoise")
+    {
         p.unit(UnitKind::Percent)
     } else {
         p
@@ -1481,6 +1483,7 @@ fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)
         "filter.blur.boxBlur" => &[("radius", [1.0, 2000.0], Some(Asks::Integer))],
         "filter.blur.motionBlur" => &[("angle", [-180.0, 180.0], Some(Asks::Integer)), ("distance", [1.0, 2000.0], Some(Asks::Integer))],
         "filter.distort.pinch" => &[("amount", [-100.0, 100.0], Some(Asks::Value))],
+        "filter.distort.ripple" => &[("amount", [-999.0, 999.0], Some(Asks::Value))],
         "filter.distort.twirl" => &[("angle", [-999.0, 999.0], Some(Asks::Value))],
         "filter.render.fibers" => &[("variance", [1.0, 64.0], Some(Asks::Value)), ("strength", [1.0, 64.0], Some(Asks::Value))],
         "filter.render.lensFlare" => &[("brightness", [10.0, 300.0], Some(Asks::Value)), ("centerX", [0.0, 1.0], None), ("centerY", [0.0, 1.0], None)],
