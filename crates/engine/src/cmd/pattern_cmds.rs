@@ -339,7 +339,7 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "the area is empty"));
     }
     if r.width() > MAX_DEFINE_EDGE || r.height() > MAX_DEFINE_EDGE {
-        return Err(bad(cmd, format!("patterns are limited to {MAX_DEFINE_EDGE} × {MAX_DEFINE_EDGE} px")));
+        return Err(bad(cmd, format!("patterns are limited to {MAX_DEFINE_EDGE} px on a side")));
     }
     // A pattern the compositor could not hold would define but paint nothing: 8 bits go to the
     // edge limit, 16-bit documents to 33,554,432 px in all, float to 16,777,216 (4096 × 4096).
@@ -908,5 +908,44 @@ mod tests {
         s.patterns.items.push(huge);
         let e = s.execute("brush.texturePattern", json!({"pattern": "huge"})).unwrap_err();
         assert!(e.to_string().contains("would paint nothing") && e.to_string().contains("65536 × 65536"), "{e}");
+    }
+
+    #[test]
+    fn long_thin_areas_define_and_paint_with_edit_fill() {
+        for (w, h) in [(10_000, 40), (30_000, 40), (40, 30_000)] {
+            let mut s = Session::new();
+            s.execute("file.new", json!({"width": w, "height": h, "depth": 8})).unwrap();
+            s.execute("edit.fill", json!({"color": "#336699"})).unwrap();
+            s.execute("edit.definePattern", json!({"name": "Strip"})).unwrap();
+            let p = s.patterns.items.iter().find(|p| p.name == "Strip").unwrap();
+            assert_eq!((p.width, p.height), (w as u32, h as u32));
+            assert!(p.is_paintable(), "{w}x{h}");
+            s.execute("file.new", json!({"width": 40, "height": 30, "depth": 8})).unwrap();
+            s.execute("edit.fill", json!({"contents": "pattern", "pattern": "Strip"})).unwrap();
+            let [r, g, b, a] = pixel(&s, 5, 5);
+            assert!(a == 1.0 && (r - 0.2).abs() < 0.01 && (g - 0.4).abs() < 0.01 && (b - 0.6).abs() < 0.01, "{w}x{h}: {:?}", [r, g, b, a]);
+        }
+    }
+
+    #[test]
+    fn an_edge_over_30000_is_refused_with_its_limit() {
+        for (w, h) in [(30_001, 40), (40, 30_001)] {
+            let mut s = Session::new();
+            s.execute("file.new", json!({"width": w, "height": h, "depth": 8})).unwrap();
+            let e = s.execute("edit.definePattern", json!({})).unwrap_err().to_string();
+            assert!(e.contains("30000 px on a side") && !e.contains("30000 ×"), "{w}x{h}: {e}");
+            assert!(s.patterns.items.iter().all(|p| p.name != "Pattern"), "nothing was defined");
+        }
+    }
+
+    #[test]
+    fn an_area_over_the_budget_is_refused_with_its_limit() {
+        for (w, h, depth, bits, limit) in [(9000, 9000, 8, "8-bit", "67108864"), (5000, 5000, 32, "32-bit", "16777216")] {
+            let mut s = Session::new();
+            s.execute("file.new", json!({"width": w, "height": h, "depth": depth})).unwrap();
+            let e = s.execute("edit.definePattern", json!({})).unwrap_err().to_string();
+            assert!(e.contains(bits) && e.contains(limit), "{w}x{h} at {depth} bits: {e}");
+            assert!(s.patterns.items.iter().all(|p| p.name != "Pattern"), "nothing was defined");
+        }
     }
 }
