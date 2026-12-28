@@ -232,7 +232,7 @@ fn a_right_click_the_system_reports_opens_the_menu() {
 fn an_entry_acts_on_the_document_the_window_shows() {
     let mut d = Desktop::new();
     let at = d.band();
-    for label in &ROWS[1..] {
+    for label in &ROWS {
         d.h.state_mut().session.set_active(1);
         d.steps(1);
         d.click(at, PointerButton::Secondary);
@@ -250,6 +250,10 @@ fn an_entry_acts_on_the_document_the_window_shows() {
     d.steps(1);
     d.click(at, PointerButton::Secondary);
     d.pick("Duplicate…");
+    let dialog = d.h.state().top_dialog().expect("Duplicate… opens its dialog");
+    let ctx = d.h.ctx.clone();
+    crate::dialogs::confirm(d.h.state_mut(), &ctx, dialog).unwrap();
+    d.steps(2);
     let documents = d.h.state().session.documents();
     assert_eq!(documents.iter().map(|st| st.doc.size.width).collect::<Vec<_>>(), [200, 320, 200], "the window's document is copied");
 }
