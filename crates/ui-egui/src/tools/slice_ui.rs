@@ -3,24 +3,28 @@
 //! change is an engine command (`slice.new`, `slice.set`, `slice.promote`, `slice.divide`,
 //! `slice.delete`); this module only turns the framework's slice events into them.
 
-use craft::behavior::EditEvent;
 use craft::behavior::geometry::Constraint;
 use craft::behavior::kurbo::Rect as DocRect;
+use craft::behavior::{CancelReason, Cursor, EditEvent, PointerButton, Wheel};
 use craft::draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceKind, SliceMode, SliceOptions,
-    SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRules, SliceTool, SliceToolSettings,
+    SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRefusal, SliceRules, SliceTool, SliceToolSettings,
 };
+use craft::keymap::Mods;
 use craft::theme::Srgba;
-use craft::ui::canvas::ToolHostResponse;
+use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::contract::Show as _;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
+use craft::ui::primitives::Draw;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
+use craft::ui::runtime::env::Env;
 use photocraft_doc::SliceOrigin;
 use photocraft_doc::slices::{self, ResolvedSlice};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::canvas::cursor_policy::{slice_knife_layer_locked, slice_tool_cursor};
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 use crate::state::Tool;
@@ -154,27 +158,160 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 
 // ---------- the tool ----------
 
-/// The framework's `SliceTool` for this pass, with the app's snapshot set on it.
+/// The framework's `SliceTool` for this pass, with the app's snapshot set on it, under the app's pointer
+/// ([`SlicePass`]).
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host: CanvasHost) -> FamilyTool<'a> {
-    scope.with_app(|app| {
+    let knife = scope.with_app(|app| {
         let mode = if app.ui.tool == Tool::SliceSelect { SliceMode::Select } else { SliceMode::Slice };
+        let locked = app.session.file_menu.slices_locked;
         state
             .mode(mode)
             .items(&items(app))
             .selected(app.ui.slices.selected)
-            .locked(app.session.file_menu.slices_locked)
+            .locked(locked)
             .settings(settings(app))
             .rules(SliceRules::PHOTOSHOP)
             .color(Some(slice_color(app)));
+        mode == SliceMode::Slice && !locked && !slice_knife_layer_locked(app)
     });
-    Box::new(state)
+    Box::new(SlicePass { inner: state, knife })
 }
 
-/// Takes the events the tool reported in the pass.
+/// The framework's slice tool with PhotoCraft's pointer: the Slice tool's knife (#26608). Everything else is the
+/// framework tool's own.
+struct SlicePass<'a> {
+    inner: &'a mut SliceTool,
+    /// The Slice tool with slices unlocked and no Lock All on the active layer: the cases whose pointer is the knife.
+    /// Slice Select, View › Lock Slices and a locked layer keep the framework's pointer.
+    knife: bool,
+}
+
+impl CanvasTool for SlicePass<'_> {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.inner.each_pass(cx);
+    }
+
+    fn each_pass_lent(&mut self, cx: &mut ToolContext<'_>) {
+        self.inner.each_pass_lent(cx);
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.inner.press(pointer, cx)
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.inner.drag(pointer, cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.inner.release(pointer, cx);
+    }
+
+    fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.inner.hover(pointer, cx);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.inner.cancel(reason, cx);
+    }
+
+    fn claims(&self) -> ToolClaims {
+        self.inner.claims()
+    }
+
+    fn regions(&self) -> Vec<ToolRegion> {
+        self.inner.regions()
+    }
+
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        self.inner.key(key, cx)
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.inner.paint(draw, cx);
+    }
+
+    /// The knife while the button is up. From press to release, also on a click that does not move, the tool holds a
+    /// drag (it reports it through `access`); its pointer was not measured and keeps the framework's.
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        let knife = if self.knife && self.inner.access(cx).is_none() { slice_tool_cursor(cx.mods, cx.precise()) } else { None };
+        knife.unwrap_or_else(|| self.inner.cursor(cx))
+    }
+
+    fn wheel(&mut self, wheel: &Wheel, pointer: egui::Pos2, cx: &mut ToolContext<'_>) -> bool {
+        self.inner.wheel(wheel, pointer, cx)
+    }
+
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        self.inner.takes(button, mods)
+    }
+
+    fn takes_over(&self, button: PointerButton, mods: Mods) -> bool {
+        self.inner.takes_over(button, mods)
+    }
+
+    fn secondary_navigates(&self, mods: Mods) -> bool {
+        self.inner.secondary_navigates(mods)
+    }
+
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        self.inner.lends(cx)
+    }
+
+    fn autoscrolls(&self) -> bool {
+        self.inner.autoscrolls()
+    }
+
+    fn pointer_autoscroll_area(&self, view: egui::Rect, env: &Env) -> Option<egui::Rect> {
+        self.inner.pointer_autoscroll_area(view, env)
+    }
+
+    fn autoscrolls_on_hover(&self) -> bool {
+        self.inner.autoscrolls_on_hover()
+    }
+
+    fn view_only(&self) -> bool {
+        self.inner.view_only()
+    }
+
+    fn takes_every_move(&self) -> bool {
+        self.inner.takes_every_move()
+    }
+
+    fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
+        self.inner.access(cx)
+    }
+
+    fn command_form(&self) -> ToolPath {
+        self.inner.command_form()
+    }
+}
+
+/// Takes the events the tool reported in the pass. A Slice Select press while View › Lock Slices is on (a click, or the
+/// start of a drag: the shared tool refuses at the press, before a drag can be told from a click) reports
+/// `Select { number: None }` then `Refused(Locked)`: as in the reference, it opens the locked alert and keeps the
+/// selection (#26589). Only that pair is skipped; the Delete key's refusal and the Slice tool's locked press keep the
+/// status message.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &ToolHostResponse) {
-    for event in state.take_events() {
+    let events = state.take_events();
+    let locked_press = (app.ui.tool == Tool::SliceSelect)
+        .then(|| events.windows(2).position(|pair| matches!(pair, [SliceEvent::Select { number: None, .. }, SliceEvent::Refused(SliceRefusal::Locked)])))
+        .flatten();
+    for (i, event) in events.into_iter().enumerate() {
+        if locked_press.is_some_and(|at| i == at || i == at + 1) {
+            continue;
+        }
         apply(app, event);
     }
+    if locked_press.is_some() {
+        locked_alert(app);
+    }
+}
+
+/// The alert a press on the slices opens while View › Lock Slices is on: OK only, and nothing changes (#26589). One
+/// alert is open at a time, so each press after OK opens it again.
+pub(crate) fn locked_alert(app: &mut PhotocraftApp) {
+    let _ = crate::dialogs::alerts::alert(app, tl!("Slices are locked. To unlock them, turn off View › Lock Slices."));
 }
 
 // ---------- the overlay ----------
@@ -727,3 +864,7 @@ mod options_unchanged_tests;
 
 #[cfg(test)]
 mod layer_slice_shows_slices_tests;
+
+#[cfg(test)]
+#[path = "slice_ui/select_locked_alert_tests.rs"]
+mod select_locked_alert_tests;

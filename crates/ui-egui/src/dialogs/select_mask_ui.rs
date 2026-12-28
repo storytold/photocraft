@@ -310,18 +310,41 @@ pub(crate) fn source(app: &PhotocraftApp) -> Option<&PcSelectMaskSource> {
     app.select_mask_target.as_ref().map(|(.., source)| &**source)
 }
 
-/// Opens the workspace on the selection (or the active layer's mask).
+/// The `select.selectAndMask` param of the entries that are about the layer mask itself: the mask thumbnail's double
+/// click, the mask context menu's Refine Mask and Enhance, and the mask Properties panel's button. With it a targeted
+/// layer mask is what the workspace starts from, selection or not.
+pub(crate) const ON_MASK: &str = "onMask";
+
+/// The params of `select.selectAndMask` for the entries that are about the layer mask (see [`ON_MASK`]).
+pub(crate) fn on_mask_params() -> Value {
+    json!({ ON_MASK: true })
+}
+
+/// Opens the workspace on the selection (or the active layer's mask when there is no selection): the Select menu and
+/// the toolbar route.
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    open_with(app, true)
+    open_with(app, true, false)
+}
+
+/// Opens the workspace on the targeted layer mask, also with a selection standing (#31862 leaves the entries that are
+/// about the mask as they were).
+pub(crate) fn open_on_mask(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_with(app, true, true)
+}
+
+/// [`open`], or [`open_on_mask`] when `params` carry [`ON_MASK`].
+pub(crate) fn open_routed(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
+    if params.get(ON_MASK).and_then(Value::as_bool) == Some(true) { open_on_mask(app) } else { open(app) }
 }
 
 /// Opens the workspace for the options-bar button, which stays enabled with no selection and no layer mask (#18178):
 /// the workspace opens on the document and its tools make the selection. The Select menu keeps [`open`]'s refusal.
 pub(crate) fn open_without_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> {
-    open_with(app, false)
+    open_with(app, false, false)
 }
 
-fn open_with(app: &mut PhotocraftApp, needs_selection: bool) -> Result<DialogId, String> {
+/// `on_mask`: the entry is about the layer mask, so a targeted mask is the start even with a selection.
+fn open_with(app: &mut PhotocraftApp, needs_selection: bool, on_mask: bool) -> Result<DialogId, String> {
     // Opening again would drop the open workspace's work: edit it with `ui`, or cancel it.
     if app.framework.dialogs.is_open::<Hosted>() {
         return Err("Select and Mask is already open".into());
@@ -329,9 +352,11 @@ fn open_with(app: &mut PhotocraftApp, needs_selection: bool) -> Result<DialogId,
     if needs_selection && let Some(Err(why)) = photocraft_engine::commands::find(CMD).map(|c| (c.enabled)(&app.session)) {
         return Err(format!("Select and Mask needs a selection or a layer mask ({why})"));
     }
-    // A targeted layer mask is what is refined (Photoshop opens on it from the mask's thumbnail).
-    let target_mask = app.layer_mask_targeted();
+    let mask_targeted = app.layer_mask_targeted();
     let st = app.session.active().ok_or("no document")?;
+    // From the Select menu and the toolbar a selection is what is refined, and a targeted layer mask supplies the start
+    // only when there is none (#31862). The entries that are about the mask keep it as the start.
+    let target_mask = mask_targeted && (on_mask || st.doc.selection.is_none());
     let document = st.doc.id;
     let layer = st.active_layer.filter(|id| st.doc.layer(*id).is_some()).ok_or("Select and Mask needs an active layer")?;
     let size = [st.doc.size.width, st.doc.size.height];
@@ -340,6 +365,8 @@ fn open_with(app: &mut PhotocraftApp, needs_selection: bool) -> Result<DialogId,
     let source = Arc::new(PcSelectMaskSource::of_active(app, Some(layer), target_mask).ok_or("no document")?);
     // The stored settings replace these only when their Remember Settings flag is on.
     let mut settings = SelectMaskSettings::default();
+    // Output To follows the start: a mask that is refined is written back to the mask, while a selection that is refined
+    // (a selection over a targeted mask from the Select menu) keeps the default, so a plain OK never replaces the mask.
     if mask_only || target_mask {
         settings.refine.output = OutputTo::LayerMask;
     }
