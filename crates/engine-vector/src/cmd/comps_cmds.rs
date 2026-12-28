@@ -280,14 +280,14 @@ fn apply_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 /// How an action records Apply Layer Comp: by the comp's name, as Photoshop does. Comp ids are
 /// local to a document, so a recorded id would apply whichever comp of another document has it
 /// (#7181); by name the step finds that document's comp of the name, or stops with an error.
-/// The comp is the one just applied, so `{}` and `null` (the last applied) record its name too.
+/// The comp is the one just applied, so `{}` and `null` (the marked comp) record its name too.
 pub(crate) fn recorded_apply(s: &Session, mut p: Value) -> Value {
     if p.get("comp").is_some_and(Value::is_object) {
         return p;
     }
     let Some(d) = s.active() else { return p };
     let Some(comp) = d.doc.last_applied_comp.and_then(|id| d.doc.comp(id)) else { return p };
-    // `null` params run as `{}` (the last applied comp), so they are recorded by name too.
+    // `null` params run as `{}` (the marked comp), so they are recorded by name too.
     if p.is_null() {
         p = json!({});
     }
@@ -709,7 +709,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "layerComp.list",
                 "List Layer Comps",
                 &[],
-                "{} → {comps:[{id,name,comment,visibility,position,appearance,layers,missingLayers}],lastApplied,hasLastDocumentState}",
+                "{} → {comps:[{id,name,comment,visibility,position,appearance,layers,missingLayers}],lastApplied,hasLastDocumentState} (lastApplied: the id of the marked comp, i.e. last applied, created or duplicated, or null; a duplicate is marked without being applied)",
                 has_doc,
                 |s, _| list(s)
             )

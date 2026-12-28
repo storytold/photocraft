@@ -512,7 +512,7 @@ fn a_recorded_apply_layer_comp_finds_the_comp_by_name() {
     s.execute("actions.record", json!({"name": "ApplyWanted"})).unwrap();
     s.execute("layerComp.apply", json!({"comp": wanted})).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
-    // `{}` and `null` apply the last applied comp; they are recorded by name too.
+    // `{}` and `null` apply the marked comp; they are recorded by name too.
     s.execute("actions.record", json!({"name": "ApplyLast"})).unwrap();
     s.execute("layerComp.apply", json!({})).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
