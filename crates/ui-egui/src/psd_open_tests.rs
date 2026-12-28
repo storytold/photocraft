@@ -761,7 +761,7 @@ fn memory_prompt_states_unknown_capacity_and_the_eight_gib_warning() {
         error_source: None,
         slot: None,
         order: None,
-        may_be_raw: false,
+        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
     };
     crate::jobs_ui::finish_open_tab(
         &mut app,
@@ -789,7 +789,7 @@ fn memory_prompt_states_unknown_capacity_and_the_eight_gib_warning() {
         error_source: None,
         slot: None,
         order: None,
-        may_be_raw: false,
+        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
     };
     crate::jobs_ui::finish_open_tab(
         &mut app,
@@ -823,7 +823,7 @@ fn memory_prompt_warns_when_little_memory_would_be_left() {
         error_source: None,
         slot: None,
         order: None,
-        may_be_raw: false,
+        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
     };
     crate::jobs_ui::finish_open_tab(
         &mut app,

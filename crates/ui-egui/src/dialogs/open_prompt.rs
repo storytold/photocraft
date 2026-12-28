@@ -524,7 +524,7 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
                         slot,
                         order,
                         // A memory prompt asks about an un-decoded PSD.
-                        may_be_raw: false,
+                        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
                     });
                     app.jobs.focus = Some(photocraft_engine::jobs::JobId(job));
                     app.ui.chrome.home = None;
@@ -539,7 +539,7 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
                         slot,
                         order,
                         // A memory prompt asks about an un-decoded PSD.
-                        may_be_raw: false,
+                        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
                     };
                     if let Err(e) = crate::jobs_ui::finish_open_tab(app, &tab, result) {
                         app.ui.status = e;

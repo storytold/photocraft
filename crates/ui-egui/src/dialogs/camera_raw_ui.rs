@@ -795,10 +795,12 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
 }
 
 /// Whether an open that can still contribute another raw to the filmstrip is pending: a background open, or one
-/// queued behind the job limit, whose file could be a raw by its first bytes (`jobs_ui::path_may_be_raw`; the
-/// filename says nothing), or a raw held for an open prompt. Opens of other formats don't hold the dialog back.
+/// queued behind the job limit, whose contents could be a raw's (`jobs_ui::RawGuess`; the filename says nothing, and
+/// a file not yet read counts), or a raw held for an open prompt. Opens of other files don't hold the dialog back.
 fn files_still_opening(app: &PhotocraftApp) -> bool {
-    app.jobs.opens.iter().any(|o| o.may_be_raw) || app.jobs.pending_opens.iter().any(|p| p.may_be_raw) || crate::open_prompt::raw_waiting(app)
+    app.jobs.opens.iter().any(|o| o.may_be_raw.may_be_raw())
+        || app.jobs.pending_opens.iter().any(|p| p.may_be_raw.may_be_raw())
+        || crate::open_prompt::raw_waiting(app)
 }
 
 /// Closes RAW Develop without acting on it: a request that opened it and was then refused.

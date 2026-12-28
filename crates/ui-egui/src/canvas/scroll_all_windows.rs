@@ -294,7 +294,7 @@ mod tests {
                         error_source: None,
                         slot: None,
                         order: None,
-                        may_be_raw: false,
+                        may_be_raw: crate::jobs_ui::RawGuess::not_raw(),
                     });
                     app.jobs.focus = Some(job);
                 }

@@ -1523,7 +1523,7 @@ fn open_identity_keeps_same_poll_results_in_the_profile_queue() {
 fn cancelling_the_open_prompt_drops_files_queued_past_the_job_limit() {
     let mut app = identity_app();
     for name in ["late1.png", "late2.png"] {
-        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None, may_be_raw: false });
+        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None, may_be_raw: crate::jobs_ui::RawGuess::not_raw() });
     }
     assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 2);
     assert!(app.jobs.pending_opens.is_empty(), "nothing is left to start once slots free");
@@ -1541,19 +1541,52 @@ fn asynchronous_place_completion_displays_result_warnings() {
     assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line == warning)));
 }
 
-/// Only a header of another format rules a file out of RAW Develop's filmstrip: a TIFF-based raw looks like a TIFF.
+/// Waits for a file's guess and says whether it may be a raw.
+fn guess_may_be_raw(dir: &std::path::Path, name: &str, bytes: &[u8]) -> bool {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let guess = super::RawGuess::of_path(path.to_str().unwrap());
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
+    guess.may_be_raw()
+}
+
+/// Only a file whose contents are a raw's holds back RAW Develop's filmstrip, whatever its name: a TIFF-based raw
+/// looks like a TIFF but a plain TIFF, a PDF, a PNG and an empty file are not raws, and a DNG is one under any name.
 #[test]
 fn only_other_formats_rule_a_file_out_of_the_raw_filmstrip() {
-    use super::header_may_be_raw;
-    assert!(!header_may_be_raw(b"\x89PNG\r\n\x1a\n"));
-    assert!(!header_may_be_raw(&[0xFF, 0xD8, 0xFF, 0xE0]));
-    assert!(!header_may_be_raw(b"8BPS\0\x02"));
-    assert!(!header_may_be_raw(b"RIFF\0\0\0\0WEBPVP8 "));
-    assert!(!header_may_be_raw(b"\0\0\0\x18ftypheic"));
-    assert!(header_may_be_raw(b"II*\0\x08\0\0\0"));
-    assert!(header_may_be_raw(b"MM\0*\0\0\0\x08"));
-    assert!(header_may_be_raw(b"\0\0\0\x18ftypcrx "));
-    assert!(header_may_be_raw(b"FUJIFILMCCD-RAW"));
-    assert!(header_may_be_raw(b""));
-    assert!(header_may_be_raw(b"unknown"));
+    let dng = {
+        use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+        let (w, h) = (48, 32);
+        DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 30000)).build()
+    };
+    let (png, tiff) = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        let export = |name: &str| photocraft_io::export(&doc, name, &Default::default()).unwrap().bytes;
+        (export("a.png"), export("a.tif"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    assert!(guess_may_be_raw(dir.path(), "shot.dng", &dng));
+    assert!(guess_may_be_raw(dir.path(), "shot.raw", &dng));
+    assert!(guess_may_be_raw(dir.path(), "shot.png", &dng), "a raw named .png is a raw");
+    assert!(guess_may_be_raw(dir.path(), "magic.raf", b"FUJIFILMCCD-RAW 0201"));
+    assert!(!guess_may_be_raw(dir.path(), "plain.tif", &tiff), "a plain TIFF is not a raw");
+    assert!(!guess_may_be_raw(dir.path(), "plain.dng", &tiff), "nor is it one named .dng");
+    assert!(!guess_may_be_raw(dir.path(), "a.png", &png));
+    assert!(!guess_may_be_raw(dir.path(), "doc.pdf", b"%PDF-1.7\n1 0 obj"));
+    assert!(!guess_may_be_raw(dir.path(), "empty.raw", b""));
+}
+
+/// A path that can't be read through, or isn't a regular file, stays a possible raw: the open decides.
+#[test]
+fn a_path_that_cannot_be_read_stays_a_possible_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in [dir.path().join("missing.dng"), dir.path().to_path_buf()] {
+        let guess = super::RawGuess::of_path(path.to_str().unwrap());
+        assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
+        assert!(guess.may_be_raw(), "{}", path.display());
+    }
+    assert!(super::RawGuess::maybe_raw().may_be_raw());
+    assert!(!super::RawGuess::not_raw().may_be_raw());
 }

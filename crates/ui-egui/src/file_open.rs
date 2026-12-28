@@ -428,7 +428,7 @@ impl PhotocraftApp {
                     self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen {
                         path: abs.clone(),
                         order: Some(order),
-                        may_be_raw: crate::jobs_ui::path_may_be_raw(abs),
+                        may_be_raw: crate::jobs_ui::RawGuess::of_path(abs),
                     });
                 }
                 Err(e) => self.open_failed_in_batch(abs, &e, Some(order)),
