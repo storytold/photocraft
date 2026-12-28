@@ -2043,4 +2043,6 @@ mod guide_layout_preset_memory_tests;
 mod warp_session_undo_tests;
 
 #[cfg(test)]
+mod oil_paint_preview_box_tests;
+#[cfg(test)]
 mod vanishing_point_settings_kept_tests;

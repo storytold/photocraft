@@ -246,6 +246,10 @@ pub struct JobsUi {
     pub(crate) diffuse_confirmed: u64,
     /// The number of the confirmation whose box is stored: an earlier one that ends later does not replace it.
     pub(crate) diffuse_stored: u64,
+    /// The same three for Oil Paint (#31310).
+    pub(crate) oil_paint_previews: Vec<(JobId, bool, u64)>,
+    pub(crate) oil_paint_confirmed: u64,
+    pub(crate) oil_paint_stored: u64,
     /// Ticked "Don't show again" boxes waiting for their background command: the preference is kept when the job is
     /// done, and forgotten when it fails or is cancelled.
     pub(crate) skip_when_done: Vec<(JobId, &'static str)>,
@@ -1083,6 +1087,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::vp_ui::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
     crate::filter_dialog::on_diffuse_job_event(app, &e);
+    crate::filter_dialog::on_oil_paint_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
     healing_ended(app, &e);
     if ended_elsewhere(app, &e) {
