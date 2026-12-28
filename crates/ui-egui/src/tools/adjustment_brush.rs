@@ -70,10 +70,14 @@ pub fn follow_active_layer(app: &mut PhotocraftApp) {
 /// Selecting an adjustment layer sets the dropdown to its kind, once per selection, so a later
 /// pick in the dropdown sticks.
 fn follow_kind(app: &mut PhotocraftApp) {
+    let active = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
+    if app.ui.tool_options.adjustment_brush_followed == active {
+        return;
+    }
     if let Some(k) = kind_to_follow(app) {
         app.ui.tool_options.adjustment_brush_kind = k.into();
     }
-    app.ui.tool_options.adjustment_brush_followed = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
+    app.ui.tool_options.adjustment_brush_followed = active;
 }
 
 /// The selected adjustment layer's kind, where the dropdown has yet to take it over. Inspection reports it as the
