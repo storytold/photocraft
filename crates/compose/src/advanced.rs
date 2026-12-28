@@ -333,6 +333,7 @@ pub(crate) fn composite_clipped_individually_with<A: BufferAlloc>(
     let op = layer.opacity.clamp(0.0, 1.0);
     let clip = match render_repeat_with(layer, rect, cx, alloc)? {
         Some(b) => b.px.iter().map(|p| p[3] * op).collect::<Vec<_>>(),
+        None if matches!(layer.content, LayerContent::Group(_)) => group_coverage(layer, rect, cx, alloc)?.into_iter().map(|k| k * op).collect(),
         None => {
             let mv = mask_vals(layer, rect, cx);
             let clip = mv.as_ref().map_or_else(|| vec![op; n], |m| m.iter().map(|m| m * op).collect());

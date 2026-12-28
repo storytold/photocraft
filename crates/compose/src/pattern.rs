@@ -39,11 +39,29 @@ struct PreparedState {
     reserved_bytes: usize,
 }
 
+#[derive(Default)]
+struct LiveTiles {
+    shared: HashMap<usize, Weak<Tile>>,
+    // Pin just the last direct surface so sequential output tiles can reuse its
+    // sparse index after all workers release it. Converted pixels stay weak.
+    recent_direct: Option<Arc<Tile>>,
+}
+
+impl LiveTiles {
+    fn remember(&mut self, key: usize, tile: &Arc<Tile>, direct: bool) {
+        if direct {
+            self.recent_direct = Some(Arc::clone(tile));
+        }
+        self.shared.retain(|_, w| w.strong_count() > 0);
+        self.shared.insert(key, Arc::downgrade(tile));
+    }
+}
+
 /// Patterns past the call's budget: converted one at a time under this lock, and shared by the
 /// workers using one at the same moment (a `Weak` per pattern), so the extra copies in memory are
 /// the patterns in use, not one per worker.
 struct OverBudget {
-    live: Mutex<HashMap<usize, Weak<Tile>>>,
+    live: Mutex<LiveTiles>,
     warned: AtomicBool,
     /// Bytes of working copies converted for patterns past the budget during this call.
     converted: std::sync::atomic::AtomicU64,
@@ -167,7 +185,7 @@ impl<'a> PreparedPatterns<'a> {
                 // being built at once, not one per worker) and fine for a fallback: patterns
                 // that fit the budget never come here.
                 let mut live = self.over_budget.live.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(shared) = live.get(&key).and_then(Weak::upgrade) {
+                if let Some(shared) = live.shared.get(&key).and_then(Weak::upgrade) {
                     return Some(shared);
                 }
                 if !self.over_budget.warned.swap(true, Ordering::Relaxed) {
@@ -194,12 +212,13 @@ impl<'a> PreparedPatterns<'a> {
                     // pattern dimensions. Match the normal tile's sample grid.
                     let compact = p.pixel_count().saturating_mul(16) > photocraft_doc::pattern::MAX_WORKING_BYTES;
                     let texels = Texels::Direct(Box::new(p.surface.clone()), self.space, compact);
-                    return Some(Arc::new(Tile::with_texels(p.width as usize, p.height as usize, texels, None)));
+                    let tile = Arc::new(Tile::with_texels(p.width as usize, p.height as usize, texels, None));
+                    live.remember(key, &tile, true);
+                    return Some(tile);
                 }
                 let tile = Tile::new_in(p, self.space).map(Arc::new)?;
-                live.retain(|_, w| w.strong_count() > 0);
                 if tile.source.is_some() {
-                    live.insert(key, Arc::downgrade(&tile));
+                    live.remember(key, &tile, false);
                 }
                 Some(tile)
             }
@@ -555,7 +574,9 @@ impl Tile {
             line.extend((0..w).map(|x| self.at(x as i64, y as i64)));
             box_line(&line, k, |_, q| rows.push(q));
         }
-        if matches!(self.texels, Texels::Direct(..)) && photocraft_raster::spill::check_since(read_generation).is_err() {
+        if let Texels::Direct(surface, ..) = &self.texels
+            && (photocraft_raster::spill::check_since(read_generation).is_err() || surface.scratch_health().is_err())
+        {
             return None;
         }
         let mut out = vec_filled(len)?;
@@ -1025,6 +1046,10 @@ mod tests {
         assert!(uncached.get(&patterns[0].id, "").is_some());
         let direct = uncached.get(&patterns[0].id, "").unwrap();
         assert!(matches!(direct.texels, Texels::Direct(..)));
+        let weak = Arc::downgrade(&direct);
+        drop(direct);
+        let direct = uncached.get(&patterns[0].id, "").unwrap();
+        assert!(Arc::ptr_eq(&direct, &weak.upgrade().unwrap()));
         assert_eq!(uncached.over_budget.converted.load(Ordering::Relaxed), 2 * one);
         let full = Tile::new(&patterns[0]).unwrap();
         let placement = Placement::new(Rect::EMPTY, false, (0.3, 0.7), 0.045, 45.0);
