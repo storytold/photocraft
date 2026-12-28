@@ -2998,6 +2998,10 @@ mod mosaic_multichannel_tests;
 mod pixelate_multichannel_tests;
 
 #[cfg(test)]
+#[path = "tiles_multichannel_tests.rs"]
+mod tiles_multichannel_tests;
+
+#[cfg(test)]
 #[path = "minimum_multichannel_tests.rs"]
 mod minimum_multichannel_tests;
 

@@ -49,6 +49,26 @@ fn the_box_blur_preview_shows_every_ink_until_one_channel_is_targeted() {
     assert_eq!(channels(&app.session.active().unwrap().doc), every_ink, "OK does what the preview showed");
 }
 
+#[test]
+fn tiles_preview_fills_the_gaps_with_the_same_single_ink_swatch_as_ok() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 128, "height": 128, "background": "white"})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": 1})).unwrap();
+    app.run("tools.setColors", json!({"background": [0.5, 0.5, 0.5, 1.0]})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    let before = channels(&app.session.active().unwrap().doc);
+    let tiles = "filter.stylize.tiles";
+    crate::filter_dialog::open(&mut app, tiles).expect("Tiles opens on every ink");
+    crate::dialogs::testing::show(&mut app);
+    let preview = previewed(&mut app);
+    app.run(tiles, json!({})).unwrap();
+    let after = channels(&app.session.active().unwrap().doc);
+    assert!((0..3).all(|ink| after[ink] != before[ink]));
+    assert!(preview == after, "preview must use the single-ink swatches from the live session");
+}
+
 /// A converted grayscale picture has one ink and nothing else to pick in its place.
 #[test]
 fn the_box_blur_preview_shows_the_only_ink() {

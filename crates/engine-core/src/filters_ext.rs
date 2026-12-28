@@ -539,12 +539,29 @@ fn uses_colours(id: &str) -> bool {
         || crate::gallery_cmds::uses_colours(id)
 }
 
+/// Tiles fills the gaps on each ink as if that ink were selected alone (#32178). The visible
+/// all-inks swatches are a separate pair. Capture the single-channel pair for the preview too,
+/// since its temporary session doesn't have the user's saved swatches.
+pub fn supply_tiles_ink_colours(s: &Session, id: &str, params: &mut Value) {
+    if id == "filter.stylize.tiles"
+        && s.tools.several_on
+        && (s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, params))
+            || params.get("target").is_none_or(Value::is_null) && crate::channel_cmds::filters_every_ink(s, id, params))
+        && let Value::Object(m) = params
+    {
+        let [fg, bg] = s.tools.other_colors;
+        m.entry("foreground").or_insert_with(|| json!(fg));
+        m.entry("background").or_insert_with(|| json!(bg));
+    }
+}
+
 /// Fills in session state a filter reads (the current colours) as explicit params, so the
 /// recorded params (journal, smart filters) reproduce the result.
 pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
     let _ = resolve_shape_path(s, id, &mut out);
     supply_last_values(s, id, &mut out);
+    supply_tiles_ink_colours(s, id, &mut out);
     if uses_colours(id)
         && let Value::Object(m) = &mut out
     {
