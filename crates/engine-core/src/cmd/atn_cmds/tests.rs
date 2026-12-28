@@ -2913,18 +2913,13 @@ fn transform_selection_keeps_its_interpolation_and_refuses_what_it_cannot_carry(
     }
 }
 
-/// #7540-#7542: Feather and Smooth with Apply Effect at Canvas Bounds (Expand and Contract carry
-/// that choice), and #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or
-/// phase, can't be written, so strict export refuses them. Their defaults still export and round-trip.
+/// #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or phase can't be
+/// written, so strict export refuses it. Its defaults still export and round-trip. (Feather and
+/// Smooth with Apply Effect at Canvas Bounds, #7540-#7542, now carry that choice: see
+/// `feather_canvas_bounds_tests` and `smooth_canvas_bounds_tests`.)
 #[test]
 fn canvas_bound_modify_and_placed_pattern_bucket_refuse_strict_export() {
     let one = |id: &str, p: Value| Action { name: "Probe".into(), steps: vec![ActionStep::new(id, p)], ..Default::default() };
-    for id in ["select.modify.feather", "select.modify.smooth"] {
-        assert!(export("Audit7", &[&one(id, json!({"radius": 2, "applyAtCanvasBounds": true}))], &[], false).is_err(), "{id}");
-        let plain = json!({"radius": 2, "applyAtCanvasBounds": false});
-        let (bytes, _) = export("Audit7", &[&one(id, plain)], &[], false).unwrap_or_else(|e| panic!("{id}: {e}"));
-        assert_eq!(import(&bytes).unwrap().actions[0].steps, vec![ActionStep::new(id, json!({"radius": 2}))]);
-    }
     let bucket = |extra: Value| {
         let mut p = json!({"x": 5, "y": 5, "contents": "pattern", "opacity": 70, "tolerance": 80});
         if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
@@ -6007,8 +6002,9 @@ fn video_other_and_matting_steps_load_play_and_save_back() {
     // Missing keys are Photoshop's defaults.
     let Mapped::Steps(steps) = other_step("Dntr", desc("null")) else { panic!("kept") };
     assert_eq!(steps[0].1, json!({"eliminate": "oddFields", "createBy": "interpolation"}));
+    // HSB/HSL without settings changes no pixel (#30245): see `hsb_hsl_empty_step_tests`.
     let Mapped::Steps(steps) = other_step("HsbP", desc("null")) else { panic!("kept") };
-    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "hsb"}));
+    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "rgb"}));
 }
 
 /// A step the commands cannot play keeps the Photoshop step: a Custom matrix that is not 5 × 5,
