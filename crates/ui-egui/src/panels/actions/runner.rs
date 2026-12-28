@@ -1438,6 +1438,16 @@ fn run_paused_command(app: &mut PhotocraftApp, token: u64, command: &str, params
     app.session.authorize = gate;
     let result = app.run(command, params);
     app.session.authorize = saved;
+    // The playback does not own the first-RAW preview's continuation: the processor would run later,
+    // outside the action, after the steps recorded to follow it. Close the preview and fail the step,
+    // as for an engine-executed step, so the caller abandons the paused action instead of resuming it.
+    if command == crate::dialogs::image_processor_ui::COMMAND
+        && let Ok(reply) = &result
+        && let Some(error) = actions_cmds::nested_failure(command, reply)
+    {
+        crate::dialogs::image_processor_ui::first_raw::cancel(app);
+        return Err(error);
+    }
     result
 }
 
