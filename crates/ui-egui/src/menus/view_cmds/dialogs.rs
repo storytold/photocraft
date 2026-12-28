@@ -89,12 +89,12 @@ fn check_footage_file(path: &str) -> Result<(), EngineError> {
 }
 
 /// After a footage command: its warnings and the Timeline panel, when it worked.
-fn footage_imported(app: &mut PhotocraftApp, path: &str, result: Option<&Value>) {
+fn footage_imported(app: &mut PhotocraftApp, path: &str, result: Option<&Value>, show_timeline: bool) {
     if let Some(value) = result {
         // #11113: footage salvaged from a truncated GIF or WebP must say so.
         let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(path))]);
         crate::notices::footage_warnings(app, value, &what);
-        if app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
+        if show_timeline && app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
             let _ = crate::panel_docking::show_panel(app, "timeline", Some(true));
         }
     }
@@ -2962,7 +2962,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
                 app.with_document(doc, |app| {
                     let r = app.run_typed(&cmd, json!({"path": path}));
-                    footage_imported(app, &path, r.as_ref().ok());
+                    footage_imported(app, &path, r.as_ref().ok(), false);
                     r.map_err(|e| app.footage_read_failed(&path, &e))
                 })
             }))
@@ -2976,7 +2976,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             Some(app.pick_file_bytes(move |app, path, _bytes| {
                 app.with_document(doc, |app| {
                     let r = app.run(&cmd, json!({"path": path}));
-                    footage_imported(app, &path, r.as_ref().ok());
+                    footage_imported(app, &path, r.as_ref().ok(), true);
                     r
                 })
             }))
