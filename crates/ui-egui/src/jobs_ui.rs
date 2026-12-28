@@ -78,6 +78,29 @@ struct OpenMember {
     opening: Option<Opening>,
 }
 
+/// The open tabs, in order, and the position of the active one, as they were when an open's scripts were about to run.
+#[derive(Clone, Debug)]
+struct OpenFocus {
+    documents: Vec<DocId>,
+    active: usize,
+}
+
+impl OpenFocus {
+    /// The document the session makes active when only the active tab has been closed since: the tab that takes its
+    /// place, or the last. `None` when any other tab was closed, opened or moved, or the active one is still open.
+    fn after_closing_active(&self, now: &[DocId]) -> Option<DocId> {
+        if self.active >= self.documents.len() {
+            return None;
+        }
+        let mut rest = self.documents.clone();
+        rest.remove(self.active);
+        if rest != now {
+            return None;
+        }
+        now.get(self.active.min(now.len().checked_sub(1)?)).copied()
+    }
+}
+
 /// A set of files opened together: where its tabs start and which members have opened.
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBatch {
@@ -219,6 +242,9 @@ pub struct JobsUi {
     /// Batch file opens refused at the background job limit, in the order given: started as
     /// running jobs end instead of failing (#23908).
     pub(crate) pending_opens: std::collections::VecDeque<PendingOpen>,
+    /// The tabs and the active one as a finished open left them just before its "Open Document" scripts ran
+    /// ([`note_open_focus`]), for [`keep_last_active`] to tell the focus a closed tab leaves from a tab a script chose.
+    open_focus: Option<OpenFocus>,
     /// The id of the next set.
     next_batch: u64,
     /// Identity of the next per-file failure alert (never a document/save identity).
@@ -489,8 +515,10 @@ pub(crate) fn end_batch(app: &mut PhotocraftApp) {
 /// document, so a member that finishes after a later one does not take over from it. Members whose tab has
 /// been closed no longer count, whether or not another open has since reused the document's id. A tab the
 /// "Open Document" scripts went to stays: focus moves only from the member that just opened or, when its
-/// tab is gone, from another member of the set.
+/// tab is gone, from another member of the set, and only when the focus is where closing that tab alone leaves it
+/// ([`note_open_focus`]): a script that closed it and then chose a tab keeps its choice.
 pub(crate) fn keep_last_active(app: &mut PhotocraftApp, order: Option<OpenOrder>) {
+    let focus = app.jobs.open_focus.take();
     let Some(order) = order else { return };
     let Some(batch) = app.jobs.batches.iter().find(|b| b.id == order.batch) else { return };
     let Some(active) = app.session.active_index() else { return };
@@ -498,7 +526,11 @@ pub(crate) fn keep_last_active(app: &mut PhotocraftApp, order: Option<OpenOrder>
     let tab = |m: &OpenMember| app.session.documents().iter().position(|st| st.doc.id == m.document && Some(st.opening) == m.opening);
     let from_the_set = match batch.opened.iter().find(|m| m.seq == order.seq).and_then(tab) {
         Some(own) => own == active,
-        None => batch.opened.iter().any(|m| tab(m) == Some(active)),
+        None => {
+            let documents: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+            let fell_to = focus.and_then(|f| f.after_closing_active(&documents));
+            fell_to == documents.get(active).copied() && batch.opened.iter().any(|m| tab(m) == Some(active))
+        }
     };
     let last = batch.opened.iter().filter_map(|m| Some((m.seq, tab(m)?))).max_by_key(|(seq, _)| *seq);
     if let Some((_, index)) = last
@@ -508,6 +540,13 @@ pub(crate) fn keep_last_active(app: &mut PhotocraftApp, order: Option<OpenOrder>
         app.session.set_active(index);
         app.sync_views();
     }
+}
+
+/// Remember the tabs and the active one, just before the "Open Document" scripts of a finished open run, for
+/// [`keep_last_active`].
+pub(crate) fn note_open_focus(app: &mut PhotocraftApp) {
+    app.jobs.open_focus =
+        app.session.active_index().map(|active| OpenFocus { documents: app.session.documents().iter().map(|st| st.doc.id).collect(), active });
 }
 
 /// The tab position for a member of a set that just opened: after the members before it that
@@ -1242,6 +1281,7 @@ pub(crate) fn after_open(
         }
     }
     // Script events bound to "Open Document".
+    note_open_focus(app);
     photocraft_engine::automate_cmds::document_opened(&mut app.session);
     app.sync_views();
     Ok(())
