@@ -57,7 +57,8 @@ fn can_matte(s: &Session) -> Enabled {
     if !layer.visible {
         return Err("the layer is hidden".into());
     }
-    if s.tools.mask_targeted || d.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask {
+    // A layer without a mask has none to target, whatever the tools' flag still says.
+    if layer.mask.is_some() && (s.tools_target_layer_mask() || d.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask) {
         return Err("the layer mask is targeted, not the layer's pixels".into());
     }
     if d.doc.depth == photocraft_color::SampleType::F32 {

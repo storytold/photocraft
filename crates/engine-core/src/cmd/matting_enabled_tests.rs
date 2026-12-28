@@ -91,6 +91,59 @@ fn matting_is_greyed_with_the_mask_targeted_and_back_with_the_colour_channels() 
     assert_matting(&mut s, true, "after targeting the colour channels");
 }
 
+/// A layer with a mask, which the Channels panel then targets.
+fn target_a_mask(s: &mut Session) {
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    assert_matting(s, false, "mask targeted");
+}
+
+#[test]
+fn the_mask_target_does_not_follow_to_another_layer() {
+    for by_command in [true, false] {
+        let mut s = session(8);
+        let unmasked = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        target_a_mask(&mut s);
+        if by_command {
+            s.execute("layer.select", json!({"layer": unmasked.0})).unwrap();
+        } else {
+            s.select_layer(unmasked).unwrap();
+        }
+        assert_matting(&mut s, true, &format!("a layer without a mask (by command: {by_command})"));
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        assert_matting(&mut s, true, &format!("its new mask, colour channels targeted (by command: {by_command})"));
+        s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+        assert_matting(&mut s, false, &format!("that mask targeted (by command: {by_command})"));
+    }
+}
+
+#[test]
+fn the_mask_target_goes_with_a_deleted_or_applied_mask() {
+    for id in ["layer.layerMask.delete", "layer.layerMask.apply"] {
+        // `start` is the headless automation's entry point, `execute` everyone else's.
+        for background in [false, true] {
+            let mut s = session(8);
+            target_a_mask(&mut s);
+            if background {
+                s.start(id, json!({})).unwrap();
+            } else {
+                s.execute(id, json!({})).unwrap();
+            }
+            assert_matting(&mut s, true, &format!("after {id} (start: {background})"));
+            s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+            assert_matting(&mut s, true, &format!("a new mask after {id} (start: {background})"));
+        }
+    }
+}
+
+#[test]
+fn a_tool_flag_left_on_a_layer_without_a_mask_is_ignored() {
+    let mut s = session(8);
+    s.tools.mask_targeted = true;
+    assert_matting(&mut s, true, "no mask to target");
+}
+
 #[test]
 fn matting_is_greyed_at_32_bit() {
     let mut s = session(32);

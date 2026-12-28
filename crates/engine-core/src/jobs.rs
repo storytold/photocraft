@@ -1351,6 +1351,7 @@ impl Session {
         let before = self.active_layer_stamp();
         let started = self.dispatch(id, params, true);
         self.note_layer_change(before);
+        self.note_left_over_mask_target();
         started
     }
 
