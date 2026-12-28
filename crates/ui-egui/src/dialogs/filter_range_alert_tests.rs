@@ -17,10 +17,12 @@ type Field = (&'static str, &'static str, &'static str, &'static str, [i32; 2], 
 
 const UNSHARP: &str = "filter.sharpen.unsharpMask";
 
-const FIELDS: [Field; 10] = [
+const FIELDS: [Field; 12] = [
     ("filter.blur.boxBlur", "Box Blur", "Radius", "radius", [1, 2000], "An integer"),
     ("filter.blur.motionBlur", "Motion Blur", "Angle", "angle", [-180, 180], "An integer"),
     ("filter.blur.motionBlur", "Motion Blur", "Distance", "distance", [1, 2000], "An integer"),
+    ("filter.blur.surfaceBlur", "Surface Blur", "Radius", "radius", [1, 100], "An integer"),
+    ("filter.blur.surfaceBlur", "Surface Blur", "Threshold", "threshold", [2, 255], "An integer"),
     ("filter.distort.pinch", "Pinch", "Amount", "amount", [-100, 100], "A value"),
     ("filter.distort.twirl", "Twirl", "Angle", "angle", [-999, 999], "A value"),
     ("filter.render.fibers", "Fibers", "Variance", "variance", [1, 64], "A value"),
@@ -136,4 +138,9 @@ fn a_position_and_other_dialogs_keep_their_sentence() {
     type_into(&mut h, "Size", "999");
     let [(title, message)] = &alerts(&h)[..] else { panic!("{:?}", alerts(&h)) };
     assert!(title == "PhotoCraft" && message.contains("2 px and 255 px"), "{title}: {message}");
+
+    let (mut h, _) = open("filter.blur.surfaceBlur", false);
+    type_into(&mut h, "Radius", "500");
+    let radius = h.get_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Radius")).unwrap();
+    assert!(radius.accesskit_node().value().unwrap_or_default().contains("px"));
 }
