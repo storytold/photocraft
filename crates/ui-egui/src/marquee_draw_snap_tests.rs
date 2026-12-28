@@ -63,6 +63,22 @@ fn a_corner_three_pixels_inside_the_canvas_edge_is_not_pulled_to_it() {
     stays(y1, 797.0, 800, "3 px inside the bottom edge");
 }
 
+/// #32904: the canvas centre lines (x 500, y 400) do not pull a corner either.
+#[test]
+fn a_corner_beside_the_canvas_centre_stays_where_drawn() {
+    for tool in [Tool::RectMarquee, Tool::EllipseMarquee] {
+        let mut app = test_document();
+        app.ui.tool = tool;
+        app.ui.view.snap_to.document_bounds = true;
+        let [x0, y0, _, _] = marquee(&mut app, [504.0, 404.0], [700.0, 600.0]).unwrap();
+        stays(x0, 504.0, 500, "beside the vertical centre line");
+        stays(y0, 404.0, 400, "beside the horizontal centre line");
+        let [_, _, x1, y1] = marquee(&mut app, [300.0, 250.0], [496.0, 396.0]).unwrap();
+        stays(x1, 496.0, 500, "ending beside the vertical centre line");
+        stays(y1, 396.0, 400, "ending beside the horizontal centre line");
+    }
+}
+
 #[test]
 fn guides_still_pull_the_corners() {
     let mut app = test_document();
@@ -96,4 +112,21 @@ fn the_grid_still_pulls_the_corners() {
     without_snap.ui.extras.snap = false;
     let unsnapped = marquee(&mut without_snap, from, to).unwrap();
     assert_eq!([snapped[2], unsnapped[2]], [837, 835], "the snapped right edge includes the grid line at {line}");
+}
+
+/// #22065: at 635 ppi a 1 cm grid in 5 subdivisions puts a line every 50 px, and a drawn corner lands on it, not on
+/// the pixel before.
+#[test]
+fn a_centimetre_grid_pulls_the_corners_onto_whole_pixels() {
+    let mut app = test_document();
+    app.run("image.imageSize", json!({"resolution": 635, "resample": "none"})).unwrap();
+    app.run(
+        "prefs.set",
+        json!({"values": {"guidesGridAndSlices.gridUnit": "cm", "guidesGridAndSlices.gridlineEvery": 1.0, "guidesGridAndSlices.subdivisions": 5}}),
+    )
+    .unwrap();
+    app.ui.view.snap_to.grid = true;
+    app.ui.extras.grid = true;
+    let got = marquee(&mut app, [849.0, 649.0], [901.0, 701.0]).unwrap();
+    assert_eq!(got, [850, 650, 900, 700]);
 }

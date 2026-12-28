@@ -55,6 +55,8 @@ pub struct Held {
     /// Held by Open as Smart Object: the document holds the smart object layer already, and is
     /// admitted by [`photocraft_engine::file_cmds::admit_as_smart_object`].
     pub smart_object: bool,
+    /// The files its smart objects came from, given back once the document is admitted.
+    pub smart_origins: Vec<photocraft_engine::smart_cmds::SmartOrigin>,
 }
 
 /// Item kind in the arrival-ordered open prompt queue.
@@ -245,6 +247,14 @@ fn engine_action(action: ProfileAction) -> &'static str {
     }
 }
 
+/// Whether the opened document counts as modified after the answer `action`, as measured in the
+/// reference application (#30907): the working space assigned to a file without a profile, or a
+/// conversion although the policy is to preserve embedded profiles.
+fn marks_modified(question: Option<&Value>, action: &str) -> bool {
+    let policy = question.and_then(|q| q.get("policy")).and_then(Value::as_str);
+    action == "assignWorking" || (action == "convert" && policy == Some("preserve"))
+}
+
 /// The Color Settings policy that answers this mode's files when Ask On Mismatch is off.
 fn policy_key(mode: ColorMode) -> Option<&'static str> {
     match photocraft_engine::color_cmds::mode_space(mode) {
@@ -262,7 +272,7 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         return Err("answer the damaged PSD confirmation first".into());
     }
     let Some(action) = action else {
-        let dropped = app.held_opens.len() + app.held_memory_prompts.len();
+        let dropped = app.held_opens.len() + app.held_memory_prompts.len() + app.jobs.pending_opens.len();
         let name = app.held_opens.front().map(|h| h.name.clone()).or_else(|| app.held_memory_prompts.front().map(|m| m.name.clone())).unwrap_or_default();
         for m in app.held_memory_prompts.drain(..) {
             app.session.cancel_pending_preflight(m.id);
@@ -276,6 +286,8 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         app.jobs.opens.clear();
         app.jobs.open_bytes.clear();
         app.jobs.batches.clear();
+        // Files still queued behind the job limit (#23908) belong to the cancelled request too.
+        app.jobs.pending_opens.clear();
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
         app.ui.status_error = false;
         return Ok(json!({"cancelled": dropped}));
@@ -366,7 +378,9 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
         return Err("damaged PSD cannot be opened before confirmation".into());
     }
     app.sync_document_snap();
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object } = held;
+    app.sync_document_show();
+    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object, smart_origins } = held;
+    let modified = action.is_some_and(|action| marks_modified(question.as_ref(), action));
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
             && let Err(e) = app.session.color().resolve_open(&mut doc, action)
@@ -386,10 +400,17 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     };
     // add_document may remap a persisted ID already owned by another open document.
     let document = app.session.documents().get(index).map(|st| st.doc.id).ok_or("the opened document is missing")?;
+    app.session.give_smart_origins(document, smart_origins);
     if let Some(st) = app.session.active_mut() {
         st.source_read_only = read_only;
+        if modified {
+            // No revision ever equals this, so closing asks to save the user's conversion or
+            // assignment; an undone edit doesn't make the document read as saved either.
+            st.saved_revision = 0;
+        }
+        photocraft_engine::fx_view_cmds::collapse_all(st);
     }
-    let slot = crate::jobs_ui::tab_slot(app, slot, order);
+    let slot = crate::jobs_ui::tab_slot(app, document, slot, order);
     let index = match slot {
         Some(slot) => app
             .run("document.move", json!({"document": index, "to": slot}))
@@ -548,7 +569,7 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
             let prefix = format!("{name}: ");
             let error = err.strip_prefix(&prefix).unwrap_or(&err);
             let reason = if name != crate::file_open::display_name(source) { error.strip_prefix(&prefix).unwrap_or(error) } else { error };
-            app.open_failed(source, reason);
+            app.open_failed_in_batch(source, reason, order);
             crate::jobs_ui::end_batch(app);
             advance(app);
             crate::jobs_ui::end_batch(app);

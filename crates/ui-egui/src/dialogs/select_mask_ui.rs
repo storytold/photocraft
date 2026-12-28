@@ -11,7 +11,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use web_time::Instant;
 
 use craft::behavior::PixelSize;
 use craft::host::queue::Cancel;
@@ -23,7 +23,7 @@ use craft::imaging::ui::select_mask::{
 };
 use craft::imaging::ui::wide_angle::PreviewDone;
 use craft::ui::canvas::RasterSource;
-use craft::ui::dialog::{DialogId, HostedWorkspace};
+use craft::ui::dialog::{DialogId, DialogResult, HostedWorkspace};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::pending::Job as PendingJob;
 use photocraft_doc::{Document, LayerId};
@@ -157,6 +157,8 @@ pub(crate) struct PcSelectMaskSource {
     display: Option<Arc<photocraft_engine::display_color::CanvasDisplay>>,
     image: Arc<SharedPicture>,
     shared: Arc<Shared>,
+    /// A held OK ran `select.refineEdge` ([`run_held_ok`]), so the result the workspace closes with is not run again.
+    held_ok_ran: AtomicBool,
 }
 
 impl PcSelectMaskSource {
@@ -180,7 +182,7 @@ impl PcSelectMaskSource {
             error: Mutex::new(None),
             last_request: Mutex::new(None),
         });
-        PcSelectMaskSource { doc, revision, layer, target_mask, k, display, image, shared }
+        PcSelectMaskSource { doc, revision, layer, target_mask, k, display, image, shared, held_ok_ran: AtomicBool::new(false) }
     }
 
     /// The source over the active document as it is now.
@@ -308,18 +310,53 @@ pub(crate) fn source(app: &PhotocraftApp) -> Option<&PcSelectMaskSource> {
     app.select_mask_target.as_ref().map(|(.., source)| &**source)
 }
 
-/// Opens the workspace on the selection (or the active layer's mask).
+/// The `select.selectAndMask` param of the entries that are about the layer mask itself: the mask thumbnail's double
+/// click, the mask context menu's Refine Mask and Enhance, and the mask Properties panel's button. With it a targeted
+/// layer mask is what the workspace starts from, selection or not.
+pub(crate) const ON_MASK: &str = "onMask";
+
+/// The params of `select.selectAndMask` for the entries that are about the layer mask (see [`ON_MASK`]).
+pub(crate) fn on_mask_params() -> Value {
+    json!({ ON_MASK: true })
+}
+
+/// Opens the workspace on the selection (or the active layer's mask when there is no selection): the Select menu and
+/// the toolbar route.
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_with(app, true, false)
+}
+
+/// Opens the workspace on the targeted layer mask, also with a selection standing (#31862 leaves the entries that are
+/// about the mask as they were).
+pub(crate) fn open_on_mask(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_with(app, true, true)
+}
+
+/// [`open`], or [`open_on_mask`] when `params` carry [`ON_MASK`].
+pub(crate) fn open_routed(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
+    if params.get(ON_MASK).and_then(Value::as_bool) == Some(true) { open_on_mask(app) } else { open(app) }
+}
+
+/// Opens the workspace for the options-bar button, which stays enabled with no selection and no layer mask (#18178):
+/// the workspace opens on the document and its tools make the selection. The Select menu keeps [`open`]'s refusal.
+pub(crate) fn open_without_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_with(app, false, false)
+}
+
+/// `on_mask`: the entry is about the layer mask, so a targeted mask is the start even with a selection.
+fn open_with(app: &mut PhotocraftApp, needs_selection: bool, on_mask: bool) -> Result<DialogId, String> {
     // Opening again would drop the open workspace's work: edit it with `ui`, or cancel it.
     if app.framework.dialogs.is_open::<Hosted>() {
         return Err("Select and Mask is already open".into());
     }
-    if let Some(Err(why)) = photocraft_engine::commands::find(CMD).map(|c| (c.enabled)(&app.session)) {
+    if needs_selection && let Some(Err(why)) = photocraft_engine::commands::find(CMD).map(|c| (c.enabled)(&app.session)) {
         return Err(format!("Select and Mask needs a selection or a layer mask ({why})"));
     }
-    // A targeted layer mask is what is refined (Photoshop opens on it from the mask's thumbnail).
-    let target_mask = app.layer_mask_targeted();
+    let mask_targeted = app.layer_mask_targeted();
     let st = app.session.active().ok_or("no document")?;
+    // From the Select menu and the toolbar a selection is what is refined, and a targeted layer mask supplies the start
+    // only when there is none (#31862). The entries that are about the mask keep it as the start.
+    let target_mask = mask_targeted && (on_mask || st.doc.selection.is_none());
     let document = st.doc.id;
     let layer = st.active_layer.filter(|id| st.doc.layer(*id).is_some()).ok_or("Select and Mask needs an active layer")?;
     let size = [st.doc.size.width, st.doc.size.height];
@@ -328,6 +365,8 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let source = Arc::new(PcSelectMaskSource::of_active(app, Some(layer), target_mask).ok_or("no document")?);
     // The stored settings replace these only when their Remember Settings flag is on.
     let mut settings = SelectMaskSettings::default();
+    // Output To follows the start: a mask that is refined is written back to the mask, while a selection that is refined
+    // (a selection over a targeted mask from the Select menu) keeps the default, so a plain OK never replaces the mask.
     if mask_only || target_mask {
         settings.refine.output = OutputTo::LayerMask;
     }
@@ -362,8 +401,23 @@ pub(crate) fn stale(app: &PhotocraftApp) -> Option<&'static str> {
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(id) = app.select_mask_target.as_ref().map(|t| t.0) else { return };
     if !app.framework.dialogs.is_open::<Hosted>() {
-        // Finished: OK ran its command when it was held, so the result carries nothing more to do.
-        let _ = app.framework.dialogs.take::<Hosted>();
+        // Finished. A held OK already ran its command; the workspace's own OK button closes it without holding, so
+        // its result runs the command here (#21541).
+        let result = app.framework.dialogs.take::<Hosted>();
+        let ran = source(app).is_some_and(|s| s.held_ok_ran.load(Ordering::Acquire));
+        if let Some(DialogResult::Ok(done)) = result
+            && !ran
+        {
+            match stale(app) {
+                Some(why) => {
+                    app.ui.status = why.into();
+                    app.ui.status_error = true;
+                }
+                None => {
+                    let _ = run_ok(app, &done.command);
+                }
+            }
+        }
         app.select_mask_target = None;
         return;
     }
@@ -411,15 +465,26 @@ fn follow_revision(app: &mut PhotocraftApp, id: DialogId) {
 /// is lost.
 fn run_held_ok(app: &mut PhotocraftApp, id: DialogId) {
     let Some(done) = app.framework.dialogs.get_mut_by_id::<Hosted>(id).and_then(Hosted::take_ok) else { return };
-    let target_mask = source(app).is_some_and(|s| s.target_mask);
-    let answer = app.run(CMD, command_params(&done.command, target_mask));
-    if let Err(e) = &answer {
-        app.ui.status = e.clone();
-        app.ui.status_error = true;
+    let answer = run_ok(app, &done.command);
+    if answer.is_ok()
+        && let Some(s) = source(app)
+    {
+        s.held_ok_ran.store(true, Ordering::Release);
     }
     if let Some(hosted) = app.framework.dialogs.get_mut_by_id::<Hosted>(id) {
         hosted.answer_ok(answer.map(|_| ()).map_err(Into::into));
     }
+}
+
+/// Runs `select.refineEdge` for OK's `command`; a failure goes to the status bar.
+fn run_ok(app: &mut PhotocraftApp, command: &SelectMaskCommand) -> Result<Value, String> {
+    let target_mask = source(app).is_some_and(|s| s.target_mask);
+    let answer = app.run(CMD, command_params(command, target_mask));
+    if let Err(e) = &answer {
+        app.ui.status = e.clone();
+        app.ui.status_error = true;
+    }
+    answer
 }
 
 /// Count selected pixels without allocating a canvas-sized mask. Missing tiles use the surface's

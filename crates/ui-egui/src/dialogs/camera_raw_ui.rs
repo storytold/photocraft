@@ -58,12 +58,13 @@ mod sidecar;
 
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
+pub(crate) use open::document_ready;
 pub use open::{
     REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
     without_develop_note,
 };
 use open::{Target, non_defaults};
-use proxy::{ProxyBase, ProxyJob, Retoned};
+use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
 
@@ -166,6 +167,33 @@ impl RasterSource for AfterRaster {
     }
 }
 
+/// The before picture: the undeveloped proxy. While it is shown the workspace reads no other picture, so each pass
+/// that asks for its revision also collects the refinement and starts the one that waits, as [`AfterRaster`] does.
+struct BeforeRaster {
+    picture: Arc<SharedPicture>,
+    detail: Arc<Mutex<DetailPreview>>,
+}
+
+impl RasterSource for BeforeRaster {
+    fn size(&self) -> PixelSize {
+        RasterSource::size(&*self.picture)
+    }
+
+    fn revision(&self) -> Revision {
+        // The refinement of the settings the after picture shows is not waiting for the view to return to it.
+        self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refresh();
+        RasterSource::revision(&*self.picture)
+    }
+
+    fn damage(&self, since: Revision) -> Option<PixelRect> {
+        RasterSource::damage(&*self.picture, since)
+    }
+
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        RasterSource::read(&*self.picture, region, factor, out);
+    }
+}
+
 /// What [`PcRawSource::new`] is built from.
 pub(crate) struct SourceInit {
     pub(crate) proxy: Vec<[f32; 4]>,
@@ -175,6 +203,7 @@ pub(crate) struct SourceInit {
     pub(crate) full_size: (usize, usize),
     pub(crate) block: usize,
     pub(crate) float: bool,
+    pub(crate) gray: bool,
     pub(crate) display: Arc<photocraft_engine::display_color::CanvasDisplay>,
     pub(crate) gpu: Option<CameraRawGpu>,
     pub(crate) encoding_gamma: f32,
@@ -199,6 +228,7 @@ pub(crate) struct PcRawSource {
     pub(crate) full_w: usize,
     pub(crate) full_h: usize,
     float: bool,
+    gray: bool,
     /// The open-time dialog's camera tone curve: Shadows / Highlights act on the raw data there, in linear light before
     /// this curve, and the preview undoes it to show the same.
     raw_curve: Mutex<Option<Arc<Vec<[f32; 2]>>>>,
@@ -212,7 +242,7 @@ pub(crate) struct PcRawSource {
     pub(crate) scope_transform: Arc<craft::cms::Transform>,
     pub(crate) before_histogram: RgbHistogram,
     pub(crate) detail: Arc<Mutex<DetailPreview>>,
-    before: Arc<SharedPicture>,
+    before: BeforeRaster,
     after: AfterRaster,
     /// The last develop's result; the jobs fill it before they return.
     developed: Arc<Mutex<Option<Arc<Developed>>>>,
@@ -227,6 +257,8 @@ pub(crate) struct PcRawSource {
     developing: Arc<Mutex<InFlight>>,
     /// The open-time dialog's re-toned proxy, kept across jobs.
     retoned: Arc<Mutex<Option<Retoned>>>,
+    /// The CPU develop's proxy before the colour stages, kept across jobs.
+    toned: Arc<Mutex<Option<Toned>>>,
     /// Whether the workspace asked for the scope since the last request: the next job then counts it.
     scope_asked: AtomicBool,
     /// Proxy develops run so far, for the tests.
@@ -260,13 +292,29 @@ impl PcRawSource {
 
     /// A source over `init`; its pictures are empty until the first develop lands.
     pub(crate) fn new(init: SourceInit) -> Self {
-        let SourceInit { proxy, selection, proxy_size, full_size, block, float, display, gpu, encoding_gamma, lab_transform, scope_transform, detail, ctx } =
-            init;
+        let SourceInit {
+            proxy,
+            selection,
+            proxy_size,
+            full_size,
+            block,
+            float,
+            gray,
+            display,
+            gpu,
+            encoding_gamma,
+            lab_transform,
+            scope_transform,
+            detail,
+            ctx,
+        } = init;
         let size = PixelSize::new(full_size.0 as u32, full_size.1 as u32);
         // Before (Y) is the undeveloped proxy, shown through the document's display.
-        let before = SharedPicture::new(size);
-        before.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
+        let picture = SharedPicture::new(size);
+        picture.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
+        let running = detail.proxies.clone();
         let detail = Arc::new(Mutex::new(detail));
+        let before = BeforeRaster { picture, detail: detail.clone() };
         let picture = SharedPicture::new(size);
         let after = AfterRaster { picture, detail: detail.clone(), display: display.clone() };
         PcRawSource {
@@ -278,6 +326,7 @@ impl PcRawSource {
             full_w: full_size.0,
             full_h: full_size.1,
             float,
+            gray,
             raw_curve: Mutex::new(None),
             display,
             gpu,
@@ -289,12 +338,13 @@ impl PcRawSource {
             after,
             detail,
             developed: Arc::default(),
-            running: Arc::default(),
+            running,
             issued: AtomicU64::new(0),
             asked: Mutex::new(None),
             generation: Arc::default(),
             developing: Arc::default(),
             retoned: Arc::default(),
+            toned: Arc::default(),
             scope_asked: AtomicBool::new(false),
             #[cfg(test)]
             proxy_develops: Arc::default(),
@@ -341,6 +391,7 @@ impl PcRawSource {
             source_key: self.source_key,
             inputs: self.inputs,
             retoned: self.retoned.clone(),
+            toned: self.toned.clone(),
         }
     }
 
@@ -389,6 +440,10 @@ impl PcRawSource {
         };
         {
             let mut detail = self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // New settings, whether or not the view needs a refinement: a later zoom does not count as a change.
+            if generation == order {
+                detail.changed = web_time::Instant::now();
+            }
             if self.needs_detail(request) {
                 let visible = detail.to_document(request.visible);
                 detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);
@@ -398,6 +453,7 @@ impl PcRawSource {
         }
         let wants_scope = self.scope_asked.swap(false, Ordering::Relaxed);
         let job = self.proxy_job(&request.settings);
+        let gray = self.gray;
         let settings = request.settings.clone();
         let picture = self.after.picture.clone();
         let developed = self.developed.clone();
@@ -471,7 +527,7 @@ impl PcRawSource {
             // Newer settings may develop while this frame is published.
             drop(running_develop);
             let frame = frame?;
-            let Some(frame) = frame.filter(|_| !stale()) else {
+            let Some(mut frame) = frame.filter(|_| !stale()) else {
                 return Err("RAW Develop preview cancelled".to_string());
             };
             let label = if frame.backend == "gpu" { "GPU" } else { "CPU" };
@@ -479,6 +535,14 @@ impl PcRawSource {
             // A newer develop is shown already: this frame is neither counted nor converted.
             if superseded(&developed.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) {
                 return Ok(PreviewDone::new(Duration::from_secs_f64(frame.ms.max(0.0) / 1000.0)).backend(label));
+            }
+            // The full-resolution develop writes back through the source format. Apply the same
+            // conversion to the RGBA proxy before its histogram and display, even for colour edits.
+            if gray {
+                for pixel in &mut frame.px {
+                    let level = photocraft_color::convert::rgb_to_gray([pixel[0], pixel[1], pixel[2]]);
+                    pixel[..3].fill(level);
+                }
             }
             let histogram_start = crate::gpu_canvas::now_ms();
             let after_histogram = RgbHistogram::from_rgba(&frame.px);
@@ -542,7 +606,7 @@ impl RawDevelopSource for PcRawSource {
     }
 
     fn before(&self) -> &dyn RasterSource {
-        &*self.before
+        &self.before
     }
 
     fn develop(&self, request: &RawPreviewRequest) -> Job<PreviewDone, String> {
@@ -588,6 +652,8 @@ impl RawDevelopSource for PcRawSource {
 
 /// App state beside the hosted workspace while RAW Develop is open.
 pub(crate) struct RawSession {
+    /// The document the preview was made from: a filter's OK writes only there.
+    pub(crate) document: photocraft_doc::DocId,
     /// The layer the filter applies to.
     pub(crate) layer: LayerId,
     pub(crate) target: Target,
@@ -691,7 +757,7 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
         "histogram": histogram,
         "smartFilter": match session.target {
             Target::SmartFilter(index) => Some(index),
-            Target::NewFilter | Target::OpenRaw => None,
+            Target::NewFilter(_) | Target::OpenRaw => None,
         },
         "openingRaw": session.raw_open.as_ref().map(|r| json!({"name": r.name, "path": r.path, "demosaic": workspace_demosaic(hosted).unwrap_or(r.demosaic).id()})),
         "sourceSize": [source.full_w, source.full_h],
@@ -730,9 +796,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// [`take`], with the reply of a finish that landed in this call: the command's result, an error, or `{"cancelled": true}`.
 pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
-    // filmstrip's tile while it is shown.
+    // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for raws
+    // still opening in the background: raws opened together share one filmstrip (#23540).
     if app.raw.is_none()
         && !app.raw_shelf.is_empty()
+        && !raw_still_opening(app)
         && let Err(e) = filmstrip::open_held(app, ctx, 0)
     {
         // The document stays open, developed with the defaults.
@@ -767,7 +835,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         sidecar::report_file_error(app, outcome);
     }
     let mut reply = None;
-    // PLAN: raws queued with `queue_open_dialog` after the workspace opened are not in its filmstrip: the workspace has no call to add a tile
+    // PLAN: raws opened after the workspace opened are not in its filmstrip: the workspace has no call to add a tile
     // (owner: dialogs-w17).
     if app.raw.as_ref().is_some_and(|s| s.target == Target::OpenRaw) {
         filmstrip::sync_pictures(app, ctx);
@@ -792,6 +860,15 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     reply
 }
 
+/// Whether a background open that will queue a raw is still running: a raw path, or a pathless raw whose bytes
+/// `jobs_ui::start_open` kept.
+fn raw_still_opening(app: &PhotocraftApp) -> bool {
+    let raw_path = |path: &str| {
+        std::path::Path::new(path).extension().is_some_and(|ext| photocraft_io::raw::EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str()))
+    };
+    app.jobs.opens.iter().any(|o| app.jobs.open_bytes.contains_key(&o.job) || o.path.as_deref().is_some_and(raw_path))
+}
+
 /// Closes RAW Develop without acting on it: a request that opened it and was then refused.
 pub(crate) fn dismiss(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.framework.dialogs.cancel_by_id(ctx, dialog_id(RawDevelopWorkspace::KEY));
@@ -806,7 +883,12 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
         filmstrip::sync_marks(app);
     }
     let session = app.raw.as_ref().ok_or(tl!("RAW Develop isn't open"))?;
-    let (layer, target, original) = (session.layer, session.target, session.original.clone());
+    // A file that finished opening behind the workspace can be the active document now. The open-time dialog
+    // is not bound: its filmstrip switches the active document itself.
+    if session.target != Target::OpenRaw && app.session.active().is_none_or(|st| st.doc.id != session.document) {
+        return Err(tl!("RAW Develop belongs to a different document").to_string());
+    }
+    let (layer, target, original) = (session.layer, session.target.clone(), session.original.clone());
     let raw = session.raw_open.clone();
     let settings = &result.settings;
     let reply = match (result.finish, target) {
@@ -833,8 +915,9 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
                 filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles))?
             }
         }
-        (_, Target::NewFilter) => {
+        (_, Target::NewFilter(destination)) => {
             let mut p = command_params(settings);
+            p["target"] = destination;
             p["layer"] = json!(layer.0);
             app.run("filter.cameraRaw", p)?
         }
@@ -892,3 +975,6 @@ mod apply_previous_tests;
 
 #[cfg(test)]
 mod save_images_tests;
+
+#[cfg(test)]
+mod global_default_tests;

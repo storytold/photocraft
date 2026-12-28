@@ -1,7 +1,6 @@
 use super::*;
 use GpuBackend::*;
 
-const NVIDIA: u32 = 0x10de;
 const AMD: u32 = 0x1002;
 const WARP: u32 = 0x1414;
 
@@ -146,7 +145,129 @@ fn safe_gpu_forces_the_cpu_for_one_launch() {
 }
 
 fn cand(vendor: u32, device_type: wgpu::DeviceType, backend: wgpu::Backend) -> Candidate {
-    Candidate { vendor, device_type, backend, surface_ok: true, wanted: false }
+    Candidate { vendor, device: 0, device_type, backend, surface_ok: true, wanted: false, nvk_gm108: false }
+}
+
+#[test]
+fn nvk_gm108_detection_is_specific_to_the_nvk_vulkan_device() {
+    use wgpu::Backend as B;
+    assert!(nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce 840M (NVK GM108)", "NVK", ""));
+    assert!(nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce 840M (GM108)", "Mesa", "NVK 26.1.6"));
+    assert!(!nvk_gm108(NVIDIA, B::Gl, "NVIDIA GeForce 840M (NVK GM108)", "NVK", ""));
+    assert!(!nvk_gm108(INTEL, B::Vulkan, "Intel GM108 (NVK)", "NVK", ""));
+    assert!(!nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce 840M (GM108)", "NVIDIA", ""));
+    assert!(!nvk_gm108(NVIDIA, B::Vulkan, "NVIDIA GeForce GTX 1060 (NVK GP106)", "NVK", ""));
+}
+
+#[test]
+fn linux_auto_nvk_workaround_probes_only_eligible_launches_and_requires_detection() {
+    let auto = plan(Auto, None, None, false, Os::Other);
+    assert!(linux_auto_nvk_workaround(&auto, Os::Other, None, true, || true));
+    assert!(!linux_auto_nvk_workaround(&auto, Os::Other, None, true, || false));
+    for (p, os, wanted, linux) in [
+        (plan(Auto, None, Some("vulkan"), false, Os::Other), Os::Other, None, true),
+        (plan(Auto, None, None, false, Os::Other), Os::Other, Some("nvidia"), true),
+        (plan(Auto, None, None, false, Os::Windows), Os::Windows, None, true),
+        (plan(Auto, None, None, false, Os::Other), Os::Other, None, false),
+        (plan(Vulkan, None, None, false, Os::Other), Os::Other, None, true),
+        (plan(Auto, None, None, true, Os::Other), Os::Other, None, true),
+    ] {
+        assert!(!linux_auto_nvk_workaround(&p, os, wanted, linux, || panic!("ineligible launch must not probe Vulkan")));
+    }
+}
+
+#[test]
+fn linux_auto_nvk_fallback_avoids_the_same_nvidia_gpu_across_backends() {
+    use wgpu::{Backend as B, DeviceType as T, PowerPreference as P};
+    let mut nvk = cand(NVIDIA, T::DiscreteGpu, B::Vulkan);
+    nvk.device = 0x1340;
+    nvk.nvk_gm108 = true;
+    let mut same_nvidia_gl = cand(NVIDIA, T::DiscreteGpu, B::Gl);
+    same_nvidia_gl.device = 0x1340;
+    let intel_gl = cand(INTEL, T::IntegratedGpu, B::Gl);
+    let adapters = [nvk, same_nvidia_gl, intel_gl];
+    assert_eq!(
+        pick_with_nvk_workaround(&adapters, Auto, Os::Other, true, P::HighPerformance),
+        Some((2, true)),
+        "do not fall back to Nouveau/OpenGL on the same physical GM108"
+    );
+
+    let mut other_nvidia = cand(NVIDIA, T::DiscreteGpu, B::Gl);
+    other_nvidia.device = 0x1f08;
+    assert_eq!(
+        pick_with_nvk_workaround(&[nvk, other_nvidia, intel_gl], Auto, Os::Other, true, P::HighPerformance),
+        Some((1, true)),
+        "a distinct NVIDIA device is a valid fallback"
+    );
+
+    let mut unknown_nvk = nvk;
+    unknown_nvk.device = 0;
+    let mut unknown_nvidia_gl = same_nvidia_gl;
+    unknown_nvidia_gl.device = 0;
+    assert_eq!(
+        pick_with_nvk_workaround(&[unknown_nvk, unknown_nvidia_gl, intel_gl], Auto, Os::Other, true, P::HighPerformance),
+        Some((2, true)),
+        "unknown PCI identity must not select another NVIDIA backend"
+    );
+
+    assert_eq!(
+        pick_with_nvk_workaround(&[nvk, same_nvidia_gl], Auto, Os::Other, true, P::HighPerformance),
+        Some((0, false)),
+        "if no different physical adapter can present, keep NVK"
+    );
+}
+
+#[test]
+fn disabled_nvk_workaround_preserves_existing_selector_ranking() {
+    use wgpu::{Backend as B, DeviceType as T, PowerPreference as P};
+    let adapters = [cand(INTEL, T::IntegratedGpu, B::Vulkan), cand(NVIDIA, T::DiscreteGpu, B::Vulkan)];
+    assert_eq!(pick(&adapters, Auto, Os::Other), Some(1));
+    assert_eq!(
+        pick_with_nvk_workaround(&adapters, Auto, Os::Other, false, P::LowPower),
+        Some((1, false)),
+        "without detected NVK/GM108 hardware, keep the existing selector ranking"
+    );
+}
+
+#[test]
+fn linux_auto_honors_power_preference_without_changing_unaffected_selection() {
+    use wgpu::{Backend as B, DeviceType as T, PowerPreference as P};
+    let intel = cand(INTEL, T::IntegratedGpu, B::Gl);
+    let nvidia = cand(NVIDIA, T::DiscreteGpu, B::Vulkan);
+    let adapters = [intel, nvidia];
+    assert_eq!(pick(&adapters, Auto, Os::Other), Some(1), "public default remains high-performance");
+    assert_eq!(pick_with_power(&adapters, P::LowPower), Some(0));
+    assert_eq!(pick_with_power(&adapters, P::HighPerformance), Some(1));
+    assert_eq!(pick_with_power(&adapters, P::None), Some(0), "none preserves adapter enumeration order");
+
+    let mut affected = nvidia;
+    affected.nvk_gm108 = true;
+    let affected_adapters = [intel, affected];
+    assert_eq!(pick_with_nvk_workaround(&affected_adapters, Auto, Os::Other, true, P::HighPerformance), Some((0, true)));
+    assert_eq!(
+        pick_with_nvk_workaround(&affected_adapters, Auto, Os::Other, true, P::LowPower),
+        Some((0, false)),
+        "low-power preference already chooses Intel; no workaround is needed"
+    );
+    assert_eq!(pick_with_nvk_workaround(&[affected, intel], Auto, Os::Other, true, P::None), Some((1, true)), "none starts from the first enumerated adapter");
+}
+
+#[test]
+fn power_order_matches_wgpu_native_ordering() {
+    use wgpu::{DeviceType as T, PowerPreference as P};
+    assert_eq!(power_order(T::DiscreteGpu, P::HighPerformance), 1);
+    assert_eq!(power_order(T::IntegratedGpu, P::HighPerformance), 2);
+    assert_eq!(power_order(T::Other, P::HighPerformance), 3);
+    assert_eq!(power_order(T::VirtualGpu, P::HighPerformance), 4);
+    assert_eq!(power_order(T::Cpu, P::HighPerformance), 5);
+    assert_eq!(power_order(T::IntegratedGpu, P::LowPower), 1);
+    assert_eq!(power_order(T::DiscreteGpu, P::LowPower), 2);
+    assert_eq!(power_order(T::Other, P::LowPower), 3);
+    assert_eq!(power_order(T::VirtualGpu, P::LowPower), 4);
+    assert_eq!(power_order(T::Cpu, P::LowPower), 5);
+    for ty in [T::DiscreteGpu, T::IntegratedGpu, T::Other, T::VirtualGpu, T::Cpu] {
+        assert_eq!(power_order(ty, P::None), 0);
+    }
 }
 
 #[test]
@@ -265,6 +386,21 @@ fn qualcomm_on_windows_defaults_to_dx12() {
     assert_eq!(adreno[pick(&adreno, Auto, Os::Other).unwrap()].backend, B::Vulkan);
 }
 
+/// On Windows the AMD Vulkan driver blocked the UI thread for seconds in the swapchain acquire
+/// when the window was resized (Radeon 780M); DX12 on the same machine didn't.
+#[test]
+fn amd_on_windows_defaults_to_dx12() {
+    use wgpu::{Backend as B, DeviceType as T};
+    let radeon = [cand(AMD, T::IntegratedGpu, B::Vulkan), cand(AMD, T::IntegratedGpu, B::Dx12)];
+    let i = pick(&radeon, Auto, Os::Windows).unwrap();
+    assert_eq!(radeon[i].backend, B::Dx12);
+    assert_eq!(dx12_default_applied(&radeon, i, Os::Windows, false), Some("AMD"));
+    // Only Vulkan offered: still Vulkan, and no note.
+    assert_eq!(pick(&radeon[..1], Auto, Os::Windows), Some(0));
+    // Elsewhere Vulkan stays first.
+    assert_eq!(radeon[pick(&radeon, Auto, Os::Other).unwrap()].backend, B::Vulkan);
+}
+
 /// #4: an instance with Vulkan loads the Intel Vulkan driver, which crashed at startup, before
 /// the selector picks Intel's DX12 adapter. With an Intel adapter in the DX12 list, `auto` on
 /// Windows creates the instance without Vulkan. #15304: it also leaves OpenGL out whenever DX12
@@ -304,6 +440,41 @@ fn auto_on_windows_with_an_intel_adapter_leaves_vulkan_out_of_the_instance() {
     assert_eq!(i, 0);
     assert_eq!(dx12_default_applied(&listed, i, Os::Windows, true), Some("Intel"));
     assert_eq!(dx12_default_applied(&listed, i, Os::Windows, false), None);
+}
+
+/// DX12 is left out only where the full list would have picked the same Vulkan adapter.
+#[test]
+fn dx12_is_left_out_only_when_an_nvidia_vulkan_adapter_wins_without_it() {
+    use wgpu::{Backend as B, DeviceType as T};
+    type Gpus = &'static [(u32, T)];
+    let info = |vendor, ty| wgpu::AdapterInfo { vendor, ..wgpu::AdapterInfo::new(ty, B::Vulkan) };
+    let cases: [(Gpus, Gpus, bool); 8] = [
+        // (DX12 adapters, Vulkan adapters, DX12 left out)
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], &[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], true),
+        (&[(NVIDIA, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu)], true),
+        // A discrete AMD card wins on DX12.
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu), (AMD, T::DiscreteGpu)], false),
+        // No Vulkan driver for the NVIDIA card, for the other card, or at all.
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], &[(AMD, T::IntegratedGpu)], false),
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu)], false),
+        // Vulkan lists only the integrated one of two AMD adapters.
+        (&[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu), (AMD, T::DiscreteGpu)], &[(NVIDIA, T::DiscreteGpu), (AMD, T::IntegratedGpu)], false),
+        (&[(NVIDIA, T::DiscreteGpu)], &[], false),
+        (&[(AMD, T::IntegratedGpu)], &[(AMD, T::IntegratedGpu)], false),
+    ];
+    for (dx12, vulkan, left_out) in cases {
+        let vendors: Vec<u32> = dx12.iter().map(|a| a.0).chain([WARP]).collect();
+        let infos: Vec<_> = vulkan.iter().map(|&(v, ty)| info(v, ty)).collect();
+        assert_eq!(nvidia_vulkan_wins(&vendors, &infos), left_out, "{dx12:x?} {vulkan:x?}");
+        let all: Vec<_> = vulkan
+            .iter()
+            .map(|&(v, ty)| cand(v, ty, B::Vulkan))
+            .chain(dx12.iter().map(|&(v, ty)| cand(v, ty, B::Dx12)))
+            .chain([cand(WARP, T::Cpu, B::Dx12)])
+            .collect();
+        let picked = all[pick(&all, Auto, Os::Windows).unwrap()];
+        assert_eq!((picked.vendor, picked.backend) == (NVIDIA, B::Vulkan), left_out, "{dx12:x?} {vulkan:x?}: {picked:?}");
+    }
 }
 
 /// `windows_auto_backends`' answer for a capability-filtered DX12 vendor list.
@@ -780,11 +951,16 @@ fn intel_macs_skip_the_indirect_validation_shaders() {
     for (os, intel) in [(Os::Mac, false), (Os::Windows, true), (Os::Other, true), (Os::Other, false)] {
         assert!(!skips_indirect_validation(os, intel), "{os:?} intel={intel}");
     }
-    for (os, safe_gpu) in [(Os::Windows, false), (Os::Other, true), (Os::Other, false)] {
+    for (os, launch_plan) in [
+        (Os::Windows, plan(Auto, None, None, false, Os::Windows)),
+        (Os::Other, plan(Auto, None, None, true, Os::Other)),
+        // Avoid a real Vulkan hardware probe in this flags-only test.
+        (Os::Other, plan(Gl, None, None, false, Os::Other)),
+    ] {
         let mut setup = egui_wgpu::WgpuSetup::without_display_handle();
         let egui_wgpu::WgpuSetup::CreateNew(before) = &setup else { panic!("a new instance") };
         let before = before.instance_descriptor.flags;
-        configure(&mut setup, &plan(Auto, None, None, safe_gpu, os), os, None, Arc::new(Mutex::new(None)), Arc::default());
+        configure(&mut setup, &launch_plan, os, None, Arc::new(Mutex::new(None)), Arc::default());
         let egui_wgpu::WgpuSetup::CreateNew(create) = &setup else { panic!("a new instance") };
         assert_eq!(create.instance_descriptor.flags, before, "{os:?}: flags untouched");
     }
@@ -811,6 +987,61 @@ fn a_start_ended_without_a_crash_releases_its_marker() {
         let (prev, s) = begin_when_unlocked(&dir);
         assert_eq!(prev.crashed(), previous.as_ref(), "not this start's gl marker");
         s.expect("sentinel").finish();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// #14027: a start ended while the app itself waits (here for a file on a dead share) is no driver
+/// crash; one that dies in the driver before or after such a wait still is.
+#[test]
+fn a_start_ended_while_the_app_waits_is_no_driver_crash() {
+    let earlier = crashed("vulkan", "vulkan");
+    for previous in [None, Some(&earlier)] {
+        let dir = temp_dir("app-work");
+        let (_, s) = Sentinel::begin(&dir);
+        let mut s = s.expect("sentinel");
+        s.write(crashed("dx12", "dx12")).unwrap();
+        let sentinel: SharedSentinel = Arc::new(Mutex::new(Some(s)));
+        // What the next start would find if this one ended now (Windows doesn't let another handle
+        // read a locked file, so it is read through this start's own).
+        let left = || {
+            let mut held = sentinel.lock().unwrap();
+            let mut file = held.as_mut().unwrap().file.as_ref().unwrap();
+            let mut text = String::new();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.read_to_string(&mut text).unwrap();
+            (!text.is_empty()).then(|| Marker::parse(&text))
+        };
+        let own = Some(crashed("dx12", "dx12"));
+        let wait_until_taken_back = || {
+            for _ in 0..500 {
+                if left() != own {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+
+        // Work within the limit: a crash on another thread is still recorded.
+        let work = AppWork::begin(&sentinel, previous, std::time::Duration::from_secs(3600));
+        assert_eq!(left(), own);
+        drop(work);
+        assert_eq!(left(), own);
+
+        // Past the limit only an earlier start's crash is left, and the paint that follows is watched again.
+        let work = AppWork::begin(&sentinel, previous, std::time::Duration::ZERO);
+        wait_until_taken_back();
+        assert_eq!(left().as_ref(), previous);
+        drop(work);
+        assert_eq!(left(), own);
+
+        // The start succeeds during such a wait: nothing is written back.
+        let work = AppWork::begin(&sentinel, previous, std::time::Duration::ZERO);
+        wait_until_taken_back();
+        assert_eq!(left().as_ref(), previous);
+        sentinel.lock().unwrap().take().unwrap().finish();
+        drop(work);
+        assert!(!dir.join(MARKER_FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

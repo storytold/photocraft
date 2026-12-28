@@ -103,7 +103,7 @@ fn raster(ctx: &BrushContext, d: &Dab, dual: bool, rect: Rect) -> Vec<f32> {
 }
 
 #[test]
-fn unmeasured_transforms_grey_float_dual_and_reduced_mip_paths_keep_their_bits() {
+fn unmeasured_transforms_grey_float_and_dual_paths_keep_their_bits() {
     for (source, size) in [(10, 10.0), (4, 128.0)] {
         let b = brush(source, source, size);
         let d = Dab::round(Point::new(30.25, 30.5), size / 2.0, 1.0);
@@ -120,7 +120,6 @@ fn unmeasured_transforms_grey_float_dual_and_reduced_mip_paths_keep_their_bits()
             (b.clone(), Dab { roundness: 0.4, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), Dab { flip_x: true, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), Dab { proj_scale: 0.8, ..d }, false, Some(PixelFormat::RGBA8)),
-            (b.clone(), Dab { radius: 1.0, ..d }, false, Some(PixelFormat::RGBA8)),
             (b.clone(), d, false, Some(PixelFormat::RGBA32F)),
             (b.clone(), d, false, None),
             (jitter, d, false, Some(PixelFormat::RGBA8)),
@@ -267,6 +266,122 @@ fn enlarged_odd_tips_keep_the_geometric_bound_and_real_stroke_output() {
             assert_eq!(coverage(&surface, 34, 128), 0.0);
             assert_eq!(coverage(&surface, 128, 34), 0.0);
             assert!(coverage(&surface, 128, 128) > 0.9);
+        }
+    }
+}
+
+#[test]
+fn cursor_translation_on_odd_axes_uses_the_renderers_source_hotspot() {
+    for (w, h) in [(10, 9), (9, 10), (9, 9), (9, 11)] {
+        // Below the defined size the painted tip keeps the same source hotspot (#19087), so the
+        // outline keeps the same translation.
+        let native = crate::outline::sampled_cursor_offset(&brush(w, h, w.max(h) as f32), Some(PixelFormat::RGBA8));
+        for size in [7.0, 5.0, 2.0] {
+            assert_eq!(crate::outline::sampled_cursor_offset(&brush(w, h, size), Some(PixelFormat::RGBA8)), native, "{w}x{h}@{size}");
+        }
+        for size in [w.max(h) as f32, 15.0] {
+            for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+                let b = brush(w, h, size);
+                let offset = crate::outline::sampled_cursor_offset(&b, Some(format)).unwrap();
+                let ctx = BrushContext::new(&b).for_format(Some(format));
+                let d = Dab::round(Point::new(30.5, 30.5), size / 2.0, 1.0);
+                let mips = ctx.tip.as_deref().unwrap();
+                assert!(ctx.uses_pixel_hotspot(mips, &d, false));
+                let (hx, hy) = ctx.sampled_hotspot(mips, &d, false);
+                let scale = 2.0 / w.max(h) as f32;
+                // The contour stores source INDEX centres; raster coordinates store texel EDGE
+                // space. Check both axes at independent source positions, not a recentered box.
+                for (x, y) in [(0.0, 0.0), (2.25, 3.75), (6.0, 7.0)] {
+                    let corrected = [(x - w as f32 * 0.5) * scale + offset[0], (y - h as f32 * 0.5) * scale + offset[1]];
+                    let rendered = [(x + 0.5 - hx) * scale, (y + 0.5 - hy) * scale];
+                    for (outline, raster) in corrected.into_iter().zip(rendered) {
+                        assert!((outline - raster).abs() < 1e-6, "{w}x{h}@{size}: {outline} vs {raster}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        crate::outline::sampled_cursor_offset(&brush(10, 10, 15.0), Some(PixelFormat::RGBA8)).is_none(),
+        "all-even contours are already registered correctly"
+    );
+    assert!(crate::outline::sampled_cursor_offset(&brush(9, 9, 15.0), Some(PixelFormat::RGBA32F)).is_none(), "float tips keep their prior geometry");
+}
+
+#[test]
+fn pressure_and_shape_dynamic_tips_keep_the_legacy_hotspot_and_cursor() {
+    for (w, h) in [(10, 9), (9, 10), (10, 10)] {
+        for kind in ["pressure", "shape-pressure"] {
+            let mut b = brush(w, h, 10.0);
+            b.pressure_size = kind == "pressure";
+            if kind != "pressure" {
+                b.shape_dynamics.enabled = true;
+                b.shape_dynamics.size.jitter = 0.0;
+                if kind == "shape-pressure" {
+                    b.shape_dynamics.size.control = crate::Control::PenPressure;
+                }
+            }
+            for pressure in [1.0, 0.25] {
+                let stroke = crate::Stroke { brush: b.clone(), points: vec![StrokePoint::new(30.25, 30.5, pressure)] };
+                let generated = crate::dabs(&stroke);
+                let dab = generated.first().expect("the real dynamics path emits a dab");
+                if pressure == 1.0 {
+                    assert_eq!(dab.radius, 5.0, "full pressure exercises the native-size gate");
+                    assert_eq!((dab.angle, dab.roundness), (0.0, 1.0));
+                }
+                let legacy = BrushContext::new(&b);
+                let rect = Rect::new(18, 18, 43, 43);
+                let expected = raster(&legacy, dab, false, rect);
+                assert!(expected.iter().any(|&value| value > 0.0));
+                for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+                    let context = legacy.clone().for_format(Some(format));
+                    let mips = context.tip.as_deref().unwrap();
+                    assert!(!context.uses_pixel_hotspot(mips, dab, false), "{kind}/{w}x{h}/pressure{pressure}");
+                    assert_eq!(context.sampled_hotspot(mips, dab, false), (w as f32 * 0.5, h as f32 * 0.5));
+                    assert!(crate::outline::sampled_cursor_offset(&b, Some(format)).is_none());
+                    let actual = raster(&context, dab, false, rect);
+                    assert!(
+                        actual.iter().zip(&expected).all(|(a, e)| a.to_bits() == e.to_bits()),
+                        "{kind}/{w}x{h}/pressure{pressure}/{format:?}: preserve formatless legacy sampling"
+                    );
+                    assert_eq!(context.dab_rect(dab, false), legacy.dab_rect(dab, false));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn enabled_but_inert_shape_dynamics_keep_static_pixels_and_cursor() {
+    for (w, h) in [(10, 9), (9, 10), (10, 10)] {
+        for size in [10.0, 15.0] {
+            let plain = brush(w, h, size);
+            let mut inert = plain.clone();
+            inert.shape_dynamics.enabled = true;
+            // Minimum and tilt scale have no effect while their controls are Off.
+            inert.shape_dynamics.size.minimum = 0.25;
+            inert.shape_dynamics.tilt_scale = 2.0;
+            for pressure in [1.0, 0.25] {
+                let generated = crate::dabs(&crate::Stroke { brush: inert.clone(), points: vec![StrokePoint::new(30.25, 30.5, pressure)] });
+                let dab = generated.first().expect("the real inert dynamics path emits a dab");
+                assert_eq!((dab.radius, dab.angle, dab.roundness), (size / 2.0, 0.0, 1.0));
+                for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+                    let ordinary = BrushContext::new(&plain).for_format(Some(format));
+                    let context = BrushContext::new(&inert).for_format(Some(format));
+                    let rect = Rect::new(18, 18, 43, 43);
+                    let actual = raster(&context, dab, false, rect);
+                    let expected = raster(&ordinary, dab, false, rect);
+                    assert!(
+                        actual.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "{w}x{h}@{size}, pressure {pressure}, {format:?}: enabling inert dynamics preserves static pixels"
+                    );
+                    let mips = context.tip.as_deref().unwrap();
+                    assert!(context.uses_pixel_hotspot(mips, dab, false));
+                    assert_eq!(context.sampled_hotspot(mips, dab, false), ordinary.sampled_hotspot(ordinary.tip.as_deref().unwrap(), dab, false));
+                    assert_eq!(context.dab_rect(dab, false), ordinary.dab_rect(dab, false));
+                    assert_eq!(crate::outline::sampled_cursor_offset(&inert, Some(format)), crate::outline::sampled_cursor_offset(&plain, Some(format)));
+                }
+            }
         }
     }
 }

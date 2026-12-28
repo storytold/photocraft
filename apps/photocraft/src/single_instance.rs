@@ -20,7 +20,7 @@
 //! executable, or a `PHOTOCRAFT_CONFIG_DIR`, may be shared between users.
 //! macOS doesn't need this: LaunchServices already sends a running app an open-documents event.
 
-// Only the tests use it on macOS.
+// macOS uses only `lock_alone` outside the tests.
 #![cfg_attr(target_os = "macos", allow(dead_code))]
 
 use std::fs::{File, OpenOptions};
@@ -268,6 +268,13 @@ impl Primary {
         Box::new(move || shared.take())
     }
 
+    /// The files later launches have handed over so far, acknowledged to them: for a primary that
+    /// has no UI yet.
+    pub fn take_files(&self) -> Vec<String> {
+        let events = self.shared.take();
+        events.into_iter().flat_map(|event| if let OsEvent::Open(paths) = event { paths } else { Vec::new() }).collect()
+    }
+
     /// Stop taking files and release the lock: launches waiting on this one are refused and take
     /// the lock over themselves. Call when the event loop has ended, and before relaunching.
     pub fn shutdown(&self) {
@@ -275,8 +282,11 @@ impl Primary {
         // Dropping the senders refuses every connection still waiting for the UI.
         self.shared.inbox.lock().unwrap_or_else(PoisonError::into_inner).pending.clear();
         #[cfg(unix)]
-        if let Some(path) = self.socket.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            let _ = std::fs::remove_file(path);
+        if let Some(path) = self.socket.lock().unwrap_or_else(PoisonError::into_inner).take()
+            && let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("could not remove the control socket {}: {e}", path.display());
         }
         let mut lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(file) = lock.take() {
@@ -388,6 +398,15 @@ pub fn claim_in(dir: &Path, paths: &[String], timing: Timing, transport: &Transp
     }
 }
 
+/// The instance lock without taking files, for a process that is not the primary. `WouldBlock`
+/// while another PhotoCraft holds it.
+pub fn lock_alone(dir: &Path) -> Result<File, std::fs::TryLockError> {
+    create_private_dir(dir).map_err(std::fs::TryLockError::Error)?;
+    let lock = open_lock(&dir.join(LOCK_FILE)).map_err(std::fs::TryLockError::Error)?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
 fn serve(dir: &Path, lock: File, timing: Timing, transport: &Transport) -> Result<Primary, String> {
     let (listener, endpoint) = Listener::bind(transport)?;
     let token = generate_token().map_err(|e| e.to_string())?;
@@ -492,7 +511,11 @@ impl Listener {
                     std::fs::create_dir_all(parent).map_err(at)?;
                 }
                 // This process holds the lock, so a file already there is a crashed primary's.
-                let _ = std::fs::remove_file(path);
+                if let Err(e) = std::fs::remove_file(path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("could not remove the stale socket {}: {e}", path.display());
+                }
                 let listener = UnixListener::bind(path).map_err(at)?;
                 // The runtime directory is the user's alone already; keep the socket so too.
                 std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).map_err(at)?;
@@ -590,7 +613,9 @@ fn serve_client(mut stream: Stream, token: &str, shared: &Shared, timing: Timing
     }
     let taken = parse_request(&line, token).is_some_and(|(paths, wait)| shared.hand_over(paths, wait.min(timing.ack)));
     let reply = if taken { json!({"ok": true}) } else { json!({"ok": false, "error": "not taken"}) };
-    let _ = write_message(&mut stream, &reply, Instant::now() + timing.request);
+    if let Err(e) = write_message(&mut stream, &reply, Instant::now() + timing.request) {
+        log::debug!("could not send the reply: {e}");
+    }
 }
 
 /// A reader that fails once `until` passes, however slowly the bytes trickle in.
@@ -637,7 +662,11 @@ fn write_info(dir: &Path, endpoint: &Endpoint, token: &str) -> Result<(), String
     }
     let body = body.to_string();
     // A leftover from a crash could carry wider permissions; the mode applies only on create.
-    let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = std::fs::remove_file(&tmp)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not remove the leftover {}: {e}", tmp.display());
+    }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -653,8 +682,11 @@ fn write_info(dir: &Path, endpoint: &Endpoint, token: &str) -> Result<(), String
 fn remove_info(dir: &Path) {
     let path = dir.join(INFO_FILE);
     let pid = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.get("pid")?.as_u64());
-    if pid == Some(u64::from(std::process::id())) {
-        let _ = std::fs::remove_file(&path);
+    if pid == Some(u64::from(std::process::id()))
+        && let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not remove {}: {e}", path.display());
     }
 }
 

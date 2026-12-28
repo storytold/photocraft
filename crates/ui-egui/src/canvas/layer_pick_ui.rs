@@ -1,6 +1,11 @@
 //! The canvas layer context menu (#307): right-click with the Move tool, or ⌘/Ctrl+right-click
-//! with any tool (and a plain right-click with the Frame tool, #13885), lists the layers with visible pixels under the pointer, topmost first, as
-//! Photoshop does. Choosing one selects it.
+//! with any tool (and a plain right-click with the Frame tool, #13885), lists the layers with
+//! visible pixels under the pointer, topmost first, as Photoshop does. Choosing one selects it.
+//! A plain right-click inside an artboard with the Artboard tool lists them too (#33167).
+//! The Move tool's, the Artboard tool's and the ⌘/Ctrl picker also list, before each layer, the artboard and groups
+//! that hold it (whether or not they have pixels there), so they can be selected from the canvas
+//! too (#9951, `hierarchy_rows`). A plain right-click with the Move tool ends the list with
+//! Isolate Layers (#27740).
 //!
 //! The hit test is `layer.pickAt` with `"list": true` (non-transparent pixels, text bounds,
 //! layer masks, hidden layers and hidden groups), and choosing runs `layer.select`, so the menu is the same
@@ -10,6 +15,7 @@
 //! Alt+right-click selects the topmost layer under the pointer at once (#8484).
 
 use craft::keymap::Mods;
+use craft::layers::ui::panel::Groups;
 use craft::ui::contract::Entry; // PLAN: assumed path of the framework `Entry`
 use serde_json::{Value, json};
 
@@ -31,13 +37,23 @@ pub fn is_gradient_ctrl_gesture(tool: Tool, mods: Mods) -> bool {
     tool == Tool::Gradient && mods.cmd && !cfg!(target_os = "macos")
 }
 
+/// Is this the Artboard tool's plain right-click inside a board (#33167)? It opens the Move tool's list, ended by
+/// Isolate Layers. A macOS Control-click is a plain right-click. With other keys held, or outside the boards, it was
+/// not measured and keeps what it did.
+pub fn is_artboard_gesture(app: &PhotocraftApp, tool: Tool, mods: Mods, [x, y]: [f64; 2]) -> bool {
+    let inside = |r: photocraft_geom::Rect| (f64::from(r.x0)..f64::from(r.x1)).contains(&x) && (f64::from(r.y0)..f64::from(r.y1)).contains(&y);
+    tool == Tool::Artboard
+        && Mods { ctrl: false, ..mods } == Mods::NONE
+        && app.session.active().is_some_and(|st| st.doc.artboards().iter().any(|(_, _, board)| inside(board.rect)))
+}
+
 /// Does a right-click with `tool` and `mods` open the layer menu (rather than the tool's own)?
 /// Gradient Ctrl+Alt+right-click opens nothing (#17509); other tools keep today's Cmd list.
 pub fn is_gesture(tool: Tool, mods: Mods) -> bool {
     tool == Tool::Move || tool == Tool::Frame || (mods.cmd && !(is_gradient_ctrl_gesture(tool, mods) && mods.alt))
 }
 
-/// The Frame tool's picker (#13885): a separator and Isolate Layers end it.
+/// The command of the row that ends the Frame (#13885), Move (#27740) and Gradient (#17509) pickers.
 pub const ISOLATE: &str = "select.isolateLayers";
 
 /// The Frame tool's rows (#13885): each layer inside a frame comes right after its frame, one
@@ -59,6 +75,45 @@ pub fn frame_rows(app: &PhotocraftApp, layers: Vec<(u64, String)>) -> (Vec<(u64,
         } else if !rows.iter().any(|(r, _)| *r == id) {
             rows.push((id, name));
             depth.push(0);
+        }
+    }
+    (rows, depth)
+}
+
+/// The Move tool's and the ⌘/Ctrl picker's rows (#9951): each layer comes after the artboard and
+/// groups that hold it, outermost first, each one level further in, so a board or group can be
+/// chosen from the canvas. A parent is listed once, right before the first of its layers; the
+/// layers keep their topmost-first order. Frames are not parents here: the Frame tool lists them
+/// (`frame_rows`, #13885). The exception is a framed artboard, which is still listed as a parent
+/// (it was a pick hit before). Returns the rows and each row's level.
+pub fn hierarchy_rows(app: &PhotocraftApp, layers: Vec<(u64, String)>) -> (Vec<(u64, String)>, Vec<u8>) {
+    let Some(st) = app.session.active() else { return (layers, Vec::new()) };
+    let doc = &st.doc;
+    let level = |n: usize| u8::try_from(n).unwrap_or(u8::MAX);
+    let (mut rows, mut depth): (Vec<(u64, String)>, Vec<u8>) = (Vec::new(), Vec::new());
+    // The parents of the last row, outermost first. The hits come in stack order, so a parent's
+    // layers follow one another and the parents open and close like a tree's branches.
+    let mut open: Vec<u64> = Vec::new();
+    for (id, name) in layers {
+        let path = doc.path_of(photocraft_doc::LayerId(id)).unwrap_or_default();
+        let parents: Vec<(u64, String)> = (1..path.len())
+            .filter_map(|n| doc.layer_at(path.get(..n)?))
+            .filter(|l| l.artboard().is_some() || l.frame.is_none())
+            .map(|l| (l.id.0, l.name.clone()))
+            .collect();
+        let kept = open.iter().zip(&parents).take_while(|(a, b)| **a == b.0).count();
+        open.truncate(kept);
+        for (i, (parent, parent_name)) in parents.iter().enumerate().skip(kept) {
+            if !rows.iter().any(|(r, _)| r == parent) {
+                rows.push((*parent, parent_name.clone()));
+                depth.push(level(i));
+            }
+            open.push(*parent);
+        }
+        // A board is hit below its layers: it is listed already when one of them was.
+        if !rows.iter().any(|(r, _)| *r == id) {
+            rows.push((id, name));
+            depth.push(level(parents.len()));
         }
     }
     (rows, depth)
@@ -101,15 +156,29 @@ pub fn entries(layers: &[(u64, String)], depth: &[u8], isolate: bool, active: Op
 /// point (x, y) without opening the menu. False when no layer has pixels there.
 pub fn select_topmost(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
     let Some(&(layer, _)) = layers_at(app, x, y).first() else { return false };
-    choose(app, layer);
+    let groups = if app.ui.tool_options.move_expand_group_on_click { Groups::Open } else { Groups::Keep };
+    choose_with_groups(app, layer, groups);
     true
 }
 
 /// Choose a layer from the menu: select it (one `layer.select`) and close the menu.
 pub fn choose(app: &mut PhotocraftApp, layer: u64) {
+    choose_with_groups(app, layer, Groups::Open);
+}
+
+fn choose_with_groups(app: &mut PhotocraftApp, layer: u64, groups: Groups) {
+    let id = photocraft_doc::LayerId(layer);
     app.ui.canvas_tool_menu = None;
-    if let Err(e) = app.run("layer.select", json!({"layer": layer, "mode": "replace"})) {
-        app.ui.status = e;
+    match app.run("layer.select", json!({"layer": layer, "mode": "replace"})) {
+        Ok(_) => {
+            crate::layer_filter_ui::settle::refuse_hidden_pick(app);
+            // This picker runs the command directly, so it requests the reveal itself.
+            // Repeated picks also bring a row back after the user scrolls away.
+            if app.session.active().is_some_and(|st| st.active_layer == Some(id)) {
+                app.pending_reveal = Some((id, groups));
+            }
+        }
+        Err(e) => app.ui.status = e,
     }
 }
 
@@ -142,8 +211,16 @@ pub(super) fn selection_isolate(tool: Tool, mods: Mods) -> bool {
 mod frame_picker_tests;
 
 #[cfg(test)]
+#[path = "layer_pick_ui/hierarchy_picker_tests.rs"]
+mod hierarchy_picker_tests;
+
+#[cfg(test)]
 #[path = "ctrl_right_click_isolate_tests.rs"]
 mod ctrl_right_click_isolate_tests;
+
+#[cfg(test)]
+#[path = "move_right_click_isolate_tests.rs"]
+mod move_right_click_isolate_tests;
 
 #[cfg(test)]
 mod tests {
@@ -187,6 +264,30 @@ mod tests {
         choose(&mut a, red);
         assert_eq!(a.session.active().unwrap().active_layer.unwrap().0, red);
         assert!(a.ui.canvas_tool_menu.is_none());
+    }
+
+    #[test]
+    fn alt_right_click_reveal_respects_the_move_group_option() {
+        let (mut app, _, red, _) = app();
+        for (expand, expected) in [(false, Groups::Keep), (true, Groups::Open)] {
+            app.ui.tool_options.move_expand_group_on_click = expand;
+            assert!(select_topmost(&mut app, 100.0, 100.0));
+            let (layer, groups) = crate::layer_reveal::take(&mut app).unwrap();
+            assert_eq!(layer.0, red);
+            assert!(matches!((groups, expected), (Groups::Keep, Groups::Keep) | (Groups::Open, Groups::Open)));
+        }
+    }
+
+    #[test]
+    fn choosing_a_layer_requests_reveal_for_changed_and_repeated_picks() {
+        let (mut app, _, red, _) = app();
+        let id = photocraft_doc::LayerId(red);
+        choose(&mut app, red);
+        assert_eq!(crate::layer_reveal::take(&mut app).map(|(layer, _)| layer), Some(id));
+
+        choose(&mut app, red);
+
+        assert_eq!(crate::layer_reveal::take(&mut app).map(|(layer, _)| layer), Some(id));
     }
 
     #[test]

@@ -65,7 +65,7 @@ fn benchmark_large_group_merge() {
     let reference_time = start.elapsed();
 
     let start = Instant::now();
-    let optimized = composite_layers(&doc, fmt, None);
+    let optimized = composite_layers(&doc, fmt, None).unwrap();
     let optimized_time = start.elapsed();
     assert_eq!(reference_surface.read_region(expected_area), optimized.read_region(expected_area));
     println!("#1561 5000x7073, 4x 1000x1000 layers: full-canvas {:?}, bounded/banded {:?}", reference_time, optimized_time);
@@ -153,6 +153,45 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
     }
 }
 
+/// Image › Adjustments › Gradient Map on an 8-bit layer writes what its preview, an adjustment
+/// layer over that layer, shows: the slope-scaled dither, at the same document pixels (#14700).
+#[test]
+fn eight_bit_gradient_map_command_matches_its_adjustment_layer_preview() {
+    let fmt = PixelFormat::RGBA8;
+    let r = Rect::new(3, 5, 259, 13);
+    let mut s = Surface::new(fmt);
+    let ramp: Vec<f32> = (r.y0..r.y1)
+        .flat_map(|_| {
+            (r.x0..r.x1).flat_map(|x| {
+                let v = (x - r.x0) as f32 / 255.0;
+                from_rgba(&fmt, [v, v, v, 1.0])
+            })
+        })
+        .collect();
+    s.write_region(r, &ramp);
+    // A steep ramp, where the slope-scaled noise moves pixels several levels.
+    let adj = crate::adjust_params::from_params("gradientMap", &json!({"stops": [[0.4, "#000000"], [0.6, "#ffffff"]], "dither": true}), None, ColorMode::Rgb)
+        .unwrap();
+
+    let mut doc = Document::new("gradient map", Size::new(270, 20), ColorMode::Rgb, SampleType::U8);
+    let mut base = Layer::raster("ramp", fmt);
+    *base.surface_mut().unwrap() = s.clone();
+    doc.layers.push(base);
+    doc.layers.push(Layer::new("map", photocraft_doc::LayerContent::Adjustment(adj.clone())));
+    let preview = photocraft_compose::render(&doc, r);
+
+    adjust_surface(&mut s, &adj, None, ColorMode::Rgb).unwrap();
+    let got = s.read_region(r);
+    let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round();
+    let mut worst = 0.0f32;
+    for (p, q) in got.as_chunks::<4>().0.iter().zip(&preview.px) {
+        for ch in 0..3 {
+            worst = worst.max((level(p[ch]) - level(q[ch])).abs());
+        }
+    }
+    assert!(worst <= 1.0, "command and preview differ by {worst} levels");
+}
+
 #[test]
 fn an_empty_layer_is_left_alone() {
     let mut s = Surface::new(PixelFormat::RGBA8);
@@ -197,11 +236,6 @@ fn clear_layer(fmt: PixelFormat) -> Surface {
     s
 }
 
-fn same_pixels(a: &Surface, b: &Surface) -> bool {
-    let r = Rect::new(-10, -10, 800, 800);
-    a.read_region(r) == b.read_region(r)
-}
-
 #[test]
 fn tiled_clear_and_fill_match_one_pass_over_the_area() {
     let mut formats = Vec::new();
@@ -230,6 +264,14 @@ fn tiled_clear_and_fill_match_one_pass_over_the_area() {
     let mut runs = || {
         case += 1;
         sweep.includes(case)
+    };
+    let mut actual_pixels = Vec::new();
+    let mut reference_pixels = Vec::new();
+    let mut same_pixels = |a: &Surface, b: &Surface| {
+        let r = Rect::new(-10, -10, 800, 800);
+        a.read_region_into(r, &mut actual_pixels);
+        b.read_region_into(r, &mut reference_pixels);
+        actual_pixels == reference_pixels
     };
     for fmt in formats {
         let s = clear_layer(fmt);
@@ -589,4 +631,15 @@ fn remap_surface_of_distant_tiles_does_not_densify_the_gap() {
     let out = remap_surface(&s, |x, y| (-x - 1, y));
     assert_eq!(out.pixel(499_999, 3), from_rgba(&fmt, a));
     assert_eq!(out.pixel(-500_001, 9), from_rgba(&fmt, b));
+}
+
+/// A merge area one row tall but far wide (two small layers far apart) crosses whole tiles all
+/// along it, which a render writes before it prunes: refused by their storage, not admitted by
+/// its few pixels.
+#[test]
+fn a_thin_far_reaching_merge_area_is_refused_by_its_tiles() {
+    let fmt = PixelFormat::RGBA8;
+    assert!(super::check_render_area(Rect::new(0, 0, 4096, 4096), fmt).is_ok(), "an ordinary area renders");
+    let err = super::check_render_area(Rect::new(0, 0, 100_000_001, 1), fmt).unwrap_err();
+    assert!(err.to_string().contains("tiles"), "{err}");
 }
