@@ -70,8 +70,10 @@ fn the_sampler_marks_the_level_of_the_bar() {
     assert_eq!(sampler([0, 255, 255], HistChannel::Luminosity), 179);
 }
 
-/// Other colours follow the same whole-number formula; it differs from the old one by one level at most, only where the
-/// old sum fell on a half.
+/// Other colours follow the same whole-number formula. Its weights are not exactly 0.30, 0.59 and 0.11, and the old f32
+/// sum lands just above or just below a half rather than on it, so the two can differ by one level, up or down. Over all
+/// 8-bit colours they differ only where the exact sum 0.30 R + 0.59 G + 0.11 B is a half, and on about half of those
+/// colours (more often one level lower than higher); never by more than one level.
 #[test]
 fn other_colours_are_within_one_level_of_the_old_sum() {
     for r in (0..=255u32).step_by(15) {
