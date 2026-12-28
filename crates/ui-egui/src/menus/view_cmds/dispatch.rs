@@ -998,7 +998,8 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             if on && !was {
                 // Turning Pattern Preview on checks Pattern Preview Tile Bounds again, also where it was unchecked.
                 o.tile_bounds_hidden.clear();
-                if !app.control_invoked && !app.automation_input && !app.programmatic_playback {
+                // A command can run before the first app frame, with no window to dismiss a modal.
+                if app.frame > 0 && !app.control_invoked && !app.automation_input && !app.programmatic_playback {
                     let _ = crate::dialogs::alerts::warning_once(
                         app,
                         tl!("Transforming pixel layers in Pattern Preview can give unexpected results. For best results, use Smart Objects."),
