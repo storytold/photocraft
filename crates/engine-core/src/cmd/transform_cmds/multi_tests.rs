@@ -516,3 +516,20 @@ fn a_locked_linked_layer_refuses_the_edit_transform_presets_before_a_floating_se
         assert!(st.doc == before && st.history.past_len() == steps, "{id}: nothing changed");
     }
 }
+
+/// `withLinks` takes the layers linked to the listed ones along, as the named layer does, while the list itself stays
+/// the caller's: Edit › Transform's presets send the selected layers with it, so a link group past the limit on a
+/// `layers` list turns whole too (#34698).
+#[test]
+fn with_links_takes_the_linked_layers_of_the_listed_layers_along() {
+    let (mut s, a, b, c) = linked_layers();
+    let r = s.execute("edit.transform", json!({"layers": [a.0], "withLinks": true, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap();
+    assert_eq!(moved_layers(&r), [a.0, b.0]);
+    let r = s.execute("edit.transform", json!({"layers": [c.0], "withLinks": true, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap();
+    assert_eq!(moved_layers(&r), [c.0], "an unlinked layer turns alone");
+    let r = s.execute("edit.transform", json!({"layers": [a.0], "withLinks": false, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap();
+    assert_eq!(moved_layers(&r), [a.0], "off, the list is taken as given");
+    assert!(s.execute("edit.transform", json!({"layers": [a.0], "withLinks": "yes", "matrix": [1, 0, 0, 1, 5, 0]})).is_err());
+    let too_many: Vec<u64> = (0..10_001).collect();
+    assert!(s.execute("edit.transform", json!({"layers": too_many, "withLinks": true, "matrix": [1, 0, 0, 1, 5, 0]})).is_err(), "a given list stays limited");
+}
