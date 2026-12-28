@@ -228,14 +228,85 @@ fn parse_data_sets(p: &Value, cmd: &str) -> Result<Vec<DataSet>> {
             let value = parse_value(v).ok_or_else(|| bad(cmd, "a value needs `kind` and `value`"))?;
             values.push(DataValue { variable: variable.to_string(), value });
         }
-        sets.push(DataSet { name: name.to_string(), values });
+        sets.push(DataSet { name: data_set_name(name), values });
     }
     Ok(sets)
 }
 
+/// The most characters a data set's name keeps (#26699).
+pub const DATA_SET_NAME_MAX: usize = 255;
+
+/// `name` as a data set stores it: its first [`DATA_SET_NAME_MAX`] characters, spaces included.
+pub fn data_set_name(name: &str) -> String {
+    name.chars().take(DATA_SET_NAME_MAX).collect()
+}
+
+/// Why a list of data set names cannot be stored (#26699).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataSetNameProblem {
+    /// The set at `index` has no name. A name of spaces is a name.
+    Empty {
+        /// The set's place in the list, from 0.
+        index: usize,
+    },
+    /// The set at `index` has the name of a set before it; the comparison is exact, so case and spaces count.
+    InUse {
+        /// The set's place in the list, from 0.
+        index: usize,
+        /// The name both sets have.
+        name: String,
+    },
+}
+
+impl DataSetNameProblem {
+    /// The place in the list of the set to rename, from 0.
+    pub fn index(&self) -> usize {
+        match self {
+            Self::Empty { index } | Self::InUse { index, .. } => *index,
+        }
+    }
+}
+
+impl std::fmt::Display for DataSetNameProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty { index } => write!(f, "data set {} has no name: data set names cannot be empty", index + 1),
+            Self::InUse { index, name } => write!(f, "the name \u{201c}{name}\u{201d} of data set {} is already in use: choose a different name", index + 1),
+        }
+    }
+}
+
+/// The first of `names`, a document's data set names in list order, that is empty or repeats an earlier one.
+pub fn data_set_name_problem<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<DataSetNameProblem> {
+    name_problem(HashSet::new(), 0, names)
+}
+
+/// [`data_set_name_problem`] for names that follow `before` sets whose names are `taken`.
+fn name_problem<'a>(mut taken: HashSet<&'a str>, before: usize, names: impl IntoIterator<Item = &'a str>) -> Option<DataSetNameProblem> {
+    names.into_iter().enumerate().find_map(|(at, name)| {
+        let index = before + at;
+        if name.is_empty() {
+            Some(DataSetNameProblem::Empty { index })
+        } else if !taken.insert(name) {
+            Some(DataSetNameProblem::InUse { index, name: name.to_string() })
+        } else {
+            None
+        }
+    })
+}
+
 fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
-    let sets = parse_data_sets(p, "image.variables.dataSets")?;
+    const CMD: &str = "image.variables.dataSets";
+    let sets = parse_data_sets(p, CMD)?;
     let append = p.get("append").and_then(Value::as_bool).unwrap_or(false);
+    // The given names are checked against each other and, appended, against the document's. Sets the document
+    // already holds under one name (an imported file may repeat names) are not this command's to refuse.
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let kept: &[DataSet] = if append { &st.doc.variables.data_sets } else { &[] };
+    let taken = kept.iter().map(|d| d.name.as_str()).collect();
+    if let Some(problem) = name_problem(taken, kept.len(), sets.iter().map(|d| d.name.as_str())) {
+        return Err(bad(CMD, problem.to_string()));
+    }
     edit_vars(s, |v| {
         if append {
             v.data_sets.extend(sets);
@@ -246,7 +317,6 @@ fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
     list(s)
 }
 
-/// Apply one data set's values to the document (visibility, text, pixels). A history step.
 fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate::jobs::JobCtx) -> Result<()> {
     for dv in &set.values {
         let Some(def) = vars.def(&dv.variable) else { continue };
@@ -1267,6 +1337,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod data_set_name_tests;
 #[cfg(test)]
 mod edit_history_tests;
 #[cfg(test)]
