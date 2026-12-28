@@ -23,7 +23,8 @@ fn raw(path: &Path) -> std::io::Result<()> {
 fn app() -> Fallible<Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"name":"keep this","width":12,"height":8,"background":"#608040"}))?;
-    app.run("prefs.set", json!({"values":{"rawDefaults.openInCameraRaw":false,"rawDefaults.writeXmpSidecars":false}}))?;
+    // Sidecars stay at their default: turning their writing off also stops them being read.
+    app.run("prefs.set", json!({"values":{"rawDefaults.openInCameraRaw":false}}))?;
     Ok(app)
 }
 fn params(input: &[PathBuf], output: &Path) -> Value {
