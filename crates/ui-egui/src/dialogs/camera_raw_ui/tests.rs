@@ -418,6 +418,27 @@ fn smart_filter_double_click_edits_the_stored_camera_raw_filter_in_its_own_dialo
     assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"smartFilter": {"layer": "x"}})).unwrap().is_err());
 }
 
+/// #31333: the Control Protocol's opener refuses a smart object with Lock All as the Layers panel does, and opens after unlocking.
+#[test]
+fn a_locked_smart_objects_camera_raw_filter_stays_closed_for_the_control_protocol() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.cameraRaw", json!({"exposure": 1.0})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let open = json!({"smartFilter": {"layer": layer.0, "index": 0}});
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let refused = menu(&mut app, &ctx, "filter.cameraRaw", &open).unwrap().unwrap_err();
+    assert!(refused.contains("locked"), "{refused}");
+    assert!(app.raw.is_none());
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &open).unwrap().unwrap();
+    assert!(app.raw.is_some());
+}
+
 #[test]
 fn distant_sparse_pixels_cannot_trigger_an_unbounded_proxy_scan() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -1038,6 +1059,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         curve: None,
         developed_with: method,
         demosaic: method,
+        camera_matching: false,
         crop: None,
         initial_auto: None,
         marks: Default::default(),
@@ -1086,6 +1108,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 bytes: None,
                 developed_with: Default::default(),
                 demosaic: Default::default(),
+                camera_matching: false,
                 decoded: None,
                 curve: None,
                 crop: None,
@@ -1184,7 +1207,7 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     assert_eq!(w[0].0, sidecar_path(&raw_path));
     let text = String::from_utf8(w[0].1.clone()).unwrap();
     assert!(text.contains("crs:Exposure2012=\"+1.50\"") && text.contains("crs:Contrast2012=\"+15\"") && text.contains("crs:ShadowTint=\"+20\""), "{text}");
-    // A DNG keeps its settings inside: no sidecar beside it. And the preference turns writing off.
+    // No sidecar is written beside a DNG, and the preference turns off other sidecar writes.
     written.lock().unwrap().clear();
     let dng_path = dir.join("IMG_0009.dng").to_string_lossy().into_owned();
     std::fs::write(&dng_path, &dng).unwrap();
@@ -1201,7 +1224,8 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     open_raw(&mut app, &ctx, raw).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
     assert!(written.lock().unwrap().is_empty(), "the preference stops the write");
-    // Without the dialog, the sidecar still develops the file.
+    // With sidecars enabled and the dialog off, the sidecar still develops the file.
+    app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": true})).unwrap();
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
     let before = app.session.documents().len();
     app.open_file(&raw_path, &dng).unwrap();
@@ -1637,13 +1661,11 @@ fn save_and_load_settings_round_trip_through_xmp_files() {
     assert_eq!(shown(&app).clarity, 25.0);
 }
 
-/// Done keeps the settings in the raw's sidecar and opens nothing,
-/// even with the preference that writes sidecars on Open turned off.
+/// Done keeps the settings in the raw's sidecar and opens nothing when sidecars are in use.
 #[test]
 fn done_saves_the_sidecar_and_opens_nothing() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("done", None);
     let ctx = app.ctx().clone();
-    app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": false})).unwrap();
     let before = app.session.documents().len();
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     let set = json!({"contrast": 20, "clarity": 15});
@@ -1789,6 +1811,7 @@ fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preferenc
             question: None,
             policy_applied: false,
             smart_object: false,
+            smart_origins: Vec::new(),
         },
     );
     app.open_bytes("IMG_0001.dng", &dng).unwrap();
@@ -1904,15 +1927,16 @@ fn a_pathless_raw_open_that_is_cancelled_frees_its_bytes() {
     assert!(app.session.documents().is_empty());
 }
 
-/// A raw opened from a path can be read again: nothing is kept.
+/// A supplied path may have been replaced by the time a queued raw needs its sensor data.
 #[test]
-fn a_raw_opened_with_a_path_keeps_nothing() {
+fn a_raw_opened_with_a_path_hands_the_original_buffer_to_camera_raw() {
     let (mut app, dng) = raw_app();
     app.background_jobs = true;
     let ctx = egui::Context::default();
     app.open_bytes_from("IMG_0001.dng", &dng, Some("/photos/IMG_0001.dng")).unwrap();
-    assert!(app.jobs.open_bytes.is_empty(), "no copy while the job runs");
-    drain_opens(&mut app, &ctx);
+    finish_background_opens(&mut app, &ctx);
+    let raw = take_queued(&mut app).expect("a raw open queues the dialog");
+    assert_eq!(raw.bytes.as_deref(), Some(&dng));
     assert!(app.jobs.open_bytes.is_empty());
 }
 

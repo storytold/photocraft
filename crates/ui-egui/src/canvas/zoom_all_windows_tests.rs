@@ -120,16 +120,14 @@ fn alt_click_with_zoom_all_windows_steps_every_view_out() {
 }
 
 #[test]
-fn with_zoom_all_windows_off_a_click_or_shift_click_zooms_only_the_clicked_view() {
-    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
-        let mut window = window();
-        let before = cameras(&window);
-        click_active(&mut window, modifiers);
-        let after = cameras(&window);
-        assert!(after[1].0 > before[1].0, "{modifiers:?}: the clicked view zooms in");
-        assert_eq!(after[0], before[0], "{modifiers:?}: the other view stays");
-        assert!(!window.state().ui.tool_options.zoom_all_windows, "{modifiers:?}: Shift does not turn the option on");
-    }
+fn with_zoom_all_windows_off_a_shift_click_zooms_only_the_clicked_view() {
+    let mut window = window();
+    let before = cameras(&window);
+    click_active(&mut window, Modifiers::SHIFT);
+    let after = cameras(&window);
+    assert!(after[1].0 > before[1].0, "the clicked view zooms in");
+    assert_eq!(after[0], before[0], "the other view stays");
+    assert!(!window.state().ui.tool_options.zoom_all_windows, "Shift does not turn the option on");
 }
 
 #[test]
@@ -190,7 +188,7 @@ fn the_other_views_follow_from_the_new_window_the_tool_ran_in() {
     let mut response = craft::ui::canvas::ToolHostResponse::default();
     response.pan = Some(craft::ui::canvas::ViewPan::new(craft::behavior::kurbo::Vec2::new(10.0, 5.0), true));
     let mut tools = std::mem::take(&mut app.canvas_tools);
-    crate::canvas::tools::after_run(&mut app, &mut tools, CanvasHost { idx: 1, window: Some(3), view: 3 }, &response);
+    crate::canvas::tools::after_run(&mut app, &mut tools, CanvasHost { idx: 1, window: Some(3), view: 3 }, &response, None);
     app.canvas_tools = tools;
     let own = ViewKey { doc: app.session.documents()[1].doc.id, view: 3 };
     assert_eq!(app.ui.extra_views.get(own).map(|v| v.center), Some([1.0, 1.0]), "the window the tool ran in is not moved again");

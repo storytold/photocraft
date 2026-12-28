@@ -194,7 +194,7 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     app.dialog_dropper_tool = Some(DropperTool::Replaced(crate::tool_memory::selected(app)));
     app.ui.spring = None;
     app.stylus.tool_before_eraser = None;
-    app.ui.tool = Tool::Eyedropper;
+    crate::tool_memory::set_tool_and_sync_stroke(app, Tool::Eyedropper);
     crate::tool_memory::ended_by_tool(app);
 }
 
@@ -209,7 +209,7 @@ pub(crate) fn tool_color_picker(app: &PhotocraftApp) -> bool {
 /// replays. The sampler joins it to the same canvas only while the Picker is the top modal.
 fn pass_pasteboard_secondary(app: &PhotocraftApp) {
     if armed(app) == Some(DialogPick::Color)
-        && !app.ui.view.pattern_preview
+        && !crate::view_cmds::pattern_preview_on(app)
         && app.session.active().is_some_and(|state| !state.doc.has_artboards())
         && let Some(idx) = app.session.active_index()
     {
@@ -235,7 +235,7 @@ pub(crate) fn disarm_dropper(app: &mut PhotocraftApp) {
     app.dialog_dropper = None;
     let Some(DropperTool::Replaced(tool)) = app.dialog_dropper_tool.take() else { return };
     if app.ui.tool == Tool::Eyedropper {
-        app.ui.tool = tool;
+        crate::tool_memory::set_tool_and_sync_stroke(app, tool);
         crate::tool_memory::ended_by_tool(app);
         return;
     }
@@ -308,7 +308,7 @@ pub(crate) fn pick_pasteboard(app: &mut PhotocraftApp, at: [f64; 2], pasteboard:
     let [x, y] = at;
     let outside = x.is_finite() && y.is_finite() && (x < 0.0 || y < 0.0 || x >= f64::from(state.doc.size.width) || y >= f64::from(state.doc.size.height));
     // The plain page has one surround. Artboard loose work and the repeating picture have their own coverage.
-    if !outside || state.doc.has_artboards() || app.ui.view.pattern_preview {
+    if !outside || state.doc.has_artboards() || crate::view_cmds::pattern_preview_on(app) {
         return false;
     }
     let Some((id, key)) = app.dialog_dropper.clone() else { return false };
@@ -411,7 +411,7 @@ pub(crate) fn pick_fill_foreground(app: &mut PhotocraftApp, at: [f64; 2], mods: 
     }
     let options = app.ui.tool_options.eyedropper;
     // The Eyedropper's pick, whatever tool is selected: a targeted mask gives its value, as with the tool itself.
-    if let Some([r, g, b]) = crate::canvas::sampling::pick_for(app, at, options.size, options.source, true)
+    if let Some([r, g, b]) = crate::canvas::sampling::pick(app, at, options.size, options.source)
         && let Err(e) = app.run("tools.setColors", serde_json::json!({ "foreground": [r, g, b, 1.0] }))
     {
         crate::notices::error(app, e);
