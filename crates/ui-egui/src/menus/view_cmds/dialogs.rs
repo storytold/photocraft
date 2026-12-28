@@ -1717,20 +1717,24 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
                 choice("channel", tl!("Channel"), load_options, &first).not_remembered(),
                 Param::new("invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
                 // Four radio buttons with the full names, as in the reference application (#30741); the values stay.
-                Param::new(
-                    "operation",
-                    tl!("Operation"),
-                    ParamKind::radio(
-                        opts(&[
-                            ("new", tl!("New Selection")),
-                            ("add", tl!("Add to Selection")),
-                            ("subtract", tl!("Subtract from Selection")),
-                            ("intersect", tl!("Intersect with Selection")),
-                        ]),
-                        Some("new".to_owned()),
-                    ),
-                )
-                .not_remembered(),
+                // Without a selection there is nothing to combine with, so only New Selection can be chosen (#30740).
+                {
+                    let operation = Param::new(
+                        "operation",
+                        tl!("Operation"),
+                        ParamKind::radio(
+                            opts(&[
+                                ("new", tl!("New Selection")),
+                                ("add", tl!("Add to Selection")),
+                                ("subtract", tl!("Subtract from Selection")),
+                                ("intersect", tl!("Intersect with Selection")),
+                            ]),
+                            Some("new".to_owned()),
+                        ),
+                    )
+                    .not_remembered();
+                    if d.selection.is_some() { operation } else { operation.disabled_options(["add", "subtract", "intersect"]) }
+                },
             ]
         }
         "image.applyImage" => {
