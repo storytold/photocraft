@@ -116,3 +116,40 @@ fn cases_not_measured_keep_their_behaviour() {
     let (ink, solidity) = doc.channels.last().unwrap().spot.unwrap();
     assert_eq!((ink.to_rgba8()[..3].to_vec(), solidity), (vec![255, 0, 0], 0.0));
 }
+
+/// An OK with an empty Name made a "Spot Color N" channel: the empty name is not kept, so the next New Spot Channel
+/// opens with the next automatic name. The same for a spot channel whose name is cleared in its options.
+#[test]
+fn an_empty_name_is_not_kept() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    confirm_new_spot(&mut app, Some(""), [0.0, 0.0, 1.0], 40.0);
+    assert_eq!(opens_with(&mut app), ("Spot Color 2".into(), "#0000ff".into(), 40.0));
+    app.run("channel.newSpot", json!({"name": "Ink", "color": "#ff0000", "solidity": 55})).unwrap();
+    let ink = app.session.active().unwrap().doc.channels.len() - 1;
+    let id = open(&mut app, &json!(ink)).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    set(&mut app, id, "name", json!(""));
+    set(&mut app, id, "color", json!([0.0, 1.0, 0.0]));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(opens_with(&mut app), ("Spot Color 2".into(), "#00ff00".into(), 55.0));
+}
+
+/// A spot channel's options trim the name the channel gets; New Spot Channel keeps that trimmed name, and none when it
+/// is an automatic one.
+#[test]
+fn the_options_keep_the_trimmed_name() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run("channel.newSpot", json!({"name": "Ink", "color": "#ff0000", "solidity": 55})).unwrap();
+    let rename = |app: &mut PhotocraftApp, name: &str| {
+        let id = open(app, &json!(0)).unwrap();
+        crate::dialogs::testing::show(app);
+        set(app, id, "name", json!(name));
+        crate::dialogs::confirm(app, &ctx, id).unwrap();
+    };
+    rename(&mut app, " Mine ");
+    assert_eq!(opens_with(&mut app).0, "Mine");
+    rename(&mut app, " Spot Color 7 ");
+    assert_eq!(opens_with(&mut app).0, "Spot Color 8", "an automatic name is not kept");
+}

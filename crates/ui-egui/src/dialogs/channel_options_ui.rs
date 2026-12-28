@@ -313,18 +313,20 @@ fn new_spot_memory() -> SaveKey {
     SaveKey::named(params::memory_scope(NEW_SPOT))
 }
 
-/// Whether `name` is one New Spot Channel works out itself ("Spot Color N"): it is not kept, so the next one is the
-/// next free number, as for an "Alpha N" in `params`.
+/// Whether `name` is one New Spot Channel works out itself ("Spot Color N", or an empty name, which the command turns
+/// into one): it is not kept, so the next one is the next free number, as for an "Alpha N" in `params`.
 fn automatic_spot_name(name: &str) -> bool {
-    name.strip_prefix("Spot Color ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    let name = name.trim();
+    name.is_empty() || name.strip_prefix("Spot Color ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Keeps the ink of a confirmed spot channel (name, colour, solidity) for the next New Spot Channel (#32126): a custom
-/// name stays, an automatic one is left out. `solidity` is the key the confirmed values hold the percentage under.
+/// name stays, trimmed as the channel gets it, an automatic one is left out. `solidity` is the key the confirmed values
+/// hold the percentage under.
 fn remember_for_new_spot(ctx: &egui::Context, confirmed: &DialogFields, solidity: &str) {
-    let name = confirmed.text("name").filter(|name| !automatic_spot_name(name)).and_then(|_| confirmed.get("name"));
+    let name = confirmed.text("name").map(str::trim).filter(|name| !automatic_spot_name(name));
     let kept = name
-        .map(|value| ("name", value.clone()))
+        .map(|name| ("name", FieldValue::Text(name.to_owned())))
         .into_iter()
         .chain(confirmed.get("color").map(|value| ("color", value.clone())))
         .chain(confirmed.get(solidity).map(|value| ("solidity", value.clone())));
