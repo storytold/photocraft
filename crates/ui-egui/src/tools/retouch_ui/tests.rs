@@ -260,7 +260,9 @@ fn dab_tools_send_their_bar_values() {
         dab_row("Sponge stored 33.7", Tool::Sponge, |o| o.sponge_flow = 33.7, "flow", Some(json!(34.0))),
         dab_row("Smudge mode", Tool::Smudge, |o| o.smudge_mode = BlendMode::Darken, "mode", Some(json!(BlendMode::Darken.label()))),
         dab_row("Blur mode", Tool::Blur, |o| o.blur_mode = BlendMode::Darken, "mode", Some(json!(BlendMode::Darken.label()))),
-        dab_row("Sharpen has no mode", Tool::Sharpen, |_| {}, "mode", None),
+        dab_row("Sharpen mode", Tool::Sharpen, |o| o.sharpen_mode = BlendMode::Lighten, "mode", Some(json!(BlendMode::Lighten.label()))),
+        dab_row("Sharpen keeps its own mode", Tool::Sharpen, |o| o.smudge_mode = BlendMode::Hue, "mode", Some(json!(BlendMode::Normal.label()))),
+        dab_row("Smudge keeps its own mode", Tool::Smudge, |o| o.sharpen_mode = BlendMode::Color, "mode", Some(json!(BlendMode::Normal.label()))),
         dab_row("Color Replacement mode", Tool::ColorReplacement, |o| o.cr_mode = "luminosity".into(), "mode", Some(json!("luminosity"))),
         dab_row("Color Replacement limits", Tool::ColorReplacement, |o| o.cr_limits = "findEdges".into(), "limits", Some(json!("findEdges"))),
         dab_row("Color Replacement sampling", Tool::ColorReplacement, |o| o.cr_sampling = "once".into(), "sampling", Some(json!("once"))),
@@ -660,6 +662,52 @@ fn remove_tool_stroke_removes_what_it_covers() {
     assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("paint.remove"));
     let px = active(&app).surface().unwrap().rgba(30, 30);
     assert!(px.iter().zip(bg).all(|(a, b)| (a - b).abs() < 0.02), "{px:?} vs {bg:?}");
+}
+
+/// With the layer's mask thumbnail selected, a stroke that runs at once and one that waits for Enter both fill the
+/// layer's pixels and leave the mask alone (#32972).
+#[test]
+fn remove_tool_fills_the_layer_with_its_mask_selected() {
+    for at_once in [true, false] {
+        let mut app = app();
+        app.run("layer.new.layerFromBackground", json!({})).unwrap();
+        app.run("paint.pencil", json!({"points": [[30, 20], [30, 40]], "size": 4, "color": "#000000"})).unwrap();
+        app.run("select.rect", json!({"x": 28, "y": 18, "width": 4, "height": 24})).unwrap();
+        app.run("layer.layerMask.hideSelection", json!({})).unwrap();
+        app.ui.mask_target = true;
+        app.ui.tool = Tool::Remove;
+        app.ui.tool_options.remove_after_each_stroke = at_once;
+        let bounds = app.session.active().unwrap().doc.bounds();
+        let mask = |app: &PhotocraftApp| active(app).mask.as_ref().unwrap().surface.read_region(bounds);
+        let before = mask(&app);
+        gesture(&mut app, &[[30.0, 18.0], [30.0, 42.0]]);
+        assert!(at_once || remove_pending_commit(&mut app));
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        assert_eq!(mask(&app), before, "at once {at_once}: the mask is unchanged");
+        let px = active(&app).surface().unwrap().rgba(30, 30);
+        assert!(px[0] > 0.9, "at once {at_once}: the line is filled with the white around it: {px:?}");
+    }
+}
+
+/// With the mask's row targeted, showing the mask alone (or hiding it again) moves what a waiting Remove stroke would
+/// fill between the layer and the mask: the stroke is dropped, not applied to the other one (#32972).
+#[test]
+fn waiting_remove_strokes_are_dropped_when_the_mask_view_changes_what_they_fill() {
+    for (drawn, then) in [("off", "gray"), ("gray", "off")] {
+        let mut app = app();
+        app.run("layer.new.layerFromBackground", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 28, "y": 18, "width": 4, "height": 24})).unwrap();
+        app.run("layer.layerMask.hideSelection", json!({})).unwrap();
+        app.run("channel.target", json!({"channel": "mask"})).unwrap();
+        app.run("view.layerMask", json!({"mode": drawn})).unwrap();
+        app.ui.tool = Tool::Remove;
+        app.ui.tool_options.remove_after_each_stroke = false;
+        gesture(&mut app, &[[30.0, 18.0], [30.0, 42.0]]);
+        assert!(remove_pending_live(&mut app), "drawn with the view {drawn}");
+        app.run("view.layerMask", json!({"mode": then})).unwrap();
+        assert!(!remove_pending_commit(&mut app), "view {drawn}, then {then}");
+        assert!(app.remove_pending.is_empty(), "view {drawn}, then {then}");
+    }
 }
 
 /// A waiting Remove stroke keeps the brush it was drawn with (#8923 review): changing the brush

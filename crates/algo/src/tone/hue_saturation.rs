@@ -10,18 +10,21 @@ pub(super) fn lighten(v: f32, l: f32) -> f32 {
 /// Colorize sets the hue and saturation instead of shifting them; at 0% it leaves only the
 /// lightness, as in Photoshop (#2326). Ticking Colorize in the dialog starts saturation at 25%.
 pub fn hue_saturation(c: [f32; 3], hue: f32, s: f32, l: f32, colorize: bool) -> [f32; 3] {
-    hue_saturation_in(c, hue, s, 0.0, l, colorize, None)
+    hue_saturation_in(c, hue, s, [0.0; 2], l, colorize, None)
 }
 
 /// [`hue_saturation`] in a document of `depth`. At 32 bits Photoshop doesn't clip the raised
 /// saturation, so saturated colours leave 0..1 (red with Hue +40, Saturation +25, Lightness -10
 /// becomes (1.0477, 0.649, -0.1477)), and it scales each colour's chroma around its lightness by
 /// [`hdr_saturation_factor`], so colours at or above lightness 1 keep their hue too: the photoshop
-/// corpus's rgb32 hue-saturation.psd is exact so. A colour range's saturation `range_s` scales
-/// the pixel's saturation again after the master's, so their factors multiply: Master -50 with
-/// Reds -50 leaves a quarter of red's saturation, (255, 0, 0) becomes (159, 95, 95) in the
-/// reference application (#14741). Colorize ignores it, as ranges don't apply there.
-pub fn hue_saturation_in(c: [f32; 3], hue: f32, s: f32, range_s: f32, l: f32, colorize: bool, depth: Option<SampleType>) -> [f32; 3] {
+/// corpus's rgb32 hue-saturation.psd is exact so. `range` is the colour ranges' saturation and
+/// lightness at the pixel's hue. The range saturation scales the pixel's saturation again after
+/// the master's, so their factors multiply: Master -50 with Reds -50 leaves a quarter of red's
+/// saturation, (255, 0, 0) becomes (159, 95, 95) in the reference application (#14741). The range
+/// lightness ([`range_lightness`]) comes after the master Lightness and before the hue and
+/// saturation change. Colorize ignores both, as ranges don't apply there.
+pub fn hue_saturation_in(c: [f32; 3], hue: f32, s: f32, range: [f32; 2], l: f32, colorize: bool, depth: Option<SampleType>) -> [f32; 3] {
+    let [range_s, range_l] = range;
     let hdr = depth == Some(SampleType::F32);
     if colorize {
         // Colorize builds the colour at the lightened (or darkened) lightness, so black with
@@ -31,8 +34,10 @@ pub fn hue_saturation_in(c: [f32; 3], hue: f32, s: f32, range_s: f32, l: f32, co
     }
     // Photoshop applies Lightness first, then rotates the hue and scales the saturation of the
     // result: Hue +40, Saturation +25, Lightness -10 turns (240, 160, 30) into (173, 243, 0), not
-    // (168, 230, 14) (Photoshop 27.11 corpus file adjustments/rgb8/hue-saturation).
-    let lc = c.map(|v| lighten(v, l));
+    // (168, 230, 14) (Photoshop 27.11 corpus file adjustments/rgb8/hue-saturation). A colour
+    // range's Lightness comes before them too, so a range's Saturation scales the colour its
+    // Lightness made (psd-tools' adjustments/huesaturation_rgb.psd, where ranges set both).
+    let lc = range_lightness(c.map(|v| lighten(v, l)), range_l);
     let (hh, ss, ll) = rgb_to_hsl(lc);
     let hh = (hh + hue / 360.0).rem_euclid(1.0);
     if hdr {
@@ -61,6 +66,17 @@ pub fn hdr_saturation_factor(s: f32) -> f32 {
     }
     let steps = (s * 254.0 + 1e-4).floor() as u32;
     (65280 / 255u32.saturating_sub(steps).max(1)).min(32767) as f32 / 256.0
+}
+
+/// A colour range's Lightness, applied after the master Lightness and before the hue and
+/// saturation edits ([`hue_saturation_in`]). It moves each channel towards the
+/// pixel's brightest channel when raised and towards its darkest when lowered, not towards white
+/// or black: Blues +50 turns (0, 29, 115) into (57, 71, 115), Blues -50 turns (102, 128, 204) into
+/// (102, 115, 153) (measured in Photoshop 27.11).
+pub fn range_lightness(c: [f32; 3], l: f32) -> [f32; 3] {
+    let l = l.clamp(-1.0, 1.0);
+    let target = if l > 0.0 { c[0].max(c[1]).max(c[2]) } else { c[0].min(c[1]).min(c[2]) };
+    c.map(|v| v + (target - v) * l.abs())
 }
 
 pub fn rgb_to_hsl(c: [f32; 3]) -> (f32, f32, f32) {

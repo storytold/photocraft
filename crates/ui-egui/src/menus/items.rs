@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::facts::MenuFacts;
 use super::invoke::{panel_alias, proof_preset, workspace_id};
-use super::state::{checked, is_enabled, reveal_label, translated_menu_label};
+use super::state::{checked, is_enabled, reveal_label, translated_menu_label, translated_reset_label};
 use super::{DOCUMENT_ITEM, PhotocraftApp, TOP_MENUS, UI_COMMANDS};
 
 /// Is `id` implemented by the engine or the shell (a live menu item)? Shared by the menus and
@@ -164,14 +164,56 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
     rows.iter_mut().find(|r| r.command.id == id)
 }
 
-/// Edit › Free Transform reads Free Transform Path while it would transform a Work Path or saved path (#19685). Any
+/// Layer › Layer Mask's last two entries say in one word what a pick does to the active layer's mask; without one they
+/// read Enable and Unlink, greyed (#30526). The Layers panel's menus keep their longer labels.
+fn name_layer_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
+    let mask = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.mask.as_ref());
+    let enable = if mask.is_some_and(|m| m.enabled) { tl_en!("Disable") } else { tl_en!("Enable") };
+    let link = if mask.is_none_or(|m| m.linked) { tl_en!("Unlink") } else { tl_en!("Link") };
+    for (id, label) in [("layer.layerMask.enabled", enable), ("layer.layerMask.linked", link)] {
+        if let Some(item) = find(rows, id) {
+            item.label = label.into();
+        }
+    }
+}
+
+/// Layer › Vector Mask names what a pick does to the active layer's mask; without one it reads Enable and Unlink,
+/// greyed (#27091).
+fn name_vector_mask_rows(app: &PhotocraftApp, rows: &mut [Row]) {
+    let vector_mask = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.vector_mask.as_ref());
+    let enable = crate::panels::layers_tree::vector_mask_toggle_label(vector_mask.is_some_and(|m| m.enabled));
+    let link = if vector_mask.is_none_or(|m| m.linked) { tl_en!("Unlink Vector Mask") } else { tl_en!("Link Vector Mask") };
+    for (id, label) in [("layer.vectorMask.enabled", enable), ("layer.vectorMask.linked", link)] {
+        if let Some(item) = find(rows, id) {
+            item.label = label.into();
+            item.enabled = item.enabled && vector_mask.is_some();
+        }
+    }
+}
+
+/// Layer › Video Layers › Hide Altered Video reads Show Altered Video while the active video layer hides its altered
+/// frames (#30676).
+fn name_altered_video_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    let layer = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id)));
+    if layer.and_then(|l| l.video.as_ref()).is_some_and(|video| !video.show_altered)
+        && let Some(item) = find(rows, "layer.videoLayers.showAlteredVideo")
+    {
+        item.label = tl_en!("Show Altered Video").into();
+    }
+}
+
+/// Edit › Free Transform and Transform read Free Transform Path and Transform Path while they would transform a Work Path
+/// or saved path (#19685, #29673), and with no document open, as in the reference. Any
 /// anchor Direct Selection has selected, even one that spans no area and so still transforms the whole path today, is
 /// the Free Transform Points case (#13209, #19684), and the paths of shape layers and vector masks keep the plain
 /// label: the reference wasn't measured there.
-pub(super) fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
+fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
+    if app.session.active().is_none() {
+        return true;
+    }
     let ds = &app.ui.direct_selection;
     let anchors_selected = app.ui.tool == crate::state::Tool::DirectSelection && !ds.anchors.is_empty() && crate::direct_select::still_valid(app, ds);
-    !anchors_selected && crate::vector_ui::free_transform_path(app).is_some_and(|(params, _)| params["name"] != "layer" && params.get("anchors").is_none())
+    !anchors_selected && crate::vector_ui::transforms_document_path(app)
 }
 
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a
@@ -199,8 +241,9 @@ fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option
 }
 
 pub(super) fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
-    // A View › Show item that is on while Extras hides it draws the dash in place of its check (#18536).
-    if crate::view_cmds::show_dashed(app, id) {
+    // A View › Show item that is on while Extras hides it draws the dash in place of its check (#18536), and so does a
+    // Type › OpenType item that is on in only some of the selected type layers (#32341).
+    if crate::view_cmds::show_dashed(app, id) || crate::view_cmds::opentype_dashed(app, id) {
         row = row.kind(ItemKind::Mixed);
     } else if let Some(on) = checked(app, id) {
         // While View › Snap is off, a checked Snap To target shows the mixed dash instead of a check (#19608).
@@ -235,6 +278,36 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         item.label = label;
         // The row's own state already asked every rule, a running job's included.
         item.enabled = item.enabled && enabled;
+    }
+}
+
+/// Image › Adjustments › Equalize reads Equalize… while it asks first, which it does with a selection (#30382). Greyed,
+/// by its own state or by the menu gate (an open dialog), it keeps the plain name.
+fn name_equalize_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    if let Some(item) = find(rows, crate::equalize_ui::COMMAND)
+        && item.enabled
+        && crate::equalize_ui::asks(app)
+        && super::allows(app, &item.command)
+    {
+        item.label.push('…');
+    }
+}
+
+/// Equalize's `label` translated. The ellipsis goes after the translated name: the catalogues have the name only without it.
+pub(super) fn translated_equalize_label(lang: crate::i18n::Lang, label: &str) -> String {
+    let id = crate::equalize_ui::COMMAND;
+    match label.strip_suffix('…') {
+        Some(name) => translated_menu_label(lang, id, name) + "…",
+        None => translated_menu_label(lang, id, label),
+    }
+}
+
+/// Layer › Rasterize › Layer reads Layers with several layers selected, also while greyed (#30597).
+fn name_rasterize_layer_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    if app.session.active().is_some_and(|st| st.selected_layers().len() > 1)
+        && let Some(item) = find(rows, "layer.rasterize.layer")
+    {
+        item.label = "Layers".into();
     }
 }
 
@@ -291,11 +364,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         }
     }
     crate::plugin_ui::rows(app, &mut rows);
-    if let Some(mask) = app.session.active().and_then(|s| s.active_layer.and_then(|id| s.doc.layer(id))).and_then(|l| l.mask.as_ref())
-        && let Some(item) = find(&mut rows, "layer.layerMask.enabled")
-    {
-        item.label = crate::layer_menu_ui::mask_toggle_label(mask.enabled).into();
-    }
+    name_layer_mask_rows(app, &mut rows);
+    name_vector_mask_rows(app, &mut rows);
+    name_altered_video_row(app, &mut rows);
     // Layer › Merge Layers reads Merge Group with just a group selected, as in Photoshop (#3832).
     if let Some(st) = app.session.active()
         && st.selected_layers().len() <= 1
@@ -312,14 +383,11 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = "Merge Clipping Mask".into();
     }
+    name_delete_row(app, &mut rows);
+    name_rasterize_layer_row(app, &mut rows);
     // Edit › Fade names the step it fades (#13803).
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
-    }
-    if free_transform_reads_path(app)
-        && let Some(item) = find(&mut rows, "edit.freeTransform")
-    {
-        item.label = "Free Transform Path".into();
     }
     // The File quick-export command uses the format selected in Export Preferences.
     // On the web it intentionally downloads PNG until the quick-export service supports
@@ -354,7 +422,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let label = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+                let name = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
+                // Entries are numbered from 0, like the reference application (#25912).
+                let label = format!("{i} {name}");
                 Row::new(&rp, format!("file.openRecent.{i}").as_str(), label).enabled(!perspective_crop)
             })
             .collect();
@@ -366,29 +436,30 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
-    // Window › Workspace: saved workspaces follow the presets, checked while current.
+    // Window › Workspace: saved workspaces form a block above the presets, by name, checked while current.
     let set = &app.workspaces.set;
     if !set.saved.is_empty()
-        && let Some(after) = rows.iter().position(|i| i.command.id == "window.workspace.motion")
+        && let Some(first) = rows.iter().position(|i| i.path == ["Window", "Workspace"])
     {
         let wp = ["Window", "Workspace"];
-        let entries = set.saved.iter().map(|w| {
+        let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
             let id = format!("window.workspace.{}", w.id);
             Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
         });
-        for (k, it) in std::iter::once(Row::separator(&wp)).chain(entries).enumerate() {
-            rows.insert(after + 1 + k, it);
+        for (k, it) in entries.chain(std::iter::once(Row::separator(&wp))).enumerate() {
+            rows.insert(first + k, it);
         }
     }
     pixel_aspect_rows(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
         let update = rows.remove(at);
-        let before = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about").unwrap_or(rows.len());
+        let before =
+            rows.iter().position(|i| matches!(i.command.id.as_str(), "help.performanceReport" | "help.systemInfo" | "help.about")).unwrap_or(rows.len());
         rows.insert(before, update);
     }
     // Help: the link items and update check, a separator, then System Info and About.
-    if let Some(at) = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about") {
+    if let Some(at) = rows.iter().position(|i| matches!(i.command.id.as_str(), "help.performanceReport" | "help.systemInfo" | "help.about")) {
         rows.insert(at, Row::separator(&["Help"]));
     }
     // Window: number the documents in opening order and keep their commands keyed to current tab positions.
@@ -410,6 +481,10 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // would release ([`crate::shortcut_dispatch::clip_key_releases`]) it reads Release Clipping
     // Mask and runs it, keeping that shortcut. The engine's own Release item lives in that slot.
     rows.retain(|i| i.command.id != "layer.releaseClippingMask");
+    // Window › Agent only with the suite's AI-MCP flag.
+    if !crate::agent_panel::offered(app) {
+        rows.retain(|i| i.command.id != crate::agent_panel::COMMAND);
+    }
     if crate::shortcut_dispatch::clip_key_releases(app)
         && let Some(item) = find(&mut rows, "layer.createClippingMask")
     {
@@ -430,14 +505,80 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     rows
 }
 
-/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go and saved ratios follow the rest.
+/// Layer › Delete's first entry names what it deletes: Group for one plain group, Layer for one other layer, and Layers
+/// for several or none (#30493). An artboard and no open document were not measured and keep Layer.
+fn name_delete_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    let Some(st) = app.session.active() else { return };
+    if let Some(item) = find(rows, "layer.delete") {
+        item.label = match st.selected_layers() {
+            [id] if st.doc.layer(*id).is_some_and(crate::layer_menu_ui::plain_group) => "Group",
+            [_] => "Layer",
+            _ => "Layers",
+        }
+        .into();
+    }
+}
+
+/// Edit › Free Transform's label while ⌘T would transform the selected anchors (#16902).
+pub(crate) const FREE_TRANSFORM_POINTS: &str = "Free Transform Points";
+
+/// Edit › Transform's title then.
+pub(crate) const TRANSFORM_POINTS: &str = "Transform Points";
+
+/// Edit › Free Transform's label and Edit › Transform's title while they transform a path (#19685, #29673).
+pub(super) const FREE_TRANSFORM_PATH: &str = "Free Transform Path";
+pub(super) const TRANSFORM_PATH: &str = "Transform Path";
+
+/// What Edit › Free Transform and the Transform submenu read now, when it is not their catalogue names. An open box is
+/// named for what it holds; one still being prepared is a layer's.
+pub(super) fn transform_names(app: &PhotocraftApp) -> Option<(&'static str, &'static str)> {
+    let (points, path) = if let Some(open) = &app.ui.transform {
+        let params = open.path.as_ref()?;
+        let document_path = params["name"].is_string() && (params["name"] != "layer" || params["saved"] == true);
+        (params.get("anchors").is_some(), document_path)
+    } else if app.transform_preparing.is_some() {
+        return None;
+    } else {
+        (crate::vector_ui::free_transform_points(app), free_transform_reads_path(app))
+    };
+    if points { Some((FREE_TRANSFORM_POINTS, TRANSFORM_POINTS)) } else { path.then_some((FREE_TRANSFORM_PATH, TRANSFORM_PATH)) }
+}
+
+/// Renames Edit › Transform in a menu path to the title it shows now ([`transform_names`]).
+fn name_transform_submenu(path: &mut [String], title: &str) {
+    if let [top, submenu, ..] = path
+        && top == "Edit"
+        && submenu == "Transform"
+    {
+        *submenu = title.into();
+    }
+}
+
+/// `path`, by the catalogue's titles, as [`menu_rows`] names it now (#16902).
+pub(super) fn shown_path(app: &PhotocraftApp, mut path: Vec<String>) -> Vec<String> {
+    if let Some((_, title)) = transform_names(app) {
+        name_transform_submenu(&mut path, title);
+    }
+    path
+}
+
+/// View › Pixel Aspect Ratio lists the user's list: deleted factory entries go, renamed ones show their new name in
+/// place, and saved ratios follow the rest.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     let deleted = &app.ui.shell.deleted_pars;
     rows.retain(|r| r.command.id.strip_prefix("view.pixelAspectRatio.").is_none_or(|k| !deleted.iter().any(|d| d == k)));
     let path = ["View", "Pixel Aspect Ratio"];
-    let saved: Vec<Row> = crate::workspace_ui::pixel_aspect_entries(app)
+    let (added, renamed): (Vec<_>, Vec<_>) = crate::workspace_ui::pixel_aspect_entries(app)
         .into_iter()
         .filter(|entry| entry.saved.is_some())
+        .partition(|entry| entry.command.starts_with(crate::workspace_ui::SAVED_PAR));
+    for entry in renamed {
+        if let Some(row) = find(rows, &entry.command) {
+            row.label = entry.label;
+        }
+    }
+    let saved: Vec<Row> = added
+        .into_iter()
         .map(|entry| {
             let mut row = Row::new(&path, entry.command.as_str(), entry.label).enabled(is_live(&entry.command) && is_enabled(app, &entry.command));
             if let Some(chord) = shortcut_of(app, &entry.command, None) {
@@ -475,34 +616,56 @@ fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
 /// Edit › Menus applied (hidden rows and the rows of hidden submenus dropped, and the chosen colours set).
 pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let mut rows = base_rows(app);
+    name_equalize_row(app, &mut rows);
     // Layer › New lists Layer from Background… while the document has a Background (or none is open) and Background
     // from Layer while it has none, in the same slot (#16761). The Keyboard Shortcuts dialog keeps both.
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
+    // Window › Workspace's reset entry names the built-in workspace it resets, as the switcher's does (#27190). A saved
+    // workspace's name in it was not measured, so it and the command lists keep "Reset Workspace".
+    if let Some(label) = crate::workspace_ui::reset_label(&app.workspaces.set)
+        && let Some(item) = find(&mut rows, "workspace.reset")
+    {
+        item.label = label;
+    }
     // Each menu that lost an item ends with Show All Menu Items, but the one shown whole (#14333).
     let show_all = |path: &[String]| {
         let at: Vec<&str> = path.iter().map(String::as_str).collect();
         Row::new(&at, format!("{SHOW_ALL_ITEM}{}", path.join(SHOW_ALL_PATH_SEP)).as_str(), "Show All Menu Items")
     };
     menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
+    // With anchors selected in Direct Selection, Add or Delete Anchor Point, ⌘T transforms only them: Edit › Free Transform reads
+    // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902); with a path
+    // selected both name the path (#29673).
+    // After Edit › Menus is applied, which names the submenu by its catalogue title.
+    if let Some((label, title)) = transform_names(app) {
+        for row in &mut rows {
+            if row.command.id == "edit.freeTransform" {
+                row.label = label.into();
+            }
+            name_transform_submenu(&mut row.path, title);
+        }
+    }
     rows
 }
 
 /// Edit › Menus as the menus apply it: the hidden items and submenus (submenu ids, "Edit > Paste Special", #14338)
 /// that can be hidden, and the colours while Show Menu Colors is on. A submenu's colour is for its own row
-/// ([`Customization::tint_submenus`]).
+/// ([`Customization::tint_submenus`]). A mark stored for a recent file's id has no effect: the id names a place in the
+/// list, so the mark would move to another file, and the Menus tab has no row to take it back (#27031).
 pub(crate) fn menu_customization(app: &PhotocraftApp) -> Customization {
     use photocraft_engine::prefs::MenuCustomization;
     let prefs = app.session.prefs();
     let path = |id: &String| MenuCustomization::submenu_path(id).map(|p| p.into_iter().map(str::to_owned).collect::<Vec<_>>());
-    let hideable = prefs.menus.hidden.iter().filter(|id| MenuCustomization::hideable(id));
+    let fixed = |id: &str| !id.starts_with("file.openRecent.");
+    let hideable = prefs.menus.hidden.iter().filter(|id| fixed(id) && MenuCustomization::hideable(id));
     let hidden = hideable.clone().filter(|id| path(id).is_none()).cloned();
     let hidden_submenus = hideable.filter_map(path);
     let mut colors = Vec::new();
     let mut submenu_colors = Vec::new();
     if prefs.interface.show_menu_colors {
-        for (id, name) in &prefs.menus.colors {
+        for (id, name) in prefs.menus.colors.iter().filter(|(id, _)| fixed(id)) {
             let Some(tint) = menu_tint(name) else { continue };
             match path(id) {
                 Some(path) => submenu_colors.push((path, tint.into())),
@@ -605,24 +768,44 @@ fn set_scale_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// Whether `node` is available, and with it every submenu below that has none of its rows available is greyed.
+fn settle(node: &mut Node) -> bool {
+    match node {
+        Node::Item(item) => item.enabled,
+        Node::Submenu { children, enabled, .. } => {
+            // Every child is settled, so no nested submenu is skipped.
+            let any = children.iter_mut().fold(false, |any, child| settle(child) | any);
+            *enabled = *enabled && any;
+            *enabled
+        }
+        _ => false,
+    }
+}
+
+/// While a text edit is open in the active document the Layer menu greys the submenus of whole-layer commands (New Fill
+/// Layer, Arrange, Align, ...) row by row (#32918). The native menu reads only each submenu's own state, so it would keep
+/// such a submenu open with every row greyed inside: grey each Layer submenu that has no row available, as the in-window
+/// bar does by itself. Layer Mask is greyed as a whole outside a text edit too (#30512).
+fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
+    let editing = super::enable_rules::editing_here(app);
+    let no_masks = super::enable_rules::layer_mask_menu_blocks(app, "layer.layerMask.");
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Layer") else { return };
+    for node in &mut menu.children {
+        match node {
+            // Show All Menu Items, listed while one of its rows is hidden, does not hold the entry open.
+            Node::Submenu { label, enabled, .. } if no_masks && label == "Layer Mask" => *enabled = false,
+            // Greyed too when every row is off for another cause, as with no document open.
+            Node::Submenu { label, .. } if editing || label == "Layer Mask" => _ = settle(node),
+            _ => {}
+        }
+    }
+}
+
 /// Type › OpenType is available while one of its rows is (#18314), and so is each of its own submenus (Numerals,
 /// Stylistic Sets) while one of theirs is. The in-window bar greys a submenu whose rows are all greyed by itself, but
 /// the native menu reads only each submenu's own state: it would keep a submenu open with every row greyed inside,
-/// for a font that offers none of its features to the text's language.
+/// for a font that offers none of its features to the text.
 fn opentype_submenu_availability(bar: &mut MenuBar) {
-    /// Whether `node` is available, and with it every submenu below that has none of its rows available is greyed.
-    fn settle(node: &mut Node) -> bool {
-        match node {
-            Node::Item(item) => item.enabled,
-            Node::Submenu { children, enabled, .. } => {
-                // Every child is settled, so no nested submenu is skipped.
-                let any = children.iter_mut().fold(false, |any, child| settle(child) | any);
-                *enabled = *enabled && any;
-                *enabled
-            }
-            _ => false,
-        }
-    }
     let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type") else { return };
     for node in &mut menu.children {
         if let Node::Submenu { label, children, enabled, .. } = node
@@ -631,6 +814,23 @@ fn opentype_submenu_availability(bar: &mut MenuBar) {
             *enabled = children.iter_mut().fold(false, |any, child| settle(child) | any);
             break;
         }
+    }
+}
+
+/// File › Automate › Generator Plug-Ins is available while its one row, Image Assets, is (#29973), for the native menu as
+/// in [`opentype_submenu_availability`].
+fn generator_submenu_availability(bar: &mut MenuBar) {
+    fn submenu<'a>(nodes: &'a mut [Node], name: &str) -> Option<(&'a mut Vec<Node>, &'a mut bool)> {
+        nodes.iter_mut().find_map(|node| match node {
+            Node::Submenu { label, children, enabled, .. } if label == name => Some((children, enabled)),
+            _ => None,
+        })
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "File") else { return };
+    if let Some((automate, _)) = submenu(&mut menu.children, "Automate")
+        && let Some((rows, enabled)) = submenu(automate, "Generator Plug-Ins")
+    {
+        *enabled = rows.iter().any(|row| matches!(row, Node::Item(item) if item.enabled));
     }
 }
 
@@ -648,11 +848,15 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     app.ui.recent_files.len().hash(&mut hasher);
     for workspace in &app.workspaces.set.saved {
         workspace.id.hash(&mut hasher);
+        // Replacing a workspace can change the case of its name and keeps its id.
+        workspace.name.hash(&mut hasher);
     }
     photocraft_plugins::registry::revision().hash(&mut hasher);
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
     crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
+    // Window › Agent.
+    crate::agent_panel::offered(app).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -666,8 +870,20 @@ fn build(app: &PhotocraftApp) -> Built {
         // The existing command's localized name describes the whole submenu, not its Custom row.
         let shown = if row.command.id == crate::analysis::SET_SCALE {
             crate::i18n::tr(lang, &row.label).to_string()
+        } else if row.command.id == "workspace.reset"
+            && let Some(name) = crate::workspace_ui::reset_name(&app.workspaces.set)
+        {
+            // The built-in workspace's name is translated here, in the language the menu is built in.
+            translated_reset_label(lang, name)
+        } else if row.command.id == crate::equalize_ui::COMMAND {
+            translated_equalize_label(lang, &row.label)
         } else {
             translated_menu_label(lang, &row.command.id, &row.label)
+        };
+        let shown = if row.command.id.starts_with("view.pixelAspectRatio.") {
+            crate::workspace_ui::shown_par_label(app, &row.command.id, &row.label, shown)
+        } else {
+            shown
         };
         if shown != row.label {
             row.english = Some(std::mem::replace(&mut row.label, shown));
@@ -678,9 +894,18 @@ fn build(app: &PhotocraftApp) -> Built {
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
     // A coloured submenu's own row, while the titles are still the English ones its id names.
-    menu_customization(app).tint_submenus(&mut bar);
+    let mut customization = menu_customization(app);
+    // The Transform submenu's colour goes with it while it reads Transform Points (#16902) or Transform Path.
+    if let Some((_, title)) = transform_names(app)
+        && let Some(color) = customization.submenu_colors.remove(&["Edit", "Transform"].map(String::from)[..])
+    {
+        customization.submenu_colors.insert(["Edit", title].map(String::from).to_vec(), color);
+    }
+    customization.tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
     opentype_submenu_availability(&mut bar);
+    generator_submenu_availability(&mut bar);
+    layer_submenu_availability(app, &mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
         && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")
@@ -716,8 +941,8 @@ fn build(app: &PhotocraftApp) -> Built {
     // The labels of the two menus come from the language the rest of the model uses.
     let i18n = crate::i18n::framework_i18n();
     let words = Words::from_i18n(i18n.clone(), i18n.from_code(lang.code()).unwrap_or_else(|| i18n.system_lang()));
-    let themes = crate::prefs_ui::theme_menu(app);
-    put_in_window(&mut bar, with_english(themes.submenu(&words.set::<ThemeLabels>()), &themes.submenu(&Words::english().set::<ThemeLabels>())));
+    let themes = |labels: &ThemeLabels| crate::prefs_ui::theme_submenu(app, labels);
+    put_in_window(&mut bar, with_english(themes(&words.set::<ThemeLabels>()), &themes(&Words::english().set::<ThemeLabels>())));
     // Production shows Language only in the macOS app menu.
     let pref = &app.session.prefs().interface.language;
     let choice = if pref == "auto" { LanguageChoice::Automatic } else { LanguageChoice::Code(pref.clone()) };
@@ -744,6 +969,10 @@ mod view_snap_to_enabled_tests;
 #[path = "layer_align_selection_label_tests.rs"]
 mod layer_align_selection_label_tests;
 
+#[cfg(test)]
+#[path = "layer_delete_label_tests.rs"]
+mod layer_delete_label_tests;
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "quick_mask_shortcut_text_tests.rs"]
 mod quick_mask_shortcut_text_tests;
@@ -751,6 +980,10 @@ mod quick_mask_shortcut_text_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "show_all_menu_items_tests.rs"]
 mod show_all_menu_items_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_labels_tests.rs"]
+mod layer_mask_labels_tests;
 
 /// The format Quick Export's menu item names. The web downloads a PNG whatever the format preference is
 /// and, through the Export As path it takes, never a palette PNG, so its label is always PNG; desktop

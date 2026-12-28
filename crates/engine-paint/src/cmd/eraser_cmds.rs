@@ -94,6 +94,27 @@ fn pixels_locked(doc: &Document, l: &Layer) -> Option<EngineError> {
     (locks.pixels || locks.all).then(|| EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)))
 }
 
+/// A generative layer's pixels are one of its variations: erased, they would no longer be, so
+/// both erasers refuse it as painting does until it is rasterized (#28184).
+fn generative_refused(l: &Layer) -> Option<EngineError> {
+    l.generative.as_ref().map(|_| EngineError::Other(photocraft_engine_core::generative_cmds::PAINT_REFUSAL.into()))
+}
+
+/// The refusal of a locked or generative target layer, a lock first. Admission asks it before a
+/// floating selection drops; the commands ask it again before editing.
+fn layer_refusal(doc: &Document, l: &Layer) -> Option<EngineError> {
+    pixels_locked(doc, l).or_else(|| generative_refused(l))
+}
+
+/// The lock or generative refusal of the layer the eraser `p` targets, for admission, so a refused
+/// eraser leaves a floating selection in place. `None` when there is no such layer or it may be erased.
+pub fn target_layer_refusal(s: &Session, p: &Value) -> Option<EngineError> {
+    let d = s.active()?;
+    let l = d.doc.layer(crate::commands::layer_param(s, p).ok()?)?;
+    // A layer that is no pixel layer gets the commands' own refusal, which comes first there.
+    matches!(l.content, LayerContent::Raster(_)).then(|| layer_refusal(&d.doc, l)).flatten()
+}
+
 fn damage(s: &mut Session, dmg: Rect, erased: bool) -> Value {
     if !dmg.is_empty() {
         s.hint_damage(dmg);
@@ -123,6 +144,40 @@ pub fn magic_eraser_refusal(doc: &Document) -> Option<&'static str> {
     }
 }
 
+/// The Magic Eraser's refusal in Quick Mask (#31477): it works on a layer's colours, and the mask has none.
+pub const MAGIC_ERASER_QUICK_MASK_ERROR: &str = "The Magic Eraser does not work on channels. Leave Quick Mask, then click again.";
+/// The reference application's alert for a pixel layer's mask as the target (#34062).
+pub const MAGIC_ERASER_MASK_ERROR: &str = "Could not use the magic eraser because the target channels do not cover the composite.";
+/// The reference application's alert for a saved alpha channel as the target (#34062).
+pub const MAGIC_ERASER_ALPHA_ERROR: &str = "Could not use the magic eraser because it does not work with alpha channels.";
+
+/// Why `paint.magicEraser` with `p` must not run: the document's mode ([`magic_eraser_refusal`]), then the target, named
+/// in `p` or followed from the Channels panel: the Quick Mask, an alpha channel or a pixel layer's mask. Not measured: a
+/// spot channel and a Multichannel document's inks, which still erase the layer, and the masks of other layers, which
+/// keep the command's own refusal of a layer without pixels. A mask named on a pixel layer without one is refused too; the
+/// panel's mask target counts for the active layer only, not for another one `p` names.
+pub fn magic_eraser_press_refusal(s: &Session, p: &Value) -> Option<&'static str> {
+    use crate::channel_cmds::{Target, inject_target, target_of};
+
+    let st = s.active()?;
+    if let Some(why) = magic_eraser_refusal(&st.doc) {
+        return Some(why);
+    }
+    match target_of(&inject_target(s, "paint.magicEraser", p.clone())) {
+        Target::QuickMask => Some(MAGIC_ERASER_QUICK_MASK_ERROR),
+        Target::Alpha(i) => st.doc.channels.get(i).is_none_or(|c| c.spot.is_none()).then_some(MAGIC_ERASER_ALPHA_ERROR),
+        Target::Mask => {
+            let layer = st.doc.layer(crate::commands::layer_param(s, p).ok()?)?;
+            // The panel's mask target is the active layer's: a call that names another layer erases that one.
+            if !matches!(layer.content, LayerContent::Raster(_)) || (p.get("target").is_none() && st.active_layer != Some(layer.id)) {
+                return None;
+            }
+            Some(if layer.mask.is_some() { MAGIC_ERASER_MASK_ERROR } else { MISSING_LAYER_MASK })
+        }
+        Target::Pixels | Target::FilterMask => None,
+    }
+}
+
 /// `paint.magicEraser`: erase the wand region around `(x, y)`.
 fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.magicEraser";
@@ -136,14 +191,16 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     // #12032: an Indexed Color or a Bitmap document gets the reference's alert before anything is
     // sampled or edited, so the click changes nothing: no pixels, no selection, no History step,
     // and the Background stays a Background. The tool refuses the press with this same text
-    // (`eraser_ui::click`), which is why the check belongs to the command.
-    if let Some(msg) = s.active().and_then(|st| magic_eraser_refusal(&st.doc)) {
+    // (`eraser_ui::click`), which is why the check belongs to the command. The target's refusals (#31477, #34062)
+    // come at admission (`install.rs`) only: `p` has the panel's target filled in here, so a mask target the caller
+    // named and the active layer's, which another named layer does not follow, look the same.
+    if let Some(msg) = magic_eraser_refusal(&s.active().ok_or(EngineError::NoDocument)?.doc) {
         return Err(EngineError::Other(msg.into()));
     }
     let id = active_pixel_layer(s, p, CMD)?;
     {
         let d = s.active().ok_or(EngineError::NoDocument)?;
-        if let Some(e) = d.doc.layer(id).and_then(|l| pixels_locked(&d.doc, l)) {
+        if let Some(e) = d.doc.layer(id).and_then(|l| layer_refusal(&d.doc, l)) {
             return Err(e);
         }
         // Clicking off the canvas erases nothing (and records no history step).
@@ -167,11 +224,11 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (mode, depth) = s.active().map(|d| (d.doc.mode, d.doc.depth)).ok_or(EngineError::NoDocument)?;
     let cmyk8 = !sample_all && mode == ColorMode::Cmyk && depth == SampleType::U8;
-    // The reference's halved-pair rule is measured for 8- and 16-bit RGB, both compared as 8-bit levels (#18064); its
-    // Spread distance for 8-bit CMYK (#18066) and 32-bit RGB (#18065).
-    let distance = if mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::U16) {
+    // 8-bit CMYK compares naive RGB ink triples with the halved-pairs rule (#18066, #19760). The halved-pair rule is
+    // also measured for 8- and 16-bit RGB, both compared as 8-bit levels (#18064); 32-bit RGB keeps Spread (#18065).
+    let distance = if cmyk8 || (mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::U16)) {
         sel::ColorDistance::HalvedPairs
-    } else if (mode == ColorMode::Rgb && depth == SampleType::F32) || cmyk8 {
+    } else if mode == ColorMode::Rgb && depth == SampleType::F32 {
         sel::ColorDistance::Spread
     } else {
         sel::ColorDistance::LargestChannel
@@ -380,7 +437,7 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     // Lock transparent pixels is no refusal: the reference application erases to transparency
     // anyway and leaves the lock on.
-    if let Some(e) = pixels_locked(&d.doc, l) {
+    if let Some(e) = layer_refusal(&d.doc, l) {
         return Err(e);
     }
     let colors = crate::color_channels::target(s, p)?;
@@ -516,7 +573,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Magic Eraser",
             menu: &[],
             shortcut: None,
-            params: r##"{"x":px,"y":px,"tolerance":0..255=32,"antiAlias":bool=true,"contiguous":bool=true,"sampleAllLayers":bool=false,"opacity":1..100=100,"layer":id|name? (the layer to erase; default active)} (one undo step; a click off the canvas erases nothing and records no step; refused with the tool's alert and nothing changes: an Indexed Color document answers "Could not use the magic eraser because it does not work with Indexed Color images (convert image to RGB Color mode to edit).", a Bitmap document "Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit)."; Duotone and Multichannel erase as before)"##,
+            params: r##"{"x":px,"y":px,"tolerance":0..255=32,"antiAlias":bool=true,"contiguous":bool=true,"sampleAllLayers":bool=false,"opacity":1..100=100,"layer":id|name? (the layer to erase; default active),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (a mask followed from the panel counts for the active layer only; a spot channel or a Multichannel ink erases the layer)} (one undo step; a click off the canvas erases nothing and records no step; refused with the tool's alert and nothing changes: an Indexed Color document answers "Could not use the magic eraser because it does not work with Indexed Color images (convert image to RGB Color mode to edit).", a Bitmap document "Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).", Quick Mask "The Magic Eraser does not work on channels. Leave Quick Mask, then click again.", a pixel layer's mask "Could not use the magic eraser because the target channels do not cover the composite.", "mask" on a pixel layer without one "the target layer has no layer mask", an alpha channel "Could not use the magic eraser because it does not work with alpha channels."; Duotone documents and Multichannel inks erase as before)"##,
             enabled: has_pixel_layer,
             run: magic_eraser,
             journal: true,
@@ -548,6 +605,8 @@ mod magic_eraser_halved_rule_tests;
 mod magic_eraser_lab_levels_tests;
 #[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
+#[cfg(test)]
+mod magic_eraser_quick_mask_tests;
 #[cfg(test)]
 mod magic_eraser_tolerance_tests;
 #[cfg(test)]

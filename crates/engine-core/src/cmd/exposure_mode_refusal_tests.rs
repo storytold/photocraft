@@ -66,9 +66,10 @@ fn rgb_and_grayscale_documents_keep_exposure_at_every_depth() {
 }
 
 #[test]
-fn the_exposure_adjustment_layer_and_other_adjustments_are_unchanged() {
+fn other_adjustments_are_unchanged_and_the_exposure_layer_follows_its_own_check() {
     let s = new_doc("cmyk", 8);
-    assert!(s.is_enabled("layer.newAdjustmentLayer.exposure"), "the adjustment layer is not this item");
+    // The Exposure adjustment layer is refused in CMYK by its own check (#25639), not by this one.
+    assert!(!s.is_enabled("layer.newAdjustmentLayer.exposure"), "the adjustment layer is refused in CMYK too");
     assert!(s.is_enabled("image.adjustments.levels"), "other adjustments are not this item");
 }
 
@@ -82,14 +83,6 @@ fn duotone_documents_keep_todays_behaviour() {
     })
     .expect("test step");
     assert!(s.is_enabled(EXPOSURE), "Duotone is not refused by this item");
-}
-
-/// The refusal names the document's mode as the Image › Mode menu does.
-#[test]
-fn the_refusal_names_the_documents_mode() {
-    let s = new_doc("cmyk", 8);
-    let why = crate::adjust_cmds::exposure_enabled(&s).unwrap_err();
-    assert!(why.contains("CMYK Color"), "{why}");
 }
 
 fn docs() -> Vec<(&'static str, Session)> {

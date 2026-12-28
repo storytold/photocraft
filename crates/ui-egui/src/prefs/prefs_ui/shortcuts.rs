@@ -27,6 +27,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::display::Text;
 use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
@@ -35,6 +36,7 @@ use craft::ui::runtime::windows;
 use craft::ui::text::TextField;
 use photocraft_engine::keymap_defs;
 use photocraft_engine::menu_sets::{self, MenuSet};
+use photocraft_engine::prefs::taskspaces;
 use photocraft_engine::prefs::{MENU_COLORS, MenuCustomization, Preferences};
 use photocraft_engine::shortcut_sets::{DEFAULTS_NAME, set_name};
 use serde_json::{Map, Value, json};
@@ -48,7 +50,7 @@ const KYS_FORMAT: &str = "kys";
 
 /// The Shortcuts For category of the commands in the application's own menus.
 pub(crate) const MENU_AREA: &str = "shortcutsFor.applicationMenus";
-/// The Shortcuts For category of the commands that show and hide the panels.
+/// The Shortcuts For category of commands in panel flyout menus.
 pub(crate) const PANEL_AREA: &str = "shortcutsFor.panelMenus";
 /// The Shortcuts For category of the toolbar tools.
 pub(crate) const TOOL_AREA: &str = "shortcutsFor.tools";
@@ -60,21 +62,17 @@ fn is_tool(b: &craft::keymap::CommandDef) -> bool {
     matches!(b.kind, craft::keymap::CommandKind::Tool { .. })
 }
 
-/// The commands of the panels' own flyout menus, and the keys used inside a workspace: PhotoCraft has
-/// no rows for either yet (#25169 brings the flyout rows, #25170 the keys used
-/// inside a workspace), so these two categories are empty. The panel toggles and the commands that
-/// open a workspace stay under Application Menus, in the menu that lists them.
-const PANEL_ROWS: [&str; 0] = [];
-const TASKSPACE_ROWS: [&str; 0] = [];
-
-/// Whether the command is one of the panel flyout commands.
-fn is_panel(b: &craft::keymap::CommandDef) -> bool {
-    PANEL_ROWS.contains(&b.command.id.as_str())
+/// The panel title and command label from a catalog-authored flyout path.
+fn panel_path(row: &CommandDef) -> Option<(&str, &str)> {
+    row.paths.iter().find_map(|path| match path.as_slice() {
+        [title, category, label] if category == "Panel Menus" => Some((title.as_str(), label.as_str())),
+        _ => None,
+    })
 }
 
-/// Whether the command is a key used inside one of the workspaces.
+/// Whether the command is a key used inside one of the workspaces (Select and Mask, Content-Aware Fill, #25170).
 fn is_taskspace(b: &craft::keymap::CommandDef) -> bool {
-    TASKSPACE_ROWS.contains(&b.command.id.as_str())
+    taskspaces::taskspace_key(&b.command.id).is_some()
 }
 
 /// Whether the command belongs to the tool rail: a tool, or one of its keys (the group's next tool,
@@ -83,23 +81,43 @@ fn on_the_tool_rail(b: &craft::keymap::CommandDef) -> bool {
     is_tool(b) || b.paths.iter().any(|path| path.first().is_some_and(|top| *top == "Tools"))
 }
 
+/// A Tools row's place in the list: a tool's place in the default toolbar (#25168). The rail's other keys (fill keys,
+/// a group's next tool, held tools, brush smoothing and the default and switch colours commands (#27761)) have none
+/// and follow in catalog order; `command_rows` lists default colours before switch colours.
+fn toolbar_rank(b: &craft::keymap::CommandDef) -> Option<usize> {
+    crate::tool_shortcuts::tool(&b.command.id).map(crate::panels::toolbar::toolbar_position).filter(|p| *p != usize::MAX)
+}
+
 /// The Shortcuts For category a catalog row belongs to.
-/// One row lands in one category: the tool rail wins over a menu path, then the panel commands, then
-/// the workspaces. Application Menus is the last of the four and takes every other row, including a
+/// One row lands in one category: a workspace's keys (its tools too) are the workspace's, then the tool rail wins
+/// over a menu path, then the panel commands. Application Menus is the last of the four and takes every other row, including a
 /// command the menu catalog and the tool rail both leave out (`prefs.get`, `channel.list`, ...): with
 /// only these four categories offered, a row without a home would be unreachable in the dialog.
 /// `every_row_of_the_catalog_has_exactly_one_category` keeps it that way.
 pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
-    if on_the_tool_rail(b) {
-        TOOL_AREA
-    } else if is_panel(b) {
-        PANEL_AREA
-    } else if is_taskspace(b) {
+    if is_taskspace(b) {
         TASKSPACES_AREA
+    } else if on_the_tool_rail(b) {
+        TOOL_AREA
+    } else if panel_path(b).is_some() {
+        PANEL_AREA
     } else {
         // The application menus, and everything PhotoCraft has no menu row for.
         MENU_AREA
     }
+}
+
+/// A command's place in the menu bar: its row in the menu catalog, so the Application Menus tree lists each menu's
+/// commands and submenus in menu order. A command the catalog has no row for comes after them.
+fn menu_rank(def: &CommandDef) -> usize {
+    static RANKS: std::sync::LazyLock<std::collections::HashMap<&'static str, usize>> = std::sync::LazyLock::new(|| {
+        let mut ranks = std::collections::HashMap::new();
+        for (at, (_, _, _, id)) in crate::menu_catalog::CATALOG.iter().enumerate() {
+            ranks.entry(*id).or_insert(at);
+        }
+        ranks
+    });
+    RANKS.get(def.command.id.as_str()).copied().unwrap_or(usize::MAX)
 }
 
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
@@ -109,11 +127,19 @@ pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
         Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA)
             .heading(tl!("Application Menu Command"))
-            .search_hint(tl!("Search in Application Menus")),
+            .search_hint(tl!("Search in Application Menus"))
+            // As measured: the menus as a tree that opens closed, and a second key on its own row (#25167).
+            .tree_order(&crate::menus::TOP_MENUS)
+            .tree_rank(menu_rank)
+            .key_rows(),
         Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA)
             .heading(tl!("Panel Menu Command"))
             .search_hint(tl!("Search in Panel Menus")),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA).heading(tl!("Tool Panel Command")).search_hint(tl!("Search in Tools")),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA)
+            .heading(tl!("Tool Panel Command"))
+            .search_hint(tl!("Search in Tools"))
+            .order_by(toolbar_rank)
+            .with_icons(),
         Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA)
             .heading(tl!("Taskspace Command"))
             .search_hint(tl!("Search in Taskspaces")),
@@ -379,24 +405,54 @@ pub(crate) struct MenusSearch {
 impl MenusSearch {
     /// Whether the menu item `row` is listed: every word is in its path and label as shown, or in the English ones.
     pub(crate) fn finds(&self, row: &Row) -> bool {
-        let words: Vec<&str> = self.text.split_whitespace().collect();
+        // The "›" of a typed path only separates its parts.
+        let words: Vec<&str> = self.text.split_whitespace().filter(|word| *word != "›").collect();
         if words.is_empty() {
             return true;
         }
         let lang = crate::i18n::current();
-        let english = format!("{} › {}", row.path.join(" › "), row.label);
-        let shown_path: Vec<&str> = row.path.iter().map(|p| crate::i18n::tr(lang, p)).collect();
-        let shown = format!("{} › {}", shown_path.join(" › "), crate::i18n::tr_id(lang, row.command.id.as_str(), &row.label));
-        let has_all = |text: &str| {
-            if self.match_case {
-                words.iter().all(|w| text.contains(*w))
-            } else {
-                let text = text.to_lowercase();
-                words.iter().all(|w| text.contains(&w.to_lowercase()))
-            }
+        let path = row.path.iter().map(|part| (&**part, crate::i18n::tr(lang, part)));
+        let (english, shown): (Vec<&str>, Vec<&str>) = path.chain(label_parts(lang, row)).unzip();
+        let turkic = craft::i18n::Folder::new(lang.code()).turkic();
+        let has_all = |parts: &[&str]| {
+            words.iter().all(|word| {
+                parts.iter().zip(&english).any(|(part, source)| {
+                    if self.match_case {
+                        return part.contains(word);
+                    }
+                    let finds = |text: &str, turkic: bool| lower(text, turkic).contains(&lower(word, turkic));
+                    // English text keeps the English rules: a part without a translation, and a word of the English
+                    // name that the translation keeps ("DICOM").
+                    let kept = |name: &&str| part.split_whitespace().any(|shown| shown == *name);
+                    finds(part, turkic && part != source) || source.split_whitespace().filter(kept).any(|name| finds(name, false))
+                })
+            })
         };
         has_all(&english) || has_all(&shown)
     }
+}
+
+/// The parts of a row's label, each in English and as `lang` shows it. A row with its own English name is a panel's:
+/// its label is the one the flyout shows, "Submenu › Item" for an item of a submenu.
+fn label_parts(lang: crate::i18n::Lang, row: &Row) -> Vec<(&str, &str)> {
+    match &row.english {
+        Some(english) => {
+            let parts = english.split(" › ").zip(row.label.split(" › "));
+            parts.map(|(part, shown)| (part, if shown == part { crate::i18n::tr(lang, part) } else { shown })).collect()
+        }
+        None => vec![(row.label.as_str(), crate::i18n::tr_id(lang, row.command.id.as_str(), &row.label))],
+    }
+}
+
+/// A row's label as `lang` shows it.
+fn shown_label(lang: crate::i18n::Lang, row: &Row) -> String {
+    label_parts(lang, row).into_iter().map(|(_, shown)| shown).collect::<Vec<_>>().join(" › ")
+}
+
+/// `text` in lower case, with `İ` as `i` however it is typed; by the Turkic rule, `I` is the capital of `ı`.
+fn lower(text: &str, turkic: bool) -> String {
+    let text = text.replace("I\u{307}", "i").replace("i\u{307}", "i").replace('İ', "i");
+    if turkic { text.replace('I', "ı").to_lowercase() } else { text.to_lowercase() }
 }
 
 /// The Menus tab's question about unsaved edits, asked when the row picks another set while the
@@ -458,11 +514,12 @@ pub(crate) fn listed_in_dialog(def: &CommandDef) -> bool {
 fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Keymap {
     let platform = windows::os_of(app.ctx());
     // The runtime catalog's held rows while they are current; built here before the first frame holds them.
-    let rows = match app.framework.catalog_rows_at(app.session.actions().list.revision(), app.session.prefs.catalog_rev()) {
+    let language = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
+    let rows = match app.framework.catalog_rows_at(app.session.actions().list.revision(), app.session.prefs.catalog_rev(), language) {
         Some(rows) => rows.to_vec(),
         None => crate::shortcut_dispatch::command_rows(app),
     };
-    let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
+    let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows(app)).collect();
     if hide_unsaved_converts {
         let prefs = app.session.prefs();
         let keyed = |overrides: craft::keymap::Overrides, id: &str| overrides.get(id).is_some_and(|keys| keys.iter().any(|k| !k.is_empty()));
@@ -472,15 +529,35 @@ fn draft_keymap_listing(app: &PhotocraftApp, hide_unsaved_converts: bool) -> Key
             row.import_paths.append(&mut row.paths);
         }
     }
-    // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list.
-    // The Menus tab reads the menu rows, which keep them, so a slot hidden earlier can be shown again.
+    // The recent-file slots (`file.openRecent.N`) are positions, not commands: they are left out of the shortcut list,
+    // as [`pass`] leaves them out of the Menus tab.
     rows.retain(|row| !row.command.id.starts_with("file.openRecent."));
     // A run started with Use Legacy Undo Shortcuts lists the undo keys it uses as their defaults (#14319).
     crate::shortcut_dispatch::legacy_undo_defaults(&mut rows, app.session.prefs().legacy_undo_keys);
     if app.session.prefs().legacy_undo_keys {
         legacy_undo_rows(&mut rows);
     }
-    Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
+    // Any toolbar tools may share a letter, as the runtime cycles them (#21295).
+    crate::shortcut_dispatch::share_tool_keys(&mut rows);
+    // The keys used inside the workspaces, each in its workspace's scope, so a key given there clashes only with the
+    // same workspace's keys (#25170).
+    rows.extend(keymap_defs::taskspace_defs());
+    // Panel rows come from several catalogs. Group them by panel title while retaining the order within
+    // each panel and the original order of all other commands.
+    if hide_unsaved_converts {
+        for row in rows.iter_mut().filter(|row| category_of(row) == PANEL_AREA) {
+            if let Some((_, label)) = panel_path(row) {
+                row.label = label.to_owned();
+            }
+        }
+        rows.sort_by_cached_key(|row| {
+            let panel = (category_of(row) == PANEL_AREA).then(|| panel_path(row).map(|(title, _)| title.to_owned())).flatten();
+            (panel.is_some(), panel)
+        });
+    }
+    Keymap::new(rows, keymap_defs::taskspace_scopes(Scopes::new()), platform)
+        .with_reserved(reserved::system(platform))
+        .with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))
 }
 
 /// A run started with Use Legacy Undo Shortcuts lists, under Edit, ⌘Z's command as Undo/Redo, then Step Forward and
@@ -631,7 +708,8 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 /// out, the summary, one Undo button that steps the last change and turns into Redo (#14314), and
 /// a pressed key that waits in its cell for Accept, with the instructions under the list while no
 /// cell is being edited (#14310), and a Match Case box beside Search (#14317).
-fn options(platform: Platform) -> Options {
+fn options(apply_to_all: bool, keymap: &Keymap) -> Options {
+    let platform = keymap.platform();
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
         o.title = Some(tl!("Keyboard Shortcuts and Menus").to_string());
@@ -649,7 +727,14 @@ fn options(platform: Platform) -> Options {
         o.match_case = true;
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
-        o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
+        // A free key: the workspace keys Apply to All Commands takes, else the function key's action warning (#25170).
+        let note = taskspace_note(apply_to_all, keymap);
+        let free = note.clone();
+        o.pending_note = Some(Box::new(move |def, binding| free(def, binding).or_else(|| action_key_note(binding))));
+        o.conflict_note = Some(Box::new(move |def, binding| note(def, binding)));
+        if apply_to_all {
+            o.after_edit = Some(Box::new(give_to_taskspaces));
+        }
         o.accept = Some(Box::new(move |def, binding| command_key(def, binding, platform)));
         o.stored_key = Some(Box::new(tool_stored_key));
         o.instructions = Some(
@@ -670,8 +755,8 @@ fn command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Resul
 /// its key (#14308): Ctrl, Cmd, Alt, F-keys, digits and punctuation. Held tools and the other rows filed under Tools
 /// (D, X, the bracket keys) are not tools and keep today's handling.
 pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
-    let chord = binding.trigger.chord;
-    if !matches!(def.kind, CommandKind::Tool { .. }) || (chord.key.is_letter() && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt) {
+    let letter = binding.trigger.chord().is_some_and(|c| c.key.is_letter() && !c.mods.cmd && !c.mods.ctrl && !c.mods.alt);
+    if !matches!(def.kind, CommandKind::Tool { .. }) || letter {
         return Ok(());
     }
     let key = binding.trigger.display(Platform::current());
@@ -681,7 +766,7 @@ pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String
 /// A tool stores Shift with a letter as the letter alone, as the reference application does (#14308); every other
 /// chord, and every chord of a row that is not a tool, is stored as pressed.
 pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding {
-    let chord = &mut binding.trigger.chord;
+    let craft::keymap::Trigger::Keys { chord, .. } = &mut binding.trigger else { return binding };
     if matches!(def.kind, CommandKind::Tool { .. }) && chord.key.is_letter() && chord.mods.shift && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt {
         chord.mods.shift = false;
     }
@@ -692,9 +777,9 @@ pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding
 /// message, and keeps its key (#14307). Tools, held tools, the rows filed under Tools or Actions and commands outside
 /// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
 pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
-    let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()));
-    let chord = binding.trigger.chord;
-    let allowed = chord.mods.cmd || chord.mods.ctrl || chord.is_function_key();
+    let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()))
+        || (panel_path(def).is_some() && def.command.key() == def.command.id && photocraft_engine::prefs::is_menu_command(&def.command.id));
+    let allowed = binding.trigger.chord().is_some_and(|c| c.mods.cmd || c.mods.ctrl || c.is_function_key());
     if matches!(def.kind, CommandKind::Tool { .. } | CommandKind::Momentary)
         || !in_menus
         || allowed
@@ -706,11 +791,89 @@ pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding, platform: Pl
     Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts."), &[("key", &key)]))
 }
 
+/// The tooltip of Apply to All Commands (#25170).
+const APPLY_TO_ALL_TIP: &str = "Update shortcuts for shared commands across tools and taskspaces";
+
+/// Whether `def` is one of the toolbar's tools, the rows Apply to All Commands shares with the workspaces.
+fn is_toolbar_tool(def: &CommandDef) -> bool {
+    matches!(def.kind, CommandKind::Tool { .. }) && def.scope.is_app()
+}
+
+/// A note on a key waiting in a shortcut cell, shared by the free-key and the conflict warnings.
+type KeyNote = std::sync::Arc<dyn Fn(&CommandDef, &Binding) -> Option<String> + Send + Sync>;
+
+/// The workspace keys a toolbar tool's key would take with Apply to All Commands on, as the reference application
+/// warns of them (#25170): "If you continue, you will change these shortcuts already in use:" and a line per command,
+/// "- Taskspaces > Select and Mask > Black & White". The dialog shows it for a free key and under the conflict
+/// message of a key other commands hold. Off, it says nothing.
+fn taskspace_note(apply_to_all: bool, keymap: &Keymap) -> KeyNote {
+    // The workspaces' other commands with their keys as this pass starts: (scope, place, triggers).
+    let held: Vec<(String, String, Vec<craft::keymap::Trigger>)> = if apply_to_all {
+        taskspaces::TASKSPACE_KEYS
+            .iter()
+            .filter(|k| !k.is_tool())
+            .map(|k| (k.scope.to_owned(), k.place(), keymap.bindings(&CommandRef::new(k.id)).into_iter().map(|b| b.trigger).collect()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    std::sync::Arc::new(move |def, binding| {
+        if !is_toolbar_tool(def) {
+            return None;
+        }
+        let scopes: Vec<&str> = taskspaces::same_tool(&def.label).map(|k| k.scope).collect();
+        let lines: String = held
+            .iter()
+            .filter(|(scope, _, keys)| scopes.contains(&scope.as_str()) && keys.contains(&binding.trigger))
+            .map(|(_, place, _)| format!("\n- {place}"))
+            .collect();
+        (!lines.is_empty()).then(|| format!("{}{lines}", tl!("If you continue, you will change these shortcuts already in use:")))
+    })
+}
+
+/// Apply to All Commands (#25170): the edit of a toolbar tool's keys is made to the same tool in every workspace too.
+/// The keys the edit gave the tool go to the workspace's tool, taken from the workspace's other commands that held them
+/// (the keys the waiting key's warning names), and the keys it took from the tool leave it. Keys the edit left alone
+/// stay as each workspace has them. It runs inside the edit, so one Undo takes both back.
+fn give_to_taskspaces(keymap: &mut Keymap, command: &CommandRef, before: &Keymap) {
+    let Some(def) = keymap.bindable(command).filter(|def| is_toolbar_tool(def)) else { return };
+    let (now, was) = (keymap.bindings(command), before.bindings(command));
+    let added: Vec<Binding> = now.iter().filter(|key| !was.contains(key)).cloned().collect();
+    let removed: Vec<Binding> = was.iter().filter(|key| !now.contains(key)).cloned().collect();
+    if added.is_empty() && removed.is_empty() {
+        return;
+    }
+    let twins: Vec<CommandRef> = taskspaces::same_tool(&def.label).map(|k| CommandRef::new(k.id)).collect();
+    for twin in &twins {
+        let mut keys: Vec<Binding> = keymap.bindings(twin).into_iter().filter(|key| !removed.contains(key)).collect();
+        for key in &added {
+            if !keys.contains(key) {
+                keys.push(key.clone());
+            }
+        }
+        // A tool keeps one main key and at most MAX_ALTERNATES further ones, as the engine's save takes it: a twin that
+        // would get more stays as it was, so the whole edit is not refused when OK saves it.
+        if keys.len() > 1 + photocraft_engine::prefs::MAX_ALTERNATES {
+            continue;
+        }
+        // A key the workspace cannot take leaves that workspace's tool as it was.
+        let _ = keymap.set_bindings(twin, keys, craft::keymap::Policy::Steal);
+    }
+}
+
+/// Apply to All Commands, under the legacy rows while Tools or Taskspaces is shown (#25170).
+fn apply_to_all_row(ui: &mut egui::Ui, on: &mut bool) {
+    let shown = Checkbox::new(Bind::given(*on)).label(tl!("Apply to All Commands").to_string()).tooltip(tl!(APPLY_TO_ALL_TIP).to_string()).show(ui);
+    if let Some(&value) = shown.events.value() {
+        *on = value;
+    }
+}
+
 /// The warning on a free function key with modifiers waiting in a shortcut cell: an action can be
 /// given the same key, and the action's key then wins over the command's (#14310).
 fn action_key_note(binding: &Binding) -> Option<String> {
-    let chord = binding.trigger.chord;
-    (chord.is_function_key() && !chord.mods.is_none() && !binding.trigger.is_hold())
+    let function_key = binding.trigger.chord().is_some_and(|c| c.is_function_key() && !c.mods.is_none());
+    (function_key && !binding.trigger.is_hold())
         .then(|| tl!("This key is free, but an action can be given it too, and then the action runs instead of this command.").to_string())
 }
 
@@ -731,9 +894,12 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     // The session this pass belongs to: the question and the Save dialog it opens can be answered
     // after this draft is gone and another `open` made a new one.
     let session_id = session.id;
-    let rows = crate::menus::base_rows(app);
+    let mut rows = crate::menus::base_rows(app);
+    // A recent file's id names its place in the list, not the file, so it is no item to hide or colour (#27031).
+    rows.retain(|row| !row.command.id.starts_with("file.openRecent."));
     let panel_rows = panel_menu_rows(app, ui.ctx());
-    let options = options(session.keymap.platform());
+    let mut apply_to_all = app.prefs_rt.apply_to_all_commands;
+    let options = options(apply_to_all, &session.keymap);
     let builtins = builtins();
     let ShortcutsSession {
         id: _,
@@ -765,14 +931,22 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let mut tabs = [menus_tab(lists, menus, menus_search, menus_tree, menus_for)];
     let was_legacy = app.session.prefs().use_legacy_undo_shortcuts;
     let mut legacy = was_legacy;
+    // Apply to All Commands is offered only for Tools and Taskspaces (#25170).
+    let shown_area = state.snapshot(keymap).map(|snapshot| snapshot.area);
+    let tools_shown = shown_area.as_deref().is_some_and(|area| area == TOOL_AREA || area == TASKSPACES_AREA);
     let output = dialog(keymap, profiles, &builtins, &options)
         .tabs(&mut tabs)
         .under_sets(|ui| {
             legacy_undo_row(ui, &mut legacy);
             legacy_channel_row(ui, legacy_channel);
+            if tools_shown {
+                apply_to_all_row(ui, &mut apply_to_all);
+            }
         })
         .show(ui, state);
     drop(tabs);
+    // The tick is there again on the next opening, Cancel and OK alike (#25170).
+    app.prefs_rt.apply_to_all_commands = apply_to_all;
     // The Menu For choice is there again on the next opening, Cancel and OK alike (#14447).
     app.prefs_rt.menus_for = *menus_for;
     if legacy != was_legacy {
@@ -1447,33 +1621,19 @@ pub(crate) struct MenusLists<'r> {
 /// panel as "Submenu › Item": the ids of submenus are the application menus'.
 pub(crate) fn panel_menu_rows(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<Row> {
     use craft::ui::menu::PanelRow;
-    /// The label of the command-less submenu row keyed `part` among `rows` (built in English), at any depth.
-    fn keyed_submenu_label(rows: &[PanelRow], part: &str) -> Option<String> {
-        rows.iter().find_map(|row| match row {
-            PanelRow::Keyed(key, inner) if &**key == part => match &**inner {
-                PanelRow::SubmenuEnabled(label, ..) => Some(label.as_str().to_string()),
-                _ => None,
-            },
-            PanelRow::Submenu(_, rows) | PanelRow::SubmenuEnabled(_, _, rows) => keyed_submenu_label(rows, part),
-            PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => keyed_submenu_label(std::slice::from_ref(&**inner), part),
-            _ => None,
-        })
-    }
-    fn walk(rows: &[PanelRow], english: &[PanelRow], panel: &str, title: &str, prefix: &str, ctx: &egui::Context, out: &mut Vec<Row>) {
+    fn walk(rows: &[PanelRow], english: bool, panel: &str, title: &str, prefix: &str, ctx: &egui::Context, out: &mut Vec<Row>) {
         for row in rows {
             match row {
                 PanelRow::Submenu(label, rows) => {
                     let name = format!("{prefix}{} › ", label.as_str());
                     walk(rows, english, panel, title, &name, ctx, out);
                 }
-                // A submenu row with no command is named by its key (the Character panel's greyed submenus). Its label
-                // is the English one, as the Menus tab translates a row's label to show it and searches both.
+                // A submenu row with no command is named by its key (the Character panel's greyed submenus).
                 PanelRow::Keyed(part, inner) if matches!(**inner, PanelRow::SubmenuEnabled(..)) => {
                     let PanelRow::SubmenuEnabled(label, ..) = &**inner else { continue };
-                    let label = keyed_submenu_label(english, part).unwrap_or_else(|| label.as_str().to_string());
                     let id = MenuCustomization::panel_item_id(panel, part);
                     if out.iter().all(|listed| listed.command.id != id) {
-                        out.push(Row::new(&[title], CommandRef::new(id), format!("{prefix}{label}")));
+                        out.push(Row::new(&[title], CommandRef::new(id), format!("{prefix}{}", label.as_str())));
                     }
                 }
                 PanelRow::Keyed(_, inner) | PanelRow::Tinted(_, inner) | PanelRow::Hidden(inner) => {
@@ -1483,7 +1643,11 @@ pub(crate) fn panel_menu_rows(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<R
                     let Some(command) = crate::panels::panel_docking::panel_row_command(row) else { continue };
                     let label = match row {
                         PanelRow::Labelled(label, _) => label.as_str().to_string(),
-                        _ => craft::ui::runtime::commands::resolve(ctx, command.clone()).label.to_string(),
+                        _ => {
+                            let resolved = craft::ui::runtime::commands::resolve(ctx, command.clone());
+                            let label = if english { resolved.catalog_label.as_ref() } else { None };
+                            label.unwrap_or(&resolved.label).to_string()
+                        }
                     };
                     let id = MenuCustomization::panel_item_id(panel, &command.key());
                     if out.iter().all(|listed| listed.command.id != id) {
@@ -1493,13 +1657,25 @@ pub(crate) fn panel_menu_rows(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<R
             }
         }
     }
-    let mut out = Vec::new();
-    for entry in crate::panels::registry::PANELS {
-        let title = (entry.label)();
-        let english = crate::i18n::with_language(crate::i18n::Lang::EN, || (entry.rows)(app));
-        walk(&(entry.rows)(app), &english, entry.id, &title, "", ctx, &mut out);
+    let list = |english: bool| {
+        let mut out = Vec::new();
+        for entry in crate::panels::registry::PANELS {
+            walk(&(entry.rows)(app), english, entry.id, &(entry.label)(), "", ctx, &mut out);
+        }
+        out
+    };
+    // The path is in English, as the menu bar's is, and the item carries its English name beside the label its flyout
+    // shows: the Menus tab searches both.
+    let mut english: BTreeMap<String, Row> =
+        crate::i18n::with_language(crate::i18n::Lang::EN, || list(true)).into_iter().map(|row| (row.command.id.clone(), row)).collect();
+    let mut rows = list(false);
+    for row in &mut rows {
+        if let Some(english) = english.remove(row.command.id.as_str()) {
+            row.path = english.path;
+            row.english = Some(english.label);
+        }
     }
-    out
+    rows
 }
 
 /// The Menus tab's tree state beside the draft (#14338): which top-level menus and submenus are open and which row is
@@ -1536,7 +1712,7 @@ pub(crate) fn menus_tree(rows: &[Row]) -> Vec<MenusNode<'_>> {
 }
 
 /// The panel flyouts as [`menus_tree`] gives the menus: a top-level menu per panel that has items, alphabetical by its
-/// name, as measured (#14447).
+/// shown name, as measured (#14447).
 pub(crate) fn panel_menus_tree(rows: &[Row]) -> Vec<MenusNode<'_>> {
     let mut titles: Vec<&str> = Vec::new();
     for row in rows {
@@ -1544,7 +1720,8 @@ pub(crate) fn panel_menus_tree(rows: &[Row]) -> Vec<MenusNode<'_>> {
             titles.push(title);
         }
     }
-    titles.sort_by_key(|title| title.to_lowercase());
+    let lang = crate::i18n::current();
+    titles.sort_by_key(|title| crate::i18n::tr(lang, title).to_lowercase());
     menus_tree_in(rows, &titles)
 }
 
@@ -1679,6 +1856,8 @@ fn menus_body(
     if ui.button(tl!("Show All Menu Items")).clicked() {
         draft.hidden.clear();
     }
+    // Where the colours are switched off (#25065): the tab keeps showing and setting them either way.
+    Text::new(tl!("To turn off menu colors, go to the Interface Preference panel and uncheck Show Menu Colors.")).show(ui);
     let nodes = match menus_for {
         MenusFor::Application => menus_tree(lists.application),
         MenusFor::Panels => panel_menus_tree(lists.panels),
@@ -1692,7 +1871,7 @@ fn menus_body(
         for line in &lines[range] {
             let id = line.key.as_str();
             let name = match (line.row, line.title.as_deref()) {
-                (Some(row), _) => crate::i18n::tr_id(lang, row.command.id.as_str(), &row.label).to_string(),
+                (Some(row), _) => shown_label(lang, row),
                 (None, Some(title)) if line.depth > 0 => format!("{}>", crate::i18n::tr(lang, title)),
                 (None, title) => crate::i18n::tr(lang, title.unwrap_or_default()).to_string(),
             };
@@ -1859,7 +2038,7 @@ pub(crate) fn rebind(
 #[cfg(test)]
 pub(crate) fn set_field(app: &mut PhotocraftApp, ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
     let Some(mut session) = app.prefs_rt.shortcuts.take() else { return Err("the dialog is closed".to_owned()) };
-    let options = options(session.keymap.platform());
+    let options = options(app.prefs_rt.apply_to_all_commands, &session.keymap);
     let builtins = builtins();
     let mut out = Err("the dialog drew no pass".to_owned());
     crate::testing::run_ui(ctx, Default::default(), |ui| {
@@ -1887,3 +2066,7 @@ pub(crate) fn search(app: &mut PhotocraftApp, ctx: &egui::Context, text: &str) -
 pub(crate) fn press_ok(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::testing::run_ui(ctx, Default::default(), |ui| pass(app, ui, true));
 }
+
+#[cfg(test)]
+#[path = "../../shortcuts_color_commands_category_tests.rs"]
+mod shortcuts_color_commands_category_tests;

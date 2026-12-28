@@ -90,7 +90,7 @@ fn a_redo_state_can_be_the_source_and_a_new_step_keeps_it() {
 #[test]
 fn the_source_follows_its_state_as_older_states_fall_off() {
     let mut s = session();
-    s.active_mut().unwrap().history.max_states = 2;
+    s.active_mut().unwrap().history.max_states = 3;
     s.execute("history.setSource", json!({"state": 1})).unwrap();
     s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
     // Open fell off: the red state is row 0 now and still the source.

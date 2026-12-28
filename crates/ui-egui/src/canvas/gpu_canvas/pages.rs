@@ -138,7 +138,7 @@ impl GpuCanvas {
                 let uniform = init_buffer(
                     device,
                     "pc_viewport_page",
-                    &f32_bytes(&tile_uniform(rect, Some([core.x0, core.y0, core.x1, core.y1]))),
+                    &f32_bytes(&tile_uniform(rect, Some([core.x0, core.y0, core.x1, core.y1]), 1)),
                     wgpu::BufferUsages::UNIFORM,
                 );
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -261,7 +261,7 @@ pub fn low_memory_advice(free_memory: &Option<u64>) -> String {
 }
 
 /// A size for people: "3.0 GiB", "900 MiB", "512 B".
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     if bytes >= 1 << 30 {
         format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
     } else if bytes >= 1 << 20 {
@@ -924,7 +924,7 @@ mod tests {
             swap_free: Some(8 * GIB),
             commit_headroom: None,
             constraint_unreadable: unreadable,
-            cgroup_room: None,
+            cgroup_limit: None,
         };
         let snap = MemorySnapshot::from(detected(true));
         let budget = resolve_budget_for(Platform::Native, snap, None);
