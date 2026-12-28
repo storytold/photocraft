@@ -192,8 +192,9 @@ fn min_rect(hull: &[[f64; 2]]) -> ([f64; 2], f64, f64, f64) {
 /// that copy, of which a pixel is `k` px wide.
 ///
 /// A dark strip of a photo beside a light one can look the same. What tells the line is that it goes on for a while without
-/// a photo close behind it, and here and there without anything behind it. It is then cut off along the whole edge, as far
-/// as light pixels lie between it and a photo. What does not go on like that may be a part of a photo and stays.
+/// a photo close behind it, and does not lie between the two ends of a photo's frame, or that it goes along nearly the whole
+/// edge. It is then cut off along that edge, as far as light pixels lie between it and a photo. What does not go on like
+/// that may be a part of a photo and stays.
 fn edge_lines(dark: &[bool], [w, h]: [usize; 2], k: usize, r: usize, is_photo: impl Fn(usize, usize) -> bool) -> [Vec<usize>; 4] {
     let (sw, sh, most) = (w.div_ceil(k), h.div_ceil(k), r + 2);
     [(false, false), (false, true), (true, false), (true, true)].map(|(across, far)| {
@@ -212,23 +213,32 @@ fn edge_lines(dark: &[bool], [w, h]: [usize; 2], k: usize, r: usize, is_photo: i
             let (x, y) = place(along, deep, deep_cells);
             dark[y * sw + x]
         };
-        // The corner of a turned photo at the edge has nothing behind it either, but only for a few pixels.
-        let (mut width, mut widest, mut free, mut clear, mut last) = (0, 0, 0, 0, 0);
+        // For each pixel of the working copy along the edge the first dark run inwards: where it ends, whether no photo is
+        // close behind it, and whether nothing is behind it but a shadow at the opposite edge. Longer ones are a photo.
+        let (mut runs, mut photo) = (vec![None; cells], vec![false; cells]);
         for cell in 0..cells {
             let rows = cell * k..(cell * k + k).min(length);
             let line_at = |deep: &usize| rows.clone().filter(|along| photo_at(*along, *deep)).count() * 2 >= rows.len();
             let Some(end) = (0..(most * k).min(depth)).find(line_at).and_then(|start| (start..depth).find(|deep| !line_at(deep))) else { continue };
             let behind = end.div_ceil(k);
-            if end > most * k || (behind..deep_cells.min(behind + 2 * r + 1)).any(|deep| dark_at(cell, deep)) {
-                continue;
+            let nothing = |to: usize| !(behind..to.min(deep_cells)).any(|deep| dark_at(cell, deep));
+            if end > most * k {
+                photo[cell] = end + most * k < depth;
+            } else {
+                runs[cell] = Some((end, nothing(behind + 2 * r + 1), nothing(deep_cells.saturating_sub(3 * r))));
             }
-            if cell - last > most {
-                (widest, free, clear) = (0, 0, 0);
-            }
-            (widest, free, last) = (widest.max(end), free + 1, cell);
-            clear += usize::from(!(behind..deep_cells.saturating_sub(most)).any(|deep| dark_at(cell, deep)));
-            if free >= 3 * most && clear > 2 {
-                width = width.max(widest);
+        }
+        let widest = |cells: &[usize]| cells.iter().filter_map(|cell| runs[*cell]).map(|(end, ..)| end).max().unwrap_or(0);
+        let all: Vec<usize> = (0..cells).filter(|cell| runs[*cell].is_some()).collect();
+        let mut width = if all.len() * 10 >= cells * 9 { widest(&all) } else { 0 };
+        let free: Vec<usize> = all.into_iter().filter(|cell| runs[*cell].is_some_and(|(_, free, _)| free)).collect();
+        for part in free.chunk_by(|a, b| b - a <= most) {
+            let (Some(first), Some(last)) = (part.first(), part.last()) else { continue };
+            let framed = photo[first.saturating_sub(most)..*first].contains(&true) && photo[last + 1..cells.min(last + 1 + most)].contains(&true);
+            let clear = part.iter().filter(|cell| runs[**cell].is_some_and(|(.., clear)| clear)).count();
+            // The corner of a turned photo at the edge has nothing behind it either, but only for a few pixels.
+            if part.len() >= 3 * most && (!framed || clear > 2) {
+                width = width.max(widest(part));
             }
         }
         // It is not equally wide everywhere.

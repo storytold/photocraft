@@ -236,6 +236,40 @@ fn a_wide_shadow_at_the_edge_is_no_photo() {
     assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0)], "{found:?}");
 }
 
+/// Whatever else is on the scan, the shadow of the lid goes.
+#[test]
+fn a_line_at_the_edge_goes_whatever_lies_behind_it() {
+    let (w, h) = (800, 600);
+    let near = |y: f64, height: f64| ([108.0, y], 200.0, height, 0.0, 90.0);
+    let touching = |y: f64| ([100.0, y], 200.0, 150.0, 0.0, 90.0);
+    let far = ([600.0, 300.0], 300.0, 596.0, 0.0, 90.0);
+    // The photos, how wide a shadow at the opposite edge is, and whether there is dust in every row.
+    for (photos, shadow, dust) in [
+        (vec![near(300.0, 150.0)], 10, false),
+        (vec![near(300.0, 150.0)], 0, true),
+        (vec![near(300.0, 150.0), far], 0, false),
+        (vec![near(300.0, 580.0)], 0, false),
+        (vec![touching(120.0), touching(480.0)], 0, false),
+        (vec![touching(120.0), touching(480.0)], 10, false),
+    ] {
+        let mut clean = scan(w, h, &photos);
+        for y in 0..h {
+            clean[y * w + w - shadow..(y + 1) * w].fill([0.1, 0.1, 0.1, 1.0]);
+            if dust {
+                clean[y * w + 300 + y * 37 % 400] = [0.1, 0.1, 0.1, 1.0];
+            }
+        }
+        let mut px = clean.clone();
+        for y in 0..h {
+            px[y * w..y * w + 3].fill([0.1, 0.1, 0.1, 1.0]);
+        }
+        let same = |f: &[FoundPhoto]| f.iter().map(|f| (f.center, f.width, f.height, f.angle)).collect::<Vec<_>>();
+        let found = same(&find(w, h, &px));
+        assert_eq!(found.len(), photos.len(), "{photos:?}, {shadow} px, {dust}: {found:?}");
+        assert_eq!(found, same(&find(w, h, &clean)), "{photos:?}, {shadow} px, {dust}");
+    }
+}
+
 /// What a photo has at the edge of the scan is no line: the corner of a turned photo that is cut off there, or its frame.
 #[test]
 fn the_corner_or_the_frame_of_a_photo_at_the_edge_is_no_line() {
@@ -251,13 +285,16 @@ fn the_corner_or_the_frame_of_a_photo_at_the_edge_is_no_line() {
             assert!(out < 1.5, "{angle} degrees: the pixel {}, {} is {out} px outside of {f:?}", i % w, i / w);
         }
     }
-    let mut px = scan(w, h, &[([200.0, 300.0], 400.0, 300.0, 0.0, 90.0)]);
-    let background = px[0];
-    for y in 155..445 {
-        px[y * w + 5..y * w + 395].fill(background);
+    // At the left edge, and in the corner.
+    for top in [150, 0] {
+        let mut px = scan(w, h, &[([200.0, top as f64 + 150.0], 400.0, 300.0, 0.0, 90.0)]);
+        let background = px[w * h - 1];
+        for y in top + 5..top + 295 {
+            px[y * w + 5..y * w + 395].fill(background);
+        }
+        let found = find(w, h, &px);
+        assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(400.0, 300.0)], "{found:?}");
     }
-    let found = find(w, h, &px);
-    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(400.0, 300.0)], "{found:?}");
 }
 
 /// The smallest photo that is found may lie anywhere.
