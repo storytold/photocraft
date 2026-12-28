@@ -16,6 +16,7 @@ fn plain_round_picker_switches_tips_without_resetting_tool_options() {
             // Every group open: the built-in ones start closed (#27093).
             p.brush_picker = json!({"recent_row": false, "closed_folders": []});
         });
+        crate::longer_scratch_wait();
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, Default::default());
         app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
         app.run("layer.new.layer", json!({})).unwrap();

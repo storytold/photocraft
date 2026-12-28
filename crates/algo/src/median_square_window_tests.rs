@@ -9,9 +9,8 @@ fn median_matches_sorted_square_in_each_channel() {
     for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
         for depth in [SampleType::U8, SampleType::U16] {
             let mut source = Surface::new(PixelFormat::new(mode, depth, false));
-            let values: Vec<_> = (0..bounds.width() as usize * bounds.height() as usize * source.channels())
-                .map(|i| ((i * 197 + i * i * 31) % 997) as f32 / 996.0)
-                .collect();
+            let values: Vec<_> =
+                (0..bounds.width() as usize * bounds.height() as usize * source.channels()).map(|i| ((i * 197 + i * i * 31) % 997) as f32 / 996.0).collect();
             source.try_write_region(bounds, &values).unwrap();
             for r in [1, 2, 5, 20] {
                 let result = apply_in(&source, &FilterParams::Median { radius: r as f32 }, bounds, bounds, None, bounds);

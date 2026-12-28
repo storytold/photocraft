@@ -246,6 +246,22 @@ fn all_is_enabled_again_after_artboard_names_is_unchecked() {
 }
 
 #[test]
+fn none_is_enabled_again_when_preview_shows_only_tile_bounds() {
+    let mut app = with_document();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "view.show.none", json!({})).unwrap();
+    assert!(!row_enabled(&mut app, "none"));
+
+    crate::menus::invoke(&mut app, &ctx, "view.patternPreview", json!({})).unwrap();
+    assert_eq!(checked(&app, crate::view_cmds::TILE_BOUNDS), Some(true));
+    assert!(row_enabled(&mut app, "none"));
+
+    control(&mut app, "ui.menu.invoke", json!({"id": "view.show.none"}));
+    assert_eq!(checked(&app, crate::view_cmds::TILE_BOUNDS), Some(false));
+    assert!(!row_enabled(&mut app, "none"));
+}
+
+#[test]
 fn all_is_enabled_again_after_tile_bounds_is_unchecked() {
     let mut app = with_document();
     let ctx = app.ctx().clone();

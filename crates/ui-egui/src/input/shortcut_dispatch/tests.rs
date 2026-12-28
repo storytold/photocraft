@@ -462,6 +462,12 @@ fn every_displayed_shortcut_runs_its_menu_item() {
     assert!(failures.is_empty(), "{} shortcut failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// Whether the menu row of `id` is live now.
+fn menu_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    let rows = crate::menus::menu_rows(app);
+    rows.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(app, id), |i| i.enabled)
+}
+
 /// Press one displayed shortcut of each (route, kind of key, modifiers) from a usual focus position: each
 /// dispatches its command, or the menu shows it disabled and the press reports why; a focused field keeps its typing
 /// keys and a focused component the keys it holds. The other shortcuts of a group take the same path to a different
@@ -474,11 +480,12 @@ fn assert_shortcut_dispatch_at_focus(place: Place) {
     set_dry_run(&h.ctx, true);
     put_focus(&mut h, place);
     let typing = WindowHost::of(&h.ctx).typing();
-    let items = crate::menus::menu_rows(h.state());
     for (id, sc, chord) in representatives(h.state()) {
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
         let held = focus_holds(&h.ctx, chord);
+        // Read before each press: an earlier one may have hidden the layer, which greys its edits.
+        let enabled = menu_enabled(h.state(), &id);
         press(&mut h, &sc);
         let log = take_log(&h.ctx);
         if typing && !chord.has_command() && !chord.is_function_key() {
@@ -488,7 +495,6 @@ fn assert_shortcut_dispatch_at_focus(place: Place) {
             }
             continue;
         }
-        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
         match log.as_slice() {
             [] if held || typing => {}
             [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
@@ -525,13 +531,13 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
         if !live {
             continue;
         }
-        // Read again for each press: an earlier one may have changed an entry's state, as Hide Layers does for Merge
-        // Down (#27146).
-        let items = crate::menus::menu_rows(h.state());
         let chord = Chord::parse(&sc).unwrap_or_else(|_| panic!("{id}: unparsable {sc}"));
         // A press the focused component holds (the Layers rows' stacking and visibility keys)
         // is the component's and reaches no app command.
         let held = focus_holds(&h.ctx, chord);
+        // Read again for each press: an earlier one may have changed an entry's state, as Hide Layers does for Merge
+        // Down (#27146), and hiding the layer greys its edits.
+        let enabled = menu_enabled(h.state(), &id);
         press(&mut h, &sc);
         let log = take_log(&h.ctx);
         if typing && !chord.has_command() && !chord.is_function_key() {
@@ -541,7 +547,6 @@ fn every_displayed_shortcut_dispatches_from_where_focus_usually_is_for(place: Pl
             }
             continue;
         }
-        let enabled = items.iter().find(|i| i.command.id == id).map_or_else(|| crate::menus::is_enabled(h.state(), &id), |i| i.enabled);
         match log.as_slice() {
             [] if held || typing => {}
             [(bound, Outcome::Ran)] if same(&id, bound) && enabled => {}
@@ -1007,6 +1012,38 @@ fn delete_key_targets() {
     }
 }
 
+/// #30489: a layer with Lock All stays, without a history state or a message, also when it is one of several.
+#[test]
+fn delete_key_is_quiet_on_a_lock_all_layer() {
+    let mut h = harness();
+    put_focus(&mut h, Place::Canvas);
+    let s = &mut h.state_mut().session;
+    s.execute("select.deselect", json!({})).unwrap();
+    let paint = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"locked": true})).unwrap();
+    let background = s.active().unwrap().doc.layers[0].id;
+    for several in [false, true] {
+        if several {
+            h.state_mut().session.execute("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+        }
+        h.run_steps(2);
+        take_log(&h.ctx);
+        let state = |h: &Harness<'_, Box<PhotocraftApp>>| (names(h), h.state().session.active().unwrap().history.past_len(), h.state().ui.status.clone());
+        let before = state(&h);
+        for key in ["Delete", "Backspace"] {
+            press(&mut h, key);
+            assert_eq!(state(&h), before, "{key}, several {several}");
+            assert!(logged(&h).is_empty() && !h.state().ui.status_error, "{key}, several {several}");
+        }
+    }
+    let s = &mut h.state_mut().session;
+    s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+    s.execute("layer.setProps", json!({"locked": false})).unwrap();
+    h.run_steps(2);
+    press(&mut h, "Delete");
+    assert!(h.state().session.active().unwrap().doc.layer(paint).is_none(), "unlocked, the key deletes it");
+}
+
 /// With a smart object's filter mask targeted, Delete fills it from a selection; with no selection the layer goes.
 #[test]
 fn delete_key_targets_a_smart_objects_filter_mask() {
@@ -1460,6 +1497,10 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
         let fired = legacy_channel_fired(true, mode, json!({}), &pressed);
         for ((key, want), log) in keys.iter().zip(&fired) {
+            // A Mac keeps ⌘` for itself (`legacy_channel_keys_mac_tests`).
+            if cfg!(target_os = "macos") && *key == "Cmd+`" {
+                continue;
+            }
             assert_eq!(log, &[want.to_string()], "{mode} {key} with the box on");
         }
     }
@@ -1523,6 +1564,14 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": ""}), &["Cmd+1", "Cmd+2"]);
     assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
+}
+
+/// #32326: a key saved for the removed Language Options composer row holds no chord, so the legacy table takes it.
+#[test]
+fn legacy_channel_keys_take_a_key_saved_for_a_removed_command() {
+    let set = json!({"type.languageOptions.middleEasternAndSouthAsianComposer": "Cmd+1"});
+    let fired = legacy_channel_fired(true, "rgb", set, &["Cmd+1"]);
+    assert_eq!(fired[0], ["channel.target.slot3"]);
 }
 
 /// #27554: the default ⌥⌘3…⌥⌘9 keys of the channel load commands give way to a chord the user assigned to another
