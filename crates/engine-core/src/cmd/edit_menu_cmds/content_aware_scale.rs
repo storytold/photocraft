@@ -35,6 +35,17 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let id = content_aware_scale_layer(s, id).map_err(EngineError::Other)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
+    // Relative action playback used to go through Free Transform. Preserve its position lock
+    // and refuse a mask that the rectangular scale operation would erase outside the selection.
+    if ["reference", "dx", "dy"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null())) {
+        match &doc.selection {
+            None if doc.effective_locks(id).position => return Err(EngineError::Other("The layer position is locked.".into())),
+            Some(mask) if mask.readable_solid_selection().is_none() => {
+                return Err(EngineError::Other("Relative Content-Aware Scale requires a solid rectangular selection or no selection.".into()));
+            }
+            _ => {}
+        }
+    }
     // Only the shown pixels would be scaled, and they must stay one of the layer's variations.
     if doc.layer(id).is_some_and(|l| l.generative.is_some()) {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));

@@ -1315,6 +1315,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("select.editInQuickMaskMode", json!({"on": false})),
         ("edit.transform", json!({"dx": 10, "dy": -5, "scaleX": 50, "scaleY": 75, "rotate": 12.5, "interpolation": "bicubic"})),
         ("edit.transform", json!({"layer": "Shadow", "dx": 0, "dy": 0, "scaleX": 200})),
+        ("edit.contentAwareScale", json!({"dx": 5, "dy": -2, "scaleX": 50, "scaleY": 75, "reference": "topLeft", "amount": 75, "protectSkinTones": true})),
         ("select.transformSelection", json!({"dx": 3, "dy": 4, "scaleX": 110, "scaleY": 110, "rotate": -30})),
         (
             "image.applyImage",
@@ -5262,10 +5263,53 @@ fn content_aware_transform_plays_about_its_reference_with_its_offset() {
         assert_eq!(step.command, "edit.contentAwareScale");
         assert_eq!(step.params["amount"], 75.0);
         assert_eq!(step.params["protectSkinTones"], true);
+        let (bytes, _) = export("Scale", &[&action], &[], true).unwrap();
+        let saved = atn::parse(&bytes).unwrap();
+        let item = &saved.actions[0].items[0];
+        assert!(item.event.is("Trnf") || item.event.is("transform"));
+        assert_eq!(get_bool(item.descriptor.as_ref().unwrap(), "contentAware"), Some(true));
+        assert_eq!(import(&bytes).unwrap().actions[0].steps, action.steps);
         s.actions_mut().list.push(action).unwrap();
         let r = s.execute("actions.play", json!({"action": "A"})).unwrap();
         assert_eq!(r["ran"], 1, "{r}");
         assert_eq!(s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().content_bounds(), expected);
+    }
+}
+
+#[test]
+fn content_aware_move_only_keeps_the_translation() {
+    let d = desc("null").with("contentAware", D::Boolean(true)).with("Ofst", D::Descriptor(desc("Ofst").with("Hrzn", px(10.0)).with("Vrtc", px(5.0))));
+    let action = mapped_recording("Trnf", d).actions.remove(0);
+    assert_eq!(action.steps[0], ActionStep::new("layer.translate", json!({"dx": 10, "dy": 5})));
+}
+
+#[test]
+fn content_aware_transform_refuses_a_locked_layer_or_a_hole_in_the_selection_before_editing() {
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+    for locked in [true, false] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.edit("paint", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            layer.surface_mut().unwrap().fill_rect(Rect::new(1, 1, 11, 7), &[0.8, 0.6, 0.5, 1.0]);
+            layer.locks.position = locked;
+            if !locked {
+                let mut sel = Surface::new(photocraft_color::PixelFormat::GRAY8);
+                sel.fill_rect(Rect::new(1, 1, 11, 7), &[1.0]);
+                sel.fill_rect(Rect::new(2, 2, 3, 3), &[0.0]);
+                doc.selection = Some(sel);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let d = desc("null").with("contentAware", D::Boolean(true)).with("Wdth", pct(50.0));
+        let action = mapped_recording("Trnf", d).actions.remove(0);
+        let step = &action.steps[0];
+        let revision = s.active().unwrap().revision;
+        assert!(s.execute(&step.command, step.params.clone()).is_err());
+        assert_eq!(s.active().unwrap().revision, revision);
     }
 }
 
