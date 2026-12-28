@@ -90,9 +90,18 @@ fn deleting_or_updating_a_marked_copy_keeps_the_right_last_document_state() {
         let (mut s, _, edited) = applied_over_an_edit();
         s.execute("layerComp.duplicate", json!({"comp": "One"})).unwrap();
         s.execute("layerComp.delete", json!({"comp": deleted})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(doc.last_applied_comp, Some(doc.layer_comps[0].id), "the comp left holds the marker: {deleted}");
         s.execute("layerComp.apply", json!({"comp": "Two"})).unwrap();
         assert_eq!(restored(&mut s), edited, "{deleted}");
     }
+    // Deleting a copy of another comp gives the marker back to the comp the layers came from.
+    let (mut s, _, edited) = applied_over_an_edit();
+    let one = s.active().unwrap().doc.last_applied_comp;
+    s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap();
+    s.execute("layerComp.delete", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.last_applied_comp, one);
+    assert_eq!(restored(&mut s), edited);
     // An edit saved into the marked copy is not an unsaved layout.
     let (mut s, layer, edited) = applied_over_an_edit();
     s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap();
@@ -100,4 +109,16 @@ fn deleting_or_updating_a_marked_copy_keeps_the_right_last_document_state() {
     s.execute("layerComp.update", json!({})).unwrap();
     s.execute("layerComp.apply", json!({"comp": "One"})).unwrap();
     assert_eq!(restored(&mut s), edited);
+}
+
+#[test]
+fn a_psd_saved_after_duplicating_keeps_the_last_document_state() {
+    // PSD gives layers new ids: compare what they show, not which they are.
+    let shown = |states: Vec<CompLayerState>| states.into_iter().map(|st| (st.visible, st.position)).collect::<Vec<_>>();
+    let (mut s, _, edited) = applied_over_an_edit();
+    s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap();
+    let psd = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    s.add_document(photocraft_io::import("comps.psd", &psd).unwrap().document, None);
+    s.execute("layerComp.apply", json!({"comp": "Two"})).unwrap();
+    assert_eq!(shown(restored(&mut s)), shown(edited));
 }

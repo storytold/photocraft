@@ -4,7 +4,8 @@
 //! A comp records every layer's visibility, position and appearance; its three options choose
 //! which of them applying restores (see [`photocraft_doc::comps`]). Comps live in the document,
 //! so every change here is one undoable history step. Commands that act on "the" comp take
-//! `"comp": id | name` and default to the comp applied (or created) last.
+//! `"comp": id | name` and default to the comp with the apply marker: the one applied, created or
+//! duplicated last.
 
 use photocraft_doc::comps::{capture_states, layer_position, next_comp_id};
 use photocraft_doc::{CompAppearance, CompLayerState, Document, LayerComp, LayerId};
@@ -38,7 +39,7 @@ fn export_comps(s: &Session) -> std::result::Result<(), String> {
     has_comps(s)
 }
 
-/// The comp a command acts on: `"comp"` as an id or a name, else the last applied comp.
+/// The comp a command acts on: `"comp"` as an id or a name, else the marked comp, else the first.
 fn comp_param(doc: &Document, p: &Value, cmd: &str) -> Result<u32> {
     match p.get("comp") {
         Some(v @ Value::Number(_)) => {
@@ -321,7 +322,9 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         }
         doc.layer_comps.retain(|c| c.id != id);
         if doc.last_applied_comp == Some(id) {
-            doc.last_applied_comp = None;
+            // A copy takes the marker without being applied: deleting it gives the marker back to the
+            // comp the layers came from, so Restore Last Document State stays available in the panel.
+            doc.last_applied_comp = doc.layout_comp.take().filter(|source| *source != 0 && doc.comp(*source).is_some());
         }
         Ok(())
     })?;
@@ -651,7 +654,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layerComp.update",
             "Update Layer Comp",
             &[],
-            r##"{"comp":id|name|"*"? (default: last applied; "*" = all),"what":"all|visibility|position|appearance"="all"}"##,
+            r##"{"comp":id|name|"*"? (default: the marked comp, i.e. last applied, created or duplicated; "*" = all),"what":"all|visibility|position|appearance"="all"}"##,
             has_comps,
             update_comp
         ),
@@ -659,7 +662,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layerComp.apply",
             "Apply Layer Comp",
             &[],
-            r##"{"comp":id|name|{"index":int}|{"id":uint}|{"ordinal":"Trgt|Nxt|Prvs|Frst|Lst|Al"}? (default: last applied; typed index is one-based panel order, invalid indexes do nothing)} → {comp, missingLayers}"##,
+            r##"{"comp":id|name|{"index":int}|{"id":uint}|{"ordinal":"Trgt|Nxt|Prvs|Frst|Lst|Al"}? (default: the marked comp, i.e. last applied, created or duplicated; typed index is one-based panel order, invalid indexes do nothing)} → {comp, missingLayers}"##,
             has_comps,
             apply_cmd
         ),
@@ -702,7 +705,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (the current Layer Comps panel selection for the dialog or an action played in the app; scripts use the last applied comp, or the first comp if none was applied),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (the current Layer Comps panel selection for the dialog or an action played in the app; scripts use the marked comp (last applied, created or duplicated), or the first comp if none is marked),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),

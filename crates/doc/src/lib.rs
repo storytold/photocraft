@@ -1182,12 +1182,14 @@ pub struct Document {
     pub duotone: Option<Duotone>,
     /// Window › Layer Comps, top to bottom as listed in the panel.
     pub layer_comps: Vec<LayerComp>,
-    /// Id of the comp applied last (PSD `lastAppliedComp`); None = the document's own state.
+    /// Id of the comp with the apply marker: the one applied, created or duplicated last (PSD
+    /// `lastAppliedComp`); None = the document's own state.
     pub last_applied_comp: Option<u32>,
     /// Id of the comp the layers were last laid out from, where that is not `last_applied_comp`: a
     /// duplicated comp takes the apply marker without being applied (#30506). None = the marked
     /// comp; 0 = the document's own state. Applying a comp reads it to tell an edited layout, which
-    /// becomes the Last Document State, from an unedited one. `.pcraft` keeps it; PSD has no field for it.
+    /// becomes the Last Document State, from an unedited one. `.pcraft` keeps it; PSD has no field for
+    /// it, so a PSD marks this comp instead where the marked one records something else.
     pub layout_comp: Option<u32>,
     /// "Last Document State": layer state saved when a comp is applied over the document's own
     /// state, restored by `layerComp.restoreLastDocumentState`. Its id is 0.

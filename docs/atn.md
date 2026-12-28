@@ -1013,7 +1013,7 @@ Measured with three comps (CompA, CompB, CompC) that each show a different layer
 | By index (`indx`) | 1-based, in panel order. 0, negative and past-the-end indexes are **accepted and change nothing**. |
 | By ID (`Idnt`) | Applies the comp with that `ID`. An unknown ID fails. |
 | By offset (`rele`) | Always fails, for every offset. |
-| Ordinal (`Ordn`) `Trgt`, `Nxt `, `Prvs` | Applies the current (last applied) comp; `Nxt ` and `Prvs` do not move. |
+| Ordinal (`Ordn`) `Trgt`, `Nxt `, `Prvs` | Applies the current comp (the one with the apply marker: last applied, created or duplicated); `Nxt ` and `Prvs` do not move. |
 | Ordinal `Frst`, `Lst `, `Al  ` | Applies the **first** comp (also for `Lst `). |
 
 Delete (`Dlt `) by index uses the same 1-based numbering. PhotoCraft's `applyComp` import reads only the

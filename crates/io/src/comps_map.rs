@@ -267,6 +267,18 @@ pub(crate) fn decode_comps(resource: Option<&[u8]>, doc: &Document) -> (Vec<Laye
     (comps, last_applied, last, warnings)
 }
 
+/// The comp a PSD names as `lastAppliedComp`. A duplicated comp takes the apply marker without being
+/// applied, and PSD has no field for the comp the layers came from ([`Document::layout_comp`]).
+/// Where the marked comp does not record what that one does, the file marks the latter instead, so a
+/// reopened file still tells an edited layout from an unedited one.
+fn written_marker(doc: &Document) -> Option<u32> {
+    let Some(source) = doc.layout_comp else { return doc.last_applied_comp };
+    // 0: the layers are the document's own state, which no comp records.
+    let source = doc.comp(source).filter(|c| c.id != 0)?;
+    let marked = doc.last_applied_comp.and_then(|id| doc.comp(id));
+    Some(marked.filter(|c| c.captured_info() == source.captured_info() && c.states == source.states).unwrap_or(source).id)
+}
+
 /// The 1065 resource data for `doc`'s comps (None when there are none).
 pub fn write_comps_resource(doc: &Document) -> Option<Vec<u8>> {
     if doc.layer_comps.is_empty() {
@@ -284,7 +296,7 @@ pub fn write_comps_resource(doc: &Document) -> Option<Vec<u8>> {
         })
         .collect();
     let mut d = Descriptor::new("CompList").with("list", Value::List(list));
-    if let Some(id) = doc.last_applied_comp {
+    if let Some(id) = written_marker(doc) {
         d = d.with("lastAppliedComp", Value::Integer(id as i32));
     }
     Some(VersionedDescriptor::new(d).to_bytes())
@@ -328,7 +340,7 @@ pub fn write_cmls(comps: &[LayerComp], last: Option<&LayerComp>, l: &Layer, psd_
 pub fn comps_unchanged(doc: &Document) -> bool {
     let raw = doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == LAYER_COMPS).map(|(_, _, d)| d.as_slice());
     let (comps, last_applied, last) = comps_from_psd(raw, doc);
-    comps == doc.layer_comps && last_applied == doc.last_applied_comp && last == doc.last_document_state
+    comps == doc.layer_comps && last_applied == written_marker(doc) && last == doc.last_document_state
 }
 
 /// Replaces (or removes, with `None`) the `cmls` item of a layer's `shmd` block among its raw
