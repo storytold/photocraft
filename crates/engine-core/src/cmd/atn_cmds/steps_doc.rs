@@ -6,6 +6,7 @@ use super::descriptors::{
 use super::fields::{Mapped, none, step, steps};
 use super::tables::{ALIGN, EXTENSION, INTENT, INTERPOLATION, MODES, PROFILES, PURGE, SAVE_FORMATS, lookup, lookup_back};
 use super::{D, Descriptor, Id, Map, ReferenceItem, STOP_MESSAGE, UnicodeString, Value, json};
+use crate::web_cmds::{WebFormat, WebSettings};
 
 #[cfg(test)]
 #[path = "crop_angle_sign_tests.rs"]
@@ -214,36 +215,54 @@ pub(super) fn export_from(d: &Descriptor) -> Mapped {
     step("file.export.saveForWebLegacy", p)
 }
 
-pub(super) fn export_to(_: &str, p: &Value) -> Option<Descriptor> {
+/// Whether a Save for Web step with `p`, whose settings are `st`, sets something [`export_to`] has no key for and that
+/// changes the written files: the image size, slices, metadata, colour conversion and, in the formats that use them, the
+/// colour table, dither and GIF Lossy (#28909, #28852).
+fn export_loses(p: &Value, st: &WebSettings) -> bool {
+    let default = WebSettings::default();
+    let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null() && v != "");
+    let resized = given("width") || given("height") || jnum(p, "percent").is_some_and(|v| v > 0.0 && v != 100.0);
+    let sliced = given("dir") || given("slices") || given("numbers") || jbool(p, "html") == Some(true);
+    let table = st.palette != default.palette || st.color_table.is_some() || st.web_snap != default.web_snap;
+    let dither = st.dither != default.dither || st.dither_amount != default.dither_amount;
+    resized
+        || sliced
+        || st.metadata != default.metadata
+        || st.convert_to_srgb != default.convert_to_srgb
+        || (st.format.indexed() && (table || dither))
+        || (st.format == WebFormat::Wbmp && st.dither != default.dither)
+        || (st.format == WebFormat::Gif && st.lossy != default.lossy)
+}
+
+/// `None` for a step the file can't hold in full, so that saving reports it instead of dropping some of its options.
+pub(super) fn export_to(id: &str, p: &Value) -> Option<Descriptor> {
     // A step recorded with the document's own name keeps only its folder (#5305).
     let (path, in_folder) = match (jstr(p, "path").filter(|v| !v.is_empty()), jstr(p, "folder")) {
         (Some(path), _) => (path, false),
         (None, Some(folder)) => (folder, true),
         (None, None) => return None,
     };
-    let mut u = desc("SaveForWeb").with("Op  ", enm("SWOp", "OpSa")).with("Fmt ", enm("IRFm", lookup_back(WEB_FORMATS, jstr(p, "format").unwrap_or("png24"))?));
+    // The settings the command runs with: a preset's own, and its defaults for what the step leaves out.
+    let st = WebSettings::from_params(p, id).ok().filter(|st| !export_loses(p, st))?;
+    let default = WebSettings::default();
+    let settings = st.to_params();
+    let mut u = desc("SaveForWeb").with("Op  ", enm("SWOp", "OpSa")).with("Fmt ", enm("IRFm", lookup_back(WEB_FORMATS, jstr(&settings, "format")?)?));
     if in_folder {
         u = u.with("DIDr", D::Boolean(true));
     }
-    for (key, param, default) in [
-        ("Intr", "interlaced", false),
-        ("Trns", "transparency", true),
-        ("EICC", "embedIcc", false),
-        ("Prgr", "progressive", false),
-        ("Optm", "optimized", true),
-    ] {
-        u = u.with(key, D::Boolean(jbool(p, param).unwrap_or(default)));
+    for (key, on) in [("Intr", st.interlaced), ("Trns", st.transparency), ("EICC", st.embed_icc), ("Prgr", st.progressive), ("Optm", st.optimized)] {
+        u = u.with(key, D::Boolean(on));
     }
-    if let Some(q) = jnum(p, "quality") {
-        u = u.with("Qlty", long(q));
+    if jnum(p, "quality").is_some() || st.quality != default.quality {
+        u = u.with("Qlty", long(f64::from(st.quality)));
     }
-    if let Some(c) = jnum(p, "colors") {
-        u = u.with("NCol", long(c));
+    if jnum(p, "colors").is_some() || st.colors != default.colors {
+        u = u.with("NCol", long(st.colors as f64));
     }
-    match jstr(p, "matte") {
-        Some("none") => u = u.with("Mtt ", D::Boolean(false)),
+    match jstr(&settings, "matte")? {
+        "none" => u = u.with("Mtt ", D::Boolean(false)),
         matte => {
-            let c = color_desc(matte.unwrap_or("#ffffff"))?;
+            let c = color_desc(matte)?;
             u = u
                 .with("Mtt ", D::Boolean(true))
                 .with("MttR", get_num(&c, "Rd  ").map(long)?)

@@ -274,5 +274,8 @@ mod deleted_call_export_tests;
 mod levels_auto_entry_tests;
 
 #[cfg(test)]
+mod save_for_web_step_tests;
+
+#[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]
 mod canvas_size_default_anchor_tests;
