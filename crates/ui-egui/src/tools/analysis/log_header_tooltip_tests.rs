@@ -130,6 +130,19 @@ fn the_angle_tip_covers_the_protractor_s_angle_in_degrees() {
     assert!(tip.contains("direction") && tip.contains("protractor") && tip.contains("degrees"), "{tip:?}");
 }
 
+/// Count, Length and Scale Factor say what the cells hold for every source: ruler lines and count markers too, the
+/// protractor's summed lines, and the ratio's direction.
+#[test]
+fn the_count_length_and_scale_factor_tips_say_what_the_cells_hold() {
+    let tip = |key| log_panel::column_tip(key).unwrap_or_default();
+    let count = tip("count");
+    assert!(count.contains("features") && count.contains("ruler") && count.contains("count markers"), "{count:?}");
+    let length = tip("length");
+    assert!(length.contains("protractor") && length.contains("sum") && length.contains("scale units"), "{length:?}");
+    let factor = tip("scaleFactor");
+    assert!(factor.contains("pixels per scale unit"), "{factor:?}");
+}
+
 /// Not measured: a log with fewer columns shows just those headers, in the engine's order, as today.
 #[test]
 fn a_log_with_fewer_columns_shows_just_those_headers() {
