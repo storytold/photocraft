@@ -725,6 +725,8 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(st) = s.active_mut() {
         st.set_active_layer(first);
         *st.selection_mut() = first.into_iter().collect();
+        // A range selection starts from Layer 1 too.
+        st.layer_anchor = first;
         // The document as opened has Layer 1 active: its Open state and first snapshot bring that back, not the top
         // layer a new document starts on.
         let target = st.layer_target();

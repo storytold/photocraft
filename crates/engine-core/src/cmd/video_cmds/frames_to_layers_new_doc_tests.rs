@@ -87,6 +87,7 @@ fn the_opening_snapshot_and_state_bring_back_layer_1() {
     let path = sequence("snapshot", 8, 6, &[30, 90, 150]);
     s.execute("file.import.videoFramesToLayers", json!({"path": path})).unwrap();
     let bottom = s.active().unwrap().doc.layers[0].id;
+    assert_eq!(s.active().unwrap().layer_anchor, Some(bottom), "a range selection starts from Layer 1");
     s.execute("layer.select", json!({"layer": s.active().unwrap().doc.layers[2].id.0})).unwrap();
     assert_ne!(s.active().unwrap().active_layer, Some(bottom));
     let snapshot = s.active().unwrap().snapshots()[0].id;
