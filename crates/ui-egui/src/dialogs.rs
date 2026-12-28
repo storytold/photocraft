@@ -89,11 +89,12 @@ pub(crate) mod params {
     use super::history_copy;
     use super::{
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, conditional_mode_change_dialog,
-        contact_sheet_ui, count_group_name_ui, duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui,
-        image_processor_ui, layer_from_background_ui, lens_batch_sources, lens_batch_ui, merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size,
-        raw_options_ui, rename_layers_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
+        contact_sheet_ui, count_group_name_ui, duplicate_image_ui, duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog,
+        history_options_ui, image_processor_ui, layer_from_background_ui, lens_batch_sources, lens_batch_ui, merge_channels_ui, new_group_ui, new_layer_ui,
+        paragraph_text_size, raw_options_ui, rename_layers_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
+    use crate::type_tool::hyphenation_dialog;
 
     /// Judges a held OK: a refusal's label, or `Ok`.
     type OkCheck = fn(&mut PhotocraftApp, &ParamResult) -> Result<(), Label>;
@@ -169,6 +170,11 @@ pub(crate) mod params {
             ..ParamFamily::new(rename_layers_ui::owns, rename_layers_ui::run)
         },
         ParamFamily::new(crate::tools::symmetry_ui::owns_segments, crate::tools::symmetry_ui::run_segments),
+        ParamFamily {
+            check: Some(duplicate_image_ui::check),
+            cancel: Some(duplicate_image_ui::cancel),
+            ..ParamFamily::new(duplicate_image_ui::owns, duplicate_image_ui::run)
+        },
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
         ParamFamily {
@@ -187,6 +193,7 @@ pub(crate) mod params {
         },
         ParamFamily { check: Some(equalize_ui::check), cancel: Some(equalize_ui::cancel), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily { check: Some(paragraph_text_size::check), ..ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run) },
+        ParamFamily { document: Some(hyphenation_dialog::document), ..ParamFamily::new(hyphenation_dialog::owns, hyphenation_dialog::run) },
         ParamFamily {
             check: Some(crate::transform_tool::check_custom_grid),
             ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)
@@ -487,6 +494,7 @@ pub(crate) mod params {
                     // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
                     // values OK runs.
                     let params = crate::filter_dialog::command_params(&result.key, &result.fields);
+                    let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, &result.key, params);
                     // Refuse blank Define Pattern and Brush Preset names before checking the step.
                     let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
                     named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
@@ -712,6 +720,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     delete_layer_prompt::answer_menu,
+    delete_layer_comp_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -737,6 +746,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
+    convert_profile_smart_alert::answer,
     preset_group_prompt::answer,
     layer_style::pattern_field::answer_delete,
     crate::panels::preset_browser::answer_tool_preset_delete,
@@ -852,8 +862,12 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Match Color's Luminance, Color Intensity and Fade typed past their range (#25778).
+    match_color_amounts::show_alert(app, ctx);
     // Shadows/Highlights' Color or Midtone typed past its range (#26567).
     shadows_highlights_dialog::show_alert(app, ctx);
+    // The Hyphenation dialog's Preview follows its values and ends with it (#29152).
+    crate::type_tool::hyphenation_dialog::follow(app);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the filter preview and the Preferences window are fed, the
@@ -1156,7 +1170,11 @@ mod calculations_preview_tests;
 #[cfg(test)]
 mod extrude_radio_buttons_tests;
 #[cfg(test)]
+mod fibers_scripted_run_tests;
+#[cfg(test)]
 mod filter_range_alert_tests;
+#[cfg(test)]
+mod lens_flare_remembered_tests;
 #[cfg(test)]
 mod new_brush_include_color_row_tests;
 #[cfg(test)]
@@ -1165,6 +1183,8 @@ mod new_brush_include_pattern_tests;
 mod new_brush_remember_tests;
 #[cfg(test)]
 mod new_brush_tip_thumbnail_tests;
+#[cfg(test)]
+mod shear_scripted_values_tests;
 
 #[cfg(test)]
 mod calculations_source2_group_tests;
@@ -1194,6 +1214,9 @@ pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
 pub(crate) mod content_credentials_prompt;
 pub mod convert_layers_prompt;
+pub(crate) mod convert_profile_smart_alert;
+#[cfg(test)]
+mod convert_profile_smart_alert_tests;
 pub(crate) mod convert_tool_presets_dialog;
 #[cfg(test)]
 mod convert_tool_presets_dialog_tests;
@@ -1216,6 +1239,7 @@ mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
 pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
+pub(crate) mod delete_layer_comp_prompt;
 pub mod delete_layer_prompt;
 #[cfg(test)]
 mod diffuse_mode_tests;
@@ -1230,6 +1254,7 @@ pub mod disk_change_prompt;
 pub mod distort_ui;
 #[cfg(test)]
 mod droplet_ok_validation_tests;
+pub mod duplicate_image_ui;
 #[cfg(test)]
 mod duplicate_layer_layout_tests;
 #[cfg(test)]
@@ -1293,6 +1318,9 @@ pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
 pub(crate) mod manage_plugins;
 pub mod mask_trash_prompt;
+pub(crate) mod match_color_amounts;
+#[cfg(test)]
+mod match_color_range_alert_tests;
 pub(crate) mod match_font_ui;
 #[cfg(test)]
 mod merge_channels_order_tests;
@@ -1358,6 +1386,8 @@ pub mod filter_layer_dialog;
 mod mezzotint_type_list_tests;
 pub mod pdf_options_ui;
 pub mod screen_picker;
+#[cfg(test)]
+mod select_mask_targeted_mask_tests;
 pub mod select_mask_ui;
 pub(crate) mod shadows_highlights_dialog;
 pub mod shape_dialog;

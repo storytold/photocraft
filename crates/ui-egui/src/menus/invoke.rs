@@ -580,6 +580,9 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             p.insert("mode".into(), json!(mode));
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
+        "image.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) && !ctx.input(|i| i.modifiers.alt) => {
+            crate::duplicate_image_ui::open(app, false).map(dialog_reply)
+        }
         "layer.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) => crate::duplicate_layer_ui::open(app).map(dialog_reply),
         // Type › Manage Missing Fonts asks in a dialog; with no missing font it does nothing (#18322).
         "type.resolveMissingFonts" if params.as_object().is_none_or(|o| o.is_empty()) => {
@@ -1101,8 +1104,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         }
         // Channels › New Spot Channel… without params: its dialog (with params: the engine).
         crate::channel_options_ui::NEW_SPOT if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::channel_options_ui::open_new_spot(app).ok_or_else(|| no_document("no document is open"))?;
-            Ok(dialog_reply(dialog))
+            if app.session.active().is_none() {
+                return Err(no_document("no document is open"));
+            }
+            crate::channel_options_ui::open_new_spot(app).map(dialog_reply).map_err(disabled)
         }
         // Select › Find Layers: the Layers panel's Name filter (#10884).
         "select.findLayers" => crate::layer_filter_ui::find::invoke(app, params).map_err(EngineError::Other),
@@ -1141,7 +1146,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             Ok(dialog_reply(crate::fill_ui::open(app)))
         }
         // Photoshop's workspace (select_mask_ui); `distort_ui::menu` routes it first.
-        "select.selectAndMask" => crate::select_mask_ui::open(app)
+        "select.selectAndMask" => crate::select_mask_ui::open_routed(app, &params)
             .map(|_| json!({"selectAndMask": crate::distort_ui::workspace_fields(app, "select.selectAndMask")}))
             .map_err(EngineError::Other),
         // Select › Transform Selection from the menu: the interactive box (with params: the engine).

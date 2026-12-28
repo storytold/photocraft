@@ -48,7 +48,10 @@ pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
-pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
+pub use info::{
+    CAMERA_FIELDS, camera_data, checked_file_info_preview, copyright_marked, file_info_preview, normalize_media_date, read_file_info, starting_xmp,
+    write_file_info,
+};
 
 /// Whether a document created now starts with Content Credentials on: Preferences › History & Content Credentials ›
 /// Document Settings is "Enable for new and saved documents" (#16838).
@@ -63,7 +66,7 @@ pub use open::{
     PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
     raw_defaults, raw_layout_param, revert_with,
 };
-pub(crate) use open::{PlaceInput, apply_place, import, import_with_options, tag_exr_colorspace};
+pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
 pub use open_as_smart_object::admit_as_smart_object;
@@ -194,6 +197,7 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.saved_channels = self.doc.channel_ids();
         self.file_in_question = false;
         self.before.saved = self.doc.canvas_state;
         renamed
@@ -532,7 +536,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission),"gps":json? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
+            concat!(
+                r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"##,
+                r##""artist":str?,"album":str?,"genre":str?,"composer":str?,"engineer":str?,"releaseDate":date?,"comments":str?,"numberOfBeats":numeric-str?,"tempo":numeric-str?,"rootNote":str?,"instrument":str?,"##,
+                r##""tapeName":str?,"scene":str?,"shotTake":str?,"shotDate":date?,"logComment":str?,"alternateTapeName":str?,"alternateTimecode":str?,"##,
+                r##""camera":json?,"history":str?,"gps":json?,"trackNumber":str?,"creationDate":str?,"creatorTool":str?,"sampleRate":str?,"sampleType":str?,"channels":str?,"##,
+                r##""durationValue":str?,"durationScale":str?,"audioFormat":str?,"loop":json?,"stretchMode":str?,"frameRate":str?,"compressor":str?,"fieldOrder":str?,"##,
+                r##""alphaMode":str?,"frameWidth":str?,"frameHeight":str?,"pixelAspectRatio":str?,"startTimecode":str?} "##,
+                r##"(read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only) "##,
+                "Camera, history, and GPS are read-only and ignored on resubmission. Dates accept full or partial XMP dates. Audio technical metadata (trackNumber through stretchMode) and video technical metadata (frameRate through startTimecode) are read-only. Loop is boolean or null. An editable key whose value equals the stored one is ignored and not validated."
+            ),
             has_doc,
             file_info
         ),
@@ -669,6 +682,10 @@ mod new_document_xmp_tests;
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
 mod file_info_history_page_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_media_tests.rs"]
+mod file_info_media_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/file_info_gps_tests.rs"]

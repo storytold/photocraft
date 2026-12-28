@@ -156,6 +156,10 @@ fn new_filters_work_at_16_and_32_bit() {
         })
         .unwrap();
         for id in IDS {
+            if id == "filter.blur.smartBlur" && depth != 8 {
+                assert!(!s.is_enabled(id));
+                continue;
+            }
             // Reduce Noise is refused in RGB 32-bit documents (#31762); reduce_noise_modes_tests covers it.
             if id == "filter.noise.reduceNoise" && depth == 32 && mode == "rgb" {
                 continue;

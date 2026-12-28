@@ -2105,7 +2105,8 @@ impl Session {
         // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
         let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
-        // leaves the document as it was.
+        // leaves the document as it was. And the video frame commands that check pixels: the dropped piece can put the
+        // frame back to its footage, which Duplicate and Restore then refuse, and Reload Frame refuses a file it can't read.
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
@@ -2119,6 +2120,7 @@ impl Session {
             || requires_pixels
             || adjustment
             || id == "filter.distort.displace"
+            || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
         {
             self.active.and_then(|index| {
                 self.docs
@@ -2944,6 +2946,30 @@ mod wave_multichannel_tests;
 #[cfg(test)]
 #[path = "zigzag_multichannel_tests.rs"]
 mod zigzag_multichannel_tests;
+
+#[cfg(test)]
+#[path = "trace_contour_multichannel_tests.rs"]
+mod trace_contour_multichannel_tests;
+
+#[cfg(test)]
+#[path = "emboss_multichannel_tests.rs"]
+mod emboss_multichannel_tests;
+
+#[cfg(test)]
+#[path = "unsharp_mask_multichannel_tests.rs"]
+mod unsharp_mask_multichannel_tests;
+
+#[cfg(test)]
+#[path = "offset_multichannel_tests.rs"]
+mod offset_multichannel_tests;
+
+#[cfg(test)]
+#[path = "mosaic_multichannel_tests.rs"]
+mod mosaic_multichannel_tests;
+
+#[cfg(test)]
+#[path = "pixelate_multichannel_tests.rs"]
+mod pixelate_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]

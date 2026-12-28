@@ -153,6 +153,9 @@ struct LayersFacts<'a> {
     /// The Layer Style dialog's live preview document, by address (it is replaced, never changed in place): the
     /// panel's Opacity, Fill and blending badge follow it (#14861).
     live: Option<usize>,
+    /// The new Pattern Fill layer's listing while its creation dialog is open, by address (it is replaced, never
+    /// changed in place): the panel lists that document's rows (#25825).
+    listed: Option<usize>,
 }
 
 /// The id the Layers panel's model is derived under.
@@ -199,6 +202,7 @@ pub(crate) fn model(
         no_thumbnails: no_thumbnails(app),
         pixel_stretch: app.ui.view.display_aspect().to_bits(),
         live: crate::layer_style::live_document(app, st.doc.id).map(|d| Arc::as_ptr(&d) as usize),
+        listed: listed_fill(app, st).map(|(doc, _)| Arc::as_ptr(doc) as usize),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
 }
@@ -207,6 +211,12 @@ pub(crate) fn model(
 /// replaced in the pass that finds the document gone.
 pub(crate) fn no_model(app: &PhotocraftApp) {
     let _ = craft::ui::runtime::derived::derived(app.ctx(), model_id(), &(), || Model::None);
+}
+
+/// While the Pattern Fill dialog for a new layer is open on `st`: the document with that layer and the layer, which the
+/// panel lists selected and active, as in the reference application (#25825). Cancel drops it; OK runs the command.
+fn listed_fill<'a>(app: &'a PhotocraftApp, st: &DocState) -> Option<(&'a Arc<Document>, LayerId)> {
+    crate::pattern_fill_ui::listed(app).filter(|l| l.doc.id == st.doc.id).map(|l| (&l.doc, l.layer))
 }
 
 /// Text being edited through the mask preview is omitted from the Layers panel.
@@ -293,11 +303,46 @@ pub(crate) struct PhotoLayers {
 }
 
 impl PhotoLayers {
+    /// The panel's model as it is drawn: with the new Pattern Fill layer while its creation dialog lists it (#25825).
     pub(crate) fn new(app: &PhotocraftApp, st: &DocState, filter: &LayerFilter, foreign_drag: bool, picked: Option<crate::smart_ui::FilterDrag>) -> Self {
-        let empty = match (filter.by, filter.attribute) {
-            (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty) => crate::layer_filter_ui::attribute::empty_layers(app),
+        Self::build(app, st, filter, foreign_drag, picked, listed_fill(app, st))
+    }
+
+    /// The model of the document as the session holds it, without a dialog's listed layer: what decides a change to
+    /// the session's selection or to a stored Smart Filter pick, which outlive the dialog.
+    pub(crate) fn committed(app: &PhotocraftApp, st: &DocState, filter: &LayerFilter, picked: Option<crate::smart_ui::FilterDrag>) -> Self {
+        Self::build(app, st, filter, false, picked, None)
+    }
+
+    fn build(
+        app: &PhotocraftApp,
+        st: &DocState,
+        filter: &LayerFilter,
+        foreign_drag: bool,
+        picked: Option<crate::smart_ui::FilterDrag>,
+        listed: Option<(&Arc<Document>, LayerId)>,
+    ) -> Self {
+        let empty = match (filter.by, filter.attribute, listed) {
+            // A fill that takes over an empty pixel layer keeps its id: the listed document says what is empty.
+            // Only that layer differs from the session's document, so its cached classification is reused (no pixel
+            // rescan per dialog value) with the layer taken out: a Pattern Fill layer is never empty.
+            (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty, Some((doc, layer))) => {
+                Some(match crate::layer_filter_ui::attribute::empty_layers(app) {
+                    Some(set) if set.contains(&layer) => Arc::new(set.iter().copied().filter(|id| *id != layer).collect()),
+                    Some(set) => set,
+                    None => Arc::new(crate::layer_filter_ui::attribute::empty_layers_of(doc)),
+                })
+            }
+            (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty, None) => crate::layer_filter_ui::attribute::empty_layers(app),
             _ => None,
         };
+        // The listed layer joins the Selected set as a layer an edit makes does (`isolate_new_layers`, #27799).
+        let mut isolated_layers = st.isolated_layers.clone();
+        if let Some((doc, _)) = listed
+            && !isolated_layers.is_empty()
+        {
+            isolated_layers.extend(doc.walk().into_iter().map(|(_, _, l)| l.id).filter(|id| st.doc.layer(*id).is_none()));
+        }
         // Read both whatever the filter is: the model outlives a switch from Kind to Smart Object, and
         // would otherwise hide the PSD-embedded and missing rows (and clear their selection) until a rebuild.
         let missing = app.session.missing_links();
@@ -306,12 +351,17 @@ impl PhotoLayers {
         let psd_library = photocraft_io::linked::library_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
-        let target = edit_target(app, st);
+        // The new Pattern Fill layer is listed alone selected, its picture the edit target (#25825). A Smart Filter
+        // row picked on the layer active before is no longer selected: its smart object is not the active row.
+        let (doc, active_layer, selected, target, picked) = match listed {
+            Some((doc, layer)) => (Arc::clone(doc), Some(layer), vec![layer], LayerPart::Pixels, None),
+            None => (Arc::clone(&st.doc), st.active_layer, st.selected_layers().to_vec(), edit_target(app, st), picked),
+        };
         Self {
-            doc: Arc::clone(&st.doc),
-            active_layer: st.active_layer,
-            selected: st.selected_layers().to_vec(),
-            isolated_layers: st.isolated_layers.clone(),
+            doc,
+            active_layer,
+            selected,
+            isolated_layers,
             fx_collapsed: st.fx_collapsed.clone(),
             filter: crate::layer_filter_ui::listing(ui).clone(),
             target,
@@ -348,7 +398,8 @@ impl PhotoLayers {
         self.live.as_deref().and_then(|d| d.layer(l.id)).unwrap_or(l)
     }
 
-    fn doc(&self) -> &Document {
+    /// The document the rows list: the active one, or its preview with a new Pattern Fill layer (#25825).
+    pub(crate) fn doc(&self) -> &Document {
         &self.doc
     }
 

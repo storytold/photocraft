@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 /// A real dialog host over one selected action in a set.
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     app.background_jobs = false;
     app.run("file.new", json!({"width":16,"height":12})).unwrap();
