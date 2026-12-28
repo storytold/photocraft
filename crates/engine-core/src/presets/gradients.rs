@@ -1287,16 +1287,20 @@ fn plan_next_preset(s: &Session, p: &Value) -> Result<Option<NextStep>> {
     let Some(held) = held_stops(doc, id) else { return Ok(None) };
     let (fg, bg) = (s.tools.foreground, s.tools.background);
     let in_mode = |stops: Vec<(f32, Color)>| -> Vec<(f32, Color)> { stops.into_iter().map(|(t, c)| (t, c.in_mode(doc.mode))).collect() };
-    // A layer holds the stops its preset gave it in the document's tones ([`DocTones`](crate::gradient_fill_cmds::DocTones))
-    // in one of three forms: as they are (a drawn Smooth gradient keeps its source stops in RGB), converted to the
-    // document's mode (a click or a step), or with the transparency merged into the colours' alpha (a drop on the canvas).
+    // A layer holds the stops its preset gave it in one of three forms: as they are (a drawn Smooth gradient keeps its
+    // source stops in RGB), converted to the document's mode (a click or a step), or with the transparency merged into
+    // the colours' alpha (a drop on the canvas). Each form is compared in the document's tones
+    // ([`DocTones`](crate::gradient_fill_cmds::DocTones), #32936) and also without them, as a Grayscale layer made
+    // before those tones holds its preset's colours.
     let tones = crate::gradient_fill_cmds::DocTones::of(s);
     let looks_held = |g: &GradientPreset| {
         let (stops, opacity) = g.fill_stops(fg, bg);
-        let stops = tones.stops(stops);
-        let converted = (in_mode(stops.clone()), opacity.clone());
-        let merged = (in_mode(merged_stops(stops.clone(), &opacity)), Vec::new());
-        same_ramp(&(stops, opacity), &held) || same_ramp(&converted, &held) || same_ramp(&merged, &held)
+        let toned = tones.stops(stops.clone());
+        [stops, toned].into_iter().any(|stops| {
+            let converted = (in_mode(stops.clone()), opacity.clone());
+            let merged = (in_mode(merged_stops(stops.clone(), &opacity)), Vec::new());
+            same_ramp(&(stops, opacity.clone()), &held) || same_ramp(&converted, &held) || same_ramp(&merged, &held)
+        })
     };
     let presets = s.presets();
     let order = shown_order(&presets.gradients, &group_order_param(p));

@@ -281,6 +281,33 @@ fn next_preset_finds_the_preset_of_a_copied_layer_in_a_cmyk_document() {
     }
 }
 
+/// #32956: a Grayscale layer made before the document's tones (#32936) holds its preset's colours themselves, as they
+/// are or converted to gray. A copy of it, which has no note, still steps from its own preset.
+#[test]
+fn next_preset_finds_the_preset_of_a_grayscale_layer_made_before_the_document_tones() {
+    for convert in [false, true] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 64, "height": 48, "mode": "grayscale", "background": "white"})).unwrap();
+        let order = order(&s);
+        let at = order.iter().position(|n| n == "Blue_01").unwrap();
+        s.execute("gradient.presets.select", json!({"preset": "Blue_01", "applyToLayer": false})).unwrap();
+        let id = LayerId(s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap()["layer"].as_u64().unwrap());
+        let (fg, bg) = (s.tools.foreground, s.tools.background);
+        let (colors, _) = s.presets().gradient.fill_stops(fg, bg);
+        let old: Vec<_> = colors.into_iter().map(|(t, c)| (t, if convert { c.in_mode(photocraft_color::ColorMode::Grayscale) } else { c })).collect();
+        let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        let Some(LayerContent::Fill(Fill::Gradient { stops, interpolation, .. })) = doc.layer_mut(id).map(|l| &mut l.content) else {
+            panic!("a Gradient Fill layer")
+        };
+        assert_ne!(*stops, old, "converted: {convert}: the tones change the preset's colours");
+        *stops = old;
+        *interpolation = None;
+        s.execute("gradient.presets.select", json!({"preset": "Green_01", "applyToLayer": false})).unwrap();
+        s.execute("layer.duplicate", json!({})).unwrap();
+        assert_eq!(step(&mut s), order[at + 1], "converted: {convert}: the copy steps from its own preset");
+    }
+}
+
 /// #32956: the Legacy Gradients group holds copies of three Basics presets. After a click on the copy the step goes on
 /// in its group, for a click, a drop on a layer and a drop on the canvas.
 #[test]
