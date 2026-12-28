@@ -242,7 +242,7 @@ fn set_zoom(app: &mut PhotocraftApp, key: ViewKey, zoom: f32, animated: bool) {
 }
 
 /// The size of the document `key` shows.
-fn document_size(app: &PhotocraftApp, key: ViewKey) -> Option<Size> {
+pub(crate) fn document_size(app: &PhotocraftApp, key: ViewKey) -> Option<Size> {
     let state = app.session.documents().get(super::tabs::document_index(app, key.doc)?)?;
     Some(Size::new(f64::from(state.doc.size.width), f64::from(state.doc.size.height)))
 }

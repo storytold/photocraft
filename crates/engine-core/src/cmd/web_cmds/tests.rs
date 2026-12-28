@@ -675,6 +675,8 @@ fn images_folder_stays_inside_export_directory_and_is_escaped_in_html() {
         json!({"rect": [0, 0, 20, 20], "name": "logo", "url": "https://example.org", "target": "x\" onclick=\"alert(1)", "alt": "x\" onerror=\"alert(1)"}),
     )
     .unwrap();
+    // With a cell that holds text the page has spacer images.
+    s.execute("slice.new", json!({"rect": [30, 0, 10, 10], "kind": "noImage", "cellText": "Hello"})).unwrap();
     for images in ["../escaped", "..\\escaped", "/absolute", "C:\\absolute", "nested/../../escaped", "/"] {
         assert!(s.execute("file.export.saveForWebLegacy", json!({"format": "gif", "dir": dir, "html": true, "imagesFolder": images})).is_err(), "{images}");
     }
