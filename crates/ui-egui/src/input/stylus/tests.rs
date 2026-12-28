@@ -112,6 +112,23 @@ fn mouse_is_full_pressure() {
 }
 
 #[test]
+fn a_full_pressure_pen_reading_with_a_rotation_report_counts_as_a_pen() {
+    let mut s = Stylus::default();
+    s.record_pointer(0.0, None);
+    s.record_pointer(1.0, Some(PointerSample::new(1.0)));
+    assert!(!s.pen_seen(), "a mouse's full pressure with no rotation report is no pen");
+    s.record_pointer(2.0, Some(PointerSample::new(1.0).with_rotation(Some(0.0))));
+    assert!(s.pen_seen(), "a simulated pen at full pressure, no tilt, rotation 0 reported");
+}
+
+#[test]
+fn a_full_pressure_reading_without_a_rotation_reading_is_no_pen() {
+    let mut s = Stylus::default();
+    s.record_pointer(0.0, Some(PointerSample::new(1.0).with_rotation(None)));
+    assert!(!s.pen_seen(), "no rotation reading at full pressure and no tilt says nothing about a pen");
+}
+
+#[test]
 fn feed_wins_and_is_sanitized() {
     // A tablet backend's out-of-range values are clamped before any brush sees them.
     let wild = PenSample { rotation_available: None, pressure: 7.0, tilt_x: 120.0, tilt_y: f32::NAN, rotation: -90.0, eraser: false }.sanitized();
@@ -256,6 +273,25 @@ fn the_platform_pen_end_switches_to_the_eraser_and_back() {
     app.stylus.feed.set(Some(PenSample { pressure: 0.5, eraser: false, ..Default::default() }));
     assert!(!Stylus::sync_eraser_tool(&mut app));
     assert_eq!(app.ui.tool, Tool::Brush);
+}
+
+#[test]
+fn a_pen_tip_return_restores_the_pen_tools_stroke_before_the_next_frame() {
+    use crate::state::Tool;
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", serde_json::json!({"width": 60, "height": 60})).unwrap();
+    crate::tool_memory::select(&mut app, Tool::Pen);
+    app.ui.tool_options.stroke_width = 4.0;
+    let pen_end = |eraser| Some(PenSample { pressure: 0.5, eraser, ..Default::default() });
+    app.stylus.feed.set(pen_end(true));
+    assert!(Stylus::sync_eraser_tool(&mut app));
+    assert_eq!(app.ui.tool, Tool::Eraser);
+    app.sync_views();
+    assert_eq!(app.ui.tool_options.stroke_width, 1.0, "the eraser was active for a frame");
+    app.stylus.feed.set(pen_end(false));
+    assert!(Stylus::sync_eraser_tool(&mut app));
+    assert_eq!(app.ui.tool, Tool::Pen);
+    assert_eq!(app.ui.tool_options.stroke_width, 4.0, "the restored tool can draw immediately with its own width");
 }
 
 /// The pen's eraser end is a tool switch like any other: Add New Artboard's placing mode ends
