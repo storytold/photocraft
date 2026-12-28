@@ -21,11 +21,18 @@ fn blast_leaves_gaps_and_copies_the_edge_in_whole_ten_pixel_steps() {
             assert!((1 + n as i32..canvas.x1).all(|x| out.pixel(x, y) == dim), "partial or broken streak in row {y}");
             lengths.insert(n);
         }
-        assert!(lengths.contains(&0) && lengths.contains(&50), "{lengths:?}");
+        assert_eq!(lengths, [0, 10, 20, 30, 40, 50].into_iter().collect());
         let wind = run(WindMethod::Wind, 128);
         assert!((0..canvas.y1).any(|y| {
             let pixel = wind.pixel(1, y);
             pixel != bright && pixel != dim
         }));
+        // Check the original Wind falloff independently of the shared kernels.
+        // The first pixel is one step along the ramp from bright to dim.
+        for y in 0..canvas.y1 {
+            let length = (crate::noise::hash01(0, y, 44, 7).powi(2) * 16.0).max(1.0);
+            let expected = bright[0] + (dim[0] - bright[0]) / (length + 1.0);
+            assert!((wind.pixel(1, y)[0] - expected).abs() <= 0.5 / 255.0 + f32::EPSILON, "row {y}");
+        }
     }
 }
