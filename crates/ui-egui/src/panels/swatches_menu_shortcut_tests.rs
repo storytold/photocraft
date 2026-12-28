@@ -5,7 +5,7 @@ use egui::Modifiers;
 use egui_kittest::Harness;
 use serde_json::json;
 
-use super::panel_docking::is_front;
+use super::panel_docking::{is_front, is_shown};
 use crate::PhotocraftApp;
 
 const ALT_SHIFT: Modifiers = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
@@ -39,7 +39,7 @@ fn only_color_shows_f6_and_f6_toggles_color() {
     assert_eq!(shown_key(h.state(), "window.panel.swatches"), None);
     show(h.state_mut(), "window.panel.color");
     crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::F6, Modifiers::NONE);
-    assert!(!is_front(h.state(), "color"), "F6 with Color in front closes it");
+    assert!(!is_shown(h.state(), "color"), "F6 with Color in front closes it");
     crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::F6, Modifiers::NONE);
     assert!(is_front(h.state(), "color"), "F6 opens Color again");
 }
@@ -61,6 +61,9 @@ fn a_key_given_to_swatches_works_for_swatches_only() {
     show(h.state_mut(), "window.panel.color");
     crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::F9, ALT_SHIFT);
     assert!(is_front(h.state(), "swatches"), "the user's key opens Swatches");
+    assert!(is_shown(h.state(), "color"), "and leaves Color open");
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::F6, Modifiers::NONE);
+    assert!(is_front(h.state(), "color"), "F6 still brings Color forward");
 }
 
 /// The Keyboard Shortcuts dialog lists Color as its shell command, `window.toggle.color` (#1272).
@@ -74,4 +77,15 @@ fn a_key_given_to_color_does_not_show_on_swatches() {
     show(h.state_mut(), "window.panel.swatches");
     crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::F9, ALT_SHIFT);
     assert!(is_front(h.state(), "color"), "the user's key opens Color");
+    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::F6, Modifiers::NONE);
+    assert!(is_front(h.state(), "color"), "F6 is free now");
+}
+
+#[test]
+fn swatches_can_be_picked_without_a_document() {
+    let mut h = harness(&[]);
+    assert!(crate::menus::is_enabled(h.state(), "window.panel.swatches"));
+    h.state_mut().run("file.close", json!({})).unwrap();
+    assert!(h.state().session.active().is_none());
+    assert!(crate::menus::is_enabled(h.state(), "window.panel.swatches"));
 }
