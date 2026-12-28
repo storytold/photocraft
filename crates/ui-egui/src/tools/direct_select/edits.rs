@@ -553,15 +553,21 @@ pub(crate) fn lent_select_all(app: &mut PhotocraftApp) -> bool {
 
 /// A ⌘ arrow reaching Path Selection's pass while Direct Selection is the tool, so with no press running (that pass is
 /// the lent hover, [`hover_lent`]; the tool host holds the tools' state then, so the flag is not readable). As the
-/// overlay's: the selected anchors move 1 px along the arrow, one "Nudge Path" step for a run of them. `direction` is
-/// the arrow's unit screen vector and `now` the egui time of the press. `false` with no anchor selected on an editable
-/// path, with ⇧ or ⌥ held (they were not lent) or during a transform or text edit.
+/// overlay's: the selected anchors move 1 document unit along the arrow as the lending canvas shows it, one "Nudge
+/// Path" step for a run of them. `direction` is the arrow's direction in document space (its screen vector taken
+/// through that canvas's view, so a rotated, flipped or stretched view is followed), of any length: it is normalized
+/// and not rounded. `now` is the egui time of the press. `false` with no anchor selected on an editable path, with a
+/// zero or non-finite `direction`, with ⇧ or ⌥ held (they were not lent) or during a transform or text edit.
 pub(crate) fn lent_nudge(app: &mut PhotocraftApp, direction: [f64; 2], mods: Mods, now: f64) -> bool {
     if app.ui.tool != Tool::DirectSelection || app.ui.transform.is_some() || app.ui.text_edit.is_some() || !mods.cmd || mods.shift || mods.alt || mods.ctrl {
         return false;
     }
-    let by = direction.map(f64::round);
-    if by.iter().any(|v| !v.is_finite()) || by == [0.0, 0.0] {
+    let length = direction[0].hypot(direction[1]);
+    if !length.is_finite() || length <= 0.0 {
+        return false;
+    }
+    let by = direction.map(|v| v / length);
+    if by.iter().any(|v| !v.is_finite()) {
         return false;
     }
     let Some((r, _, _)) = crate::path_components::selected(app) else { return false };
