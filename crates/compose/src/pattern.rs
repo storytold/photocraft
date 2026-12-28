@@ -503,9 +503,9 @@ impl Tile {
     /// `k`), and together they cover the pixel's whole footprint. `None` at 1 / [`MAX_TAPS`] and
     /// above, and when the copy is too large to hold: the taps then read the tile itself.
     fn minified(&self, inv_scale: f64) -> Option<Arc<Tile>> {
-        // Direct samples use the bounded tap grid. Building a prefiltered
-        // copy would convert every source pixel again after the cap.
-        if matches!(self.texels, Texels::Direct(..)) {
+        // Only a small direct tile may build a private prefilter (64 KiB
+        // per level). Larger ones filter at the requested taps instead.
+        if matches!(self.texels, Texels::Direct(..)) && self.w.saturating_mul(self.h) > 4096 {
             return None;
         }
         let spacing = inv_scale / MAX_TAPS as f64;
@@ -545,6 +545,7 @@ impl Tile {
         if w == 0 || h == 0 || len.checked_mul(std::mem::size_of::<[f32; 4]>())? > MAX_PREFILTER_BYTES {
             return None;
         }
+        let read_generation = photocraft_raster::spill::read_error_generation();
         let mut rows: Vec<[f32; 4]> = Vec::new();
         rows.try_reserve_exact(len).ok()?;
         let mut line: Vec<[f32; 4]> = Vec::new();
@@ -553,6 +554,9 @@ impl Tile {
             line.clear();
             line.extend((0..w).map(|x| self.at(x as i64, y as i64)));
             box_line(&line, k, |_, q| rows.push(q));
+        }
+        if matches!(self.texels, Texels::Direct(..)) && photocraft_raster::spill::check_since(read_generation).is_err() {
+            return None;
         }
         let mut out = vec_filled(len)?;
         for x in 0..w {
@@ -612,11 +616,17 @@ impl Tile {
         }
         let minified = self.minified(place.inv_scale);
         let tile = minified.as_deref().unwrap_or(self);
+        let direct_box = if matches!(tile.texels, Texels::Direct(..)) && place.inv_scale > MAX_TAPS as f64 {
+            let level = (place.inv_scale / MAX_TAPS as f64).log2().ceil() as usize;
+            1usize << level.min(PREFILTER_LEVELS)
+        } else {
+            0
+        };
         let mut acc = [0.0f32; 4];
         for j in 0..n {
             for i in 0..n {
                 let (u, v) = place.map(x + tap_offset(i, n), y + tap_offset(j, n));
-                let q = tile.sample_premul(u, v);
+                let q = if direct_box == 0 { tile.sample_premul(u, v) } else { tile.direct_box_sample(u, v, direct_box) };
                 for c in 0..4 {
                     acc[c] += q[c];
                 }
@@ -624,6 +634,35 @@ impl Tile {
         }
         let k = 1.0 / (n * n) as f32;
         unpremultiply([acc[0] * k, acc[1] * k, acc[2] * k, acc[3] * k])
+    }
+
+    /// Average the tap's footprint without a full-size converted tile. For
+    /// short boxes use the exact half-weight ends of box_line. For wider
+    /// boxes sample three equal intervals per axis, avoiding a power-of-two
+    /// stride on periodic artwork. Work stays independent of the tile size.
+    fn direct_box_sample(&self, u: f64, v: f64, width: usize) -> [f32; 4] {
+        let exact = width <= 4;
+        let n = if exact { width + 1 } else { 3 };
+        let axis = |i| {
+            if exact {
+                let weight = if i == 0 || i == width { 0.5 } else { 1.0 };
+                (i as f64 - width as f64 * 0.5, weight / width as f64)
+            } else {
+                (tap_offset(i, n) * width as f64, 1.0 / n as f64)
+            }
+        };
+        let mut sum = [0.0f64; 4];
+        for j in 0..n {
+            let (dy, wy) = axis(j);
+            for i in 0..n {
+                let (dx, wx) = axis(i);
+                let p = self.sample_premul(u + dx, v + dy);
+                for c in 0..4 {
+                    sum[c] += f64::from(p[c]) * wx * wy;
+                }
+            }
+        }
+        sum.map(|v| v as f32)
     }
 
     /// Bilinear, wrapping sample, premultiplied.
@@ -988,6 +1027,8 @@ mod tests {
         assert!(matches!(direct.texels, Texels::Direct(..)));
         assert_eq!(uncached.over_budget.converted.load(Ordering::Relaxed), 2 * one);
         let full = Tile::new(&patterns[0]).unwrap();
+        let placement = Placement::new(Rect::EMPTY, false, (0.3, 0.7), 0.045, 45.0);
+        assert_eq!(direct.sample_area(&placement, 0.5, 0.5), full.sample_area(&placement, 0.5, 0.5));
         for i in -8..8 {
             assert_eq!(direct.sample(i as f64, 0.5), full.sample(i as f64, 0.5));
         }
@@ -1248,11 +1289,20 @@ mod tests {
                 }
             }
         }
-        let t = Tile::new(&Pattern::new("diagonals", s, 16, 16)).unwrap();
+        let patterns = [Pattern::new("diagonals", s, 16, 16)];
+        let t = Tile::new(&patterns[0]).unwrap();
+        let mut uncached = PreparedPatterns::new(&patterns, 0);
+        uncached.over_budget.cap = 0;
+        let direct = uncached.get(&patterns[0].id, "").unwrap();
+        assert!(matches!(direct.texels, Texels::Direct(..)));
         for scale in [0.045, 0.011] {
             for angle in [0.0, 15.0, 45.0] {
                 let place = Placement::new(Rect::EMPTY, false, (0.3, 0.7), scale, angle);
                 let px = render(&t, &place, Rect::new(0, 0, 64, 64));
+                for x in 0..8 {
+                    let p = direct.sample_area(&place, x as f64 + 0.5, 0.5);
+                    assert!((p[0] - 0.75).abs() < 0.05, "direct tile at {scale}, {angle} degrees");
+                }
                 let worst = px.iter().map(|p| (p[0] - 0.75).abs()).fold(0.0f32, f32::max);
                 assert!(worst < 0.05, "{scale} at {angle} degrees strays {worst} from the lines' mean");
                 assert!(px.iter().all(|p| p[3] == 1.0), "an opaque pattern stays opaque");

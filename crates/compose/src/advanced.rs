@@ -209,6 +209,9 @@ pub(crate) fn group_coverage<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx
     if let LayerContent::Group(g) = &layer.content {
         for child in g.children.iter().filter(|l| l.visible && !l.clipped) {
             let opacity = child.opacity.clamp(0.0, 1.0) * child.fill_opacity.clamp(0.0, 1.0);
+            if opacity == 0.0 {
+                continue;
+            }
             let mut add = |i: usize, a: f32| coverage[i] += (1.0 - coverage[i]) * a * opacity;
             if matches!(child.content, LayerContent::Group(_)) {
                 for (i, a) in group_coverage(child, rect, cx, alloc)?.into_iter().enumerate() {
