@@ -862,12 +862,8 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
 
 fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
     overlay_common(&mut s.common, p);
-    // Only quantize supplied values. A snapshot can carry a fractional or oversized stroke.
-    if let Some(size) = p.get("size").and_then(Value::as_f64) {
-        s.size = size.clamp(1.0, 250.0).trunc() as f32;
-    }
-    if let Some(opacity) = p.get("opacity").and_then(Value::as_f64) {
-        s.common.opacity = (opacity.round().clamp(0.0, 100.0) / 100.0) as f32;
+    if let Some(x) = f_of(p, "size") {
+        s.size = x;
     }
     if let Some(pos) = p.get("position").and_then(Value::as_str) {
         s.position = match pos {
@@ -994,6 +990,18 @@ fn clamp_satin_edit(fx: &mut Effect, opening: Option<[f32; 3]>) {
         if before != Some(*value) {
             *value = value.clamp(lo, hi);
         }
+    }
+}
+
+/// Edit commands store a supplied stroke size in whole pixels within the page's range, and a supplied opacity in whole
+/// percents. Omitted values stay as they are, and preset construction keeps the given ones.
+fn quantize_stroke_edit(fx: &mut Effect, p: &Value) {
+    let Effect::Stroke(stroke) = fx else { return };
+    if let Some(size) = p.get("size").and_then(Value::as_f64) {
+        stroke.size = size.clamp(1.0, 250.0).trunc() as f32;
+    }
+    if let Some(opacity) = p.get("opacity").and_then(Value::as_f64) {
+        stroke.common.opacity = (opacity.round().clamp(0.0, 100.0) / 100.0) as f32;
     }
 }
 
@@ -1209,6 +1217,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
                 overlay_effect(&mut fx, &params);
                 clamp_satin_edit(&mut fx, opening);
+                quantize_stroke_edit(&mut fx, &params);
                 fx
             }
             None => {
@@ -1218,6 +1227,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
                 clamp_satin_edit(&mut fx, None);
+                quantize_stroke_edit(&mut fx, &params);
                 fx
             }
         };
@@ -1314,6 +1324,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     }
     let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
     clamp_satin_edit(&mut fx, None);
+    quantize_stroke_edit(&mut fx, p);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
     let (fx, stroke_pattern) = crate::pattern_cmds::resolve_stroke_pattern(s, fx, p)?;
     let pattern = pattern.or(stroke_pattern);
