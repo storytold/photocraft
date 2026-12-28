@@ -55,6 +55,8 @@ pub struct DocState {
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
     pub saved_revision: u64,
+    /// The saved and spot channels in the file: File › Revert reads the same channels again.
+    pub(crate) saved_channels: Vec<photocraft_doc::ChannelId>,
     /// Whether another document's save may have written over this one's file, which is not known yet. Until it is, the
     /// document reads as unsaved and [`Self::file_to_save`] is `None`; `path` and `saved_revision` stay as they are.
     pub file_in_question: bool,
@@ -114,6 +116,9 @@ pub struct DocState {
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
     pub show_only: Option<ShowOnly>,
+    /// The Layer Comps panel's trash button left no comp selected; applying or selecting one ends it (#30484).
+    /// View state, not history.
+    pub no_comp_selected: bool,
     /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
     /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
     /// state before it and the one it left, and the layer id it renamed. View state, not history.
@@ -335,11 +340,13 @@ impl DocState {
         let mut history = History::default();
         let target = LayerTarget { active: active_layer, selected: active_layer.into_iter().collect() };
         history.set_current_layers(target.clone());
+        let saved_channels = doc.channel_ids();
         // Spot channels open visible, printing over the composite; alpha channels open hidden. The
         // only ink of a Multichannel document is its picture, so it opens visible too.
         let lone_ink = channel_cmds::is_lone_ink(&doc);
         let channel_view = channel_cmds::ChannelView {
             alpha_visible: (0..doc.channels.len()).map(|i| lone_ink || photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
+            channels: saved_channels.clone(),
             ..Default::default()
         };
         let mask_overlay = doc.mask_overlay.unwrap_or_default();
@@ -363,6 +370,7 @@ impl DocState {
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
+            saved_channels,
             file_in_question: false,
             view_revision: 0,
             last_damage: None,
@@ -382,6 +390,7 @@ impl DocState {
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
+            no_comp_selected: false,
             undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
