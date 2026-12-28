@@ -732,6 +732,7 @@ fn files_dropped_onto_the_canvas_are_placed_in_free_transform_one_by_one() {
     // Next frame: the undecodable file is reported, the next one placed and transformed.
     app.place_next_dropped(&ctx);
     assert_eq!(open_error_messages(&app).len(), 1);
+    assert!(!app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")), "the alert alone");
     assert_eq!(layer_count(&app), layers + 2);
     let st = app.session.active().unwrap();
     let top = st.doc.layer(st.active_layer.unwrap()).unwrap();
@@ -950,6 +951,7 @@ fn a_background_place_that_fails_reports_it_and_the_queue_continues() {
     assert_eq!(layer_count(&app), layers + 1);
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
     assert_eq!(open_error_messages(&app).len(), 1);
+    assert!(!app.ui.notices.iter().any(|n| n.tone == craft::theme::variant::Tone::Bad && n.title.contains("bad.png")), "the alert alone");
 }
 
 /// #23908: opening more files than the background job limit queues the rest instead of failing
