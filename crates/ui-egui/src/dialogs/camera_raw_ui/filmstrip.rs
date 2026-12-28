@@ -99,6 +99,26 @@ fn shrink(px: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize) 
     (acc.iter().map(|a| if a[4] > 0.0 { [a[0] / a[4], a[1] / a[4], a[2] / a[4], a[3] / a[4]] } else { [0.0; 4] }).collect(), tw, th)
 }
 
+/// The camera's name for the dialog's filter: the model alone where it already starts with the maker's brand
+/// ("NIKON CORPORATION" and "NIKON D850"), else maker and model.
+fn camera_name(make: Option<&str>, model: Option<&str>) -> String {
+    let mut words = make.unwrap_or_default().split_whitespace();
+    // The brand is the maker's first word, but Kodak's cameras write "EASTMAN KODAK COMPANY".
+    let brand = match (words.next(), words.next()) {
+        (Some(first), Some(second)) if first.eq_ignore_ascii_case("EASTMAN") && second.eq_ignore_ascii_case("KODAK") => Some(second),
+        (first, _) => first,
+    };
+    if let (Some(brand), Some(model)) = (brand, model) {
+        let mut rest = model.chars().flat_map(char::to_lowercase);
+        let starts = brand.chars().flat_map(char::to_lowercase).all(|c| rest.next() == Some(c));
+        // A whole word only: "Leica" is not the start of "LeicaFoo".
+        if starts && !rest.next().is_some_and(char::is_alphanumeric) {
+            return model.to_owned();
+        }
+    }
+    [make, model].into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
 /// The filmstrip tile of `raw`: its name, its sidecar's rating and label, its deletion mark, and
 /// what its EXIF and its size tell the dialog's sort and filter (left out where the file has none).
 pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
@@ -112,7 +132,7 @@ pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
     let exif = doc.metadata.exif.as_deref().map(|e| photocraft_algo::exif::read(e)).unwrap_or_default();
     let positive = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0);
     let text = |v: Option<String>| v.map(|v| v.trim().chars().take(200).collect::<String>()).filter(|v| !v.is_empty());
-    let camera = [exif.make.clone(), exif.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let camera = camera_name(exif.make.as_deref(), exif.model.as_deref());
     let area = doc.bounds();
     let mut meta = RawFilmMeta::default();
     // EXIF writes `2024:02:17 12:40:19`; the dialog sorts ISO 8601 text and filters by its day.
@@ -138,7 +158,11 @@ pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
 pub(super) fn sync_marks(app: &mut PhotocraftApp) {
     let Some(items) = hosted(app).map(|shown| shown.workspace().items().to_vec()) else { return };
     let mark = |raw: &mut RawOpen, item: &RawFilmItem| {
-        raw.marks = photocraft_io::camera_raw_xmp::Marks { rating: item.rating.min(5), label: item.label.map(|label| label.xmp_name().to_owned()) };
+        raw.marks.rating = item.rating.min(5);
+        // A label the tile has no colour for shows as none there: it stays until another one is chosen.
+        if raw.marks.label.as_deref().and_then(RawLabel::from_xmp) != item.label {
+            raw.marks.label = item.label.map(|label| label.xmp_name().to_owned());
+        }
         raw.trash = item.delete;
     };
     for (held, item) in app.raw_shelf.iter_mut().zip(&items) {
@@ -192,11 +216,13 @@ pub(super) fn show_raw(app: &mut PhotocraftApp, ctx: &egui::Context, to: usize) 
     // On success this shows the raw in the workspace. On failure the workspace stays on the raw being left, and
     // the other keeps its place in the filmstrip.
     let active = app.session.active_index();
+    let used = app.session.use_order();
     let shown = open_held(app, ctx, to);
     if shown.is_err()
         && let Some(i) = active
     {
         app.session.set_active(i);
+        app.session.restore_use_order(used);
     }
     shown
 }
@@ -328,6 +354,7 @@ fn synced_thumb(app: &PhotocraftApp, document: photocraft_doc::DocId, base: &Thu
             source_key: crate::camera_raw_gpu::source_key(),
             inputs: photocraft_algo::camera_raw::DevelopInputs { seed: 0, pixel_scale: (*w as f32 / full_w as f32).min(1.0), encoding_gamma },
             retoned: std::sync::Arc::default(),
+            toned: std::sync::Arc::default(),
         },
         params: settings.clone(),
     };
@@ -353,28 +380,32 @@ pub(super) fn with_settings(app: &PhotocraftApp, held: &HeldRaw, item: RawFilmIt
 }
 
 /// The settings Open develops a never-shown filmstrip raw with, and what they started from:
-/// its sidecar's, else the Camera Raw Defaults' Auto when that is on, else the defaults.
+/// its sidecar's or the selected opening default.
 pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
     if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         raw.crop = report.crop;
         raw.original_from_sidecar = true;
         return (loaded.clone(), Some(loaded));
     }
-    let auto = default_auto_settings(app, raw);
-    raw.initial_auto = auto.clone().map(std::sync::Arc::new);
-    (auto.unwrap_or_default(), None)
-}
-
-/// The settings Reset to Default gives `raw`: the Camera Raw Defaults' Auto when that is on, else
-/// the defaults. Its sidecar is not read.
-pub(super) fn default_settings(app: &PhotocraftApp, raw: &RawOpen) -> CameraRaw {
-    default_auto_settings(app, raw).unwrap_or_default()
-}
-
-fn default_auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw> {
-    if !app.session.prefs().raw_defaults.apply_auto_tone {
-        return None;
+    let (settings, auto_tone) = super::open::opening_adjustments(app, raw.document);
+    if auto_tone {
+        let auto = auto_settings(app, raw);
+        raw.initial_auto = auto.clone().map(std::sync::Arc::new);
+        (auto.unwrap_or(settings), None)
+    } else {
+        raw.initial_auto = None;
+        let initial = (!settings.is_identity()).then(|| settings.clone());
+        (settings, initial)
     }
+}
+
+/// The opening default Reset to Default gives this raw, independent of its sidecar.
+pub(super) fn default_settings(app: &PhotocraftApp, raw: &RawOpen) -> CameraRaw {
+    let (settings, auto_tone) = super::open::opening_adjustments(app, raw.document);
+    if auto_tone { auto_settings(app, raw).unwrap_or(settings) } else { settings }
+}
+
+fn auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw> {
     let st = app.session.documents().get(super::open::document_index(app, raw.document)?)?;
     let surf = st.doc.layers.iter().find_map(|l| l.surface())?;
     let (area, w, h) = super::convert::preview_area(st.doc.bounds(), surf).ok()?;
@@ -643,3 +674,7 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
 fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
     settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original)) || raw.demosaic != raw.developed_with
 }
+
+#[cfg(test)]
+#[path = "camera_name_tests.rs"]
+mod camera_name_tests;

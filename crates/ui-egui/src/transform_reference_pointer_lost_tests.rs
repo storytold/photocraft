@@ -43,13 +43,15 @@ fn alt_points_to_the_reference_point_without_replacing_scale_handles() {
     let target = Some(PaintedCursor::badged_arrow(CursorBadge::Target).into());
     for (where_at, point) in [
         ("inside", [136.0, 124.0]),
-        ("rotation zone", [234.0, 186.0]),
+        ("rotation zone", [240.0, 192.0]),
         ("outside", [280.0, 212.0]),
         ("shown reference point", [pivot.x as f32, pivot.y as f32]),
     ] {
         assert_eq!(cursor_at(&mut h, point, Modifiers::ALT), target, "{where_at}");
     }
-    assert_eq!(cursor_at(&mut h, [136.0, 124.0], Modifiers::NONE), Some(Cursor::System(CursorIcon::Move)));
+    // #28312: with no key held the inside shows the black arrow; Ctrl held keeps the move pointer.
+    assert_eq!(cursor_at(&mut h, [136.0, 124.0], Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::BlackArrow)));
+    assert_eq!(cursor_at(&mut h, [136.0, 124.0], Modifiers::COMMAND), Some(Cursor::System(CursorIcon::Move)));
     for handle in [[224.0, 176.0], [224.0, 136.0]] {
         let plain = cursor_at(&mut h, handle, Modifiers::NONE);
         assert!(matches!(plain, Some(Cursor::System(_))));
