@@ -1117,7 +1117,9 @@ fn dialog_set(app: &mut PhotocraftApp, p: &Value) -> Outcome {
         }
         // The Open SVG dialog's file and the size measured from it are fixed when it opens: a person's
         // OK opens what the dialog shows, not a file an agent put in its place.
-        Some(d) if matches!(field, "path" | "__natural") && crate::svg_open_ui::owns(&d.fields) => err("the Open SVG dialog's file is fixed when it opens"),
+        Some(d) if matches!(field, "path" | "__natural" | "__source") && crate::svg_open_ui::owns(&d.fields) => {
+            err("the Open SVG dialog's file is fixed when it opens")
+        }
         // A marker picks the handler OK runs: a dialog keeps the ones it was opened with.
         Some(d) if !d.fields.contains_key(field) && crate::dialogs::is_route_marker(field) => err(format!("`{field}` is set only by the dialog it belongs to")),
         Some(d) => {

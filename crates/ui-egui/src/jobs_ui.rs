@@ -614,7 +614,12 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     }
     if e.command == OPEN_JOB {
         let Some(i) = app.jobs.opens.iter().position(|o| o.job == e.id) else { return };
-        let tab = app.jobs.opens.remove(i);
+        let mut tab = app.jobs.opens.remove(i);
+        // A dropped SVG's slot follows the tabs closed while it was opening.
+        if let Some(at) = app.svg_open_slots.iter().position(|(job, _)| *job == e.id) {
+            let (_, slot) = app.svg_open_slots.remove(at);
+            tab.slot = Some(slot.now(&app.session));
+        }
         match e.outcome {
             JobOutcome::Done(v) => {
                 if let Err(err) = finish_open_tab(app, &tab, &v) {

@@ -2430,7 +2430,7 @@ fn automation_cannot_retarget_an_open_svg_dialog() {
     let ctx = egui::Context::default();
     let fields = json!({"__svgOpen": true, "__command": "file.open", "__label": "Open SVG", "path": "/a/icon.svg", "__natural": [20.0, 10.0], "width": 20.0, "height": 10.0});
     let id = app.ui.open_dialog(DialogKind::Command, fields.as_object().cloned().unwrap());
-    for (field, value) in [("path", json!("/b/other.svg")), ("__natural", json!([1.0, 1.0]))] {
+    for (field, value) in [("path", json!("/b/other.svg")), ("__natural", json!([1.0, 1.0])), ("__source", json!("other"))] {
         let r = call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": field, "value": value}));
         assert!(r["error"].as_str().is_some_and(|e| e.contains("fixed when it opens")), "{field}: {r}");
     }

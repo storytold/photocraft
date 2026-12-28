@@ -1827,3 +1827,82 @@ fn a_dropped_svg_that_is_already_open_does_not_use_up_a_tab_slot() {
     crate::dialogs::confirm(&mut app, d.id).unwrap();
     assert_eq!(doc_names(&app), ["a.svg", "c.svg", "b.svg"]);
 }
+
+/// #8910 review: a dropped SVG stays between the tabs it was dropped on when others close while
+/// its dialog waits, or while the open itself runs.
+#[test]
+fn a_dropped_svg_stays_by_its_neighbours_when_tabs_close_before_it_opens() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="6" fill="#f00"/></svg>"##;
+    for background in [false, true] {
+        let (_dir, paths) = files(&format!("svg-anchor-{background}"), &["a.svg", "b.svg", "c.svg", "d.svg", "new.svg"], svg);
+        let services = Services {
+            import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+                photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+            })),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.background_jobs = false;
+        let ctx = egui::Context::default();
+        for p in &paths[..4] {
+            app.open_svg_scaled(p, 1.0, None).unwrap();
+        }
+        app.background_jobs = background;
+        app.tab_strip = Some(crate::canvas::TabStrip {
+            rect: egui::Rect::from_min_max(egui::pos2(92.0, 14.0), egui::pos2(700.0, 50.0)),
+            tabs: (0..4).map(|i| (i, egui::Rect::from_min_size(egui::pos2(100.0 + 104.0 * i as f32, 20.0), egui::vec2(100.0, 26.0)))).collect(),
+        });
+        // Between b and c.
+        app.open_dropped(&ctx, vec![dropped(paths[4].as_str(), Ok(svg.to_vec()))], Some(egui::pos2(310.0, 30.0)));
+        tick_until(&mut app, &ctx, |app| !app.ui.dialogs.is_empty());
+        app.session.close(0).unwrap();
+        let d = app.ui.dialogs.last().unwrap().id;
+        crate::dialogs::confirm(&mut app, d).unwrap();
+        // With a worker, another tab left of the slot closes before the document lands.
+        if background {
+            app.session.close(0).unwrap();
+        }
+        tick_until(&mut app, &ctx, |app| app.session.documents().iter().any(|d| d.doc.name == "new.svg"));
+        let want: &[&str] = if background { &["new.svg", "c.svg", "d.svg"] } else { &["b.svg", "new.svg", "c.svg", "d.svg"] };
+        assert_eq!(doc_names(&app), want, "background {background}");
+        assert!(app.svg_open_slots.is_empty());
+    }
+}
+
+/// #8910 review: OK opens the version of the file whose size the dialog showed. A file changed
+/// meanwhile is read again and asks again, and the open itself refuses a later change.
+#[test]
+fn the_open_svg_dialog_opens_only_the_file_it_measured() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="6" fill="#f00"/></svg>"##;
+    let (_dir, paths) = files("svg-changed", &["icon.svg"], svg);
+    let services = Services {
+        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+            photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    crate::svg_open_ui::ask(&mut app, &paths[0], None).unwrap();
+    std::fs::write(&paths[0], r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"/>"##).unwrap();
+    let id = app.ui.dialogs.last().unwrap().id;
+    assert!(crate::dialogs::confirm(&mut app, id).is_err());
+    assert!(app.session.documents().is_empty(), "the size on show wasn't this file's");
+    let d = app.ui.dialogs.last().expect("asked again").clone();
+    assert_eq!((d.fields["width"].as_f64(), d.fields["height"].as_f64()), (Some(300.0), Some(100.0)));
+    assert!(d.fields.contains_key("__error"));
+
+    // A change after OK's own check: the worker's open and the inline one both refuse it.
+    let stale = photocraft_engine::jobs::SourceFingerprint::of(&photocraft_engine::jobs::OpenSource::Path(paths[0].clone())).unwrap();
+    std::fs::write(&paths[0], svg).unwrap();
+    let ctx = egui::Context::default();
+    for background in [false, true] {
+        app.background_jobs = background;
+        app.session.svg_open_source = Some(stale.clone());
+        let opened = app.open_svg_scaled(&paths[0], 1.0, None);
+        assert_eq!(opened.is_ok(), background, "{opened:?}");
+        tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
+        assert!(app.session.documents().is_empty(), "background {background}");
+        assert!(app.session.svg_open_source.is_none());
+    }
+}

@@ -613,6 +613,8 @@ pub struct PhotocraftApp {
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
     /// SVGs whose size is being read before the Open SVG dialog opens (#8910).
     pub(crate) svg_measures: Vec<svg_open_ui::Measure>,
+    /// Dropped SVGs still opening on a worker, with the tab slots they follow.
+    pub(crate) svg_open_slots: Vec<(photocraft_engine::jobs::JobId, svg_open_ui::DropSlot)>,
     /// Filter › Adaptive Wide Angle dialog (wide_angle_ui).
     pub(crate) wide_angle: Option<wide_angle_ui::WideAngleDialog>,
     /// ⌘Z history of each open parameter dialog (edit_history).

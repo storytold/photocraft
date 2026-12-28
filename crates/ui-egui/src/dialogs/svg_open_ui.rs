@@ -8,7 +8,15 @@
 //! it. The drawing's size is read in a background job, like the open itself, so a large file
 //! doesn't hold up the window. The dialog is an ordinary one in the UI state, so `ui.inspect`,
 //! `ui.dialog.set` and `ui.dialog.confirm` drive it.
+//!
+//! OK opens only the version of the file whose size was read: a file that changed meanwhile is
+//! read again and asks again. A dropped file's tab stays by the tabs it was dropped between when
+//! others close before it opens ([`DropSlot`]).
 
+use photocraft_doc::DocId;
+use photocraft_engine::Session;
+use photocraft_engine::jobs::{OpenSource, SourceFingerprint};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -17,16 +25,62 @@ use crate::state::DialogKind;
 const MARK: &str = "__svgOpen";
 /// The drawing's own size in px.
 const NATURAL: &str = "__natural";
-/// The tab slot a dropped file goes to.
+/// The tab slot a dropped file goes to (a [`DropSlot`]).
 const SLOT: &str = "__slot";
+/// The version of the file whose size was read ([`stamp`]).
+const SOURCE: &str = "__source";
 /// The job that reads a drawing's size before the dialog opens.
 pub const MEASURE_JOB: &str = "file.open.svgSize";
 
-/// An SVG whose size is being read: the job, the file and the tab slot it was dropped on.
+/// Where a dropped SVG's tab goes: the slot it was dropped on and the documents around it, so
+/// tabs closed before it opens don't move it off its neighbour.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DropSlot {
+    slot: usize,
+    /// The documents left of the slot.
+    left: Vec<DocId>,
+    /// The document right of the drop, when there was one.
+    right: Option<DocId>,
+}
+
+impl DropSlot {
+    /// `slot` among `session`'s documents, `right` being the one right of the drop.
+    pub(crate) fn new(session: &Session, slot: usize, right: Option<DocId>) -> Self {
+        let left = session.documents().iter().map(|d| d.doc.id).take_while(|id| Some(*id) != right).collect();
+        Self { slot, left, right }
+    }
+
+    /// The slot among the documents open now.
+    pub(crate) fn now(&self, session: &Session) -> usize {
+        let at = |id: DocId| session.documents().iter().position(|d| d.doc.id == id);
+        let closed = self.left.iter().filter(|id| at(**id).is_none()).count();
+        let slot = self.slot.saturating_sub(closed);
+        // Never past the right neighbour (a file dropped with this one may have closed too).
+        self.right.and_then(at).map_or(slot, |right| slot.min(right))
+    }
+}
+
+/// An SVG whose size is being read: the job, the file, the tab slot it was dropped on, and
+/// whether it is read again because the file changed while the dialog was open.
 pub struct Measure {
     pub job: photocraft_engine::jobs::JobId,
     pub path: String,
-    pub slot: Option<usize>,
+    pub slot: Option<DropSlot>,
+    pub changed: bool,
+}
+
+/// A file's version as the dialog keeps it.
+fn stamp(source: &SourceFingerprint) -> String {
+    format!("{source:?}")
+}
+
+/// The version of the file at `path` now.
+fn version(path: &str) -> photocraft_engine::Result<SourceFingerprint> {
+    SourceFingerprint::of(&OpenSource::Path(path.to_string()))
+}
+
+fn changed_message() -> String {
+    tl!("The file changed on disk. Check the size again.").to_string()
 }
 
 pub fn owns(fields: &Map<String, Value>) -> bool {
@@ -42,39 +96,53 @@ pub fn asks(path: &str) -> bool {
 /// open is shown instead. With background jobs on, the drawing's size is read on a worker and
 /// the dialog opens when it lands ([`on_measure_event`]).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn ask(app: &mut PhotocraftApp, path: &str, slot: Option<usize>) -> Result<(), String> {
+pub fn ask(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>) -> Result<(), String> {
     if app.show_if_open(path) {
         return Ok(());
     }
-    let read = |p: &str| -> photocraft_engine::Result<(f32, f32)> {
+    measure(app, path, slot, false)
+}
+
+/// Read the drawing's size, then open the dialog; `changed`: say the file changed.
+#[cfg(not(target_arch = "wasm32"))]
+fn measure(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, changed: bool) -> Result<(), String> {
+    let read = |p: &str| -> photocraft_engine::Result<(f32, f32, String)> {
+        // Taken before the read, so any change from here on is noticed at OK.
+        let source = stamp(&version(p)?);
         let bytes = photocraft_format::read_file(std::path::Path::new(p)).map_err(|e| photocraft_engine::EngineError::Other(format!("{p}: {e}")))?;
-        photocraft_io::svg::drawing_size(&bytes).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
+        let (w, h) = photocraft_io::svg::drawing_size(&bytes).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))?;
+        Ok((w, h, source))
     };
     if !app.background_jobs {
         return match read(path) {
-            Ok(size) => {
-                open_dialog(app, path, slot, size);
+            Ok((w, h, source)) => {
+                open_dialog(app, path, slot, (w, h), &source, changed);
                 Ok(())
             }
             // The usual open reports why the file can't be read.
-            Err(_) => app.open_path_placed(path, slot, None).map(|_| ()),
+            Err(_) => app.open_svg_placed(path, slot).map(|_| ()),
         };
     }
     let p = path.to_string();
     let work = move |_: &photocraft_engine::jobs::JobCtx| read(&p);
-    let apply = |_: &mut photocraft_engine::Session, (w, h): (f32, f32)| Ok(json!([w, h]));
+    let apply = |_: &mut Session, (w, h, source): (f32, f32, String)| Ok(json!([w, h, source]));
     let label = crate::i18n::fmt(tl!("Reading {name}"), &[("name", &crate::file_open::display_name(path))]);
     match app.session.start_job(MEASURE_JOB, json!({"path": path}), &label, false, work, apply).map_err(|e| e.to_string())? {
-        photocraft_engine::jobs::Started::Done(v) => finish_measure(app, path, slot, Ok(&v)),
-        photocraft_engine::jobs::Started::Job(job) => app.svg_measures.push(Measure { job, path: path.to_string(), slot }),
+        photocraft_engine::jobs::Started::Done(v) => finish_measure(app, path, slot, changed, Ok(&v)),
+        photocraft_engine::jobs::Started::Job(job) => app.svg_measures.push(Measure { job, path: path.to_string(), slot, changed }),
     }
     Ok(())
 }
 
 /// The web opens files from their bytes and never asks ([`asks`] is false there).
 #[cfg(target_arch = "wasm32")]
-pub fn ask(app: &mut PhotocraftApp, path: &str, slot: Option<usize>) -> Result<(), String> {
-    app.open_path_placed(path, slot, None).map(|_| ())
+pub fn ask(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>) -> Result<(), String> {
+    measure(app, path, slot, false)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn measure(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, _changed: bool) -> Result<(), String> {
+    app.open_svg_placed(path, slot).map(|_| ())
 }
 
 /// A finished [`MEASURE_JOB`]: opens the dialog, or (when the file can't be read as an SVG) the
@@ -85,32 +153,37 @@ pub fn on_measure_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::Jo
     let Some(at) = app.svg_measures.iter().position(|m| m.job == e.id) else { return false };
     let m = app.svg_measures.remove(at);
     match &e.outcome {
-        JobOutcome::Done(v) => finish_measure(app, &m.path, m.slot, Ok(v)),
-        JobOutcome::Failed(_) => finish_measure(app, &m.path, m.slot, Err(())),
+        JobOutcome::Done(v) => finish_measure(app, &m.path, m.slot, m.changed, Ok(v)),
+        JobOutcome::Failed(_) => finish_measure(app, &m.path, m.slot, m.changed, Err(())),
         JobOutcome::Cancelled => {}
     }
     true
 }
 
-fn finish_measure(app: &mut PhotocraftApp, path: &str, slot: Option<usize>, size: Result<&Value, ()>) {
+fn finish_measure(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, changed: bool, size: Result<&Value, ()>) {
     let dim = |v: &Value, i: usize| v.get(i).and_then(Value::as_f64).filter(|x| x.is_finite() && *x > 0.0).map(|x| x as f32);
-    match size.ok().and_then(|v| dim(v, 0).zip(dim(v, 1))) {
-        Some(size) => open_dialog(app, path, slot, size),
+    let read = size.ok().and_then(|v| Some((dim(v, 0)?, dim(v, 1)?, v.get(2)?.as_str()?)));
+    match read {
+        Some((w, h, source)) => open_dialog(app, path, slot, (w, h), source, changed),
         None => {
-            if let Err(e) = app.open_path_placed(path, slot, None) {
+            if let Err(e) = app.open_svg_placed(path, slot) {
                 app.open_failed(&crate::file_open::display_name(path), &e);
             }
         }
     }
 }
 
-fn open_dialog(app: &mut PhotocraftApp, path: &str, slot: Option<usize>, (w, h): (f32, f32)) {
+fn open_dialog(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, (w, h): (f32, f32), source: &str, changed: bool) {
     let mut f = Map::new();
     f.insert(MARK.into(), json!(true));
     f.insert("__command".into(), json!("file.open"));
     f.insert("__label".into(), json!(tl!("Open SVG")));
     f.insert("path".into(), json!(path));
     f.insert(NATURAL.into(), json!([w, h]));
+    f.insert(SOURCE.into(), json!(source));
+    if changed {
+        f.insert("__error".into(), json!(changed_message()));
+    }
     if let Some(slot) = slot {
         f.insert(SLOT.into(), json!(slot));
     }
@@ -180,17 +253,32 @@ pub fn body(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
 
 pub fn confirm(app: &mut PhotocraftApp, f: &Map<String, Value>) -> Result<Value, String> {
     let path = f.get("path").and_then(Value::as_str).ok_or("no file to open")?.to_string();
-    let slot = f.get(SLOT).and_then(Value::as_u64).and_then(|s| usize::try_from(s).ok());
-    match scale(f) {
-        Ok(k) => app.open_svg_scaled(&path, k, slot).map(|warnings| json!({"warnings": warnings})),
+    let slot: Option<DropSlot> = f.get(SLOT).and_then(|v| DropSlot::deserialize(v).ok());
+    let k = match scale(f) {
+        Ok(k) => k,
         Err(e) => {
             // `dialogs::confirm` has already closed it: open it again with the typed values.
             let mut again = f.clone();
             again.insert("__error".into(), json!(e));
             app.ui.open_dialog(DialogKind::Command, again);
-            Err(e)
+            return Err(e);
         }
+    };
+    // Opened meanwhile: show it.
+    if app.show_if_open(&path) {
+        return Ok(json!({"warnings": []}));
     }
+    let measured = f.get(SOURCE).and_then(Value::as_str);
+    let Some(source) = version(&path).ok().filter(|now| measured == Some(stamp(now).as_str())) else {
+        // Changed or gone since its size was read: the sizes on show aren't this file's.
+        measure(app, &path, slot, true)?;
+        return Err(changed_message());
+    };
+    // The open itself refuses any other version, should the file change from here on.
+    app.session.svg_open_source = Some(source);
+    let r = app.open_svg_scaled(&path, k, slot);
+    app.session.svg_open_source = None;
+    r.map(|warnings| json!({"warnings": warnings}))
 }
 
 #[cfg(test)]
@@ -261,11 +349,11 @@ mod tests {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         // The fallback open on the window thread, so the test sees what it did.
         app.background_jobs = false;
-        app.svg_measures.push(Measure { job: JobId(1), path: path.clone(), slot: None });
+        app.svg_measures.push(Measure { job: JobId(1), path: path.clone(), slot: None, changed: false });
         assert!(on_measure_event(&mut app, &event(1, JobOutcome::Cancelled)));
         assert!(app.svg_measures.is_empty());
         assert!(app.session.documents().is_empty() && app.ui.dialogs.is_empty() && app.ui.status.is_empty(), "a cancel opens nothing: {}", app.ui.status);
-        app.svg_measures.push(Measure { job: JobId(2), path, slot: None });
+        app.svg_measures.push(Measure { job: JobId(2), path, slot: None, changed: false });
         assert!(on_measure_event(&mut app, &event(2, JobOutcome::Failed("x".into()))));
         // The test app has no importer, so the usual open reports that: it was tried.
         assert!(app.ui.status.contains("icon.svg"), "a failed read opens the file the usual way: {}", app.ui.status);

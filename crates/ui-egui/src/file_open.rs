@@ -5,6 +5,7 @@
 //! file, remembers its path (File › Save writes back to it) and adds it to Open Recent. Failures
 //! are shown as errors (status bar + notice); import warnings as a notice.
 
+use crate::svg_open_ui::DropSlot;
 use crate::{PhotocraftApp, notices};
 use photocraft_doc::DocId;
 use photocraft_engine::file_cmds::{is_template, untitled_name};
@@ -187,14 +188,28 @@ impl PhotocraftApp {
 
     /// Open the SVG at `path` drawn at `scale` × its own size (the Open SVG dialog's answer and
     /// `file.open`'s `svgScale`, #8910), its tab at `slot`.
-    pub fn open_svg_scaled(&mut self, path: &str, scale: f32, slot: Option<usize>) -> Result<Vec<String>, String> {
+    pub fn open_svg_scaled(&mut self, path: &str, scale: f32, slot: Option<DropSlot>) -> Result<Vec<String>, String> {
         if !(scale.is_finite() && scale > 0.0) {
             return Err(format!("{scale} is not a size an SVG can open at"));
         }
         self.session.svg_open_scale = Some(scale);
-        let r = self.open_path_placed(path, slot, None);
+        let r = self.open_svg_placed(path, slot);
         self.session.svg_open_scale = None;
         r
+    }
+
+    /// Open the file at `path` where a dropped SVG's `slot` is now. Tabs can still close while a
+    /// worker opens it, so the slot goes on following them until it lands.
+    pub(crate) fn open_svg_placed(&mut self, path: &str, slot: Option<DropSlot>) -> Result<Vec<String>, String> {
+        let opens = self.jobs.opens.len();
+        let at = slot.as_ref().map(|s| s.now(&self.session));
+        let warnings = self.open_path_placed(path, at, None)?;
+        if self.jobs.opens.len() > opens
+            && let Some((tab, slot)) = self.jobs.opens.last().zip(slot)
+        {
+            self.svg_open_slots.push((tab.job, slot));
+        }
+        Ok(warnings)
     }
 
     /// Read and open the file at `path` (see [`open_file`](Self::open_file)).
@@ -225,6 +240,13 @@ impl PhotocraftApp {
             return Ok(Vec::new());
         }
         let bytes = photocraft_format::read_file(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
+        // The Open SVG dialog opens only the version it measured (#8910), checked after the read
+        // here and by the worker's own open above.
+        if let Some(expected) = self.session.svg_open_source.take()
+            && !expected.matches_source(&photocraft_engine::jobs::OpenSource::Path(path.to_string()))
+        {
+            return Err(photocraft_engine::EngineError::SourceChanged { name: display_name(path) }.to_string());
+        }
         self.open_file_placed(path, &bytes, slot, order)
     }
 
@@ -324,6 +346,8 @@ impl PhotocraftApp {
             DropTarget::Tabs(slot) => Some(slot),
             DropTarget::Canvas | DropTarget::Elsewhere => None,
         };
+        // The tab right of the drop: a waiting SVG stays by it when tabs close.
+        let right = slot.and_then(|s| self.session.documents().get(s)).map(|d| d.doc.id);
         // A box still open from an earlier drop (or any Free Transform) is applied first (#4833):
         // the queue below places the next file only once no box is open, so a separate drop
         // would otherwise wait unseen for ↩. Files dropped together still go one by one.
@@ -338,7 +362,7 @@ impl PhotocraftApp {
                 }
                 continue;
             }
-            match self.open_dropped_file(&f, &name, slot) {
+            match self.open_dropped_file(&f, &name, slot, right) {
                 Ok(true) => slot = slot.map(|s| s + 1),
                 Ok(false) => {}
                 Err(e) => self.open_failed(&name, &e),
@@ -384,8 +408,8 @@ impl PhotocraftApp {
     }
 
     /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
-    /// answered). True when it took the slot.
-    fn open_dropped_file(&mut self, f: &egui::DroppedFileHandle, name: &str, slot: Option<usize>) -> Result<bool, String> {
+    /// answered). `right` is the document right of the drop. True when it took the slot.
+    fn open_dropped_file(&mut self, f: &egui::DroppedFileHandle, name: &str, slot: Option<usize>, right: Option<DocId>) -> Result<bool, String> {
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
         // The slot travels with the open through the inline document, a background tab and a
@@ -398,7 +422,8 @@ impl PhotocraftApp {
                 if self.show_if_open(&path) {
                     return Ok(false);
                 }
-                crate::svg_open_ui::ask(self, &path, slot)?;
+                let drop = slot.map(|s| DropSlot::new(&self.session, s, right));
+                crate::svg_open_ui::ask(self, &path, drop)?;
                 return Ok(slot.is_some());
             }
             self.open_path_placed(&path, slot, None)?;
