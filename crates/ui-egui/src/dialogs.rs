@@ -94,6 +94,7 @@ pub(crate) mod params {
         paragraph_text_size, raw_options_ui, rename_layers_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
+    use crate::type_tool::hyphenation_dialog;
 
     /// Judges a held OK: a refusal's label, or `Ok`.
     type OkCheck = fn(&mut PhotocraftApp, &ParamResult) -> Result<(), Label>;
@@ -192,6 +193,7 @@ pub(crate) mod params {
         },
         ParamFamily { check: Some(equalize_ui::check), cancel: Some(equalize_ui::cancel), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily { check: Some(paragraph_text_size::check), ..ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run) },
+        ParamFamily { document: Some(hyphenation_dialog::document), ..ParamFamily::new(hyphenation_dialog::owns, hyphenation_dialog::run) },
         ParamFamily {
             check: Some(crate::transform_tool::check_custom_grid),
             ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)
@@ -492,6 +494,7 @@ pub(crate) mod params {
                     // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
                     // values OK runs.
                     let params = crate::filter_dialog::command_params(&result.key, &result.fields);
+                    let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, &result.key, params);
                     // Refuse blank Define Pattern and Brush Preset names before checking the step.
                     let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
                     named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
@@ -743,6 +746,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
+    convert_profile_smart_alert::answer,
     preset_group_prompt::answer,
     layer_style::pattern_field::answer_delete,
     crate::panels::preset_browser::answer_tool_preset_delete,
@@ -862,6 +866,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     match_color_amounts::show_alert(app, ctx);
     // Shadows/Highlights' Color or Midtone typed past its range (#26567).
     shadows_highlights_dialog::show_alert(app, ctx);
+    // The Hyphenation dialog's Preview follows its values and ends with it (#29152).
+    crate::type_tool::hyphenation_dialog::follow(app);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the filter preview and the Preferences window are fed, the
@@ -1208,6 +1214,9 @@ pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
 pub(crate) mod content_credentials_prompt;
 pub mod convert_layers_prompt;
+pub(crate) mod convert_profile_smart_alert;
+#[cfg(test)]
+mod convert_profile_smart_alert_tests;
 pub(crate) mod convert_tool_presets_dialog;
 #[cfg(test)]
 mod convert_tool_presets_dialog_tests;

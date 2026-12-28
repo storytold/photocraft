@@ -108,6 +108,8 @@ pub(crate) mod status_bar;
 #[cfg(test)]
 mod status_bar_profile_lab_bitmap_tests;
 #[cfg(test)]
+mod styles_panel_none_thumbnail_tests;
+#[cfg(test)]
 mod swatches_menu_shortcut_tests;
 pub mod swatches_ui;
 pub(super) mod timeline_ui;
@@ -312,6 +314,8 @@ mod clipping_indicator_tests;
 #[cfg(test)]
 mod curves_points_mode_tests;
 
+#[cfg(test)]
+mod mask_entry_alert_tests;
 #[cfg(test)]
 mod mask_field_tooltip_tests;
 #[cfg(test)]
