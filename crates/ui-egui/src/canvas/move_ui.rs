@@ -475,7 +475,7 @@ pub(crate) fn channel_texture(app: &mut PhotocraftApp, idx: usize, output: Optio
     }
     if offset == (0, 0)
         || app.ui.transform.is_some()
-        || app.ui.view.pattern_preview
+        || crate::view_cmds::pattern_preview_on(app)
         || app.session.prefs().interface.show_bounding_box_when_dragging_layer
         || mask_target(app)
     {
@@ -862,7 +862,7 @@ impl MovePreview {
 
 /// Capture Pattern Preview when lifting a channel. Scripts can explicitly opt out.
 pub(crate) fn float_params(app: &PhotocraftApp, id: &str, params: serde_json::Value) -> serde_json::Value {
-    if id != "select.float" || !app.ui.view.pattern_preview || params.get("wrap").is_some() {
+    if id != "select.float" || !crate::view_cmds::pattern_preview_on(app) || params.get("wrap").is_some() {
         return params;
     }
     pattern_wrap(app, if params.is_null() { json!({}) } else { params })
@@ -870,7 +870,7 @@ pub(crate) fn float_params(app: &PhotocraftApp, id: &str, params: serde_json::Va
 
 /// `layer.translate` params, plus `"wrap": true` while View › Pattern Preview is on.
 pub(crate) fn pattern_wrap(app: &PhotocraftApp, mut args: serde_json::Value) -> serde_json::Value {
-    if app.ui.view.pattern_preview
+    if crate::view_cmds::pattern_preview_on(app)
         && let Some(obj) = args.as_object_mut()
     {
         obj.insert("wrap".into(), json!(true));
@@ -900,7 +900,7 @@ pub(crate) fn wrapped_selection_offset(app: &PhotocraftApp, idx: usize) -> Optio
     {
         return f.wrapped_outline.as_ref().and_then(|_| floating_offset(app));
     }
-    (app.ui.view.pattern_preview && app.session.active_index() == Some(idx) && channel_target(app).is_some() && carries_selection(app))
+    (crate::view_cmds::pattern_preview_on(app) && app.session.active_index() == Some(idx) && channel_target(app).is_some() && carries_selection(app))
         .then(|| drag_offset(app))
         .flatten()
 }
@@ -950,7 +950,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     if channel.is_some() {
         photocraft_engine::channel_transform::retry_capture(&doc).ok()?;
     }
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = app.ui.view.pattern_preview_of(Some(doc_id));
     // A toggle of Pattern Preview (or of the targeted mask) mid-drag drops the old keys; `damage` is then `None` and the
     // canvas recomposites, so preview pixels and the release share the live mode.
     if app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision && (p.floating.is_some() || p.pattern != pattern || p.aim != aim)) {
@@ -1550,7 +1550,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     app.move_gpu_preview = None;
     // Only when the canvas shows this very offset (else it recomposites everything once).
     let at = (dx as i32, dy as i32);
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = crate::view_cmds::pattern_preview_on(app);
     let drag = app.channel_drag.take();
     let preview = app.move_preview.take();
     // A snapshot drag's canvas shows the layers hidden, drawn where they were: after the move it

@@ -99,6 +99,12 @@ impl Session {
         self.admit(id, spec, params).map(|_| ())
     }
 
+    /// Menu availability and dispatch must resolve the same layer, mask or channel.
+    fn targeted_params(&self, id: &str, params: Value) -> Result<Value> {
+        let params = channel_cmds::inject_target(self, id, params);
+        if channel_transform::resolves_geometry(id) { channel_transform::command_params(self, id, &params) } else { Ok(params) }
+    }
+
     /// What `dispatch` checks once the params are valid, before a floating selection drops (so a
     /// refused command leaves it floating) and again after: a hidden layer the Edit commands and
     /// filters would change, the precondition (on a named layer for commands that take one), a job
@@ -111,13 +117,12 @@ impl Session {
         if let Some(reason) = channel_transform::refusal(self, id, params, spec.journal) {
             return Err(EngineError::Disabled(id.into(), reason.into()));
         }
-        let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
         // Before the checks of the layer's kind: showing the layer comes first (#27088).
         if let Some(why) = hidden_target::menu_refusal(self, id, params) {
             // Greyed, so automation gets `command_disabled`; the message stays the bare alert text.
             return Err(EngineError::Automation { code: crate::error::AutomationErrorCode::CommandDisabled, message: why.into() });
         }
-        let run_params = if channel_transform::resolves_geometry(id) { channel_transform::command_params(self, id, &run_params)? } else { run_params };
+        let run_params = self.targeted_params(id, commands::inject_kind(id, params.clone()))?;
         // Ahead of the colour-channel check, which would ask to rasterize a type layer for a filter that is then refused.
         if let Some(why) = solarize_lab_refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why.into()));
@@ -125,7 +130,14 @@ impl Session {
         if difference_clouds_refused(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), "not available in Lab mode".into()));
         }
+        // Likewise for the filters of RGB 32-bit documents: rasterizing a type layer cannot make them available.
+        if rgb_32_bit_filter_refused(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), "not available in 32-bit documents".into()));
+        }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), why));
+        }
+        if let Some(why) = commands::layer_style_background_refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
         // Both judge the target the command runs with, as `is_enabled_with` does (#10469).
@@ -147,6 +159,13 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
+            return Err(EngineError::Other(why.into()));
+        }
+        // Tree on a smart object likewise, so a refused call leaves a floating selection floating (#32299).
+        if id == "filter.render.tree" {
+            crate::render_cmds::smart_object_refusal(self, &run_params)?;
+        }
         // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
         if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
             crate::filters::box_blur_empty_refusal(self, &run_params)?;
@@ -167,6 +186,10 @@ impl Session {
         }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
+        }
+        // Diffuse on an empty pixel layer likewise (#29484).
+        if id == crate::filters::DIFFUSE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::filters::diffuse_empty_refusal(self, &run_params)?;
         }
         // A Levels pick in a CMYK or Lab document that cannot move its target refuses likewise (#25748).
         if id == "image.adjustments.levels" && crate::float_cmds::drops_for(self, id) {
@@ -215,6 +238,10 @@ impl Session {
         {
             return Err(EngineError::Other(reason.into()));
         }
+        // Apply Vector Mask on a layer it refuses likewise.
+        if id == "layer.vectorMask.apply" && crate::float_cmds::drops_for(self, id) {
+            crate::vector_cmds::vector_mask_apply_refusal(self, &run_params)?;
+        }
         // A style on fully locked layers likewise (#32107).
         if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
             crate::presets::styles::locked_refusal(self, &run_params)?;
@@ -227,6 +254,13 @@ impl Session {
         if id == "image.autoTone" {
             crate::edit_cmds::auto_tone_kind(self, &run_params)?;
         }
+        // Picture Frame in an area too small for it likewise (#31608).
+        if id == crate::render_cmds::PICTURE_FRAME
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::render_cmds::picture_frame_refusal(self)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
         // Trim based on Transparent pixels over a visible Background likewise (#26687).
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
@@ -238,6 +272,10 @@ impl Session {
         // Make Selection with a wrong `subpaths` list likewise (#29267).
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
+        }
+        // A `layer.translate` step name other than Free Transform likewise (#31368).
+        if id == "layer.translate" && crate::float_cmds::drops_for(self, id) {
+            crate::layer_multi_cmds::translate_step_name(params)?;
         }
         // Copy and Cut of an area that is empty once the floating piece is placed likewise (#29664).
         if crate::float_cmds::drops_for(self, id) {
@@ -285,6 +323,18 @@ impl Session {
         ["filter.sharpen.sharpenEdges", "filter.noise.reduceNoise", "filter.noise.despeckle"].iter().any(|filter| rgb_32_bit_refused(self, id, &params, filter))
     }
 
+    /// Whether Find Edges or Solarize (or Last Filter repeating one) on `params`' target is refused for an RGB 32-bit
+    /// document, which `rasterize_then_filter` asks before it rasterizes a layer for a filter that is then refused.
+    pub(crate) fn stylize_32_bit_refuses_filter(&self, id: &str, params: &Value) -> bool {
+        stylize_32_bit_refused(self, id, &channel_cmds::inject_target(self, id, params.clone()))
+    }
+
+    /// Whether a filter of [`modes_without`]'s table (or Last Filter repeating it) is refused on `params`' target in this
+    /// document, which `rasterize_then_filter` asks before it rasterizes a layer for a filter that is then refused.
+    pub(crate) fn mode_refuses_filter(&self, id: &str, params: &Value) -> bool {
+        filter_mode_refusal(self, id, params).is_some()
+    }
+
     /// Is the command currently runnable? (drives menu enablement)
     pub fn is_enabled(&self, id: &str) -> bool {
         self.is_enabled_with(id, &Value::Null)
@@ -317,15 +367,16 @@ impl Session {
         if let Some(why) = hidden_target::menu_refusal(self, id, params) {
             return Some(why.into());
         }
-        let params = channel_cmds::inject_target(self, id, params.clone());
-        let params = if channel_transform::resolves_geometry(id) {
-            match channel_transform::command_params(self, id, &params) {
-                Ok(p) => p,
-                Err(e) => return Some(e.to_string()),
-            }
-        } else {
-            params
+        let params = match self.targeted_params(id, params.clone()) {
+            Ok(p) => p,
+            Err(e) => return Some(e.to_string()),
         };
+        // A default Tree call on a smart object is refused (#32299); `newLayer: true` opts out.
+        if id == "filter.render.tree"
+            && let Ok(Some(why)) = crate::render_cmds::smart_object_refusal_reason(self, &params)
+        {
+            return Some(why.into());
+        }
         self.precondition(spec, &params).err().or_else(|| self.job_conflict(id, spec.journal))
     }
 
@@ -375,11 +426,25 @@ impl Session {
         if difference_clouds_refused(self, spec.id, params) {
             return Err("not available in Lab mode".into());
         }
+        // And the 32-bit refusals of Sharpen Edges, Reduce Noise, Despeckle, Find Edges and Solarize (Last Filter repeating
+        // one too): a type layer is not asked to be rasterized for a filter that stays refused.
+        if rgb_32_bit_filter_refused(self, spec.id, params) {
+            return Err("not available in 32-bit documents".into());
+        }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
         }
         if matches!(spec.id, "edit.transform.warp" | "layer.smartObjects.warp") {
             return warp_cmds::one_warp_target(self, spec.id, params);
+        }
+        // Resolve a named style receiver without changing the active layer; preserve Lock All on effects.
+        if commands::layer_style_rejects_background(spec.id) {
+            commands::layer_style_allowed_with(self, params)?;
+            if spec.id != "layer.layerStyle.blendingOptions" {
+                let target = commands::layer_param(self, params).map_err(|e| e.to_string())?;
+                crate::layer_style::check_not_lock_all(self, target).map_err(|e| e.to_string())?;
+            }
+            return Ok(());
         }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
@@ -387,6 +452,9 @@ impl Session {
         if !params.is_null()
             && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
         {
+            return r;
+        }
+        if let Some(r) = channel_cmds::merge_call_enabled(self, spec.id, params) {
             return r;
         }
         if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
@@ -423,6 +491,14 @@ impl Session {
         if spec.id == "image.revealAll" && params.is_object() {
             return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
+        // A loaded action's Blending Options step targets the active layer, as the format says; `activeLayer` keeps that
+        // with several layers selected, where the menu entry and other calls without `layer` are refused (#30609).
+        if spec.id == "layer.smartFilter.blendingOptions"
+            && params.get("activeLayer").and_then(Value::as_bool) == Some(true)
+            && params.get("layer").is_none_or(Value::is_null)
+        {
+            return smart_cmds::has_smart_filters(self);
+        }
         // Artboard from Group run directly (a script or a recorded action, which pass an object)
         // on a layer that is not a plain group does nothing without an error; the menu, which
         // asks without params, stays greyed (#14560).
@@ -454,32 +530,30 @@ impl Session {
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::layer_menu_cmds::has_effects(self);
         }
+        // Layer › Smart Filter naming its layer (the Layers panel, a dialog, a script) likewise (#30609).
+        if params.get("layer").is_some_and(|l| !l.is_null())
+            && let Some(check) = crate::smart_cmds::named_smart_filter_check(self, spec.id, params)
+        {
+            return check;
+        }
         // Merge Down naming its layer (a script or an action) is not refused for the state of the pair; only the menu
         // entry and a call without `layer` are (#27146).
         if spec.id == "layer.mergeDown" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::active_layer_of(self).map(|_| ());
         }
         // Align To = Canvas (#10337 / PR #10358): an explicit `to: "canvas"` aligns one layer to the
-        // canvas, so it needs only a document and one selected layer; the menu (no `to`) keeps the
-        // two-layer rule.
+        // canvas, so it needs only a document and one selected layer that is not position-locked; the
+        // menu (no `to`) keeps the two-layer rule.
         if spec.id.starts_with("layer.align.") && params.get("to").and_then(Value::as_str) == Some("canvas") {
-            let d = self.active().ok_or_else(|| "no document open".to_string())?;
-            return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
-        }
-        // A repeat uses the current target too. Keep grayscale targets and rendering
-        // of previously stored smart filters independent of the RGB restriction (#30194).
-        const DESPECKLE: &str = "filter.noise.despeckle";
-        if matches!(spec.id, DESPECKLE | "filter.lastFilter")
-            && self.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
-            && channel_cmds::gray_target(params).is_none()
-            && (spec.id == DESPECKLE || crate::filters::last_filter(self).is_some_and(|(id, _)| id == DESPECKLE))
-        {
-            return Err("not available in 32-bit documents".into());
+            return crate::layer_multi_cmds::can_align_to_canvas(self);
         }
         if let Some(why) = indexed_filter_refusal(self, spec.id, params) {
             return Err(why.into());
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
+        if let Some(why) = smart_blur_depth_refusal(self, spec.id, params) {
             return Err(why.into());
         }
         if let Some(why) = deinterlace_mode_refusal(self, spec.id, params) {
@@ -488,8 +562,8 @@ impl Session {
         if let Some(why) = filter_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
-        if sharpen_edges_refused(self, spec.id, params) || reduce_noise_refused(self, spec.id, params) {
-            return Err("not available in 32-bit documents".into());
+        if let Some(why) = wind_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
@@ -629,6 +703,9 @@ impl Session {
         };
         let Some(d) = self.active_mut() else { return Ok(None) };
         if d.doc.layer(target).is_none() {
+            if commands::layer_style_rejects_background(spec.id) {
+                return Err(EngineError::UnknownLayer { id: target, known: commands::layer_listing(&d.doc) });
+            }
             return Ok(None);
         }
         let active = d.active_layer;
@@ -910,6 +987,33 @@ fn makes_selection(params: &Value) -> bool {
     })
 }
 
+/// Limit new Smart Blur edits on layer pixels. Masks and alpha channels keep their own targets.
+fn smart_blur_depth_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    use photocraft_color::SampleType;
+    const SMART: &str = "filter.blur.smartBlur";
+    if !matches!(id, SMART | "filter.lastFilter") {
+        return None;
+    }
+    // Last Filter runs as the filter it repeats, so judge the target that filter gets (a shown filter
+    // mask is the target of Smart Blur but not of Last Filter itself).
+    let (filter, run_params) = match crate::filters::repeat_last_filter(s, id, params) {
+        Some((filter, p)) => {
+            let p = channel_cmds::inject_target(s, &filter, p);
+            (filter, p)
+        }
+        None if id == SMART => (id.to_string(), channel_cmds::inject_target(s, id, params.clone())),
+        None => return None,
+    };
+    if filter != SMART || channel_cmds::target_of(&run_params) != channel_cmds::Target::Pixels {
+        return None;
+    }
+    match s.active()?.doc.depth {
+        SampleType::U8 => None,
+        SampleType::U16 => Some("not available in 16-bit documents"),
+        SampleType::F32 => Some("not available in 32-bit documents"),
+    }
+}
+
 /// Last Filter repeats on the current target. Only RGB pixels have the measured depth restriction (#30251).
 fn sharpen_edges_refused(s: &Session, id: &str, params: &Value) -> bool {
     rgb_32_bit_refused(s, id, params, "filter.sharpen.sharpenEdges")
@@ -1010,6 +1114,8 @@ fn modes_without(filter: &str) -> (&'static [ColorMode], &'static [SampleType]) 
         "filter.other.hsbHsl" => (&[Grayscale, Cmyk, Lab], &[SampleType::F32]),
         "filter.render.lensFlare" | "filter.stylize.oilPaint" | "filter.video.ntscColors" => (&[Grayscale, Cmyk, Lab], &[]),
         "filter.stylize.extrude" => (&[Lab], &[SampleType::U16, SampleType::F32]),
+        // Tiles in RGB 16 and 32 bit (#32177).
+        "filter.stylize.tiles" => (&[], &[SampleType::U16, SampleType::F32]),
         _ => (&[], &[]),
     }
 }
@@ -1047,6 +1153,57 @@ fn solarize_lab_refusal(s: &Session, id: &str, params: &Value) -> Option<&'stati
     let repeats = || crate::filters::last_filter(s).is_some_and(|(last, _)| last == SOLARIZE);
     let pixels = || channel_cmds::target_of(&channel_cmds::inject_target(s, SOLARIZE, params.clone())) == channel_cmds::Target::Pixels;
     (lab && (id == SOLARIZE || (id == "filter.lastFilter" && repeats())) && pixels()).then_some("not available in Lab mode")
+}
+
+/// Despeckle, or a Last Filter that would repeat it, on the RGB pixels of a 32-bit document. A repeat uses the current
+/// target too. Grayscale targets and rendering of previously stored smart filters stay independent of the RGB restriction
+/// (#30194).
+fn despeckle_32_bit_refused(s: &Session, id: &str, params: &Value) -> bool {
+    const DESPECKLE: &str = "filter.noise.despeckle";
+    matches!(id, DESPECKLE | "filter.lastFilter")
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::F32)
+        && channel_cmds::gray_target(params).is_none()
+        && (id == DESPECKLE || crate::filters::last_filter(s).is_some_and(|(last, _)| last == DESPECKLE))
+}
+
+/// The filters refused on the RGB pixels of a 32-bit document, asked before the colour-channel refusal so that the reason
+/// given is the one that rasterizing cannot fix.
+fn rgb_32_bit_filter_refused(s: &Session, id: &str, params: &Value) -> bool {
+    sharpen_edges_refused(s, id, params)
+        || reduce_noise_refused(s, id, params)
+        || despeckle_32_bit_refused(s, id, params)
+        || stylize_32_bit_refused(s, id, params)
+}
+
+/// Find Edges and Solarize (or Last Filter repeating one) on the RGB pixels of a 32-bit document (#30263); Facet,
+/// Fragment and the other filters, Grayscale and a targeted gray channel are not refused.
+fn stylize_32_bit_refused(s: &Session, id: &str, params: &Value) -> bool {
+    ["filter.stylize.findEdges", "filter.stylize.solarize"].iter().any(|filter| rgb_32_bit_refused(s, id, params, filter))
+}
+
+/// Wind is not available in 16-bit or 32-bit RGB documents (#32466; Indexed Color and Bitmap are
+/// refused above). A targeted layer mask, smart filter mask, alpha channel or Quick Mask is not
+/// measured in the reference application and keeps its previous behaviour.
+fn wind_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    const WIND: &str = "filter.stylize.wind";
+    let is_wind = id == WIND || (id == "filter.lastFilter" && crate::filters::last_filter(s).is_some_and(|(last, _)| last == WIND));
+    if !is_wind {
+        return None;
+    }
+    // Last Filter runs as Wind, which takes a shown smart filter mask although Last Filter's own
+    // target does not: judge the target the run takes.
+    if channel_cmds::gray_target(&channel_cmds::inject_target(s, WIND, params.clone())).is_some() {
+        return None;
+    }
+    let doc = &s.active()?.doc;
+    if doc.mode != photocraft_color::ColorMode::Rgb {
+        return None;
+    }
+    match doc.depth {
+        photocraft_color::SampleType::U16 => Some("not available in 16-bit RGB documents"),
+        photocraft_color::SampleType::F32 => Some("not available in 32-bit RGB documents"),
+        photocraft_color::SampleType::U8 => None,
+    }
 }
 
 #[cfg(test)]

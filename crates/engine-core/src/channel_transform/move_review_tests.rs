@@ -3,6 +3,21 @@ use super::*;
 use photocraft_color::SampleType;
 
 #[test]
+fn named_channel_move_keeps_the_requested_history_step_and_target() {
+    let mut s = session(ColorMode::Rgb, SampleType::U16);
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel":"green"})).unwrap();
+    let before = surface(&s).clone();
+    s.execute("layer.translate", json!({"dx":1, "stepName":"Free Transform"})).unwrap();
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Free Transform"));
+    let after = surface(&s);
+    assert_eq!(after.sample_channel(5, 2, 1), before.sample_channel(4, 2, 1));
+    assert_eq!(after.sample_channel(5, 2, 0), before.sample_channel(5, 2, 0));
+    assert!(s.undo());
+    assert_eq!(surface(&s), &before);
+}
+
+#[test]
 fn shifted_components_survive_beyond_sparse_source_edges_at_native_depth() {
     for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
@@ -713,9 +728,15 @@ fn saved_channels_move_and_copy_feathered_native_samples_in_one_step() {
             for copy in [false, true] {
                 let mut s = session(ColorMode::Rgb, depth);
                 s.execute("channel.new", json!({"name":"Untouched","fill":"white"})).unwrap();
-                s.execute(if spot { "channel.newSpot" } else { "channel.new" }, json!({"name":"Target"})).unwrap();
+                if spot {
+                    super::tests::add_spot(&mut s, "Target");
+                } else {
+                    s.execute("channel.new", json!({"name":"Target"})).unwrap();
+                }
+                let target = s.active().unwrap().doc.channels.iter().position(|ch| ch.name == "Target").unwrap();
+                let other = 1 - target;
                 s.edit("scalar fixture", |doc, _| {
-                    let channel = &mut doc.channels[1].surface;
+                    let channel = &mut doc.channels[target].surface;
                     for (x, v) in [(2, 0.8), (3, 0.4), (4, 0.2), (5, 0.6)] {
                         channel.write_pixel(x, 2, &[v]);
                     }
@@ -741,11 +762,11 @@ fn saved_channels_move_and_copy_feathered_native_samples_in_one_step() {
                 assert_eq!(s.active().unwrap().doc.selection, preview.selection);
                 let st = s.active().unwrap();
                 assert_eq!(st.doc.layers, before.layers);
-                assert_eq!(st.doc.channels[0], before.channels[0]);
+                assert_eq!(st.doc.channels[other], before.channels[other]);
                 assert_eq!(st.channel_view, view);
                 assert_eq!(st.history.past_len(), history + 1);
-                let original = &before.channels[1].surface;
-                let result = &st.doc.channels[1].surface;
+                let original = &before.channels[target].surface;
+                let result = &st.doc.channels[target].surface;
                 let sample = |x| original.sample_channel(x, 2, 0);
                 let strength = before.selection.as_ref().unwrap().sample_channel(3, 2, 0);
                 let expected = [

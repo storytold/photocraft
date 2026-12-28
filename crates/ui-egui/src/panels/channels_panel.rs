@@ -91,12 +91,12 @@ fn eye_action(row: Row, visible: bool, gray_view: bool, layer_id: Option<u64>) -
 fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible: bool) -> RowPresentation {
     let (name, visible, selected) = match row {
         Row::Composite => (
-            channel_cmds::composite_name(context.mode).to_string(),
+            channel_cmds::duotone_channel_name(context.doc).unwrap_or(channel_cmds::composite_name(context.mode)).to_string(),
             context.view.visible_colors(context.colors) == context.colors && !context.gray_view,
             context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted,
         ),
         Row::Color(k) => (
-            channel_cmds::color_names(context.mode)[k].to_string(),
+            channel_cmds::duotone_channel_name(context.doc).unwrap_or(channel_cmds::color_names(context.mode)[k]).to_string(),
             context.view.color_visible(k) && !context.gray_view,
             (context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted)
                 || context.view.color_selection(context.colors).is_some_and(|c| c.contains(k)),
@@ -658,7 +658,7 @@ pub(super) fn shown_panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 }
 
 /// The state of each command of the set: the framework's rule over the rows, with engine
-/// preconditions for New Channel… and Merge Channels….
+/// preconditions for New Channel…, New Spot Channel…, Merge Spot Channel and Merge Channels….
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let merge = crate::menus::is_enabled(app, "channel.merge");
     let rows = rows(app);
@@ -672,6 +672,8 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         .map(|(command, state)| {
             let state = match command {
                 ChannelsCommands::NewChannel => CommandState::new().enabled(app.session.is_enabled(crate::channel_options_ui::NEW_CHANNEL)),
+                ChannelsCommands::NewSpotChannel => CommandState::new().enabled(app.session.is_enabled(crate::channel_options_ui::NEW_SPOT)),
+                ChannelsCommands::MergeSpot if !app.session.is_enabled("channel.mergeSpot") => CommandState::new().enabled(false),
                 ChannelsCommands::MergeChannels => CommandState::new().enabled(merge),
                 ChannelsCommands::Duplicate if composite_of_several || several_targeted => CommandState::new().enabled(false),
                 _ => state,

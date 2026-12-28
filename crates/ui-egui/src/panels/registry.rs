@@ -178,6 +178,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     PanelEntry {
         rows: crate::type_tool::paragraph_menu_ui::panel_rows,
         states: crate::type_tool::paragraph_menu_ui::source_states,
+        run: crate::type_tool::hyphenation_dialog::run_fired,
         closing_rows_only: true,
         ..panel(
             "paragraph",
@@ -225,7 +226,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::comps_ui::run_fired,
         ..panel("layerComps", || tl!("Layer Comps").to_string(), "copy", LEAST, super::comps_ui::panel)
     },
-    panel(NOTES, || tl!("Notes").to_string(), "square_plus", LEAST, |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
+    panel(NOTES, || tl!("Notes").to_string(), "note", LEAST, |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
     PanelEntry {
         heights: Some(LAYERS_HEIGHTS),
         rows: super::layers_panel_ui::panel_rows,
@@ -399,7 +400,10 @@ pub(crate) fn permissions(panel: &str) -> Permissions {
     match panel {
         CANVAS => Permissions::PROTECTED.accepts_splits(true),
         TOOLBAR => Permissions::ALL.collapses(false).shares_column(false).docks_outside_columns(false),
-        _ => Permissions::ALL,
+        // Dropped at the left or right edge of the documents, a panel gets a dock column with a collapse bar, unless a
+        // split stands between the documents and the dock (one saved by an earlier version, or made by a `left` or
+        // `right` zone beside the documents).
+        _ => Permissions::ALL.side_edge_columns(true),
     }
 }
 

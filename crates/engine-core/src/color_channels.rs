@@ -62,8 +62,14 @@ pub(crate) fn clip_colors(s: &Session, p: &Value) -> Result<Option<ColorChannels
 /// components, whatever the ink count), so an index is checked against the ink count; elsewhere it is
 /// [`target`].
 pub fn stroke_target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
+    if s.active().is_some_and(|st| st.doc.depth == SampleType::U8) { ink_target(s, p) } else { target(s, p) }
+}
+
+/// The colour target of Auto Tone and Auto Contrast, which edit the ink planes themselves: in a Multichannel
+/// document whose image is only its inks, the components are the inks at every depth; elsewhere it is [`target`].
+pub(crate) fn ink_target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
     let Some(st) = s.active() else { return target(s, p) };
-    if !(st.doc.mode == ColorMode::Multichannel && st.doc.depth == SampleType::U8 && st.doc.is_multichannel_inks_only()) {
+    if !st.doc.is_multichannel_inks_only() {
         return target(s, p);
     }
     let count = crate::multichannel_cmds::ink_names(&st.doc).len();
@@ -78,7 +84,12 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
     }
     // Again on a Copy accepts no target parameter; its operation follows the panel.
     let effective = if id == "edit.transform.againCopy" { &Value::Null } else { p };
-    let colors = match if matches!(id, "paint.stroke" | "paint.pencil") { stroke_target(s, effective) } else { target(s, effective) } {
+    let named = match id {
+        "paint.stroke" | "paint.pencil" => stroke_target(s, effective),
+        "image.autoTone" | "image.autoContrast" => ink_target(s, effective),
+        _ => target(s, effective),
+    };
+    let colors = match named {
         Ok(Some(c)) => c,
         Ok(None) => return None,
         Err(e) => return Some(e.to_string()),

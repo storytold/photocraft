@@ -24,6 +24,21 @@ pub(super) fn session(mode: ColorMode, depth: SampleType) -> Session {
     s
 }
 
+pub(super) fn add_spot(s: &mut Session, name: &str) {
+    if s.active().unwrap().doc.depth != SampleType::F32 {
+        s.execute("channel.newSpot", json!({"name":name})).unwrap();
+        return;
+    }
+    // New Spot Channel is disabled at 32 bits (#32128). Exercise an existing spot in a loaded document.
+    s.edit("Existing spot", |doc, _| {
+        let mut ink = photocraft_doc::AlphaChannel::new(name, Surface::new(PixelFormat::new(ColorMode::Grayscale, doc.depth, false)));
+        ink.spot = Some((Color::BLACK, 0.0));
+        doc.channels.insert(0, ink);
+        Ok(())
+    })
+    .unwrap();
+}
+
 pub(super) fn surface(s: &Session) -> &Surface {
     let st = s.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap()
@@ -869,7 +884,7 @@ fn saved_alpha_spot_and_quick_mask_transform_without_touching_layer_pixels() {
             for kind in 0..4 {
                 for warp in [false, true] {
                     let mut s = session(ColorMode::Rgb, depth);
-                    s.execute("channel.newSpot", json!({"name":"Ink"})).unwrap();
+                    add_spot(&mut s, "Ink");
                     if target == "quickMask" {
                         s.execute("channel.target.composite", json!({})).unwrap();
                         s.execute("select.editInQuickMaskMode", json!({"on":true})).unwrap();

@@ -4,7 +4,7 @@ use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
 use craft::imaging::ui::transform_preview::PreviewTextures;
 
-use super::begin::{fold_made, moves_group, moving_layers, rect_to_quad_affine, take_back_made};
+use super::begin::{fold_made, moving_layers, rect_to_quad_affine, take_back_made, warp_refusal};
 use super::preview::Preparation;
 use super::{
     Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, json,
@@ -1147,7 +1147,9 @@ pub(crate) fn greys_layer_menu(app: &PhotocraftApp, id: &str) -> bool {
         let shell = crate::menus::UI_COMMANDS.iter().map(|&(id, _, path, _)| (path, id));
         let engine = photocraft_engine::command_specs().iter().map(|c| (c.menu, c.id));
         let rows = catalog.chain(shell).chain(engine).filter(|(path, _)| path.first() == Some(&"Layer")).map(|(_, id)| id);
-        rows.flat_map(|id| std::iter::once(id).chain(photocraft_engine::stamp_cmds::alt_variant(id))).collect()
+        // Show All Effects has no row of its own: `menu_rows` swaps it in for Hide All Effects.
+        let swapped = std::iter::once("layer.layerStyle.showAllEffects");
+        rows.flat_map(|id| std::iter::once(id).chain(photocraft_engine::stamp_cmds::alt_variant(id))).chain(swapped).collect()
     });
     app.ui.transform.is_some() && LAYER_MENU.contains(id)
 }
@@ -1159,8 +1161,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(false);
     }
     let t = app.ui.transform.as_ref()?;
-    // One box over several layers doesn't warp (#6501), nor one over a group (#16731), and not
-    // while its commit runs either.
+    // One box over several layers doesn't warp (#6501), nor one over a group (#16731) or a layer linked to the
+    // Background (#28320), and not while its commit runs either.
     if matches!(
         id,
         "edit.transform.warp"
@@ -1170,7 +1172,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
             | "edit.transform.splitWarpVertically"
             | "edit.transform.removeWarpSplit"
             | "edit.transform.convertWarpAnchorPoint"
-    ) && (!t.layers.is_empty() || moves_group(app, t))
+    ) && warp_refusal(app).is_some()
     {
         return Some(false);
     }

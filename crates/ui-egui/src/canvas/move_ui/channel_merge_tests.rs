@@ -1172,6 +1172,7 @@ fn saved_channels_preview_and_commit_cmd_drag_and_copy_without_touching_layers()
                     app.run("channel.new", json!({"name":"Target","fill":"selection"})).unwrap();
                 }
                 app.run("channel.target", json!({"channel":"Target"})).unwrap();
+                let target = app.session.active().unwrap().doc.channels.iter().position(|ch| ch.name == "Target").unwrap();
                 app.ui.tool = tool;
                 let cmd = tool != Tool::Move;
                 let mods = egui::Modifiers { alt: copy, command: cmd, mac_cmd: cmd, ..Default::default() };
@@ -1183,8 +1184,8 @@ fn saved_channels_preview_and_commit_cmd_drag_and_copy_without_touching_layers()
                 crate::canvas::tool_event(&mut app, ToolEvent::Move { x: 35.0, y: 16.0, pressure: 1.0 }, egui::Modifiers::NONE);
                 let shown = super::super::display_doc(&mut app, 0).expect("the channel's live preview").0;
                 assert_eq!(shown.layers, before.layers);
-                assert_eq!(shown.channels[0], before.channels[0]);
-                let sample = |d: &Document, x| d.channels[1].surface.sample_channel(x, 16, 0);
+                assert_eq!(shown.channels[1 - target], before.channels[1 - target]);
+                let sample = |d: &Document, x| d.channels[target].surface.sample_channel(x, 16, 0);
                 assert_eq!(sample(&shown, 16), if copy { 1.0 } else { 0.0 });
                 assert_eq!(sample(&shown, 35), 1.0);
                 assert!(std::sync::Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
@@ -1316,6 +1317,24 @@ fn selection_brush_tint_wraps_with_a_floating_channel_before_drop() {
     let shown = coverage.into_owned();
     app.run("select.drop", json!({})).unwrap();
     assert_eq!(app.session.active().unwrap().doc.selection.as_ref(), Some(&shown));
+}
+
+#[test]
+fn a_channel_lift_uses_the_active_documents_pattern_preview_before_the_next_frame() {
+    let (mut app, layer) = selected_pixels(16);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "view.patternPreview", json!({})).unwrap();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "view.patternPreview", json!({})).unwrap();
+    app.session.set_active(0);
+    app.run("select.float", json!({"target":{"color":0},"copy":true,"dx":-10})).unwrap();
+    let shown = display_doc(&mut app, 0).unwrap().0;
+    assert_eq!(shown.layer(layer).unwrap().surface().unwrap().sample_channel(62, 12, 0), 1.);
+    assert_eq!(shown.selection.as_ref().unwrap().sample_channel(62, 12, 0), 1.);
+    app.run("select.drop", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.layers, shown.layers);
+    assert_eq!(st.doc.selection, shown.selection);
 }
 
 #[test]

@@ -424,7 +424,12 @@ pub fn filter_needs(app: &PhotocraftApp, id: &str) -> Option<(photocraft_doc::La
     // counts: with the layer's mask targeted in the Layers panel the filter edits the mask, and
     // rasterizing the text would be for nothing (#10469).
     let reason = app.session.disabled_reason_with(id, &app.with_mask_target(id, Value::Null))?;
-    (reason.contains("active layer is a Type layer") && reason.contains("pixel layer")).then(|| (layer, reason.starts_with("filters need a pixel layer")))
+    is_type_layer_reason(&reason).then(|| (layer, reason.starts_with("filters need a pixel layer")))
+}
+
+/// Whether the engine's `reason` for greying a filter is only that the active layer is a type layer (see [`filter_needs`]).
+fn is_type_layer_reason(reason: &str) -> bool {
+    reason.contains("active layer is a Type layer") && reason.contains("pixel layer")
 }
 
 /// A filter chosen on a type layer: open the prompt instead and return its answer to the caller. Last Filter asks
@@ -712,6 +717,13 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
     }
     if filter == PUPPET {
         return rasterize_then_pin_warp(app, ctx, params, layer);
+    }
+    // The document can change while the question is open (a control client switching its bit depth or mode): the filter
+    // must still be refused for nothing but the type layer, or the layer would be changed for a filter that then fails.
+    if let Some(reason) = app.session.disabled_reason_with(filter, &app.with_mask_target(filter, Value::Null))
+        && !is_type_layer_reason(&reason)
+    {
+        return Err(reason);
     }
     let command = if smart { "layer.smartObjects.convertToSmartObject" } else { Kind::Type.command() };
     let converted = app.run(command, json!({ "layer": layer }))?;

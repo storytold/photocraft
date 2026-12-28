@@ -401,7 +401,7 @@ fn warp_gray_in(s: &Surface, h: &Homography, interp: Interp, canvas: Option<Rect
     // Certify the actual bilinear output of an integral move of a proven rectangle.
     let preserve_proof = interp == Interp::Bilinear
         && matches!(h.0, [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] if dx.fract() == 0.0 && dy.fract() == 0.0)
-        && s.known_solid_selection().is_some()
+        && s.readable_solid_selection().is_some()
         && default == 0.0;
     // Clear the old content region, then composite the warped content over it. These are written as
     // two sparse regions rather than one dense `src ∪ warped` block: a transform that moves the
@@ -1002,7 +1002,7 @@ fn check_layer_budget(lift: Option<Lift<'_>>, l: &Layer, h: &Homography, redraw:
         if let Some(m) = &l.mask
             && m.linked
         {
-            // With a selection only its region of the mask moves (`warp_gray_selected`).
+            // With a selection only its region of the mask moves (`warp_gray_selected_with`).
             let src = match lift.filter(|_| !moves_whole(l)) {
                 Some(lift) => lift.sel.content_bounds(),
                 None => m.surface.content_bounds(),

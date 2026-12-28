@@ -105,6 +105,9 @@ impl PhotocraftApp {
         if gate.is_some() {
             self.session.authorize = gate;
         }
+        // Undoing a note deletion selects the restored note (#31274).
+        crate::tools::analysis::retire_closed_note_records(self);
+        let notes_before = crate::tools::analysis::note_count(self);
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
@@ -134,6 +137,9 @@ impl PhotocraftApp {
         }
         if let Some(color) = extension.filter(|_| result.is_ok()) {
             crate::sizing::note_canvas_extension(self, color);
+        }
+        if result.is_ok() {
+            crate::tools::analysis::reselect_restored_note(self, notes_before);
         }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
@@ -165,32 +171,49 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, label);
         }
+        self.report_reply(id, &result);
+        result
+    }
+
+    /// Reports what a successful reply to `id` says: the warnings of an export or a Smart Object command, and the
+    /// result of a batch.
+    fn report_reply(&mut self, id: &str, result: &EngineResult<Value>) {
         if id == "file.export.colorLookupTables"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Exported the lookup table"));
         }
         if id == "layer.smartObjects.embedAllLinked"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
         }
         if matches!(id, "layer.smartObjects.updateModifiedContent" | "layer.smartObjects.updateAllModifiedContent")
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Updated the Smart Object contents"));
         }
+        // SVG contents become layers here, and some of their shapes only pixels.
+        if id == "layer.smartObjects.editContents"
+            && let Ok(reply) = result
+        {
+            notices::io_result_warnings(self, reply, tl!("Edit Contents"));
+        }
+        if id == "layer.smartObjects.convertToLayers"
+            && let Ok(reply) = result
+        {
+            notices::io_result_warnings(self, reply, tl!("Convert to Layers"));
+        }
         if id == "layer.smartObjects.saveContents"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
         }
         if id == "file.automate.batch"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             crate::dialogs::batch_result(self, reply);
         }
-        result
     }
 
     /// What a warning in the reply to `id` is about: the adjustment the command makes, or the kind of the layer
@@ -301,7 +324,7 @@ impl PhotocraftApp {
         )
     }
 
-    /// Another brush tip is current, so the Tool Presets row no longer names the brush.
+    /// The selected Tool Presets row no longer names the brush (another tip is current), or its preset is gone.
     fn clear_tool_preset_highlight(&mut self) {
         self.ui.presets_ui.selected.remove("toolPresets");
         craft::ui::runtime::access::announce(self.ctx(), tl!("Tool preset selection cleared."), craft::ui::runtime::access::Politeness::Polite);
@@ -340,6 +363,10 @@ impl PhotocraftApp {
             let tools = &self.session.tools;
             (tools.brush.tip.revision(), tools.current_preset.clone(), tools.current_preset_occurrence)
         });
+        // A rename keeps its preset: its caller moves the selection to the new name. That is the panel's own rename
+        // and the Preset Manager's.
+        let renames = matches!(id, "tool.presets.edit" | "edit.presets.presetManager") && params.get("action").and_then(Value::as_str) == Some("rename");
+        let may_remove_tool_preset = !renames && crate::preset_panels::tool_presets::selected_exists(self);
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         // Package names its folder in the interface language (#13098). The name is made for the
@@ -379,6 +406,11 @@ impl PhotocraftApp {
             if picked_another || tools.brush.tip.revision() != tip {
                 self.clear_tool_preset_highlight();
             }
+        }
+        // Only a selection still there with its preset gone counts: a tool switch inside the command (a pick of a
+        // preset of another tool) drops the selection itself, and the pick stores the new one after the command.
+        if may_remove_tool_preset && r.is_ok() && crate::preset_panels::tool_presets::selected_is_missing(self) {
+            self.clear_tool_preset_highlight();
         }
         if id == "tools.swapColors" && r.is_ok() {
             crate::tool_memory::colors_swapped(self);
@@ -870,8 +902,10 @@ impl PhotocraftApp {
         {
             self.reveal_selection_edges();
         }
-        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is still shown.
         if let Ok(result) = result {
+            self.target_added_filter_mask(id, result);
+            // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is
+            // still shown.
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
@@ -1131,6 +1165,9 @@ impl PhotocraftApp {
         vector_ui::cancel_stale(self);
         // Object Selection's analysis put aside by an Adjustment Brush hover goes with its document (#17619).
         crate::object_finder::drop_stale_kept(self);
+        // Before anything draws, each document has its own Snap To targets and Pattern Preview, also one reopened under a
+        // closed one's id (#19610, #32397).
+        crate::view_cmds::sync_snap_to(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
         // Tracked sources identify open instances even when close/reopen preserves the document ID.
         let documents = self.session.documents();
@@ -1292,9 +1329,11 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
+    use photocraft_engine::filters::DIFFUSE_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
+    use photocraft_engine::render_cmds::PICTURE_FRAME_TOO_SMALL;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     use photocraft_engine::type_extra_cmds::{WARP_TEXT_LOCKED, WARP_TEXT_ONE_LOCKED};
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1311,6 +1350,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
+        DIFFUSE_EMPTY,
         BOX_BLUR_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
@@ -1325,6 +1365,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         WARP_TEXT_ONE_LOCKED,
         EMPTY_AREA_COPY,
         EMPTY_AREA_CUT,
+        PICTURE_FRAME_TOO_SMALL,
     ]
     .into_iter()
     .find_map(|reason| {
