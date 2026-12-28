@@ -461,7 +461,7 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
     // A smart object's Reset Transform button is greyed where its command is (Lock All, several layers selected).
     key.feed_hash(&reset_transform_enabled(app, layer));
-    key.feed_hash(&smart_position_locked(layer));
+    key.feed_hash(&(smart_position_locked(layer), shape_hidden(layer)));
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
@@ -495,6 +495,17 @@ fn reset_transform_enabled(app: &PhotocraftApp, layer: &Layer) -> Option<bool> {
 /// reference application greys them, instead of looking usable while the command refuses what is typed (#31375).
 fn smart_position_locked(layer: &Layer) -> bool {
     matches!(layer.content, LayerContent::Smart(_)) && (layer.locks.all || layer.locks.position)
+}
+
+/// Whether a live shape's Position or All lock leaves its Transform, Appearance and shape fields out of Properties, as
+/// the reference application does (#31449). Only the layer's own locks count: a lock from a group keeps today's page.
+fn shape_position_locked(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Shape(_)) && (layer.locks.all || layer.locks.position)
+}
+
+/// Whether a hidden live shape's Transform fields are greyed (#31449).
+fn shape_hidden(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Shape(_)) && !layer.visible
 }
 
 /// The Transform section's props: its key and what it reads, which the key stands for.
@@ -541,7 +552,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let mut unlinked = false;
     let boxed = app.ui.transform.is_some();
     let entries = field_unit_entries(boxed);
-    let greyed = (boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)))) || smart_position_locked(layer);
+    let greyed = (boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)))) || smart_position_locked(layer) || shape_hidden(layer);
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
@@ -730,7 +741,12 @@ pub(crate) fn changed_box_key(app: &PhotocraftApp) -> Option<[u64; 4]> {
 /// already shown, in place of the layer's. `several`: the box of several selected layers together, which the Transform
 /// section shows in place of the active layer's own (#17862).
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
-    if !components && let Some(s) = layer.surface() {
+    // A live shape that Lock All or Lock Position holds shows no Transform (#31449).
+    let left_out = !components && shape_position_locked(layer);
+    if !components
+        && !left_out
+        && let Some(s) = layer.surface()
+    {
         let changed = || changed_type_box(app, layer).map(|bb| (bb, true)).or_else(|| changed_pixel_box(app, layer).map(|bb| (bb, false)));
         match several.map(|bb| (bb, false)).or_else(changed) {
             Some((bb, type_box)) => transform_section(app, ui, layer, bb, type_box),
@@ -757,7 +773,9 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             }
         }
         LayerContent::Shape(_) => {
-            crate::vector_ui::shape_properties(app, ui, layer.id);
+            if !left_out {
+                crate::vector_ui::shape_properties(app, ui, layer.id);
+            }
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
         LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.interpolation, sm.sampling()),

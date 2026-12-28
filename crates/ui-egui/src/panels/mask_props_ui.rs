@@ -81,9 +81,16 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
     let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
     let layer_id = layer.id.0;
     let mut edits: Vec<Value> = Vec::new();
+    // A live shape under Lock All greys its path's Density and Feather, as the reference does (#31449).
+    let shape_locked = section.key == "shape-mask" && layer.locks.all;
     with_env(
         ui,
-        |set| set.id_salt = Some(egui::Id::unique((document, layer.id, section.key))),
+        |set| {
+            set.id_salt = Some(egui::Id::unique((document, layer.id, section.key)));
+            if shape_locked {
+                set.enabled = Some(false);
+            }
+        },
         |ui| {
             Section::new(section.title).show(ui, |ui, _| {
                 // Feather's track is curved like Photoshop's, so a few px can be dragged to (#6545).
