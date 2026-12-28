@@ -258,6 +258,16 @@ pub(crate) fn frame_convert_row(app: &PhotocraftApp, layer: Option<photocraft_do
     frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key)
 }
 
+/// Frame from Layers' `width` or `height` row (#30562): the Convert to Frame row, so it takes 4 to 32000 px and reads `in`,
+/// `cm` and `%` (of the layers' own bounds) at the document's resolution.
+pub(crate) fn frame_from_layers_row(app: &PhotocraftApp, key: &str) -> Option<craft::ui::patterns::form_dialogs::Param> {
+    use craft::ui::runtime::env::Env;
+    let ppi = app.session.active().map_or(72.0, |st| document_ppi(&st.doc));
+    let extent = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, &Value::Null)
+        .map_or((1.0, 1.0), |(_, bounds)| (f64::from(bounds.width()), f64::from(bounds.height())));
+    frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key)
+}
+
 /// The frame is a whole number of pixels, as in the reference: a size typed in another unit (`3 cm` at 72 ppi is
 /// 85.04 px) or with a fraction (`10.6`) rounds to the nearest pixel (#18316).
 fn whole_frame_size(fields: &mut craft::ui::patterns::form_dialogs::DialogFields) {
@@ -381,6 +391,10 @@ fn frame_from_layers_dialog(app: &mut PhotocraftApp, id: &str, params: &Value) -
 #[cfg(test)]
 #[path = "invoke/frame_dialog_range_tests.rs"]
 mod frame_dialog_range_tests;
+
+#[cfg(test)]
+#[path = "invoke/frame_from_layers_size_tests.rs"]
+mod frame_from_layers_size_tests;
 
 /// [`invoke`] without the unsaved-changes prompt, for once the user has already answered it.
 fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {

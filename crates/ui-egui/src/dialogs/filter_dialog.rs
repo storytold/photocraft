@@ -738,9 +738,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             {
                 return row;
             }
-            // Frame from Layers uses plain pixel fields without sliders (#17323).
-            if command == "layer.new.frameFromLayers" && matches!(p.key.as_str(), "width" | "height") {
-                p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
+            // Frame from Layers' Width and Height are Convert to Frame's fields: 4 to 32000 px, reading `in`, `cm` and
+            // `%` of the layers' bounds (#17323, #30562).
+            if command == "layer.new.frameFromLayers"
+                && matches!(p.key.as_str(), "width" | "height")
+                && let Some(row) = crate::menus::frame_from_layers_row(app, &p.key)
+            {
+                return row;
             }
             // The naming form opens ready to replace its fixed UI suggestion. Scripting
             // defaults and name validation remain the engine's existing behavior.
@@ -2825,7 +2829,7 @@ pub(crate) fn with_exr_parts_source(app: &PhotocraftApp, command: &str, mut para
 
 /// Frame from Layers' dialog opens at the layers' bounds. A size left there is not sent, so a recorded step fits the
 /// layers it plays on and saves to .atn, which doesn't record the size (#21724).
-fn without_unchanged_frame_size(app: &PhotocraftApp, command: &str, mut params: Value) -> Value {
+pub(crate) fn without_unchanged_frame_size(app: &PhotocraftApp, command: &str, mut params: Value) -> Value {
     if command != "layer.new.frameFromLayers" {
         return params;
     }
