@@ -1952,12 +1952,14 @@ impl Session {
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
         self.sync_mask_overlays();
-        // A refused Exact conversion, Fill or Levels preset load must also undo its automatic
+        // A refused Exact conversion, Fill, Levels preset load or Levels Auto must also undo its automatic
         // floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large to
-        // render, memory, a damaged preset file) say the document was not changed.
+        // render, memory, a damaged preset file, an unknown algorithm or a canvas too large to analyse) say the
+        // document was not changed.
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || id == "edit.fill"
             || id == "levels.presets.load"
+            || id == "levels.auto"
         {
             self.active.and_then(|index| {
                 self.docs

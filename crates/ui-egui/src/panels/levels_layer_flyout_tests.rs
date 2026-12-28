@@ -148,6 +148,16 @@ fn the_levels_rows_follow_the_settings_view_and_auto_options_the_rgb_mode() {
     app.ui.mask_target = false;
     assert_eq!(state(&app, LEVELS_AUTO_OPTIONS), label("Auto Options…", true), "RGB: Auto Options is available");
 
+    // A Levels layer of an RGB document can hold ink (CMYK) channels: Auto measures red, green and blue, so it is
+    // greyed and refused for such a layer, which keeps its settings.
+    app.run("layer.setAdjustment", json!({"layer": levels.0, "cyan": {"gamma": 1.5}})).unwrap();
+    assert_eq!(state(&app, LEVELS_AUTO_OPTIONS), label("Auto Options…", false), "CMYK channels in an RGB document: Auto Options is greyed");
+    let (before, steps) = (channels(&app, levels), history(&app));
+    assert!(app.run("levels.auto", json!({"layer": levels.0})).is_err(), "Auto is refused for a layer with ink channels");
+    assert_eq!((channels(&app, levels), history(&app)), (before, steps), "the refused Auto changes nothing");
+    app.run("layer.setAdjustment", json!({"layer": levels.0, "red": {"gamma": 1.5}})).unwrap();
+    assert_eq!(state(&app, LEVELS_AUTO_OPTIONS), label("Auto Options…", true), "RGB channels again: Auto Options is available");
+
     let mut lab = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     lab.run("file.new", json!({"width": 16, "height": 16, "mode": "lab"})).unwrap();
     lab.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
@@ -274,6 +284,22 @@ fn a_preset_that_names_one_setting_loads_with_the_rest_at_their_defaults() {
         assert_eq!(*untouched, LevelsChannel::default(), "nothing of the layer's earlier settings is left");
     }
     assert_eq!(green.gamma, 2.0, "the named setting is read");
+}
+
+/// A hand-written preset without a name, handed over as bytes (the browser's way), is reported under the file's name
+/// instead of a blank.
+#[test]
+fn a_nameless_preset_is_reported_under_its_file_name() {
+    let files = Arc::new(ScriptedFiles::held());
+    let (mut app, levels) = app_with(Some(files.clone()));
+    let file = serde_json::to_vec(&json!({"photoCraftLevelsPreset": 1, "space": "rgb", "levels": {"gamma": 1.25}})).unwrap();
+    fire(&mut app, LEVELS_LOAD_PRESET);
+    files.answer(Picked::Contents(vec![("Plain.plvl".into(), file)])).unwrap();
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.status.contains("Plain"), "the status names the preset: {}", app.ui.status);
+    assert!(!app.ui.status.contains("preset  from"), "no blank name: {}", app.ui.status);
+    assert!(channels(&app, levels).0.gamma > 1.2, "the preset is loaded");
 }
 
 /// The dialog belongs to the Levels layer whose menu opened it: OK corrects that layer even when another Levels layer

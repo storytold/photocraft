@@ -84,12 +84,27 @@ pub fn on_levels_layer(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// [`on_levels_layer`] in a document whose channels [`AUTO`] can measure.
+/// Whether [`AUTO`] can work on the Levels layer `adj` of a document of `mode`: it measures the red, green and blue
+/// channels, so both the document and the layer's own tone space (which the channel keys set, whatever the mode is)
+/// must be RGB.
+pub fn auto_possible(mode: ColorMode, adj: &Adjustment) -> std::result::Result<(), String> {
+    if mode != ColorMode::Rgb {
+        return Err("Auto Options needs an RGB document".into());
+    }
+    match adj {
+        Adjustment::Levels { space: ToneSpace::Rgb, .. } => Ok(()),
+        _ => Err("Auto Options needs a Levels layer with RGB channels".into()),
+    }
+}
+
+/// [`on_levels_layer`] for a layer and document [`auto_possible`] accepts.
 fn auto_enabled(s: &Session) -> std::result::Result<(), String> {
     on_levels_layer(s)?;
-    match s.active().map(|st| st.doc.mode) {
-        Some(ColorMode::Rgb) => Ok(()),
-        _ => Err("Auto Options needs an RGB document".into()),
+    let st = s.active().ok_or("no document is open")?;
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("select a Levels adjustment layer")?;
+    match &layer.content {
+        LayerContent::Adjustment(adj) => auto_possible(st.doc.mode, adj),
+        _ => Err("select a Levels adjustment layer".into()),
     }
 }
 
@@ -227,9 +242,7 @@ fn auto(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| bad(AUTO, format!("`algorithm` must be one of {}", ALGORITHMS.join(", "))))?,
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    if st.doc.mode != ColorMode::Rgb {
-        return Err(bad(AUTO, "Auto Options needs an RGB document"));
-    }
+    auto_possible(st.doc.mode, adj).map_err(|message| bad(AUTO, message))?;
     let area = st.doc.bounds();
     if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
         return Err(bad(AUTO, "the canvas is too large to analyse"));
@@ -302,7 +315,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Auto Color Correction Options",
             menu: &[],
             shortcut: None,
-            params: r##"{"algorithm":"monochromatic|perChannel"="monochromatic","layer":id? (a Levels adjustment layer; default: the active layer)} → {layer, algorithm, levels} (Properties panel menu › Auto Options…: sets the layer's inputs from the image below it, 0.1 % clipped at each end; monochromatic moves every channel alike, perChannel each channel by its own histogram; RGB documents only)"##,
+            params: r##"{"algorithm":"monochromatic|perChannel"="monochromatic","layer":id? (a Levels adjustment layer; default: the active layer)} → {layer, algorithm, levels} (Properties panel menu › Auto Options…: sets the layer's inputs from the image below it, 0.1 % clipped at each end; monochromatic moves every channel alike, perChannel each channel by its own histogram; RGB documents and Levels layers with RGB channels only)"##,
             enabled: auto_enabled,
             run: auto,
             journal: true,

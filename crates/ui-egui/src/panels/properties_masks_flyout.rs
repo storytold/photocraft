@@ -7,7 +7,7 @@ use craft::layers::ui::panel::{LayersEvent, MenuTarget};
 use craft::layers::ui::tree::{LayerPart, LayerRowKey};
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
-use photocraft_doc::{Adjustment, ColorMode, LayerContent, LayerId};
+use photocraft_doc::{Adjustment, LayerContent, LayerId};
 use photocraft_engine::presets::levels as levels_cmds;
 use serde_json::json;
 
@@ -54,7 +54,7 @@ struct LevelsFacts {
     layer: LayerId,
     /// Every channel is at input 0 / 1.00 / 255 and output 0 / 255: nothing to reset.
     at_defaults: bool,
-    /// `levels.auto` can measure the document (RGB).
+    /// `levels.auto` can measure the document and the layer (RGB document, RGB channels).
     auto: bool,
 }
 
@@ -67,7 +67,7 @@ fn levels_layer(app: &PhotocraftApp) -> Option<LevelsFacts> {
     }
     let LayerContent::Adjustment(adj @ Adjustment::Levels { .. }) = &layer.content else { return None };
     let at_defaults = photocraft_engine::adjust_params::default_for("levels", state.doc.mode).is_ok_and(|defaults| defaults == *adj);
-    Some(LevelsFacts { layer: layer.id, at_defaults, auto: state.doc.mode == ColorMode::Rgb })
+    Some(LevelsFacts { layer: layer.id, at_defaults, auto: levels_cmds::auto_possible(state.doc.mode, adj).is_ok() })
 }
 
 /// Each Levels row's command with its label and state. Auto-Select Parameter, Delete Current Preset and Show

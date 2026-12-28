@@ -124,9 +124,12 @@ pub(crate) fn load_levels_preset(app: &mut PhotocraftApp, layer: photocraft_doc:
             Ok(loaded)
         })?;
         app.ui.status_error = false;
+        // A preset without a name, loaded from bytes (the browser), has no file stem from the engine: use the picked
+        // file's, else the default name Save gives.
+        let stem = std::path::Path::new(&name).file_stem().map(|stem| stem.to_string_lossy().trim().to_string()).filter(|stem| !stem.is_empty());
+        let preset = loaded["name"].as_str().filter(|preset| !preset.is_empty()).map(str::to_owned).or(stem).unwrap_or_else(|| "Levels".to_owned());
         let template = "Loaded Levels preset {name} from {file}";
-        app.ui.status =
-            crate::i18n::fmt(tl!(template), &[("name", loaded["name"].as_str().unwrap_or_default()), ("file", &crate::file_open::display_name(&name))]);
+        app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &preset), ("file", &crate::file_open::display_name(&name))]);
         Ok(loaded)
     })
 }
