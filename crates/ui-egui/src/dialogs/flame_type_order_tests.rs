@@ -68,7 +68,10 @@ fn pixel_hash(app: &PhotocraftApp) -> u64 {
 
 /// Every value keeps drawing its own type: the primitives and the pixels of each, measured before
 /// the reorder, stay the same after it. The pixel hashes were measured again after the flame
-/// strength change (strand coverage build-up), which alters the pixels of every type.
+/// strength change (strand coverage build-up), which alters the pixels of every type. Along Path
+/// and Path Directions were measured again after #30290 swapped their directions: Path Directions
+/// now rises from the path as Along Path did, and Along Path follows the path, which on this small
+/// canvas is one flame over the whole default path, the same pixels as One Flame Along Path.
 #[test]
 fn every_value_still_draws_its_own_type() {
     let mut got = Vec::new();
@@ -83,9 +86,9 @@ fn every_value_still_draws_its_own_type() {
 
 const WANT: [(&str, u64, u64); 6] = [
     ("oneFlameAlongPath", 246, 4057486162109434106),
-    ("multipleFlamesAlongPath", 246, 12477667100909580927),
+    ("multipleFlamesAlongPath", 246, 4057486162109434106),
     ("multipleFlamesOneDirection", 246, 17597321982407985855),
-    ("multipleFlamesPathDirections", 246, 11493619419470263149),
+    ("multipleFlamesPathDirections", 246, 12477667100909580927),
     ("multipleFlamesVariousLength", 246, 9669151396126221426),
     ("candleLight", 247, 7692224669732793193),
 ];
