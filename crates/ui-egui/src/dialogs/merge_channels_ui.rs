@@ -499,10 +499,10 @@ mod tests {
         set(&mut app, dialog, "mode", json!("cmyk"));
         set(&mut app, dialog, CHANNELS, json!(4));
         assert_eq!(mode_field(&values(&app, dialog)), "cmyk");
-        // Two channels in Multichannel: two picks, the first two documents.
+        // Two channels in Multichannel: two picks, the first two documents in the order they opened (#32095).
         set(&mut app, dialog, CHANNELS, json!(2));
         let f = values(&app, dialog);
-        assert_eq!((mode_field(&f), picks(&f, 4)), (MULTICHANNEL, vec![id(&app, 3), id(&app, 0)]));
+        assert_eq!((mode_field(&f), picks(&f, 4)), (MULTICHANNEL, vec![id(&app, 0), id(&app, 1)]));
         // With three documents CMYK can't be picked.
         let mut app = super::tests::app(3);
         let dialog = open(&mut app).unwrap();
