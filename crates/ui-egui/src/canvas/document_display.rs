@@ -412,9 +412,17 @@ pub(super) fn fit_box_margin(pixels_per_point: f32) -> f64 {
     f64::from(FIT_MARGIN_BOX_PX / pixels_per_point)
 }
 
+/// Choose the same margin, transform box and zoom ceiling as Fit on Screen when there is no layer to fit.
+fn resolve_layer_fit(pending: &mut [ViewRequest], bounds: impl Fn() -> Rect64) {
+    for request in pending {
+        if *request == ViewRequest::Command(ViewCommands::FitLayers) && bounds() == Rect64::ZERO {
+            *request = ViewRequest::Command(ViewCommands::FitOnScreen);
+        }
+    }
+}
+
 /// The bounds Fit Layers shows in `doc`, whose active layer is `active` and selection `selected`: the selected layers'
-/// content, or zero to ask the canvas for Fit on Screen. It walks the document and the layers' tiles, so the canvas asks for it only in the
-/// pass that runs the command.
+/// content, or zero when the app should run Fit on Screen instead.
 fn layer_bounds(doc: &Document, active: Option<LayerId>, selected: &[LayerId]) -> Rect64 {
     let mut layers = DRect::EMPTY;
     let ids = photocraft_engine::selected_in(doc, active, selected);
@@ -581,19 +589,22 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     }
     let snap = super::snap_ui::snap(app, idx);
     let mut target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
+    let state = &app.session.documents()[idx];
+    let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
+    // Ask for the pixel bounds only on a Fit Layers pass, and walk the tiles just once.
+    let bounds = std::cell::LazyCell::new(move || layer_bounds(&fit_doc, active, &selected));
+    let fit_layers = || Some(*bounds);
     // What a shortcut's Fit on Screen shows (a transform box too) and how far it enlarges are decided before the pass, so
     // the app has to know of it by then. In the pass of a placed fit it comes after that one. While the Hand tool's
     // overview is on, the canvas takes no view commands, so what is routed to it is left there.
     if !measuring && (places_fit(&view.pending) || tools::birds_eye_view(app, idx).is_none()) {
         queue_routed_commands(ctx, id, view);
+        resolve_layer_fit(&mut view.pending, || *bounds);
     }
     if places_fit(&view.pending) {
         target = target.fit_ceiling(PLACED_FIT_CEILING);
     }
     let target = with_transform_box(app, host, view, ppp, target);
-    let state = &app.session.documents()[idx];
-    let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
-    let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
     let pasteboard = pasteboard_color(app, idx);
     let primary = host.is_primary(app);
     // Where the tool takes a press over the canvas controls this pass, asked before the canvas shows.

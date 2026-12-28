@@ -1,4 +1,25 @@
-use super::{DRect, Rect64, layer_fit_bounds};
+use super::{DRect, PhotocraftApp, Rect64, ViewCommands, layer_fit_bounds};
+use crate::canvas::testing;
+use serde_json::json;
+
+#[test]
+fn fitting_an_empty_layer_uses_the_same_zoom_and_centre_as_fit_on_screen() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 1200, "height": 800})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.sync_views();
+    testing::frame(&mut app);
+    let mut fit = |command| {
+        app.ui.views[0].request(ViewCommands::TwoHundredPercent);
+        testing::frame(&mut app);
+        app.ui.views[0].request(command);
+        testing::frame(&mut app);
+        (app.ui.views[0].zoom, app.ui.views[0].center)
+    };
+    let document = fit(ViewCommands::FitOnScreen);
+    assert!(document.0 < 2.0);
+    assert_eq!(fit(ViewCommands::FitLayers), document);
+}
 
 #[test]
 fn empty_or_partly_overhanging_layers_request_document_fit() {
