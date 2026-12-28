@@ -101,6 +101,10 @@ The [Smart Object interpolation regression](crates/engine-core/src/cmd/smart_cmd
 generates its own 8 × 8 black-and-white edge PNG in Rust from constant pixels. It is
 original work by PhotoCraft contributors, licensed MIT OR Apache-2.0.
 
+The [Replace Footage frame-rate regression](crates/engine-core/src/cmd/video_cmds/replace_footage_rate_tests.rs)
+generates its own 8 × 8 solid-colour GIFs and PNG in Rust at run time, in a temporary
+directory. It is original work by PhotoCraft contributors, licensed MIT OR Apache-2.0.
+
 `corpus/` is gitignored. Small synthetic fixtures checked into the repository are listed below.
 `cargo xtask corpus --all` fetches every corpus at the pinned commits in `xtask/src/corpus_pins.rs`
 and verifies each file against the sha256 lists in `xtask/*.sha256`, with the upstream licence
