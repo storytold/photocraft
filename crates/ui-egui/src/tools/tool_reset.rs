@@ -159,6 +159,7 @@ fn reset_all(app: &mut PhotocraftApp) {
     app.ui.frame_tool = Default::default();
     let zoom_in = app.ui.tool_options.zoom_in;
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
+    app.ui.tool_options.sync_shape_stroke(app.ui.tool);
     // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
     app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     app.ui.artboard_tool = Default::default();
@@ -204,7 +205,8 @@ fn reset_session_brush(app: &mut PhotocraftApp) {
 
 /// The fields of [`option_keys`] that Reset Tool leaves as they are, as the reference app does
 /// (Zoom Out, #12066; Patch Structure and Color, #12127; Content-Aware Move Mode, #12183).
-/// They stay in [`option_keys`], so a tool preset still stores them; Reset All Tools keeps
+/// They stay in [`option_keys`], so a tool preset still stores them (unless tool presets leave them out, as
+/// Content-Aware Scale's remembered options under Move); Reset All Tools keeps
 /// `zoom_in` (#18191) and still resets the rest (not measured for Reset All Tools).
 fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
     match tool {
@@ -221,6 +223,9 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::AdjustmentBrush => &["adjustment_brush_choose_object"],
         // Select: stays as the user left it, as measured (#13272).
         Tool::PathSelection => &["path_select_all_layers"],
+        // Content-Aware Scale's remembered Amount, Protect and Protect Skin Tones (#30921) are listed under Move only so
+        // that every option belongs to a tool. Reset Tool is not measured for them: they keep what they hold.
+        Tool::Move => &["content_aware_amount", "content_aware_protect", "content_aware_skin_tones"],
         // The units the Shape bar shows its stroke width and Radius in (#16812) are not measured for Reset Tool: they
         // keep what they hold, as they did before they were listed.
         Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
@@ -245,6 +250,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     let kept = kept_by_reset_tool(tool);
     if keys.is_empty() {
         return;
+    }
+    if keys.contains(&"stroke_width") {
+        o.prepare_shape_stroke_reset(tool);
     }
     // A tool whose every option Reset Tool keeps rebuilds nothing: the round
     // trip below would clear the options serde skips, such as the Adjustment Brush's followed adjustment.
@@ -346,10 +354,14 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             move_auto_select,
             move_target,
             move_show_transform,
+            move_align_to_canvas,
             move_show_hover_bounds,
             move_expand_group_on_click,
             move_show_layers_hover_bounds,
             transform,
+            content_aware_amount,
+            content_aware_protect,
+            content_aware_skin_tones,
             warp_guides
         ),
         Tool::RectMarquee => reset!(rect_marquee),
@@ -580,7 +592,12 @@ mod tests {
                     .chain(ToolOptions::has_selection_mode(tool).then_some("selection_modes"))
             })
             .collect();
+        assert!(!listed.contains("shape_stroke_memory"), "internal group memory is not a preset option");
         for k in all.keys() {
+            // Group bookkeeping is restored with preferences, never owned or copied by a tool preset.
+            if k == "shape_stroke_memory" {
+                continue;
+            }
             assert!(listed.contains(k.as_str()), "{k} is no tool's option");
         }
         for k in listed {

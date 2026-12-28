@@ -292,7 +292,15 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     if st.doc.layer(id).is_none() {
         return Err(EngineError::NoLayer(id));
     }
-    let mut sel = st.selected_layers().to_vec();
+    // `sel` keeps the order the layers were selected in, `listed` is in document order (#32342).
+    let listed = st.selected_layers().to_vec();
+    let mut left: std::collections::HashSet<LayerId> = listed.iter().copied().collect();
+    let mut sel: Vec<LayerId> = st.selection().iter().copied().filter(|x| left.remove(x)).collect();
+    if sel.is_empty() {
+        // The active layer is not in the raw selection: it alone is selected.
+        sel.clone_from(&listed);
+    }
+    let next_active = || listed.iter().rev().copied().find(|x| *x != id);
     match mode {
         "replace" => s.select_layer(id)?,
         "add" => {
@@ -308,7 +316,7 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
                     return Ok(json!({"selected": [id.0]}));
                 }
                 sel.retain(|x| *x != id);
-                let active = if st.active_layer == Some(id) { sel.last().copied() } else { st.active_layer };
+                let active = if st.active_layer == Some(id) { next_active() } else { st.active_layer };
                 set_selection(s, sel, active, active)?;
             } else {
                 sel.push(id);
@@ -320,7 +328,7 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
         "remove" => {
             if sel.contains(&id) && sel.len() > 1 {
                 sel.retain(|x| *x != id);
-                let active = if st.active_layer == Some(id) { sel.last().copied() } else { st.active_layer };
+                let active = if st.active_layer == Some(id) { next_active() } else { st.active_layer };
                 set_selection(s, sel, active, active)?;
             }
         }

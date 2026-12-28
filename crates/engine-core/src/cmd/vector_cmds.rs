@@ -79,6 +79,7 @@ pub use params::pt;
 pub use params::{parse_path, parse_stroke, path_json};
 pub use paths::PEN_STEP_NAMES;
 pub use paths::STROKE_PATH_TOOLS;
+pub(crate) use paths::admit_stroke_tool;
 pub(crate) use paths::check_params;
 pub use paths::is_work;
 pub(crate) use paths::make_selection_subpaths_refusal;
@@ -103,8 +104,12 @@ pub use shape::{
 };
 pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
 pub use shape::{shape_attributes_paste_refusal, shape_look_locked};
+pub(crate) use vector_mask::vector_mask_apply_refusal;
 pub use vector_mask::{VectorMaskDropTarget, vector_mask_drop_target};
-use vector_mask::{toggle_vector_mask, vector_mask_add, vector_mask_delete, vector_mask_edit, vector_mask_info, vector_mask_move, vector_mask_rasterize, with};
+use vector_mask::{
+    toggle_vector_mask, vector_mask_add, vector_mask_apply, vector_mask_delete, vector_mask_edit, vector_mask_info, vector_mask_move, vector_mask_rasterize,
+    with,
+};
 
 pub fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
@@ -147,7 +152,8 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             journal: false,
         },
-        spec!("shape.rasterize", "Rasterize Shape", ["Layer", "Rasterize"], r##"{"layer":id?}"##, has_layer, shape_rasterize),
+        // No menu path: Layer › Rasterize has its own Shape entry, `layer.rasterize.shape` (#30594).
+        spec!("shape.rasterize", "Rasterize Shape", [], r##"{"layer":id?}"##, has_layer, shape_rasterize),
         CommandSpec {
             id: "path.list",
             label: "List Paths",
@@ -339,6 +345,14 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("layer.vectorMask.delete", "Delete Vector Mask", ["Layer", "Vector Mask"], r##"{"layer":id?}"##, has_layer, vector_mask_delete),
         spec!(
+            "layer.vectorMask.apply",
+            "Apply Vector Mask",
+            [],
+            r##"{"layer":id?} (bakes the vector mask, with its density and feather, into the pixels' transparency and removes it; a layer mask stays; pixel layers only, refused for a disabled vector mask, Lock All, a generative or video layer, a mask that hides the layer's effects, an aligned Gradient Overlay and effects or a knockout with Transparency Shapes Layer off)"##,
+            has_layer,
+            vector_mask_apply
+        ),
+        spec!(
             "layer.rasterize.vectorMask",
             "Rasterize Vector Mask",
             [],
@@ -470,7 +484,7 @@ mod polygon_history_names_tests;
 mod round_corners_tests;
 
 #[cfg(test)]
-mod path_list_tests;
+mod stroke_path_color_mode_tests;
 
 #[cfg(test)]
 mod make_selection_script_values_tests;

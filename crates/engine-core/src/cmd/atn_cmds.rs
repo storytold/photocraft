@@ -92,9 +92,9 @@ pub use menu_item::{MENU_ITEM, menu_item_command, menu_item_commands, menu_item_
 pub(crate) use steps_artboard_section::omit_recorded_artboard_name;
 pub(crate) use steps_content_aware::caf_remembered;
 pub use steps_content_aware::{CAF_CUSTOM_AREA_NOT_REMEMBERED, CAF_WORKSPACE_PREFS};
-pub use steps_doc::bitmap_seed_unsupported;
 #[cfg(test)]
 use steps_doc::crop_from;
+pub use steps_doc::{bitmap_seed_unsupported, paste_keeps_position};
 pub(crate) use steps_gallery::RECORDED_EVENT;
 #[cfg(test)]
 use steps_image::{apply_image_from, transform_to};
@@ -211,6 +211,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod hsb_hsl_empty_step_tests;
+
+#[cfg(test)]
 mod caf_action_values_tests;
 
 #[cfg(test)]
@@ -257,6 +260,12 @@ mod mode_change_tests;
 
 #[cfg(test)]
 mod contract_canvas_bounds_tests;
+
+#[cfg(test)]
+mod smooth_canvas_bounds_tests;
+
+#[cfg(test)]
+mod feather_canvas_bounds_tests;
 
 #[cfg(test)]
 mod artboard_section_tests;

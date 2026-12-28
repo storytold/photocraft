@@ -20,6 +20,7 @@ const PRESETS: [(&str, &str, &[&str], bool); 7] = [
 ];
 
 fn app() -> Box<PhotocraftApp> {
+    crate::longer_scratch_wait();
     PhotocraftApp::new(Session::new(), Default::default())
 }
 
@@ -106,6 +107,7 @@ fn preset_layouts_round_trip_through_remembered_preferences() {
         dock::persist(&mut app);
         let mut session = Session::new();
         session.load_prefs_json(&app.session.prefs_to_json()).unwrap();
+        crate::longer_scratch_wait();
         let mut restored = PhotocraftApp::new(session, Default::default());
         dock::restore(&mut restored);
         assert_eq!(layout(&restored), expected, "restore {suffix}");
@@ -122,6 +124,7 @@ fn open_timeline_is_saved_without_saving_playback() {
     let prefs = app.session.prefs_to_json();
     let mut session = Session::new();
     session.load_prefs_json(&prefs).unwrap();
+    crate::longer_scratch_wait();
     let mut restored = PhotocraftApp::new(session, Default::default());
     dock::restore(&mut restored);
     assert!(is_open(&restored, "timeline"));
@@ -142,6 +145,7 @@ fn custom_workspaces_restore_timeline_visibility_and_dock_after_presets() {
         invoke(&mut app, "workspace.new", json!({"name": name}));
         let mut session = Session::new();
         session.load_prefs_json(&app.session.prefs_to_json()).unwrap();
+        crate::longer_scratch_wait();
         let mut restored = PhotocraftApp::new(session, Default::default());
         select(&mut restored, if suffix == "motion" { "essentials" } else { "motion" });
         invoke(&mut restored, "window.workspace.select", json!({"name": name}));
