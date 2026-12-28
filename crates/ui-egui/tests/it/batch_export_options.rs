@@ -22,6 +22,7 @@ fn form_fields(h: &mut Harness) -> Value {
 fn harness() -> Harness {
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1100.0, 760.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        crate::longer_scratch_wait();
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         app.session.prefs.edit(|p| p.interface.language = "en".into());
         app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
@@ -146,6 +147,7 @@ fn existing_engine_batch_and_image_processor_support_webp_quality() {
     let input = dir.0.join("owned-pattern.png");
     let source = pattern();
     std::fs::write(&input, photocraft_codecs::encode(&source, Format::Png, &EncodeOptions::default()).unwrap()).unwrap();
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
     let doc = app.session.active().unwrap().doc.clone();

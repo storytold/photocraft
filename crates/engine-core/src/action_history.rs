@@ -40,7 +40,7 @@ impl BeforeDocument {
             sampler_ids: st.sampler_ids_held(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
-            clean: !st.is_dirty(),
+            clean: st.at_saved_revision(),
             symmetry: st.symmetry.clone(),
             channel_view: st.channel_view.clone(),
             undo_channel_views: st.undo_channel_views.clone(),
@@ -199,6 +199,8 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             continue;
         }
         let mut history = before.saved.history.clone();
+        // The view the action's one state brings back and makes again, joined from those of its steps.
+        let mut joined_view = None;
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
         history.reserve_ids_from(&st.history);
@@ -214,7 +216,15 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         let samplers_changed = st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision()
             && (st.color_samplers != before.color_samplers || st.sampler_ids_held() != before.sampler_ids);
         if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
-            *st.doc_mut() = before.doc.clone();
+            // Equal content can still have had its canvas turned (a blank one), which the before image follows.
+            let canvas_state = st.doc.canvas_state;
+            let mut doc = before.doc.clone();
+            if doc.canvas_state.0 != canvas_state.0 {
+                Arc::make_mut(&mut doc).canvas_state = canvas_state;
+            }
+            *st.doc_mut() = doc;
+            // A channel the action made again is the earlier one now, at the same place.
+            st.channel_view.channels.iter_mut().zip(before.doc.channel_ids()).for_each(|(channel, earlier)| *channel = earlier);
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
@@ -228,8 +238,16 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
             history.add_current_visibility(&visibility);
             st.coalesce = None;
+            // Undo and Redo of the one state bring the channel view back as those of the steps would, the first ones included
+            // that have fallen off the list. A later state has a higher id.
+            let start = &before.saved.history;
+            let steps: Vec<_> = st.history.row_ids().take(st.history.past_len() + 1).filter(|id| start.row_of(*id).is_none()).collect();
+            let (earlier, first) = (start.row_ids().max(), steps.iter().min().copied());
+            let gone = |id| steps.contains(&id) || (Some(id) > earlier && Some(id) < first);
+            crate::channel_cmds::join_views(st, gone, (Some(start.current_id()), Some(history.current_id())));
+            joined_view = st.undo_channel_views.iter().find(|(_, to, ..)| *to == history.current_id()).cloned();
         }
-        history.set_stroke_end(st.history.stroke_end());
+        history.set_stroke_ends(st.history.stroke_ends());
         history.preserve_action_clear(&st.history);
         if let Some(source) = history.preserve_action_brush_source(&st.history) {
             let (source, restore_on_clear_undo) = match source {
@@ -262,6 +280,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // changed the colour mode, the one state goes back to the view from before the action and forward
         // to the one the action left (#29067).
         st.undo_channel_views = before.undo_channel_views.clone();
+        st.undo_channel_views.extend(joined_view);
         if group.mode_steps.contains(&before.id)
             && from != st.history.row_id(st.history.past_len())
             && let Some(from) = from

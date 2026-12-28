@@ -1,5 +1,5 @@
 //! #12672: when the Burn tool can't work on the layer (a hidden target layer, Lock All, Lock Image
-//! Pixels, a group's pixels), a press opens the reference application's alert with OK and changes
+//! Pixels, a group's pixels, or several layers selected, #33250), a press opens the reference application's alert with OK and changes
 //! nothing; Lock position still burns. The Brush keeps its alerts, the other tools keep today's
 //! behaviour.
 
@@ -56,6 +56,20 @@ fn a_group_is_active() {
     let mut app = app(Tool::Burn);
     app.run("layer.new.group", json!({})).unwrap();
     refused(&mut app, "Could not use the burn tool because the pixels in a group cannot be edited without merging the group.");
+}
+
+/// #33250: with two layers selected the press burned the active one without a word.
+#[test]
+fn two_layers_are_selected() {
+    let mut app = app(Tool::Burn);
+    let first = active(&app);
+    app.run("layer.new.layer", json!({})).unwrap();
+    let second = active(&app);
+    app.run("layer.select", json!({"layers": [second, first]})).unwrap();
+    app.sync_views();
+    let doc = std::sync::Arc::clone(&app.session.active().unwrap().doc);
+    refused(&mut app, "Could not use the burn tool because more than one layer is selected.");
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "no layer changed");
 }
 
 #[test]

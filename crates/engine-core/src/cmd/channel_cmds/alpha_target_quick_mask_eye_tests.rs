@@ -179,7 +179,8 @@ fn undoing_exit_quick_mask_shows_the_targeted_alpha_channel_alone_again() {
         } else {
             assert!(s.undo());
         }
-        assert_eq!(target(&s), ChannelTarget::Alpha(0), "jump: {jump}");
+        // The spot channel is above the alpha channels.
+        assert_eq!(target(&s), ChannelTarget::Alpha(1), "jump: {jump}");
         assert_eq!(shown(&s), ["Alpha 1"], "jump: {jump}");
         click(&mut s, "composite");
         assert_eq!(shown(&s), QUICK_MASK_ROW, "jump: {jump}");
@@ -255,18 +256,20 @@ fn a_targeted_channel_made_a_spot_channel_gives_the_quick_mask_eye_back() {
     assert_eq!(shown(&s), QUICK_MASK_ROW);
 }
 
-/// A jump in the History panel puts a spot channel where the targeted alpha channel was.
+/// A jump in the History panel puts a spot channel where the targeted alpha channel was: Channel Options made the
+/// channel a spot channel in that state, and the channel keeps its place.
 #[test]
 fn a_history_jump_that_puts_a_spot_channel_under_the_target_gives_the_quick_mask_eye_back() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 20, "height": 10})).unwrap();
-    s.execute("channel.newSpot", json!({"name": "Ink", "fromSelection": false})).unwrap();
     s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     s.execute("select.rect", json!({"x": 5, "y": 2, "width": 10, "height": 5})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": "spot"})).unwrap();
     let with_spot = s.active().unwrap().history.past_len();
-    s.execute("channel.delete", json!({"channel": "Ink"})).unwrap();
+    s.execute("channel.options", json!({"channel": "Alpha 1", "indicates": "masked"})).unwrap();
+    assert!(s.active().unwrap().doc.channels[0].spot.is_none());
     click(&mut s, "Alpha 1");
     assert!(!quick_eye(&s));
     s.execute("history.selectState", json!({"state": with_spot})).unwrap();

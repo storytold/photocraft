@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 pub(super) struct PrefPages {
     general: GeneralPage,
     interface: prefs::Interface,
-    workspace: prefs::Workspace,
+    workspace: WorkspacePage,
     notifications: NotificationsPage,
     tools: ToolsPage,
     history_log: prefs::HistoryLog,
@@ -36,6 +36,16 @@ pub(super) struct PrefPages {
     enhanced_controls: EnhancedControlsPage,
     raw_defaults: prefs::RawDefaults,
     integrations: prefs::Integrations,
+}
+
+/// The Workspace page adds the Restore Default Workspaces button after its settings. Its placeholder never becomes a
+/// preference.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct WorkspacePage {
+    #[serde(flatten)]
+    settings: prefs::Workspace,
+    restore_default_workspaces: bool,
 }
 
 /// The General page adds a button after its engine-backed settings. Its placeholder never becomes a preference.
@@ -348,6 +358,8 @@ impl EnhancedControlsPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+/// Workspace › Restore Default Workspaces, a button outside the settings struct.
+pub(super) const RESTORE_DEFAULT_WORKSPACES_ROW: &str = "workspace.restoreDefaultWorkspaces";
 /// Performance › Optimize Cache Levels and Tile Size for: (#25958), a row of buttons outside the settings struct, so
 /// nothing is saved for it.
 pub(super) const OPTIMIZE_CACHE: &str = "performance.optimizeCache";
@@ -399,6 +411,8 @@ pub(super) const TABLET_INPUT: &str = "tools.tabletInput";
 /// Tools › Show Transformation Values (#18999), the dropdown below the Options box.
 pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 
+#[path = "raw_opening_defaults.rs"]
+pub(super) mod raw_opening_defaults;
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
 
@@ -413,7 +427,7 @@ impl PrefPages {
         PrefPages {
             general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
             interface: prefs.interface.clone(),
-            workspace: prefs.workspace.clone(),
+            workspace: WorkspacePage { settings: prefs.workspace.clone(), ..Default::default() },
             notifications: NotificationsPage {
                 show_tooltips: prefs.tooltips_on(),
                 quiet_mode: prefs.notifications.quiet_mode,
@@ -444,9 +458,12 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
-            // The General button, the two Notifications lines and the haptic requirement line live only in the window's draft; the engine has no
+            // The General and Workspace buttons, the two Notifications lines and the haptic requirement line live only in the window's draft; the engine has no
             // setting behind them, so they must not reach `prefs.set` / `prefs.reset` (#17388).
-            if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS | HAPTIC_REQUIREMENTS) {
+            if matches!(
+                key.as_str(),
+                RESET_WARNING_DIALOGS_ROW | RESTORE_DEFAULT_WORKSPACES_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS | HAPTIC_REQUIREMENTS
+            ) {
                 continue;
             }
             // Tools › Enable Gestures edits the Enhanced Controls setting it shows, and Use WinTab the tablet input
@@ -552,9 +569,7 @@ fn reset_row_label() -> &'static str {
     if cfg!(target_arch = "wasm32") { "Reset All Warning Dialogs" } else { "Reset Preferences On Quit / Reset All Warning Dialogs" }
 }
 
-/// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
-/// at launch, and the labels and groups the window shows.
-pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+fn schema_rules(ctx: &egui::Context) -> BTreeMap<String, SettingRule> {
     let defaults = prefs::Preferences::default().to_json();
     let mut rules: BTreeMap<String, SettingRule> = BTreeMap::new();
     for (section, _) in SECTIONS {
@@ -589,6 +604,13 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
+    rules
+}
+
+/// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
+/// at launch, and the labels and groups the window shows.
+pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+    let mut rules = schema_rules(ctx);
     // Guides, Grid and Slices, in the order of `prefs::GuidesGridAndSlices`'s fields. Each colour row draws its named
     // colours, its style select and its swatch; the artboard controls share two rows, with the inactive row gated by
     // the checkbox in between. Every row of the page is in a named group, Guides first, so the guide and artboard rows
@@ -640,6 +662,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "interface.density",
         "unitsAndRulers.showRulers",
         "rawDefaults.ignoreXmpSidecars",
+        // The Content Credentials (Beta): Document Settings group (#16838) is drawn by a later part of the issue; until
+        // then prefs.set and Reset Section reach it.
+        "historyLog.contentCredentials",
         // #17388: Tooltips is one row on the Notifications page; these two settings stay in the file for
         // the shell's readers and for files written before the move.
         "interface.showTooltips",
@@ -668,7 +693,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.multithreadedCompositing", |r| r.hidden());
     }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
-        r.label("Foreground Composite Caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
+        r.label("Foreground Composite Caching").help("Cache layers above the active layer, for potentially improved compositing performance.")
     });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
@@ -737,6 +762,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
     // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
     tweak(&mut rules, "rawDefaults.colorSpace", |r| r.custom_rows());
+    // Intent and Simulate Paper & Ink are greyed unless Color space is a CMYK one (#17772).
+    tweak(&mut rules, super::custom_rows::RAW_INTENT, |r| r.custom_rows());
+    tweak(&mut rules, super::custom_rows::RAW_SIMULATE_PAPER_INK, |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
@@ -747,6 +775,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // own, and are the user's library rather than a setting, so a reset keeps them.
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESET, |r| r.custom_rows());
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESETS, |r| r.hidden().keep_on_reset());
+    tweak(&mut rules, raw_opening_defaults::GLOBAL, |r| r.group("Develop Defaults").custom_rows());
+    tweak(&mut rules, "rawDefaults.applyAutoTone", |r| r.help("Use Auto when a raw has no saved adjustments or selected develop preset."));
+    for key in [raw_opening_defaults::OVERRIDE, raw_opening_defaults::CAMERAS] {
+        tweak(&mut rules, key, |r| r.hidden());
+    }
+    tweak(&mut rules, raw_opening_defaults::PRESETS, |r| r.hidden().keep_on_reset());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
     // #17388: the two older Tooltips keys belong to the Notifications page's one switch, so Reset Section on
@@ -791,6 +825,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label(reset_row_label()).custom_rows());
+    tweak(&mut rules, RESTORE_DEFAULT_WORKSPACES_ROW, |r| r.label("Restore Default Workspaces").custom_rows());
     performance_page(&mut rules);
     general_page(&mut rules);
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
@@ -1295,6 +1330,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",
+        "simulatePaperInk" => "Simulate Paper & Ink",
         "workflowPreset" => "Preset",
         // Guides, Grid & Slices › Hover layer bounds, the reference's three row labels.
         "hoverLineColor" => "Line Color",

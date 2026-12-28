@@ -954,10 +954,13 @@ fn bevel_textures(layer: &Layer) -> impl Iterator<Item = &photocraft_doc::BevelT
 
 /// Whether every linked bevel texture tiles from an origin that moved by exactly `d`, so each
 /// map pixel samples the texture at the same tile coordinates as before. The texture places
-/// pixel `x` at `x + 0.5 − (anchor + phase)` (`Placement::anchored`). Both `x` and the origin
-/// moved by `d` without rounding, so each difference rounds from the same real number to the
-/// same float: that holds only when `old + d` is exact and equals `new`, which the error term of
-/// a two-sum checks.
+/// pixel `x` at `x + 0.5 − origin`, where the origin is the placement's own
+/// ([`effects::bevel_texture_placement`]): `anchor + phase`, less the half-texel shift of a
+/// measured bevel at a scale above 100 %. At some scales (148 %, say) the shift has so many
+/// fraction bits that the shifted origin rounds when moved even where `anchor + phase` would not.
+/// Both `x` and the origin moved by `d` without rounding, so each difference rounds from the same
+/// real number to the same float: that holds only when `old + d` is exact and equals `new`, which
+/// the error term of a two-sum checks. The origins compared are the shifted ones.
 fn anchor_follows(layer: &Layer, old: (f64, f64), new: (f64, f64), d: (i32, i32)) -> bool {
     fn exact_sum(a: f64, b: f64) -> Option<f64> {
         let s = a + b;
@@ -965,12 +968,14 @@ fn anchor_follows(layer: &Layer, old: (f64, f64), new: (f64, f64), d: (i32, i32)
         let err = (a - (s - bb)) + (b - bb);
         (s.is_finite() && err == 0.0).then_some(s)
     }
-    bevel_textures(layer).all(|t| {
-        let axis = |old: f64, new: f64, phase: f32, d: i32| {
-            let (o_old, o_new) = (old + f64::from(phase), new + f64::from(phase));
-            exact_sum(o_old, f64::from(d)).is_some_and(|s| s.to_bits() == o_new.to_bits())
-        };
-        t.link && axis(old.0, new.0, t.phase.0, d.0) && axis(old.1, new.1, t.phase.1, d.1)
+    layer.effects.items.iter().filter(|e| e.enabled()).all(|e| {
+        let photocraft_doc::Effect::BevelEmboss(b) = e else { return true };
+        let Some(t) = &b.texture else { return true };
+        let g = effects::bevel_geom(b);
+        let origin = |anchor: (f64, f64)| effects::bevel_texture_placement(b, &g, anchor, t).parts().0;
+        let (o_old, o_new) = (origin(old), origin(new));
+        let axis = |o_old: f64, o_new: f64, d: i32| exact_sum(o_old, f64::from(d)).is_some_and(|s| s.to_bits() == o_new.to_bits());
+        t.link && axis(o_old.0, o_new.0, d.0) && axis(o_old.1, o_new.1, d.1)
     })
 }
 

@@ -179,7 +179,7 @@ fn paths_context_menu_uses_the_clicked_row_and_dispatches_commands() {
     assert!(app.session.active().unwrap().doc.selection.is_some());
     assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("path.toSelection"));
 
-    app.run("path.set", json!({"name": "First copy 1", "path": path})).unwrap();
+    app.run("path.set", json!({"name": "First copy", "path": path})).unwrap();
     let (id, duplicate) = command_params(&app, PathsCommands::DuplicatePath, &PathRef::Saved(0)).expect("Duplicate applies to a saved path");
     assert_eq!(id, "path.set");
     assert_eq!(duplicate["name"], "First copy 2", "duplicate must not overwrite an existing path");
@@ -564,7 +564,9 @@ fn one_pixel_line_fills_one_pixel_row() {
         [((10.4, 23.2), (70.3, 23.2), photocraft_geom::Rect::new(10, 22, 70, 23)), ((33.4, 8.6), (33.4, 50.2), photocraft_geom::Rect::new(32, 9, 33, 50))]
     {
         let mut app = app();
-        app.ui.tool = Tool::Line;
+        crate::tool_memory::select(&mut app, Tool::Line);
+        // The fill's own rows: without the tool's starting stroke.
+        app.ui.tool_options.stroke_width = 0.0;
         app.ui.tool_options.line_weight = 1.0;
         let none = egui::Modifiers::NONE;
         tool_event(&mut app, ToolEvent::Down { x: x0, y: y0, pressure: 1.0 }, none);
@@ -1132,6 +1134,7 @@ fn shape_bar_harness(tool: Tool) -> egui_kittest::Harness<'static, Box<Photocraf
     let mut app = app();
     app.ui.tool_options.shape_fill_color = [1.0, 0.0, 0.0, 1.0];
     app.ui.tool_options.shape_stroke_color = [0.0, 0.0, 1.0, 1.0];
+    app.ui.tool_options.stroke_width = 0.0; // the shape starts without a stroke
     shape_drag(&mut app, Tool::Rectangle, [20.0, 20.0], [120.0, 100.0]);
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 48.0)).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {

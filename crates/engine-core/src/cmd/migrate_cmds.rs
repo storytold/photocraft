@@ -12,9 +12,11 @@ use crate::{EngineError, Result, Session};
 
 /// The incoming groups whose name neither the library nor an earlier incoming group has.
 fn new_groups<T>(cur: &[Group<T>], incoming: Vec<Group<T>>) -> Vec<Group<T>> {
+    // Names seen so far: a file of many distinct groups must not rescan the growing library.
+    let mut names: std::collections::HashSet<String> = cur.iter().map(|e| e.name.clone()).collect();
     let mut fresh: Vec<Group<T>> = Vec::new();
     for g in incoming {
-        if !cur.iter().chain(&fresh).any(|e| e.name == g.name) {
+        if names.insert(g.name.clone()) {
             fresh.push(g);
         }
     }
@@ -26,11 +28,16 @@ fn groups<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Vec<Group<T>>
     v.get(key).cloned().and_then(|g| serde_json::from_value(g).ok()).unwrap_or_default()
 }
 
-fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p
-        .get("path")
+/// The file a call names. `Session::admit` asks for it before dispatch drops a floating selection, so that a call
+/// without one (which the automation rule lets through, for the menu item's message box) leaves the piece floating.
+pub(crate) fn require_path(p: &Value) -> Result<&str> {
+    p.get("path")
         .and_then(Value::as_str)
-        .ok_or_else(|| EngineError::BadParams { cmd: "edit.presets.migratePresets".into(), msg: "need `path` to a presets or preferences file".into() })?;
+        .ok_or_else(|| EngineError::BadParams { cmd: "edit.presets.migratePresets".into(), msg: "need `path` to a presets or preferences file".into() })
+}
+
+fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = require_path(p)?;
     let text = std::fs::read_to_string(path).map_err(|e| EngineError::Other(format!("read `{path}`: {e}")))?;
     let root: Value = serde_json::from_str(&text).map_err(|e| EngineError::Other(format!("`{path}` is not JSON: {e}")))?;
     // Accept a full preferences file (has a `presets` section) or a bare presets object.
@@ -40,7 +47,7 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     // is added: a write through `&mut` moves their revision, and every view that shows them runs again.
     let ps: &PresetState = s.presets();
     let gradients = new_groups(&ps.gradients, groups(&v, "gradients"));
-    let styles = new_groups(&ps.styles, groups(&v, "styles"));
+    let styles = new_groups(&ps.styles, crate::presets::styles::upgrade_saved(groups(&v, "styles"), v.get("styles_version").and_then(Value::as_u64)));
     let shapes = new_groups(&ps.shapes, groups(&v, "shapes"));
     let pattern_groups = new_groups(&ps.pattern_groups, groups(&v, "pattern_groups"));
     // Tool presets are a flat list. Read them like the launch loader does (entry by entry, checked
