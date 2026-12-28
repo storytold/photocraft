@@ -5,7 +5,7 @@
 //! A result is compared as the 8-bit level a document stores, and has to be within [`TOLERANCE`]
 //! levels in every channel.
 
-use super::{MatchColor, lab_stats, match_color};
+use super::{LabStats, MatchColor, lab_stats, match_color, match_color_unmeasured};
 
 /// The issue's "Done when": every channel within 2 levels of the tables.
 const TOLERANCE: i32 = 2;
@@ -133,6 +133,29 @@ fn transparent_pixels_stay_as_they_are() {
     match_color(&mut px, &stats, None, &luminance(150.0));
     assert_eq!(px[0], clear);
     assert!(px[1][0] > 0.5 && px[1][3] == 1.0, "{:?}", px[1]);
+}
+
+/// Without a source Fade has nothing to fade (#25757), and the rule works on one pixel at a time, so
+/// it is the same on the path the command takes with a selection ([`match_color_unmeasured`]): each
+/// gives the result of Luminance alone.
+#[test]
+fn fade_and_the_path_of_a_selection_do_not_change_the_result() {
+    type Transfer = fn(&mut [[f32; 4]], &LabStats, Option<&LabStats>, &MatchColor);
+    let inputs: Vec<[u8; 3]> = reference(0).into_iter().map(|(input, _)| input).collect();
+    for &value in &LUMINANCES {
+        let alone = match_colours(&inputs, false, &luminance(value));
+        let cases: [(&str, Transfer, MatchColor); 3] = [
+            ("Fade 50", match_color, MatchColor { fade: 50.0, ..luminance(value) }),
+            ("Fade 100", match_color, MatchColor { fade: 100.0, ..luminance(value) }),
+            ("the path of a selection", match_color_unmeasured, luminance(value)),
+        ];
+        for (name, transfer, options) in cases {
+            let mut px: Vec<[f32; 4]> = inputs.iter().map(|&c| pixel(c)).collect();
+            let stats = lab_stats(&px, None).expect("the strips are opaque");
+            transfer(&mut px, &stats, None, &options);
+            assert_eq!(px.into_iter().map(levels).collect::<Vec<_>>(), alone, "Luminance {value}, {name}");
+        }
+    }
 }
 
 /// The rule is for Luminance alone in an 8-bit RGB document. Another Color Intensity, Neutralize and

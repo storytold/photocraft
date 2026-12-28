@@ -343,7 +343,8 @@ fn match_color_intensity(px: &mut [[f32; 4]], intensity: f32) {
 /// linear light, the gain [`match_color_to_source`] gives it, cut off at the white point like there.
 /// This case reads no statistics, so a pixel's result does not depend on the other pixels. Luminance
 /// together with another Color Intensity or Neutralize, in another bit depth or colour mode, or
-/// with a source given to this function, still multiplies L*.
+/// with a source given to this function, still multiplies L*. That is much stronger, so the result
+/// steps where one of those begins: between Color Intensity 100 and 101, for one.
 pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabStats>, o: &MatchColor) {
     match_color_with(px, target, source, o, true);
 }
