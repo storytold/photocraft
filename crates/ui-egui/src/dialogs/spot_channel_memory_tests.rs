@@ -153,3 +153,51 @@ fn the_options_keep_the_trimmed_name() {
     rename(&mut app, " Spot Color 7 ");
     assert_eq!(opens_with(&mut app).0, "Spot Color 8", "an automatic name is not kept");
 }
+
+/// The engine never numbers a spot channel with a leading zero, so "Spot Color 07" is a custom name and is kept.
+#[test]
+fn a_name_with_a_leading_zero_is_kept() {
+    let mut app = app();
+    confirm_new_spot(&mut app, Some("Spot Color 07"), [0.0, 0.0, 1.0], 40.0);
+    assert_eq!(opens_with(&mut app), ("Spot Color 07".into(), "#0000ff".into(), 40.0));
+}
+
+/// New Spot Channel keeps the spaces around a name, so " Spot Color 7 " is the channel's custom name and is kept.
+#[test]
+fn new_spot_keeps_a_name_with_spaces_around_it() {
+    let mut app = app();
+    confirm_new_spot(&mut app, Some(" Spot Color 7 "), [0.0, 0.0, 1.0], 40.0);
+    assert_eq!(app.session.active().unwrap().doc.channels.last().unwrap().name, " Spot Color 7 ");
+    assert_eq!(opens_with(&mut app).0, " Spot Color 7 ");
+}
+
+/// Only the colour of the spot channel " Ink " changes: the channel keeps its name as it is, and so does the memory.
+#[test]
+fn a_colour_change_keeps_the_channels_own_name() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    app.run("channel.newSpot", json!({"name": " Ink ", "color": "#ff0000", "solidity": 55})).unwrap();
+    let id = open(&mut app, &json!(0)).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    set(&mut app, id, "color", json!([0.0, 1.0, 0.0]));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.channels[0].name, " Ink ");
+    assert_eq!(opens_with(&mut app), (" Ink ".into(), "#00ff00".into(), 55.0));
+}
+
+/// Spaces typed around a spot channel's name change nothing in the channel (the command trims them), so the ink
+/// remembered before stays.
+#[test]
+fn an_options_ok_that_changes_nothing_keeps_the_remembered_ink() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    confirm_new_spot(&mut app, Some("Mine"), [0.0, 0.0, 1.0], 40.0);
+    app.run("channel.newSpot", json!({"name": "Ink", "color": "#ff0000", "solidity": 55})).unwrap();
+    let ink = app.session.active().unwrap().doc.channels.len() - 1;
+    let id = open(&mut app, &json!(ink)).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    set(&mut app, id, "name", json!(" Ink "));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.channels[ink].name, "Ink");
+    assert_eq!(opens_with(&mut app), ("Mine".into(), "#0000ff".into(), 40.0));
+}
