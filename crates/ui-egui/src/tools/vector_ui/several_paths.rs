@@ -124,6 +124,11 @@ pub(crate) fn forget_stale(app: &mut PhotocraftApp) {
 /// The paths selected together as they are once the path `key`, one of them, is called `text`; `None` when it is not.
 pub(super) fn renamed(app: &PhotocraftApp, key: &PathRef, text: &str) -> Option<AlsoSelectedPaths> {
     let old = listed_name(app, key)?;
+    // The rename of one path reads a saved path called like the work path as the work path: it renames that one, so
+    // this row stays as it is and the paths selected together keep their names.
+    if matches!(key, PathRef::Saved(_)) && photocraft_engine::vector_cmds::is_work(Some(&old)) {
+        return None;
+    }
     let mut also = app.ui.also_selected_paths.clone().filter(|also| also.holds(app))?;
     if target_row(app).as_ref() == Some(key) {
         // Only a saved path called "layer" is told apart from the layer's own path, as `select_one` records it.

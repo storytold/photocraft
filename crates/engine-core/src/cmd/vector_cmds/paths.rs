@@ -530,9 +530,17 @@ fn transform_step_name(p: &Value) -> Result<&'static str> {
     }
 }
 
-/// The `check_params` hook: a wrong `stepName` is refused before a floating selection drops.
-pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
-    if id == "path.transform" { transform_step_name(p).map(|_| ()) } else { Ok(()) }
+/// The `check_params` hook: a wrong `stepName`, or a `paths` list that is not a list of paths of the document (#28380), is
+/// refused before a floating selection drops.
+pub(crate) fn check_params(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match id {
+        "path.transform" => {
+            transform_step_name(p)?;
+            listed_paths(id, s, p).map(|_| ())
+        }
+        "path.delete" => listed_paths(id, s, p).map(|_| ()),
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
@@ -691,7 +699,9 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     let names = several.unwrap_or_else(|| vec![name]);
     // The painting symmetry taken from a path moves with it, as with `path.set`. A layer's path does
     // not: `paint.transformSymmetry` moves that one.
-    let sources: Vec<&str> = if layer_id.is_some() { Vec::new() } else { names.iter().map(|n| if is_work(Some(n)) { "work" } else { n.as_str() }).collect() };
+    // The names of a `paths` list are resolved: a saved path called like the work path keeps its own name.
+    let sources: Vec<&str> =
+        if layer_id.is_some() { Vec::new() } else { names.iter().map(|n| if !listed && is_work(Some(n)) { "work" } else { n.as_str() }).collect() };
     let follows: Vec<&str> = sources.iter().copied().filter(|source| crate::symmetry_cmds::follows_path(s, source)).collect();
     s.edit(label, |doc, _| {
         for name in &names {

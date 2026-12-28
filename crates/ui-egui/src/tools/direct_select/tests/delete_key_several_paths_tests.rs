@@ -92,6 +92,23 @@ fn deletes_after_an_anchor_stay_on_the_path_it_was_deleted_from() {
     delete_twice_more(&mut app);
 }
 
+/// The first Esc of the Add, Delete and Convert Point tools clears the anchors selected on a path selected with the
+/// target path, then the next one deselects the path, as with one path.
+#[test]
+fn escape_with_an_anchor_tool_clears_the_anchors_selected_on_another_selected_path() {
+    for tool in [Tool::AddAnchorPoint, Tool::DeleteAnchorPoint, Tool::ConvertPoint] {
+        let mut app = app();
+        testing::click(&mut app, [300.0, 300.0], Modifiers::NONE);
+        assert_eq!((app.ui.direct_selection.target, app.ui.direct_selection.anchors.clone()), (Some(PathRef::Saved(1)), vec![[0, 1]]));
+        app.ui.tool = tool;
+        testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+        assert!(app.ui.direct_selection.anchors.is_empty(), "{tool:?}: the anchors of B are deselected");
+        assert_eq!(app.ui.selected_path.as_deref(), Some("A"), "{tool:?}: the paths stay selected");
+        testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
+        assert_eq!(app.ui.selected_path, None, "{tool:?}: the next Esc deselects");
+    }
+}
+
 /// Free Transform Points frames and transforms the anchors selected on the other path.
 #[test]
 fn free_transform_takes_the_path_the_anchors_are_selected_on() {

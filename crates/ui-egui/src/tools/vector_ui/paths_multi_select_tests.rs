@@ -155,6 +155,27 @@ fn a_rename_keeps_the_paths_selected_together() {
     }
 }
 
+/// A saved path called like the work path is renamed as the work path by the command of one path: the rename saves the
+/// real work path, so the paths selected together are not carried over to the path it made.
+#[test]
+fn a_rename_of_a_saved_path_called_like_the_work_path_does_not_carry_the_selection_over() {
+    let mut app = app();
+    app.session
+        .edit("Import", |doc, _| {
+            doc.paths[0].name = "WORK".into();
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    apply(&mut app, PathsEvent::select_several(vec![PathRef::Saved(0), PathRef::Saved(2)], None));
+    assert_eq!(selected(&app), (Some("WORK"), vec![PathRef::Saved(2)]));
+    apply(&mut app, PathsEvent::rename(PathRef::Saved(0), "New"));
+    app.sync_views();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.paths[0].name == "WORK" && doc.work_path.is_none(), "the real work path was saved, not the row");
+    assert!(also_selected(&app).next().is_none(), "the paths selected together are not moved onto the path it made");
+}
+
 /// Save Path, the panel menu's own command for the work path, keeps the paths selected with it as a rename does.
 #[test]
 fn saving_the_work_path_keeps_the_paths_selected_together() {

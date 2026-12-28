@@ -108,7 +108,9 @@ fn escape_leaves_both_paths_and_the_history_alone() {
     assert!(h.state().ui.transform.is_none(), "one press closes the box");
     assert_eq!(both(&h), before);
     assert_eq!(steps(&h), n, "no step was added");
-    assert!(crate::vector_ui::task_bar_free_transform_path(h.state()).is_some(), "both paths stay selected");
+    let (params, _) = crate::vector_ui::task_bar_free_transform_path(h.state()).expect("a path to transform");
+    let names: Vec<&str> = params["paths"].as_array().expect("a list of paths").iter().filter_map(|name| name.as_str()).collect();
+    assert!(names.len() == 2 && names.contains(&"Tri") && names.contains(&"work"), "both paths stay selected: {names:?}");
 }
 
 /// Back to one selected path, the icon frames that path alone, as on main (#28377).

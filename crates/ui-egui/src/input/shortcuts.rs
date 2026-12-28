@@ -600,7 +600,8 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         // A first Esc of another tool does not count: this tool starts at its own first Esc.
         crate::direct_select::clear_stale_escape(app);
         let ds = &app.ui.direct_selection;
-        let on_this_path = ds.target == Some(crate::direct_select::PathRef::Saved(index));
+        // The selection of one of the paths selected with the target path is this path's too (#29911).
+        let on_this_path = ds.target == Some(crate::direct_select::PathRef::Saved(index)) || crate::vector_ui::other_selected_path(app).is_some();
         let selected = on_this_path && (!ds.anchors.is_empty() || ds.segment.is_some());
         if crate::window_keys::take_escape(ctx) {
             // The stage belongs to this path: choosing another one starts at the first Esc again.

@@ -476,7 +476,10 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let name = if entry.kind == PathRow::Work { tl!("Work Path").to_string() } else { entry.name.clone() };
             let symmetry = is_active_symmetry(st, &key);
             let mut row = FwRow::new(key, kind, name, outline(&entry.path));
-            row.selected = (selected.is_some() && selected == engine_name) || also.contains(&row.key);
+            // "layer" names the layer's own row and a saved path called that: `selected_path_saved` tells which is selected.
+            let own = !matches!(row.key, PathRef::Saved(_) | PathRef::Work);
+            let by_name = selected.is_some() && selected == engine_name && (selected.as_deref() != Some("layer") || own != app.ui.selected_path_saved);
+            row.selected = by_name || also.contains(&row.key);
             row.symmetry = symmetry;
             row
         })

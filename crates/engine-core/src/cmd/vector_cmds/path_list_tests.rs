@@ -98,3 +98,43 @@ fn a_saved_path_named_like_the_work_path_is_the_one_listed() {
         }
     }
 }
+
+/// A refused list leaves a floating selection floating, and adds no step.
+#[test]
+fn a_refused_list_leaves_a_floating_selection_floating() {
+    for (command, extra) in [("path.transform", json!({"translateX": 10})), ("path.delete", json!({}))] {
+        let mut s = session();
+        // The Background takes no float; an ordinary layer does.
+        s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        s.execute("select.float", json!({"dx": 5})).unwrap();
+        assert!(s.active().unwrap().floating.is_some(), "{command}: setup floats");
+        let past = s.active().unwrap().history.past_len();
+        let mut p = json!({"paths": ["A", "gone"]});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert!(s.execute(command, p).is_err(), "{command}");
+        let st = s.active().unwrap();
+        assert!(st.floating.is_some(), "{command}: the piece still floats");
+        assert_eq!(st.history.past_len(), past, "{command}");
+    }
+}
+
+/// A saved path called like the work path that painting symmetry is taken from carries the symmetry with it when it is
+/// listed, as it does on its own.
+#[test]
+fn a_listed_saved_path_named_like_the_work_path_carries_its_symmetry() {
+    for alias in ["WORK", "Work Path"] {
+        let mut s = session();
+        s.execute("path.set", json!({"name": "Axis", "path": {"subpaths": [{"knots": [[30, 10], [30, 90]]}]}})).unwrap();
+        // An imported path may be called like the work path.
+        s.edit("Import", |doc, _| {
+            doc.paths.iter_mut().find(|q| q.name == "Axis").unwrap().name = alias.into();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("paint.symmetryFromPath", json!({"name": alias})).unwrap();
+        let before = s.active().unwrap().symmetry.clone();
+        s.execute("path.transform", json!({"paths": [alias], "angle": 90})).unwrap();
+        assert_ne!(s.active().unwrap().symmetry, before, "{alias}: the symmetry moved with its path");
+    }
+}

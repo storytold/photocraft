@@ -514,7 +514,7 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
 
 /// The path of Direct Selection's or Path Selection's valid selection when it is one of the paths selected with the
 /// target path (#29911), not the target path itself.
-fn other_selected_path(app: &PhotocraftApp) -> Option<PathRef> {
+pub(crate) fn other_selected_path(app: &PhotocraftApp) -> Option<PathRef> {
     let ds = &app.ui.direct_selection;
     let selected = ds.target?;
     let on_other = target_path(app).is_some_and(|(r, _)| r != selected) && super::several_paths::also_editable(app).any(|(other, _)| other == selected);
