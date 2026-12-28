@@ -215,11 +215,32 @@ fn paint_guide_style(style: GuideLineStyle, cx: &ContentPainterCx, rect: egui::R
     }
 }
 
-/// A group of icon toggles for view commands, each named and enabled by its command. An icon-only button's
-/// tooltip is the caller's, so each one shows its menu label (`menu_catalog.rs`) on hover.
-fn command_toggles(ui: &mut egui::Ui, toggles: &[(&'static str, &'static str, &'static str)]) {
-    for &(id, icon, label) in toggles {
-        ToggleButton::command(CommandRef::new(id)).label(label).icon(IconId::new(icon)).icon_only().tooltip(label).show(ui);
+/// One icon toggle for a view command: its id, icon, label, and the command's menu check and enabled state, read from
+/// the app before the panel draws.
+struct ViewToggle {
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    on: bool,
+    enabled: bool,
+}
+
+impl ViewToggle {
+    fn of(app: &PhotocraftApp, (id, icon, label): (&'static str, &'static str, &'static str)) -> Self {
+        let on = crate::menus::checked(app, id).unwrap_or(false);
+        ViewToggle { id, icon, label, on, enabled: crate::menus::is_enabled(app, id) }
+    }
+}
+
+/// A group of icon toggles for view commands. Each draws its command's menu check (the view commands publish no checked
+/// state a command-bound toggle could read) and runs the command when clicked. An icon-only button's tooltip is the
+/// caller's, so each one shows its menu label (`menu_catalog.rs`) on hover.
+fn command_toggles(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, toggles: &[ViewToggle]) {
+    for t in toggles {
+        let clicked = ToggleButton::new(t.label, Bind::given(t.on)).icon(IconId::new(t.icon)).icon_only().tooltip(t.label).enabled(t.enabled).show(ui);
+        if clicked.events.committed().is_some() {
+            run.push((t.id.to_string(), Value::Null));
+        }
     }
 }
 
@@ -240,6 +261,15 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ruler = app.session.prefs().units_and_rulers.rulers.name().to_string();
     let kind = ruler_kind(&ruler);
     let guide_style = app.session.prefs().guides_grid_and_slices.guide_style;
+    let rulers_and_grids =
+        [("view.rulers", "ruler", tl!("Rulers")), ("view.show.grid", "grid", tl!("Grid")), ("view.show.pixelGrid", "grid_small", tl!("Pixel Grid"))]
+            .map(|t| ViewToggle::of(app, t));
+    let guides = [
+        ("view.show.guides", "layout_grid", tl!("Guides")),
+        ("view.lockGuides", "lock", tl!("Lock Guides")),
+        ("view.show.smartGuides", "align_edge_hcenter", tl!("Smart Guides")),
+    ]
+    .map(|t| ViewToggle::of(app, t));
     let mut run: Vec<(String, Value)> = Vec::new();
     Section::new(tl!("Canvas")).show(ui, |ui, _| {
         FieldGroup::new(tl!("Canvas")).labels(LabelScheme::Inspector).gap(Gap::Item).show(ui, |ui, _| canvas_section(ui, &mut run, &facts, kind));
@@ -247,10 +277,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Rulers & Grids")).show(ui, |ui, _| {
         let units: Vec<Entry<String>> = UNITS.iter().map(|(k, label)| Entry::new((*k).to_string(), crate::i18n::t(label))).collect();
         Row::new().fill_width().show(ui, |ui, _| {
-            command_toggles(
-                ui,
-                &[("view.rulers", "ruler", tl!("Rulers")), ("view.show.grid", "grid", tl!("Grid")), ("view.show.pixelGrid", "grid_small", tl!("Pixel Grid"))],
-            );
+            command_toggles(ui, &mut run, &rulers_and_grids);
             let picked = Select::new(tl!("Units"), Bind::given(ruler.clone()), &units).show(ui);
             if let Some(unit) = picked.events.committed().cloned() {
                 run.push(("prefs.set".into(), json!({"path": "unitsAndRulers.rulers", "value": unit})));
@@ -259,14 +286,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     Section::new(tl!("Guides")).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
-            command_toggles(
-                ui,
-                &[
-                    ("view.show.guides", "layout_grid", tl!("Guides")),
-                    ("view.lockGuides", "lock", tl!("Lock Guides")),
-                    ("view.show.smartGuides", "align_edge_hcenter", tl!("Smart Guides")),
-                ],
-            );
+            command_toggles(ui, &mut run, &guides);
             let styles = guide_styles();
             let picked = Select::new(tl!("Guide Style"), Bind::given(guide_style), &styles)
                 .tooltip(tl!("Style in which to draw guides").to_owned())

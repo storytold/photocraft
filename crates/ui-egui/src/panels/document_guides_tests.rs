@@ -74,25 +74,52 @@ fn the_row_keeps_its_buttons_and_adds_smart_guides_after_lock_guides() {
     assert!(lefts.windows(2).all(|w| w[0] < w[1]), "Guides, Lock Guides, Smart Guides left to right: {lefts:?}");
     let dropdown = style_dropdown(&h).rect();
     assert!(dropdown.left() > lefts[2], "the style dropdown follows Smart Guides");
-    for name in ["New Guide…", "Clear Guides"] {
-        assert!(button(&h, name).rect().left() > 0.0, "{name} stays");
-    }
+    let (new_guide, clear) = (button(&h, "New Guide…").rect(), button(&h, "Clear Guides").rect());
+    assert!(dropdown.right() <= new_guide.left(), "New Guide… follows the style dropdown: {dropdown:?} {new_guide:?}");
+    assert!(new_guide.right() <= clear.left(), "Clear Guides follows New Guide…: {new_guide:?} {clear:?}");
 }
 
-/// The toggle runs `view.show.smartGuides`, from whatever state the View menu left. (The toggle's pressed look is the
-/// command's checked state, as the other toggles'; the accessibility tree does not report it.)
+/// Whether the toggle of that name reports itself pressed.
+fn pressed(h: &H, name: &str) -> bool {
+    button(h, name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// The toggle runs `view.show.smartGuides`, from whatever state the View menu left, and shows that state pressed or not.
 #[test]
 fn smart_guides_toggle_runs_the_view_command() {
     let mut h = app_harness();
     assert!(h.state().ui.view.show.smart_guides, "on by default");
+    assert!(pressed(&h, "Smart Guides"), "on by default, the toggle shows pressed");
     button(&h, "Smart Guides").click();
     h.run_steps(4);
     assert!(!h.state().ui.view.show.smart_guides, "a click turns smart guides off");
+    assert!(!pressed(&h, "Smart Guides"), "and the toggle shows released");
     invoke(&mut h, "view.show.smartGuides");
     assert!(h.state().ui.view.show.smart_guides, "the menu turns them on");
+    assert!(pressed(&h, "Smart Guides"), "the toggle follows the menu");
     button(&h, "Smart Guides").click();
     h.run_steps(4);
     assert!(!h.state().ui.view.show.smart_guides, "a click after a menu change toggles that state");
+    assert!(!pressed(&h, "Smart Guides"));
+}
+
+/// The section's other view toggles show their command's check state too: each one follows its View menu command.
+#[test]
+fn every_view_toggle_shows_its_commands_state() {
+    let mut h = app_harness();
+    for (name, id) in [
+        ("Rulers", "view.rulers"),
+        ("Grid", "view.show.grid"),
+        ("Pixel Grid", "view.show.pixelGrid"),
+        ("Guides", "view.show.guides"),
+        ("Lock Guides", "view.lockGuides"),
+    ] {
+        let before = pressed(&h, name);
+        invoke(&mut h, id);
+        assert_ne!(pressed(&h, name), before, "{name} follows {id}");
+        invoke(&mut h, id);
+        assert_eq!(pressed(&h, name), before, "{name} follows {id} back");
+    }
 }
 
 /// The dropdown shows the stored style, also after Preferences changed it, and picking an entry sets only the canvas
@@ -122,9 +149,14 @@ fn the_dropdown_has_exactly_the_two_entries_in_order() {
     let mut h = harness(300.0);
     style_dropdown(&h).click();
     h.run_steps(4);
-    let top = |name: &str| h.query_all_by_label(name).map(|n| n.rect().top()).fold(f32::MIN, f32::max);
-    assert!(top("Lines") > f32::MIN && top("Lines") < top("Dashed Lines"), "Lines, then Dashed Lines");
-    assert!(h.query_by_label("Dots").is_none(), "only two styles");
+    // The open list's options, top to bottom (the closed face is a combo box, not an option).
+    let mut entries: Vec<(f32, String)> = h
+        .query_all(egui_kittest::kittest::By::new().role(Role::ListBoxOption))
+        .filter_map(|n| n.accesskit_node().label().map(|l| (n.rect().top(), l)))
+        .collect();
+    entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let names: Vec<&str> = entries.iter().map(|(_, l)| l.as_str()).collect();
+    assert_eq!(names, ["Lines", "Dashed Lines"], "exactly Lines, then Dashed Lines");
 }
 
 /// Both controls explain themselves in a tooltip.

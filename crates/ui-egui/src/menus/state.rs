@@ -483,7 +483,7 @@ fn dynamic_layout(name: &str) -> Option<photocraft_doc::text::DynamicLayout> {
 }
 
 /// Is a UI-level toggle currently on (for checkmarks)?
-pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
+pub(crate) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     use photocraft_doc::{ColorMode, LayerContent, SampleType, StackMode};
     if let Some(c) = crate::view_cmds::checked(app, id) {
         return Some(c);
