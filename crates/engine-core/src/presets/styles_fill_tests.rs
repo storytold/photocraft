@@ -17,6 +17,23 @@ fn a_saved_default_style_without_a_fill_still_resets_it() {
 }
 
 #[test]
+fn a_numbered_or_renamed_default_style_resets_fill_and_a_users_empty_style_does_not() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":8, "height":8, "background":"transparent"})).unwrap();
+    s.execute("style.presets.new", json!({"name":"Tint", "fillOpacity":40})).unwrap();
+    s.execute("style.presets.new", json!({"name":"Empty", "includeBlending":false, "effects":[]})).unwrap();
+    s.execute("style.presets.new", json!({"name":"Default Style (None)", "includeBlending":false, "effects":[]})).unwrap();
+    s.execute("style.presets.edit", json!({"action":"rename", "preset":"Default Style (None)", "name":"Clear"})).unwrap();
+    s.execute("style.presets.edit", json!({"action":"rename", "preset":"Empty", "name":"Still Empty"})).unwrap();
+    for (preset, fill) in [("Tint", 0.4), ("Still Empty", 0.4), ("Clear", 1.0), ("Tint", 0.4), ("Default Style (None) 2", 1.0)] {
+        s.execute("style.presets.apply", json!({"preset":preset})).unwrap();
+        let d = s.active().unwrap();
+        let layer = d.doc.layer(d.active_layer.unwrap()).unwrap();
+        assert!((layer.fill_opacity - fill).abs() < 1e-6, "{preset} gave Fill {}", layer.fill_opacity);
+    }
+}
+
+#[test]
 fn an_effect_only_style_keeps_the_previous_fill() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width":8, "height":8, "background":"transparent"})).unwrap();

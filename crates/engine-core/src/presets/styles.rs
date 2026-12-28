@@ -1,8 +1,7 @@
 //! Window › Styles: layer style presets. A style is a list of layer effects plus, optionally,
 //! the blending options it was saved with (blend mode, fill opacity). Applying one replaces the
 //! selected layers' effects (Photoshop; ⇧-click adds instead: `"add": true`). A layer keeps its
-//! Fill unless the style carries one, or is a clear style that holds nothing at all, which puts
-//! Fill back to 100%.
+//! Fill unless the style carries one, or is Default Style (None), which puts Fill back to 100%.
 //!
 //! The built-in groups are our own designs, built from the same effect params as
 //! `layer.layerStyle.*`.
@@ -15,7 +14,7 @@ use photocraft_geom::Rect;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Group, Named, always, bad, edit_groups, find, group_index, has_layer, req_str, str_param, unique_name};
+use super::{Group, Named, always, bad, edit_groups, find, find_param_loc, group_index, has_layer, req_str, str_param, unique_name};
 use crate::commands::CommandSpec;
 use crate::layer_style::effect_from_params;
 use crate::{EngineError, Result, Session};
@@ -54,11 +53,17 @@ impl StylePreset {
     }
 
     /// The Fill that replacing a layer's style with this preset writes: the one it carries, else
-    /// 100% for a clear style, which holds nothing at all (Default Style (None), whichever version
-    /// saved it). `None` leaves the layer's Fill alone.
+    /// 100% for [`Self::is_clear_style`]. `None` leaves the layer's Fill alone.
     pub fn replacing_fill(&self) -> Option<f32> {
-        let clear = self.effects.is_empty() && self.blend.is_none() && self.opacity.is_none();
-        self.fill_opacity.or_else(|| clear.then_some(1.0))
+        self.fill_opacity.or_else(|| self.is_clear_style().then_some(1.0))
+    }
+
+    /// Default Style (None) with no effects, blend mode or Opacity: the built-in one, one an earlier
+    /// version saved, or a copy numbered to keep names unique ("… 2"). Any other preset that holds
+    /// nothing is the user's own. Renaming a clear style stores its 100% Fill in it.
+    fn is_clear_style(&self) -> bool {
+        let named = self.name.strip_prefix(CLEAR_STYLE).is_some_and(|rest| rest.chars().all(|c| c == ' ' || c.is_ascii_digit()));
+        named && self.effects.is_empty() && self.blend.is_none() && self.opacity.is_none()
     }
 
     pub fn to_json(&self) -> Value {
@@ -72,6 +77,9 @@ impl StylePreset {
     }
 }
 
+/// The built-in style that clears a layer's style.
+const CLEAR_STYLE: &str = "Default Style (None)";
+
 /// Built-in style groups (our own designs).
 pub fn builtin() -> Vec<Group<StylePreset>> {
     let s = StylePreset::from_spec;
@@ -79,7 +87,7 @@ pub fn builtin() -> Vec<Group<StylePreset>> {
         Group::new(
             "Basics",
             vec![
-                s("Default Style (None)", json!([]), None),
+                s(CLEAR_STYLE, json!([]), None),
                 s("Drop Shadow", json!([["dropShadow", {"distance": 6, "size": 8, "opacity": 60}]]), None),
                 s("Soft Shadow", json!([["dropShadow", {"distance": 2, "size": 16, "opacity": 45}]]), None),
                 s("Black Stroke", json!([["stroke", {"size": 3, "color": "#000000", "position": "outside"}]]), None),
@@ -316,7 +324,17 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let action = req_str(p, "action", "style.presets.edit")?.to_string();
+    // A clear style is known by its name: find one about to be renamed, so it can keep its reset.
+    let styles = &s.presets().styles;
+    let clear =
+        str_param(p, "preset").filter(|_| action == "rename").and_then(|name| find_param_loc(styles, name, p)).filter(|loc| loc.item(styles).is_clear_style());
     let r = edit_groups(&mut s.presets_mut().styles, &action, p, "style.presets.edit")?;
+    if let Some(loc) = clear {
+        let style = loc.item_mut(&mut s.presets_mut().styles);
+        if !style.is_clear_style() {
+            style.fill_opacity = Some(1.0);
+        }
+    }
     presets_changed(s);
     Ok(r)
 }
