@@ -51,8 +51,8 @@ fn low_opacity_flames_have_a_bright_base_and_fading_tips() {
     assert!(base[0] > base[1] && base[1] > base[2] && base[1] > middle[1] && middle[1] > tip[1]);
     // Single tongues can be told apart.
     let row = surface.read_region(Rect::new(50, 180, 350, 181));
-    let alpha = |p: &[f32]| p[3];
-    let (lo, hi) = row.chunks_exact(4).map(alpha).fold((1.0f32, 0.0f32), |(lo, hi), a| (lo.min(a), hi.max(a)));
+    let alpha = |p: &[f32; 4]| p[3];
+    let (lo, hi) = row.as_chunks::<4>().0.iter().map(alpha).fold((1.0f32, 0.0f32), |(lo, hi), a| (lo.min(a), hi.max(a)));
     assert!(hi - lo > 0.15);
 }
 
@@ -65,7 +65,7 @@ fn opacity_increases_coverage_from_an_empty_image() {
         let next = draw(opacity);
         let before = previous.read_region(area);
         let after = next.read_region(area);
-        assert!(before.chunks_exact(4).zip(after.chunks_exact(4)).all(|(a, b)| a[3] <= b[3]));
+        assert!(before.as_chunks::<4>().0.iter().zip(after.as_chunks::<4>().0).all(|(a, b)| a[3] <= b[3]));
         previous = next;
     }
 }
