@@ -1443,6 +1443,23 @@ fn liquify_and_camera_raw_add_a_smart_filter_when_the_filter_mask_is_named() {
 }
 
 #[test]
+fn puppet_subtracts_revealed_alpha_beyond_the_mesh_only_with_feather_support() {
+    let mut raster = Surface::new(PixelFormat::RGBA8);
+    raster.fill_rect(Rect::new(0, 0, 24, 8), &[1.0, 1.0, 1.0, 1.0]);
+    let mut footprint = Surface::new(PixelFormat::GRAYA8);
+    footprint.fill_rect(Rect::new(8, 0, 16, 8), &[1.0, 0.5]);
+    let alpha = |raster: &Surface, x| raster.sample_channel(x, 4, 3);
+    let subtract = |_, _, a| a * 0.5;
+    let mut hard = raster.clone();
+    puppet_subtract(&mut hard, &footprint, None, &Interrupt::NONE, subtract).unwrap();
+    puppet_subtract(&mut raster, &footprint, Some(Rect::new(4, 0, 20, 8)), &Interrupt::NONE, subtract).unwrap();
+
+    assert_eq!(alpha(&raster, 12), alpha(&hard, 12), "the footprint still weights the correction");
+    assert!(alpha(&raster, 18) < alpha(&hard, 18), "feather support reaches the stationary pixels outside the mesh");
+    assert_eq!(alpha(&raster, 21), alpha(&hard, 21), "pixels outside feather support are unaffected");
+}
+
+#[test]
 fn puppet_feather_uses_mask_pixels_outside_the_raster() {
     let mut s = masked_session(8, &[]);
     s.edit("feather the mask left of the raster", |doc, active| {

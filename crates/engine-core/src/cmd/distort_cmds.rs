@@ -735,27 +735,47 @@ fn puppet_feathered_mask(mask: &photocraft_doc::LayerMask, bounds: Rect) -> Resu
         .map_err(|error| EngineError::Other(format!("Puppet Warp cannot compute the feathered linked mask: {error}")))
 }
 
-/// Subtract alpha within a mesh footprint. Keep pixels and tiles outside that footprint intact.
-fn puppet_subtract(src: &mut Surface, footprint: &Surface, ctl: &Interrupt, amount: impl Fn(i32, i32, f32) -> f32) -> Result<()> {
+/// Subtract alpha weighted by the mesh footprint. Feathering can also change coverage
+/// over stationary pixels beyond the mesh, inside the supplied support bounds.
+fn puppet_subtract(
+    src: &mut Surface,
+    footprint: &Surface,
+    feather_support: Option<Rect>,
+    ctl: &Interrupt,
+    amount: impl Fn(i32, i32, f32) -> f32,
+) -> Result<()> {
     let bounds = src.content_bounds();
     let channels = src.format().channels();
     let alpha = channels - 1;
-    for (tile, _) in footprint.tiles() {
+    let mut tiles = if feather_support.is_some() {
+        crate::allocation::capacity(src.tile_count(), "Puppet Warp feather support")?
+    } else {
+        crate::allocation::capacity(footprint.tile_count(), "Puppet Warp footprint")?
+    };
+    let area = if let Some(support) = feather_support {
+        tiles.extend(src.tiles().filter(|(tile, _)| !tile.rect().intersect(&support).is_empty()).map(|(&tile, _)| tile));
+        bounds.intersect(&support)
+    } else {
+        tiles.extend(footprint.tiles().filter(|(tile, _)| src.tile(**tile).is_some()).map(|(&tile, _)| tile));
+        bounds
+    };
+    for tile in tiles {
         ctl.check().map_err(|_| EngineError::Cancelled)?;
-        let area = tile.rect().intersect(&bounds);
-        if area.is_empty() || src.tile(*tile).is_none() {
+        let area = tile.rect().intersect(&area);
+        if area.is_empty() {
             continue;
         }
         let w = area.width() as usize;
         let cover = footprint.try_read_region(area)?;
         let mut pixels = src.try_read_region(area)?;
         for (i, (pixel, coverage)) in pixels.chunks_exact_mut(channels).zip(cover.as_chunks::<2>().0).enumerate() {
-            if coverage[1] <= 0.0 || pixel[alpha] <= 0.0 {
+            let weight = if coverage[1] <= 0.0 && feather_support.is_some() { 1.0 } else { coverage[1] };
+            if weight <= 0.0 || pixel[alpha] <= 0.0 {
                 continue;
             }
             let (x, y) = (area.x0 + (i % w) as i32, area.y0 + (i / w) as i32);
             let a = pixel[alpha];
-            pixel[alpha] = (a - coverage[1] * amount(x, y, a)).max(0.0);
+            pixel[alpha] = (a - weight * amount(x, y, a)).max(0.0);
             if pixel[alpha] <= 0.0 {
                 pixel.fill(0.0);
             }
@@ -810,7 +830,7 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             let Some([source, destination]) = warp.footprints else { return Ok(None) };
             // Start with the full raster, not the two selection shares composited together.
             // Only the share actually lifted by the source mesh is subtracted.
-            puppet_subtract(&mut rest, &source, ctl, |x, y, a| sel.as_ref().map_or(a, |s| a.min(s.sample_channel(x, y, 0).max(0.0))))?;
+            puppet_subtract(&mut rest, &source, None, ctl, |x, y, a| sel.as_ref().map_or(a, |s| a.min(s.sample_channel(x, y, 0).max(0.0))))?;
             // Only compensate where the moved mask reveals more of the destination. The
             // new mask multiplies the stored alpha, so retain old/new of its prior alpha
             // there. Equal or reduced mask coverage must not attenuate the raster.
@@ -821,7 +841,12 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             let bounds = rest.content_bounds();
             let before_feather = puppet_feathered_mask(mask, bounds)?;
             let after_feather = puppet_feathered_mask(&after_mask, bounds)?;
-            puppet_subtract(&mut rest, &destination, ctl, |x, y, a| {
+            let feather_support = before_feather.as_ref().zip(after_feather.as_ref()).map(|_| {
+                use photocraft_vector::feather::{feather_sigma, reach};
+                let reach = reach(feather_sigma(mask.feather)) as i32;
+                source.content_bounds().union(&destination.content_bounds()).inflate(reach)
+            });
+            puppet_subtract(&mut rest, &destination, feather_support, ctl, |x, y, a| {
                 let coverage = |m: &photocraft_doc::LayerMask, feather: Option<&Surface>| {
                     feather.map_or_else(|| m.value(x, y), |s| s.sample_channel(x, y, 0)).clamp(0.0, 1.0)
                 };
@@ -829,7 +854,7 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 let after = coverage(&after_mask, after_feather.as_ref());
                 if after > before { a * (after - before) / after } else { 0.0 }
             })?;
-            crate::transform_cmds::composite_over(&mut rest, &warp.pixels);
+            crate::transform_cmds::composite_over_checked(&mut rest, &warp.pixels, ctl)?;
             rest.prune();
             if let Some(selection) = sel.as_ref() {
                 let outline = crate::float_cmds::piece_outline(&warp.pixels, selection.format().sample)?;
