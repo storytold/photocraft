@@ -451,6 +451,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
     let boxed = app.ui.transform.is_some();
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
+    // A smart object's Reset Transform button is greyed where its command is (Lock All, several layers selected).
+    key.feed_hash(&reset_transform_enabled(app, layer));
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
@@ -469,6 +471,15 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
             app.properties_transform_holds_enter = false;
         }
     }
+}
+
+/// The command a smart object's Reset Transform button runs (#31366).
+const RESET_TRANSFORM: &str = "layer.smartObjects.resetTransform";
+
+/// Whether the Transform section's Reset Transform button is enabled: `None` for a layer that has none (only a smart
+/// object gets it), else whether its command can run (#31366).
+fn reset_transform_enabled(app: &PhotocraftApp, layer: &Layer) -> Option<bool> {
+    matches!(layer.content, LayerContent::Smart(_)).then(|| crate::menus::is_enabled(app, RESET_TRANSFORM))
 }
 
 /// The Transform section's props: its key and what it reads, which the key stands for.
@@ -519,7 +530,20 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
-    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
+    // A smart object's title row ends in the Reset Transform button, which runs the Layer menu's command; it is greyed
+    // where the command is. The command fires through the frame's queue, as the Quick Actions' buttons do.
+    let reset = reset_transform_enabled(app, layer);
+    let mut section = Section::new(tl!("Transform"));
+    if let Some(enabled) = reset {
+        section = section.controls(move |ui, _| {
+            IconButton::command(IconId::new("reset"), CommandRef::new(RESET_TRANSFORM))
+                .enabled(enabled)
+                .label(tl!("Reset Transform"))
+                .tooltip(craft::ui::contract::TooltipSpec::new(tl!("Reset Transform").to_string()))
+                .show(ui);
+        });
+    }
+    let shown = section.show(ui, |ui, _| {
         let linked = if is_line { Bind::bound(&mut unlinked) } else { Bind::bound(&mut app.ui.properties_linked) };
         let (fields, flip) = craft::ui::runtime::env::with_env(
             ui,
