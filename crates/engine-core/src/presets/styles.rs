@@ -332,7 +332,7 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(loc) = clear {
         let style = loc.item_mut(&mut s.presets_mut().styles);
         if !style.is_clear_style() {
-            style.fill_opacity = Some(1.0);
+            style.fill_opacity.get_or_insert(1.0);
         }
     }
     presets_changed(s);

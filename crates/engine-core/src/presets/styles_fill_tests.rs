@@ -34,6 +34,18 @@ fn a_numbered_or_renamed_default_style_resets_fill_and_a_users_empty_style_does_
 }
 
 #[test]
+fn renaming_a_default_style_copy_keeps_the_fill_it_stores() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":8, "height":8, "background":"transparent"})).unwrap();
+    s.execute("style.presets.new", json!({"name":"Default Style (None)", "includeBlending":false, "effects":[], "fillOpacity":40})).unwrap();
+    s.execute("style.presets.edit", json!({"action":"rename", "preset":"Default Style (None) 2", "name":"Clear"})).unwrap();
+    s.execute("style.presets.apply", json!({"preset":"Clear"})).unwrap();
+    let d = s.active().unwrap();
+    let fill = d.doc.layer(d.active_layer.unwrap()).unwrap().fill_opacity;
+    assert!((fill - 0.4).abs() < 1e-6, "renamed copy gave Fill {fill}");
+}
+
+#[test]
 fn an_effect_only_style_keeps_the_previous_fill() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width":8, "height":8, "background":"transparent"})).unwrap();
