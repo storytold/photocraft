@@ -255,6 +255,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         duotone,
         layer_comps: _,
         last_applied_comp: _,
+        layout_comp: _,
         last_document_state: _,
         measurement: _,
         notes: _,
@@ -416,6 +417,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         duotone: _,
         layer_comps,
         last_applied_comp,
+        layout_comp,
         last_document_state,
         measurement,
         notes,
@@ -442,6 +444,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *quick_mask_unselected == b.quick_mask_unselected
         && *layer_comps == b.layer_comps
         && *last_applied_comp == b.last_applied_comp
+        && *layout_comp == b.layout_comp
         && *last_document_state == b.last_document_state
         && *measurement == b.measurement
         && *notes == b.notes

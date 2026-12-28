@@ -78,6 +78,10 @@ pub struct DocM {
     pub layer_comps: Vec<LayerCompM>,
     #[serde(default)]
     pub last_applied_comp: Option<u32>,
+    /// The comp the layers were last laid out from, where that is not `last_applied_comp` (absent
+    /// in older files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_comp: Option<u32>,
     #[serde(default)]
     pub last_document_state: Option<LayerCompM>,
     /// Image › Variables and Data Sets.

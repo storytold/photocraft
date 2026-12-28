@@ -1,3 +1,6 @@
+use photocraft_doc::comps::capture_states;
+use photocraft_doc::{CompLayerState, Layer};
+use photocraft_geom::Rect;
 use serde_json::json;
 
 #[test]
@@ -19,4 +22,82 @@ fn duplicating_a_copy_numbers_it_and_undo_restores_the_marker() {
     let doc = &s.active().unwrap().doc;
     assert!(doc.comp(second).is_none());
     assert_eq!(doc.last_applied_comp, Some(first));
+}
+
+/// Comps "One" and "Two" at different places, "One" applied over an edited layout. Returns the
+/// session, the layer and that edited layout, which is now the Last Document State backup.
+fn applied_over_an_edit() -> (crate::Session, u64, Vec<CompLayerState>) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let layer = s
+        .edit("setup", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut l = Layer::raster("L", fmt);
+            l.surface_mut().unwrap().fill_rect(Rect::new(2, 2, 6, 6), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+            let id = l.id;
+            doc.layers.push(l);
+            Ok(id.0)
+        })
+        .unwrap();
+    s.execute("layerComp.new", json!({"name": "One"})).unwrap();
+    s.execute("layer.translate", json!({"layer": layer, "dx": 5, "dy": 0})).unwrap();
+    s.execute("layerComp.new", json!({"name": "Two"})).unwrap();
+    s.execute("layer.translate", json!({"layer": layer, "dx": 0, "dy": 7})).unwrap();
+    let edited = layout(&s);
+    s.execute("layerComp.apply", json!({"comp": "One"})).unwrap();
+    (s, layer, edited)
+}
+
+fn layout(s: &crate::Session) -> Vec<CompLayerState> {
+    capture_states(&s.active().unwrap().doc)
+}
+
+fn restored(s: &mut crate::Session) -> Vec<CompLayerState> {
+    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+    layout(s)
+}
+
+#[test]
+fn duplicating_a_comp_that_is_not_applied_keeps_the_last_document_state() {
+    for next in ["One", "Two", "Two copy"] {
+        let (mut s, _, edited) = applied_over_an_edit();
+        let before = layout(&s);
+        let copy = s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap()["comp"].as_u64().unwrap() as u32;
+        assert_eq!(s.active().unwrap().doc.last_applied_comp, Some(copy), "the copy has the marker");
+        assert_eq!(layout(&s), before, "duplicating applies nothing");
+        s.execute("layerComp.apply", json!({"comp": next})).unwrap();
+        assert_eq!(restored(&mut s), edited, "{next}");
+    }
+}
+
+#[test]
+fn an_edit_after_duplicating_a_comp_becomes_the_last_document_state() {
+    // The copy restores only visibility, so the moved layer still matches it: only the comp the
+    // layout came from shows the edit.
+    let (mut s, layer, _) = applied_over_an_edit();
+    s.execute("layerComp.setOptions", json!({"comp": "Two", "position": false, "appearance": false})).unwrap();
+    s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap();
+    s.execute("layer.translate", json!({"layer": layer, "dx": 1, "dy": 1})).unwrap();
+    let edited = layout(&s);
+    s.execute("layerComp.apply", json!({"comp": "One"})).unwrap();
+    assert_eq!(restored(&mut s), edited);
+}
+
+#[test]
+fn deleting_or_updating_a_marked_copy_keeps_the_right_last_document_state() {
+    // Deleting either of two equal comps leaves the layout saved in the other.
+    for deleted in ["One", "One copy"] {
+        let (mut s, _, edited) = applied_over_an_edit();
+        s.execute("layerComp.duplicate", json!({"comp": "One"})).unwrap();
+        s.execute("layerComp.delete", json!({"comp": deleted})).unwrap();
+        s.execute("layerComp.apply", json!({"comp": "Two"})).unwrap();
+        assert_eq!(restored(&mut s), edited, "{deleted}");
+    }
+    // An edit saved into the marked copy is not an unsaved layout.
+    let (mut s, layer, edited) = applied_over_an_edit();
+    s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap();
+    s.execute("layer.translate", json!({"layer": layer, "dx": 1, "dy": 1})).unwrap();
+    s.execute("layerComp.update", json!({})).unwrap();
+    s.execute("layerComp.apply", json!({"comp": "One"})).unwrap();
+    assert_eq!(restored(&mut s), edited);
 }

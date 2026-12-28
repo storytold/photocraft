@@ -1929,6 +1929,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         // Don't carry dangling comp state into a single-layer flattened document.
         doc.layer_comps.clear();
         doc.last_applied_comp = None;
+        doc.layout_comp = None;
         doc.last_document_state = None;
         // Likewise, variables drove template layers that no longer exist: drop the whole
         // binding set (defs, data sets and the active index) on the flattened copy.

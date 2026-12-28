@@ -116,6 +116,7 @@ fn new_comp(s: &mut Session, p: &Value) -> Result<Value> {
         let comp = LayerComp { id, name, comment, apply_visibility: v, apply_position: pos, apply_appearance: a, states: capture_states(doc) };
         doc.layer_comps.push(comp);
         doc.last_applied_comp = Some(id);
+        doc.layout_comp = None;
         Ok(id)
     })?;
     Ok(json!({"comp": id}))
@@ -175,15 +176,22 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
             }
             c.states = states;
         }
+        // Once the marked comp records exactly the live layout, it stands for that layout.
+        if doc.layout_comp.is_some()
+            && doc.last_applied_comp.filter(|id| ids.contains(id)).and_then(|id| doc.comp(id)).is_some_and(|c| c.states == capture_states(doc))
+        {
+            doc.layout_comp = None;
+        }
         Ok(())
     })?;
     Ok(json!({"updated": ids}))
 }
 
-/// Whether the live layout still matches the properties the last applied comp restores.
+/// Whether the live layout still matches the properties the comp it came from restores. That is
+/// the marked comp, unless a duplicate took the marker without being applied.
 /// Compare only on comp application: ordinary edits must not scan pixel bounds each frame.
 fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
-    let Some(comp) = doc.last_applied_comp.and_then(|id| doc.comp(id)) else { return false };
+    let Some(comp) = doc.layout_comp.or(doc.last_applied_comp).and_then(|id| doc.comp(id)) else { return false };
     let saved: std::collections::HashMap<_, _> = comp.states.iter().map(|st| (st.layer, st)).collect();
     now.len() == saved.len()
         && now.iter().all(|live| {
@@ -214,6 +222,7 @@ fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
         }
         apply_comp(doc, &comp, false);
         doc.last_applied_comp = Some(id);
+        doc.layout_comp = None;
         Ok(())
     })?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -303,6 +312,13 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = comp_param(&d.doc, p, "layerComp.delete")?;
     s.edit("Delete Layer Comp", |doc, _| {
+        if doc.layout_comp == Some(id) {
+            // An unchanged copy that has the marker still holds the deleted comp's layout. Else no
+            // comp does, and 0 also keeps a later comp that reuses the id from standing in for it.
+            let marked = doc.last_applied_comp.and_then(|id| doc.comp(id));
+            let same = doc.comp(id).zip(marked).is_some_and(|(a, b)| a.captured_info() == b.captured_info() && a.states == b.states);
+            doc.layout_comp = if same { None } else { Some(0) };
+        }
         doc.layer_comps.retain(|c| c.id != id);
         if doc.last_applied_comp == Some(id) {
             doc.last_applied_comp = None;
@@ -348,6 +364,9 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             c.name.push_str(" copy");
         }
         let nid = c.id;
+        // The copy takes the marker but is not applied: keep which comp the live layout came from, so
+        // the next apply does not take that layout for an edited one and replace the backup.
+        doc.layout_comp = Some(doc.layout_comp.or(doc.last_applied_comp).filter(|id| doc.comp(*id).is_some()).unwrap_or(0));
         doc.layer_comps.insert(i + 1, c);
         doc.last_applied_comp = Some(nid);
         Ok(nid)
@@ -419,6 +438,7 @@ fn restore_last(s: &mut Session) -> Result<Value> {
         let last = doc.last_document_state.clone().ok_or_else(|| EngineError::Other("no Last Document State".into()))?;
         apply_comp(doc, &last, true);
         doc.last_applied_comp = None;
+        doc.layout_comp = None;
         Ok(())
     })?;
     Ok(Value::Null)
@@ -537,6 +557,7 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         let mut one = (*doc).clone();
         apply_comp(&mut one, c, false);
         one.last_applied_comp = Some(c.id);
+        one.layout_comp = None;
         let path = join(&dir, name);
         match png_kind {
             PngKind::Plain => {

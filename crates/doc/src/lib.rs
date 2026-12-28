@@ -1184,6 +1184,11 @@ pub struct Document {
     pub layer_comps: Vec<LayerComp>,
     /// Id of the comp applied last (PSD `lastAppliedComp`); None = the document's own state.
     pub last_applied_comp: Option<u32>,
+    /// Id of the comp the layers were last laid out from, where that is not `last_applied_comp`: a
+    /// duplicated comp takes the apply marker without being applied (#30506). None = the marked
+    /// comp; 0 = the document's own state. Applying a comp reads it to tell an edited layout, which
+    /// becomes the Last Document State, from an unedited one. `.pcraft` keeps it; PSD has no field for it.
+    pub layout_comp: Option<u32>,
     /// "Last Document State": layer state saved when a comp is applied over the document's own
     /// state, restored by `layerComp.restoreLastDocumentState`. Its id is 0.
     pub last_document_state: Option<LayerComp>,
@@ -1276,6 +1281,7 @@ impl Document {
             duotone: None,
             layer_comps: Vec::new(),
             last_applied_comp: None,
+            layout_comp: None,
             last_document_state: None,
             measurement: Measurement::default(),
             notes: Vec::new(),
