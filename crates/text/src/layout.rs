@@ -20,8 +20,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use parley::{
-    FontData, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, Layout, LayoutContext, LineBreakContext, LineBreakOverrideFn,
-    PositionedLayoutItem, StyleProperty,
+    FontData, FontFamily, FontFeatures, FontStyle, FontVariations, FontWeight, Layout, LayoutContext, LineBreakContext, PositionedLayoutItem, StyleProperty,
 };
 use photocraft_doc::TextLayer;
 use photocraft_doc::text::{Caps, CharStyle, FontBaseline, Kerning, Orientation, ParagraphStyle, TextShape};
@@ -99,14 +98,13 @@ pub(crate) fn forbidden_line_start(c: char) -> bool {
     )
 }
 
-/// The line-break override that applies 行頭禁則 in vertical type: it suppresses the break before
-/// a character that must not begin a line, and leaves every other decision to ICU's UAX #14
-/// rules. The break then moves one character earlier (追い出し) instead of the forbidden character
-/// starting the next column. Mandatory breaks — a forced line break or a paragraph end — are
-/// parley's and are never suppressed.
-static KINSOKU_LINE_BREAK_OVERRIDE: &LineBreakOverrideFn = &(kinsoku_break_override as fn(LineBreakContext) -> Option<bool>);
-
-fn kinsoku_break_override(cx: LineBreakContext) -> Option<bool> {
+/// The 行頭禁則 rule for vertical type: it suppresses the break before a character that must not
+/// begin a line, and leaves every other decision to ICU's UAX #14 rules. The break then moves one
+/// character earlier (追い出し) instead of the forbidden character starting the next column.
+/// Mandatory breaks — a forced line break or a paragraph end — are parley's and are never
+/// suppressed. [`shaping`] composes it with the ideographic-space break into the single callback
+/// parley accepts.
+pub(super) fn kinsoku_break_override(cx: LineBreakContext) -> Option<bool> {
     forbidden_line_start(cx.after).then_some(false)
 }
 /// How a placed glyph's outline is oriented in text space.

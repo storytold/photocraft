@@ -17,7 +17,7 @@ use super::style::{
     proportional_metrics, small_caps_mode, style_props,
 };
 use super::vertical::vertical_class;
-use super::{Env, FORCED_LINE_BREAK, Flow, KINSOKU_LINE_BREAK_OVERRIDE, LRM, RLM, RunBrush, Slot, VClass, forbidden_line_start};
+use super::{Env, FORCED_LINE_BREAK, Flow, LRM, RLM, RunBrush, Slot, VClass, forbidden_line_start, kinsoku_break_override};
 use crate::fonts::FontDb;
 use crate::layout::DEFAULT_TAB_STOP_PT;
 
@@ -268,6 +268,15 @@ impl VerticalPiece<'_> {
 
 /// Line breaks before an ideographic space (U+3000), see [`ideographic_space_break`].
 static IDEOGRAPHIC_SPACE_BREAKS: &parley::LineBreakOverrideFn = &(ideographic_space_break as fn(parley::LineBreakContext) -> Option<bool>);
+
+/// The line-break override for vertical type: 行頭禁則 and the ideographic-space break composed
+/// into one callback. Parley installs a single callback and its setter replaces that callback,
+/// so the two rules have to be composed here instead of set one after the other.
+static VERTICAL_LINE_BREAK_OVERRIDE: &parley::LineBreakOverrideFn = &(vertical_line_break_override as fn(parley::LineBreakContext) -> Option<bool>);
+
+fn vertical_line_break_override(cx: parley::LineBreakContext) -> Option<bool> {
+    kinsoku_break_override(cx).or_else(|| ideographic_space_break(cx))
+}
 
 /// An ideographic space is set as a full-width character, not as a word space: a line may end
 /// before it, so at a wrap it starts the next line or column and the character before it stays
@@ -928,12 +937,6 @@ impl<'a> Para<'a> {
     fn shape(&self, lcx: &mut LayoutContext<RunBrush>, fcx: &mut parley::FontContext, tab_spacing: &[f32], roman_spacing: &[f32]) -> Layout<RunBrush> {
         let env = self.env;
         let mut b = lcx.ranged_builder(fcx, &self.ptext, 1.0, false);
-        // 行頭禁則 (JIS X 4051) in vertical type: no line may begin with a small kana, the
-        // long-vowel mark, a closing bracket, sentence punctuation or an iteration mark.
-        // Horizontal type keeps Unicode's UAX #14 breaks as before.
-        if env.vertical {
-            b.set_line_break_override(Some(KINSOKU_LINE_BREAK_OVERRIDE));
-        }
         // Paragraph-start style as the default (covers the direction mark and empty
         // paragraphs), then every run piece intersecting this paragraph.
         for p in style_props(&env.styles[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
@@ -958,7 +961,12 @@ impl<'a> Para<'a> {
                 }
             }
         }
-        b.set_line_break_override(Some(IDEOGRAPHIC_SPACE_BREAKS));
+        // Vertical type composes 行頭禁則 (JIS X 4051) with the ideographic-space break: no line
+        // may begin with a small kana, the long-vowel mark, a closing bracket, sentence punctuation
+        // or an iteration mark. Horizontal type keeps Unicode's UAX #14 breaks and only the
+        // ideographic-space rule. Parley's setter replaces the callback, so install one callback.
+        let line_break_override = if env.vertical { VERTICAL_LINE_BREAK_OVERRIDE } else { IDEOGRAPHIC_SPACE_BREAKS };
+        b.set_line_break_override(Some(line_break_override));
         for ri in self.si0..self.si_end {
             self.push_run_piece(&mut b, ri);
         }
