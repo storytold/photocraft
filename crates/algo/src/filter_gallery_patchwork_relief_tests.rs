@@ -67,6 +67,12 @@ fn black_shows_relief_and_colors_keep_their_hue() {
         assert!(p[0] > 2.5 * p[1] && (p[1] - p[2]).abs() < 1e-6, "hue changed: {p:?}");
         assert_eq!(p[3], 0.5);
     }
+    // A dark saturated color gets no grey lift, even at the highest Relief.
+    let out = patchwork([0.2, 0.0, 0.0], 25.0);
+    assert!(out.as_chunks::<4>().0.iter().any(|p| p[0] > 0.2));
+    for p in out.as_chunks::<4>().0 {
+        assert!(p[1] == 0.0 && p[2] == 0.0, "saturation lost: {p:?}");
+    }
 }
 
 #[test]
@@ -98,4 +104,13 @@ fn huge_float_colors_stay_finite() {
     // A rim must not push a finite channel near the top of the f32 range to infinity and then NaN.
     let out = patchwork([2.5e38, 0.5, 0.0], 25.0);
     assert!(out.iter().all(|v| v.is_finite()), "not finite");
+}
+
+#[test]
+fn infinite_float_colors_do_not_become_nan() {
+    // Grooves scale by exactly 0 at high Relief: an infinite channel must not give inf * 0.
+    for color in [[f32::INFINITY, 0.5, 0.0], [f32::NEG_INFINITY, 0.5, 0.0], [f32::NAN, 0.5, 0.0]] {
+        let out = patchwork(color, 25.0);
+        assert!(out.iter().all(|v| v.is_finite()), "not finite for {color:?}");
+    }
 }

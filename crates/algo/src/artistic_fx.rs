@@ -1226,9 +1226,14 @@ fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
         (-0.15 * strength * v / size, false)
     };
     // Scaling cannot light up black, so dark rims also get a grainy lift. It fades out quickly
-    // with the brightest channel, which keeps colors' hue.
+    // with the brightest channel and the chroma, which keeps colors' hue and saturation: black and
+    // greys get all of it, dark saturated colors none.
+    // A non-finite channel (32-bit float) is brought into the finite range first, so that scaling
+    // it by exactly 0 in a groove gives 0 and not NaN.
+    let col = map(col, |ch| if ch.is_nan() { 0.0 } else { ch.clamp(f32::MIN, f32::MAX) });
     let peak = col[0].max(col[1]).max(col[2]);
-    let lift = if lit { 0.5 * rel * hash01(x, y, 1, 231) * (1.0 - clamp01(peak)).powi(3) } else { 0.0 };
+    let chroma = clamp01((peak - col[0].min(col[1]).min(col[2])) * 5.0);
+    let lift = if lit { 0.5 * rel * hash01(x, y, 1, 231) * (1.0 - clamp01(peak)).powi(3) * (1.0 - chroma) } else { 0.0 };
     // A color already over 1 (32-bit float) is never scaled up: its brightest channel stays within
     // its own value, so huge values cannot overflow.
     let scale = (1.0 + shading).clamp(0.0, if peak > 1.0 { 1.0 } else { f32::MAX });
