@@ -63,9 +63,12 @@ fn a_key_given_to_swatches_works_for_swatches_only() {
     assert!(is_front(h.state(), "swatches"), "the user's key opens Swatches");
 }
 
+/// The Keyboard Shortcuts dialog lists Color as its shell command, `window.toggle.color` (#1272).
 #[test]
 fn a_key_given_to_color_does_not_show_on_swatches() {
-    let mut h = harness(&[("window.panel.color", "Alt+Shift+F9")]);
+    let mut h = harness(&[("window.toggle.color", "Alt+Shift+F9")]);
+    let rows = crate::shortcut_dispatch::command_rows(h.state());
+    assert!(rows.iter().any(|row| row.command.id == "window.toggle.color"), "the shortcuts dialog lists it");
     assert_eq!(shown_key(h.state(), "window.panel.color").as_deref(), Some("Alt+Shift+F9"));
     assert_eq!(shown_key(h.state(), "window.panel.swatches"), None);
     show(h.state_mut(), "window.panel.swatches");
