@@ -1560,6 +1560,26 @@ fn derives_from_follows_the_steps_not_the_rows() {
     }
 }
 
+/// A rollback takes back the link of the chain its record added and puts back the oldest one the record pushed out
+/// once the chain is at its limit, so a state that was an ancestor before the record is one after the rollback.
+#[test]
+fn rollback_puts_back_the_oldest_link_the_record_pushed_out() {
+    let mut h = History { max_states: 3, ..History::default() };
+    let mut cur = Arc::new(base());
+    let root = h.current_id();
+    for _ in 0..MAX_PARENTS {
+        edit(&mut h, &mut cur, "Step", |_| {});
+    }
+    assert!(h.derives_from(root), "the chain holds every step");
+    edit(&mut h, &mut cur, "Provisional", |_| {});
+    assert!(!h.derives_from(root), "the record pushed the oldest link out");
+    cur = h.rollback().expect("the record is the last change").0;
+    assert!(h.derives_from(root), "the rollback put it back");
+    assert_eq!(h.parents.len(), MAX_PARENTS);
+    edit(&mut h, &mut cur, "Again", |_| {});
+    assert!(!h.derives_from(root), "the chain is bounded as before");
+}
+
 /// #33252: `rework_undone` goes over the redo states in list order, gives each the state before it
 /// (also a discarded one) and keeps a replaced state's place and name.
 #[test]

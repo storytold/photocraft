@@ -1026,7 +1026,9 @@ struct GivenPreset {
     layer: LayerId,
     /// The id of the history state the layer got the preset in, so an undo brings back the one before.
     state: u64,
-    preset: GradientPreset,
+    /// The preset the layer got; `None` for a note that says it is not known any more: a state that replaced the whole
+    /// document (a snapshot, Revert) holds layers whose presets the earlier notes cannot tell.
+    preset: Option<GradientPreset>,
     /// Its row in the library when known: tells equal presets in two groups apart.
     row: Option<Row>,
     /// The stops as the layer got them.
@@ -1051,12 +1053,44 @@ fn held_stops(doc: &Document, id: LayerId) -> Option<FillStops> {
 pub(crate) fn note_given(s: &mut Session, id: LayerId, preset: &GradientPreset, row: Option<Row>) {
     let Some(d) = s.active() else { return };
     let Some(stops) = held_stops(&d.doc, id) else { return };
-    let given = GivenPreset { doc: d.doc.id, layer: id, state: d.history.current_id(), preset: preset.clone(), row, stops };
+    let given = GivenPreset { doc: d.doc.id, layer: id, state: d.history.current_id(), preset: Some(preset.clone()), row, stops };
+    push_given(s, given);
+}
+
+fn push_given(s: &mut Session, given: GivenPreset) {
     let list = &mut s.slot_or_default_mut::<GivenPresets>().0;
     if list.len() >= MAX_GIVEN {
         list.remove(0);
     }
     list.push(given);
+}
+
+/// Notes that the edit just made gave Gradient Fill layer `id` the preset `p` names (`preset`, with `group` or
+/// `presetPath`), for an edit that set the preset's stops through another command (the task bar's picker). A call
+/// without `preset` or `stops`, or one that names no preset, notes nothing.
+pub(crate) fn note_given_by_params(s: &mut Session, id: LayerId, p: &Value) {
+    if p.get("stops").is_none() {
+        return;
+    }
+    let groups = &s.presets().gradients;
+    let Some(target) = str_param(p, "preset").and_then(|name| super::find_param_loc(groups, name, p)).map(|loc| loc.item(groups)) else { return };
+    let (preset, row) = (target.clone(), row_of(groups, target));
+    note_given(s, id, &preset, row);
+}
+
+/// Notes that the edit just made replaced the whole active document (a snapshot, Revert): its Gradient Fill layers hold
+/// what that document had, which no earlier note describes. Each layer's preset is not known until a step or a click gives
+/// it one, and the step then finds it by its stops; an undo brings back the notes of the state before.
+pub(crate) fn note_document_replaced(s: &mut Session) {
+    let Some(d) = s.active() else { return };
+    let (doc, state) = (d.doc.id, d.history.current_id());
+    let notes: Vec<GivenPreset> = d
+        .doc
+        .walk()
+        .into_iter()
+        .filter_map(|(.., layer)| held_stops(&d.doc, layer.id).map(|stops| GivenPreset { doc, layer: layer.id, state, preset: None, row: None, stops }))
+        .collect();
+    notes.into_iter().for_each(|given| push_given(s, given));
 }
 
 /// The history states of document `doc`'s notes, for [`carry_given`].
@@ -1075,11 +1109,13 @@ pub(crate) fn carry_given(s: &mut Session, doc: DocId, from: &[u64], to: u64) {
 /// The preset layer `id` got last on the way to the current history state, while it still has those stops. A note
 /// counts while the current state was made from its state (`History::derives_from`), whether or not History still
 /// holds that state: the layer keeps what it got when History trims the state. A state an undo left behind does not
-/// count after a new step discarded it, or moved it before the new step in non-linear history.
-fn given_preset<'a>(s: &'a Session, id: LayerId, held: &FillStops) -> Option<&'a GivenPreset> {
+/// count after a new step discarded it, or moved it before the new step in non-linear history. A note that says the
+/// preset is not known ([`note_document_replaced`]) is the newest one then, and gives none.
+fn given_preset<'a>(s: &'a Session, id: LayerId, held: &FillStops) -> Option<(&'a GradientPreset, Option<&'a Row>)> {
     let d = s.active()?;
     let given = s.slot_or_default::<GivenPresets>().0.iter().rev().find(|g| (g.doc, g.layer) == (d.doc.id, id) && d.history.derives_from(g.state))?;
-    same_ramp(&given.stops, held).then_some(given)
+    same_ramp(&given.stops, held).then_some(())?;
+    Some((given.preset.as_ref()?, given.row.as_ref()))
 }
 
 /// Whether two gradients have the same stops, within the rounding of a saved file.
@@ -1136,7 +1172,8 @@ fn group_order_param(p: &Value) -> Vec<usize> {
 /// can have the same name, as when the Legacy Gradients are appended twice). Unlike a position it does not move when
 /// the user deletes, adds or moves another group, so a note can keep telling equal presets in two groups apart (the
 /// Basics "Black, White" and its Legacy copy). An edit that renames or moves the preset, or renames its group, takes
-/// the rows noted for it along ([`carry_rows`]); one that deletes it leaves them without a preset.
+/// the rows noted for it along ([`carry_rows`]); one that deletes it drops them, so a preset made later with the same
+/// names does not take its place.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Row {
     groups: Vec<String>,
@@ -1180,18 +1217,35 @@ fn rows_of(groups: &[Group<GradientPreset>]) -> Vec<Row> {
     rows_with(groups).into_iter().map(|(row, _)| row).collect()
 }
 
-/// For a library edit that left as many presets, where each preset of `before` stands in `after` (both from
-/// [`rows_of`]): a rename of a preset or a group keeps every place; a move of one preset puts it where it went and
-/// shifts the ones between. `None` when the edit added or deleted presets: it pairs none.
-fn places_after(before: &[Row], after: &[Row]) -> Option<Vec<usize>> {
-    if before.len() != after.len() {
-        return None;
-    }
+/// For a library edit, where each preset of `before` stands in `after` (both from [`rows_of`]), `None` for a preset the
+/// edit deleted: a rename of a preset or a group keeps every place; a move of one preset puts it where it went and
+/// shifts the ones between; one preset added or deleted shifts the ones after it. `None` as a whole when the edit
+/// changed the presets in another way (deleting a group, say): it pairs none.
+fn places_after(before: &[Row], after: &[Row]) -> Option<Vec<Option<usize>>> {
     let same = |i: usize, j: usize| before[i].same_names(&after[j]);
+    if before.len() != after.len() {
+        // One preset more or fewer, the rest as they were. The first row that differs is the one added or deleted.
+        let at = (0..before.len().min(after.len())).find(|&i| !same(i, i)).unwrap_or(before.len().min(after.len()));
+        return if before.len() == after.len() + 1 && (at + 1..before.len()).all(|i| same(i, i - 1)) {
+            Some(
+                (0..before.len())
+                    .map(|i| match i.cmp(&at) {
+                        std::cmp::Ordering::Less => Some(i),
+                        std::cmp::Ordering::Equal => None,
+                        std::cmp::Ordering::Greater => Some(i - 1),
+                    })
+                    .collect(),
+            )
+        } else if after.len() == before.len() + 1 && (at..before.len()).all(|i| same(i, i + 1)) {
+            Some((0..before.len()).map(|i| Some(if i < at { i } else { i + 1 })).collect())
+        } else {
+            None
+        };
+    }
     // The preset a move took to another group has the same name and folder, not the same groups.
     let same_preset = |i: usize, j: usize| before[i].name == after[j].name && before[i].folder == after[j].folder;
     let changed: Vec<usize> = (0..before.len()).filter(|&i| !same(i, i)).collect();
-    let (Some(&lo), Some(&hi)) = (changed.first(), changed.last()) else { return Some((0..before.len()).collect()) };
+    let (Some(&lo), Some(&hi)) = (changed.first(), changed.last()) else { return Some((0..before.len()).map(Some).collect()) };
     let mut places: Vec<usize> = (0..before.len()).collect();
     // The preset at `lo` went to `hi`, the ones after it one place back.
     if lo < hi && same_preset(lo, hi) && (lo..hi).all(|i| same(i + 1, i)) {
@@ -1202,22 +1256,33 @@ fn places_after(before: &[Row], after: &[Row]) -> Option<Vec<usize>> {
         places[hi] = lo;
         (lo..hi).for_each(|i| places[i] = i + 1);
     }
-    Some(places)
+    Some(places.into_iter().map(Some).collect())
 }
 
 /// After a library edit: the rows noted before it (`before`, from [`rows_of`]) that the edit renamed or moved are
-/// the ones now in their place ([`places_after`]); an edit that deletes or adds presets pairs none.
+/// the ones now in their place ([`places_after`]). A row of a preset the edit deleted is dropped, so a preset made
+/// later with the same names is not taken for it; for an edit that changed the presets in another way, so is a row
+/// no preset of the library has the names of any more.
 fn carry_rows(s: &mut Session, before: &[Row]) {
     let after = rows_of(&s.presets().gradients);
-    let Some(places) = places_after(before, &after) else { return };
+    let places = places_after(before, &after);
     let at: std::collections::HashMap<&Row, usize> = before.iter().enumerate().map(|(i, row)| (row, i)).collect();
-    let moved = |row: &mut Row| {
-        if let Some(to) = at.get(&*row).and_then(|i| places.get(*i)).and_then(|j| after.get(*j)) {
-            *row = to.clone();
+    let named: std::collections::HashSet<(&[String], &str, &[String])> = after.iter().map(|row| (&row.groups[..], &row.name[..], &row.folder[..])).collect();
+    // The row now, `None` for one with no preset.
+    let carried = |row: &Row| -> Option<Row> {
+        match &places {
+            Some(places) => match at.get(row) {
+                Some(i) => places.get(*i).copied().flatten().and_then(|j| after.get(j)).cloned(),
+                None => Some(row.clone()),
+            },
+            None => named.contains(&(&row.groups[..], &row.name[..], &row.folder[..])).then(|| row.clone()),
         }
     };
-    s.slot_or_default_mut::<GivenPresets>().0.iter_mut().filter_map(|given| given.row.as_mut()).for_each(&moved);
-    s.slot_or_default_mut::<ToolRow>().0.iter_mut().for_each(|(_, row)| moved(row));
+    for given in s.slot_or_default_mut::<GivenPresets>().0.iter_mut() {
+        given.row = given.row.as_ref().and_then(carried);
+    }
+    let tool = &mut s.slot_or_default_mut::<ToolRow>().0;
+    *tool = tool.take().and_then(|(preset, row)| carried(&row).map(|row| (preset, row)));
 }
 
 /// Whether two presets are the same gradient, whatever they are called.
@@ -1231,8 +1296,8 @@ fn row_of(groups: &[Group<GradientPreset>], target: &GradientPreset) -> Option<R
 }
 
 /// The preset at `row` in `groups` now: the one with its occurrence among those with the same names, or the last of
-/// them when there are fewer now. `None` once the library has none there (deleted, or changed by an edit that
-/// [`carry_rows`] could not follow).
+/// them when there are fewer now. `None` once the library has none there (a row [`carry_rows`] keeps only while some
+/// preset has its names).
 fn row_preset<'a>(groups: &'a [Group<GradientPreset>], row: &Row) -> Option<&'a GradientPreset> {
     let mut last = None;
     for (found, preset) in rows_with(groups) {
@@ -1273,6 +1338,7 @@ pub(crate) fn tool_row(s: &Session, preset: &GradientPreset) -> Option<Row> {
 pub(crate) const NEXT_PRESET: &str = "gradient.fill.nextPreset";
 
 /// What [`NEXT_PRESET`] does now: the layer, the preset it gets and the preset's row.
+#[derive(Clone)]
 struct NextStep {
     layer: LayerId,
     preset: GradientPreset,
@@ -1313,7 +1379,7 @@ fn plan_next_preset(s: &Session, p: &Value) -> Result<Option<NextStep>> {
     let tool = &presets.gradient;
     let tool_place = || place(tool, tool_row(s, tool).as_ref());
     let current = given_preset(s, id, &held)
-        .and_then(|given| place(&given.preset, given.row.as_ref()))
+        .and_then(|(preset, row)| place(preset, row))
         .or_else(|| tool_place().filter(|_| looks_held(tool)))
         .or_else(|| order.iter().position(|g| looks_held(g)))
         .or_else(tool_place);
@@ -1321,10 +1387,26 @@ fn plan_next_preset(s: &Session, p: &Value) -> Result<Option<NextStep>> {
     Ok(next.map(|next| NextStep { layer: id, preset: next.clone(), row: row_of(&presets.gradients, next) }))
 }
 
-/// Whether [`NEXT_PRESET`] would edit the document now, for the dispatcher to ask before it drops a floating selection:
-/// a call that changes nothing leaves the piece floating, and a pixel lock refuses before the drop.
-pub(crate) fn next_preset_edits(s: &Session, p: &Value) -> Result<bool> {
-    Ok(plan_next_preset(s, p)?.is_some())
+/// The step the dispatcher planned for a [`NEXT_PRESET`] call that drops a floating selection first, and the document it
+/// is for. The drop is a History state of its own and the notes the step starts from follow History's chain of states,
+/// which the state can cut short: planning again after it could find no step, with the piece dropped and the layer
+/// unchanged. The call takes this plan instead ([`next_preset`]).
+#[derive(Default)]
+pub(crate) struct PlannedStep(Option<(DocId, NextStep)>);
+
+/// What the dispatcher asks before it runs [`NEXT_PRESET`]: whether the call would edit the document, a call that changes
+/// nothing leaving a floating selection floating, and a pixel lock refusing before the drop. `drops`: a floating
+/// selection drops before the call runs; its plan is kept for the call. A plan an earlier call left is forgotten.
+pub(crate) fn plan_next_preset_before_drop(s: &mut Session, p: &Value, drops: bool) -> Result<bool> {
+    s.slot_or_default_mut::<PlannedStep>().0 = None;
+    if !drops {
+        return Ok(true);
+    }
+    let plan = plan_next_preset(s, p)?;
+    let edits = plan.is_some();
+    let doc = s.active().map(|d| d.doc.id);
+    s.slot_or_default_mut::<PlannedStep>().0 = plan.zip(doc).map(|(step, doc)| (doc, step));
+    Ok(edits)
 }
 
 /// Gives the active Gradient Fill layer the preset after its own, in the Gradients panel's order (its folders as the
@@ -1332,7 +1414,18 @@ pub(crate) fn next_preset_edits(s: &Session, p: &Value) -> Result<bool> {
 /// Gradient tool's gradient alone (#32956). A layer whose gradient is no preset steps from the tool's, or gets the first
 /// preset when that is none either. Nothing changes on the last preset, without a gradient layer or on a fully locked one.
 fn next_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let Some(step) = plan_next_preset(s, p)? else { return Ok(json!({"unchanged": true})) };
+    // The plan the dispatcher made before it dropped a floating selection, while the layer is still the one it is for.
+    let planned =
+        s.slot_or_default_mut::<PlannedStep>().0.take().filter(|(doc, step)| {
+            s.active().is_some_and(|d| d.doc.id == *doc && held_stops(&d.doc, step.layer).is_some() && d.active_layer == Some(step.layer))
+        });
+    let step = match planned {
+        Some((_, step)) => step,
+        None => match plan_next_preset(s, p)? {
+            Some(step) => step,
+            None => return Ok(json!({"unchanged": true})),
+        },
+    };
     replace_gradient_fill_preset(s, step.layer, &step.preset, "Change gradient preset", step.row)?;
     Ok(json!({"layer": step.layer.0, "preset": step.preset.name}))
 }

@@ -212,6 +212,8 @@ fn select_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
         *active = snap.layers.active.filter(|l| doc.layer(*l).is_some()).or_else(|| doc.top_layer());
         Ok(())
     })?;
+    // Its Gradient Fill layers are the snapshot's: the presets noted for them before say nothing about these.
+    crate::presets::gradients::note_document_replaced(s);
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     if st.active_layer == snap.layers.active {
         st.selection_mut().clone_from(&snap.layers.selected);

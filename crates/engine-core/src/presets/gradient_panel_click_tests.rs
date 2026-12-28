@@ -573,3 +573,127 @@ fn next_preset_keeps_the_copy_when_the_first_of_two_same_named_groups_is_renamed
     let groups = &s.presets().gradients;
     assert!(groups.iter().any(|g| g.name == "Old Legacy") && groups.iter().any(|g| g.name == "Legacy Gradients"));
 }
+
+/// #32956: a preset the task bar's picker sets through `gradient.fill.set` is noted like a click in the panel, so the
+/// step starts from it and not from the look-alike the layer was drawn with.
+#[test]
+fn next_preset_follows_a_preset_set_with_its_stops_and_name() {
+    let mut s = session();
+    let order = order(&s);
+    let twin = order.iter().position(|n| n == "Black, White").unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    let stops = json!([[0, "#000000"], [1, "#ffffff"]]);
+    s.execute("gradient.fill.set", json!({"stops": stops, "preset": &order[twin], "presetPath": [&order[twin]]})).unwrap();
+    assert_eq!(step(&mut s), order[twin + 1], "the layer has the preset the task bar set");
+    // A name that is no preset notes nothing.
+    let mut s = session();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    s.execute("gradient.fill.set", json!({"stops": stops, "preset": "No such preset"})).unwrap();
+    assert_eq!(step(&mut s), order[1]);
+}
+
+/// #32956: selecting a snapshot gives the layers the snapshot's gradients; the presets noted after the snapshot was
+/// taken say nothing about them, and an undo of the selection brings the notes back.
+#[test]
+fn next_preset_forgets_the_notes_of_the_states_a_snapshot_replaced() {
+    let mut s = session();
+    let order = order(&s);
+    let twin = order.iter().position(|n| n == "Black, White").unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    let snapshot = s.execute("history.newSnapshot", json!({})).unwrap()["snapshot"].as_u64().unwrap();
+    for name in &order[1..=twin] {
+        assert_eq!(&step(&mut s), name);
+    }
+    s.execute("history.selectSnapshot", json!({"snapshot": snapshot})).unwrap();
+    assert_eq!(step(&mut s), order[1], "the layer is the first preset again");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(step(&mut s), order[twin + 1], "undone to the second twin");
+}
+
+/// #32956: an Action that sets a look-alike preset and leaves the document as it was keeps the preset it gave.
+#[test]
+fn next_preset_follows_a_preset_an_action_gave_that_left_the_document_as_it_was() {
+    let mut s = session();
+    let order = order(&s);
+    let twin = order.iter().position(|n| n == "Black, White").unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    // The layer holds what the twin gives it too: a click resets Photoshop's interpolation, so the action changes nothing.
+    click(&mut s, &order[0]);
+    s.execute("actions.setHistory", json!({"singleState": true})).unwrap();
+    s.execute("actions.record", json!({"name": "Twin"})).unwrap();
+    click(&mut s, &order[twin]);
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let played = s.execute("actions.play", json!({"action": "Twin"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.active().unwrap().doc, before, "the action left the document as it was");
+    assert_eq!(step(&mut s), order[twin + 1], "the layer has the preset the action gave");
+}
+
+/// #32956: a plan the dispatcher made before it dropped a floating selection is the step the call takes, whatever the
+/// notes say after the drop; a plan an earlier call left is not taken.
+#[test]
+fn next_preset_takes_the_step_planned_before_a_floating_selection_dropped() {
+    use crate::presets::gradients::{GivenPresets, plan_next_preset_before_drop as plan};
+    // The call as the dispatcher's drop leaves it: `next_preset` itself, after the plan.
+    let next = |s: &mut Session| super::next_preset(s, &json!({})).unwrap()["preset"].as_str().unwrap().to_string();
+    let mut s = session();
+    let order = order(&s);
+    let twin = order.iter().position(|n| n == "Black, White").unwrap();
+    let id = LayerId(s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap()["layer"].as_u64().unwrap());
+    click(&mut s, &order[twin]);
+    let doc = s.active().unwrap().doc.id;
+    assert!(plan(&mut s, &json!({}), true).unwrap());
+    // The note the plan started from is gone, as when the drop's state cuts History's chain short.
+    s.slot_or_default_mut::<GivenPresets>().forget_doc(doc);
+    s.presets_mut().gradient = crate::presets::gradients::GradientPreset::foreground_to_background();
+    assert_eq!(next(&mut s), order[twin + 1], "the planned step");
+    assert_eq!(next(&mut s), order[twin + 2], "the plan was used up");
+    click(&mut s, &order[0]);
+    assert!(plan(&mut s, &json!({}), true).unwrap());
+    assert!(plan(&mut s, &json!({}), false).unwrap());
+    s.execute("gradient.presets.apply", json!({"preset": &order[2], "layer": id.0})).unwrap();
+    assert_eq!(next(&mut s), order[3], "no plan is left from the call before");
+}
+
+/// #32956: with the Legacy group appended twice and a preset deleted from the first copy, the step goes from the first
+/// copy into the second and walks it as it is, its presets keeping their rows.
+#[test]
+fn next_preset_walks_the_second_copy_of_a_group_after_a_preset_is_deleted_from_the_first() {
+    let mut s = session();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    let path = json!(["Legacy Gradients", "Legacy Default Gradients", "Foreground to Transparent"]);
+    s.execute("gradient.presets.edit", json!({"action": "delete", "preset": "Foreground to Transparent", "presetPath": path})).unwrap();
+    let at: Vec<usize> = s.presets().gradients.iter().enumerate().filter(|(_, g)| g.name == "Legacy Gradients").map(|(i, _)| i).collect();
+    assert_eq!(at.len(), 2);
+    let names: Vec<Vec<String>> = at.iter().map(|i| crate::presets::gradients::panel_names(&s.presets().gradients[*i])).collect();
+    assert_eq!(names[0].len() + 1, names[1].len(), "only the first copy lost the preset");
+    s.execute("gradient.presets.select", json!({"preset": names[0].last().unwrap(), "group": "Legacy Gradients"})).unwrap();
+    for name in &names[1] {
+        assert_eq!(&step(&mut s), name, "{name}");
+    }
+}
+
+/// #32956: deleting a preset drops the rows noted for it, and a library edit keeps those of the others.
+#[test]
+fn next_preset_drops_the_rows_of_a_deleted_preset_only() {
+    use super::{GivenPresets, ToolRow};
+    let mut s = session();
+    let order = order(&s);
+    let twin = order.iter().position(|n| n == "Black, White").unwrap();
+    s.execute("gradient.fill.create", json!({"from": [6, 24], "to": [58, 24]})).unwrap();
+    click(&mut s, &order[twin]);
+    let noted =
+        |s: &Session| s.slot_or_default::<GivenPresets>().0.last().is_some_and(|given| given.row.is_some()) && s.slot_or_default::<ToolRow>().0.is_some();
+    assert!(noted(&s));
+    s.execute("gradient.presets.edit", json!({"action": "delete", "preset": &order[1], "presetPath": [&order[1]]})).unwrap();
+    assert!(noted(&s), "the preset before it was deleted: its row stays");
+    assert_eq!(step(&mut s), order[twin + 1]);
+    click(&mut s, &order[twin]);
+    s.execute("gradient.presets.edit", json!({"action": "delete", "preset": &order[twin], "presetPath": [&order[twin]]})).unwrap();
+    assert!(!noted(&s), "its preset was deleted: the rows go");
+}

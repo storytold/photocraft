@@ -2245,7 +2245,7 @@ fn gradient_parts(key: &str) -> (String, Option<String>, Option<String>) {
 }
 
 /// The exact row path, with bare keys referring to top-level items.
-pub(super) fn gradient_path(key: &str) -> Value {
+pub(crate) fn gradient_path(key: &str) -> Value {
     let (name, subgroup, parent) = gradient_parts(key);
     match (parent, subgroup) {
         (Some(parent), Some(subgroup)) => json!([parent, subgroup, name]),

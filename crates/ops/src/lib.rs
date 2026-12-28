@@ -265,6 +265,9 @@ struct LastRecord {
     before_label: String,
     /// The documents [`History::replace_state_documents`] took off the listed states since, by state id.
     replaced: Vec<(u64, Arc<Document>)>,
+    /// The oldest link of [`History::derives_from`]'s chain (a state and the one it was made from) that the record pushed
+    /// past [`MAX_PARENTS`], which a rollback puts back.
+    evicted_parent: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -408,9 +411,7 @@ impl History {
         let prev_id = std::mem::replace(&mut self.current_id, self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
         self.parents.insert(self.current_id, prev_id);
-        if self.parents.len() > MAX_PARENTS {
-            self.parents.pop_first();
-        }
+        let evicted_parent = if self.parents.len() > MAX_PARENTS { self.parents.pop_first() } else { None };
         self.undo.push_back(HistoryState {
             label: prev_label,
             doc: before.clone(),
@@ -459,6 +460,7 @@ impl History {
             stand_in: false,
             before_label,
             replaced: Vec::new(),
+            evicted_parent,
         });
     }
 
@@ -1269,6 +1271,7 @@ impl History {
             stand_in,
             replaced,
             before_label: _,
+            evicted_parent,
         } = self.last_record.take()?;
         // States whose document was rewritten for the step read as they did before it (tiles stay as counted: the
         // rewrite kept the pixels).
@@ -1336,6 +1339,9 @@ impl History {
         self.current_color_samplers = prev.color_samplers;
         // Taking back a later step that failed is no move: only the followed state's own rollback leaves it.
         self.watched_left |= self.watched == Some(self.current_id);
+        // The chain reads as before the record: the state taken back has no link, and the oldest one it pushed out is back.
+        self.parents.remove(&self.current_id);
+        self.parents.extend(evicted_parent);
         self.current_id = prev.id;
         // The document the record replaced, not the listed state's: that one may read differently on purpose
         // ([`History::replace_state_documents`]).

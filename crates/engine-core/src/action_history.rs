@@ -200,7 +200,8 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             continue;
         }
         let mut history = before.saved.history.clone();
-        // The preset notes the action's steps made name states that are gone; the one state it leaves takes them over.
+        // The preset notes the action's steps made name states that are gone; the one state it leaves takes them over, or
+        // the state it started from when it leaves the document as it was.
         let first_made = before.saved.history.next_state_id();
         let carried: Vec<u64> = notes.into_iter().filter(|state| *state >= first_made && st.history.derives_from(*state)).collect();
         let mut folded_into = None;
@@ -294,9 +295,9 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             let after = crate::channel_cmds::RedoView::Whole(Box::new(st.channel_view.clone()));
             crate::channel_cmds::keep_step_view(st, from, Some(before.channel_view.clone()), Some(after));
         }
-        if let Some(state) = folded_into {
-            crate::presets::gradients::carry_given(s, before.id, &carried, state);
-        }
+        // No state folded: the document is as it was, and so is its current state, which the notes the steps made now describe.
+        let state = folded_into.unwrap_or_else(|| before.saved.history.current_id());
+        crate::presets::gradients::carry_given(s, before.id, &carried, state);
     }
 }
 
