@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn harness() -> H {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
     // Print lists this printer and does not ask the spooler.
     *app.session.printer_source_mut() =
