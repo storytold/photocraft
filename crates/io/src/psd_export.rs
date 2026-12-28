@@ -773,6 +773,13 @@ impl Ex<'_> {
         raw.retain(|(key, data)| {
             key != &crate::vector_preview::PSD_KEY && (key != &crate::svg::PSD_VECTOR_SVGZ || (smart && data.as_slice() != crate::svg::PSD_VECTOR_SVGZ_V1))
         });
+        // The method a Smart Object is drawn with is written from the object below, under the same rule as that
+        // marker: a payload this version does not know stays with a Smart Object that has no method to write.
+        let method = match &l.content {
+            LayerContent::Smart(sm) => crate::smart_map::method_block(sm),
+            _ => None,
+        };
+        raw.retain(|(key, data)| key != &crate::smart_map::METHOD_KEY || (smart && method.is_none() && crate::smart_map::read_method(data).is_none()));
         let mut regenerated: Vec<([u8; 4], Vec<u8>)> = Vec::new();
         // `keys` is in the importer's priority order (`psd_raw` came from the first key present),
         // not file order: Photoshop writes `PlLd` before `SoLd`, and overwriting the first match
@@ -843,6 +850,9 @@ impl Ex<'_> {
             LayerContent::Smart(sm) => {
                 if sm.svgz_as_vector {
                     raw.push((crate::svg::PSD_VECTOR_SVGZ, crate::svg::PSD_VECTOR_SVGZ_V1.to_vec()));
+                }
+                if let Some(data) = method {
+                    raw.push((crate::smart_map::METHOD_KEY, data.to_vec()));
                 }
                 if let Some(preview) = self.smart.vector_preview(sm) {
                     raw.push((crate::vector_preview::PSD_KEY, preview.block.clone()));
@@ -1003,8 +1013,9 @@ impl Ex<'_> {
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
-        // PSD does not record the sampler. An explicit choice (including Bicubic), or a placement drawn anew here
-        // with the Image Interpolation preference, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
+        // Photoshop's placed-layer data does not record the sampler (ours is in [`crate::smart_map::METHOD_KEY`]). An
+        // explicit choice (including Bicubic), or a placement drawn anew with the Image Interpolation preference, here
+        // or before the file was saved, supersedes the imported cache when we can resample the source. Missing links still need that cache and mask.
         let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.or(sm.drawn_interpolation).is_some() && sm.stack_mode.is_none() {
             self.source_composite(&src.uuid)
         } else {

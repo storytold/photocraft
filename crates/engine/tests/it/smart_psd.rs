@@ -6,7 +6,6 @@
 
 use photocraft_doc::{Document, LayerContent, SmartObject, SmartSource};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::Interpolation;
 use photocraft_engine::smart_cmds::{decode_source, refresh_layer, source_bytes};
 use photocraft_geom::Rect;
 use serde_json::json;
@@ -132,8 +131,6 @@ fn smart_objects_and_filters_survive_psd() {
         s.execute("filter.stylize.emboss", json!({"angle": 120, "height": 2, "amount": 80})).unwrap();
         s.execute("layer.smartFilter.setVisible", json!({"index": 2, "visible": false})).unwrap();
         let id = s.active().unwrap().active_layer.unwrap().0;
-        // A PSD does not record the method a placement was drawn with: a reopened object is drawn anew with Bicubic.
-        s.edit_prefs(|p| p.general.image_interpolation = Interpolation::Bicubic);
         s.execute("edit.transform", json!({"layer": id, "matrix": [0.75, 0, 0, 0.75, 10, 4]})).unwrap();
         let doc = s.active().unwrap().doc.clone();
         let (_, before) = smart(&doc);
@@ -158,6 +155,8 @@ fn smart_objects_and_filters_survive_psd() {
             }
         }
         assert_eq!(after.filters_enabled, before.filters_enabled);
+        assert_eq!(before.drawn_interpolation, Some(photocraft_geom::Interpolation::BicubicAutomatic), "the default preference");
+        assert_eq!(after.drawn_interpolation, before.drawn_interpolation, "depth {depth}: drawing method");
         // The filter mask covers the same pixels (PSD extends it with white past its bounds).
         let (ma, mb) = (after.filter_mask.as_ref().unwrap(), before.filter_mask.as_ref().unwrap());
         assert_eq!((ma.enabled, ma.linked), (mb.enabled, mb.linked));
@@ -690,8 +689,6 @@ fn cs2_plld_only_smart_object_opens_its_contents() {
     let mut s = session(8);
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap().0;
-    // A PSD does not record the method a placement was drawn with: a reopened object is drawn anew with Bicubic.
-    s.edit_prefs(|p| p.general.image_interpolation = Interpolation::Bicubic);
     s.execute("edit.transform", json!({"layer": id, "matrix": [0.75, 0, 0, 0.75, 10, 4]})).unwrap();
     let doc = s.active().unwrap().doc.clone();
     let (_, before) = smart(&doc);
@@ -703,6 +700,8 @@ fn cs2_plld_only_smart_object_opens_its_contents() {
     for (a, b) in after.transform.m.iter().zip(before.transform.m) {
         assert!((a - b).abs() < 1e-9, "transform {:?} vs {:?}", after.transform, before.transform);
     }
+    assert_eq!(before.drawn_interpolation, Some(photocraft_geom::Interpolation::BicubicAutomatic), "the default preference");
+    assert_eq!(after.drawn_interpolation, before.drawn_interpolation);
     let (name, src) = photocraft_engine::smart_cmds::contents_of(&back, photocraft_doc::LayerId(bid)).expect("the contents are available");
     let inner = decode_source(&name, &src).unwrap();
     assert_eq!((inner.size, inner.layers.len()), (nested.size, nested.layers.len()));

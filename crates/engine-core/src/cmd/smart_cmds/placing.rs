@@ -122,7 +122,7 @@ pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Inte
     let mut stale = Vec::new();
     let mut pending: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
     while let Some(l) = pending.pop() {
-        // An object never drawn anew here (an imported one) has no method on record: it counts as Bicubic, whichever bicubic
+        // An object never drawn anew (one from another application's file) has no method on record: it counts as Bicubic, whichever bicubic
         // the preference names, so its first move keeps the pixels it came with.
         let differs = |sm: &SmartObject| sm.drawn_interpolation.map_or(preference.without_variants() != Interp::Bicubic, |drawn| drawn != preference);
         if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && differs(sm)) && !doc.effective_locks(l.id).all {
