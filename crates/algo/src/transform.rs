@@ -1088,8 +1088,12 @@ fn warp(
         let mut crop_samples = 0usize;
         let mut crop_boxes = CropBoxCache::default();
         let mut acc = [0.0f64; 8];
-        for y in t.y0..t.y1 {
+        'rows: for y in t.y0..t.y1 {
             for x in t.x0..t.x1 {
+                // Preserve the first failed read before another crop plan can fail.
+                if read_error.get().is_some() {
+                    break 'rows;
+                }
                 if skipped(x, y) {
                     continue;
                 }
