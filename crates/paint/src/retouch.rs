@@ -584,7 +584,7 @@ impl std::error::Error for StrokeTooLarge {}
 const MAX_DAB_STROKE_BYTES: u64 = if cfg!(target_pointer_width = "64") { 4 << 30 } else { 1 << 30 };
 
 /// Whether [`apply_dab_stroke`]'s `channels`-deep working plane over `outer` fits [`MAX_DAB_STROKE_BYTES`].
-fn fits_dab_stroke_budget(outer: Rect, channels: usize) -> bool {
+pub fn fits_dab_stroke_budget(outer: Rect, channels: usize) -> bool {
     (outer.width() as u64)
         .checked_mul(outer.height() as u64)
         .and_then(|px| px.checked_mul(channels as u64)?.checked_mul(size_of::<f32>() as u64))
