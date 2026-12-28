@@ -18,6 +18,11 @@ pub fn render_centres(doc: &Document, area: Rect, scale: f64) -> Option<crate::B
     if !(scale > 0.0 && scale <= 0.5) || area.is_empty() || area.size().area() > crate::BAND_PIXELS {
         return None;
     }
+    // A frame can draw a stroke in document coordinates even with its vector mask off.
+    // Keep advanced blending (in particular knockouts) on the original layer geometry too.
+    if crate::visible_layers(&doc.layers).iter().any(|l| l.frame.is_some() || !l.advanced.is_default()) {
+        return None;
+    }
     // Charge whole output tiles before starting any work, at most one RGBA band.
     crate::uniform::UniformAreas::new(doc)?
         .surfaces
@@ -445,6 +450,9 @@ mod tests {
         assert!(render_centres(&doc, Rect::new(0, 0, 100_000, 1), scale).is_none(), "whole tiles exceed the budget");
         doc.layers[0].blend = BlendMode::Dissolve;
         assert!(render_centres(&doc, area, scale).is_none(), "Dissolve needs the original coordinates");
+        doc.layers[0].blend = BlendMode::Normal;
+        doc.layers[1].advanced.knockout = photocraft_doc::Knockout::Deep;
+        assert!(render_centres(&doc, area, scale).is_none(), "a knockout needs the original geometry");
     }
 
     fn two_colors(size: Size, depth: SampleType) -> Document {
