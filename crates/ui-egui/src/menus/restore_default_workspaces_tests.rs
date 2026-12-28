@@ -68,7 +68,9 @@ fn delete_with_dialog(h: &mut H, name: &str) {
     let dialog = h.state_mut().framework.dialogs.get_mut::<HostedDeleteWorkspace<String>>().expect("the dialog is open");
     dialog.set_json_field(&ctx, "name", json!(name)).unwrap();
     h.run_steps(4);
-    h.get_by_role_and_label(Role::Button, "OK").click();
+    // The dialog's default button: "Delete" in newer craft-libs, "OK" in older ones.
+    let button = h.query_by_role_and_label(Role::Button, "Delete").unwrap_or_else(|| h.get_by_role_and_label(Role::Button, "OK"));
+    button.click();
     h.run_steps(4);
 }
 

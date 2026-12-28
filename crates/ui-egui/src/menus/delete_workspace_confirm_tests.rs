@@ -72,7 +72,9 @@ fn a_saved_workspace_is_deleted_only_after_yes() {
     dialog.set_json_field(&ctx, "name", json!("Retouch")).unwrap();
     h.run_steps(4);
     for answer in [egui::Key::N, egui::Key::Escape, egui::Key::Enter] {
-        h.get_by_role_and_label(Role::Button, "OK").click();
+        // The dialog's default button: "Delete" in newer craft-libs, "OK" in older ones.
+        let button = h.query_by_role_and_label(Role::Button, "Delete").unwrap_or_else(|| h.get_by_role_and_label(Role::Button, "OK"));
+        button.click();
         h.run_steps(4);
         assert!(asked(&h), "{answer:?}");
         assert!(h.query_all_by_label_contains("“Retouch”? This cannot be undone.").next().is_some(), "{answer:?}");
