@@ -1687,8 +1687,11 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let group = layer.is_some_and(|l| l.is_group() && l.artboard().is_none());
             let mut load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
             let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
-            // While Quick Mask mode is on, its mask ends the list and is the one the dialog opens on (#30738).
-            let first = if d.quick_mask.is_some() {
+            // While Quick Mask mode is on, its mask ends the list and is the one the dialog opens on (#30738). That
+            // was measured with no entries of the active layer's own (no layer, or the Background without a mask);
+            // with a normal or masked layer active the case is unmeasured, so the list and default stay as before.
+            let offers_quick_mask = d.quick_mask.is_some() && layer.is_none_or(|l| d.is_background(l.id) && l.mask.is_none());
+            let first = if offers_quick_mask {
                 // A saved alpha channel named like it already put that id in the list: list it once, last.
                 load.retain(|c| c != "quickMask");
                 load.push("quickMask".into());
@@ -1697,11 +1700,9 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
                 first
             };
             // Only the Quick Mask's own entry reads "Quick Mask": an alpha channel saved as `quickMask` keeps its name
-            // while the mode is off.
+            // whenever that entry is not offered.
             let mut load_options = channels(&load);
-            if d.quick_mask.is_some()
-                && let Some((_, label)) = load_options.last_mut()
-            {
+            if offers_quick_mask && let Some((_, label)) = load_options.last_mut() {
                 *label = Label::from(tl!("Quick Mask"));
             }
             vec![

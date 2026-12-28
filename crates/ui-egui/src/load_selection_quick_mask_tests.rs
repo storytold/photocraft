@@ -120,3 +120,30 @@ fn with_the_mode_off_an_alpha_channel_named_quick_mask_keeps_its_name() {
     let saved: Vec<(String, String)> = options.into_iter().map(|(id, label)| (id, label.as_str().to_owned())).collect();
     assert!(saved.contains(&("quickMask".to_owned(), "quickMask".to_owned())), "{saved:?}");
 }
+
+/// `app(true)`, but with a layer of the given kind added and active before Quick Mask mode is entered.
+fn quick_mask_with_layer(masked: bool) -> Box<PhotocraftApp> {
+    let mut app = app(false);
+    app.run("layer.new.layer", json!({})).unwrap();
+    if masked {
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    }
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    app
+}
+
+/// The measured case had no entries of the active layer's own. With a normal or a masked layer active the issue
+/// asks to keep today's behaviour: no Quick Mask entry, and the dialog opens on the first alpha channel.
+#[test]
+fn with_a_normal_or_masked_layer_active_the_list_and_default_stay_as_before() {
+    for masked in [false, true] {
+        let mut app = quick_mask_with_layer(masked);
+        assert!(app.session.active().unwrap().doc.quick_mask.is_some(), "in Quick Mask mode");
+        let list = entries(&mut app);
+        assert!(list.iter().all(|(id, _)| id != "quickMask"), "masked {masked}: {list:?}");
+        assert_eq!(list.last().map(|(id, _)| id.as_str()), Some("selection"), "masked {masked}: {list:?}");
+        let id = open(&mut app);
+        assert_eq!(channel(&app, id), json!("Alpha 1"), "masked {masked}");
+    }
+}
