@@ -60,7 +60,9 @@ The dev profile builds PhotoCraft's crates with `debug = "line-tables-only"` and
 
 Set `PHOTOCRAFT_PRESETS_DIR` to a folder containing your own XMP settings files
 before launching the desktop app. Each time RAW Develop opens, **Presets** lists
-the files at the top level by name. Leave the variable unset to keep the regular
+the files at the top level by name. Use a dedicated folder with at most 4096
+top-level entries, including non-presets. Larger folders show a warning and
+leave the regular settings available. Leave the variable unset to keep the regular
 settings panel. The browser version does not read this folder.
 
 Select a name to preview it. Switching presets starts from the same edit until

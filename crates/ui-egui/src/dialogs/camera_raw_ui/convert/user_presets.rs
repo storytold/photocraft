@@ -43,13 +43,34 @@ fn catalog(dir: &Path) -> std::io::Result<Vec<(String, PresetFile)>> {
 // Enumerate and reopen names against the same directory, even if its path changes.
 fn catalog_in(dir: Dir) -> std::io::Result<Vec<(String, PresetFile)>> {
     let folder = Arc::new(dir);
-    let mut files = Vec::new();
-    for entry in folder.entries()? {
+    let entries = folder.entries()?.map(|entry| {
         let entry = entry?;
         let leaf = PathBuf::from(entry.file_name());
-        if entry.file_type()?.is_file()
-            && leaf.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
-            && let Some(name) = leaf.file_stem().and_then(|s| s.to_str())
+        if !leaf.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp")) {
+            return Ok(None);
+        }
+        Ok(entry.file_type()?.is_file().then_some(leaf))
+    });
+    collect_presets(folder, entries)
+}
+
+// Discovery runs while opening the dialog. Bound all directory work, including
+// non-presets, and never present an arbitrary partial list as a complete one.
+const MAX_FOLDER_ENTRIES: usize = 4096;
+
+fn collect_presets(folder: Arc<Dir>, entries: impl Iterator<Item = std::io::Result<Option<PathBuf>>>) -> std::io::Result<Vec<(String, PresetFile)>> {
+    let mut files = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        if index >= MAX_FOLDER_ENTRIES {
+            return Err(std::io::Error::other(tl!("Choose a preset folder with at most 4096 entries.").to_string()));
+        }
+        let leaf = match entry {
+            Ok(Some(leaf)) => leaf,
+            Ok(None) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if let Some(name) = leaf.file_stem().and_then(|s| s.to_str())
             && !name.starts_with('.')
         {
             files.push((name.to_owned(), PresetFile { leaf, folder: folder.clone() }));
@@ -128,6 +149,28 @@ mod tests {
         assert_eq!((applied.exposure, applied.contrast), (0.75, 17.));
         assert!(skipped.iter().any(|s| s == "Temperature"));
         assert!(read_preset(&files[3].1, &base).is_err());
+    }
+
+    #[test]
+    fn user_presets_keep_valid_entries_when_a_neighbor_vanishes() {
+        use std::io::ErrorKind;
+        let root = tempfile::tempdir().unwrap();
+        let folder = Arc::new(Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap());
+        let entries = [Ok(Some("b.xmp".into())), Err(ErrorKind::NotFound.into()), Ok(Some("a.xmp".into()))];
+        let files = collect_presets(folder.clone(), entries.into_iter()).unwrap();
+        assert_eq!(files.iter().map(|f| &*f.0).collect::<Vec<_>>(), ["a", "b"]);
+        let denied = std::iter::once(Err(ErrorKind::PermissionDenied.into()));
+        assert_eq!(collect_presets(folder, denied).err().unwrap().kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn user_presets_bound_discovery_even_for_non_presets() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = Arc::new(Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap());
+        let entries = || (0..MAX_FOLDER_ENTRIES).map(|_| Ok(None));
+        assert!(collect_presets(folder.clone(), entries()).unwrap().is_empty());
+        let extra = std::iter::once(Ok(Some("extra.xmp".into())));
+        assert!(collect_presets(folder, entries().chain(extra)).is_err());
     }
 
     #[test]
