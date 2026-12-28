@@ -5,7 +5,8 @@
 //! writes a *marker* (`gpu-starting.json` in the config directory: backend and, once chosen, the
 //! adapter) and holds an OS file lock on it; it clears the marker once the first frames have
 //! rendered. If the next launch finds a marker that no running process holds, the previous start
-//! died inside the driver, and this one retries with the next safer backend:
+//! died inside the driver, and this one retries with the next safer backend (while the app's own code
+//! keeps the window waiting, the marker is taken back: [`AppWork`]):
 //!
 //! - Windows: Vulkan → DX12 → CPU
 //! - Linux and other Unix: Vulkan → GL → CPU
@@ -19,6 +20,8 @@
 //! On Windows `auto` also leaves OpenGL out whenever DXGI lists an adapter: wgpu's OpenGL backend
 //! hides a window on a thread that pumps no messages, and a keyboard-layout hotkey then freezes
 //! the app (#9219, #15304).
+//! An NVIDIA card that wins with Vulkan anyway leaves DX12 out, so no device is opened on the other
+//! adapters ([`nvidia_vulkan_wins`]).
 //! `WGPU_BACKEND` still overrides everything, and `--safe-gpu` forces the CPU path for one launch.
 //!
 //! "CPU" composites on the CPU and draws the window with a software adapter where the platform
@@ -41,6 +44,8 @@ pub const MARKER_FILE: &str = "gpu-starting.json";
 pub const INTEL: u32 = 0x8086;
 /// PCI vendor id of AMD.
 pub const AMD: u32 = 0x1002;
+/// PCI vendor id of Microsoft: its software adapter, WARP.
+const MICROSOFT: u32 = 0x1414;
 /// PCI vendor id of NVIDIA.
 pub const NVIDIA: u32 = 0x10de;
 /// Qualcomm's vendor id as its Vulkan driver reports it.
@@ -315,6 +320,29 @@ fn wgpu_dx12_vendors(desc: &wgpu::InstanceDescriptor) -> Vec<u32> {
     crate::services::block_on(instance.enumerate_adapters(wgpu::Backends::DX12)).iter().map(|a| a.get_info().vendor).collect()
 }
 
+/// Whether `auto` on Windows picks an NVIDIA card's Vulkan driver whatever DX12 would list ([`rank`]):
+/// `vulkan` has a discrete NVIDIA card and as many adapters of every other maker as `dx12_vendors`,
+/// none of them discrete. DX12 can then stay out of the instance: wgpu opens a device on every DX12
+/// adapter it lists, and AMD's driver reads its whole shader cache folder for that, seconds before
+/// the window shows.
+fn nvidia_vulkan_wins(dx12_vendors: &[u32], vulkan: &[wgpu::AdapterInfo]) -> bool {
+    let discrete = |vendor: u32| vulkan.iter().any(|a| a.vendor == vendor && a.device_type == wgpu::DeviceType::DiscreteGpu);
+    let all_listed = |vendor: u32| vulkan.iter().filter(|a| a.vendor == vendor).count() >= dx12_vendors.iter().filter(|&&v| v == vendor).count();
+    discrete(NVIDIA) && dx12_vendors.iter().all(|&v| v == NVIDIA || v == MICROSOFT || (all_listed(v) && !discrete(v)))
+}
+
+/// Whether this is a Remote Desktop session, where a card's Vulkan driver may not draw windows.
+fn remote_session() -> bool {
+    #[cfg(windows)]
+    {
+        winsafe::GetSystemMetrics(winsafe::co::SM::REMOTESESSION) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// The DX12 shader compiler (#712). wgpu's default loads `dxcompiler.dll` by name, and the
 /// Windows DLL search falls through to the current directory and `PATH`, so another program's DXC
 /// build (a browser's, an SDK's) got loaded and failed device creation or crashed the first shader
@@ -459,9 +487,8 @@ fn linux_auto_nvk_workaround(plan: &Plan, os: Os, wanted: Option<&str>, linux: b
     linux && os == Os::Other && plan.backend == GpuBackend::Auto && plan.env.is_none() && wanted.is_none() && detect()
 }
 
-/// Probe Vulkan before changing the real instance's backend set. GL is enabled only on machines
-/// where the affected NVK/GM108 adapter is actually present.
-fn linux_vulkan_has_nvk_gm108_adapter(desc: &wgpu::InstanceDescriptor) -> bool {
+/// List the Vulkan adapters before changing the real instance's backend set.
+fn vulkan_adapters(desc: &wgpu::InstanceDescriptor) -> Vec<wgpu::AdapterInfo> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
         flags: desc.flags,
@@ -469,10 +496,12 @@ fn linux_vulkan_has_nvk_gm108_adapter(desc: &wgpu::InstanceDescriptor) -> bool {
         memory_budget_thresholds: desc.memory_budget_thresholds,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    crate::services::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN)).iter().any(|adapter| {
-        let info = adapter.get_info();
-        nvk_gm108(info.vendor, info.backend, &info.name, &info.driver, &info.driver_info)
-    })
+    crate::services::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN)).iter().map(wgpu::Adapter::get_info).collect()
+}
+
+/// GL is enabled only on machines where the affected NVK/GM108 adapter is actually present.
+fn linux_vulkan_has_nvk_gm108_adapter(desc: &wgpu::InstanceDescriptor) -> bool {
+    vulkan_adapters(desc).iter().any(|info| nvk_gm108(info.vendor, info.backend, &info.name, &info.driver, &info.driver_info))
 }
 
 /// Select a different surface-compatible physical adapter only when the normal power-ranked
@@ -570,9 +599,20 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
             let env = std::env::var("WGPU_DX12_COMPILER").ok();
             create.instance_descriptor.backend_options.dx12.shader_compiler = dx12_compiler(env.as_deref(), exe.as_deref().and_then(Path::parent));
         }
-        let auto_backends = windows_auto_backends(plan, os, || dx12_vendors(&create.instance_descriptor));
+        let mut vendors = Vec::new();
+        let auto_backends = windows_auto_backends(plan, os, || {
+            vendors = dx12_vendors(&create.instance_descriptor);
+            vendors.clone()
+        });
         if let Some(b) = auto_backends {
             create.instance_descriptor.backends = b;
+            if b.contains(wgpu::Backends::VULKAN)
+                && vendors.contains(&NVIDIA)
+                && !remote_session()
+                && nvidia_vulkan_wins(&vendors, &vulkan_adapters(&create.instance_descriptor))
+            {
+                create.instance_descriptor.backends = wgpu::Backends::VULKAN;
+            }
         }
         let vulkan_left_out = auto_backends.is_some_and(|b| !b.contains(wgpu::Backends::VULKAN));
         let wanted = applicable_adapter(wanted, plan.backend, ADAPTER_CHOICE);
@@ -719,13 +759,18 @@ impl Sentinel {
 
     /// Replace the marker's contents with `m`.
     pub fn write(&mut self, m: Marker) -> std::io::Result<()> {
+        self.replace(&m.to_json())?;
+        self.marker = m;
+        Ok(())
+    }
+
+    /// Replace the file's contents only: `marker` stays this start's.
+    fn replace(&mut self, text: &str) -> std::io::Result<()> {
         let f = self.file.as_mut().ok_or_else(|| std::io::Error::other("marker closed"))?;
         f.set_len(0)?;
         f.seek(SeekFrom::Start(0))?;
-        f.write_all(m.to_json().as_bytes())?;
-        f.flush()?;
-        self.marker = m;
-        Ok(())
+        f.write_all(text.as_bytes())?;
+        f.flush()
     }
 
     /// The start succeeded: clear the marker and release the lock.
@@ -763,6 +808,80 @@ pub fn release_without_crash(sentinel: &SharedSentinel, previous: Option<&Marker
         }
         None => s.finish(),
     }
+}
+
+/// How long the app's own code may run before the marker is taken back: shorter than the time after
+/// which a desktop offers to end a window that doesn't answer (5 s on Windows), long enough that a
+/// driver crash on another thread (shaders compile beside the first frames) is still recorded.
+const APP_WORK_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The app's own code, not the graphics driver, holds the UI thread until this is dropped. Ending a
+/// start that waits there for something else (a recent file on a server that is off) is no driver
+/// crash (#14027): past the limit the file holds what the previous start left, and this start's
+/// marker again once the wait is over.
+struct AppWork {
+    sentinel: SharedSentinel,
+    /// Dropped to end the watch; the thread returns whether it took the marker back.
+    watch: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<bool>)>,
+}
+
+impl AppWork {
+    fn begin(sentinel: &SharedSentinel, previous: Option<&Marker>, limit: std::time::Duration) -> Self {
+        // Nothing to watch once the start has succeeded.
+        let starting = sentinel.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+        let watch = starting.then(|| {
+            let (done, ended) = std::sync::mpsc::channel::<()>();
+            let (sentinel, text) = (sentinel.clone(), previous.map(Marker::to_json).unwrap_or_default());
+            let thread = std::thread::Builder::new().name("photocraft-start-watch".into()).spawn(move || {
+                let waiting = ended.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+                if waiting {
+                    replace_marker(&sentinel, |_| text);
+                }
+                waiting
+            });
+            thread.ok().map(|thread| (done, thread))
+        });
+        AppWork { sentinel: sentinel.clone(), watch: watch.flatten() }
+    }
+}
+
+impl Drop for AppWork {
+    fn drop(&mut self) {
+        let Some((done, thread)) = self.watch.take() else { return };
+        drop(done);
+        if thread.join().unwrap_or(true) {
+            replace_marker(&self.sentinel, |s| s.marker.to_json());
+        }
+    }
+}
+
+/// Replace the marker file's contents, unless the start has ended meanwhile.
+fn replace_marker(sentinel: &SharedSentinel, text: impl FnOnce(&Sentinel) -> String) {
+    if let Some(s) = sentinel.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        let text = text(s);
+        if let Err(e) = s.replace(&text) {
+            log::warn!("GPU startup marker: {e}");
+        }
+    }
+}
+
+/// Watch the app's part of each frame of the main window ([`AppWork`]); eframe paints after the pass.
+pub fn watch_passes(ctx: &eframe::egui::Context, sentinel: &SharedSentinel, previous: Option<Marker>) {
+    let is_main = |ui: &eframe::egui::Ui| ui.ctx().viewport_id() == eframe::egui::ViewportId::ROOT;
+    let work: Arc<Mutex<Option<AppWork>>> = Arc::default();
+    let (sentinel, ended) = (sentinel.clone(), work.clone());
+    let begin = move |ui: &mut eframe::egui::Ui| {
+        if is_main(ui) {
+            *work.lock().unwrap_or_else(PoisonError::into_inner) = Some(AppWork::begin(&sentinel, previous.as_ref(), APP_WORK_LIMIT));
+        }
+    };
+    let end = move |ui: &mut eframe::egui::Ui| {
+        if is_main(ui) {
+            *ended.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+    };
+    ctx.on_begin_pass("startup marker", Arc::new(begin));
+    ctx.on_end_pass("startup marker", Arc::new(end));
 }
 
 /// Signals that end the process on purpose: `kill`, `systemctl stop`, logout and shutdown send

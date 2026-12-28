@@ -102,6 +102,12 @@ pub fn presets_dir() -> Option<PathBuf> {
     config_dir().map(|d| d.join("Presets"))
 }
 
+/// The user's tool presets folder: the Tool Presets panel menu lists the set files in it. A subfolder of
+/// [`presets_dir`], whose store reads and removes only its own files at the top and in `tips`.
+pub fn tool_presets_dir() -> Option<PathBuf> {
+    presets_dir().map(|d| d.join("Tools"))
+}
+
 /// Crash-recovery autosaves: under the settings directory, except where that is synced with the
 /// settings: the Windows roaming profile and the Linux config folder (see
 /// [`crate::app_dirs::resolve_recovery`]).
@@ -1357,6 +1363,7 @@ pub fn native(
         settings: Some(settings),
         write: Some(Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes))),
         write_new: Some(Box::new(|path, bytes| photocraft_format::write_export_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
+        write_entry: Some(Box::new(|path, bytes| photocraft_format::atomic_write_no_follow(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         trash: Some(Box::new(|path: &str| craft::platform::trash::move_to_trash(Path::new(path)))),
         file_stamp: Some(Box::new(|path: &str| {
             // Follows a symlink, as Save writes through it to the file it points at.

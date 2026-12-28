@@ -212,6 +212,7 @@ pub(crate) fn serve(a: &ServeArgs, err: &mut dyn Write) -> Result {
 /// `--bridge` (or PHOTOCRAFT_CONTROL_PORT) a `photocraft --control` app.
 pub(crate) fn mcp(a: &McpArgs, err: &mut dyn Write) -> Result {
     let server = match &a.bridge {
+        // `--no-system-fonts` never gets here with the window: `parse` refuses it (the window has its own fonts).
         None if !a.headless && craft::automation::agents::mcp_flag() => PhotocraftMcp::live(live_config(a)?),
         Some(addr) => {
             if a.bridge_from_env {

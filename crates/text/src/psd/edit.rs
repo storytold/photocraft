@@ -28,13 +28,34 @@ pub(super) fn copies_fit(v: &E, copies: usize) -> bool {
 /// [`copies_fit`] where each copy also gains up to `extra_nodes` nodes and `extra_bytes` key bytes
 /// (keys the caller adds after copying).
 pub(super) fn copies_fit_plus(v: &E, copies: usize, extra_nodes: usize, extra_bytes: usize) -> bool {
-    let (mut nodes, mut bytes) = (MAX_COPIED_NODES, MAX_COPIED_BYTES);
-    if !fits_budget(v, &mut nodes, &mut bytes) {
-        return false;
+    CopyBudget::new().take(v, copies, extra_nodes, extra_bytes)
+}
+
+/// [`MAX_COPIED_NODES`] and [`MAX_COPIED_BYTES`] spent over several runs: the copies of every run taken from it count
+/// together, not each run against a fresh allowance.
+pub(super) struct CopyBudget {
+    nodes: usize,
+    bytes: usize,
+}
+
+impl CopyBudget {
+    pub(super) fn new() -> Self {
+        Self { nodes: MAX_COPIED_NODES, bytes: MAX_COPIED_BYTES }
     }
-    let (n, b) = (MAX_COPIED_NODES - nodes, MAX_COPIED_BYTES - bytes);
-    n.saturating_add(extra_nodes).checked_mul(copies).is_some_and(|t| t <= MAX_COPIED_NODES)
-        && b.saturating_add(extra_bytes).checked_mul(copies).is_some_and(|t| t <= MAX_COPIED_BYTES)
+
+    /// Whether `copies` copies of `v` (see [`copies_fit_plus`]) fit what is left, which they then take. A refusal
+    /// takes nothing.
+    pub(super) fn take(&mut self, v: &E, copies: usize, extra_nodes: usize, extra_bytes: usize) -> bool {
+        let (mut nodes, mut bytes) = (MAX_COPIED_NODES, MAX_COPIED_BYTES);
+        if !fits_budget(v, &mut nodes, &mut bytes) {
+            return false;
+        }
+        let (n, b) = (MAX_COPIED_NODES - nodes, MAX_COPIED_BYTES - bytes);
+        let (Some(n), Some(b)) = (n.saturating_add(extra_nodes).checked_mul(copies), b.saturating_add(extra_bytes).checked_mul(copies)) else { return false };
+        let (Some(nodes), Some(bytes)) = (self.nodes.checked_sub(n), self.bytes.checked_sub(b)) else { return false };
+        (self.nodes, self.bytes) = (nodes, bytes);
+        true
+    }
 }
 
 /// Whether every value `copies` yields fits [`MAX_COPIED_NODES`] and [`MAX_COPIED_BYTES`] taken
