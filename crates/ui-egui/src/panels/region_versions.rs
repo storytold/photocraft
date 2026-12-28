@@ -293,6 +293,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // An open transform box has its own hint, which follows its drag (#25382), and the tool's hint returns
                 // on cancel, even if the pointer and document revision have not changed (#25469).
                 super::info::open_transform_hint(app),
+                // A Pin Warp session has its own hint and opens and ends without a document edit (#31221).
+                super::info::pin_warp_open(app),
                 // The Perspective Crop quad is drawn, reshaped and dropped without a command (#27203).
                 crate::perspective_crop_ui::info_hint(app),
                 crate::perspective_crop_ui::info_values(app).map(|values| (values.angle.to_bits(), values.size.map(|size| size.map(f64::to_bits)))),

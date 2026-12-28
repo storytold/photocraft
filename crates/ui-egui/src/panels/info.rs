@@ -966,6 +966,22 @@ fn perspective_crop_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
     [Some(line), Some(tl!("The spacebar switches to the navigation tools."))]
 }
 
+/// Whether a Pin Warp (`edit.puppetWarp`) session is open: it has its own hint, whatever tool is active (#31221).
+pub(crate) fn pin_warp_open(app: &PhotocraftApp) -> bool {
+    app.distort.puppet.is_some()
+}
+
+/// The Info panel's hint while a Pin Warp session is open: what a click does, how the session ends and what the
+/// modifier keys add.
+fn pin_warp_hint() -> [Option<&'static str>; 2] {
+    let (ends, options) = if cfg!(target_os = "macos") {
+        (tl!("Click to add a pin or select one. Return applies the warp; Escape cancels it."), tl!("Shift and Option add options."))
+    } else {
+        (tl!("Click to add a pin or select one. Enter applies the warp; Escape cancels it."), tl!("Shift and Alt add options."))
+    };
+    [Some(ends), Some(options)]
+}
+
 fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::contract::{Politeness, Show as _, announce};
     use craft::ui::display::{Divider, Text};
@@ -977,6 +993,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
         _ if let Some(Some(state)) = transform => transform_hint(state),
+        _ if pin_warp_open(app) => pin_warp_hint(),
         crate::state::Tool::Move if transform.is_none() && mods.is_none() => temporary_move_hint(mods),
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
             let hint = if cfg!(target_os = "macos") {
@@ -1104,6 +1121,10 @@ mod info_move_tool_hint_tests;
 #[cfg(test)]
 #[path = "info_perspective_crop_tests.rs"]
 mod info_perspective_crop_tests;
+
+#[cfg(test)]
+#[path = "info_pin_warp_hint_tests.rs"]
+mod info_pin_warp_hint_tests;
 
 #[cfg(test)]
 #[path = "info_free_transform_hint_tests.rs"]
