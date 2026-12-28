@@ -1810,8 +1810,15 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         return auto_adjust_colors(s, label, kind, id, colors);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    // Measure and write the native L plane, preserving the a and b bytes.
-    if kind != "color" && d.doc.mode == ColorMode::Lab && d.doc.depth == photocraft_color::SampleType::U8 && d.doc.selection.is_none() {
+    // Measure and write the native L plane of a pixel layer, preserving the a and b bytes. Find Dark & Light Colors
+    // keeps its own algorithm, and an embedded smart object's rendered pixels take the ordinary path below.
+    let raster = matches!(d.doc.layer(id).map(|l| &l.content), Some(LayerContent::Raster(_)));
+    if matches!(kind, "tone" | "contrast")
+        && raster
+        && d.doc.mode == ColorMode::Lab
+        && d.doc.depth == photocraft_color::SampleType::U8
+        && d.doc.selection.is_none()
+    {
         let lightness = crate::color_channels::ColorChannels::from_indices([0], 3)?;
         return auto_adjust_colors(s, label, kind, id, lightness);
     }
