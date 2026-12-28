@@ -112,6 +112,13 @@ pub fn copy_row(s: &mut Session, row: usize, name: Option<&str>) -> Result<Value
     reidentify_copied_layers(&mut doc);
     let name = doc.name.clone();
     let index = s.add_unsaved_document(doc);
+    // The copy's first state is "Duplicate State", as in Photoshop (#30371); its snapshot keeps the name.
+    // With Automatically Create First Snapshot off the state stays "Open": that case isn't measured.
+    if s.prefs().history_options.automatically_create_first_snapshot
+        && let Some(st) = s.active_mut()
+    {
+        st.history.set_current_label("Duplicate State");
+    }
     Ok(json!({ "document": index, "name": name }))
 }
 
@@ -265,7 +272,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Undo",
             menu: &[],
             shortcut: None,
-            params: "{} (the same action as `edit.undo`)",
+            params: "{} (steps the document history, as `edit.undo` does; in the desktop app an open transform, crop or dropped-patch box takes `edit.undo` for its own step, `history.undo` does not, and it discards that box's uncommitted change)",
             enabled: can_undo,
             run: |s, _| Ok(json!(s.undo())),
             journal: false,
@@ -275,7 +282,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Redo",
             menu: &[],
             shortcut: None,
-            params: "{} (the same action as `edit.redo`)",
+            params: "{} (steps the document history, as `edit.redo` does; in the desktop app an open transform, crop or dropped-patch box takes `edit.redo` for its own step, `history.redo` does not bring back a box that history.undo discarded)",
             enabled: can_redo,
             run: |s, _| Ok(json!(s.redo())),
             journal: false,
@@ -346,3 +353,7 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "history_merged_snapshot_tests.rs"]
 mod history_merged_snapshot_tests;
+
+#[cfg(test)]
+#[path = "history_new_document_name_tests.rs"]
+mod history_new_document_name_tests;

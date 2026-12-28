@@ -13,7 +13,8 @@
 //! are shared by the tools that show them (Strength by Blur, Sharpen and Smudge). Resetting one of
 //! those tools resets the shared field too. Sample All Layers is kept per tool, and so are the
 //! Tolerance, Anti-alias and Contiguous of the Magic Wand, Paint Bucket and Magic Eraser (#27099) and
-//! the marquees' and lassos' Feather and Anti-alias: resetting a tool resets only its own.
+//! the marquees' and lassos' Feather and Anti-alias, and the marquees' Style (#33536): resetting a tool resets only
+//! its own.
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
@@ -124,6 +125,21 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         let size = (keep_opacity || tool == Tool::BackgroundEraser).then_some(brush.pressure_size);
         let opacity = keep_opacity.then_some(brush.pressure_opacity);
         reset_session_brush(app);
+        // The Brush's texture starts with the first pattern of the library (#27447); an empty library leaves the
+        // generated one.
+        // The reset is noted, so a first library pattern picked later on a never-reset Brush is not taken for it.
+        if tool == Tool::Brush {
+            app.ui.brush_reset_pattern = None;
+            if let Some(first) = app.session.patterns.items.first() {
+                let tile = photocraft_engine::pattern_cmds::library_brush_tile(&app.session, first);
+                let id = first.id.clone();
+                let texture = &mut app.session.tools.brush.texture;
+                texture.pattern = photocraft_engine::paint::Pattern::Tile(tile);
+                texture.pattern_id = Some(id.clone());
+                app.ui.brush_reset_pattern = Some(id);
+                app.session.tools.brush_changed();
+            }
+        }
         if size.is_some() || opacity.is_some() {
             let brush = &mut app.session.tools.brush;
             brush.pressure_size = size.unwrap_or(brush.pressure_size);
@@ -143,6 +159,7 @@ fn reset_all(app: &mut PhotocraftApp) {
     app.ui.frame_tool = Default::default();
     let zoom_in = app.ui.tool_options.zoom_in;
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
+    app.ui.tool_options.sync_shape_stroke(app.ui.tool);
     // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
     app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     app.ui.artboard_tool = Default::default();
@@ -154,6 +171,8 @@ fn reset_all(app: &mut PhotocraftApp) {
         app.session.prefs.remember(|p| p.group_tools = json!([]));
     }
     reset_session_brush(app);
+    // Reset All Tools keeps the generated pattern, so no library pattern is the one a reset gave.
+    app.ui.brush_reset_pattern = None;
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
     let (live, current) = (app.ui.brush_tool, (*app.session.tools.brush).clone());
@@ -228,7 +247,10 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     if keys.is_empty() {
         return;
     }
-    // A tool whose every option Reset Tool keeps (Path Selection's Select:, #13272) rebuilds nothing: the round
+    if keys.contains(&"stroke_width") {
+        o.prepare_shape_stroke_reset(tool);
+    }
+    // A tool whose every option Reset Tool keeps rebuilds nothing: the round
     // trip below would clear the options serde skips, such as the Adjustment Brush's followed adjustment.
     if keys.iter().all(|k| kept.contains(k)) {
         reset_sample_all(o, tool);
@@ -241,6 +263,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     // size unit, which Reset Tool never touched: relative position and interpolation go back
     // here, and reset_tool handles the shared visibility preference.
     let transform_before = (tool == Tool::Move).then(|| o.transform.clone());
+    // The round trip clears what serde skips. Path Selection keeps the Adjustment Brush's followed
+    // adjustment, as it did while Reset Tool rebuilt none of its options (#13272).
+    let followed = o.adjustment_brush_followed;
     for k in keys.iter().filter(|k| !kept.contains(k)) {
         if let Some(v) = d.get(*k) {
             cur.insert((*k).to_string(), v.clone());
@@ -248,6 +273,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     }
     if let Ok(n) = serde_json::from_value(Value::Object(cur)) {
         *o = n;
+    }
+    if tool == Tool::PathSelection {
+        o.adjustment_brush_followed = followed;
     }
     if let Some(before) = transform_before {
         o.transform.legacy = before.legacy;
@@ -303,6 +331,10 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         (anti_alias) => {
             "shared_anti_alias"
         };
+        // Blur's, by its stored name; [`ToolOptions::strength`] says why.
+        (strength) => {
+            "blur_strength"
+        };
         ($f:ident) => {
             stringify!($f)
         };
@@ -324,9 +356,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             transform,
             warp_guides
         ),
-        Tool::RectMarquee | Tool::EllipseMarquee => {
-            reset!(marquee_style, marquee_width, marquee_height, marquee_ratio, marquee_size, marquee_unit, marquee_height_unit)
-        }
+        Tool::RectMarquee => reset!(rect_marquee),
+        Tool::EllipseMarquee => reset!(ellipse_marquee),
         // Feather and Anti-alias are the tool's own entries (`PER_TOOL_FIELDS`); these have no other option.
         Tool::SingleRowMarquee | Tool::SingleColumnMarquee | Tool::Lasso | Tool::PolygonLasso => &[],
         Tool::MagneticLasso => reset!(magnetic),
@@ -405,14 +436,14 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
         Tool::ArtHistoryBrush => reset!(art_history_style, art_history_area, art_history_tolerance),
         Tool::PatternStamp => reset!(pattern_stamp_aligned, pattern_stamp_impressionist, pattern_stamp_scale, pattern_stamp_angle, pattern_stamp_pattern),
-        Tool::Blur => reset!(strength, protect_detail, blur_mode),
-        Tool::Sharpen => reset!(strength, protect_detail, sharpen_mode),
-        Tool::Smudge => reset!(strength, finger_painting, smudge_mode),
+        Tool::Blur => reset!(strength, blur_mode),
+        Tool::Sharpen => reset!(sharpen_strength, protect_detail, sharpen_mode),
+        Tool::Smudge => reset!(smudge_strength, finger_painting, smudge_mode),
         Tool::Dodge | Tool::Burn => reset!(tone_range, exposure, protect_tones),
         Tool::Sponge => reset!(sponge_mode, sponge_flow, vibrance),
         Tool::Slice => reset!(slice_style, slice_width, slice_height),
         Tool::Pen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, pen_auto_add_delete, path_options),
-        Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op),
+        Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, path_options),
         Tool::FreeformPen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, curve_fit),
         Tool::Line => reset!(
             shape_mode,
@@ -510,7 +541,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             )
         }
         Tool::MixerBrush => reset!(mixer_combination),
-        Tool::PathSelection => reset!(path_select_all_layers),
+        Tool::PathSelection => reset!(path_select_all_layers, path_constrain_dragging),
         Tool::ColorSampler
         | Tool::Ruler
         | Tool::Note
@@ -553,7 +584,12 @@ mod tests {
                     .chain(ToolOptions::has_selection_mode(tool).then_some("selection_modes"))
             })
             .collect();
+        assert!(!listed.contains("shape_stroke_memory"), "internal group memory is not a preset option");
         for k in all.keys() {
+            // Group bookkeeping is restored with preferences, never owned or copied by a tool preset.
+            if k == "shape_stroke_memory" {
+                continue;
+            }
             assert!(listed.contains(k.as_str()), "{k} is no tool's option");
         }
         for k in listed {
@@ -729,6 +765,10 @@ mod art_history_reset_keeps_pressure_tests;
 #[cfg(test)]
 #[path = "pencil_reset_keeps_pressure_tests.rs"]
 mod pencil_reset_keeps_pressure_tests;
+
+#[cfg(test)]
+#[path = "../panels/brush_settings_section_defaults_tests.rs"]
+mod brush_settings_section_defaults_tests;
 
 #[cfg(test)]
 #[path = "bg_eraser_reset_pressure_tests.rs"]
