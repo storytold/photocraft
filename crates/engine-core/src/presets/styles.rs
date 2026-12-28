@@ -30,7 +30,8 @@ pub struct StylePreset {
     /// Layer opacity saved with the blending options (0..1).
     #[serde(default)]
     pub opacity: Option<f32>,
-    /// This is the built-in Default Style (None), whatever it is called now: applying it with `add` changes nothing. A style
+    /// This is the built-in Default Style (None), whatever it is called now: applying it with `add` leaves the layer's blend
+    /// mode, opacity and fill as they are (it still switches the effects stack on). A style
     /// the user saves with the same values is not it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub builtin_reset: bool,
@@ -247,7 +248,8 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
     l.effects.enabled = true;
     // Adding keeps the layer's blending unless the preset carries some: a blend mode, or
     // an Opacity saved on its own (`style.presets.new` with `includeBlending: false`). The built-in Default Style (None) adds
-    // nothing; a style saved with the same values does.
+    // no blending, opacity or fill (a style saved with the same values does); as with any added style, the sort, the reset of
+    // `psd_raw` and `effects.enabled = true` above still happen.
     if !add || ((style.blend.is_some() || style.opacity.is_some()) && !style.builtin_reset) {
         if let Some(b) = style.blend {
             l.blend = b;
