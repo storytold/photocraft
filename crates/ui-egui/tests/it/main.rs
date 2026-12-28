@@ -42,6 +42,7 @@ mod spot_healing_reset_tip;
 mod system_locale;
 mod tone_targets;
 mod variables_data_sets;
+mod variables_data_sets_layout;
 mod workspace_presets;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

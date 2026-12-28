@@ -54,6 +54,8 @@ pub struct State {
     remembered: Settings,
     open: Option<Open>,
     generation: u64,
+    /// The opening whose OK imported its file, until the next opening or until [`take_imported`] reads it.
+    imported: Option<DialogId>,
 }
 
 pub(crate) fn owns(key: &str) -> bool {
@@ -133,7 +135,20 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // Dialog ids are reused on reopen. A picker answer must belong to this opening too.
     state.generation = state.generation.wrapping_add(1);
     state.open = Some(Open { id, generation: state.generation, document: doc, file: last.file });
+    state.imported = None;
     Ok(id)
+}
+
+/// Whether the opening `id` still waits for its OK or Cancel: the Data Sets page of the Variables dialog reads the
+/// document's data sets again once it does not.
+pub(crate) fn pending(app: &PhotocraftApp, id: DialogId) -> bool {
+    app.ui.import_data_set_dialog.open.as_ref().is_some_and(|open| open.id == id)
+}
+
+/// Whether the opening `id` closed with an import that put its file's data sets in the document, read once. A
+/// cancelled opening and one whose import failed did not.
+pub(crate) fn take_imported(app: &mut PhotocraftApp, id: DialogId) -> bool {
+    app.ui.import_data_set_dialog.imported.take_if(|imported| *imported == id).is_some()
 }
 
 pub(crate) fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId) {
@@ -236,8 +251,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
             }
         }),
     };
-    if let Err(error) = outcome {
-        crate::dialogs::alerts::alert(app, error);
+    match outcome {
+        Ok(_) => app.ui.import_data_set_dialog.imported = Some(result.id),
+        Err(error) => {
+            crate::dialogs::alerts::alert(app, error);
+        }
     }
 }
 

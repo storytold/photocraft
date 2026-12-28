@@ -7,19 +7,24 @@
 //! The dialog's state is [`VariablesState`], serialised in the shape of the engine command params,
 //! so [`VariablesState::params`] passes it straight through.
 
-use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
+use craft::behavior::{DisplayOrder, IconId, ItemSource, NavShape, SelectionChange};
+use craft::keymap::{Chord, Key, Mods};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Politeness, Props as _, Show as _, ShowCollection as _, ShowContainer as _, announce};
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
-use craft::ui::display::Text;
-use craft::ui::layout_components::Row;
+use craft::ui::choice::{Radio, RadioGroup};
+use craft::ui::contract::{
+    Bind, CollectionEvent, Entry, Politeness, Props as _, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing, announce,
+};
+use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::display::{Elide, Text};
+use craft::ui::form::Field;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::FormDialog;
-use craft::ui::pickers::Select;
+use craft::ui::pickers::{ComboBox, Select};
 use craft::ui::runtime::env::{Label, with_env};
-use craft::ui::sections::GroupBox;
+use craft::ui::runtime::{focus, keys, overlay, windows};
+use craft::ui::sections::{DialogRole, FooterButton, GroupBox};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::TextField;
 use egui::{Rect, Stroke, StrokeKind, Vec2, vec2};
@@ -124,6 +129,10 @@ pub struct VariablesState {
     pub page: Page,
     /// The data set the Data Sets page shows, always within `data_sets`.
     pub cur: usize,
+    /// The variable whose value the Data Sets page edits, by name; a name no variable has (the empty one a dialog
+    /// opens with) stands for the first variable alphabetically.
+    #[serde(default)]
+    pub variable: String,
 }
 
 fn method_name(m: &photocraft_doc::PixelMethod) -> &'static str {
@@ -152,7 +161,7 @@ fn align_name(a: &photocraft_doc::PixelAlign) -> &'static str {
 }
 
 impl VariablesState {
-    /// The document's variables as dialog state, on `page`, with the active data set selected. A variable the
+    /// The document's variables as dialog state, on `page`, showing the first data set. A variable the
     /// document still holds for a deleted layer (an older file) is left out, with the data set values that named it,
     /// so OK and Apply never send it back (#26707).
     pub fn from_doc(doc: &photocraft_doc::Document, page: Page) -> Self {
@@ -191,7 +200,8 @@ impl VariablesState {
                     .collect(),
             })
             .collect();
-        let mut state = VariablesState { defs, data_sets, page, cur: v.active.unwrap_or(0) };
+        // The Data Sets page opens on the first set and the first variable, whichever set was applied last.
+        let mut state = VariablesState { defs, data_sets, page, cur: 0, variable: String::new() };
         state.clamp();
         state
     }
@@ -236,18 +246,38 @@ pub struct VariablesDialog {
     state: VariablesState,
     /// Layers available to bind, top to bottom: (id, display name, is-text).
     layers: Vec<(u64, String, bool)>,
-    /// The row an Apply click asked for; [`take`] runs it once.
-    apply: Option<usize>,
+    /// What the Data Sets page asked for; [`take`] runs it once.
+    ask: Option<Ask>,
+    /// The Data Sets page's Preview check box.
+    preview: bool,
+    /// The Import Data Set dialog the page opened, and what the document held then: when it closes, the page shows
+    /// the document's data sets if it imported, or if the document holds something else by then.
+    importing: Option<(DialogId, VariablesState)>,
     /// The values the dialog opened with, which Alt+Reset restores; handed to the form on its first pass.
     opening: Option<VariablesState>,
+    /// The set being renamed by typing in the Data Set field, and the name it had when the typing began.
+    renaming: Option<(usize, String)>,
+    /// The file picker this opening of the dialog waits for; an answer for any other request is dropped.
+    picking: Option<Picking>,
+}
+
+/// The value a file picker was opened for: the request's own number, the row with the name it had, and the variable.
+#[derive(Clone, Debug, PartialEq)]
+struct Picking {
+    ticket: u64,
+    set: usize,
+    set_name: String,
+    variable: String,
 }
 
 impl VariablesDialog {
     fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None }
+        VariablesDialog { opening: Some(state.clone()), state, layers, ask: None, preview: false, importing: None, renaming: None, picking: None }
     }
 }
 
+/// The rows the text value box shows before it scrolls.
+const TEXT_LINES: usize = 3;
 const TYPES: &[(&str, &str)] = &[("visibility", "Visibility"), ("textReplacement", "Text Replacement"), ("pixelReplacement", "Pixel Replacement")];
 const METHODS: &[(&str, &str)] = &[("fit", "Fit"), ("fill", "Fill"), ("conform", "Conform"), ("asIs", "As Is")];
 
@@ -339,13 +369,20 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     let type_entries = entries(TYPES);
     let method_entries = entries(METHODS);
     let mut remove = None;
-    for (i, def) in state.defs.iter_mut().enumerate() {
+    let VariablesState { defs, variable, .. } = state;
+    // The chosen variable's definition, when this pass renames it.
+    let mut renamed = None;
+    for (i, def) in defs.iter_mut().enumerate() {
         with_env(
             ui,
             |env| env.id_salt = Some(egui::Id::unique(i)),
             |ui| {
                 Row::new().show(ui, |ui, _| {
+                    let chosen = !variable.is_empty() && *variable == def.name;
                     let name = TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui);
+                    if chosen && *variable != def.name {
+                        renamed = Some(i);
+                    }
                     if name.response.container_hovered() {
                         help = tl!("Name a new variable or rename an existing variable. The name links this layer to a value in each data set.");
                     }
@@ -385,6 +422,13 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
             },
         );
     }
+    // The Data Sets page keeps showing the variable it showed, under its new name. A variable still of the chosen
+    // name is the chosen one: another one typed through that name, and renamed on, does not take the choice along.
+    if let Some(def) = renamed.and_then(|i| defs.get(i))
+        && !defs.iter().any(|def| def.name == *variable)
+    {
+        variable.clone_from(&def.name);
+    }
     if let Some(i) = remove {
         state.defs.remove(i);
     }
@@ -409,63 +453,276 @@ fn default_data_set_name(sets: &[DataSetRow]) -> String {
     }
 }
 
-/// Edits one data set; returns the row an Apply click asked for.
-fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize> {
-    if state.defs.is_empty() {
-        Text::new(label(tl!("Define at least one variable first."))).show(ui);
-        return None;
+/// What the Data Sets page asks the app to do; [`take`] runs it once.
+#[derive(Clone, Debug, PartialEq)]
+enum Ask {
+    /// Apply the data set at this row.
+    Apply(usize),
+    /// Choose the file of this row's pixel variable in the platform's open-file picker.
+    PickFile { set: usize, variable: String },
+    /// Open the Import Data Set dialog.
+    Import,
+    /// Show the Define page.
+    Prev,
+}
+
+/// The variable names in the order the Name list shows them: alphabetical, the case kept as typed.
+fn variable_order(defs: &[VarDef]) -> Vec<String> {
+    let mut names: Vec<String> = defs.iter().map(|def| def.name.clone()).collect();
+    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    names.dedup();
+    names
+}
+
+/// The row one step before or after `at` among `len` rows, going round at either end.
+fn wrapped(at: usize, len: usize, forward: bool) -> usize {
+    if len == 0 {
+        0
+    } else if forward {
+        (at + 1) % len
+    } else {
+        (at + len - 1) % len
     }
-    state.fill_values();
-    state.clamp();
+}
+
+/// The text box's lines break at LF; a data set keeps each break as one CR.
+fn shown_text(stored: &str) -> String {
+    stored.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+fn stored_text(shown: &str) -> String {
+    shown.replace("\r\n", "\r").replace('\n', "\r")
+}
+
+/// Before the sets are saved: a set whose rename has not ended, and whose text so far is the name of another set,
+/// gets back the name it had, as it does when the edit ends there.
+fn settle_rename(state: &mut VariablesState, renaming: &mut Option<(usize, String)>) {
+    let Some((at, began)) = renaming.clone() else { return };
+    let taken = state.data_sets.get(at).is_some_and(|row| state.data_sets.iter().enumerate().any(|(other, set)| other != at && set.name == row.name));
+    if taken && let Some(row) = state.data_sets.get_mut(at) {
+        row.name = began;
+        *renaming = None;
+    }
+}
+
+/// Whether Alt with `letter`, an access key the page shows on one of its own controls, was pressed in this pass.
+/// As with a form's rows: on Windows and Linux, while the page is in the top modal dialog, whatever has the focus;
+/// on macOS Option types a character. The capture holds the chord from the focused field, and lapses when the page
+/// stops asking.
+fn access_key_pressed(ui: &egui::Ui, letter: char) -> bool {
+    let ctx = ui.ctx();
+    if ui.is_sizing_pass() || windows::os_of(ctx).is_mac() || !overlay::drawing_top_modal(ctx) {
+        return false;
+    }
+    let Some(key) = Key::from_char(letter) else { return false };
+    let chord = Chord::new(Mods::ALT, key);
+    let owner = egui::Id::unique("photocraft-variables-data-sets-access-keys");
+    keys::capture(ctx, owner, chord);
+    keys::take_claimed_press(ctx, owner, chord)
+}
+
+/// The Data Sets group: the current set's name with the list of sets, the arrows, New and Delete.
+fn data_set_group(ui: &mut egui::Ui, state: &mut VariablesState, renaming: &mut Option<(usize, String)>) {
     let total = state.data_sets.len();
-    Row::new().show(ui, |ui, _| {
-        if IconButton::new(IconId::new("chevron_left")).label(label(tl!("Previous Data Set"))).enabled(state.cur > 0).show(ui).clicked() {
-            state.cur -= 1;
-        }
-        let name = state.data_sets.get(state.cur).map_or_else(|| tl!("(none)").to_string(), |s| s.name.clone());
-        let shown = if total == 0 { 0 } else { state.cur + 1 };
-        let template = "Data Set: {name}  ({index}/{total})";
-        let text = crate::i18n::fmt(tl!(template), &[("name", &name), ("index", &shown.to_string()), ("total", &total.to_string())]);
-        Text::new(label(&text)).show(ui);
-        if IconButton::new(IconId::new("chevron_right")).label(label(tl!("Next Data Set"))).enabled(state.cur + 1 < total).show(ui).clicked() {
-            state.cur += 1;
-        }
-        if Button::new(label(tl!("New"))).show(ui).clicked() {
-            let name = default_data_set_name(&state.data_sets);
-            state.data_sets.push(DataSetRow { name, values: Vec::new() });
-            state.cur = state.data_sets.len() - 1;
-            state.fill_values();
-        }
-        if total > 0 && Button::new(label(tl!("Delete"))).show(ui).clicked() {
-            state.data_sets.remove(state.cur);
-            state.clamp();
-        }
+    let any = total > 0;
+    GroupBox::new(tl!("Data Sets"), None).show(ui, |ui, _| {
+        Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+            // The list is in document order. Typing renames the current set, whatever the text so far spells. A name
+            // that ends the edit (Enter, leaving the field, a pick from the list) and that another set has shows that
+            // set, and the set that was being renamed gets back the name it had. The field gives the name, not the
+            // row: of several sets with that name it is the next one after the current set, so each can be reached.
+            let options: Vec<Entry<String>> = state.data_sets.iter().map(|set| Entry::new(set.name.clone(), label(&set.name))).collect();
+            let before = state.data_sets.get(state.cur).map(|set| set.name.clone()).unwrap_or_default();
+            let mut name = before.clone();
+            let mut ended = None;
+            Field::new(label(tl!("Data Set"))).side(SideLabel::new().access_key('D', None)).enabled(any).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                let ctx = ui.ctx().clone();
+                let (shown, stops) = focus::stops_in(&ctx, || {
+                    ComboBox::new(label(tl!("Data Set")), Bind::bound(&mut name), &options)
+                        .edit_target(state.cur)
+                        .access_key('D')
+                        .enabled(any)
+                        .sizing(Sizing::FillWidth)
+                        .show(ui)
+                });
+                ended = shown.edit.events.committed().cloned();
+                // Alt+D goes to the field.
+                if access_key_pressed(ui, 'D')
+                    && let Some(field) = stops.first
+                {
+                    focus::request(&ctx, field);
+                }
+            });
+            let cur = state.cur;
+            if !any {
+                *renaming = None;
+            } else if let Some(name) = ended {
+                let began = renaming.take().filter(|(set, _)| *set == cur).map(|(_, name)| name);
+                let other = (1..total).map(|step| (cur + step) % total).find(|at| state.data_sets.get(*at).is_some_and(|set| set.name == name));
+                if let Some(set) = state.data_sets.get_mut(cur) {
+                    match other {
+                        Some(_) => set.name = began.unwrap_or(before),
+                        None => set.name = name,
+                    }
+                }
+                if let Some(other) = other {
+                    state.cur = other;
+                }
+            } else if name != before {
+                if renaming.as_ref().is_none_or(|(set, _)| *set != cur) {
+                    *renaming = Some((cur, before));
+                }
+                if let Some(set) = state.data_sets.get_mut(cur) {
+                    set.name = name;
+                }
+            }
+            if IconButton::new(IconId::new("chevron_left")).label(label(tl!("Previous Data Set"))).enabled(any).show(ui).clicked() {
+                state.cur = wrapped(state.cur, total, false);
+            }
+            if IconButton::new(IconId::new("chevron_right")).label(label(tl!("Next Data Set"))).enabled(any).show(ui).clicked() {
+                state.cur = wrapped(state.cur, total, true);
+            }
+            if IconButton::new(IconId::new("plus")).label(label(tl!("New Data Set"))).enabled(!state.defs.is_empty()).show(ui).clicked() {
+                let name = default_data_set_name(&state.data_sets);
+                state.data_sets.push(DataSetRow { name, values: Vec::new() });
+                state.cur = state.data_sets.len() - 1;
+                state.fill_values();
+            }
+            if IconButton::new(IconId::new("trash")).label(label(tl!("Delete Data Set"))).enabled(any).show(ui).clicked() && state.cur < state.data_sets.len() {
+                state.data_sets.remove(state.cur);
+                state.clamp();
+                *renaming = None;
+            }
+        });
     });
-    let cur = state.cur;
-    let defs = state.defs.clone();
-    let set = state.data_sets.get_mut(cur)?;
-    TextField::new(label(tl!("Name")), Bind::bound(&mut set.name)).show(ui);
-    for (i, def) in defs.iter().enumerate() {
-        let Some(value) = set.values.iter_mut().find(|v| v.variable == def.name) else { continue };
+}
+
+/// The value editor of a Visibility variable.
+fn visibility_editor(ui: &mut egui::Ui, name: &str, on: &mut bool) {
+    RadioGroup::new(label(name), Bind::bound(on)).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            Radio::new(true).label(label(tl!("Visible"))).show(ui);
+            Radio::new(false).label(label(tl!("Invisible"))).show(ui);
+        });
+    });
+}
+
+/// The value editor of a Text Replacement variable: Enter breaks the line, and the set keeps the break as CR.
+fn text_editor(ui: &mut egui::Ui, name: &str, text: &mut String) {
+    let before = shown_text(text);
+    let mut shown = before.clone();
+    TextField::new(label(name), Bind::bound(&mut shown)).lines(TEXT_LINES).max_lines(TEXT_LINES).sizing(Sizing::FillWidth).show(ui);
+    if shown != before {
+        *text = stored_text(&shown);
+    }
+}
+
+/// The value editor of a Pixel Replacement variable: a file, or Do Not Replace (an empty value). Returns whether
+/// the user asked for the file picker.
+fn pixel_editor(ui: &mut egui::Ui, name: &str, path: &mut String) -> bool {
+    let has_file = !path.is_empty();
+    let mut replace = has_file;
+    let mut pick = false;
+    RadioGroup::new(label(name), Bind::bound(&mut replace)).nav(NavShape::Spatial).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                // The file choice shows no words of its own beside the button and the path; "File" names it.
+                Radio::new(true).label(label(tl!("File"))).show(ui);
+                // Alt+S presses the button.
+                pick = Button::new(label(tl!("Select File…"))).access_key('S').show(ui).clicked() || access_key_pressed(ui, 'S');
+                let shown = if has_file { path.clone() } else { tl!("No file has been selected").to_string() };
+                Text::new(shown).elide(Elide::Middle).sizing(Sizing::FillWidth).show(ui);
+            });
+            Radio::new(false).label(label(tl!("Do Not Replace"))).show(ui);
+        });
+    });
+    if replace != has_file {
+        if replace {
+            // The file choice needs a file: the picker gives it, and a cancelled picker leaves Do Not Replace.
+            pick = true;
+        } else {
+            path.clear();
+        }
+    }
+    pick
+}
+
+/// The Variables group: the Name list of the variables with its arrows, and the chosen variable's value in the
+/// current set. Returns the file picker the pixel editor asked for.
+fn variable_group(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<Ask> {
+    // Removing every variable on the Define page keeps the sets: the group needs both.
+    let any = !state.data_sets.is_empty() && !state.defs.is_empty();
+    let names = variable_order(&state.defs);
+    let mut at = names.iter().position(|name| *name == state.variable).unwrap_or(0);
+    let mut ask = None;
+    GroupBox::new(tl!("Variables"), None).show(ui, |ui, _| {
+        Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+            let options: Vec<Entry<String>> = names.iter().map(|name| Entry::new(name.clone(), label(name))).collect();
+            let mut chosen = if any { names.get(at).cloned().unwrap_or_default() } else { String::new() };
+            Field::new(label(tl!("Name"))).side(SideLabel::new().access_key('m', None)).enabled(any).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+                let ctx = ui.ctx().clone();
+                let ((), stops) = focus::stops_in(&ctx, || {
+                    Select::new(label(tl!("Name")), Bind::bound(&mut chosen), &options).access_key('m').enabled(any).sizing(Sizing::FillWidth).show(ui);
+                });
+                // Alt+M goes to the list.
+                if access_key_pressed(ui, 'm')
+                    && let Some(list) = stops.first
+                {
+                    focus::request(&ctx, list);
+                }
+            });
+            let mut to = names.iter().position(|name| *name == chosen).unwrap_or(at);
+            if IconButton::new(IconId::new("chevron_left")).label(label(tl!("Previous Variable"))).enabled(any).show(ui).clicked() {
+                to = wrapped(at, names.len(), false);
+            }
+            if IconButton::new(IconId::new("chevron_right")).label(label(tl!("Next Variable"))).enabled(any).show(ui).clicked() {
+                to = wrapped(at, names.len(), true);
+            }
+            if any && let Some(name) = names.get(to) {
+                state.variable.clone_from(name);
+                // The editor below is the chosen variable's in this pass too.
+                at = to;
+            }
+        });
+        let cur = state.cur;
+        let Some(name) = names.get(at) else { return };
+        let Some(value) = state.data_sets.get_mut(cur).and_then(|set| set.values.iter_mut().find(|value| value.variable == *name)) else { return };
+        // Each variable keeps its own editor state (the text box's caret and draft).
         with_env(
             ui,
-            |env| env.id_salt = Some(egui::Id::unique(i)),
-            |ui| {
-                Row::new().show(ui, |ui, _| {
-                    Text::new(label(&def.name)).show(ui);
-                    match &mut value.value {
-                        Cell::Flag(on) => {
-                            Checkbox::new(Bind::bound(on)).label(label(tl!("Visible"))).show(ui);
-                        }
-                        Cell::Text(text) => {
-                            TextField::new(label(&def.name), Bind::bound(text)).show(ui);
-                        }
+            |env| env.id_salt = Some(egui::Id::unique((cur, name))),
+            |ui| match (&mut value.value, value.kind.as_str()) {
+                (Cell::Flag(on), _) => visibility_editor(ui, name, on),
+                (Cell::Text(path), "pixels") => {
+                    if pixel_editor(ui, name, path) {
+                        ask = Some(Ask::PickFile { set: cur, variable: name.clone() });
                     }
-                });
+                }
+                (Cell::Text(text), _) => text_editor(ui, name, text),
             },
         );
-    }
-    Button::new(label(tl!("Apply"))).show(ui).clicked().then_some(cur)
+    });
+    ask
+}
+
+/// The Data Sets page: the Data Sets group over the Variables group. Returns what the page asks of the app.
+fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, renaming: &mut Option<(usize, String)>) -> Option<Ask> {
+    state.fill_values();
+    state.clamp();
+    data_set_group(ui, state, renaming);
+    variable_group(ui, state)
+}
+
+/// The footer buttons the Data Sets page adds after OK and Cancel, in the order [`FormOutput::picked`] counts them
+/// from 2: Prev, Next, Import… and Apply.
+fn data_sets_buttons(state: &VariablesState) -> [FooterButton; 4] {
+    [
+        // The Data Sets page is the dialog's last: Prev shows the Define page.
+        FooterButton::new(label(tl!("Prev")), DialogRole::Other).key("prev").letter('P'),
+        FooterButton::new(label(tl!("Next")), DialogRole::Other).key("next").letter('N').enabled(false),
+        FooterButton::new(label(tl!("Import…")), DialogRole::Other).key("import").letter('I').enabled(!state.defs.is_empty()),
+        FooterButton::new(label(tl!("Apply")), DialogRole::Other).key("apply").letter('A').enabled(!state.data_sets.is_empty() && !state.defs.is_empty()),
+    ]
 }
 
 impl StackDialog for VariablesDialog {
@@ -475,11 +732,19 @@ impl StackDialog for VariablesDialog {
         dialog_id("photocraft.variables")
     }
 
-    /// An Apply click files its row in `apply` for [`take`]. A click is the pass's own input, so a second pass
-    /// of the frame does not file it again.
+    /// The Data Sets page files what it asks of the app in `ask` for [`take`]. A click is the pass's own input, so
+    /// a second pass of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, apply, opening } = self;
-        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state));
+        let VariablesDialog { state, layers, ask, preview, opening, renaming, picking, .. } = self;
+        let rows = state.data_sets.len();
+        // The Data Sets page has the reference application's button column: OK, Cancel, Prev, Next, Import…, Apply
+        // and the Preview check box under them.
+        let on_data_sets = state.page == Page::DataSets && !layers.is_empty();
+        let extra = on_data_sets.then(|| data_sets_buttons(state));
+        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(&mut *state));
+        if let Some(extra) = extra {
+            form = form.button_place(ButtonPlace::Side).extra_buttons(extra).preview(Some(Bind::bound(preview)));
+        }
         if let Some(opening) = opening.take() {
             form = form.opening(opening);
         }
@@ -503,26 +768,47 @@ impl StackDialog for VariablesDialog {
             } else if state.page == Page::Define {
                 define_page(ui, layers, state);
             } else {
-                asked = data_sets_page(ui, state);
+                asked = data_sets_page(ui, state, renaming);
             }
             true
         });
+        // A set is gone (Delete, Reset): the rows after it moved, so the row a file picker was asked for is another.
+        if state.data_sets.len() < rows {
+            *picking = None;
+        }
+        if on_data_sets {
+            match shown.picked {
+                Some(2) => asked = Some(Ask::Prev),
+                Some(4) => asked = Some(Ask::Import),
+                // The set the page shows after this pass, which may have moved to another.
+                Some(5) => asked = Some(Ask::Apply(state.cur)),
+                _ => {}
+            }
+        }
         if asked.is_some() {
-            *apply = asked;
+            *ask = asked;
         }
         match (shown.accepted, shown.closed) {
-            (Some(state), _) => Some(DialogResult::Ok(VariablesAnswer { state })),
+            (Some(mut state), _) => {
+                settle_rename(&mut state, renaming);
+                Some(DialogResult::Ok(VariablesAnswer { state }))
+            }
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
     }
 
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<VariablesAnswer> {
+        settle_rename(&mut self.state, &mut self.renaming);
         Some(VariablesAnswer { state: self.state.clone() })
     }
 
     fn json_fields(&self) -> Option<Value> {
-        serde_json::to_value(&self.state).ok()
+        let mut fields = serde_json::to_value(&self.state).ok()?;
+        if let Some(fields) = fields.as_object_mut() {
+            fields.insert("preview".into(), json!(self.preview));
+        }
+        Some(fields)
     }
 
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
@@ -532,9 +818,19 @@ impl StackDialog for VariablesDialog {
             "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
             "page" => self.state.page = serde_json::from_value(value).map_err(bad)?,
             "cur" => self.state.cur = usize::try_from(serde_json::from_value::<u64>(value).map_err(bad)?).unwrap_or(usize::MAX),
+            "variable" => self.state.variable = serde_json::from_value(value).map_err(bad)?,
+            "preview" => self.preview = serde_json::from_value(value).map_err(bad)?,
             _ => return Err(format!("the Variables dialog has no field `{field}`")),
         }
         self.state.clamp();
+        // The rows may be other rows now: a rename in progress has no set to give its name back to, and a file
+        // picker's answer has no row to go to. The other fields leave the rows, and the rename, as they are.
+        if field == "dataSets" {
+            self.renaming = None;
+        }
+        if matches!(field, "defs" | "dataSets") {
+            self.picking = None;
+        }
         Ok(())
     }
 }
@@ -583,22 +879,141 @@ fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String
     save(app, &answer.state, None)
 }
 
-/// The dialog's result pump (a `TAKERS` row): runs a pending Apply, then the result of a closed dialog. Each call
-/// runs only the request the dialog filed since the last call, and an answer is taken once.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
-    let pending = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.apply.take().map(|index| (index, d.state.clone())));
-    if let Some((index, state)) = pending {
-        match save(app, &state, Some(index)) {
-            Ok(()) => {
-                let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
-                if let (Some(mut fresh), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
-                    fresh.cur = state.cur;
-                    fresh.clamp();
-                    dialog.state = fresh;
-                }
-            }
-            Err(error) => app.ui.status = error,
+/// Why the page reads the document's variables again.
+enum Reload<'a> {
+    /// Apply saved the page's sets.
+    Applied,
+    /// The Import Data Set dialog put its file's sets in the document.
+    Imported,
+    /// The Import Data Set dialog closed without an import; this is what the document held when it opened.
+    NotImported(&'a VariablesState),
+}
+
+/// Shows the document's variables in the open dialog, on the set and the variable it showed. After an import
+/// dialog that imported nothing, a document that still holds what it held leaves the page as it is.
+fn reload(app: &mut PhotocraftApp, shown: &VariablesState, why: Reload) {
+    let fresh = app.session.active().map(|st| VariablesState::from_doc(&st.doc, shown.page));
+    if let (Some(mut fresh), Some(dialog)) = (fresh, app.framework.dialogs.get_mut::<VariablesDialog>()) {
+        fresh.cur = shown.cur;
+        fresh.variable.clone_from(&shown.variable);
+        fresh.clamp();
+        let mut filled = fresh.clone();
+        filled.fill_values();
+        // Reset restores what the document holds now: Reset then OK cannot drop an import or an Apply.
+        dialog.opening = Some(fresh);
+        // A cancelled import: the page keeps what it shows, with a file chosen meanwhile and a picker still waited for.
+        if let Reload::NotImported(held) = why
+            && held.defs == filled.defs
+            && held.data_sets == filled.data_sets
+        {
+            return;
         }
+        // An import put its rows in the document, also when they equal the rows it replaced: a file picker's answer
+        // and a rename in progress have no row to go to. So it is when the document holds other rows than the page.
+        if matches!(why, Reload::Imported) || filled.data_sets != dialog.state.data_sets {
+            dialog.picking = None;
+            dialog.renaming = None;
+        }
+        // With a value per variable, as the page shows it: a picker still waited for finds its value.
+        dialog.state = filled;
+    }
+}
+
+/// Select File…: the platform's open-file picker with File › Open's types, in the last-used folder. The chosen
+/// file's path becomes the value of `variable` in the set at `set`; the web gives a file's name for its path.
+///
+/// The answer can come late. It is stored only in the opening of the dialog that asked, while this is its newest
+/// request and the row still is the set it was asked for; otherwise it is dropped.
+fn pick_file(app: &mut PhotocraftApp, set: usize, variable: String) -> Result<(), String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let ticket = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() else { return Ok(()) };
+    let Some(set_name) = dialog.state.data_sets.get(set).map(|row| row.name.clone()) else { return Ok(()) };
+    let waiting = dialog.picking.replace(Picking { ticket, set, set_name, variable });
+    let opened = app.pick_file_filtered_with_path(&[], move |app, file| {
+        let path = match file {
+            crate::file_dialog::PickedFile::Path(path) | crate::file_dialog::PickedFile::Contents(path, _) => path,
+        };
+        let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() else { return Ok(Value::Null) };
+        let Some(asked) = dialog.picking.take_if(|asked| asked.ticket == ticket) else { return Ok(Value::Null) };
+        let value = dialog
+            .state
+            .data_sets
+            .get_mut(asked.set)
+            .filter(|row| row.name == asked.set_name)
+            .and_then(|row| row.values.iter_mut().find(|value| value.variable == asked.variable && value.kind == "pixels"));
+        if let Some(value) = value {
+            value.value = Cell::Text(path);
+        }
+        Ok(Value::Null)
+    });
+    // No picker opened (one is open already): the request that one answers stays the one waited for.
+    if opened.is_err()
+        && let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>()
+    {
+        dialog.picking = waiting;
+    }
+    opened.map(|_| ())
+}
+
+/// Import…: saves the dialog's edits like Apply does, so the import reads the variables the dialog shows, then
+/// opens the Import Data Set dialog over this one.
+fn import(app: &mut PhotocraftApp, state: &VariablesState) -> Result<(), String> {
+    // The page gives every set a value per variable before anyone edits: that alone is no edit to save.
+    let saved = app.session.active().map(|st| {
+        let mut saved = VariablesState::from_doc(&st.doc, state.page);
+        saved.fill_values();
+        saved
+    });
+    if saved.is_none_or(|saved| saved.defs != state.defs || saved.data_sets != state.data_sets) {
+        app.run("image.variables.define", state.params())?;
+    }
+    let opened = crate::import_data_set_dialog::open(app)?;
+    let mut held = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page)).unwrap_or_default();
+    held.fill_values();
+    if let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() {
+        dialog.importing = Some((opened, held));
+    }
+    Ok(())
+}
+
+/// The dialog's result pump (a `TAKERS` row): runs what the Data Sets page asked for, then the result of a closed
+/// dialog. Each call runs only the request the dialog filed since the last call, and an answer is taken once.
+pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    let pending = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| {
+        d.ask.take().map(|ask| {
+            // Apply and Import… save the sets, like OK.
+            settle_rename(&mut d.state, &mut d.renaming);
+            (ask, d.state.clone())
+        })
+    });
+    if let Some((ask, state)) = pending {
+        let done = match ask {
+            Ask::Apply(index) => save(app, &state, Some(index)).map(|()| reload(app, &state, Reload::Applied)),
+            Ask::PickFile { set, variable } => pick_file(app, set, variable),
+            Ask::Import => import(app, &state),
+            Ask::Prev => {
+                if let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() {
+                    dialog.state.page = Page::Define;
+                }
+                Ok(())
+            }
+        };
+        if let Err(error) = done {
+            app.ui.status = error;
+        }
+    }
+    // The Import Data Set dialog closed (OK or Cancel): the document holds what the dialog had plus the import.
+    let imported = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.importing.as_ref().map(|(id, _)| (*id, d.state.clone())));
+    if let Some((id, state)) = imported
+        && !crate::import_data_set_dialog::pending(app, id)
+    {
+        let held = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.importing.take()).map(|(_, held)| held);
+        let why = match &held {
+            Some(held) if !crate::import_data_set_dialog::take_imported(app, id) => Reload::NotImported(held),
+            _ => Reload::Imported,
+        };
+        reload(app, &state, why);
     }
     if let Some(DialogResult::Ok(answer)) = app.framework.dialogs.take::<VariablesDialog>()
         && let Err(error) = finish(app, answer)
