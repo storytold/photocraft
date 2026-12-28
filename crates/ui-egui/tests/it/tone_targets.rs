@@ -41,6 +41,7 @@ fn fixture(mode: ColorMode, depth: SampleType, target: ChannelTarget) -> Box<Pho
 
 /// The app over a fixture's session, its jobs run in place.
 fn app_of(session: Session) -> Box<PhotocraftApp> {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(session, Default::default());
     app.background_jobs = false;
     app

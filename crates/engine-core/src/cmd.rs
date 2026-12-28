@@ -37,8 +37,11 @@ pub mod artboard_cmds;
 #[cfg(test)]
 mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
+#[cfg(test)]
+mod auto_color_enabled_tests;
 pub mod automate_cmds;
 pub mod background_cmds;
+pub mod before_image_cmds;
 #[cfg(test)]
 mod black_white_refusals_tests;
 #[cfg(test)]
@@ -72,6 +75,12 @@ mod exposure_mode_refusal_tests;
 pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;
+#[cfg(test)]
+mod fill_path_empty_tests;
+#[cfg(test)]
+mod fill_path_several_layers_tests;
+#[cfg(test)]
+mod flame_history_tests;
 pub mod float_cmds;
 pub mod font_library_cmds;
 pub mod frame_cmds;
@@ -85,6 +94,10 @@ mod gradient_fill_convert_empty_tests;
 #[cfg(test)]
 mod gradient_fill_default_name_tests;
 pub mod group_view_cmds;
+#[cfg(test)]
+mod grow_group_active_tests;
+#[cfg(test)]
+mod grow_transparent_tests;
 #[cfg(test)]
 mod history_brush_default_source_tests;
 #[cfg(test)]
@@ -127,6 +140,8 @@ mod layer_mask_delete_no_mask_tests;
 #[cfg(test)]
 mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
+#[cfg(test)]
+mod layer_mask_toggle_history_tests;
 pub mod layer_menu_cmds;
 #[cfg(test)]
 mod layer_merge_clipping_mask_tests;
@@ -135,6 +150,10 @@ pub mod layer_nav_cmds;
 mod layer_params;
 mod layer_references;
 pub mod lens_cmds;
+#[cfg(test)]
+mod lock_layers_group_and_layer_tests;
+#[cfg(test)]
+mod lock_layers_toggle_tests;
 pub mod magnetic_cmds;
 #[cfg(test)]
 mod mask_view_backslash_from_gray_tests;
@@ -158,6 +177,10 @@ mod perspective_crop_refuse_tests;
 #[cfg(test)]
 mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
+#[cfg(test)]
+mod picture_frame_history_tests;
+#[cfg(test)]
+mod picture_frame_small_area_tests;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
@@ -178,6 +201,8 @@ mod solid_fill_name_counter_tests;
 #[cfg(test)]
 mod solid_fill_edit_history_name_tests;
 #[cfg(test)]
+mod tree_history_tests;
+#[cfg(test)]
 mod vibrance_use_legacy_tests;
 
 #[cfg(test)]
@@ -195,6 +220,8 @@ pub mod smart_cmds;
 pub mod smartselect_cmds;
 pub mod solid_fill_cmds;
 pub mod style_asl_cmds;
+#[cfg(test)]
+mod style_import_again_tests;
 pub mod swatch_cmds;
 pub mod symmetry_cmds;
 #[cfg(test)]
@@ -210,6 +237,8 @@ mod transform_preset_history_name_tests;
 mod transform_preset_refusal_tests;
 #[cfg(test)]
 mod transform_presets_background_tests;
+#[cfg(test)]
+mod tree_selection_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
@@ -221,9 +250,12 @@ mod type_indexed_mode_tests;
 pub mod type_match_font_cmds;
 #[cfg(test)]
 mod type_match_font_dialog_tests;
+pub mod type_restyle;
 #[cfg(test)]
 mod type_size_step_tests;
 pub mod type_spell_cmds;
+#[cfg(test)]
+mod type_variable_weight_tests;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
@@ -245,6 +277,8 @@ pub use enabled::check_pixels_unlocked;
 pub(crate) use enabled::fill_several_layers_refusal;
 pub use enabled::has_pixel_or_channel;
 pub use enabled::is_mask_target;
+pub use enabled::needs_selection;
+pub(crate) use enabled::needs_selection_refusal;
 pub use enabled::paint_surface;
 use enabled::{can_redo, can_undo, has_doc, has_layer, has_selection};
 pub use layer_params::explicit_layer;
@@ -264,6 +298,7 @@ pub use params::u32_id_param;
 use params::{bad, set_clipped};
 pub(crate) use params::{check_f32_values, int, int_i32};
 pub use photocraft_color::blend::parse_blend;
+pub use table::model::layer_menu::delete_refusal;
 
 pub use crate::registry::{CommandSpec, list_entry, list_entry_matches, search_keywords};
 pub use crate::registry::{command_specs, find};

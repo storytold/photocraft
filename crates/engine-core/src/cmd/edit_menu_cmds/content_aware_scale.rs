@@ -34,6 +34,10 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
+    // Only the shown pixels would be scaled, and they must stay one of the layer's variations.
+    if doc.layer(id).is_some_and(|l| l.generative.is_some()) {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
     let surf = doc.layer(id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(id))?;
     let region = match &doc.selection {
         Some(sel) => sel.content_bounds().intersect(&doc.bounds()),
@@ -143,6 +147,24 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
                 let surf = writable_surface(doc, id)?;
                 surf.write_region(dst, &out);
                 surf.prune();
+                // A rectangular selection outlines the scaled box afterwards (#30949). Only a proven
+                // solid rectangle does; any other selection stays as it was. An unreadable scratch
+                // tile in another document neither hides this proof nor stops the new one.
+                if doc.selection.as_ref().and_then(Surface::readable_solid_selection).is_some() {
+                    let moved = dst.intersect(&doc.bounds());
+                    // A box wholly off the canvas leaves no selection, never an empty one.
+                    doc.selection = if moved.is_empty() {
+                        None
+                    } else {
+                        // A solid fill shares its full tiles: no buffer the size of the box.
+                        let mut sel = Surface::new(PixelFormat::GRAY8);
+                        sel.fill_rect(moved, &[1.0]);
+                        if sel.readable_solid_selection() != Some(moved) {
+                            return Err(EngineError::Other("the selection could not be moved with the scaled pixels".into()));
+                        }
+                        Some(sel)
+                    };
+                }
                 Ok(())
             })?;
             Ok(json!({"from": [w, h], "to": [nw, nh], "bounds": [dst.x0, dst.y0, nw, nh]}))

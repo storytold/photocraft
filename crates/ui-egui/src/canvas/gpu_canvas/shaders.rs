@@ -142,9 +142,14 @@ fn area_average(c: vec2<f32>, lod: f32) -> vec4<f32> {
     return sum;
 }
 
-// The transparency checkerboard's colour at screen pixel `p`: a light cell has its corner at the origin.
+// The transparency checkerboard's colour at screen pixel `p`: a light cell has its corner at the origin, and the cells
+// run along the document's axes, so they turn with a rotated view (#34342).
 fn checker_cell(p: vec2<f32>) -> vec3<f32> {
-    let k = floor((p - view.d.xy) / view.a.w);
+    let v = p - view.d.xy;
+    // A quarter turn's cosine or sine comes as a rounding error off 0 (cos 90° is -4e-8 in f32), which would move a
+    // pixel centre lying on a cell edge into the cell before it: take it as the 0 it stands for.
+    let cs = select(view.h.xy, round(view.h.xy), abs(view.h.xy - round(view.h.xy)) < vec2(1e-6));
+    let k = floor(vec2(v.x * cs.x + v.y * cs.y, -v.x * cs.y + v.y * cs.x) / view.a.w);
     let sum = k.x + k.y;
     return select(view.e.rgb, view.f.rgb, sum - 2.0 * floor(sum * 0.5) > 0.5);
 }

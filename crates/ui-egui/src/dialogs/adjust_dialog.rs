@@ -15,7 +15,9 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
-use craft::imaging::ui::adjust::{AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, ToneChannels, TonePicker};
+use craft::imaging::ui::adjust::{
+    AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, LevelsPanel, ToneChannels, TonePicker, TonePickerRow,
+};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Sampler as _, Show as _, pressed};
@@ -917,6 +919,42 @@ fn shared_editor(
     }
 }
 
+/// The Levels dialog's button column (#25727, measured): OK, Cancel, Auto, the three point pickers in one row, then
+/// Preview. Auto is the first footer button, whose press the Levels editor reads as `AdjustDialogCx::pressed == Some(0)`.
+/// The pickers follow the setup of the pass, as the editor does, so a retarget or a mode change reaches them too.
+fn levels_column(dialog: FrameworkDialog<DialogValue, AdjustAsk>, setup: Arc<Mutex<EditorSetup>>) -> FrameworkDialog<DialogValue, AdjustAsk> {
+    let pickers = setup.clone();
+    dialog
+        .button_place(ButtonPlace::Side)
+        .footer_button(move |ui, _, channel| {
+            // A missing target shows no editor: there is nothing for Auto to measure.
+            let histograms = setup.lock().ok().filter(|setup| !setup.stale).map(|setup| setup.histograms.clone()).unwrap_or_default();
+            // The panel clamps the stored channel to the ones it lists; Auto follows the channel it shows.
+            LevelsPanel::auto_button(ui, &histograms, channel.min(histograms.len().saturating_sub(1)))
+        })
+        .side_controls(move |ui, cx| {
+            let Ok(setup) = pickers.lock().map(|setup| (setup.stale, setup.pickers_unavailable, setup.gray_picker_unavailable, setup.channels.is_gray()))
+            else {
+                return;
+            };
+            let (stale, unavailable, no_gray, gray_channels) = setup;
+            let mut row = TonePickerRow::new(Bind::bound(&mut *cx.picker)).uncaptioned();
+            // A missing target has no point to set: an armed picker lets no canvas press through the dialog then.
+            if let Some(canvas) = cx.canvas.filter(|_| !stale) {
+                row = row.canvas(canvas);
+            }
+            if unavailable {
+                row = row.unavailable();
+            }
+            // A grey document has no Neutral Gray point; a missing target has no point to set at all.
+            for picker in TonePicker::ALL {
+                let off = stale || (picker == TonePicker::Gray && (no_gray || gray_channels || cx.context.is_gray()));
+                row = row.enabled_picker(picker, !off);
+            }
+            let _ = row.show(ui);
+        })
+}
+
 /// Alt+Cancel (Reset) restores engine defaults for the kind and the dialog's mode. The host passes the live value first
 /// and the opening value second.
 fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> impl Fn(&DialogValue, &DialogValue) -> DialogValue + Send + 'static {
@@ -1018,6 +1056,9 @@ fn open_hosted(
     }
     if kind == "curves" {
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
+    }
+    if kind == "levels" {
+        dialog = levels_column(dialog, setup.clone());
     }
     let side = match kind.as_str() {
         "exposure" => Some(("exposure", tl!("Exposure").to_string(), adjust_editors::exposure_dialog_rows as fn(&mut egui::Ui, &mut AdjustValue) -> bool)),
