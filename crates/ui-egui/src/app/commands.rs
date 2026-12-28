@@ -210,7 +210,7 @@ impl PhotocraftApp {
             notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
         }
         if id == crate::dialogs::image_processor_ui::COMMAND
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             crate::dialogs::image_processor_ui::first_raw::report_notices(self, reply);
         }
