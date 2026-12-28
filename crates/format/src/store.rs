@@ -384,7 +384,20 @@ fn layers_from_json(values: Vec<serde_json::Value>) -> Result<Vec<LayerM>> {
 /// One layer without its children (kept out of line so its large locals stay off the recursion).
 #[inline(never)]
 fn layer_from_json(v: serde_json::Value, children: Vec<LayerM>) -> Result<LayerM> {
+    // A build that saved a paragraph's spacing ranges before the manifest marked them wrote them into every paragraph:
+    // such ranges are the layer's own, not missing (#29156). Only a layer whose paragraphs hold none needs them read
+    // back from its kept type data.
+    let spaced = v.pointer("/content/paragraphs").and_then(serde_json::Value::as_array).is_some_and(|runs| {
+        runs.iter().any(|run| {
+            run.get("style")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|style| ["word_spacing", "letter_spacing", "glyph_scaling"].iter().any(|key| style.contains_key(*key)))
+        })
+    });
     let mut layer: LayerM = serde_json::from_value(v)?;
+    if spaced && let ContentM::Text { paragraph_spacing, .. } = &mut layer.content {
+        *paragraph_spacing = true;
+    }
     if let ContentM::Group { children: c, .. } = &mut layer.content {
         *c = children;
     }

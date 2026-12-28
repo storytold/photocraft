@@ -4,7 +4,7 @@
 //! (#29007).
 
 use craft::ui::contract::MemoProps;
-use craft::ui::patterns::form_dialogs::{Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::style::UiTokens;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
@@ -12,6 +12,18 @@ use photocraft_geom::warp::{StyleWarp, WarpStyle};
 
 pub(super) const COMMAND: &str = "type.warpText";
 pub(super) const KEY: &str = "style";
+
+/// Picking None puts the other values back to their defaults, so the next style starts from them; one style to
+/// another keeps them (#32426).
+fn none_resets_values(fields: &mut DialogFields) {
+    if fields.text(KEY) != Some("none") {
+        return;
+    }
+    fields.set("orientation", "horizontal");
+    fields.set("bend", 50.0);
+    fields.set("horizontalDistortion", 0.0);
+    fields.set("verticalDistortion", 0.0);
+}
 
 /// The style each group of the menu starts with, after None.
 const GROUP_STARTS: [WarpStyle; 4] = [WarpStyle::Arc, WarpStyle::Arch, WarpStyle::Flag, WarpStyle::Fisheye];
@@ -114,7 +126,7 @@ impl Glyph for StyleGlyph {
     }
 }
 
-/// The Style row with an icon beside each option and a separator before each group.
+/// The Style row with an icon beside each option, a separator before each group and [`none_resets_values`].
 pub(super) fn style_row(mut p: Param) -> Param {
     let ParamKind::Choice { options, .. } = &p.kind else { return p };
     let ids: Vec<String> = options.iter().map(|(id, _)| id.clone()).collect();
@@ -127,5 +139,5 @@ pub(super) fn style_row(mut p: Param) -> Param {
             p = p.separated_at(index);
         }
     }
-    p
+    p.on_change(none_resets_values)
 }

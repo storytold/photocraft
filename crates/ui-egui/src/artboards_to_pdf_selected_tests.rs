@@ -125,75 +125,7 @@ fn sorted(mut pages: Vec<&'static str>) -> Vec<&'static str> {
     pages
 }
 
-#[test]
-fn with_red_board_active_the_ticked_checkbox_exports_only_red_board() {
-    let (mut h, b) = harness();
-    let dir = tempfile::tempdir().unwrap();
-    let pdf = dir.path().join("out.pdf");
-    select(&mut h, &[b.red]);
-    let dialog = open(&mut h, &pdf);
-    assert_eq!(checkbox(&h), (true, true), "an artboard is active: enabled and ticked");
-    assert_eq!(params(&h, dialog)["artboards"], json!([b.red]), "OK sends Red Board's id");
-    assert_eq!(run(&mut h, dialog, &pdf), [RED]);
-}
-
-#[test]
-fn two_selected_boards_both_become_pages() {
-    let (mut h, b) = harness();
-    let dir = tempfile::tempdir().unwrap();
-    let pdf = dir.path().join("out.pdf");
-    select(&mut h, &[b.blue, b.red]);
-    let dialog = open(&mut h, &pdf);
-    assert_eq!(checkbox(&h), (true, true));
-    let mut sent: Vec<u64> = params(&h, dialog)["artboards"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
-    sent.sort_unstable();
-    assert_eq!(sent, [b.red, b.blue], "OK sends both boards' ids");
-    assert_eq!(sorted(run(&mut h, dialog, &pdf)), sorted(vec![RED, BLUE]));
-}
-
-#[test]
-fn unticked_exports_every_board() {
-    let (mut h, b) = harness();
-    let dir = tempfile::tempdir().unwrap();
-    let pdf = dir.path().join("out.pdf");
-    select(&mut h, &[b.red]);
-    let dialog = open(&mut h, &pdf);
-    click(&mut h);
-    assert_eq!(checkbox(&h), (true, false), "the click unticks it");
-    assert!(params(&h, dialog)["artboards"].is_null(), "unticked, no boards are named");
-    assert_eq!(sorted(run(&mut h, dialog, &pdf)), sorted(vec![RED, BLUE, EMPTY]), "every board, the empty one included");
-    // Ticked again, the selected board is sent again.
-    let dialog = open(&mut h, &pdf);
-    click(&mut h);
-    click(&mut h);
-    assert_eq!((checkbox(&h), params(&h, dialog)["artboards"].clone()), ((true, true), json!([b.red])));
-    crate::dialogs::testing::cancel(h.state_mut(), dialog).unwrap();
-}
-
-#[test]
-fn without_an_active_artboard_the_checkbox_is_greyed_and_every_board_is_exported() {
-    let (mut h, b) = harness();
-    let dir = tempfile::tempdir().unwrap();
-    let pdf = dir.path().join("out.pdf");
-    // A layer inside a board active, alone and with Blue Board also selected, and no layer at all.
-    for active in [vec![b.red_layer], vec![b.blue, b.red_layer], vec![]] {
-        if active.is_empty() {
-            h.state_mut().session.active_mut().unwrap().set_active_layer(None);
-            h.state_mut().sync_views();
-        } else {
-            select(&mut h, &active);
-            let st = h.state().session.active().unwrap();
-            assert_eq!((st.active_layer, st.selected_layers().len()), (Some(LayerId(b.red_layer)), active.len()), "{active:?}");
-        }
-        let dialog = open(&mut h, &pdf);
-        assert_eq!(checkbox(&h), (false, false), "{active:?}: greyed and unticked");
-        click(&mut h);
-        assert_eq!(checkbox(&h), (false, false), "{active:?}: a click on the greyed checkbox does nothing");
-        assert!(params(&h, dialog)["artboards"].is_null(), "{active:?}");
-        assert_eq!(run(&mut h, dialog, &pdf).len(), 3, "{active:?}");
-    }
-}
-
+/// The checkbox and its rules are the ones of Artboards to Files, which `artboards_to_files_selected_tests` checks.
 #[test]
 fn the_checkbox_follows_the_selection_at_every_open() {
     let (mut h, b) = harness();
@@ -201,29 +133,26 @@ fn the_checkbox_follows_the_selection_at_every_open() {
     let pdf = dir.path().join("out.pdf");
     select(&mut h, &[b.red]);
     let dialog = open(&mut h, &pdf);
+    let top = |h: &H, label: &str| h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label} is shown")).rect();
+    let (prefix, quality) = (top(&h, "File Name Prefix"), top(&h, "Quality"));
+    let check = h.get_by_role_and_label(Role::CheckBox, CHECKBOX).rect();
+    assert!(prefix.bottom() <= check.top() && check.bottom() <= quality.top(), "Prefix {prefix:?}, the checkbox {check:?}, Quality {quality:?}");
+    assert_eq!(run(&mut h, dialog, &pdf), [RED]);
+    let dialog = open(&mut h, &pdf);
     click(&mut h);
-    assert_eq!(run(&mut h, dialog, &pdf).len(), 3, "an unticked run exports every board");
-    // Not remembered: the next open is ticked again, now for Blue Board.
-    select(&mut h, &[b.blue]);
+    assert_eq!(checkbox(&h), (true, false), "the click unticks it");
+    assert_eq!(sorted(run(&mut h, dialog, &pdf)), sorted(vec![RED, BLUE, EMPTY]), "every board, the empty one included");
+    // Not remembered: the next open is ticked again, now for two boards.
+    select(&mut h, &[b.blue, b.red]);
     let dialog = open(&mut h, &pdf);
     assert_eq!(checkbox(&h), (true, true), "ticked again after an unticked run");
-    assert_eq!(run(&mut h, dialog, &pdf), [BLUE]);
-    // And greyed once no artboard is active.
-    select(&mut h, &[b.red_layer]);
+    let mut sent: Vec<u64> = params(&h, dialog)["artboards"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    sent.sort_unstable();
+    assert_eq!(sent, [b.red, b.blue], "OK sends both boards' ids");
+    assert_eq!(sorted(run(&mut h, dialog, &pdf)), sorted(vec![RED, BLUE]));
+    // Greyed once no artboard is active: every board, though Blue Board is selected too.
+    select(&mut h, &[b.blue, b.red_layer]);
     let dialog = open(&mut h, &pdf);
     assert_eq!(checkbox(&h), (false, false));
-    crate::dialogs::testing::cancel(h.state_mut(), dialog).unwrap();
-}
-
-#[test]
-fn the_checkbox_sits_between_the_prefix_and_the_quality() {
-    let (mut h, b) = harness();
-    select(&mut h, &[b.red]);
-    let dialog = open(&mut h, std::path::Path::new("out.pdf"));
-    let top = |h: &H, label: &str| h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label} is shown")).rect();
-    let prefix = top(&h, "File Name Prefix");
-    let check = h.get_by_role_and_label(Role::CheckBox, CHECKBOX).rect();
-    let quality = top(&h, "Quality");
-    assert!(prefix.bottom() <= check.top() && check.bottom() <= quality.top(), "Prefix {prefix:?}, the checkbox {check:?}, Quality {quality:?}");
-    crate::dialogs::testing::cancel(h.state_mut(), dialog).unwrap();
+    assert_eq!(run(&mut h, dialog, &pdf).len(), 3);
 }

@@ -7,7 +7,7 @@
 //! control channel reads and drives it). Anything that changes a document is an engine command;
 //! this module only opens its dialog or file picker first.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use craft::ui::shell::ScreenMode;
 use photocraft_doc::DocId;
@@ -30,8 +30,8 @@ pub(crate) use dialogs::{
 };
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
-pub(crate) use dispatch::opentype_deferral;
-pub use dispatch::{active_path_targeted, handles, leave_full_screen_without_document, needs_document, nothing_to_correct, show_dashed};
+pub use dispatch::{active_path_targeted, handles, leave_full_screen_without_document, needs_document, nothing_to_correct, opentype_dashed, show_dashed};
+pub(crate) use dispatch::{choose_pixel_aspect, opentype_deferral, opentype_greyed_by_pixel_layer};
 pub(crate) use options::{DocumentShow, PerDocShow};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
@@ -140,9 +140,16 @@ pub struct ViewOptions {
     /// View › Pixel Aspect Ratio preset id ("square", "d1DvNtsc", …) and its correction toggle.
     pub pixel_aspect: String,
     pub pixel_aspect_correction: bool,
+    /// The active document's View › Pattern Preview; the last one's when no document is open. Like [`Self::snap_to`] it
+    /// belongs to the document [`Self::snap_to_doc`] names, and a new document starts with it (#32397).
     pub pattern_preview: bool,
+    /// Pattern Preview of the other open documents, by document id, each with the tracked source of the opening it was
+    /// set in ([`DocInstance`]): a document reopened under its id doesn't take it.
+    #[serde(skip)]
+    #[memo_props(covered_by = "pattern_preview", reason = "the active document's mode is `pattern_preview`; the others are drawn only once active")]
+    pub pattern_preview_docs: BTreeMap<u64, (u64, bool)>,
     /// The documents whose View › Show › Pattern Preview Tile Bounds is unchecked; every other document shows it
-    /// while Pattern Preview is on. Turning Pattern Preview on checks it for every document again (#18315). A closed
+    /// while Pattern Preview is on. Turning Pattern Preview on checks it for that document again (#18315). A closed
     /// document's entry goes in `sync_views`.
     #[memo_props(hash = "plain model ids")]
     pub tile_bounds_hidden: Vec<DocInstance>,
@@ -150,10 +157,8 @@ pub struct ViewOptions {
     /// filtered, so zoomed out a black and white picture (a Threshold preview) stays black and white (#9831). View only:
     /// document, export and sampled pixels are unchanged; the Navigator stays filtered.
     pub pixel_art_preview: bool,
-    /// Type › Language Options: "defaultFeatures" | "eastAsianFeatures" | "middleEasternFeatures",
-    /// and the Middle Eastern & South Asian composer.
+    /// Type › Language Options: "defaultFeatures" | "eastAsianFeatures" | "middleEasternFeatures".
     pub language_features: String,
-    pub middle_eastern_composer: bool,
     /// Parameters from the last successfully applied New Guide Layout dialog, restored at launch
     /// from `Preferences::dialogs` (`guide_layout_ui::restore`).
     pub guide_layout: Value,
@@ -181,11 +186,11 @@ impl Default for ViewOptions {
             // Photoshop shows non-square pixels corrected until the user turns it off.
             pixel_aspect_correction: true,
             pattern_preview: false,
+            pattern_preview_docs: BTreeMap::new(),
             tile_bounds_hidden: Vec::new(),
             pixel_art_preview: false,
 
             language_features: "defaultFeatures".into(),
-            middle_eastern_composer: false,
             guide_layout: default_guide_layout(),
             tile_grid: false,
         }
@@ -201,6 +206,14 @@ impl ViewOptions {
             _ => self.snap_to,
         }
     }
+    /// View › Pattern Preview of `doc` (#32397): its own once it has been active, else that of the last active document,
+    /// which a new document starts with.
+    pub(crate) fn pattern_preview_of(&self, doc: Option<DocId>) -> bool {
+        match doc {
+            Some(doc) if self.snap_to_doc != Some(doc) => self.pattern_preview_docs.get(&doc.0).map_or(self.pattern_preview, |(_, on)| *on),
+            _ => self.pattern_preview,
+        }
+    }
     /// Is an overlay with this Show flag visible (Extras on and the flag on)?
     pub fn shows(&self, flag: bool) -> bool {
         self.extras && flag
@@ -208,7 +221,7 @@ impl ViewOptions {
     /// Whether document `doc` outlines its original tile among the Pattern Preview copies: Pattern Preview on, View ›
     /// Show › Pattern Preview Tile Bounds checked for it, and Extras on.
     pub(crate) fn shows_tile_bounds(&self, doc: DocInstance) -> bool {
-        self.pattern_preview && self.shows(!self.tile_bounds_hidden.contains(&doc))
+        self.pattern_preview_of(Some(doc.0)) && self.shows(!self.tile_bounds_hidden.contains(&doc))
     }
     /// Whether the screen mode shows the body only.
     pub fn hides_chrome(&self) -> bool {
@@ -241,10 +254,19 @@ fn active_doc(app: &PhotocraftApp) -> Option<DocId> {
     app.session.active().map(|st| st.doc.id)
 }
 
-/// Make [`ViewOptions::snap_to`] the active document's Snap To targets (#19610): the targets of the
+/// Whether View › Pattern Preview is on for the active document, also before [`sync_snap_to`] has run for it.
+pub(crate) fn pattern_preview_on(app: &PhotocraftApp) -> bool {
+    app.ui.view.pattern_preview_of(active_doc(app))
+}
+
+/// Make [`ViewOptions::snap_to`] the active document's Snap To targets (#19610), and
+/// [`ViewOptions::pattern_preview`] its Pattern Preview (#32397): the targets of the
 /// document it held go back to that document, if it is still open. A document open but not yet
-/// active is given the targets held now. With no document open it keeps the last ones.
+/// active is given the targets held now. With no document open it keeps the last ones; only the Pattern Preview of
+/// documents no longer open goes, so a document reopened under a closed one's id doesn't take it.
 pub(crate) fn sync_snap_to(app: &mut PhotocraftApp) {
+    let sources: BTreeMap<u64, u64> = app.session.documents().iter().map(|st| (st.doc.id.0, st.source())).collect();
+    app.ui.view.pattern_preview_docs.retain(|d, (source, _)| sources.get(d) == Some(source));
     let Some(doc) = active_doc(app) else { return };
     let open: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
     let v = &mut app.ui.view;
@@ -255,15 +277,26 @@ pub(crate) fn sync_snap_to(app: &mut PhotocraftApp) {
             v.snap_to_docs.entry(*d).or_insert(v.snap_to);
         }
     }
+    for (d, source) in &sources {
+        if v.snap_to_doc != Some(DocId(*d)) {
+            v.pattern_preview_docs.entry(*d).or_insert((*source, v.pattern_preview));
+        }
+    }
     if v.snap_to_doc != Some(doc) {
         let now = v.snap_to_of(Some(doc));
+        let pattern_now = v.pattern_preview_of(Some(doc));
         if let Some(prev) = v.snap_to_doc {
             v.snap_to_docs.insert(prev, v.snap_to);
+            if let Some(source) = sources.get(&prev.0) {
+                v.pattern_preview_docs.insert(prev.0, (*source, v.pattern_preview));
+            }
         }
         v.snap_to = now;
+        v.pattern_preview = pattern_now;
         v.snap_to_doc = Some(doc);
     }
     v.snap_to_docs.retain(|d, _| *d != doc && open.contains(d));
+    v.pattern_preview_docs.remove(&doc.0);
 }
 
 /// Run a View, Window or Type item ([`dispatch::invoke`]) on the active document's Snap To targets.
@@ -367,11 +400,11 @@ mod screen_mode_names {
 /// deleted entry keeps its look.
 pub(crate) const FACTORY_PIXEL_ASPECTS: [(&str, f32); 8] = [
     ("square", 1.0),
-    ("d1DvNtsc", 0.91),
-    ("d1DvPal", 1.09),
-    ("d1DvNtscWidescreen", 1.21),
-    ("hdv1080", 1.33),
-    ("d1DvPalWidescreen", 1.46),
+    ("d1DvNtsc", 0.9091),
+    ("d1DvPal", 1.094),
+    ("d1DvNtscWidescreen", 1.2121),
+    ("hdv1080", 1.333),
+    ("d1DvPalWidescreen", 1.4587),
     ("anamorphic2To1", 2.0),
     ("dvcproHd1080", 1.5),
 ];
@@ -460,3 +493,11 @@ mod arrange_n_up_window_count_tests;
 #[cfg(test)]
 #[path = "view_show_none_tests.rs"]
 mod view_show_none_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/type_anti_alias_check_tests.rs"]
+mod type_anti_alias_check_tests;
+
+#[cfg(test)]
+#[path = "view_pattern_preview_document_tests.rs"]
+mod view_pattern_preview_document_tests;

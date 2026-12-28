@@ -77,23 +77,44 @@ impl Prim {
     /// Pixel bounds this primitive can touch.
     pub fn bounds(&self) -> Rect {
         let s = self.soft.max(1.0) + 1.0;
-        let (x0, y0, x1, y1) = match self.shape {
-            Shape::Capsule { a, b, ra, rb } => {
-                let r = ra.max(rb) + s;
-                (a.0.min(b.0) - r, a.1.min(b.1) - r, a.0.max(b.0) + r, a.1.max(b.1) + r)
-            }
-            Shape::Ellipse { c, rx, ry, angle } => {
-                let (sn, cs) = angle.sin_cos();
-                let ex = ((rx * cs).powi(2) + (ry * sn).powi(2)).sqrt() + s;
-                let ey = ((rx * sn).powi(2) + (ry * cs).powi(2)).sqrt() + s;
-                (c.0 - ex, c.1 - ey, c.0 + ex, c.1 + ey)
-            }
-        };
+        let (x0, y0, x1, y1) = self.extent();
+        let (x0, y0, x1, y1) = (x0 - s, y0 - s, x1 + s, y1 + s);
         if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
             return Rect::EMPTY;
         }
         let cl = |v: f32| v.clamp(-1.0e8, 1.0e8) as i32;
         Rect::new(cl(x0.floor()), cl(y0.floor()), cl(x1.ceil()), cl(y1.ceil()))
+    }
+
+    /// The shape's left, top, right and bottom without its soft edge.
+    fn extent(&self) -> (f32, f32, f32, f32) {
+        match self.shape {
+            Shape::Capsule { a, b, ra, rb } => {
+                let r = ra.max(rb);
+                (a.0.min(b.0) - r, a.1.min(b.1) - r, a.0.max(b.0) + r, a.1.max(b.1) + r)
+            }
+            Shape::Ellipse { c, rx, ry, angle } => {
+                let (sn, cs) = angle.sin_cos();
+                let ex = ((rx * cs).powi(2) + (ry * sn).powi(2)).sqrt();
+                let ey = ((rx * sn).powi(2) + (ry * cs).powi(2)).sqrt();
+                (c.0 - ex, c.1 - ey, c.0 + ex, c.1 + ey)
+            }
+        }
+    }
+
+    /// Scales the shape by `k` and moves the point `from` to `to`.
+    fn place(&mut self, k: f32, from: (f32, f32), to: (f32, f32)) {
+        let at = |p: (f32, f32)| (to.0 + (p.0 - from.0) * k, to.1 + (p.1 - from.1) * k);
+        match &mut self.shape {
+            Shape::Capsule { a, b, ra, rb } => {
+                (*a, *b) = (at(*a), at(*b));
+                (*ra, *rb) = (*ra * k, *rb * k);
+            }
+            Shape::Ellipse { c, rx, ry, .. } => {
+                *c = at(*c);
+                (*rx, *ry) = (*rx * k, *ry * k);
+            }
+        }
     }
 
     /// Coverage (0–1) and colour position (0–1) at a pixel centre.
@@ -357,6 +378,46 @@ impl Spine {
         let l = (dx * dx + dy * dy).sqrt().max(1e-6);
         ((a.0 + dx * t, a.1 + dy * t), (dx / l, dy / l))
     }
+
+    /// Indices of interior vertices to keep so that the polyline through them strays at
+    /// most `tol` from the whole polyline (Douglas–Peucker). At most `max` are returned,
+    /// the ones that matter most first, so a path with very many bends stays bounded.
+    fn significant_vertices(&self, tol: f32, max: usize) -> Vec<usize> {
+        let dist = |p: (f32, f32), a: (f32, f32), b: (f32, f32)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 1e-12 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            ((a.0 + dx * t - p.0).powi(2) + (a.1 + dy * t - p.1).powi(2)).sqrt()
+        };
+        // The farthest vertex strictly between `lo` and `hi`, as (distance bits, lo, hi, index).
+        let farthest = |lo: usize, hi: usize| {
+            let mut best = (0.0f32, lo);
+            for k in lo + 1..hi {
+                let d = dist(self.pts[k], self.pts[lo], self.pts[hi]);
+                if d.is_finite() && d > best.0 {
+                    best = (d, k);
+                }
+            }
+            (best.0.to_bits(), lo, hi, best.1)
+        };
+        let mut kept = Vec::new();
+        if self.pts.len() < 3 {
+            return kept;
+        }
+        // Non-negative floats order like their bit patterns.
+        let mut heap = std::collections::BinaryHeap::new();
+        heap.push(farthest(0, self.pts.len() - 1));
+        while let Some((bits, lo, hi, k)) = heap.pop() {
+            if kept.len() >= max || f32::from_bits(bits) <= tol {
+                break;
+            }
+            kept.push(k);
+            heap.push(farthest(lo, k));
+            heap.push(farthest(k, hi));
+        }
+        kept.sort_unstable();
+        kept
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -376,7 +437,7 @@ pub enum FlameType {
     MultipleFlamesPathDirections,
     /// Like `multipleFlamesAlongPath` with strongly varying lengths.
     MultipleFlamesVariousLength,
-    /// A candle flame at the start of each subpath.
+    /// One smooth, tapering candle flame along each subpath.
     CandleLight,
     /// Flames at `interval` along the path, all pointing at `angle`.
     MultipleFlamesOneDirection,
@@ -574,7 +635,13 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
             let fade_t = ((u - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
             if let Some((q, rq, uq)) = prev {
                 // Fade in over the first tenth (a soft base) and out towards the line's tip.
-                let f = |c: [f32; 4], uu: f32, t: f32| [c[0], c[1], c[2], c[3] * opacity * (1.0 - t.powi(3)) * ((uu - start) / 0.08).clamp(0.0, 1.0).sqrt()];
+                let f = |c: [f32; 4], uu: f32, t: f32| {
+                    let coverage = (opacity * c[3] * (1.0 - t.powi(3))).clamp(0.0, 1.0);
+                    // Approximate accumulated coverage within a tongue before Lighten combines the strands.
+                    let body = 1.0 - (1.0 - coverage).powi(12);
+                    let base = ((uu - start) / 0.08).clamp(0.0, 1.0).sqrt();
+                    [c[0], c[1], c[2], body * base * (1.0 - uu).max(0.0).sqrt()]
+                };
                 out.push(
                     Prim::capsule(q, p, rq, r, f(flame_colour(uq, spec.color), uq, fade_t), f(flame_colour(u, spec.color), u, fade_t))
                         .with_soft(1.0 + lr * 0.6)
@@ -600,8 +667,60 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
         let total = spine.len();
         match spec.flame_type {
             FlameType::OneFlameAlongPath if path.len() >= 2 && total >= 1.0 => draw_flame(&mut out, &spine, width, spec, &mut rng),
-            FlameType::CandleLight | FlameType::OneFlameAlongPath => {
-                // A candle: a short teardrop rising straight up from the start.
+            FlameType::CandleLight => {
+                // A lone point (including the no-path default) supplies just the base.
+                let spine = if total >= 1.0 {
+                    spine
+                } else {
+                    let base = path[0];
+                    Spine::new(vec![base, (base.0, base.1 - width * 3.0)])
+                };
+                let steps = ((spine.len() / 6.0).ceil() as usize).clamp(8, 160);
+                let opacity = spec.opacity.clamp(0.0, 100.0) / 100.0;
+                let turb = spec.turbulent.clamp(0.0, 100.0) / 100.0;
+                let turb = match spec.flame_style {
+                    FlameStyle::Violent => (turb * 1.8 + 0.2).min(2.0),
+                    FlameStyle::Flat => turb * 0.35,
+                    FlameStyle::Normal => turb,
+                };
+                let sway = width * 0.1 * turb;
+                let phase = rng.f() * std::f32::consts::TAU;
+                // Evenly spaced samples, plus up to `MAX_BENDS` significant vertices, the most
+                // significant first, selected with a half-pixel tolerance. The fixed budget
+                // bounds the work on paths with many bends, but the tolerance is not
+                // guaranteed once the budget is used up.
+                const MAX_BENDS: usize = 128;
+                let len = spine.len();
+                let corners: Vec<f32> = spine
+                    .significant_vertices(0.5, MAX_BENDS)
+                    .into_iter()
+                    .filter(|&k| spine.cum[k] > 0.5 && spine.cum[k] < len - 0.5)
+                    .map(|k| spine.cum[k] / len)
+                    .collect();
+                let mut us: Vec<f32> = (0..=steps)
+                    .map(|i| i as f32 / steps as f32)
+                    .filter(|u| *u == 0.0 || *u == 1.0 || corners.iter().all(|c| ((c - u) * len).abs() >= 0.5))
+                    .chain(corners.iter().copied())
+                    .collect();
+                us.sort_by(f32::total_cmp);
+                let sample = |u: f32| {
+                    let ((x, y), (dx, dy)) = spine.at(u * len);
+                    let offset = sway * u * (phase + u * std::f32::consts::TAU * 2.0).sin();
+                    let radius = width * 0.5 * (1.0 - u);
+                    let mut color = flame_colour(u, spec.color);
+                    color[3] *= opacity;
+                    ((x - dy * offset, y + dx * offset), radius, color)
+                };
+                // A single continuous taper, with no overlapping tongues or bright joints.
+                let (mut a, mut ra, mut ca) = sample(us[0]);
+                for &u in &us[1..] {
+                    let (b, rb, cb) = sample(u);
+                    out.push(Prim::capsule(a, b, ra, rb, ca, cb).with_soft(width * 0.15).lighten());
+                    (a, ra, ca) = (b, rb, cb);
+                }
+            }
+            FlameType::OneFlameAlongPath => {
+                // The single-point fallback rises straight up from the start.
                 let base = path[0];
                 let h = length.min(400.0);
                 let candle = Spine::new(vec![base, (base.0, base.1 - h)]);
@@ -819,10 +938,10 @@ pub struct TreeSpec {
     /// Flat shading (no light variation).
     pub flat_shading: bool,
     pub seed: u32,
-    /// Base position as a fraction of the canvas.
+    /// Where the tree stands, the middle of its lower edge, as a fraction of the area.
     pub x: f32,
     pub y: f32,
-    /// Height as a fraction of the canvas height.
+    /// Size as a fraction of the area's shorter side. At 0.8 the whole tree takes 0.89 of it.
     pub size: f32,
 }
 
@@ -970,11 +1089,21 @@ impl TreeCtx<'_> {
     }
 }
 
-/// Builds tree primitives inside `canvas`.
-pub fn tree(spec: &TreeSpec, canvas: Rect) -> Vec<Prim> {
+/// Scales `tree` so that its larger side is `side` px and stands it on `foot`: the crowns of some types are wider than the
+/// tree is high, and some hang below the foot of the trunk.
+fn stand(tree: &mut [Prim], foot: (f32, f32), side: f32) {
+    let Some(b) = tree.iter().map(Prim::extent).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))) else { return };
+    let k = side / (b.2 - b.0).max(b.3 - b.1);
+    if k.is_finite() {
+        tree.iter_mut().for_each(|p| p.place(k, ((b.0 + b.2) / 2.0, b.3), foot));
+    }
+}
+
+/// Builds the primitives of a tree that stands in `area` (#32287).
+pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
     let kind = &TREES[(spec.base_tree_type.clamp(1, TREES.len() as u32) - 1) as usize];
-    let h = canvas.height() as f32 * spec.size.clamp(0.05, 2.0);
-    let base = (canvas.x0 as f32 + canvas.width() as f32 * spec.x, canvas.y0 as f32 + canvas.height() as f32 * spec.y);
+    let h = area.width().min(area.height()) as f32 * spec.size.clamp(0.05, 2.0);
+    let base = (area.x0 as f32 + area.width() as f32 * spec.x, area.y0 as f32 + area.height() as f32 * spec.y);
     let la = match spec.light_direction.clamp(1, 5) {
         1 => 180.0f32,
         2 => 225.0,
@@ -1118,6 +1247,7 @@ pub fn tree(spec: &TreeSpec, canvas: Rect) -> Vec<Prim> {
     t.leaves.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut out = t.branches;
     out.extend(t.leaves.into_iter().map(|(_, p)| p));
+    stand(&mut out, base, h / 0.9);
     out
 }
 
@@ -1179,9 +1309,9 @@ impl Default for FrameSpec {
             lines: 1,
             thickness: 30.0,
             fade: 0.0,
-            vine_color: [0.25, 0.4, 0.15, 1.0],
-            flower_color: [0.9, 0.3, 0.45, 1.0],
-            leaf_color: [0.3, 0.6, 0.2, 1.0],
+            vine_color: [64.0 / 255.0, 84.0 / 255.0, 35.0 / 255.0, 1.0],
+            flower_color: [0.0, 88.0 / 255.0, 220.0 / 255.0, 1.0],
+            leaf_color: [128.0 / 255.0, 215.0 / 255.0, 72.0 / 255.0, 1.0],
             seed: 0,
         }
     }
@@ -1557,6 +1687,23 @@ pub fn picture_frame(spec: &FrameSpec, canvas: Rect) -> Vec<Prim> {
 mod tests {
     use super::*;
     use photocraft_color::{ColorMode, PixelFormat, SampleType};
+
+    #[test]
+    fn significant_vertices_follow_an_error_bound_and_a_budget() {
+        // A shallow zigzag turning 7° at every vertex of a long path keeps them all.
+        let (mut p, mut pts) = ((0.0f32, 0.0f32), vec![(0.0f32, 0.0f32)]);
+        for i in 0..13 {
+            let a = if i % 2 == 0 { 3.5f32 } else { -3.5 }.to_radians();
+            p = (p.0 + 1000.0 * a.cos(), p.1 + 1000.0 * a.sin());
+            pts.push(p);
+        }
+        assert_eq!(Spine::new(pts).significant_vertices(0.5, 128), (1..13).collect::<Vec<_>>());
+        // Collinear points and vertices within the tolerance are dropped.
+        assert!(Spine::new(vec![(0.0, 0.0), (50.0, 0.0), (100.0, 0.2), (200.0, 0.0)]).significant_vertices(0.5, 128).is_empty());
+        // A path with thousands of bends is capped at the budget.
+        let zigzag: Vec<(f32, f32)> = (0..4096).map(|i| (i as f32 * 2.0, if i % 2 == 0 { 0.0 } else { 3.0 })).collect();
+        assert_eq!(Spine::new(zigzag).significant_vertices(0.5, 128).len(), 128);
+    }
 
     #[test]
     fn composite_draws_a_disc_and_respects_the_clip() {
