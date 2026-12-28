@@ -110,6 +110,7 @@ impl ShiftBuilder {
             return hit.clone().map(|t| (dc, t));
         }
 
+        let generation = crate::spill::read_error_generation();
         let mut data = scratch::take_exact((TILE_SIZE * TILE_SIZE) as usize * bpp, 0u8);
         let (tx0, ty0) = (i64::from(dc.tx) * i64::from(TILE_SIZE), i64::from(dc.ty) * i64::from(TILE_SIZE));
         let row_len = TILE_SIZE as usize * bpp;
@@ -191,7 +192,8 @@ impl ShiftBuilder {
         };
         // Workers that missed the memo at the same time each built a copy: all of them take
         // the one stored first, so the targets share it however many threads raced.
-        let finished = match memo_key {
+        // A temporary scratch read failure substitutes zeros. Never share that result with other windows.
+        let finished = match memo_key.filter(|_| crate::spill::read_error_generation() == generation) {
             Some(k) => built.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(k).or_insert(finished).clone(),
             None => finished,
         };
