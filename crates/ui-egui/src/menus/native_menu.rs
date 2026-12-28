@@ -43,14 +43,16 @@ fn greyed_but_runnable(app: &PhotocraftApp) -> bool {
 }
 
 /// The rows laid out without a key equivalent, so their press reaches egui: Pixel Aspect Ratio Correction
-/// ([`greyed_but_runnable`]), the filter whose key is Paste Text Attributes while type is being edited (#28244), and
-/// Layer › Layer Mask while it is greyed as a whole, where the commands may still run (#30512).
+/// ([`greyed_but_runnable`]), the filter whose key is Paste Text Attributes while type is being edited (#28244),
+/// Layer › Layer Mask while it is greyed as a whole, where the commands may still run (#30512), and Lock Layers… while
+/// text has the keyboard: macOS then reports its key as a menu pick, which would open the dialog (#30760).
 fn keyless_rows(app: &PhotocraftApp) -> Vec<&'static str> {
     use crate::shortcuts::{TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key};
     let rows = [
         (PIXEL_ASPECT, greyed_but_runnable(app)),
         (TEXT_ATTRIBUTES_KEY_OWNER, text_attributes_key(app)),
         (LAYER_MASK, crate::enable_rules::layer_mask_menu_blocks(app, LAYER_MASK)),
+        ("layer.lockLayers", WindowHost::of(app.ctx()).typing()),
     ];
     rows.into_iter().filter_map(|(id, keyless)| keyless.then_some(id)).collect()
 }
