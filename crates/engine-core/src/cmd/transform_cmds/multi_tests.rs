@@ -496,3 +496,23 @@ fn a_locked_linked_layer_refuses_the_edit_transform_presets() {
         assert!(st.doc == before && st.history.past_len() == steps, "{id}: nothing changed");
     }
 }
+
+/// With a selection, a linked layer's Lock image pixels stops the flips and rotations of its partner; they are refused
+/// before the moved floating piece drops, so it stays floating and History gains no step (#13169, #34698).
+#[test]
+fn a_locked_linked_layer_refuses_the_edit_transform_presets_before_a_floating_selection_drops() {
+    for id in PRESETS {
+        let (mut s, _, b, _) = linked_layers();
+        s.execute("layer.setProps", json!({"layer": b.0, "locks": {"pixels": true}})).unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        s.execute("select.float", json!({"dx": 2})).unwrap();
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece floats");
+        let (before, steps) = (st.doc.clone(), st.history.past_len());
+        let err = s.execute(id, json!({})).unwrap_err().to_string();
+        assert!(err.contains("locked"), "{id}: {err}");
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece still floats");
+        assert!(st.doc == before && st.history.past_len() == steps, "{id}: nothing changed");
+    }
+}

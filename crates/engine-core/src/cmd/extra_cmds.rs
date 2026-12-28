@@ -383,8 +383,9 @@ pub const FLIP_LINKED_LOCKED: &str = "Could not flip because linked layers are l
 
 /// The `admit` hook that refuses a rotation or flip of several selected layers with the Background among them
 /// (#28315), and Rotate 180° and Flip Horizontal of a layer linked to it (#28317). `edit.transform` doesn't:
-/// [`transform_preset`] hands it a list. Refused here, before a floating selection drops, so that nothing changes.
-/// A named layer or a target that turns by itself runs.
+/// [`transform_preset`] hands it a list. It also refuses the entries a position-locked layer among the selected layers,
+/// or linked to one, stops (`layer "<name>" is locked`, #34698). Refused here, before a floating selection drops, so
+/// that nothing changes. A named layer or a target that turns by itself runs.
 pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result<()> {
     if !crate::transform_cmds::PRESETS.contains(&id) {
         return Ok(());
@@ -406,7 +407,19 @@ pub(crate) fn admit_transform_preset(s: &Session, id: &str, p: &Value) -> Result
         _ if background => ROTATE_LOCKED,
         "edit.transform.rotate180" if crate::transform_cmds::linked_background(&d.doc, &ids).is_some() => ROTATE_LINKED_LOCKED,
         "edit.transform.flipHorizontal" if crate::transform_cmds::linked_background(&d.doc, &ids).is_some() => FLIP_LINKED_LOCKED,
-        _ => return Ok(()),
+        // The layers the command turns (the selected ones and those linked to them) refuse as locked in the command
+        // itself, but only after a floating piece has dropped: refuse here, as `edit.transform` does, so nothing changes.
+        _ => {
+            let doc = &d.doc;
+            let locked = crate::transform_cmds::box_targets(doc, &ids)
+                .into_iter()
+                .filter_map(|id| doc.layer(id))
+                .find(|l| crate::transform_cmds::locked_for_transform(doc, l.id));
+            return match locked {
+                Some(l) => Err(EngineError::Other(format!("layer \"{}\" is locked", l.name))),
+                None => Ok(()),
+            };
+        }
     };
     Err(EngineError::Other(message.into()))
 }
