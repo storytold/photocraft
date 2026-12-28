@@ -1,6 +1,7 @@
 //! #17519, #12014: a classic gradient drag records "Draw classic gradient" on a layer's pixels and
-//! "Draw classic gradient on mask" on a layer mask; on an alpha channel or the Quick Mask (not
-//! measured) it keeps the command's own name, as does the recorded command's label.
+//! "Draw classic gradient on mask" on a layer mask. #32949: Gradient mode's drag into a layer mask is
+//! "Draw gradient on mask", and a drag in the Quick Mask "Draw classic gradient". On an alpha channel
+//! (not measured) it keeps the command's own name, as does the recorded command's label.
 
 use serde_json::{Value, json};
 
@@ -45,6 +46,25 @@ fn a_drag_into_a_layer_mask_is_draw_classic_gradient_on_mask() {
     if let photocraft_doc::LayerContent::Raster(surface) = &layer.content {
         assert_eq!(surface.pixel(40, 20)[3], 0.0, "the pixels stay transparent");
     }
+}
+
+/// #32949: only Gradient mode's drag (`"classic": false`) drops "classic" from the mask's step.
+#[test]
+fn a_gradient_mode_drag_into_a_layer_mask_is_draw_gradient_on_mask() {
+    assert_eq!(drawn(json!({"target": "mask", "classic": false})).1, "Draw gradient on mask");
+    assert_eq!(drawn(json!({"target": "mask", "classic": true})).1, "Draw classic gradient on mask");
+}
+
+/// #32949: the Quick Mask's step is the Classic one, also with Gradient mode chosen.
+#[test]
+fn a_drag_in_the_quick_mask_is_draw_classic_gradient() {
+    let mut s = session();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let mut p = drag();
+    p["target"] = json!("quickMask");
+    p["classic"] = json!(false);
+    s.execute("paint.gradient", p).unwrap();
+    assert_eq!(s.active().unwrap().history.entries().last().unwrap().to_string(), "Draw classic gradient");
 }
 
 #[test]
