@@ -167,10 +167,22 @@ pub(crate) fn pivots_at_mean_luma(s: &Surface, adj: &Adjustment, mode: photocraf
 /// legacy Brightness/Contrast on an 8-bit RGB layer of an RGB document (other modes and depths
 /// keep the fixed pivot) or when no pixel counts.
 pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Option<f32> {
+    legacy_contrast_pivot_cancellable(s, adj, selection, mode, &|| false)
+}
+
+/// [`legacy_contrast_pivot`] that stops once `cancelled` is true, checked per tile. A cancelled
+/// measurement gives `None`, which the caller must not keep as the pivot.
+pub fn legacy_contrast_pivot_cancellable(
+    s: &Surface,
+    adj: &Adjustment,
+    selection: Option<&Surface>,
+    mode: photocraft_color::ColorMode,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Option<f32> {
     if !pivots_at_mean_luma(s, adj, mode) {
         return None;
     }
-    mean_luma_pivot(s, selection, &|| false)
+    mean_luma_pivot(s, selection, cancelled)
 }
 
 /// Call only for eligible surfaces. A cancelled reduction has no pivot, so the caller must
