@@ -11,6 +11,15 @@ fn frame_layer(app: &PhotocraftApp, id: LayerId) -> Layer {
 }
 
 #[test]
+fn linked_dimensions_stay_inside_the_field_limits_after_rounding() {
+    use super::properties::linked_size;
+    assert_eq!(linked_size(49.0, 49.0, 1.0 / 49.0), [1.0, 1.0]);
+    let [w, h] = linked_size(2.0, 145.0, 300_000.0 / 2.0);
+    assert_eq!(h, 300_000.0);
+    assert!((w * 145.0 - 2.0 * h).abs() < 1e-8);
+}
+
+#[test]
 fn linked_dimensions_scale_about_the_top_left() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 600, "height": 400, "resolution": 72})).unwrap();

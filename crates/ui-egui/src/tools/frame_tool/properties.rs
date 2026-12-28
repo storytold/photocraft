@@ -42,6 +42,12 @@ fn field(
     Some((v?, change))
 }
 
+/// Limit the shared scale first. A product can still round just past either endpoint.
+pub(super) fn linked_size(w: f64, h: f64, scale: f64) -> [f64; 2] {
+    let scale = scale.clamp(SIZE.start() / w.min(h), SIZE.end() / w.max(h));
+    [w, h].map(|side| (side * scale).clamp(*SIZE.start(), *SIZE.end()))
+}
+
 /// Frame-aware Properties: W/H/X/Y edit the container; the content can be selected, fitted or replaced.
 pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
     let Some(f) = &l.frame else { return };
@@ -90,10 +96,9 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
                     }
                     if let Some((v, ch)) = field(ui, glyph, name, tip, values[i], range, &format!("frame:{}:{key}", id.0)) {
                         if linked && SIZE.contains(&w) && SIZE.contains(&h) {
-                            // Keep both dimensions within the field limits with a single scale factor.
-                            let factor = (v / values[i]).clamp(SIZE.start() / w.min(h), SIZE.end() / w.max(h));
-                            values[0] = w * factor;
-                            values[1] = h * factor;
+                            let [width, height] = linked_size(w, h, v / values[i]);
+                            values[0] = width;
+                            values[1] = height;
                         } else {
                             values[i] = v;
                         }
