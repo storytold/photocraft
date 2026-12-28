@@ -151,6 +151,8 @@ pub mod magnetic_cmds;
 mod mask_view_backslash_from_gray_tests;
 pub mod mask_view_cmds;
 pub mod migrate_cmds;
+#[cfg(test)]
+mod missing_profile_policy_off_tests;
 pub mod mode_cmds;
 pub mod multichannel_cmds;
 #[cfg(test)]

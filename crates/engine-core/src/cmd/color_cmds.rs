@@ -807,7 +807,7 @@ impl ColorState {
                     json!({"embedded": emb.description, "working": working.description, "mismatch": true, "policy": policy.id(), "action": action, "ask": true}),
                 )
             }
-            None if self.settings.ask_on_missing => {
+            None if self.settings.ask_on_missing && policy != Policy::Off => {
                 Some(json!({"working": working.description, "policy": policy.id(), "missing": true, "action": "preserve", "ask": true}))
             }
             None => None,
