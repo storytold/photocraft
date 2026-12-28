@@ -2,7 +2,7 @@
 //! "Overlay options" popup: a Color well that opens the Color Picker and an Opacity field held to
 //! 1-100 % with the range alert. What the popup sets reaches the trail of the live stroke and of the
 //! waiting strokes, is kept in the tool options, and Reset Tool gives back the values a fresh start
-//! has - which is still the theme's own overlay colour and the trail tone's own opacity.
+//! has: #EC5AAA at 50 %, in every theme (#17078).
 
 use egui::Color32;
 use egui::accesskit::Role;
@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::app::framework::BuildApp as _;
 use crate::canvas::{ToolEvent, tool_event};
-use crate::state::{Tool, ToolOptions};
+use crate::state::{REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY, Tool, ToolOptions};
 use crate::stroke_trail::OverlayTint;
 use craft::ui::canvas_controls::brush::TrailTone;
 
@@ -145,16 +145,16 @@ fn the_colour_well_opens_the_color_picker_and_ok_keeps_what_it_answers() {
     assert!(close(rgb, [0x33 as f32 / 255.0, 0x66 as f32 / 255.0, 0x99 as f32 / 255.0]), "the picked colour: {rgb:?}");
     let (color, share) = OverlayTint::of(app, TrailTone::Danger).props();
     assert_eq!(color.map(|c| c.0), Some(egui::Color32::from_rgb(0x33, 0x66, 0x99)), "the trail takes the picked colour");
-    assert_eq!(share, None, "an unset opacity leaves the tone's own share in place");
+    assert_eq!(share, Some(REMOVE_OVERLAY_OPACITY / 100.0), "an untouched opacity keeps the fresh start's");
     assert!(OverlayTint::of(app, TrailTone::Light).props() == (None, None), "another tool's overlay is untouched by the choice");
 }
 
 #[test]
-fn the_tint_holds_the_opacity_as_a_share_and_a_fresh_start_holds_neither() {
+fn the_tint_holds_the_opacity_as_a_share_and_a_fresh_start_holds_pink_at_half() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
     app.ui.tool = Tool::Remove;
-    assert!(OverlayTint::of(&app, TrailTone::Danger).is_plain(), "a fresh Remove overlay shows the tone's own colour and share");
+    assert_eq!(remove_tint(&app), fresh_props(), "a fresh Remove overlay is #EC5AAA at a half share");
     app.ui.tool_options.remove_overlay_color = Some([0x20 as f32 / 255.0, 0x80 as f32 / 255.0, 0x60 as f32 / 255.0]);
     app.ui.tool_options.remove_overlay_opacity = 30.0;
     let (color, share) = OverlayTint::of(&app, TrailTone::Danger).props();
@@ -167,17 +167,16 @@ fn the_tint_holds_the_opacity_as_a_share_and_a_fresh_start_holds_neither() {
 }
 
 #[test]
-fn the_two_values_are_kept_with_the_tool_options_and_old_settings_stay_plain() {
+fn the_two_values_are_kept_with_the_tool_options_and_old_settings_take_the_fresh_start() {
     let o = ToolOptions { remove_overlay_color: Some([0.2, 0.6, 0.9]), remove_overlay_opacity: 30.0, ..ToolOptions::default() };
     let back: ToolOptions = serde_json::from_value(serde_json::to_value(&o).unwrap()).unwrap();
     assert_eq!(back, o, "the pair travels with the tool options");
     let seen = serde_json::to_value(&o).unwrap();
     assert!(seen.get("remove_overlay_color").is_some() && seen.get("remove_overlay_opacity").is_some(), "the control channel reads both by name");
     let older: ToolOptions = serde_json::from_value(json!({ "tolerance": 40.0 })).unwrap();
-    assert_eq!(older.remove_overlay_color, None, "options saved before this hold no overlay colour");
-    assert_eq!(older.remove_overlay_opacity, ToolOptions::default().remove_overlay_opacity, "…nor an opacity of their own");
-    assert_eq!(ToolOptions::default().remove_overlay_opacity, TrailTone::Danger.share() * 100.0, "the default opacity is the share the tool's own tone paints");
-    assert!(OverlayTint::default().is_plain(), "and a fresh start tints nothing");
+    assert_eq!(older.remove_overlay_color, Some(REMOVE_OVERLAY_COLOR), "options saved before this take the fresh colour");
+    assert_eq!(older.remove_overlay_opacity, REMOVE_OVERLAY_OPACITY, "…and the fresh opacity");
+    assert!(OverlayTint::default().is_plain(), "a trail of another tone still tints nothing");
 }
 
 #[test]
@@ -190,13 +189,17 @@ fn a_remembered_pair_the_field_could_never_hold_comes_back_inside_its_range() {
     let mut wild = ToolOptions { remove_overlay_opacity: f32::NAN, remove_overlay_color: Some([2.0, f32::NAN, 0.5]), ..ToolOptions::default() };
     crate::tool_memory::sanitize(&mut wild);
     assert_eq!(wild.remove_overlay_opacity, ToolOptions::default().remove_overlay_opacity, "an opacity that is not a number takes the fresh start");
-    assert_eq!(wild.remove_overlay_color, None, "a colour with a channel that is not a number is dropped, so the tool's own overlay shows");
+    assert_eq!(wild.remove_overlay_color, Some(REMOVE_OVERLAY_COLOR), "a colour with a channel that is not a number takes the fresh start");
     // A colour is three channels the picker answers with 0..=1; a hand-edited file can carry a number
     // that is no answer, and it goes the same way.
     for colour in [Some([2.0, 0.5, 0.5]), Some([-0.5, 0.5, 0.5]), Some([0.5, f32::INFINITY, 0.5])] {
         let mut wide = ToolOptions { remove_overlay_color: colour, ..ToolOptions::default() };
         crate::tool_memory::sanitize(&mut wide);
-        assert_eq!(wide.remove_overlay_color, None, "a colour outside the channels the picker answers ({colour:?}) is dropped");
+        assert_eq!(
+            wide.remove_overlay_color,
+            Some(REMOVE_OVERLAY_COLOR),
+            "a colour outside the channels the picker answers ({colour:?}) takes the fresh start"
+        );
     }
     let mut good = ToolOptions { remove_overlay_color: Some([0.0, 0.5, 1.0]), remove_overlay_opacity: 1.0, ..ToolOptions::default() };
     crate::tool_memory::sanitize(&mut good);
@@ -312,5 +315,63 @@ fn reset_tool_gives_the_overlay_its_starting_values_back() {
     let app = h.state();
     assert_eq!(app.ui.tool_options.remove_overlay_opacity, start.remove_overlay_opacity, "Reset Tool restores the opacity a fresh start has");
     assert_eq!(app.ui.tool_options.remove_overlay_color, start.remove_overlay_color, "Reset Tool restores the colour a fresh start has");
-    assert!(OverlayTint::of(app, TrailTone::Danger).is_plain(), "and the overlay shows the tool's own again");
+    assert_eq!(remove_tint(app), fresh_props(), "and the overlay is #EC5AAA at 50 % again");
+}
+
+/// The colour and share a Remove trail takes from `app`'s tool options.
+fn remove_tint(app: &PhotocraftApp) -> (Option<Color32>, Option<f32>) {
+    let (color, share) = OverlayTint::of(app, TrailTone::Danger).props();
+    (color.map(|c| c.0), share)
+}
+
+/// What a fresh Remove overlay carries: #EC5AAA at a half share (#17078).
+fn fresh_props() -> (Option<Color32>, Option<f32>) {
+    (Some(fresh_rgb()), Some(0.5))
+}
+
+/// #EC5AAA as egui paints it.
+fn fresh_rgb() -> Color32 {
+    Color32::from_rgb(0xEC, 0x5A, 0xAA)
+}
+
+#[test]
+fn a_fresh_start_overlays_in_pink_at_half_opacity_in_every_theme() {
+    for theme in [crate::theme::AppTheme::pro(), crate::theme::AppTheme::studio_light()] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+        app.sync_views();
+        crate::theme::apply(app.ctx(), &theme);
+        app.ui.tool = Tool::Remove;
+        app.ui.tool_options.remove_after_each_stroke = false;
+        let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).build_app(
+            |ui, app: &mut PhotocraftApp| {
+                egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            },
+            app,
+        );
+        h.run_steps(4);
+        let m = egui::Modifiers::NONE;
+        let want = fresh_rgb().gamma_multiply(0.5);
+        tool_event(h.state_mut(), ToolEvent::Down { x: 30.0, y: 40.0, pressure: 1.0 }, m);
+        tool_event(h.state_mut(), ToolEvent::Move { x: 60.0, y: 40.0, pressure: 1.0 }, m);
+        h.run_steps(3);
+        assert!(overlay_inks(&h).contains(&want), "the live stroke is #EC5AAA at 50 %: {:?}", overlay_inks(&h));
+        tool_event(h.state_mut(), ToolEvent::Up { x: 60.0, y: 40.0 }, m);
+        h.run_steps(3);
+        assert!(h.state().remove_trail.is_some(), "the finished stroke waits");
+        assert!(overlay_inks(&h).contains(&want), "the waiting strokes are #EC5AAA at 50 %: {:?}", overlay_inks(&h));
+    }
+}
+
+#[test]
+fn a_fresh_popup_shows_pink_at_fifty_percent() {
+    let mut h = bar(Tool::Remove);
+    open_gear(&mut h);
+    let opacity = control(&h, Role::SpinButton, "Opacity").accesskit_node().numeric_value();
+    assert_eq!(opacity, Some(f64::from(REMOVE_OVERLAY_OPACITY)), "the Opacity field shows 50");
+    control(&h, Role::ColorWell, "Color").click();
+    h.run_steps(4);
+    let id = crate::color_picker_ui::top(h.state()).expect("the well opens the Color Picker");
+    let fields = h.state().framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).expect("the picker's fields");
+    assert_eq!(fields["color"].as_str().map(str::to_ascii_uppercase).as_deref(), Some("#EC5AAA"), "the well holds #EC5AAA: {fields}");
 }

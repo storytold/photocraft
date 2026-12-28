@@ -81,7 +81,7 @@ fn layers_outside_artboards_keep_the_document_shape_and_layer_bounds_works_insid
     let st = app.session.active().unwrap();
     let tree = PhotoLayers::new(app, st, &app.ui.layer_filter, false, None);
     let aspect = tree.thumb_aspect(&LayerThumb::pixels(layer_id(app, "Half"), ThumbContents::LayerBounds));
-    assert_eq!(aspect, Some(crate::app::thumb_aspect_of(photocraft_geom::Rect::new(50, 300, 250, 450))), "the layer's own bounds");
+    assert_eq!(aspect, Some(crate::app::thumb_aspect_of(photocraft_geom::Rect::new(50, 300, 250, 450), 1.0)), "the layer's own bounds");
 }
 
 /// A gradient fill's preview is drawn square, so its thumbnail slot stays square on a wide canvas while a pixel
@@ -118,7 +118,7 @@ fn a_frame_content_thumbnail_takes_the_frame_shape() {
     app.run("layer.frame.setContent", json!({"layer": frame, "content": content})).unwrap();
     let st = app.session.active().unwrap();
     let tree = PhotoLayers::new(&app, st, &app.ui.layer_filter, false, None);
-    let square = crate::app::thumb_aspect_of(photocraft_geom::Rect::new(100, 0, 200, 100));
+    let square = crate::app::thumb_aspect_of(photocraft_geom::Rect::new(100, 0, 200, 100), 1.0);
     for contents in [ThumbContents::EntireDocument, ThumbContents::LayerBounds] {
         let aspect = tree.thumb_aspect(&LayerThumb::frame_content(photocraft_doc::LayerId(frame), contents));
         assert_eq!(aspect, Some(square), "the frame's square place at {contents:?}");

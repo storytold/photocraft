@@ -33,13 +33,15 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     app.sync_recent();
     #[cfg(not(target_arch = "wasm32"))]
     super::agents::sync_agent_link(app, ctx);
+    crate::workspace_ui::sync_own_toolbar(app);
     let save_at = store_preferences(app, now);
     let style = canvas_style(app);
-    if let Some(gpu) = app.gpu.as_ref()
-        && app.prefs_rt.gpu_style != Some(style)
-    {
-        gpu.set_style(style);
-        app.prefs_rt.gpu_style = Some(style);
+    if let Some(gpu) = app.gpu.as_ref() {
+        if app.prefs_rt.gpu_style != Some(style) {
+            gpu.set_style(style);
+            app.prefs_rt.gpu_style = Some(style);
+        }
+        gpu.set_foreground_composite_caching(app.session.prefs().performance.foreground_composite_caching);
     }
     autosave(app, now);
     if let Some(at) = [save_at, app.autosave.deadline()].into_iter().flatten().min() {
@@ -68,6 +70,18 @@ fn hand_over(app: &mut PhotocraftApp, now: Option<Instant>) {
     app.prefs_rt.saved_rev = rev;
 }
 
+/// Shows the values a save merged from another window's file. A toolbar that belongs to the other window's workspace is
+/// put right as a change of this window, which the next save writes.
+#[cfg(not(target_arch = "wasm32"))]
+fn adopt_merged(app: &mut PhotocraftApp, merged: photocraft_engine::prefs::SavedPrefs) {
+    let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
+    let previous_toolbar = app.session.prefs().toolbar.clone();
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(app, &previous_tool_colors);
+    app.prefs_rt.saved_rev = app.session.prefs.rev();
+    crate::workspace_ui::settle_merged_toolbar(app, previous_toolbar);
+}
+
 /// Saves the preferences through the store: hands over a change, ticks the store (its debounce and
 /// retry backoff), and reports a failed write once and its recovery. Returns when to tick again.
 #[cfg(not(target_arch = "wasm32"))]
@@ -83,9 +97,7 @@ fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
         craft::settings::SaveStatus::Idle | craft::settings::SaveStatus::Pending => {}
     }
     if let Some(merged) = merged {
-        app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors(app);
-        app.prefs_rt.saved_rev = app.session.prefs.rev();
+        adopt_merged(app, merged);
     }
     result.next_deadline
 }
@@ -133,25 +145,36 @@ fn saved(app: &mut PhotocraftApp) {
 }
 
 /// Write the preferences now, for choices that need the result immediately (recovery, "don't
-/// show again"). The change stays pending in the store, and is retried, when the write fails.
-#[cfg(not(target_arch = "wasm32"))]
+/// show again"). As in a frame, the toolbar a workspace keeps as its own is brought up to date first.
 pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
+    crate::workspace_ui::sync_own_toolbar(app);
+    write_preferences(app)
+}
+
+/// Writes the preferences as they are, for the write after Reset Preferences On Quit: its default toolbar must not
+/// replace the one a workspace keeps as its own. The change stays pending in the store, and is retried, when the write
+/// fails.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     hand_over(app, None);
     let Some((store, _)) = app.services.settings.as_mut() else { return Ok(()) };
     store.flush().map_err(|e| e.to_string())?;
     let merged = store.take_merged_change().then(|| store.get().clone());
     if let Some(merged) = merged {
-        app.session.set_saved_prefs(merged);
-        crate::tool_memory::restore_colors(app);
-        app.prefs_rt.saved_rev = app.session.prefs.rev();
+        adopt_merged(app, merged);
+        // What the merge left to put right is written now too: this can be the last save before the exit.
+        hand_over(app, None);
+        if let Some((store, _)) = app.services.settings.as_mut() {
+            store.flush().map_err(|e| e.to_string())?;
+        }
     }
     saved(app);
     Ok(())
 }
 
-/// Write the preferences now (the web build's storage).
+/// Writes the preferences as they are (the web build's storage).
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
+pub(crate) fn write_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     let rev = app.session.prefs.rev();
     write_browser_preferences(app)?;
     app.prefs_rt.saved_rev = rev;
@@ -189,6 +212,7 @@ fn link_updates(app: &mut PhotocraftApp, ctx: &egui::Context) {
                     "Updated {n} linked smart objects changed on disk",
                 );
             }
+            crate::notices::io_result_warnings(app, &r, tl!("Updated linked smart objects changed on disk"));
         }
         Some(Err(e)) => app.ui.status = e.to_string(),
         None => {}
@@ -232,6 +256,11 @@ fn autosave(app: &mut PhotocraftApp, now: Instant) {
                 autosave_failed(app, failed);
             }
         }
+    }
+    // Nor is the performance report's test document, and a write would slow what it times.
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::perf_report::busy(app) {
+        return;
     }
     // Apply Data Set's Preview is not the document: autosave waits until the preview ends, and
     // the timer keeps what is due for the next tick.
@@ -277,7 +306,10 @@ pub fn autosave_now(app: &mut PhotocraftApp) {
     app.autosave.autosave_now();
 }
 
-/// History Log preference: append executed commands to a text file.
+/// Consume each new journal batch once and append the configured text representation.
+/// Disabled, filtered and failed batches stay consumed: a failed append may have written
+/// a prefix already. Report its path and I/O error without rolling back successful edits;
+/// successful or skipped writes leave unrelated status messages untouched.
 fn history_log(app: &mut PhotocraftApp) {
     let n = app.session.journal.len();
     if n <= app.prefs_rt.log_len {
@@ -304,7 +336,18 @@ fn history_log(app: &mut PhotocraftApp) {
             prefs::LogDetail::Detailed => text.push_str(&format!("{label}  {id} {params}\n")),
         }
     }
-    if !text.is_empty() {
-        let _ = append(&hl.file_path, &text);
+    if !text.is_empty()
+        && let Err(e) = append(&hl.file_path, &text)
+    {
+        // Keep the batch consumed: the append may already have written part of it.
+        // Even in an LTR interface, adjacent RTL directory names can swap across a separator.
+        let direction =
+            hl.file_path.split(['/', '\\']).filter_map(craft_i18n::base_direction).find(|d| d.is_rtl()).unwrap_or_else(|| crate::i18n::current().dir());
+        let path = craft_i18n::path(&hl.file_path, direction);
+        app.ui.status = craft_i18n::fmt(tl!("{log} ({path}): {error}"), &[("log", tl!("History Log")), ("path", &path), ("error", &e)]);
+        app.ui.status_error = true;
     }
 }
+
+#[cfg(test)]
+mod history_log_tests;

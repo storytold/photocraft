@@ -164,6 +164,10 @@ impl GpuRenderer {
 
     /// Invalidate compositor caches for a closed or modified document.
     pub fn forget_doc(&mut self, doc: DocId) {
+        // A Dehaze document rendered on the CPU (the GPU leaves it to the CPU compositor) keeps its
+        // haze colours and a copy of the document in compose's memo, whether or not a GPU compositor
+        // exists yet.
+        photocraft_compose::forget_haze(doc);
         if let Some(comp) = &mut self.compositor {
             comp.forget_doc(doc);
         }

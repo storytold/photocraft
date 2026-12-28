@@ -13,7 +13,7 @@ use photocraft_geom::Rect;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Group, Named, always, bad, edit_groups, find, group_index, has_layer, req_str, str_param, unique_name};
+use super::{Group, Named, OUTSIDE_GROUPS, always, bad, edit_groups, find, group_index, has_layer, req_str, split_outside, str_param, unique_name};
 use crate::commands::CommandSpec;
 use crate::layer_style::effect_from_params;
 use crate::{EngineError, Result, Session};
@@ -156,9 +156,9 @@ pub fn find_style<'a>(s: &'a Session, p: &Value, cmd: &str) -> Result<&'a StyleP
 }
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
-    let groups: Vec<Value> =
-        s.presets().styles.iter().map(|g| json!({"name": g.name, "presets": g.items.iter().map(StylePreset::to_json).collect::<Vec<_>>()})).collect();
-    Ok(json!({"groups": groups}))
+    let (groups, outside) = split_outside(&s.presets().styles);
+    let groups: Vec<Value> = groups.iter().map(|g| json!({"name": g.name, "presets": g.items.iter().map(StylePreset::to_json).collect::<Vec<_>>()})).collect();
+    Ok(json!({"groups": groups, "ungrouped": outside.into_iter().map(StylePreset::to_json).collect::<Vec<_>>()}))
 }
 
 /// Target layers: `"layers": [ids]`, `"layer": id`, else every selected layer.
@@ -178,8 +178,14 @@ fn resolve_style_effects(s: &Session, fx_list: &[Effect]) -> Result<(Vec<Effect>
     let mut pats = Vec::new();
     for fx in fx_list {
         let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx.clone())?;
+        // A pattern stroke saved with no pattern yet (a stroke just switched to Pattern) takes the Patterns panel's
+        // selected pattern, else the first library pattern, as `layer.layerStyle.stroke` does (#16766); one that names
+        // its pattern stays as it is. Without a usable pattern the preset still applies, with a stroke that paints
+        // nothing.
+        let (fx, stroke_pat) = crate::pattern_cmds::resolve_stroke_pattern(s, fx.clone(), &Value::Null).unwrap_or((fx, None));
         effects.push(fx);
         pats.extend(pat);
+        pats.extend(stroke_pat);
     }
     // Pattern strokes and bevel textures name their pattern too: copy it when the library has it.
     for (name, id) in photocraft_io::asl_map::referenced_patterns(&effects) {
@@ -198,6 +204,9 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
         l.effects.items = effects.to_vec();
         l.effects.psd_raw = None;
     }
+    // A preset's effects sit in Photoshop's canonical kind order on the layer, whatever order the
+    // preset stored them in (drop shadow last); same-kind instances keep their relative order.
+    photocraft_doc::sort_effects_canonical(&mut l.effects.items);
     l.effects.psd_raw = None;
     l.effects.enabled = true;
     // Adding keeps the layer's blending unless the preset carries some: a blend mode, or
@@ -217,6 +226,23 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
     }
 }
 
+/// Refuses a style when every layer it would go to has Lock All of its own (#32107). Several layers of which only some
+/// are locked still all take it (not measured). Not part of the command's `enabled` check: that one sees only the
+/// active layer, and would refuse a call whose `layers` name an unlocked one.
+fn check_locks(s: &Session, ids: &[photocraft_doc::LayerId]) -> Result<()> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    match ids.first() {
+        Some(first) if ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all)) => crate::layer_style::check_not_lock_all(s, *first),
+        _ => Ok(()),
+    }
+}
+
+/// [`check_locks`] for a call that has not run yet: `Session::admit` asks before a floating selection drops, so a
+/// refused call leaves it floating.
+pub(crate) fn locked_refusal(s: &Session, p: &Value) -> Result<()> {
+    check_locks(s, &targets(s, p))
+}
+
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.presets.apply";
     let style = find_style(s, p, CMD)?.clone();
@@ -225,10 +251,10 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(bad(CMD, "no target layers"));
     }
+    check_locks(s, &ids)?;
     // Pattern overlays name their pattern; resolve to library patterns copied into the document.
     let (effects, pats) = resolve_style_effects(s, &style.effects)?;
-    let label = format!("Apply Style: {}", style.name);
-    s.edit(&label, |doc, _| {
+    s.edit("Apply Style", |doc, _| {
         for pat in &pats {
             crate::pattern_cmds::ensure_in_doc(doc, pat);
         }
@@ -264,8 +290,36 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|list| -> Result<Vec<Effect>> {
             list.iter()
                 .map(|e| {
-                    let kind = e.get(0).and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect is [kind, params]"))?;
-                    effect_from_params(kind, e.get(1).unwrap_or(&Value::Null)).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))
+                    let kind = e.get(0).and_then(Value::as_str).ok_or_else(|| bad(CMD, "each effect is [kind, params] or [kind, params, snapshot]"))?;
+                    let params = e.get(1).unwrap_or(&Value::Null);
+                    // Malformed gradient stops are refused here as the style commands refuse them, not built as a default.
+                    crate::layer_style::check_gradient_params(params, CMD)?;
+                    match e.get(2) {
+                        // The effect as the layer stores it, with the params present laid over it: a
+                        // value the dialog left out keeps what the layer has, outside the page's
+                        // typed ranges included (#21668), as the dialog's OK does.
+                        Some(snapshot) => {
+                            // A number past f32 in the snapshot would parse as infinity and be saved.
+                            crate::commands::check_f32_values(CMD, snapshot)?;
+                            let mut fx: Effect = serde_json::from_value(snapshot.clone()).map_err(|err| bad(CMD, format!("bad effect snapshot: {err}")))?;
+                            if crate::layer_style::kind_of(&fx) != kind {
+                                return Err(bad(CMD, format!("effect snapshot is a {}, not `{kind}`", crate::layer_style::kind_of(&fx))));
+                            }
+                            // Transparency alone is fine on a glow that already is a gradient.
+                            let stored_gradient =
+                                matches!(&fx, Effect::OuterGlow(g) | Effect::InnerGlow(g) if matches!(g.paint, photocraft_doc::FxPaint::Gradient(_)));
+                            crate::layer_style::check_glow_opacity_stops(kind, params, stored_gradient, CMD)?;
+                            // A value past f32 is refused here: the overlay would skip it silently
+                            // and save the snapshot as it was.
+                            crate::commands::check_f32_values(CMD, params)?;
+                            crate::layer_style::overlay_effect(&mut fx, params);
+                            Ok(fx)
+                        }
+                        None => {
+                            crate::layer_style::check_glow_opacity_stops(kind, params, false, CMD)?;
+                            effect_from_params(kind, params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))
+                        }
+                    }
                 })
                 .collect()
         })
@@ -286,8 +340,10 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         fill_opacity: p.get("fillOpacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.fill_opacity)),
         opacity: p.get("opacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.opacity)),
     };
-    let gi = group_index(&mut s.presets_mut().styles, str_param(p, "group"));
-    let out = json!({"name": style.name, "group": s.presets().styles[gi].name, "effects": style.effects.len()});
+    // Without a group the style stands outside them, after the last one (#32118).
+    let group = str_param(p, "group");
+    let gi = group_index(&mut s.presets_mut().styles, Some(group.unwrap_or(OUTSIDE_GROUPS)));
+    let out = json!({"name": style.name, "group": group, "effects": style.effects.len()});
     s.presets_mut().styles[gi].items.push(style);
     presets_changed(s);
     Ok(out)
@@ -296,6 +352,8 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     let action = req_str(p, "action", "style.presets.edit")?.to_string();
     let r = edit_groups(&mut s.presets_mut().styles, &action, p, "style.presets.edit")?;
+    // Once its last style is gone, the library is as it was before the first one.
+    s.presets_mut().styles.retain(|g| g.name != OUTSIDE_GROUPS || !g.items.is_empty());
     presets_changed(s);
     Ok(r)
 }
@@ -311,7 +369,7 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
         s.presets_mut().styles = b;
     }
     presets_changed(s);
-    Ok(json!({"groups": s.presets().styles.len()}))
+    Ok(json!({"groups": split_outside(&s.presets().styles).0.len()}))
 }
 
 /// Swatch for the Styles panel: the style on a rounded square, `size`² RGBA8 (straight alpha,
@@ -365,7 +423,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Style Presets",
             menu: &[],
             shortcut: None,
-            params: "{} → {groups:[{name,presets:[{name,effects,blend,fillOpacity,opacity}]}]}",
+            params: "{} → {groups:[{name,presets:[{name,effects,blend,fillOpacity,opacity}]}],ungrouped:[preset] (the styles outside the groups)}",
             enabled: always,
             run: list,
             journal: false,
@@ -385,7 +443,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Style…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str="Style","group":name?,"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects),"blend":str?,"fillOpacity":0..100?,"opacity":0..100? (override the layer's blending options)}"##,
+            params: r##"{"name":str="Style","group":name? (default: after the groups, outside them),"layer":id?,"includeEffects":bool=true,"includeBlending":bool=true,"effects":[[kind, params, effect?]]? (explicit list, e.g. the Layer Style dialog's pending state; overrides includeEffects; `effect` is a stored effect the params are applied over),"blend":str?,"fillOpacity":0..100?,"opacity":0..100? (override the layer's blending options)}"##,
             enabled: has_layer,
             run: new_preset,
             journal: true,
@@ -412,3 +470,11 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "styles_ungrouped_tests.rs"]
+mod styles_ungrouped_tests;
+
+#[cfg(test)]
+#[path = "styles_locked_tests.rs"]
+mod styles_locked_tests;

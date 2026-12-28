@@ -69,7 +69,7 @@ fn window_list_restores_and_keyboard_cycles_visible_floating_documents() {
     let second_rect = first_rect.translate(vec2(140.0, 70.0));
     for (index, rect) in [(0, first_rect), (1, second_rect)] {
         let doc = app.session.documents()[index].doc.id;
-        assert!(app.ui.document_windows.float(&doc, rect).is_some());
+        assert!(app.ui.document_windows.float(&crate::state::ViewKey::first(doc), rect).is_some());
     }
     let output = frame(&mut app, &viewports);
     let viewport = |name: &str| {

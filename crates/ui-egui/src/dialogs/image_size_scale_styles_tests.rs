@@ -24,6 +24,7 @@ fn image_size_dialog_and_recorded_steps_apply_the_scale_styles_choice() {
                     position: StrokePosition::Outside,
                     paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
                     overprint: false,
+                    fill: Default::default(),
                 }));
                 Ok(())
             })

@@ -1,7 +1,8 @@
 //! #12638: when the Art History Brush can't paint, a stroke opens the reference application's
 //! alert with OK and paints nothing: at the press for a hidden target layer, Lock All, Lock Image
 //! Pixels or a group's pixels; at the release for the source refusals (another canvas size, no
-//! source, a target layer the source state lacks). The History Brush keeps today's status bar.
+//! source, a target layer the source state lacks). The History Brush has its own alerts for
+//! these (#12850) and for its colour-mode and bit-depth refusals (#18026).
 
 use serde_json::json;
 
@@ -108,6 +109,18 @@ fn lock_all_and_lacks_channel_with_the_mask_targeted_open_alerts() {
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
     refused(&mut app, "Could not use the art history brush because the layer is locked.");
     assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
+}
+
+/// #32243: in Quick Mask, a source state from before it opens the alert and leaves the Quick Mask as it was.
+#[test]
+fn a_quick_mask_the_source_lacks_opens_the_alert() {
+    let mut app = art_history();
+    app.run("select.editInQuickMaskMode", json!({})).unwrap();
+    let mask = |app: &PhotocraftApp| app.session.active().unwrap().doc.quick_mask.as_ref().unwrap().surface.clone();
+    let before = mask(&app);
+    refused(&mut app, "Could not use the art history brush because the history state lacks a corresponding channel.");
+    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
+    assert_eq!(mask(&app), before);
 }
 
 /// A release-time refusal of a mask target stays in the status bar too, here the 32-bit one;
