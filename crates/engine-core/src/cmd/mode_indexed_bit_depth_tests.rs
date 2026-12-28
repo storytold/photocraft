@@ -38,7 +38,7 @@ fn other_modes_keep_16_and_32_bits_enabled() {
     }
     let mut s = session("rgb");
     s.execute("image.mode.multichannel", json!({})).unwrap();
-    for cmd in DEPTHS {
-        assert!(s.is_enabled(cmd), "multichannel: {cmd}");
-    }
+    // Multichannel keeps 16 Bits/Channel; its 32 Bits/Channel is greyed (#30417).
+    assert!(s.is_enabled("image.mode.bits16"));
+    assert!(!s.is_enabled("image.mode.bits32"));
 }

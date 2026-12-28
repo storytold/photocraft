@@ -167,6 +167,13 @@ fn a_malformed_flatten_choice_does_not_discard_or_merge() {
         let (source, _, _, _, _) = fixture(BlendMode::PassThrough);
         let mut s = session(source);
         s.execute("image.mode.multichannel", json!({})).unwrap();
+        // CMYK Color needs a fourth ink (#30417).
+        s.edit("fourth ink", |doc, _| {
+            let extra = doc.channels[0].clone();
+            doc.channels.push(extra);
+            Ok(())
+        })
+        .unwrap();
         let before = history_len(&s);
         assert!(matches!(s.execute(command, json!({"flatten": "yes"})), Err(EngineError::BadParams { .. })), "{command}");
         assert_eq!((doc(&s).mode, history_len(&s)), (ColorMode::Multichannel, before), "{command}");

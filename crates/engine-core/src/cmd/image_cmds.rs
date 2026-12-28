@@ -41,10 +41,29 @@ fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// RGB, Lab and CMYK Color in a Multichannel document take their channels from its inks, so each needs enough of
+/// them: three for RGB and Lab, four for CMYK (#30417). One ink was not measured and counts like two.
+fn enough_inks(s: &Session, needed: usize, why: &str) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    let short = s.active().is_some_and(|d| d.doc.mode == ColorMode::Multichannel && crate::multichannel_cmds::ink_names(&d.doc).len() < needed);
+    if short { Err(why.into()) } else { Ok(()) }
+}
+
+fn rgb_lab_enabled(s: &Session) -> std::result::Result<(), String> {
+    enough_inks(s, 3, "a Multichannel document needs at least 3 channels")
+}
+
+fn cmyk_enabled(s: &Session) -> std::result::Result<(), String> {
+    enough_inks(s, 4, "a Multichannel document needs at least 4 channels")
+}
+
 /// 32 Bits/Channel: greyed for Indexed Color like 16 Bits/Channel, and also for 8 and 16 bit CMYK and Lab, which exist only in 8 and 16 bit (#25415).
 /// A CMYK or Lab document already at 32 bit (not measured) keeps the same-depth no-op.
 fn bits32_enabled(s: &Session) -> std::result::Result<(), String> {
     bit_depth_enabled(s)?;
+    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Multichannel) {
+        return Err("not available in Multichannel mode".into());
+    }
     if let Some(d) = s.active()
         && matches!(d.doc.mode, ColorMode::Cmyk | ColorMode::Lab)
         && d.doc.depth != SampleType::F32
@@ -2493,7 +2512,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "RGB Color",
             ["Image", "Mode"],
             r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working (Indexed→RGB preserves the document profile unless explicit),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true}"##,
-            has_doc,
+            rgb_lab_enabled,
             |s, p| convert_mode(s, ColorMode::Rgb, p)
         ),
         spec!(
@@ -2509,7 +2528,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "CMYK Color",
             ["Image", "Mode"],
             r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
-            has_doc,
+            cmyk_enabled,
             |s, p| convert_mode(s, ColorMode::Cmyk, p)
         ),
         spec!(
@@ -2517,7 +2536,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Lab Color",
             ["Image", "Mode"],
             r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
-            has_doc,
+            rgb_lab_enabled,
             |s, p| convert_mode(s, ColorMode::Lab, p)
         ),
         spec!("image.mode.bits8", "8 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, p| convert_depth(s, SampleType::U8, p)),
