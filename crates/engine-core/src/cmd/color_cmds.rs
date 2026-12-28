@@ -1466,6 +1466,10 @@ fn assign_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let bytes = if spec == "none" {
         None
+    } else if spec == "document" && doc.icc_profile.is_some() && embedded_profile(doc).is_none() {
+        // The document's own profile is a tag that cannot be read (corrupt bytes, or for another colour space):
+        // assigning it keeps those bytes as they are instead of replacing them with the working profile.
+        doc.icc_profile.clone()
     } else {
         let prof = s.color().resolve(spec, Some(doc), None)?;
         if prof.color_space != mode_space(doc.mode) {
@@ -2058,6 +2062,26 @@ mod tests {
         assert_eq!(info["profile"]["colorSpace"], "Cmyk");
         assert!(info["builtins"].as_array().unwrap().len() >= 10);
         assert!(s.execute("edit.convertToProfile", json!({"profile": "nope"})).is_err());
+    }
+
+    /// Assigning `document` to a document whose tag cannot be read (corrupt bytes, or another colour space) leaves the
+    /// tag as it is; one that reads is assigned as before, and an untagged document gets the working profile.
+    #[test]
+    fn assigning_the_document_profile_keeps_a_tag_that_cannot_be_read() {
+        let mut s = session("rgb", 8);
+        let cmyk = Builtin::CoatedCmyk.profile().to_bytes();
+        for tag in [std::sync::Arc::new(b"not an icc profile".to_vec()), cmyk] {
+            std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = Some(tag.clone());
+            s.execute("edit.assignProfile", json!({"profile": "document"})).unwrap();
+            assert_eq!(doc(&s).icc_profile.as_deref(), Some(&*tag), "the unreadable tag is kept");
+        }
+        s.execute("edit.assignProfile", json!({"profile": "display-p3"})).unwrap();
+        let readable = doc(&s).icc_profile.clone();
+        s.execute("edit.assignProfile", json!({"profile": "document"})).unwrap();
+        assert_eq!(doc(&s).icc_profile, readable, "a tag that reads is assigned as it is");
+        s.execute("edit.assignProfile", json!({"profile": "none"})).unwrap();
+        s.execute("edit.assignProfile", json!({"profile": "document"})).unwrap();
+        assert!(doc(&s).icc_profile.is_some(), "an untagged document gets the working profile");
     }
 
     #[test]

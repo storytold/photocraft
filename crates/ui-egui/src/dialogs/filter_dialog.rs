@@ -42,6 +42,10 @@ pub(crate) const MATCH_COLOR_DESTINATION: &str = "__matchColorDestination";
 const LENS_BLUR_DOCUMENT: &str = "lensBlurDocument";
 /// The captured key naming the document Assign Profile opened on, whose own profile its opening choice is (#14233).
 const ASSIGN_PROFILE_DOCUMENT: &str = "assignProfileDocument";
+/// The captured key of a fingerprint of that document's ICC tag when the dialog opened.
+const ASSIGN_PROFILE_TAG: &str = "assignProfileTag";
+/// The captured key of the entry the dialog opened on, when its choice came from the document.
+const ASSIGN_PROFILE_OPENED_ON: &str = "assignProfileOpenedOn";
 
 /// The decimals of the Rotate Canvas angle: it keeps hundredths of a degree, so the ruler's
 /// straightening angle reaches the dialog as 33.69 and not 33.7 (#12035).
@@ -877,8 +881,13 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         // The Depth Map Source lists this document's alpha channels by index.
         json!({ LENS_BLUR_DOCUMENT: app.session.active().map(|st| st.doc.id) })
     } else if command == "edit.assignProfile" {
-        // The opening choice is this document's own profile: OK on another document would apply it there.
-        json!({ ASSIGN_PROFILE_DOCUMENT: app.session.active().map(|st| st.doc.id) })
+        // The opening choice is this document's own profile: OK on another document would apply it there, and OK
+        // after its tag changed would put the opening choice over the newer tag.
+        json!({
+            ASSIGN_PROFILE_DOCUMENT: app.session.active().map(|st| st.doc.id),
+            ASSIGN_PROFILE_TAG: app.session.active().map(|st| assign_profile_tag(&st.doc)),
+            ASSIGN_PROFILE_OPENED_ON: assign_profile_open(app).map(|open| open.id),
+        })
     } else {
         Value::Null
     };
@@ -1094,21 +1103,36 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     validate_match_color_destination(app, &result.key, &destination, &fields).map_err(Label::from)?;
     let params = command_params(&result.key, &result.fields);
     validate_lens_blur_document(app, &result.key, &destination, params.get("depthMap").and_then(Value::as_str)).map_err(Label::from)?;
-    validate_assign_profile_document(app, &result.key, &destination).map_err(Label::from)?;
+    validate_assign_profile_document(app, &result.key, &destination, &fields).map_err(Label::from)?;
     validate_match_color_source_layer(app, &result.key, &fields).map_err(Label::from)
 }
 
-/// Assign Profile opens on the profile of the document it opened on (#14233): if another document became active since
-/// (the control channel can switch it under the dialog), OK would apply that choice, `none` for an untagged document
-/// say, to a document the user never looked at, so OK refuses it. A dialog not made by `open` captured no document.
-fn validate_assign_profile_document(app: &PhotocraftApp, command: &str, captured: &Value) -> Result<(), String> {
+/// A fingerprint of the document's ICC tag: equal while the tag is, and different for an added, removed or replaced one.
+fn assign_profile_tag(doc: &Document) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    doc.icc_profile.as_ref().map(|bytes| bytes.as_slice()).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Assign Profile opens on the profile of the document it opened on (#14233), so OK refuses when that choice no longer
+/// stands for the document: another document became active since (the control channel can switch it under the dialog),
+/// or the document's tag changed since and the form still holds the entry it opened on, `none` for a document that was
+/// untagged say, which would remove a profile nobody chose to remove. A choice the user changed is theirs and is kept.
+/// A dialog not made by `open` captured no document.
+fn validate_assign_profile_document(app: &PhotocraftApp, command: &str, captured: &Value, fields: &Map<String, Value>) -> Result<(), String> {
     if command != "edit.assignProfile" {
         return Ok(());
     }
     let Some(opened) = captured.get(ASSIGN_PROFILE_DOCUMENT) else { return Ok(()) };
     let opened = opened.as_u64();
-    let active = app.session.active().map(|st| st.doc.id.0);
-    if opened.is_some() && opened == active { Ok(()) } else { Err("the document Assign Profile opened on is no longer the active document".into()) }
+    let active = app.session.active();
+    if opened.is_none() || opened != active.map(|st| st.doc.id.0) {
+        return Err("the document Assign Profile opened on is no longer the active document".into());
+    }
+    let changed = active.is_some_and(|st| captured.get(ASSIGN_PROFILE_TAG).and_then(Value::as_u64) != Some(assign_profile_tag(&st.doc)));
+    let untouched = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str).is_some_and(|id| fields.get("profile").and_then(Value::as_str) == Some(id));
+    if changed && untouched { Err("the profile of the document changed while Assign Profile was open".into()) } else { Ok(()) }
 }
 
 /// The chosen source must be an open document, and an explicit source layer must be in it: a closed or invalid source
@@ -1297,8 +1321,9 @@ fn assign_profile_measured(app: &PhotocraftApp) -> bool {
 /// The entry Assign Profile opens on, so OK at once keeps the document's profile (#14233): `none`
 /// for an untagged document, `working` for one tagged with its colour model's working space, else
 /// the listed profile with the same description and colours, else a `document` entry for the
-/// embedded one. `None` for a document whose opening is not specified (see
-/// [`assign_profile_measured`]).
+/// embedded one. A tag that cannot be read (corrupt, or for another colour space) also opens on a
+/// `document` entry, which the command assigns as it is. `None` for a document whose opening is not
+/// specified (see [`assign_profile_measured`]).
 fn assign_profile_open(app: &PhotocraftApp) -> Option<AssignOpen> {
     use photocraft_engine::color_cmds::{mode_space, profile_from_bytes};
     if !assign_profile_measured(app) {
@@ -1307,7 +1332,14 @@ fn assign_profile_open(app: &PhotocraftApp) -> Option<AssignOpen> {
     let doc = &app.session.active()?.doc;
     let space = mode_space(doc.mode);
     let tagged = doc.icc_profile.as_ref().and_then(|bytes| profile_from_bytes(bytes).ok()).filter(|p| p.color_space == space);
-    let Some(tagged) = tagged else { return Some(AssignOpen { id: "none".into(), description: None }) };
+    let Some(tagged) = tagged else {
+        // A tag that cannot be read is still the document's profile: it gets its own entry, which assigns it as it
+        // is, so OK at once does not remove it. Only an absent tag is `none`.
+        return Some(match doc.icc_profile {
+            Some(_) => AssignOpen { id: "document".into(), description: Some(tl!("Embedded profile (not readable)").to_string()) },
+            None => AssignOpen { id: "none".into(), description: None },
+        });
+    };
     // The same description is not enough: two profiles can share one and differ in colours.
     let working = app.session.color().working(doc.mode);
     if working.description == tagged.description && working.same_colors(&tagged) {

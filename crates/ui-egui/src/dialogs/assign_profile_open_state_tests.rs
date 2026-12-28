@@ -144,6 +144,59 @@ fn ok_after_another_document_became_active_is_refused() {
     assert_eq!(history(&app), steps, "nothing ran on it");
 }
 
+/// Presses OK and runs what it asks for, whether or not it is refused.
+fn confirm_unchecked(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId) {
+    let ctx = app.ctx().clone();
+    let _ = crate::dialogs::confirm(app, &ctx, id);
+    for _ in 0..3 {
+        crate::testing::run_ui(&ctx, Default::default(), |ui| crate::dialogs::run(app, ui));
+    }
+}
+
+/// A tag the dialog cannot read (corrupt bytes, or a profile of another colour space) is still the document's profile:
+/// the dialog opens on an entry for it, and OK right away keeps the bytes instead of removing them.
+#[test]
+fn a_tag_that_cannot_be_read_is_kept_by_ok() {
+    let corrupt = std::sync::Arc::new(b"not an icc profile".to_vec());
+    let other_space = app_with(None).session.color().resolve("coated-cmyk", None, None).unwrap().to_bytes();
+    for bytes in [corrupt, other_space] {
+        let mut app = app_with(None);
+        std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).icc_profile = Some(bytes.clone());
+        let (id, shown) = opens_on(&mut app);
+        assert_ne!(shown, "none", "a tag is not the absence of one");
+        confirm(&mut app, id);
+        assert_eq!(tag(&app), Some(bytes), "OK at once keeps the tag as it is");
+    }
+}
+
+/// The form of an untagged document holds `none`, which is no choice to remove a tag assigned since: OK refuses
+/// then, while an entry the user picked is theirs and still applies.
+#[test]
+fn ok_after_the_documents_tag_changed_is_refused_unless_the_choice_was_changed() {
+    let mut app = app_with(None);
+    app.run("edit.assignProfile", json!({"profile": "none"})).unwrap();
+    let (id, shown) = opens_on(&mut app);
+    assert_eq!(shown, "none");
+    app.run("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
+    let assigned = tag(&app);
+    assert!(assigned.is_some());
+    let steps = history(&app);
+    confirm_unchecked(&mut app, id);
+    assert_eq!(tag(&app), assigned, "the newer tag stays");
+    assert_eq!(history(&app), steps, "nothing ran");
+    // A form the user changed is their choice.
+    let ctx = app.ctx().clone();
+    if let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) {
+        assert_eq!(dialog.fields().text("profile"), Some("none"));
+        app.framework.dialogs.set_json_field(&ctx, id, "profile", json!("display-p3")).unwrap();
+        confirm(&mut app, id);
+        assert_ne!(tag(&app), assigned, "the chosen profile was assigned");
+    } else {
+        app.framework.dialogs.cancel_by_id(&ctx, id);
+        panic!("a refused OK keeps the dialog open");
+    }
+}
+
 /// A document tagged with the working space opens on the working-space choice.
 #[test]
 fn a_document_tagged_with_the_working_space_opens_on_working() {
