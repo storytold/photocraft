@@ -311,6 +311,52 @@ fn plan_with(s: &Session, p: &Value, rendered: Option<&Surface>) -> Result<Plan>
     Ok(Plan { id, canvas, area, dst_shift, src_shift, destination, offset: (dx, dy), texture })
 }
 
+/// [`heal_region_coarse`] for a Destination that may lie on or beside empty pixels. Those have no colour to match, and
+/// matching them would cancel the donor's colour and alpha, so only the pixels around the patch that hold something
+/// decide its colour. A part of the patch with none around it is the donor as it stands (#24835, #34699).
+fn heal_beside_empty(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool], alpha: usize, step: usize) -> Region {
+    let n = dst.ch;
+    let empty = |i: usize| dst.data[i * n + alpha] <= 0.0;
+    let unknown: Vec<bool> = mask.iter().enumerate().map(|(i, patched)| *patched || empty(i)).collect();
+    if unknown == mask {
+        return heal_region_coarse(fmt, src, dst, mask, step);
+    }
+    // Only the patched pixels of this are read: the empty ones around them stay empty.
+    let mut healed = heal_region_coarse(fmt, src, dst, &unknown, step);
+    let (w, h) = (dst.width(), dst.height());
+    let mut seen = vec![false; mask.len()];
+    let mut part = Vec::new();
+    for start in (0..mask.len()).filter(|i| mask[*i]) {
+        if seen[start] {
+            continue;
+        }
+        // The part of the patch connected to `start`, over the sides of its pixels as the solve is.
+        part.clear();
+        part.push(start);
+        seen[start] = true;
+        let (mut next, mut beside_pixels) = (0, false);
+        while let Some(&i) = part.get(next) {
+            next += 1;
+            let (x, y) = (i % w, i / w);
+            let sides = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
+            for side in sides.into_iter().flatten() {
+                if !mask[side] {
+                    beside_pixels |= !empty(side);
+                } else if !seen[side] {
+                    seen[side] = true;
+                    part.push(side);
+                }
+            }
+        }
+        if !beside_pixels {
+            for i in part.iter().map(|i| i * n) {
+                healed.data[i..i + n].copy_from_slice(&src.data[i..i + n]);
+            }
+        }
+    }
+    healed
+}
+
 /// Heal `surf` at the selection (shifted by `dst_shift`) with texture read `src_shift` away, or
 /// with the pattern from `texture` in place, the membrane solved `step` times coarser (1 = exact).
 /// Returns the damaged rectangle.
@@ -335,18 +381,10 @@ fn patch_surface(surf: &mut Surface, sel: &Surface, plan: &Plan, lock: bool, ste
     // Selection coverage moved to the repaired place.
     let cov = coverage(sel, g.translate(-dst_shift.0, -dst_shift.1));
     let mask: Vec<bool> = cov.iter().map(|c| *c > 0.0).collect();
-    let mut healed = heal_region_coarse(&fmt, &src, &dst, &mask, step);
-    if destination && let Some(alpha) = photocraft_paint::retouch::alpha_index(&fmt) {
-        // A positive-alpha donor must survive an entirely transparent Destination. The clone
-        // solve also cancels its colour against the transparent boundary, so restore the donor's
-        // full pixel there. Keep the existing solved result everywhere else.
-        let n = fmt.channels();
-        for (((out, sample), target), selected) in healed.data.chunks_exact_mut(n).zip(src.data.chunks_exact(n)).zip(dst.data.chunks_exact(n)).zip(&mask) {
-            if *selected && target[alpha] <= 0.0 && sample[alpha] > 0.0 {
-                out.copy_from_slice(sample);
-            }
-        }
-    }
+    let healed = match photocraft_paint::retouch::alpha_index(&fmt) {
+        Some(alpha) if destination => heal_beside_empty(&fmt, &src, &dst, &mask, alpha, step),
+        _ => heal_region_coarse(&fmt, &src, &dst, &mask, step),
+    };
     apply_coverage(surf, g, &cov, 1.0, None, lock, &healed, BlendMode::Normal)
 }
 

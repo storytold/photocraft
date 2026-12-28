@@ -188,6 +188,90 @@ fn destination_can_patch_transparent_pixels_from_an_opaque_selection() {
     assert_eq!(destination_after, source_before, "the transparent destination receives the donor color and alpha");
 }
 
+/// A red donor on the left; on the right a green area whose columns 74 and up are empty when `half`, else one with an
+/// 8 x 8 hole at 72,28. The selection dragged by 50,0 covers the hole, or both sides of the green area's edge.
+fn donor_beside_holed_green(half: bool) -> Session {
+    let mut s = blank(|s| {
+        s.edit("donor and target", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(10, 16, 42, 48), &[0.8, 0.2, 0.1, 1.0]);
+            surface.fill_rect(Rect::new(60, 16, 92, 48), &[0.1, 0.6, 0.2, 1.0]);
+            let empty = if half { Rect::new(74, 16, 92, 48) } else { Rect::new(72, 28, 80, 36) };
+            surface.fill_rect(empty, &[0.0; 4]);
+            Ok(())
+        })
+        .unwrap();
+    });
+    s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
+    s
+}
+
+fn color_distance(a: [f32; 4], b: [f32; 4]) -> f32 {
+    (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max)
+}
+
+/// The patch takes the colour around it also where the target is empty: a hole in an opaque area is filled with the
+/// healed texture, not with the donor's own colour (#34699).
+#[test]
+fn destination_fills_a_hole_in_the_colour_around_the_patch() {
+    let mut s = donor_beside_holed_green(false);
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let at = |s: &Session, x: i32, y: i32| s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(x, y);
+    let (donor, around) = (at(&s, 26, 32), at(&s, 62, 32));
+    assert_eq!(at(&s, 76, 32)[3], 0.0, "the target has a hole");
+
+    s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
+
+    let (hole, beside) = (at(&s, 76, 32), at(&s, 70, 32));
+    assert!(hole[3] > 0.99, "the hole is filled: {hole:?}");
+    assert!(color_distance(hole, around) < color_distance(hole, donor), "in the colour around the patch: {hole:?}");
+    assert!(color_distance(hole, beside) < 0.02, "without a seam at the hole's edge: {hole:?} beside {beside:?}");
+}
+
+/// A patch over the edge of an opaque area covers both sides of the edge in one colour (#34699): the empty side takes
+/// the donor's coverage and does not darken towards the empty surroundings.
+#[test]
+fn destination_over_the_edge_of_an_opaque_area_has_no_seam() {
+    let mut s = donor_beside_holed_green(true);
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let at = |s: &Session, x: i32, y: i32| s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(x, y);
+    let around = at(&s, 62, 32);
+
+    s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
+
+    for x in [70, 73, 74, 80, 85] {
+        let healed = at(&s, x, 32);
+        assert!(healed[3] > 0.99, "x {x}: the donor's coverage: {healed:?}");
+        assert!(color_distance(healed, around) < 0.02, "x {x}: the colour around the patch: {healed:?}");
+    }
+    assert_eq!(at(&s, 88, 32)[3], 0.0, "outside the patch stays empty");
+}
+
+/// Only what the patch touches decides its colour: with empty pixels all around it, the donor lands as it is, also
+/// when something lies a pixel further away.
+#[test]
+fn destination_on_empty_pixels_ignores_what_it_does_not_touch() {
+    let mut s = blank(|s| {
+        s.edit("donor and a line", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(10, 16, 42, 48), &[0.8, 0.2, 0.1, 1.0]);
+            surface.fill_rect(Rect::new(87, 16, 88, 48), &[0.1, 0.6, 0.2, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    });
+    s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let at = |s: &Session, x: i32, y: i32| s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(x, y);
+    let donor = at(&s, 26, 32);
+
+    s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
+
+    for x in [66, 76, 85] {
+        assert_eq!(at(&s, x, 32), donor, "x {x}");
+    }
+}
+
 /// An opaque Destination remains accepted when the selected donor is transparent, as on Main.
 #[test]
 fn destination_with_transparent_source_keeps_the_opaque_target_control() {
