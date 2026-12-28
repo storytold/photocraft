@@ -171,11 +171,26 @@ fn rows(kind: Kind, spot: bool) -> Vec<Param> {
     rows
 }
 
-fn build(key: &'static str, channel: Value) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
+/// The names Channel Options on an alpha channel swaps when Color Indicates changes (#31189): the channel's own
+/// and the next automatic spot name.
+type NameSwap = Option<(String, String)>;
+
+fn build(key: &'static str, channel: Value, swap: NameSwap) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
+    let was_spot = std::cell::Cell::new(false);
     move |f: &mut DialogFields| {
         let kind = kind_of(key, &channel);
+        let spot = f.text("indicates") == Some("spot");
+        if was_spot.replace(spot) != spot
+            && let Some((own, offered)) = &swap
+        {
+            // Spot Color offers the spot name, and Masked or Selected Areas again the old one; a name typed in between stays.
+            let (from, to) = if spot { (own, offered) } else { (offered, own) };
+            if f.text("name") == Some(from.as_str()) {
+                f.set("name", FieldValue::Text(to.clone()));
+            }
+        }
         // Bound to the opening values: on its own the form draws the rows' defaults, and OK sends those (#27469).
-        ParamDialog::new(key, title(kind), rows(kind, f.text("indicates") == Some("spot"))).values(Bind::bound(f))
+        ParamDialog::new(key, title(kind), rows(kind, spot)).values(Bind::bound(f))
     }
 }
 
@@ -183,10 +198,18 @@ fn open_with(app: &mut PhotocraftApp, key: &'static str, fields: DialogFields, c
     if matches!(kind_of(key, &channel), Kind::Channel | Kind::QuickMask | Kind::LayerMask) {
         let opening = params(&fields, &channel);
         let captured = json!({ "channel": channel, "opening": opening });
-        return params::open_param_unsaved(app, key, fields, captured, build(key, channel));
+        // An alpha channel's options offer the spot name when Spot Color is chosen; a spot channel keeps its own.
+        let swap = match (kind_of(key, &channel), fields.text("name"), fields.text("indicates")) {
+            (Kind::Channel, Some(own), Some("masked" | "selected")) => {
+                let doc = app.session.active().map(|st| photocraft_engine::channel_cmds::next_alpha_name(&st.doc, "Spot Color"));
+                doc.map(|offered| (own.to_owned(), offered))
+            }
+            _ => None,
+        };
+        return params::open_param_unsaved(app, key, fields, captured, build(key, channel, swap));
     }
     let captured = json!({ "channel": channel });
-    params::open_param(app, key, fields, captured, build(key, channel))
+    params::open_param(app, key, fields, captured, build(key, channel, None))
 }
 
 /// Opens New Channel for the current selection: OK runs `select.saveSelection` with the dialog's
@@ -199,7 +222,7 @@ pub fn open_save_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> 
     let f = new_channel_fields(app).ok_or("no document open")?;
     let document = app.session.active().map(|st| st.doc.id.0);
     let captured = json!({ "channel": null, "command": SAVE_SELECTION, "frameDocument": document });
-    Ok(params::open_param(app, NEW_CHANNEL, f, captured, build(NEW_CHANNEL, Value::Null)))
+    Ok(params::open_param(app, NEW_CHANNEL, f, captured, build(NEW_CHANNEL, Value::Null, None)))
 }
 
 /// The command an open New Channel dialog's OK runs, with its params, when [`open_save_selection`]
@@ -387,3 +410,7 @@ mod channel_name_length_tests;
 #[cfg(test)]
 #[path = "spot_channel_memory_tests.rs"]
 mod spot_channel_memory_tests;
+
+#[cfg(test)]
+#[path = "channel_options_spot_name_tests.rs"]
+mod channel_options_spot_name_tests;
