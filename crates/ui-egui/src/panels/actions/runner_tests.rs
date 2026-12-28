@@ -2741,3 +2741,30 @@ fn a_paused_action_keeps_its_own_missing_shape_report() {
     let shown = answer_ok(&mut app, preset).unwrap_err();
     assert!(shown.contains("Gone"), "{shown}");
 }
+
+/// An action step that deletes the selected snapshot returns the document to the snapshot above, so it waits
+/// for an open Free Transform box as the command does. A step for a snapshot that is not selected still runs.
+#[test]
+fn a_step_deleting_the_selected_snapshot_waits_for_an_open_transform() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 60, "height": 40})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let first = app.session.active().unwrap().snapshots()[0].id;
+    let snap = app.run("history.newSnapshot", json!({})).unwrap()["snapshot"].as_u64().unwrap();
+    let app_ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &app_ctx).unwrap();
+    add_action(&mut app, new_action("Held", vec![("history.deleteSnapshot".into(), json!({"snapshot": snap, "selected": true}))]));
+    add_action(&mut app, new_action("Free", vec![("history.deleteSnapshot".into(), json!({"snapshot": first}))]));
+
+    let r = play(&mut app, &json!({"action": "Held"})).unwrap();
+    assert!(r["failed"]["error"].as_str().unwrap().contains("Commit or cancel the transform first"), "{r}");
+    assert_eq!(app.session.active().unwrap().snapshots().len(), 2, "nothing was deleted");
+    assert!(app.ui.transform.is_some(), "the box stays");
+
+    let r = play(&mut app, &json!({"action": "Free"})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!(app.session.active().unwrap().snapshots().len(), 1);
+}

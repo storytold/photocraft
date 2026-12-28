@@ -253,6 +253,18 @@ fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "snapshot": snap.id, "snapshots": st.snapshots().len(), "selected": above }))
 }
 
+/// The `history.selectSnapshot` request a `history.deleteSnapshot` with `selected` makes first, when it makes one.
+/// Dispatch asks the authorization gate about it with the delete itself, so a refusal comes before anything the
+/// delete's own admission commits (a floating selection). A request `delete_snapshot` refuses itself gives `None`.
+pub(crate) fn return_before_delete(s: &Session, id: &str, p: &Value) -> Option<Value> {
+    if id != "history.deleteSnapshot" || p.get("selected").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let i = snapshot_index(s, id, p).ok()?;
+    let above = s.active()?.snapshots().get(i.checked_sub(1)?)?.id;
+    Some(json!({ "snapshot": above }))
+}
+
 /// A state other than the oldest exists to delete: a past or the current one, and with Allow
 /// Non-Linear History a later (dimmed) one too, also while the oldest state is current.
 fn can_delete(s: &Session) -> std::result::Result<(), String> {

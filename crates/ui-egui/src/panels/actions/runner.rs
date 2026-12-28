@@ -615,8 +615,14 @@ impl ActionRunner for ShellRunner<'_> {
         // Strokes that came to wait since the playback began (a paced or resumed one) hold each step that would change the
         // document under them or drop them (#33029). An Insert Menu Item step is held by the command it carries.
         let held = if id == photocraft_engine::atn_cmds::MENU_ITEM { photocraft_engine::atn_cmds::menu_item_command(&p).unwrap_or(id) } else { id };
+        // Deleting the selected snapshot returns the document to the snapshot above it, so it is held as a click on that
+        // snapshot is (#30344).
+        let held = if held == id { crate::panels::history::waits_as(self.app, held, &p) } else { held };
         if crate::retouch_ui::wait::blocks(self.app, held) {
             return StepOutcome::Failed(tl!("Apply or reset the Remove strokes first").into());
+        }
+        if held == "history.selectSnapshot" && id == "history.deleteSnapshot" && self.app.ui.transform.is_some() {
+            return StepOutcome::Failed(tl!("Commit or cancel the transform first").into());
         }
         match pause_menu_item(self.app, &PlayRef::of(action), i + 1, id, &p) {
             Ok(Some(dialog)) => return self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),

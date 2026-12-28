@@ -28,9 +28,9 @@ pub const ITEMS: &[Option<&str>] = &[
 /// The command and params an item runs: with a snapshot selected in the panel, Delete removes
 /// that snapshot, as the panel's trash does (#5324), and the snapshot above it becomes current (#30344);
 /// otherwise it removes the current state.
-fn resolve(cmd: &str, snapshot: Option<u64>) -> (&str, Value) {
+fn resolve<'a>(app: &PhotocraftApp, cmd: &'a str, snapshot: Option<u64>) -> (&'a str, Value) {
     match snapshot {
-        Some(id) if cmd == "history.deleteState" => ("history.deleteSnapshot", json!({"snapshot": id, "selected": true})),
+        Some(id) if cmd == "history.deleteState" => ("history.deleteSnapshot", crate::panels::history::delete_snapshot_params(app, id, true)),
         _ => (cmd, json!({})),
     }
 }
@@ -63,7 +63,7 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         .iter()
         .flatten()
         .map(|&id| {
-            let (cmd, params) = resolve(id, snapshot);
+            let (cmd, params) = resolve(app, id, snapshot);
             (CommandRef::new(id), CommandState::new().enabled(command_state(app, cmd, &params)))
         })
         .collect()
@@ -99,7 +99,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
         return true;
     }
     let snapshot = crate::panels::selected_snapshot(app);
-    let (cmd, params) = resolve(&command.id, snapshot);
+    let (cmd, params) = resolve(app, &command.id, snapshot);
     // Waiting Remove strokes hold Delete of the selected snapshot, as its greyed item says (#30344); a crop frame holds it
     // in `app.run`.
     if crate::retouch_ui::wait::blocks(app, crate::panels::history::waits_as(app, cmd, &params)) {

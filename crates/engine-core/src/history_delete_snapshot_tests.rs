@@ -110,3 +110,24 @@ fn a_session_denied_the_restore_keeps_the_snapshot_and_the_document() {
     s.authorize = None;
     assert_eq!(snapshot_names(&s), ["Snapshot 1"], "a delete that restores nothing is not refused");
 }
+
+/// The restore is refused before the delete's admission commits anything: a floating selection still floats.
+#[test]
+fn a_denied_restore_leaves_a_floating_selection_floating() {
+    let (mut s, _, snap) = session();
+    s.edit("square", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 12, 12), &[0.5, 0.5, 0.5, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let before = states(&s);
+    s.authorize = Some(|id, _| if id == "history.selectSnapshot" { Err(crate::EngineError::Other("denied".into())) } else { Ok(()) });
+    assert!(s.execute("history.deleteSnapshot", json!({"snapshot": snap, "selected": true})).is_err());
+    s.authorize = None;
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+    assert_eq!(states(&s), before, "nothing was recorded");
+    assert_eq!(snapshot_names(&s).len(), 2);
+}

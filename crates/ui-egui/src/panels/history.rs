@@ -196,7 +196,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             }
             match selected {
                 // The snapshot above it becomes current (#30344).
-                Some(id) => ("history.deleteSnapshot", json!({"snapshot": id, "selected": true})),
+                Some(id) => ("history.deleteSnapshot", delete_snapshot_params(app, id, true)),
                 // While a Type Mask is typed the current state is the mask's: the trash waits for its commit or cancel.
                 None if past > 0 && held == 0 => ("history.deleteState", json!({})),
                 None => return,
@@ -207,7 +207,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
                 return;
             }
             match key {
-                HistoryKey::Snapshot(id) => ("history.deleteSnapshot", json!({"snapshot": id, "selected": selected == Some(id)})),
+                HistoryKey::Snapshot(id) => ("history.deleteSnapshot", delete_snapshot_params(app, id, selected == Some(id))),
                 HistoryKey::State(id) => {
                     let Some(row) = st.history.row_of(id) else { return };
                     ("history.deleteState", json!({"state": row}))
@@ -264,6 +264,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             }
         }
     }
+}
+
+/// The params of `history.deleteSnapshot` for snapshot `id`. `selected` goes in only when the delete returns the
+/// document to the snapshot above (`id` is the selected one and has a snapshot above it). A delete that only takes
+/// the snapshot off the list keeps the old form, so a step recorded from it still runs on an engine without the key.
+pub(crate) fn delete_snapshot_params(app: &PhotocraftApp, id: u64, selected: bool) -> serde_json::Value {
+    let above = app.session.active().is_some_and(|st| st.snapshots().iter().position(|snap| snap.id == id).is_some_and(|i| i > 0));
+    if selected && above { json!({"snapshot": id, "selected": true}) } else { json!({"snapshot": id}) }
 }
 
 /// The command whose waits `cmd` with `params` gets. Deleting the selected snapshot returns the document to the

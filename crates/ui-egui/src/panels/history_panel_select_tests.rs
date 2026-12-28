@@ -691,3 +691,27 @@ fn cached_history_rows_follow_the_language() {
     assert!(cached(&app, french).contains(&"Outil Déplacement basé sur le contenu".to_string()), "the English rows were reused");
     assert!(cached(&app, crate::i18n::Lang::EN).contains(&"Content-Aware Move Tool".to_string()));
 }
+
+/// A delete that only takes a snapshot off the list leaves the `selected` key out of its params, so a step
+/// recorded from it still runs on an engine without the key; one that returns the document sends it.
+#[test]
+fn the_panel_sends_selected_only_when_the_delete_returns_the_document() {
+    let mut app = with_snapshot();
+    let first = app.session.active().unwrap().snapshots()[0].id;
+    let id = last_snapshot(&app);
+    let deletes = |app: &PhotocraftApp| -> Vec<serde_json::Value> {
+        app.session.journal.iter().filter(|(cmd, _)| cmd == "history.deleteSnapshot").map(|(_, p)| p.clone()).collect()
+    };
+    apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(id)));
+    apply(&mut app, HistoryEvent::Delete(Some(HistoryKey::Snapshot(first))));
+    assert_eq!(deletes(&app), [json!({"snapshot": first})], "the unselected snapshot goes without the key");
+
+    apply(&mut app, HistoryEvent::Delete(None));
+    assert_eq!(deletes(&app).last(), Some(&json!({"snapshot": id})), "the topmost snapshot is only taken off the list");
+
+    let mut app = with_snapshot();
+    let id = last_snapshot(&app);
+    apply(&mut app, HistoryEvent::Select(HistoryKey::Snapshot(id)));
+    apply(&mut app, HistoryEvent::Delete(None));
+    assert_eq!(deletes(&app), [json!({"snapshot": id, "selected": true})]);
+}

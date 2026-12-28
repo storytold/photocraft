@@ -2141,6 +2141,11 @@ impl Session {
         // effect.
         if let Some(gate) = self.authorize {
             gate(id, &params)?;
+            // A delete that returns the document to the snapshot above is a restore too: it is refused before the
+            // delete's admission commits anything.
+            if let Some(restore) = crate::history_cmds::return_before_delete(self, id, &params) {
+                gate("history.selectSnapshot", &restore)?;
+            }
         }
         // Whether this request runs under automation's gate: its step, journaled now or when its
         // job is applied, marks the recording that owns it as automation's.
