@@ -78,7 +78,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
     let units = Env::of(ui).units();
     let codec = |index: usize| {
         let extent = if index == 0 || index == 2 { size.width } else { size.height };
-        NumberCodec::new(units.document_reader(UnitKind::Pixels, f64::from(extent), ppi, units.points_per_inch()), 3).at_least(0)
+        NumberCodec::new(units.document_reader(UnitKind::Pixels, f64::from(extent), ppi, units.points_per_inch()), 0)
     };
     let mut geometry: Option<([f64; 4], stroke::Change)> = None;
     let mut stroke_change = None;
