@@ -99,6 +99,14 @@ pub(crate) fn click_tool_cursor(tool: Tool, precise: bool) -> Option<Cursor> {
     }
 }
 
+/// Slice Select's own pointer (#26587): the solid arrow with the Slice tool's knife below right of it, the hotspot on
+/// the arrow's tip, over every slice and the pasteboard; with `plus` (Alt held over the selected slice) a "+" at the
+/// knife's lower right. The handles of the selected user slice keep their resize arrows.
+pub(crate) fn slice_select_cursor(plus: bool) -> Cursor {
+    let badge = plus.then_some(CursorBadge::Add);
+    Cursor::Painted(PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Slice), badge))
+}
+
 /// Object Selection's pointer (#12865): a crosshair centred on the hotspot with a small dotted
 /// rectangle at its lower right, the same with ⇧, ⌥ or ⇧⌥ held (the keys still add, subtract and
 /// intersect, but draw no + / − / ×). The options bar's own mode (`bar_badge`, #12853) keeps the
@@ -450,8 +458,8 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     }
     if tool == Tool::HistoryBrush {
         use photocraft_color::{ColorMode, SampleType};
-        use photocraft_engine::channel_cmds::{Target, read_target_surface, target_of};
-        use photocraft_engine::history_source::{checked_source, same_mode_and_depth};
+        use photocraft_engine::channel_cmds::{Target, target_of};
+        use photocraft_engine::history_source::{checked_source, read_source_target, same_mode_and_depth};
 
         let Some(state) = app.session.active() else { return false };
         if (state.doc.mode, state.doc.depth) != (ColorMode::Rgb, SampleType::U8) {
@@ -475,7 +483,7 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
         // any pixels. Overall source or format refusals keep their existing alerts.
         return matches!(
             checked_source(state, &params, "paint.historyBrush"),
-            Ok(Ok(source)) if same_mode_and_depth(state, &source) && read_target_surface(&source, state.active_layer, &params).is_err()
+            Ok(Ok(source)) if same_mode_and_depth(state, &source) && read_source_target(&state.doc, &source, state.active_layer, &params).is_err()
         );
     }
     // The Background Eraser refuses a layer mask (#18097), an adjustment layer's mask, an alpha
