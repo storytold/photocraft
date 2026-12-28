@@ -24,7 +24,7 @@ fn the_composite_filters_tone_on_every_ink_in_one_step() {
         s.start(id, json!({})).unwrap();
         let after = channels(&s);
         for plate in &after[..3] {
-            for row in plate.chunks_exact(32) {
+            for row in plate.as_chunks::<32>().0 {
                 for (x, &ink) in row.iter().enumerate() {
                     let black = id == SOLARIZE || x == 15 || x == 16;
                     assert_eq!(ink, if black { 1.0 } else { 0.0 }, "{id} at {x}");
