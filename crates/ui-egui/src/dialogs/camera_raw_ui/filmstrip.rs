@@ -13,6 +13,7 @@ use super::{
 };
 use craft::imaging::ui::raw_develop::{RawFilmItem, RawFilmMeta, RawLabel};
 use photocraft_engine::color_cmds::ColorExt;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 /// Long side of a filmstrip thumbnail, in pixels.
 const THUMB_SIDE: usize = 240;
@@ -29,10 +30,17 @@ pub struct HeldRaw {
     /// The default develop at thumbnail size (straight RGBA, width, height): an edit synced to the
     /// raw redraws its thumbnail from it.
     thumb_px: Option<std::sync::Arc<ThumbPixels>>,
-    /// The raw-stage preview of this raw's file, made when an edit synced to it first redraws its thumbnail (outer
-    /// `None`: not tried yet; inner `None`: the file did not decode). A queued raw holds no decode, and the sensor data
-    /// is not kept for this, only what the preview needs.
+    /// The raw-stage preview of this raw's file, read when an edit synced to it first redraws its thumbnail (outer
+    /// `None`: not read yet; inner `None`: the file changed since its import, can't be read or does not decode). A
+    /// queued raw holds no decode, and the sensor data is not kept for this, only what the preview needs.
     pub(super) thumb_stage: Option<Option<std::sync::Arc<photocraft_io::raw::RawStage>>>,
+    /// The thumbnail shows a synced edit without `thumb_stage`, which was not read yet: it is redrawn once it is.
+    thumb_due: bool,
+    /// The worker reading `thumb_stage`.
+    stage_read: Option<Receiver<Option<std::sync::Arc<photocraft_io::raw::RawStage>>>>,
+    /// The file at the raw's path when its import was queued here: `thumb_stage` is read only from that file, not from
+    /// one saved over it since.
+    pub(super) file: Option<photocraft_io::FileIdentity>,
     // PLAN: the framework tile takes a `SizedTexture`, which does not own its texture: the handle stays here so the texture lives as long as the raw is held.
     tex: Option<egui::TextureHandle>,
 }
@@ -48,7 +56,8 @@ impl HeldRaw {
     pub(super) fn new(app: &PhotocraftApp, raw: RawOpen) -> Self {
         let px = super::open::document_index(app, raw.document).and_then(|i| thumbnail_pixels(app, i));
         let thumb = px.as_ref().and_then(|t| thumb_image(app, raw.document, &t.px, t.w, t.h));
-        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), thumb_stage: None, tex: None }
+        let thumb_px = px.map(std::sync::Arc::new);
+        HeldRaw { raw, kept: None, thumb, thumb_px, thumb_stage: None, thumb_due: false, stage_read: None, file: None, tex: None }
     }
 }
 
@@ -239,6 +248,7 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
         let (px, w, h) = shrink(&developed, source.pw, source.ph);
         held.thumb = Some(image(&px, w, h, &source.display));
         held.tex = None;
+        held.thumb_due = false;
     }
 }
 
@@ -264,9 +274,9 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     };
     let document = held.raw.document;
     // Exposure and white balance act before the camera's tone curve in the preview and in Open: so in the thumbnail.
-    let thumb_px = held.thumb_px.clone();
-    let stage = if thumbnail { thumb_stage(app, index) } else { None };
-    let thumb = thumb_px.filter(|_| thumbnail).and_then(|base| synced_thumb(app, document, &base, stage, &settings));
+    // A raw never decoded shows the RGB develop until a worker has read its stage (`read_thumb_stages`).
+    let stage = held.thumb_stage.clone().or_else(|| held.raw.decoded.as_ref().map(|d| Some(std::sync::Arc::new(d.raw_stage()))));
+    let thumb = held.thumb_px.clone().filter(|_| thumbnail).and_then(|base| synced_thumb(app, document, &base, stage.clone().flatten(), &settings));
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
     held.raw.crop = crop;
@@ -275,22 +285,94 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     if let Some(demosaic) = demosaic {
         held.raw.demosaic = from_framework(demosaic);
     }
+    if thumbnail {
+        held.thumb_due = stage.is_none() && held.thumb_px.is_some();
+        held.thumb_stage = stage;
+    }
     if let Some(thumb) = thumb {
         held.thumb = Some(thumb);
         held.tex = None;
     }
 }
 
-/// The raw-stage preview of filmstrip raw `index`'s file: from its decode when it holds one, else from one made now
-/// (a raw that was never shown has none) and dropped again, so only the small stage stays on the raw.
-fn thumb_stage(app: &mut PhotocraftApp, index: usize) -> Option<std::sync::Arc<photocraft_io::raw::RawStage>> {
-    let held = app.raw_shelf.get_mut(index)?;
-    if held.thumb_stage.is_none() {
-        let mut raw = held.raw.clone();
-        super::open::attach_decode(&mut raw);
-        held.thumb_stage = Some(raw.decoded.as_ref().map(|d| std::sync::Arc::new(d.raw_stage())));
+/// Reads the raw stages the synced thumbnails wait for and redraws each thumbnail as its stage arrives. Reading one
+/// takes a read and a decode of the whole file, so the desktop app (background jobs on) does it on a worker, one raw at
+/// a time to hold one file's sensor data; elsewhere (tests, the web) one raw is read in each pass.
+pub(super) fn read_thumb_stages(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    for held in &mut app.raw_shelf {
+        let Some(read) = &held.stage_read else { continue };
+        match read.try_recv() {
+            Ok(stage) => held.thumb_stage = Some(stage),
+            Err(TryRecvError::Disconnected) => held.thumb_stage = Some(None),
+            Err(TryRecvError::Empty) => continue,
+        }
+        held.stage_read = None;
     }
-    held.thumb_stage.clone().flatten()
+    start_stage_read(app, ctx);
+    for index in 0..app.raw_shelf.len() {
+        let Some(held) = app.raw_shelf.get(index).filter(|held| held.thumb_due) else { continue };
+        let Some(stage) = held.thumb_stage.clone() else { continue };
+        // Without a stage the RGB develop it shows stays.
+        let thumb = match (stage, &held.thumb_px, &held.kept) {
+            (Some(stage), Some(base), Some((settings, _))) => synced_thumb(app, held.raw.document, base, Some(stage), settings),
+            _ => None,
+        };
+        let Some(held) = app.raw_shelf.get_mut(index) else { continue };
+        held.thumb_due = false;
+        if let Some(thumb) = thumb {
+            held.thumb = Some(thumb);
+            held.tex = None;
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Starts reading the next stage a thumbnail waits for, unless one is being read.
+fn start_stage_read(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if app.raw_shelf.iter().any(|held| held.stage_read.is_some()) {
+        return;
+    }
+    let background = app.background_jobs && cfg!(not(target_arch = "wasm32"));
+    let Some(held) = app.raw_shelf.iter_mut().find(|held| held.thumb_due && held.thumb_stage.is_none()) else { return };
+    let (bytes, path, file) = (held.raw.bytes.clone(), held.raw.path.clone(), held.file.clone());
+    let read = move || read_stage(bytes.as_deref().map(Vec::as_slice), path.as_deref(), file.as_ref());
+    if !background {
+        held.thumb_stage = Some(read());
+        // The next raw waiting is read in the next pass.
+        ctx.request_repaint();
+        return;
+    }
+    let (send, receive) = std::sync::mpsc::channel();
+    let repaint = ctx.clone();
+    let spawned = std::thread::Builder::new().name("camera-raw-thumb".into()).spawn(move || {
+        // The raw may have left the filmstrip meanwhile: nobody takes the stage then.
+        let _ = send.send(read());
+        repaint.request_repaint();
+    });
+    match spawned {
+        Ok(_) => held.stage_read = Some(receive),
+        Err(error) => {
+            log::warn!("{}: its thumbnail has no tone curve, no worker started: {error}", held.raw.name);
+            held.thumb_stage = Some(None);
+        }
+    }
+}
+
+/// The raw-stage preview of a raw opened from `bytes`, else from the file at `path` while it is still `file`. The decode
+/// (the open's kept one, else one made now) is dropped again, so only the small stage stays.
+fn read_stage(bytes: Option<&[u8]>, path: Option<&str>, file: Option<&photocraft_io::FileIdentity>) -> Option<std::sync::Arc<photocraft_io::raw::RawStage>> {
+    let bytes = match bytes {
+        Some(bytes) => std::borrow::Cow::Borrowed(bytes),
+        #[cfg(not(target_arch = "wasm32"))]
+        None => std::borrow::Cow::Owned(super::open::read_unchanged_raw_file(path?, file?)?),
+        #[cfg(target_arch = "wasm32")]
+        None => {
+            let _ = (path, file);
+            return None;
+        }
+    };
+    let decode = photocraft_io::raw::take_kept_decode(&bytes).or_else(|| photocraft_io::raw::RawDecode::new(&bytes).ok().map(std::sync::Arc::new))?;
+    Some(std::sync::Arc::new(decode.raw_stage()))
 }
 
 /// While Ignore is on, the sidecar settings tile `index` was loaded with, when it was loaded from one (its settings

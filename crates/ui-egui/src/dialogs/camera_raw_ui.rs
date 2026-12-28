@@ -772,6 +772,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // PLAN: raws opened after the workspace opened are not in its filmstrip: the workspace has no call to add a tile
     // (owner: dialogs-w17).
     if app.raw.as_ref().is_some_and(|s| s.target == Target::OpenRaw) {
+        filmstrip::read_thumb_stages(app, ctx);
         filmstrip::sync_pictures(app, ctx);
         save_images::sync_progress(app);
     }

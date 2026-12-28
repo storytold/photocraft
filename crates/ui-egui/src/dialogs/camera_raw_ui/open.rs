@@ -102,7 +102,8 @@ pub fn queue_open_dialog(
         initial_auto: None,
         original_from_sidecar: false,
     };
-    let held = super::filmstrip::HeldRaw::new(app, raw);
+    let mut held = super::filmstrip::HeldRaw::new(app, raw);
+    held.file = path.and_then(|path| photocraft_io::FileIdentity::of_path(std::path::Path::new(path)).ok());
     app.raw_shelf.push(held);
     Ok(())
 }
@@ -161,7 +162,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
 
 /// Gives `raw` the decode (the open's kept one, else one made now) the dialog's preview curve and Open's re-develop
 /// share, so the file is decoded once. A raw that already holds its decode, or whose file is gone, is left as it is.
-pub(super) fn attach_decode(raw: &mut RawOpen) {
+fn attach_decode(raw: &mut RawOpen) {
     if raw.decoded.is_some() {
         return;
     }
@@ -669,6 +670,18 @@ fn read_raw_file(path: &str) -> std::io::Result<Vec<u8>> {
         return Err(Error::new(ErrorKind::InvalidData, "file is too large"));
     }
     Ok(bytes)
+}
+
+/// [`read_raw_file`], only while the file at `path` is still `file`. It is checked before the path is opened, so a pipe
+/// put there since is never opened, and again after the read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn read_unchanged_raw_file(path: &str, file: &photocraft_io::FileIdentity) -> Option<Vec<u8>> {
+    let unchanged = || photocraft_io::FileIdentity::of_path(std::path::Path::new(path)).is_ok_and(|now| now == *file);
+    if !unchanged() {
+        return None;
+    }
+    let bytes = read_raw_file(path).ok()?;
+    unchanged().then_some(bytes)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
