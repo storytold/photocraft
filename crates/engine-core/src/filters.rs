@@ -479,6 +479,10 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     let refused = refused || s.lab_refuses_difference_clouds(id, &params);
     // Sharpen Edges, Reduce Noise and Despeckle on the RGB pixels of a 32-bit document likewise.
     let refused = refused || s.rgb_32_bit_refuses_filter(id, &params);
+    // Find Edges and Solarize likewise (#30263).
+    let refused = refused || s.stylize_32_bit_refuses_filter(id, &params);
+    // And the filters of the mode and depth table, such as Tiles on the RGB pixels of a 16-bit or 32-bit document (#32177).
+    let refused = refused || s.mode_refuses_filter(id, &params);
     let command = if rasterize && !lists && !refused { rasterize_command(s, &params) } else { None };
     // Whether the filter can run on the target layer as it is: the precondition is checked on the
     // layer the call names, not the active one, as the filter itself resolves it.
