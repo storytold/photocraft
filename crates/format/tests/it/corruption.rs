@@ -39,6 +39,42 @@ fn older_bundles_without_text_metadata_still_load() {
 }
 
 #[test]
+fn older_selected_areas_channels_keep_the_selection_they_loaded() {
+    // #17641: a Selected Areas alpha used to store selection strength; it now stores the gray it shows.
+    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    // An empty one too: its conversion must not allocate the canvas.
+    let mut empty = photocraft_doc::AlphaChannel::new("Empty", photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8));
+    empty.indicates = photocraft_doc::ColorIndicates::SelectedAreas;
+    doc.channels.push(empty);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let old = rebuild(&bytes, |name, data| {
+        if name != "manifest.json" {
+            return Some(data);
+        }
+        let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        for ch in manifest["document"]["channels"].as_array_mut().unwrap() {
+            assert!(ch.as_object_mut().unwrap().remove("shown_gray").is_some(), "saved channels carry the marker");
+        }
+        Some(serde_json::to_vec(&manifest).unwrap())
+    });
+    let loaded = load_from_bytes(&old).unwrap();
+    let area = doc.bounds();
+    assert!(doc.channels.iter().any(|c| c.indicates == photocraft_doc::ColorIndicates::SelectedAreas && c.spot.is_none()));
+    for (was, now) in doc.channels.iter().zip(&loaded.channels) {
+        let (before, after) = (was.surface.read_region(area), now.surface.read_region(area));
+        if was.indicates == photocraft_doc::ColorIndicates::SelectedAreas && was.spot.is_none() {
+            assert!(before.iter().zip(&after).all(|(b, a)| (a + b - 1.0).abs() <= 0.5 / 255.0), "{}: the old strength becomes the shown gray", was.name);
+        } else {
+            assert_eq!(before, after, "{}: unchanged", was.name);
+        }
+    }
+    assert_eq!(loaded.quick_mask, doc.quick_mask, "the Quick Mask keeps storing selection strength");
+    let empty = loaded.channels.last().unwrap();
+    assert_eq!(empty.surface.tile_count(), 0, "the empty channel stays unallocated");
+    assert_eq!(empty.surface.sample_channel(0, 0, 0), 1.0, "and reads white, nothing selected");
+}
+
+#[test]
 fn truncation_never_panics_and_fails() {
     let b = sample();
     let step = (b.len() / 200).max(1);
@@ -160,6 +196,66 @@ fn too_new_version_rejected() {
     assert!(matches!(load_from_bytes(&b), Err(FormatError::TooNew { found: 999, .. })));
 }
 
+// In-tree-generated manifest mutations; no third-party files or user documents.
+#[test]
+fn newer_format_keeps_the_reported_prerelease_identity() {
+    let writer = "photocraft-format 0.23.1-nightly.20261121.17.1.g0123456789ab";
+    let bytes = rebuild(&sample(), |name, original| {
+        Some(if name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            manifest["format_version"] = 999.into();
+            manifest["generator"] = writer.into();
+            serde_json::to_vec(&manifest).unwrap()
+        } else {
+            original
+        })
+    });
+    let error = load_from_bytes(&bytes).unwrap_err();
+    match &error {
+        FormatError::TooNew { found, supported, generator } => {
+            assert!(found > supported);
+            assert_eq!(generator.as_deref(), Some(writer));
+        }
+        other => panic!("expected newer-format refusal, got {other}"),
+    }
+    assert!(error.to_string().contains(writer), "the person must be able to identify the reported build");
+}
+
+#[test]
+fn hostile_writer_text_cannot_expand_or_inject_lines_into_newer_file_diagnostics() {
+    let writer = format!("reported nightly\n\r\t\u{202e}{}", "x".repeat(100_000));
+    let bytes = rebuild(&sample(), |name, original| {
+        Some(if name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            manifest["format_version"] = 999.into();
+            manifest["generator"] = writer.clone().into();
+            serde_json::to_vec(&manifest).unwrap()
+        } else {
+            original
+        })
+    });
+    let error = load_from_bytes(&bytes).unwrap_err();
+    assert!(matches!(&error, FormatError::TooNew { generator: Some(value), .. } if value.len() < writer.len() / 10));
+    let display = error.to_string();
+    assert!(display.len() < writer.len() / 10 && format!("{error:?}").len() < writer.len() / 10);
+    assert!(!display.contains(['\n', '\r', '\t', '\u{202e}']), "reported metadata must not inject lines or directional controls");
+}
+
+#[test]
+fn same_format_damage_is_not_reclassified_from_its_prerelease_generator() {
+    let bytes = rebuild(&sample(), |name, original| {
+        Some(if name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            manifest["generator"] = "photocraft-format 99.0.0-nightly.20990101.1.1.g0123456789ab".into();
+            manifest["document"] = false.into();
+            serde_json::to_vec(&manifest).unwrap()
+        } else {
+            original
+        })
+    });
+    assert!(!matches!(load_from_bytes(&bytes).unwrap_err(), FormatError::TooNew { .. }), "only format compatibility, not a writer label, decides TooNew");
+}
+
 #[test]
 fn invalid_hash_strings_rejected() {
     let b = rebuild(&sample(), |n, d| {
@@ -223,12 +319,22 @@ fn many_references_to_one_tile_load_within_the_budget() {
 
 #[test]
 fn directory_bundle_resave_repairs_tampered_objects() {
-    let doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    // Keep two distinct objects of each kind, so a repair leaves healthy objects alone.
+    let mut doc = photocraft_doc::Document::new("Recovery", photocraft_doc::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.icc_profile = Some(blob(1, 500));
+    let mut layer = photocraft_doc::Layer::raster("Paint", doc.pixel_format());
+    let pixels = layer.surface_mut().unwrap();
+    pixels.write_pixel(2, 3, &[1.0, 0.0, 0.0, 1.0]);
+    pixels.write_pixel(-1, 3, &[0.0, 1.0, 0.0, 1.0]);
+    layer.psd_blocks.push((*b"lnsr", blob(2, 4)));
+    doc.layers.push(layer);
+
     let dir = temp_dir("tamper");
     let mut writer = PcraftWriter::new();
-    writer.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+    let saved = writer.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
+    assert_eq!((saved.tiles_written, saved.blobs_written), (2, 2));
 
-    for object_dir in ["tiles", "blobs"] {
+    for (object_dir, expected_writes) in [("tiles", (1, 0)), ("blobs", (0, 1))] {
         let object = std::fs::read_dir(dir.join(object_dir)).unwrap().next().unwrap().unwrap().path();
         let original = std::fs::read(&object).unwrap();
         let mut decoder = ruzstd::decoding::StreamingDecoder::new(&original[..]).unwrap();
@@ -246,11 +352,7 @@ fn directory_bundle_resave_repairs_tampered_objects() {
             assert!(load_path(&dir).is_err());
 
             let stats = writer.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-            if object_dir == "tiles" {
-                assert_eq!(stats.tiles_written, 1);
-            } else {
-                assert_eq!(stats.blobs_written, 1);
-            }
+            assert_eq!((stats.tiles_written, stats.blobs_written), expected_writes, "repair in {object_dir}");
             assert_eq!(load_path(&dir).unwrap(), doc);
         }
     }

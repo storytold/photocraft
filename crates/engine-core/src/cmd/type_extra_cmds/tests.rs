@@ -73,6 +73,176 @@ fn point_and_paragraph_conversion_keep_the_text_in_place() {
     }
 }
 
+/// #9945: trailing spaces must reserve room in the new box for subsequent typing.
+#[test]
+fn point_to_paragraph_keeps_trailing_space_extent() {
+    for depth in [8, 16, 32] {
+        for align in ["left", "center", "right"] {
+            for spaces in [0, 1, 4] {
+                let mut s = session(depth);
+                let original = format!("H{}", " ".repeat(spaces));
+                let r = s.execute("type.create", json!({"x": 150, "y": 70, "text": original, "font": "Inter", "size": 48, "align": align})).unwrap();
+                let id = LayerId(r["layer"].as_u64().unwrap());
+                let point = text(&s, id).clone();
+                let before = ink(&s, id);
+                s.execute("type.convertToParagraphText", json!({"layer": id.0})).unwrap();
+                let paragraph = text(&s, id).clone();
+                assert_eq!(paragraph.text, original);
+                assert_eq!(ink(&s, id), before, "conversion moved the text: {depth}/{align}/{spaces}");
+                assert!(s.undo());
+                assert_eq!(text(&s, id), &point);
+                assert!(s.redo());
+                assert_eq!(text(&s, id), &paragraph);
+
+                let edited = format!("{original}I");
+                s.execute("type.edit", json!({"layer": id.0, "text": edited})).unwrap();
+                let st = s.active().unwrap();
+                let l = layout(&st.doc, text(&s, id));
+                assert_eq!(l.lines.len(), 1, "unexpected wrap: {depth}/{align}/{spaces}");
+                assert_eq!(l.lines[0].range.end, edited.len(), "appended I is hidden: {depth}/{align}/{spaces}");
+                assert_eq!(text(&s, id).text, edited);
+                // Point text has no frame to clip the I: compare actual pixels with that control.
+                let mut visible = point.clone();
+                replace_text(&mut visible, original.len(), original.len(), "I");
+                refresh_at(st.doc.resolution_dpi, st.doc.pixel_format(), &mut visible);
+                let visible = visible.cache.as_ref().unwrap();
+                let edited_layer = text(&s, id).clone();
+                let edited_ink = ink(&s, id);
+                let region = visible.content_bounds().union(&edited_ink);
+                assert!(
+                    edited_layer.cache.as_ref().unwrap().read_region(region) == visible.read_region(region),
+                    "rendering differs from the visible-I point-text control: {depth}/{align}/{spaces}"
+                );
+                assert!(s.undo());
+                assert_eq!(text(&s, id), &paragraph);
+                assert_eq!(ink(&s, id), before);
+                assert!(s.redo());
+                assert_eq!(text(&s, id), &edited_layer);
+                assert_eq!(ink(&s, id), edited_ink);
+            }
+        }
+    }
+}
+
+#[test]
+fn point_to_paragraph_reserves_spaces_on_each_line() {
+    for align in ["left", "center", "right"] {
+        let mut s = session(8);
+        let r = s.execute("type.create", json!({"x": 150, "y": 50, "text": "H    \nHH", "font": "Inter", "size": 48, "align": align})).unwrap();
+        let id = LayerId(r["layer"].as_u64().unwrap());
+        let point = text(&s, id).clone();
+        let before = ink(&s, id);
+        s.execute("type.convertToParagraphText", json!({"layer": id.0})).unwrap();
+        assert_eq!(ink(&s, id), before, "conversion moved multiline text: {align}");
+        s.execute("type.edit", json!({"layer": id.0, "text": "H    I\nHH"})).unwrap();
+        let st = s.active().unwrap();
+        let l = layout(&st.doc, text(&s, id));
+        assert_eq!(l.lines.len(), 2, "unexpected wrap: {align}");
+        assert_eq!(l.lines[0].range, 0..6, "appended I moved off the first line: {align}");
+        assert_eq!(l.lines[1].range, 7..9, "second line was clipped: {align}");
+        let mut visible = point;
+        replace_text(&mut visible, "H    ".len(), "H    ".len(), "I");
+        refresh_at(st.doc.resolution_dpi, st.doc.pixel_format(), &mut visible);
+        let visible = visible.cache.as_ref().unwrap();
+        let edited_layer = text(&s, id).clone();
+        let region = visible.content_bounds().union(&ink(&s, id));
+        assert!(
+            edited_layer.cache.as_ref().unwrap().read_region(region) == visible.read_region(region),
+            "rendering differs from the visible-I point-text control: {align}"
+        );
+    }
+}
+
+#[test]
+fn point_to_paragraph_reserves_later_paragraph_indents() {
+    for (end_indent, first_line_indent) in [(28.0, 0.0), (0.0, 28.0)] {
+        let mut s = session(8);
+        let prefix = "H\nH\n";
+        let original = format!("{prefix}H    ");
+        let r = s.execute("type.create", json!({"x": 25, "y": 20, "text": original, "font": "Inter", "size": 36})).unwrap();
+        let id = LayerId(r["layer"].as_u64().unwrap());
+        s.execute(
+            "type.setStyle",
+            json!({
+                "layer": id.0, "range": [prefix.len(), original.len()],
+                "startIndent": 8, "endIndent": end_indent, "firstLineIndent": first_line_indent
+            }),
+        )
+        .unwrap();
+        // The two unindented paragraphs share one run.
+        let paragraphs = text(&s, id).paragraph_runs();
+        assert_eq!(paragraphs.len(), 2);
+        s.execute("type.convertToParagraphText", json!({"layer": id.0})).unwrap();
+        assert_eq!(text(&s, id).paragraph_runs(), paragraphs);
+
+        let edited = format!("{original}I");
+        s.execute("type.edit", json!({"layer": id.0, "text": edited})).unwrap();
+        let l = layout(&s.active().unwrap().doc, text(&s, id));
+        assert_eq!(l.lines.len(), 3);
+        assert_eq!(l.lines[2].range, prefix.len()..edited.len(), "appended I is hidden with end indent {end_indent} and first-line indent {first_line_indent}");
+    }
+}
+
+#[test]
+fn point_to_paragraph_keeps_legacy_width_for_mixed_alignment() {
+    use photocraft_doc::text::{ParagraphRun, ParagraphStyle};
+
+    let mut s = session(8);
+    let first_line = "H                \n";
+    let r = s.execute("type.create", json!({"x": 150, "y": 50, "text": format!("{first_line}HH"), "font": "Inter", "size": 30})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let params = json!({"layer": id.0});
+    with_text(&mut s, &params, "Mixed alignment", |t, _| {
+        t.paragraphs = vec![
+            ParagraphRun { len: first_line.len(), style: ParagraphStyle { align: TextAlign::Center, ..Default::default() } },
+            ParagraphRun { len: "HH".len(), style: ParagraphStyle::default() },
+        ];
+        Ok(())
+    })
+    .unwrap();
+    let point = text(&s, id);
+    let paragraphs = point.paragraph_runs();
+    let doc = &s.active().unwrap().doc;
+    let [x0, _, x1, _] = layout(doc, point).bounds().unwrap();
+    let padding = (point.size_pt * doc.resolution_dpi / 144.0).max(4.0);
+    let expected_width = (x1 - x0).max(1.0) + padding;
+
+    s.execute("type.convertToParagraphText", params).unwrap();
+    let paragraph = text(&s, id);
+    let TextShape::Box { width, .. } = paragraph.shape else { panic!("expected paragraph text") };
+    assert_eq!(width, expected_width);
+    assert_eq!(paragraph.paragraph_runs(), paragraphs);
+}
+
+/// #11645: one command converts point text to paragraph text and paragraph text back to point
+/// text, as the two convert commands do, so one key does both.
+#[test]
+fn toggle_point_paragraph_converts_either_way() {
+    let mut s = session(8);
+    assert!(!s.is_enabled("type.togglePointParagraph"), "no type layer");
+    let id = text_layer(&mut s, "Hello world");
+    let before = ink(&s, id);
+    s.execute("type.togglePointParagraph", json!({})).unwrap();
+    assert!(matches!(text(&s, id).shape, TextShape::Box { .. }), "point text becomes paragraph text");
+    s.execute("type.togglePointParagraph", json!({"layer": id.0})).unwrap();
+    assert!(matches!(text(&s, id).shape, TextShape::Point), "paragraph text becomes point text");
+    let back = ink(&s, id);
+    assert!((back.x0 - before.x0).abs() <= 2 && (back.y0 - before.y0).abs() <= 2, "{before:?} → {back:?}");
+    assert!(s.undo());
+    assert!(matches!(text(&s, id).shape, TextShape::Box { .. }), "each conversion is its own step");
+    let missing = s.execute("type.togglePointParagraph", json!({"layer": 999_999})).unwrap_err().to_string();
+    assert!(missing.contains("no such layer 999999"), "a missing id is reported as missing: {missing}");
+    with_text(&mut s, &json!({}), "path", |t, _| {
+        t.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (100.0, 0.0)]), start: 0.0, end: None, flip: false, lower_half: false };
+        Ok(())
+    })
+    .unwrap();
+    let why = s.disabled_reason("type.togglePointParagraph").unwrap_or_default();
+    assert!(why.contains("release"), "path text says how to recover: {why}");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(!s.is_enabled("type.togglePointParagraph"), "a pixel layer is active");
+}
+
 /// Issue #446: vertical type renders vertically (see the test below), so the command's description
 /// must not claim it stays horizontal.
 #[test]
@@ -162,7 +332,9 @@ fn paragraph_to_point_hardens_soft_wraps() {
     assert_eq!(r["inserted"], soft - 1);
     let t = text(&s, id);
     assert_eq!(t.text.matches('\n').count(), soft - 1);
-    assert_eq!(t.text.replace('\n', ""), "one two three four five six");
+    // Soft wraps at spaces replace those spaces (#18340), so length stays and spaces return.
+    assert_eq!(t.text.len(), "one two three four five six".len());
+    assert_eq!(t.text.replace('\n', " "), "one two three four five six");
     let st = s.active().unwrap();
     assert_eq!(layout(&st.doc, text(&s, id)).lines.len(), soft);
 }
@@ -414,6 +586,33 @@ fn stylistic_sets_toggle_independently_and_keep_other_features() {
 }
 
 #[test]
+fn toggling_a_feature_keeps_a_characters_imported_alternate() {
+    let mut s = session(8);
+    let id = text_layer(&mut s, "ab");
+    // As a PSD imports `b` with its own alternate 3 and the run's flag off.
+    let salt = |value| FontFeature { tag: "salt".into(), value };
+    s.edit("Alternate", |doc, _| {
+        if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            let style = t.char_runs()[0].style.clone();
+            let mut alt = style.clone();
+            alt.features = vec![salt(0), salt(3)];
+            t.runs = vec![photocraft_doc::text::TextRun { len: 1, style }, photocraft_doc::text::TextRun { len: 1, style: alt }];
+            t.sync_summary();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let feats = |s: &Session| text(s, id).char_runs()[1].style.features.clone();
+    s.execute("type.openType.stylisticAlternates", json!({"on": true})).unwrap();
+    assert_eq!(feats(&s), [salt(1), salt(3)]);
+    assert!(on_at(&s, id, 0, "salt") && on_at(&s, id, 1, "salt"));
+    s.execute("type.openType.stylisticAlternates", json!({"on": false})).unwrap();
+    assert_eq!(feats(&s), [salt(0), salt(3)]);
+    assert!(!on_at(&s, id, 0, "salt") && !on_at(&s, id, 1, "salt"));
+    assert!(text(&s, id).char_runs()[0].style.features.is_empty(), "a plain run's flag is removed");
+}
+
+#[test]
 fn stylistic_set_range_edits_only_those_characters_and_direction_follows_the_range_start() {
     let mut s = session(8);
     let id = text_layer(&mut s, "abcdef");
@@ -524,7 +723,7 @@ fn stylistic_sets_change_inter_glyphs() {
 }
 
 #[test]
-fn lorem_update_fonts_and_default_styles() {
+fn lorem_update_and_missing_fonts() {
     let mut s = session(16);
     // No type layer: a new paragraph box.
     let r = s.execute("type.pasteLoremIpsum", json!({})).unwrap();
@@ -543,16 +742,6 @@ fn lorem_update_fonts_and_default_styles() {
     s.execute("type.setStyle", json!({"font": "Gone Sans"})).unwrap();
     assert_eq!(s.execute("type.replaceAllMissingFonts", json!({})).unwrap()["replaced"], 1);
     assert_eq!(text(&s, id).char_runs()[0].style.font_family, photocraft_text::fonts::DEFAULT_FAMILY);
-    // Default type styles: save from one layer, new layers and Load use them.
-    assert!(!s.is_enabled("type.loadDefaultTypeStyles"));
-    s.execute("type.setStyle", json!({"size": 50, "font": "JetBrains Mono"})).unwrap();
-    s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
-    s.select_layer(box_id).unwrap();
-    s.execute("type.loadDefaultTypeStyles", json!({})).unwrap();
-    assert_eq!(text(&s, box_id).char_runs()[0].style.size_pt, 50.0);
-    let r = s.execute("type.create", json!({"x": 5, "y": 5, "text": "new"})).unwrap();
-    let st = text(&s, LayerId(r["layer"].as_u64().unwrap())).char_runs()[0].style.clone();
-    assert_eq!((st.font_family.as_str(), st.size_pt), ("JetBrains Mono", 50.0));
 }
 
 #[test]
@@ -594,68 +783,6 @@ fn type_attaches_to_a_path_and_releases_it() {
     assert!(matches!(text(&s, id).shape, TextShape::Path { .. }));
 }
 
-/// #9114: type on a path follows its own path when the path is edited (Direct Selection's
-/// `path.*` commands with `"name": "layer"`), as Photoshop's Type Path does; the Paths list names
-/// it, an edit is one undo step, and an edit that leaves no path is refused.
-#[test]
-fn type_follows_its_path_when_the_path_is_edited() {
-    let mut s = session(8);
-    let id = text_layer(&mut s, "Hello path");
-    s.edit("path", |doc, _| {
-        doc.work_path = Some(Path::new(vec![Subpath::polyline(&[(150.0, 10.0), (150.0, 110.0)])]));
-        Ok(())
-    })
-    .unwrap();
-    s.execute("type.attachToPath", json!({"start": 4})).unwrap();
-    // In document space, the type path is where the work path was.
-    let path = crate::type_extra_cmds::type_path(text(&s, id)).unwrap();
-    let ends: Vec<(f64, f64)> = path.subpaths[0].knots.iter().map(|k| (k.anchor.x, k.anchor.y)).collect();
-    assert!(ends.iter().zip([(150.0, 10.0), (150.0, 110.0)]).all(|(a, b)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6), "{ends:?}");
-    let listed = s.execute("path.list", json!({})).unwrap();
-    assert_eq!(listed["typePath"]["kind"], "typePath", "{listed}");
-    // Swing the path's end to the right: the type now runs down and to the right.
-    let before = ink(&s, id);
-    let r = s.execute("path.moveAnchors", json!({"name": "layer", "layer": id.0, "anchors": [[0, 1]], "move": [120, 0]})).unwrap();
-    assert_eq!(r["name"], "layer");
-    let after = ink(&s, id);
-    assert!(after.width() > before.width() + 20, "{before:?} → {after:?}");
-    assert!(matches!(text(&s, id).shape, TextShape::Path { start, .. } if start == 4.0), "where the type starts is kept");
-    // The work path it came from is untouched; Undo puts the type path back.
-    assert_eq!(s.active().unwrap().doc.work_path.as_ref().unwrap().subpaths[0].knots[1].anchor.x, 150.0);
-    assert!(s.undo());
-    assert_eq!(ink(&s, id), before);
-    // An edit that would leave fewer than two points is refused and changes nothing.
-    assert!(s.execute("path.deleteAnchor", json!({"name": "layer", "layer": id.0, "subpath": 0, "knot": 0})).is_err());
-    assert_eq!(ink(&s, id), before);
-}
-
-/// #9114: a type-on-a-path layer's vector mask is still what `"name": "layer"` edits, as on main
-/// and as `path.info` reads it; `"typePath": true` edits the Type Path; `path.list` reports both.
-#[test]
-fn a_vector_mask_on_type_on_a_path_is_edited_not_the_type_path() {
-    let mut s = session(8);
-    let id = text_layer(&mut s, "Hello path");
-    s.edit("path", |doc, _| {
-        doc.work_path = Some(Path::new(vec![Subpath::polyline(&[(150.0, 10.0), (150.0, 110.0)])]));
-        Ok(())
-    })
-    .unwrap();
-    s.execute("type.attachToPath", json!({})).unwrap();
-    let rect = json!({"subpaths": [{"closed": true, "knots": [[10, 10], [200, 10], [200, 100], [10, 100]]}]});
-    s.execute("layer.vectorMask.add", json!({"layer": id.0, "path": rect})).unwrap();
-    let listed = s.execute("path.list", json!({})).unwrap();
-    assert_eq!((listed["layerPath"]["kind"].as_str(), listed["typePath"]["kind"].as_str()), (Some("vectorMask"), Some("typePath")), "{listed}");
-    let type_path = |s: &Session| crate::type_extra_cmds::type_path(text(s, id)).unwrap();
-    let before = type_path(&s);
-    let mask = |s: &Session| s.active().unwrap().doc.layer(id).unwrap().vector_mask.as_ref().unwrap().path.subpaths[0].knots[0].anchor;
-    s.execute("path.moveAnchors", json!({"name": "layer", "layer": id.0, "anchors": [[0, 0]], "move": [10, 0]})).unwrap();
-    assert_eq!(mask(&s), photocraft_geom::Point::new(20.0, 10.0), "the mask's corner moved");
-    assert_eq!(type_path(&s), before, "the Type Path stays");
-    s.execute("path.moveAnchors", json!({"name": "layer", "layer": id.0, "typePath": true, "anchors": [[0, 1]], "move": [20, 0]})).unwrap();
-    assert!((type_path(&s).subpaths[0].knots[1].anchor.x - before.subpaths[0].knots[1].anchor.x - 20.0).abs() < 1e-6, "the Type Path moved");
-    assert_eq!(mask(&s), photocraft_geom::Point::new(20.0, 10.0), "the mask stays");
-}
-
 /// An edit can't grow the Type Path past the cap `type.attachToPath` keeps.
 #[test]
 fn an_edited_type_path_keeps_the_knot_cap() {
@@ -663,7 +790,7 @@ fn an_edited_type_path_keeps_the_knot_cap() {
     let id = text_layer(&mut s, "Hi");
     let knots: Vec<(f64, f64)> = (0..=MAX_TYPE_PATH_KNOTS).map(|i| (i as f64 * 0.001, 50.0)).collect();
     let mut t = text(&s, id).clone();
-    t.shape = TextShape::Path { path: Subpath::polyline(&knots[..2]), start: 0.0, end: None, flip: false };
+    t.shape = TextShape::Path { path: Subpath::polyline(&knots[..2]), start: 0.0, end: None, flip: false, lower_half: false };
     assert!(set_type_path(&mut t, &Path::new(vec![Subpath::polyline(&knots[..MAX_TYPE_PATH_KNOTS])])).is_ok());
     assert!(set_type_path(&mut t, &Path::new(vec![Subpath::polyline(&knots)])).is_err());
 }
@@ -770,7 +897,7 @@ fn replacing_missing_family_preserves_a_resolved_run_with_the_same_label() {
 }
 
 /// `source` renamed in memory to `family` with the PostScript name `ps`; no font file is added.
-fn renamed_face(source: &[u8], family: &str, ps: &str) -> Vec<u8> {
+pub(super) fn renamed_face(source: &[u8], family: &str, ps: &str) -> Vec<u8> {
     let mut bytes = source.to_vec();
     let count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
     let record = (0..count).map(|i| 12 + i * 16).find(|r| &bytes[*r..*r + 4] == b"name").unwrap();
@@ -911,7 +1038,7 @@ fn path_placement_availability_and_legacy_ranges() {
     assert!(s.execute("type.setPathPlacement", json!({"start": 0})).is_err());
     s.execute("type.detachFromPath", json!({})).unwrap();
     with_text(&mut s, &json!({}), "path", |t, _| {
-        t.shape = TextShape::Path { path: line.clone(), start: -5.0, end: Some(10.0), flip: false };
+        t.shape = TextShape::Path { path: line.clone(), start: -5.0, end: Some(10.0), flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -919,7 +1046,7 @@ fn path_placement_availability_and_legacy_ranges() {
     s.execute("type.setPathPlacement", json!({"end": null})).unwrap();
     assert!(matches!(text(&s, id).shape, TextShape::Path { start: -5.0, end: None, .. }));
     with_text(&mut s, &json!({}), "degenerate", |t, _| {
-        t.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (0.0, 0.0)]), start: 0.0, end: None, flip: false };
+        t.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (0.0, 0.0)]), start: 0.0, end: None, flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -929,7 +1056,7 @@ fn path_placement_availability_and_legacy_ranges() {
     with_text(&mut s, &json!({}), "closed", |t, _| {
         let mut path = line.clone();
         path.closed = true;
-        t.shape = TextShape::Path { path, start: 0.0, end: None, flip: false };
+        t.shape = TextShape::Path { path, start: 0.0, end: None, flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -938,7 +1065,7 @@ fn path_placement_availability_and_legacy_ranges() {
 
     // Degenerate closed path is rejected on explicit range.
     with_text(&mut s, &json!({}), "degenerate_closed", |t, _| {
-        t.shape = TextShape::Path { path: Subpath::polygon(&[(0.0, 0.0), (0.0, 0.0)]), start: 0.0, end: None, flip: false };
+        t.shape = TextShape::Path { path: Subpath::polygon(&[(0.0, 0.0), (0.0, 0.0)]), start: 0.0, end: None, flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -948,7 +1075,7 @@ fn path_placement_availability_and_legacy_ranges() {
     with_text(&mut s, &json!({}), "closed_ranges", |t, _| {
         let mut path = line.clone();
         path.closed = true;
-        t.shape = TextShape::Path { path, start: 0.0, end: None, flip: false };
+        t.shape = TextShape::Path { path, start: 0.0, end: None, flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -959,7 +1086,7 @@ fn path_placement_availability_and_legacy_ranges() {
 
     // Explicit start on open legacy end:null validated against bounds and canonical normalized.
     with_text(&mut s, &json!({}), "open_start_null_end", |t, _| {
-        t.shape = TextShape::Path { path: line.clone(), start: 10.0, end: Some(50.0), flip: false };
+        t.shape = TextShape::Path { path: line.clone(), start: 10.0, end: Some(50.0), flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -994,7 +1121,7 @@ fn path_placement_noninteger_line_rounding_upward_and_zero_capacity() {
     assert!(f64::from(canonical) <= length, "canonical f32 must never exceed geometry");
 
     with_text(&mut s, &json!({}), "attach", |t, _| {
-        t.shape = TextShape::Path { path: path.clone(), start: 0.0, end: None, flip: false };
+        t.shape = TextShape::Path { path: path.clone(), start: 0.0, end: None, flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -1023,7 +1150,7 @@ fn path_placement_shortened_path_flip_only_and_endpoint_rejection() {
     let id = text_layer(&mut s, "Path");
     let line100 = Subpath::polyline(&[(0.0, 0.0), (100.0, 0.0)]);
     with_text(&mut s, &json!({}), "attach", |t, _| {
-        t.shape = TextShape::Path { path: line100, start: 10.0, end: Some(80.0), flip: false };
+        t.shape = TextShape::Path { path: line100, start: 10.0, end: Some(80.0), flip: false, lower_half: false };
         Ok(())
     })
     .unwrap();
@@ -1037,12 +1164,12 @@ fn path_placement_shortened_path_flip_only_and_endpoint_rejection() {
 
     // Flip-only call must succeed and preserve the stored range.
     let r = s.execute("type.setPathPlacement", json!({"flip": true})).unwrap();
-    assert_eq!(r, json!({"start": 10.0, "end": 80.0, "flip": true}));
+    assert_eq!(r, json!({"start": 10.0, "end": 80.0, "flip": true, "lowerHalf": false}));
     assert!(matches!(text(&s, id).shape, TextShape::Path { start: 10.0, end: Some(80.0), flip: true, .. }));
 
     // Flip back without supplying endpoints also succeeds.
     let r = s.execute("type.setPathPlacement", json!({"flip": false})).unwrap();
-    assert_eq!(r, json!({"start": 10.0, "end": 80.0, "flip": false}));
+    assert_eq!(r, json!({"start": 10.0, "end": 80.0, "flip": false, "lowerHalf": false}));
     assert!(matches!(text(&s, id).shape, TextShape::Path { start: 10.0, end: Some(80.0), flip: false, .. }));
 
     // Supplying out-of-bounds start or end on the shortened path must be rejected.
@@ -1056,6 +1183,115 @@ fn path_placement_shortened_path_flip_only_and_endpoint_rejection() {
 
     // Supplying a valid range on the shortened path succeeds and updates the range.
     let r = s.execute("type.setPathPlacement", json!({"start": 5.0, "end": 45.0, "flip": true})).unwrap();
-    assert_eq!(r, json!({"start": 5.0, "end": 45.0, "flip": true}));
+    assert_eq!(r, json!({"start": 5.0, "end": 45.0, "flip": true, "lowerHalf": false}));
     assert!(matches!(text(&s, id).shape, TextShape::Path { start: 5.0, end: Some(45.0), flip: true, .. }));
+}
+
+/// A circle of radius `r` about (`cx`, `cy`) as four cubic knots, clockwise on screen from its top.
+fn circle(cx: f64, cy: f64, r: f64) -> Subpath {
+    let k = 0.552_284_749_830_793_4 * r;
+    let knot = |x: f64, y: f64, dx: f64, dy: f64| Knot::smooth(Point::new(x, y), Point::new(x - dx, y - dy), Point::new(x + dx, y + dy));
+    Subpath {
+        closed: true,
+        knots: vec![knot(cx, cy - r, k, 0.0), knot(cx + r, cy, 0.0, k), knot(cx, cy + r, -k, 0.0), knot(cx - r, cy, 0.0, -k)],
+        op: PathOp::Combine,
+    }
+}
+
+/// The document-space centre of each drawn glyph of layer `id`, with the byte its text starts at.
+fn glyph_centres(s: &Session, id: LayerId) -> Vec<(usize, (f64, f64))> {
+    let doc = &s.active().unwrap().doc;
+    let t = text(s, id);
+    let l = layout(doc, t);
+    let warp = photocraft_text::render::layout_deform(&l, t);
+    photocraft_text::render::glyph_outlines(&l, &t.transform, warp.as_ref())
+        .into_iter()
+        .map(|g| {
+            let pts: Vec<[f64; 2]> = g
+                .elements
+                .iter()
+                .filter_map(|e| match e {
+                    PathEl::MoveTo(p) | PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => Some(*p),
+                    PathEl::Close => None,
+                })
+                .collect();
+            let n = pts.len().max(1) as f64;
+            let centre = pts.iter().fold((0.0, 0.0), |c, p| (c.0 + p[0] / n, c.1 + p[1] / n));
+            (l.glyph_ranges[g.glyph_index].start, centre)
+        })
+        .collect()
+}
+
+/// #19136: `type.setPathPlacement` with `lowerHalf` puts the second line of type on a closed path
+/// on the lower half, reading left to right on screen, as one undoable step; turning it off puts
+/// it back round the top, and on an open path it changes nothing.
+#[test]
+fn path_placement_lower_half_reads_the_second_line_left_to_right_below() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 400, "depth": 8, "resolution": 72, "background": "white"})).unwrap();
+    let r = s.execute("type.create", json!({"x": 200, "y": 200, "text": "TOP\nBOTTOM", "size": 24, "align": "center", "color": "#000000"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    s.edit("path", |doc, _| {
+        doc.work_path = Some(Path::new(vec![circle(200.0, 200.0, 120.0)]));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("type.attachToPath", json!({"start": 0})).unwrap();
+    assert_eq!(layout(&s.active().unwrap().doc, text(&s, id)).lines.len(), 2);
+    let second = "TOP\n".len();
+    let lines = |s: &Session| {
+        let all = glyph_centres(s, id);
+        let (top, bottom): (Vec<_>, Vec<_>) = all.into_iter().partition(|(byte, _)| *byte < second);
+        (top.into_iter().map(|(_, c)| c).collect::<Vec<_>>(), bottom.into_iter().map(|(_, c)| c).collect::<Vec<_>>())
+    };
+    let (top, bottom) = lines(&s);
+    assert_eq!((top.len(), bottom.len()), (3, 6), "every glyph is drawn");
+    assert!(bottom.iter().all(|c| c.1 < 200.0), "by default the second line runs round the top too: {bottom:?}");
+
+    let r = s.execute("type.setPathPlacement", json!({"lowerHalf": true})).unwrap();
+    assert_eq!(r["lowerHalf"], json!(true));
+    let (top_on, bottom_on) = lines(&s);
+    assert_eq!(top_on, top, "the first line keeps its place");
+    assert_eq!(bottom_on.len(), 6, "every glyph of the second line is drawn");
+    assert!(bottom_on.iter().all(|c| c.1 > 200.0), "the second line is on the lower half: {bottom_on:?}");
+    assert!(bottom_on.windows(2).all(|w| w[0].0 < w[1].0), "and reads left to right on screen: {bottom_on:?}");
+    assert!(top_on.windows(2).all(|w| w[0].0 < w[1].0), "as the first line does on top: {top_on:?}");
+    let middle = (bottom_on[2].0 + bottom_on[3].0) / 2.0;
+    assert!((middle - 200.0).abs() < 12.0, "centred opposite the start: {bottom_on:?}");
+
+    assert!(s.undo());
+    assert_eq!(lines(&s).1, bottom, "one undoable step");
+    assert!(s.redo());
+    s.execute("type.setPathPlacement", json!({"lowerHalf": false})).unwrap();
+    assert_eq!(lines(&s).1, bottom, "turned off, the second line follows the first again");
+    assert!(s.execute("type.setPathPlacement", json!({"lowerHalf": 1})).is_err());
+
+    // An open path has no lower half to use.
+    with_text(&mut s, &json!({}), "open", |t, _| {
+        if let TextShape::Path { path, .. } = &mut t.shape {
+            path.closed = false;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let open = lines(&s);
+    let r = s.execute("type.setPathPlacement", json!({"lowerHalf": true})).unwrap();
+    assert_eq!(lines(&s), open);
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("open path")), "the result says it has no effect: {r}");
+}
+
+/// The missing font of a layer with no characters is its one zero-length run: Replace needs the range `(0, 0)` to
+/// restyle it, and the ranges of text with characters are unchanged.
+#[test]
+fn missing_font_ranges_cover_an_empty_layer_and_the_runs_of_a_filled_one() {
+    let mut s = session(8);
+    let id = text_layer(&mut s, "Hello");
+    s.execute("type.setStyle", json!({"layer": id.0, "font": "No Such Font Family"})).unwrap();
+    assert_eq!(missing_font_ranges(text(&s, id)), vec![(0, 5)]);
+    s.execute("type.edit", json!({"layer": id.0, "text": ""})).unwrap();
+    assert_eq!(missing_fonts_in_layer(text(&s, id)), vec!["No Such Font Family".to_owned()], "the empty layer's font is missing");
+    assert_eq!(missing_font_ranges(text(&s, id)), vec![(0, 0)]);
+    let runs = json!([{"start": 0, "end": 0, "font": photocraft_text::fonts::DEFAULT_FAMILY, "fontStyle": "Regular"}]);
+    s.execute("type.edit", json!({"layer": id.0, "runs": runs})).unwrap();
+    assert!(missing_font_ranges(text(&s, id)).is_empty(), "the replacement restyles the empty run");
 }

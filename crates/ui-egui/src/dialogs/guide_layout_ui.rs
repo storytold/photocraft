@@ -9,21 +9,39 @@ use craft::theme::Rgba;
 use craft::ui::canvas::{Guide, GuideColor, GuideKey};
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{
-    GuideGroup, GuideLayoutDialog, GuideLayoutOptions, GuideLayoutResult, GuideLayoutValues, GuideLength, GuideRect, GuideTarget, GuideUnits, HostRequests,
-    HostedGuideLayoutDialog,
+    GuideGroup, GuideLayoutDialog, GuideLayoutOptions, GuideLayoutPreset, GuideLayoutResult, GuideLayoutValues, GuideLength, GuideRect, GuideTarget,
+    GuideUnits, HostRequests, HostedGuideLayoutDialog,
 };
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use egui::Color32;
 use photocraft_doc::{Document, Guides};
 use photocraft_engine::prefs::Unit;
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
+use crate::canvas::rulers::GuideKinds;
 
 const COMMAND: &str = "view.newGuideLayout";
 
+/// The saved value OK writes the layout under: the next dialog opens with it, after a restart too (#12978).
+pub(crate) const REMEMBERED: SaveKey = SaveKey::new("photocraft.view.newGuideLayout");
+
 /// The most columns or rows a remembered layout may hold.
 const MAX_COUNT: u64 = 1000;
+
+/// The remembered form of each preset in the Preset list (the names the dialog's own fields use).
+const PRESET_NAMES: [(GuideLayoutPreset, &str); 4] = [
+    (GuideLayoutPreset::Custom, "custom"),
+    (GuideLayoutPreset::FiveColumnsThreeRows, "fiveColumnsThreeRows"),
+    (GuideLayoutPreset::EightColumns, "eightColumns"),
+    (GuideLayoutPreset::TwelveColumns, "twelveColumns"),
+];
+
+/// The preset's remembered name; Custom for a preset this table does not list.
+fn preset_name(preset: GuideLayoutPreset) -> &'static str {
+    PRESET_NAMES.iter().find(|(p, _)| *p == preset).map_or("custom", |(_, name)| name)
+}
 
 /// A `"#rrggbb"` colour as drawn.
 fn rgb(hex: &str) -> Option<Color32> {
@@ -53,10 +71,11 @@ pub(crate) fn preference_rgba(app: &PhotocraftApp) -> Rgba {
 /// The document's guides as the framework's, keyed by the canvas's guide key rule.
 pub(crate) fn document_guides(guides: &Guides) -> Vec<Guide> {
     let mut out = Vec::new();
+    let stored_color = guides.color_lookup();
     for (vertical, list) in [(false, &guides.horizontal), (true, &guides.vertical)] {
         for (index, &position) in list.iter().enumerate() {
             let mut guide = Guide::new(crate::guide_select::key(vertical, index), if vertical { Axis::Y } else { Axis::X }, position);
-            guide.color = guides.color(vertical, position).map(|[r, g, b]| Rgba::rgb(r, g, b));
+            guide.color = stored_color(vertical, position).map(|[r, g, b]| Rgba::rgb(r, g, b));
             out.push(guide);
         }
     }
@@ -113,7 +132,7 @@ fn read_group(group: &mut GuideGroup, m: &Map<String, Value>, [count, flag, size
 }
 
 /// The remembered layout as options; whatever it lacks keeps the factory layout's value.
-fn options_of(remembered: &Value, units: &GuideUnits) -> GuideLayoutOptions {
+pub(crate) fn options_of(remembered: &Value, units: &GuideUnits) -> GuideLayoutOptions {
     let mut options = GuideLayoutOptions::default();
     let Some(m) = remembered.as_object() else { return options };
     let (w, h) = (units.width_px, units.height_px);
@@ -150,11 +169,15 @@ fn options_of(remembered: &Value, units: &GuideUnits) -> GuideLayoutOptions {
     if m.get("target").and_then(Value::as_str) == Some("selectedArtboards") {
         options.target = GuideTarget::SelectedArtboards;
     }
+    // A layout saved before presets were remembered, or with a name this version does not know, stays Custom.
+    if let Some(name) = m.get("preset").and_then(Value::as_str) {
+        options.preset = PRESET_NAMES.iter().find(|(_, n)| *n == name).map_or(GuideLayoutPreset::Custom, |(preset, _)| *preset);
+    }
     options
 }
 
 /// The layout as the app remembers it: lengths as applied pixels, percent kept, the switches beside their counts.
-fn remembered_json(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
+pub(crate) fn remembered_json(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
     let (w, h) = (units.width_px, units.height_px);
     let size = |length: Option<GuideLength>, extent: f64| length.map_or(Value::Null, |l| length_json(l, units, extent));
     json!({
@@ -176,11 +199,12 @@ fn remembered_json(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
         "centerColumns": o.center_columns,
         "clearExisting": o.clear_existing,
         "target": if o.target == GuideTarget::SelectedArtboards { "selectedArtboards" } else { "document" },
+        "preset": preset_name(o.preset),
     })
 }
 
 /// The parameters of `view.newGuideLayout`: a disabled axis or margin contributes nothing.
-fn params(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
+pub(crate) fn params(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
     let mut p = remembered_json(o, units);
     if let Some(m) = p.as_object_mut() {
         for (enabled, count, size, gap) in [(o.columns.enabled, "columns", "width", "gutter"), (o.rows.enabled, "rows", "height", "rowGutter")] {
@@ -193,7 +217,8 @@ fn params(o: &GuideLayoutOptions, units: &GuideUnits) -> Value {
         if !o.margin_enabled {
             m.insert("margin".into(), json!(0));
         }
-        for flag in ["columnsEnabled", "rowsEnabled", "marginEnabled"] {
+        // The preset is only remembered for the dialog; the command does not take it.
+        for flag in ["columnsEnabled", "rowsEnabled", "marginEnabled", "preset"] {
             m.remove(flag);
         }
     }
@@ -212,7 +237,7 @@ pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
         .collect();
     let units = guide_units(app);
     let document = GuideRect::new(0.0, 0.0, units.width_px, units.height_px);
-    let mut options = options_of(&app.ui.view.guide_layout, &units);
+    let mut options = options_of(&remembered(app), &units);
     // A remembered Selected Artboards target needs a selected artboard.
     if options.target == GuideTarget::SelectedArtboards && artboards.is_empty() {
         options.target = GuideTarget::Document;
@@ -234,6 +259,8 @@ fn layout_requests(app: &mut PhotocraftApp, id: DialogId) -> Option<&mut HostReq
 /// key. `requests` finds the dialog's request queue.
 pub(crate) fn pump_colors(app: &mut PhotocraftApp, id: DialogId, requests: for<'a> fn(&'a mut PhotocraftApp, DialogId) -> Option<&'a mut HostRequests>) {
     if let Some(request) = requests(app, id).and_then(HostRequests::take_color) {
+        // The guides' colour names the picker once, "Color Picker (Guides Color)", as the reference does (#31237).
+        let request = if request.title.is_some() { request.title(tl!("Guides Color")) } else { request };
         crate::color_picker_ui::open_for_request(app, id, request);
     }
 
@@ -264,17 +291,45 @@ fn apply(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, result: &GuideLayo
         return Err("the guide layout belongs to another document".into());
     }
     let units = guide_units(app);
-    app.run(COMMAND, params(&result.options, &units))?;
-    // The preview shows even when guides were hidden. Keep a committed layout visible too.
-    app.ui.view.extras = true;
-    app.ui.view.show.canvas_guides = true;
-    app.ui.extras.guides = true;
-    // Colour is the existing global guide display preference, not document data.
     let [r, g, b, _] = result.color.0;
     let hex = format!("#{r:02x}{g:02x}{b:02x}");
+    let mut params = params(&result.options, &units);
+    params["color"] = json!(hex);
+    // A layout that can't be calculated is refused by the command.
+    let placed = photocraft_engine::guide_layout::calculate(&app.session, &params).map(|layout| layout.added).unwrap_or_default();
+    app.run(COMMAND, params)?;
+    // The preview shows even when guides were hidden. Keep a committed layout visible too.
+    app.ui.view.extras = true;
+    if let Some(kinds) = app.session.active().map(|st| GuideKinds::among(&st.doc, &placed)) {
+        app.reveal_guide_kinds(kinds);
+    }
+    // Keep the dialog colour as the default for guides created later (global guide preference).
     app.session.prefs.edit(|prefs| prefs.guides_grid_and_slices.guide_color = hex);
-    app.ui.view.guide_layout = remembered_json(&result.options, &units);
+    remember(app, remembered_json(&result.options, &units));
     Ok(())
+}
+
+/// OK applied the layout: the next dialog opens with it, in this session and, through the framework's saved values,
+/// after a restart (#12978). Cancel and a failed OK never reach here. The colour is not part of it: it is the Guides,
+/// Grid & Slices preference, saved on its own. The saved form has no nulls (TOML has none): a missing size reads as
+/// the layout dividing the space evenly, as a null does.
+fn remember(app: &mut PhotocraftApp, layout: Value) {
+    set_saved_value(app.ctx(), &REMEMBERED, Some(crate::dialogs::without_nulls(layout.clone())));
+    app.ui.view.guide_layout = layout;
+}
+
+/// The layout the dialog opens with: the one set this session, else the last OK's from an earlier session, else the
+/// factory layout. Saved data is never trusted: [`options_of`] reads it leniently, so whatever a damaged file got wrong
+/// keeps its default.
+fn remembered(app: &PhotocraftApp) -> Value {
+    let session = &app.ui.view.guide_layout;
+    if *session != crate::view_cmds::default_guide_layout() {
+        return session.clone();
+    }
+    match saved_value::<Option<Value>>(app.ctx(), &REMEMBERED) {
+        Some(saved @ Value::Object(_)) => saved,
+        _ => session.clone(),
+    }
 }
 
 /// Full replacement guide set for the dialog's own document. Cancel and removal drop it at once.
@@ -284,14 +339,28 @@ pub fn preview(app: &PhotocraftApp, doc: &Document) -> Option<(Guides, Color32)>
         return None;
     }
     let dialog = app.framework.dialogs.get_by_id::<HostedGuideLayoutDialog>(id)?;
-    // The colour is the dialog's own, drawn for the whole set; OK commits guides without colours of their own.
     let mut guides = Guides::default();
+    let unstored_rgb = crate::canvas::rulers::unstored_guide_rgb(app, doc);
     for line in dialog.preview()? {
         let vertical = line.along == Axis::Y;
         if vertical { &mut guides.vertical } else { &mut guides.horizontal }.push(line.position);
+        // A guide without a stored colour (read from a file that has none) is drawn in its look's colour today (the
+        // Guides preference's, or the Artboard one's on an artboard), so the preview states that colour: the dialog's
+        // colour is for the layout's own guides only.
+        let rgb = match line.color {
+            Some(Rgba([r, g, b, _])) => [r, g, b],
+            None => unstored_rgb(vertical, line.position),
+        };
+        guides.colors.push(photocraft_doc::GuideColor { vertical, position: line.position, rgb });
     }
     let [r, g, b, _] = dialog.values().color.rgba().0;
     Some((guides, Color32::from_rgb(r, g, b)))
+}
+
+/// What the canvas shows of the dialog's preview, for its version (`region_versions::canvas`): its guides and colour.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<String> {
+    let doc = &app.session.active()?.doc;
+    preview(app, doc).map(|(guides, color)| format!("{guides:?}{color:?}"))
 }
 
 #[cfg(test)]

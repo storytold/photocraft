@@ -11,7 +11,7 @@ pub(super) fn app() -> Box<PhotocraftApp> {
     app
 }
 
-fn work_path(app: &mut PhotocraftApp) {
+pub(super) fn work_path(app: &mut PhotocraftApp) {
     app.run(
         "path.set",
         json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [
@@ -60,13 +60,13 @@ pub(super) fn close_dialogs(app: &mut PhotocraftApp) {
 }
 
 /// The open hosted parameter dialog.
-pub(super) fn hosted(app: &mut PhotocraftApp) -> &mut HostedParamDialog {
+pub(crate) fn hosted(app: &mut PhotocraftApp) -> &mut HostedParamDialog {
     app.framework.dialogs.get_mut::<HostedParamDialog>().expect("a hosted parameter dialog is open")
 }
 
 /// Presses OK on the open hosted parameter dialog through the app's dialog path: a family that judges a held OK
 /// answers it, then its run takes the result.
-pub(super) fn confirm_hosted(app: &mut PhotocraftApp, ctx: &Context) {
+pub(crate) fn confirm_hosted(app: &mut PhotocraftApp, ctx: &Context) {
     try_confirm_hosted(app, ctx).expect("OK was accepted");
 }
 
@@ -90,6 +90,14 @@ pub(super) fn pen_clicks(app: &mut PhotocraftApp, at: &[(f64, f64)]) {
     }
 }
 
+/// The open canvas menu's row named `label`: a menu item, not a control of the same name elsewhere on the canvas (the
+/// image task bar's Free Transform button).
+pub(crate) fn menu_row<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, label: &'h str) -> Option<egui_kittest::Node<'h>> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    h.query_all_by_label(label).find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio))
+}
+
 pub(crate) fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     app.sync_views();
     let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(
@@ -98,7 +106,7 @@ pub(crate) fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<Photo
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -305,11 +313,11 @@ const ROWS: &[Case] = &[
     row("hand with Space held", Tool::Hand, NO, Place::Image, Setup::Plain, Held::Space, Want::Menu("View")),
     row("brush with Cmd+Space held", Tool::Brush, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("Layers")),
     row("brush with Alt+Space held", Tool::Brush, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Nothing),
-    row("hand with Cmd+Space held", Tool::Hand, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("Layers")),
-    row("hand with Alt+Space held", Tool::Hand, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Nothing),
+    row("hand with Cmd+Space held", Tool::Hand, Modifiers::COMMAND, Place::Image, Setup::Plain, Held::CmdSpace, Want::Menu("View")),
+    row("hand with Alt+Space held", Tool::Hand, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Menu("View")),
     row("brush: picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker),
     row("eraser: picker", Tool::Eraser, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker),
-    row("brush outside the image keeps its picker", Tool::Brush, NO, Place::Pasteboard, Setup::Plain, Held::Nothing, Want::Picker),
+    row("brush outside the image opens the pasteboard menu", Tool::Brush, NO, Place::Pasteboard, Setup::Plain, Held::Nothing, Want::Menu("Pasteboard")),
     row("brush: a press that moved still opens the picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker).by(Gesture::Moved),
     row("brush: a release in the press's frame still opens the picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker)
         .by(Gesture::OneFrame),
@@ -358,6 +366,7 @@ fn kind_name(kind: &MenuKind) -> &'static str {
         MenuKind::TypeLayer { .. } => "TypeLayer",
         MenuKind::Layers { .. } => "Layers",
         MenuKind::BrushMode { .. } => "BrushMode",
+        MenuKind::PerspectiveCrop => "PerspectiveCrop",
     }
 }
 
@@ -410,7 +419,12 @@ fn context_popup_table() {
         }
         let rect = h.state().last_canvas_rect;
         let at = match row.place {
-            Place::Image => rect.center(),
+            // The image's centre: a fitted image is centred in the part of the canvas the scroll bars leave, not on the
+            // canvas's centre.
+            Place::Image => {
+                let size = h.state().session.active().unwrap().doc.size;
+                screen_of(h.state(), [size.width as f32 / 2.0, size.height as f32 / 2.0])
+            }
             Place::Pasteboard => rect.min + vec2(5.0, 5.0),
             Place::Guide => screen_of(h.state(), [16.0, 8.0]),
         };
@@ -440,6 +454,8 @@ fn context_popup_table() {
                 assert_eq!(got, kind, "{}", row.name);
                 if got == "Tool" {
                     assert_eq!(tool, row.tool, "{}: the menu is the tool's", row.name);
+                } else if row.tool == Tool::Hand && matches!(row.held, Held::CmdSpace | Held::AltSpace) {
+                    assert_eq!(tool, Tool::Zoom, "{}: the menu is the held Zoom's", row.name);
                 }
             }
         }
@@ -460,7 +476,7 @@ fn context_popup_table() {
 
 /// Whether `id` is a row id the menu itself handles (`engine_call` maps it).
 fn menu_local(id: &str) -> bool {
-    [GUIDE_EDIT, GUIDE_CLEAR, FAUX_BOLD, FAUX_ITALIC, PASTEBOARD_PICK].contains(&id)
+    [GUIDE_EDIT, GUIDE_CLEAR, FAUX_BOLD, FAUX_ITALIC, PASTEBOARD_PICK, SHOW_ALTERNATES].contains(&id)
         || ["pasteboard.", "crop.", "canvasMenu.eyedropper.size.", "colorSampler.readout."].iter().any(|p| id.starts_with(p))
         || id.starts_with(SPELLING_REPLACE)
         || id == SPELLING_ADD
@@ -513,8 +529,9 @@ fn type_layer_menu_targets_the_type_under_the_pointer() {
     let ctx = app.ctx().clone();
     let active = |app: &PhotocraftApp| app.session.active().unwrap().active_layer.map(|l| l.0);
     assert_ne!(active(&app), Some(id));
-    // Away from the type, or with a Type Mask tool, nothing opens and nothing is selected.
-    assert!(!open_here(&mut app, Tool::Type, [30.0, 2.0]));
+    // Away from the type the Type tool opens the generic layer menu but selects nothing (#12042);
+    // with a Type Mask tool, nothing opens.
+    assert!(open_here(&mut app, Tool::Type, [30.0, 2.0]));
     assert!(!open_here(&mut app, Tool::HorizontalTypeMask, [16.0, 16.0]));
     assert!(!open_here(&mut app, Tool::Type, [f64::NAN, 16.0]));
     assert_ne!(active(&app), Some(id));
@@ -549,9 +566,41 @@ fn type_layer_menu_in_a_multiselection_acts_on_the_clicked_type() {
     let st = app.session.active().unwrap();
     assert_eq!(st.active_layer.map(|l| l.0), Some(bottom), "the clicked type is the target");
     assert_eq!(st.selected_layers().len(), 2, "the multiselection stays");
+    // The menu bar greys Create Work Path for two type layers; here the clicked one is its source (#27881).
+    assert!(!crate::menus::is_enabled(&app, "type.createWorkPath"));
+    assert!(entry_enabled(&app, app.ui.canvas_tool_menu.as_ref().unwrap(), "type.createWorkPath"));
+    choose(&mut app, &ctx, "type.createWorkPath");
+    assert!(app.session.active().unwrap().doc.work_path.is_some());
+    assert!(open_here(&mut app, Tool::Type, at));
     choose(&mut app, &ctx, "type.rasterizeTypeLayer");
     assert!(text_of(&app, bottom).is_none(), "the clicked type is rasterized");
     assert!(text_of(&app, top).is_some(), "not the other selected type");
+}
+
+/// #27881: the Convert rows are judged on the clicked type, not on the selection. Path text can't convert, whatever
+/// is selected beside it.
+#[test]
+fn type_layer_menu_greys_convert_for_clicked_path_text_beside_point_text() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    app.ui.tool = Tool::Type;
+    let point = app.run("type.create", json!({"text": "Top", "size": 30, "x": 10, "y": 40})).unwrap()["layer"].as_u64().unwrap();
+    let on_path = app.run("type.create", json!({"text": "Low", "size": 30, "x": 10, "y": 90})).unwrap()["layer"].as_u64().unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [10, 90, 190, 98]})).unwrap();
+    let source = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("type.attachToPath", json!({"layer": on_path, "shape": source})).unwrap();
+    app.run("layer.select", json!({"layer": point})).unwrap();
+    app.run("layer.select", json!({"layer": on_path, "mode": "add"})).unwrap();
+    assert!(crate::menus::is_enabled(&app, "type.convertToParagraphText"), "the selected point text converts from the menu bar");
+    let at = [25.0, 80.0];
+    assert_eq!(crate::type_tool::hit_layer(&mut app, at[0], at[1]).map(|l| l.0), Some(on_path));
+    assert!(open_here(&mut app, Tool::Type, at));
+    let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
+    assert!(matches!(menu.kind, MenuKind::TypeLayer { shape: TypeShape::Other }), "{:?}", menu.kind);
+    for command in ["type.convertToParagraphText", "type.convertToPointText"] {
+        assert!(!entry_enabled(&app, menu, command), "{command}");
+    }
+    assert!(entry_enabled(&app, menu, "type.convertToShape"));
 }
 
 #[test]
@@ -564,13 +613,14 @@ fn type_edit_menu_lists_spelling_suggestions_for_the_word_under_the_pointer() {
     // Away from the misspelling (past the end of the line): no spelling rows.
     assert!(open_here(&mut app, Tool::Type, [600.0, 15.0]));
     assert!(spelling_rows(app.ui.canvas_tool_menu.as_ref().unwrap()).is_empty());
-    // Over "Teh": its suggestions head the menu, then Add to Dictionary.
+    // Over "Teh": its suggestions head the menu, then Ignore All and Add to Dictionary.
     assert!(open_here(&mut app, Tool::Type, [5.0, 15.0]));
     let menu = app.ui.canvas_tool_menu.clone().unwrap();
     let rows = spelling_rows(&menu);
     assert!(rows.iter().any(|(l, _)| l == "The"), "{rows:?}");
     assert_eq!(rows.last().map(|(_, id)| id.as_str()), Some(SPELLING_ADD));
-    assert!(rows.len() <= MAX_SUGGESTIONS + 1, "at most {MAX_SUGGESTIONS} suggestions and Add to Dictionary: {rows:?}");
+    assert_eq!(rows.iter().rev().nth(1).map(|(_, id)| id.as_str()), Some(SPELLING_IGNORE_ALL));
+    assert!(rows.len() <= MAX_SUGGESTIONS + 2, "at most {MAX_SUGGESTIONS} suggestions, Ignore All and Add to Dictionary: {rows:?}");
     assert!(available(&app, &menu, &rows[0].1));
     let pick = rows.iter().find(|(l, _)| l == "The").unwrap().1.clone();
     choose(&mut app, &ctx, &pick);
@@ -580,9 +630,29 @@ fn type_edit_menu_lists_spelling_suggestions_for_the_word_under_the_pointer() {
     app.run("type.insertText", json!({"layer": id, "text": " Zqx"})).unwrap();
     assert!(open_here(&mut app, Tool::Type, [600.0, 15.0]));
     let menu = app.ui.canvas_tool_menu.clone().unwrap();
-    assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s) } if s.word == "Zqx"));
+    assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s), .. } if s.word == "Zqx"));
     choose(&mut app, &ctx, SPELLING_ADD);
     assert!(app.session.prefs().user_dictionary.iter().any(|w| w == "Zqx"));
+}
+
+/// #8204: Ignore All stops offering a word for the rest of the run, in every type layer, without
+/// touching the user dictionary or the text.
+#[test]
+fn ignore_all_drops_the_spelling_rows_of_a_word_for_the_run() {
+    let mut app = app();
+    app.ui.tool = Tool::Type;
+    let id = app.run("type.create", json!({"text": "Zqxv cat", "size": 12, "x": 4, "y": 20})).unwrap()["layer"].as_u64().unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "type.editText", json!({})).unwrap();
+    assert!(open_here(&mut app, Tool::Type, [5.0, 15.0]));
+    let menu = app.ui.canvas_tool_menu.clone().unwrap();
+    assert!(matches!(&menu.kind, MenuKind::TypeEdit { spelling: Some(s), .. } if s.word == "Zqxv"), "{:?}", menu.kind);
+    assert!(available(&app, &menu, SPELLING_IGNORE_ALL));
+    choose(&mut app, &ctx, SPELLING_IGNORE_ALL);
+    assert_eq!(text_of(&app, id).unwrap().text, "Zqxv cat", "Ignore All leaves the text");
+    assert!(app.session.prefs().user_dictionary.is_empty(), "and the user dictionary");
+    assert!(open_here(&mut app, Tool::Type, [5.0, 15.0]));
+    assert!(spelling_rows(app.ui.canvas_tool_menu.as_ref().unwrap()).is_empty(), "the ignored word has no spelling rows");
 }
 
 #[test]
@@ -636,7 +706,8 @@ fn completed_pen_path_right_click_makes_selection() {
 fn pen_menu_finishes_in_progress_path_before_selection() {
     let mut app = app();
     pen_clicks(&mut app, &[(2.0, 2.0), (20.0, 2.0), (20.0, 20.0)]);
-    assert!(app.session.active().unwrap().doc.work_path.is_none());
+    // #12890: the Work Path is in the document while the path is still being drawn.
+    assert_eq!(app.session.active().unwrap().doc.work_path.as_ref().map(|p| p.subpaths[0].knots.len()), Some(3));
     assert!(open_here(&mut app, Tool::Pen, [10.0, 10.0]));
     let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
     assert!(entry_enabled(&app, menu, "path.toSelection"));
@@ -805,12 +876,12 @@ fn crop_menu_rows_act_like_the_options_bar() {
     // Clear empties W x H x Resolution, as the bar's Clear.
     choose(&mut app, &ctx, CROP_CLEAR);
     assert_eq!(app.ui.tool_options.crop.size.width, None);
-    // Overlays: another overlay starts at its first orientation; when it shows.
+    // Overlays: another overlay keeps the orientation counter Triangle and Golden Spiral share (#17673); when it shows.
     app.ui.tool_options.crop.guide = CropGuide::GoldenSpiral;
     app.ui.tool_options.crop.guide_orientation = 2;
     reopen(&mut app);
     choose(&mut app, &ctx, "crop.overlay.triangle");
-    assert_eq!((app.ui.tool_options.crop.guide, app.ui.tool_options.crop.guide_orientation), (CropGuide::Triangle, 0));
+    assert_eq!((app.ui.tool_options.crop.guide, app.ui.tool_options.crop.guide_orientation), (CropGuide::Triangle, 2));
     reopen(&mut app);
     choose(&mut app, &ctx, "crop.overlayShow.never");
     assert_eq!(app.ui.tool_options.crop.guide_show, GuideShow::Never);
@@ -848,3 +919,8 @@ fn crop_menu_rows_act_like_the_options_bar() {
     assert_eq!(frame_of(&app), None);
     assert_eq!(app.session.active().unwrap().doc.size, size);
 }
+
+#[path = "../canvas_selection_menu_layer_greying_tests.rs"]
+mod canvas_selection_menu_layer_greying_tests;
+#[path = "../pasteboard_menu_screen_mode_tests.rs"]
+mod pasteboard_menu_screen_mode_tests;

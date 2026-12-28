@@ -55,6 +55,7 @@ mod par;
 mod saturation;
 mod sensor;
 mod shared;
+pub mod spectral;
 mod tone;
 
 #[cfg(feature = "testgen")]
@@ -65,7 +66,7 @@ pub use crate::demosaic::Demosaic;
 pub use crate::develop::{DevelopOptions, Developed, RawInfo, WhiteBalance, develop_sensor};
 pub use crate::error::RawError;
 pub use crate::look::{CameraLook, LookRejected, PROXY_EDGE, Reference, ToneCurve, fit_look};
-pub use crate::opcodes::{GainMap, MapPolynomial};
+pub use crate::opcodes::{GainMap, MapPolynomial, WarpRectilinear};
 pub use crate::sensor::{BlackLevels, Cfa, Rect, Sensor};
 pub use crate::tone::{Tone, retone};
 pub use craft_raw::{
@@ -192,7 +193,12 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Sensor, RawError> {
     if !matches!(info.cpp, 1 | 3) {
         return Err(RawError::unsupported(format!("{} samples per pixel", info.cpp)));
     }
-    let image = craft_raw::decode_with(bytes, &shared_limits).map_err(shared_error)?;
+    let mut image = craft_raw::decode_with(bytes, &shared_limits).map_err(shared_error)?;
+    // With an OpcodeList1 the shared decoder leaves the LinearizationTable unapplied. PhotoCraft
+    // applies OpcodeList1's gain maps and polynomials to the stored codes, then the table, and the
+    // other lists' gain maps and polynomials while it develops.
+    crate::shared::apply_opcode_list1(&mut image);
+    image.apply_linearization();
     Ok(crate::shared::adapt(image))
 }
 

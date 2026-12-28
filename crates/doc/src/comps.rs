@@ -96,6 +96,38 @@ pub fn capture_states(doc: &Document) -> Vec<CompLayerState> {
         .collect()
 }
 
+/// Whether `now` equals what `comp` records, for the properties it restores.
+pub fn comp_matches(comp: &LayerComp, now: &[CompLayerState]) -> bool {
+    let saved: std::collections::HashMap<_, _> = comp.states.iter().map(|st| (st.layer, st)).collect();
+    now.len() == saved.len()
+        && now.iter().all(|live| {
+            saved.get(&live.layer).is_some_and(|saved| {
+                (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
+                    && (!comp.apply_position || saved.position.is_none() || saved.position == live.position)
+                    && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance)
+            })
+        })
+}
+
+/// Whether `comp` restores and records, for each layer, every property `states` holds among those
+/// selected (visibility, position, appearance).
+pub fn records_what(comp: &LayerComp, [visibility, position, appearance]: [bool; 3], states: &[CompLayerState]) -> bool {
+    states.iter().all(|held| {
+        let Some(own) = comp.state(held.layer) else { return false };
+        (!visibility || held.visible.is_none() || (comp.apply_visibility && own.visible.is_some()))
+            && (!position || held.position.is_none() || (comp.apply_position && own.position.is_some()))
+            && (!appearance || held.appearance.is_none() || (comp.apply_appearance && own.appearance.is_some()))
+    })
+}
+
+/// Whether `marked`, a comp that took the marker without being applied, may stand for the live
+/// layout `now` in place of `source`, the comp the layers came from: it matches `now` and restores
+/// and records every property `source` does. Apply and the PSD writer both decide this way.
+pub fn stands_in_for(marked: Option<&LayerComp>, source: &LayerComp, now: &[CompLayerState]) -> bool {
+    let restored = [source.apply_visibility, source.apply_position, source.apply_appearance];
+    marked.is_some_and(|comp| comp_matches(comp, now) && records_what(comp, restored, &source.states))
+}
+
 /// A fresh comp id, unique among `doc`'s comps (never 0).
 pub fn next_comp_id(doc: &Document) -> u32 {
     // Photoshop uses large pseudo-random ids; any unique non-zero value round-trips.
@@ -189,6 +221,23 @@ impl Document {
         let path = self.path_of(id)?;
         let top = self.layers.get(*path.first()?)?;
         top.artboard().map(|_| top.id)
+    }
+
+    /// Whether layer `id` sits inside an artboard, or in a temporary document whose caller took
+    /// it out of one ([`Document::from_artboard`]): effects that frame themselves differently
+    /// inside an artboard must do so in both.
+    pub fn in_artboard(&self, id: LayerId) -> bool {
+        self.artboard_of(id).is_some() || self.path_of(id).and_then(|p| self.layers.get(*p.first()?)).is_some_and(|top| self.from_artboard.contains(&top.id))
+    }
+
+    /// Marks the top-level layers `ids` of this (temporary) document as taken out of an artboard
+    /// in `source`, the document they came from (see [`Document::in_artboard`]).
+    pub fn mark_from_artboard(&mut self, source: &Document, ids: impl IntoIterator<Item = LayerId>) {
+        for id in ids {
+            if source.in_artboard(id) && !self.from_artboard.contains(&id) {
+                self.from_artboard.push(id);
+            }
+        }
     }
 }
 

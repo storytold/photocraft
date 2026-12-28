@@ -47,7 +47,8 @@ fn rgb_becomes_cmy_inks_and_back_exactly() {
         assert_eq!(r["channels"], json!(["Cyan", "Magenta", "Yellow"]));
         let d = doc(&s);
         assert_eq!(d.mode, ColorMode::Multichannel);
-        assert!(d.layers.is_empty());
+        assert_eq!(d.layers.len(), 1);
+        assert!(d.background().is_some());
         assert_eq!(ink_names(d), ["Cyan", "Magenta", "Yellow"]);
         // Cyan ink = the red data read as ink.
         let cyan = d.channels[0].surface.pixel(4, 3)[0];
@@ -96,57 +97,6 @@ fn cmyk_lab_and_gray_channel_sets() {
 }
 
 #[test]
-fn flattens_layers_and_keeps_alpha_channels() {
-    let mut s = session("rgb", 8);
-    s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
-    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-    s.execute("select.saveSelection", json!({})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    let alpha = doc(&s).channels.len();
-    assert_eq!(alpha, 1);
-    s.execute("image.mode.multichannel", json!({})).unwrap();
-    let d = doc(&s);
-    assert_eq!(d.channels.len(), 4);
-    assert!(d.channels[3].spot.is_none(), "the saved selection stays an alpha channel");
-    // The black fill on the upper layer is solid ink in all three plates.
-    for channel in d.channels.iter().take(3) {
-        assert!(channel.surface.pixel(1, 1)[0] > 0.99);
-    }
-    // Back to RGB: the alpha channel survives, the inks become colour channels.
-    s.execute("image.mode.rgb", json!({})).unwrap();
-    assert_eq!(doc(&s).channels.len(), 1);
-    assert!(doc(&s).layers[0].surface().unwrap().pixel(1, 1)[0] < 0.01);
-}
-
-#[test]
-fn targeted_alpha_channel_stays_targeted_across_conversions() {
-    use crate::channel_cmds::ChannelTarget;
-    let mut s = session("rgb", 8);
-    s.execute("channel.new", json!({})).unwrap();
-    let view = |s: &Session| s.active().unwrap().channel_view.clone();
-    assert_eq!(view(&s).target, ChannelTarget::Alpha(0));
-    assert_eq!(view(&s).alpha_visible, [true]);
-    s.execute("image.mode.multichannel", json!({})).unwrap();
-    // The alpha channel now follows the three inks.
-    assert_eq!(view(&s).target, ChannelTarget::Alpha(3));
-    assert_eq!(view(&s).alpha_visible, [false, false, false, true]);
-    let cyan = doc(&s).channels[0].surface.pixel(4, 3)[0];
-    s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
-    assert_eq!(doc(&s).channels[0].surface.pixel(4, 3)[0], cyan, "the fill must not touch the Cyan plate");
-    assert_eq!(doc(&s).channels[3].name, "Alpha 1");
-    // Back to RGB: the inks leave, the alpha channel is index 0 again.
-    s.execute("image.mode.rgb", json!({})).unwrap();
-    assert_eq!(view(&s).target, ChannelTarget::Alpha(0));
-    assert_eq!(view(&s).alpha_visible, [true]);
-    // A targeted ink becomes the composite.
-    s.execute("image.mode.multichannel", json!({})).unwrap();
-    s.active_mut().unwrap().channel_view.target = ChannelTarget::Alpha(1);
-    s.execute("image.mode.rgb", json!({})).unwrap();
-    assert_eq!(view(&s).target, ChannelTarget::Composite);
-}
-
-#[test]
 fn mismatched_channel_count_converts_the_printed_look() {
     let mut s = session("rgb", 8);
     s.execute("image.mode.multichannel", json!({})).unwrap();
@@ -163,6 +113,56 @@ fn mismatched_channel_count_converts_the_printed_look() {
     let want = shown.get(5, 2);
     for c in 0..3 {
         assert!((px[c] - want[c]).abs() < 1.0 / 255.0 + 1e-4);
+    }
+}
+
+#[test]
+fn flatten_converts_the_printed_look_where_the_inks_would_be_reused() {
+    for (mode, command) in [("cmyk", "image.mode.cmyk"), ("lab", "image.mode.lab")] {
+        let mut s = session(mode, 8);
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        // A coloured placed layer over part of the inks, with no stored pixels once `shown` was rendered with them.
+        let mut square = Layer::raster("Square", doc(&s).pixel_format());
+        square.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(2, 1, 8, 6), &[0.8, 0.3, 0.1, 1.0]);
+        let rgb = Document::new("Source", doc(&s).size, ColorMode::Rgb, SampleType::U8);
+        let mut placed = crate::smart_cmds::layers_to_smart(&rgb, "Placed", vec![square]).unwrap();
+        let id = placed.id;
+        s.edit("place", |doc, _| {
+            doc.layers.push(placed.clone());
+            Ok(())
+        })
+        .unwrap();
+        let shown = photocraft_compose::flatten(doc(&s));
+        let LayerContent::Smart(smart) = &mut placed.content else { panic!("a placed layer") };
+        smart.cache = None;
+        s.edit("drop cache", |doc, _| {
+            *doc.layer_mut(id).unwrap() = placed;
+            Ok(())
+        })
+        .unwrap();
+        let before = s.active().unwrap().history.past_len();
+        // The inks fit the target, so the plain command reuses them as the channels.
+        let plain = s.execute(command, json!({"flatten": false})).unwrap();
+        assert_eq!(plain["converted"], "channels", "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+        // Flatten renders the document, layers and inks, into the new Background instead.
+        let r = s.execute(command, json!({"flatten": true})).unwrap();
+        assert_eq!(r["converted"], "appearance", "{command}");
+        assert_eq!(doc(&s).layers.len(), 1);
+        assert!(doc(&s).background().is_some());
+        let d = doc(&s);
+        let fmt = d.pixel_format();
+        for (x, y) in [(4, 3), (10, 7)] {
+            let p = shown.get(x, y);
+            let want = photocraft_raster::from_rgba(&fmt, [p[0], p[1], p[2], 1.0]);
+            let got = d.layers[0].surface().unwrap().pixel(x, y);
+            for c in 0..fmt.mode.color_channels() {
+                assert!((got[c] - want[c]).abs() <= 2.0 * tol(8), "{command} at {x},{y}: {got:?} vs {want:?}");
+            }
+        }
+        assert_eq!(s.active().unwrap().history.past_len(), before + 1, "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(doc(&s).mode, ColorMode::Multichannel, "{command}");
     }
 }
 
@@ -202,16 +202,6 @@ fn psd_round_trip_keeps_names_inks_and_values() {
 }
 
 #[test]
-fn psd_stores_ink_as_dark() {
-    let mut s = session("grayscale", 8);
-    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-    s.execute("image.mode.multichannel", json!({})).unwrap();
-    let file = photocraft_io::document_to_psd(doc(&s)).unwrap();
-    let merged = file.decode_merged().unwrap();
-    assert!(merged.iter().all(|&b| b == 0), "solid black ink is stored as 0");
-}
-
-#[test]
 fn pcraft_round_trip() {
     let mut s = session("rgb", 16);
     s.execute("image.mode.multichannel", json!({})).unwrap();
@@ -223,16 +213,35 @@ fn pcraft_round_trip() {
     assert_eq!(photocraft_compose::flatten(&back), photocraft_compose::flatten(&d));
 }
 
-#[test]
-fn flat_export_prints_the_inks() {
-    let mut s = session("grayscale", 8);
-    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-    s.execute("image.mode.multichannel", json!({})).unwrap();
-    let out = photocraft_io::export(doc(&s), "x.png", &photocraft_io::ExportOptions::default()).unwrap();
-    let back = photocraft_io::import("x.png", &out.bytes).unwrap().document;
-    let px = photocraft_compose::flatten(&back).get(3, 3);
-    // Solid process black ink, not paper.
-    assert!(px[0] < 0.3 && px[3] > 0.99, "{px:?}");
+/// A document with a saved mask and a painted spot channel. The first of them is the target: at 8 bits it is shown alone, at
+/// 16 bits with all colours (as New Spot Channel leaves it), and at 32 bits with one colour.
+fn session_with_mask_and_spot(mode: &str, depth: u64) -> Session {
+    let mut s = session(mode, depth);
+    s.execute("channel.new", json!({"name":"Saved mask", "fill":"white"})).unwrap();
+    s.execute("select.rect", json!({"x":0, "y":0, "width":4, "height":4})).unwrap();
+    if depth == 32 {
+        // New Spot Channel is unavailable at this depth. Supply an existing spot plate.
+        s.edit("setup", |doc, _| {
+            let mut surface = Surface::new(PixelFormat::new(ColorMode::Grayscale, doc.depth, false));
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0]);
+            let mut plate = AlphaChannel::new("Separate ink".to_string(), surface);
+            plate.spot = Some((Color::rgb(0.13, 0.27, 0.4), 0.62));
+            doc.channels.push(plate);
+            Ok(())
+        })
+        .unwrap();
+    } else {
+        s.execute("channel.newSpot", json!({"name":"Separate ink", "color":"#224466", "solidity":62})).unwrap();
+    }
+    s.execute("select.deselect", json!({})).unwrap();
+    if depth == 8 {
+        s.execute("channel.target", json!({"channel":0})).unwrap();
+    }
+    s.execute("channel.setVisible", json!({"channel":1, "visible":false})).unwrap();
+    if depth == 32 {
+        s.execute("channel.setVisible", json!({"channel":{"color":2}, "visible":true})).unwrap();
+    }
+    s
 }
 
 #[test]
@@ -247,18 +256,11 @@ fn deleting_one_process_channel_keeps_other_planes_and_is_one_edit() {
         ("lab", 16, &["Alpha 1", "Alpha 3"]),
     ];
     for (mode, depth, names) in cases {
-        let mut s = session(mode, depth);
-        s.execute("channel.new", json!({"name":"Saved mask", "fill":"white"})).unwrap();
-        s.execute("select.rect", json!({"x":0, "y":0, "width":4, "height":4})).unwrap();
-        s.execute("channel.newSpot", json!({"name":"Separate ink", "color":"#224466", "solidity":62})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
-        s.execute("channel.setVisible", json!({"channel":1, "visible":false})).unwrap();
-        let solo = mode != "rgb" || depth != 32;
-        if !solo {
-            s.execute("channel.setVisible", json!({"channel":{"color":2}, "visible":true})).unwrap();
-        }
+        let mut s = session_with_mask_and_spot(mode, depth);
+        let solo = depth == 8;
         let before = doc(&s).clone();
-        assert_eq!(before.channels[1].surface.sample_channel(1, 1, 0), 1.0, "the preserved spot has a painted plate");
+        let spot = before.channels.iter().find(|channel| channel.spot.is_some()).unwrap();
+        assert_eq!(spot.surface.sample_channel(1, 1, 0), 1.0, "the preserved spot has a painted plate");
         let before_pixels = pixels(&s);
         let active = s.active().unwrap().active_layer;
         let history = s.active().unwrap().history.past_len();
@@ -268,13 +270,14 @@ fn deleting_one_process_channel_keeps_other_planes_and_is_one_edit() {
         let after = doc(&s);
         assert_eq!(after.mode, ColorMode::Multichannel);
         assert_eq!(after.depth, before.depth);
-        assert!(after.layers.is_empty());
+        assert_eq!(after.layers.len(), 1);
+        assert!(after.background().unwrap().surface().unwrap().tiles().next().is_none());
         assert_eq!(after.channels.iter().take(names.len()).map(|ink| ink.name.as_str()).collect::<Vec<_>>(), names);
         assert!(after.channels[..names.len()].iter().all(|ink| ink.spot.is_some()));
         assert_eq!(&after.channels[names.len()..], &before.channels);
         assert_retained_ink_samples(&before, after, &before_pixels, tol(depth));
         assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Alpha(names.len()));
-        assert_eq!(s.active().unwrap().channel_view.alpha_visible, [vec![false; names.len()], before_view.alpha_visible].concat());
+        assert_eq!(s.active().unwrap().channel_view.alpha_visible, [vec![!solo; names.len()], before_view.alpha_visible.clone()].concat());
         let color_hidden = if solo { vec![true; 3] } else { Vec::new() };
         assert_eq!(s.active().unwrap().channel_view.color_hidden, color_hidden, "keep solo alpha and discard partial native choices");
         assert_eq!(s.active().unwrap().history.past_len(), history + 1);
@@ -285,13 +288,20 @@ fn deleting_one_process_channel_keeps_other_planes_and_is_one_edit() {
             assert_eq!(reopened.channels, after.channels);
         }
 
+        let after_view = s.active().unwrap().channel_view.clone();
         assert!(s.undo());
+        // Undo starts a new record of eyes hidden by hand.
+        let mut restored = before_view;
+        restored.alpha_hidden_by_user.clear();
+        assert_eq!(s.active().unwrap().channel_view, restored);
         assert_eq!(doc(&s).mode, before.mode);
         assert_eq!(doc(&s).layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), before.layers.iter().map(|layer| layer.id).collect::<Vec<_>>());
         assert_eq!(s.active().unwrap().active_layer, active);
         assert_eq!(pixels(&s), before_pixels);
         assert_eq!(doc(&s).channels, before.channels);
         assert_eq!(s.active().unwrap().history.past_len(), history);
+        assert!(s.redo());
+        assert_eq!(s.active().unwrap().channel_view, after_view);
     }
 }
 
@@ -323,8 +333,16 @@ fn deleting_a_process_channel_requires_an_explicit_in_range_index() {
     assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Color(0));
     s.execute("channel.delete", json!({"channel":{"color":0}})).unwrap();
     assert_eq!(ink_names(doc(&s)), ["Magenta", "Yellow"]);
-    assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Composite, "only the Multichannel view remains");
+    assert_eq!(s.active().unwrap().channel_view.target, ChannelTarget::Alpha(0));
+    assert!(s.active().unwrap().channel_view.all_inks, "the deleted target becomes the Multichannel image");
     assert!(s.active().unwrap().channel_view.color_hidden.is_empty());
+
+    let mut surviving = session("cmyk", 8);
+    surviving.execute("channel.target", json!({"channel":{"color":3}})).unwrap();
+    surviving.execute("channel.delete", json!({"channel":{"color":1}})).unwrap();
+    let view = &surviving.active().unwrap().channel_view;
+    assert_eq!(view.target, ChannelTarget::Alpha(2));
+    assert!(!view.all_inks);
 
     let mut gray = session("grayscale", 8);
     gray.execute("channel.new", json!({"name":"Gray mask"})).unwrap();

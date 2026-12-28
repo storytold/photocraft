@@ -14,7 +14,7 @@ pub fn selected(s: &Session) -> Vec<LayerId> {
 
 /// The layers a layer command acts on: the `layer` param when given, else every selected layer
 /// (bottom-to-top), else the active layer. A single layer behaves exactly as before.
-pub(crate) fn targets(s: &Session, p: &serde_json::Value) -> Result<Vec<LayerId>> {
+pub fn targets(s: &Session, p: &serde_json::Value) -> Result<Vec<LayerId>> {
     if p.get("layer").is_some() {
         return Ok(vec![crate::commands::layer_param(s, p)?]);
     }
@@ -41,7 +41,7 @@ pub(crate) fn mask_targets(s: &Session, p: &serde_json::Value) -> Result<Vec<Lay
 
 /// Ids in `ids` that have no ancestor also in `ids` (a selected group already carries its
 /// selected children), bottom-to-top.
-pub(crate) fn top_level(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> {
+pub fn top_level(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> {
     doc.layers.index().roots(ids)
 }
 
@@ -292,7 +292,15 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     if st.doc.layer(id).is_none() {
         return Err(EngineError::NoLayer(id));
     }
-    let mut sel = st.selected_layers().to_vec();
+    // `sel` keeps the order the layers were selected in, `listed` is in document order (#32342).
+    let listed = st.selected_layers().to_vec();
+    let mut left: std::collections::HashSet<LayerId> = listed.iter().copied().collect();
+    let mut sel: Vec<LayerId> = st.selection().iter().copied().filter(|x| left.remove(x)).collect();
+    if sel.is_empty() {
+        // The active layer is not in the raw selection: it alone is selected.
+        sel.clone_from(&listed);
+    }
+    let next_active = || listed.iter().rev().copied().find(|x| *x != id);
     match mode {
         "replace" => s.select_layer(id)?,
         "add" => {
@@ -308,7 +316,7 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
                     return Ok(json!({"selected": [id.0]}));
                 }
                 sel.retain(|x| *x != id);
-                let active = if st.active_layer == Some(id) { sel.last().copied() } else { st.active_layer };
+                let active = if st.active_layer == Some(id) { next_active() } else { st.active_layer };
                 set_selection(s, sel, active, active)?;
             } else {
                 sel.push(id);
@@ -320,7 +328,7 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
         "remove" => {
             if sel.contains(&id) && sel.len() > 1 {
                 sel.retain(|x| *x != id);
-                let active = if st.active_layer == Some(id) { sel.last().copied() } else { st.active_layer };
+                let active = if st.active_layer == Some(id) { next_active() } else { st.active_layer };
                 set_selection(s, sel, active, active)?;
             }
         }
@@ -343,9 +351,13 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"selected": selected(s).iter().map(|l| l.0).collect::<Vec<_>>()}))
 }
 
+/// Select › All Layers: every layer but the Background, or those of them the Layers panel lists while its filter is on
+/// ([`Session::listed_layers`], #27747).
 pub(super) fn select_all_layers(s: &mut Session) -> Result<Value> {
+    let listed = s.listed_layers.take();
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let ids: Vec<LayerId> = d.doc.walk().into_iter().filter(|(_, _, l)| !d.doc.is_background(l.id)).map(|(_, _, l)| l.id).collect();
+    let takes = |id: LayerId| !d.doc.is_background(id) && listed.as_ref().is_none_or(|listed| listed.contains(&id));
+    let ids: Vec<LayerId> = d.doc.walk().into_iter().map(|(_, _, l)| l.id).filter(|id| takes(*id)).collect();
     if ids.is_empty() {
         return Err(EngineError::Other("there are no layers to select".into()));
     }
@@ -357,16 +369,16 @@ pub(super) fn select_all_layers(s: &mut Session) -> Result<Value> {
 
 /// Select › Find Layers (#10884): as in Photoshop it filters the Layers panel by Name and leaves the
 /// layer selection alone. The reply's `layerFilter` is the Name filter the app applies (`name` only
-/// when one is given) and `selected` lists the layers it matches: part of the name, trimmed and
-/// ignoring case, as the panel matches: every layer for a blank name, which the panel doesn't filter
-/// by (none without a name).
+/// when one is given) and `selected` lists the layers it matches: part of the name, ignoring
+/// case and with the spaces around it (#27829), as the panel matches: every layer for a blank name,
+/// which the panel doesn't filter by (none without a name).
 pub(super) fn find_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let name = match p.get("name") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().ok_or_else(|| bad("select.findLayers", "`name` must be a string"))?),
     };
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let needle = name.map(|n| n.trim().to_lowercase());
+    let needle = name.map(|n| if n.trim().is_empty() { String::new() } else { n.to_lowercase() });
     let ids: Vec<u64> = match &needle {
         Some(n) => d.doc.walk().into_iter().filter(|(_, _, l)| l.name.to_lowercase().contains(n.as_str())).map(|(_, _, l)| l.id.0).collect(),
         None => Vec::new(),
@@ -384,6 +396,26 @@ pub(super) fn select_linked(s: &mut Session) -> Result<Value> {
     let ids: Vec<LayerId> = d.doc.walk().into_iter().filter(|(_, _, l)| l.link_group.is_some_and(|g| groups.contains(&g))).map(|(_, _, l)| l.id).collect();
     let active = d.active_layer.filter(|a| ids.contains(a)).or(ids.last().copied());
     let n = ids.len();
+    let prior = (d.selected_layers() != ids).then(|| d.layer_target());
+    if prior.is_some() {
+        crate::actions_cmds::before_action_edit(s);
+    }
     set_selection(s, ids, active, active)?;
+    if let Some(prior) = prior {
+        // Only the layer target changed. Share the document across this step so undo and
+        // redo restore the selection without marking a clean document modified.
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        let from = st.history.row_id(st.history.past_len());
+        st.history.set_current_layers(prior);
+        st.history.record("Select Linked Layers", st.doc.clone(), st.layer_target());
+        st.trim_history();
+        st.coalesce = None;
+        crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
+        st.bump_view_revision(st.at_saved_revision());
+    }
     Ok(json!({"selected": n}))
 }
+
+#[cfg(test)]
+#[path = "../select_linked_history_tests.rs"]
+mod select_linked_history_tests;

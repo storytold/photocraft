@@ -1,5 +1,6 @@
 //! Real-document regressions for ordered read roots and independent write authority.
 
+use photocraft_engine::actions_cmds::ActionsExt;
 use std::path::{Path, PathBuf};
 
 use photocraft_automation::{AuthorizedWorkspace, Headless, files};
@@ -71,6 +72,24 @@ fn assert_source(headless: &Headless, width: u32, rgba: [u8; 4]) {
 fn edit(headless: &mut Headless, name: &str) {
     headless.command_run("layer.new.layer", json!({"name": name})).unwrap();
     assert!(headless.session.active().unwrap().is_dirty());
+}
+
+#[test]
+fn renamed_native_bundle_opens_under_its_filename_in_a_read_root() {
+    let roots = Roots::new("renamed-bundle");
+    let bytes = layered_bytes(11, "white");
+    assert_eq!(photocraft_format::read_manifest(&bytes).unwrap().document.name, "seed.pcraft");
+    let path = roots.library.join("Copy.PCRAFT");
+    std::fs::write(&path, bytes).unwrap();
+    let local = files::open(&path).unwrap();
+    assert_eq!(local.document.name, "Copy.PCRAFT");
+
+    let mut headless = roots.headless();
+    let opened = headless.open(Path::new("Copy.PCRAFT")).unwrap();
+    assert_eq!(opened["name"], local.document.name);
+    let state = headless.session.active().unwrap();
+    assert_eq!(state.doc.name, local.document.name);
+    assert!(state.path.is_none());
 }
 
 #[test]
@@ -163,6 +182,8 @@ fn read_only_roots_can_reopen_exported_work_without_acquiring_write_authority() 
         let error = reader.save(None, Some(Path::new("review.pcraft")), None, &Default::default()).unwrap_err().to_string();
         assert!(error.contains("write authority is absent"), "{error}");
         assert_eq!(snapshot(&mut reader), before);
+        // Each spelling opens the file afresh: an open file would be returned as it is (#19193).
+        reader.close(None).unwrap();
     }
     assert_eq!(std::fs::read(roots.work.join("review.pcraft")).unwrap(), exported);
     assert_eq!(std::fs::read(roots.library.join("same.pcraft")).unwrap(), library);
@@ -286,12 +307,68 @@ fn multiple_roots_do_not_grant_ambient_commands_or_nested_action_file_access() {
     let error = headless.command_run("file.saveACopy", json!({"path": target})).unwrap_err().to_string();
     assert!(error.contains("ambient filesystem paths"), "{error}");
     // A writable destination still cannot be reached through an ambient engine command.
-    headless.session.actions.list.push(Action::new("Write work", vec![ActionStep::new("file.saveACopy", json!({"path": target}))])).unwrap();
-    headless.session.actions.list.push(Action::new("Nested write", vec![ActionStep::new("actions.play", json!({"action": "Write work"}))])).unwrap();
+    headless.session.actions_mut().list.push(Action::new("Write work", vec![ActionStep::new("file.saveACopy", json!({"path": target}))])).unwrap();
+    headless.session.actions_mut().list.push(Action::new("Nested write", vec![ActionStep::new("actions.play", json!({"action": "Write work"}))])).unwrap();
     let played = headless.command_run("actions.play", json!({"action": "Nested write"})).unwrap();
     assert!(played["failed"].to_string().contains("ambient filesystem paths"), "{played}");
     assert_eq!(snapshot(&mut headless), before);
     assert!(!target.exists());
     assert_eq!(std::fs::read(roots.library.join("same.pcraft")).unwrap(), library);
     assert_eq!(std::fs::read(roots.work.join("same.pcraft")).unwrap(), work);
+}
+
+/// #19193: a saved document is the file the write authority wrote, not a same-named file that
+/// an earlier read root holds. Opening that name reads the read root's file afresh.
+#[test]
+fn save_as_names_the_written_file_not_a_same_named_file_in_a_read_root() {
+    let roots = Roots::new("save-names-written-file");
+    let _ = roots.seed();
+    let mut headless = roots.headless();
+    headless.command_run("file.new", json!({"width": 5, "height": 5})).unwrap();
+    headless.command_run("layer.new.layer", json!({"name": "Saved layer"})).unwrap();
+    headless.save(None, Some(Path::new("same.pcraft")), None, &Default::default()).unwrap();
+    assert!(roots.work.join("same.pcraft").exists());
+
+    let opened = headless.open(Path::new("same.pcraft")).unwrap();
+    assert_ne!(opened["alreadyOpen"], true, "{opened}: the library's file is not the document that was saved");
+    assert_eq!(headless.session.documents().len(), 2);
+}
+
+/// #19193: saving over the file another open document was read from leaves one document linked
+/// to it, the one that was saved.
+#[test]
+fn save_as_over_another_documents_source_relinks_the_file() {
+    let roots = Roots::new("save-over-source");
+    let _ = roots.seed();
+    let workspace = AuthorizedWorkspace::with_read_roots([roots.work.as_path()], Some(roots.work.as_path())).unwrap();
+    let mut headless = Headless::with_workspace(workspace);
+    headless.open(Path::new("same.pcraft")).unwrap();
+    headless.command_run("file.new", json!({"width": 5, "height": 5})).unwrap();
+    let saved = headless.session.active().unwrap().doc.id;
+    headless.save(None, Some(Path::new("same.pcraft")), None, &Default::default()).unwrap();
+
+    let again = headless.open(Path::new("same.pcraft")).unwrap();
+    assert_eq!(again["alreadyOpen"], true, "{again}");
+    assert_eq!(headless.session.active().unwrap().doc.id, saved, "the file is the document that was saved over it");
+}
+
+/// #22746: a copy (PSD can't hold a Clarity and dehaze layer) over the file another open document
+/// was read from also unlinks that document, so opening the file reads what was written.
+#[test]
+fn a_copy_over_another_documents_source_opens_afresh() {
+    let roots = Roots::new("copy-over-source");
+    let workspace = AuthorizedWorkspace::with_read_roots([roots.work.as_path()], Some(roots.work.as_path())).unwrap();
+    let mut headless = Headless::with_workspace(workspace);
+    let target = Path::new("copy.psd");
+    headless.command_run("file.new", json!({"width": 9, "height": 9})).unwrap();
+    headless.save(None, Some(target), None, &Default::default()).unwrap();
+    assert_eq!(headless.open(target).unwrap()["alreadyOpen"], true);
+
+    headless.command_run("file.new", json!({"width": 5, "height": 5})).unwrap();
+    headless.command_run("layer.newAdjustmentLayer.clarityDehaze", json!({"clarity": 40})).unwrap();
+    headless.save(None, Some(target), None, &Default::default()).unwrap();
+
+    let again = headless.open(target).unwrap();
+    assert_ne!(again["alreadyOpen"], true, "{again}");
+    assert_eq!(headless.session.active().unwrap().doc.size.width, 5, "the file that was written");
 }
