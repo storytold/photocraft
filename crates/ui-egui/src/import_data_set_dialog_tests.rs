@@ -259,3 +259,17 @@ fn a_utf16_file_imports_with_the_unicode_utf16_encoding() {
     let id = open(&mut h);
     assert_eq!(field(&h, id, "encoding"), json!("utf16"), "the choice is remembered for the session");
 }
+
+#[test]
+fn bad_data_file_shows_the_measured_refusal_alert_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wrong_case.csv");
+    std::fs::write(&path, "flag\ntrue\n").unwrap();
+    let (mut h, files) = app();
+    let id = open(&mut h);
+    let before = history(&h);
+    choose(&mut h, &files, Picked::Paths(vec![path]));
+    confirm(&mut h, id);
+    assert_eq!(dismiss_alert(&mut h), "Could not parse the file contents as a data set. The name 'flag' is not a variable in the current document.");
+    assert_eq!((count(&h), history(&h)), (0, before));
+}

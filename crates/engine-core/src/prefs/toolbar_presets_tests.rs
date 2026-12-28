@@ -61,11 +61,7 @@ fn a_saved_preset_holds_the_tools_their_letters_and_the_default_toggles() {
     assert_eq!(preset.toolbar[0][0], tool(b"arwT", Some("V")));
     let blur = preset.toolbar.iter().flatten().find(|t| t.key == *b"blur");
     assert_eq!(blur.map(|t| &t.shortcut), Some(&Shortcut::Absent), "a tool without a letter has no shortcut");
-    assert_eq!(
-        ToolbarPreset { toolbar: Vec::new(), extras: Vec::new(), ..preset },
-        ToolbarPreset::default(),
-        "settings PhotoCraft has none of yet keep their defaults"
-    );
+    assert_eq!(ToolbarPreset { toolbar: Vec::new(), extras: Vec::new(), ..preset }, ToolbarPreset::default(), "the default toolbar saves the default settings");
 }
 
 /// `write` leaves out a tool with no key, so a saved preset must hold Outline Fill, with its letter, to keep it.
@@ -93,6 +89,24 @@ fn a_preset_round_trips_the_lists_their_groups_and_the_letters() {
     for id in [MOVE, "tools.select.blur", "tools.select.brush", "tools.select.artboard", "tools.select.lasso"] {
         assert_eq!(key(&t, id), key(&s, id), "{id}");
     }
+}
+
+/// #12594: Disable Shortcuts for Hidden Toolbar Extras is off by default, kept by a preset, given over it by the param,
+/// and turned off by `reset`.
+#[test]
+fn a_preset_and_the_command_carry_disabled_extra_shortcuts() {
+    let mut s = crate::session();
+    assert!(!s.prefs().toolbar.disable_hidden_shortcuts, "off by default");
+    let r = s.execute("edit.toolbar", json!({"disableHiddenShortcuts": true})).unwrap();
+    assert_eq!(r["disableHiddenShortcuts"], true);
+    let bytes = save(&mut s);
+
+    let mut t = crate::session();
+    load(&mut t, &bytes).unwrap();
+    assert!(t.prefs().toolbar.disable_hidden_shortcuts, "the preset turned it on");
+    let r = t.execute("edit.toolbar", json!({"reset": true})).unwrap();
+    assert_eq!(r["disableHiddenShortcuts"], false);
+    assert!(!t.prefs().toolbar.disable_hidden_shortcuts, "reset turned it off");
 }
 
 #[test]
@@ -268,4 +282,27 @@ fn the_reply_gives_only_the_letters_the_call_set() {
     assert_eq!(letters.get("Move"), Some(&json!("Q")), "the preset's letter");
     assert_eq!(letters.get("Hand"), Some(&json!("K")), "and the given one");
     assert!(!letters.contains_key("Zoom"), "a tool the call set no letter for is left out: {letters:?}");
+}
+
+#[test]
+fn the_dialogs_preset_previews_add_no_step_to_the_action_being_recorded() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let bytes = save(&mut s);
+    s.execute("actions.record", json!({"name": "Toolbar"})).unwrap();
+    s.execute("edit.toolbar", json!({"loadPreset": {"data": b64_encode(&bytes)}, "apply": false})).unwrap();
+    s.execute("edit.toolbar", json!({"savePreset": true, "apply": false})).unwrap();
+    s.execute("edit.toolbar", json!({"savePreset": {"path": null}, "apply": false})).unwrap();
+    s.execute("edit.toolbar", json!({"showColors": false})).unwrap();
+    let dir = std::env::temp_dir().join(format!("photocraft-tbr-record-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("kept.tbr");
+    s.execute("edit.toolbar", json!({"savePreset": {"path": path.to_str().unwrap()}, "apply": false})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Toolbar"})).unwrap()["steps"].clone();
+    let steps = steps.as_array().unwrap();
+    assert_eq!(steps.len(), 2, "the layout change and the file write are recorded, the previews are not: {steps:?}");
+    assert_ne!(steps[0][1]["apply"], json!(false));
+    assert!(steps[1][1]["savePreset"].get("path").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
 }

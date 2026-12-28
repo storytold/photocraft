@@ -11,7 +11,7 @@ use crate::PhotocraftApp;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The page's check boxes, top to bottom, as the reference application labels and orders them.
-const CHECKBOXES: [&str; 7] = [
+const CHECKBOXES: [&str; 8] = [
     "Use Smart Quotes",
     "Enable Missing Glyph Protection",
     "Show Font Names in English",
@@ -19,6 +19,7 @@ const CHECKBOXES: [&str; 7] = [
     "Set default font size automatically",
     "Enable Type layer glyph alternates",
     "Fill new type layers with placeholder text",
+    "Automatic detection of Bulleted and Numbered lists while typing",
 ];
 /// PhotoCraft's own check box (#8204), in its own group after the font menu rows.
 const SPELLING: &str = "Check Spelling as You Type";
@@ -86,7 +87,7 @@ fn the_reference_rows_come_first_in_their_order_inside_type_options() {
     let options = h.get_by_role_and_label(Role::Group, "Type Options");
     let inside: Vec<String> = options.query_all_by_role(Role::CheckBox).map(|node| label(&node)).collect();
     assert_eq!(inside.len(), CHECKBOXES.len(), "every check box is inside Type Options: {inside:?}");
-    let last_box = options.get_by_role_and_label(Role::CheckBox, CHECKBOXES[6]).rect();
+    let last_box = options.get_by_role_and_label(Role::CheckBox, CHECKBOXES[CHECKBOXES.len() - 1]).rect();
     let recent = recent_fonts(&h).rect();
     assert!(options.rect().contains_rect(recent), "the recent fonts field is inside Type Options");
     assert!(recent.top() >= last_box.bottom(), "the recent fonts field ends Type Options");

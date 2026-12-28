@@ -206,7 +206,7 @@ fn swap_and_default_colors_recolour_selected_type() {
         let mut h = egui_kittest::Harness::builder()
             .with_context(app.ctx().clone())
             .with_size(vec2(80.0, 120.0))
-            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| color_chips(app, ui), app);
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| color_chips(app, ui, 1), app);
         PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
         h.run_steps(2);
         h.get_by_label("Switch Foreground and Background Colors (X)").click();

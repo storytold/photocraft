@@ -1,9 +1,10 @@
 //! #19863: Escape in the Type tool's font family field, after typing a filter, closes the list and puts the current
 //! font name back in the field, as in the reference application; the tool font is unchanged. Choosing a list entry
-//! still sets the font. The real window and keys.
+//! still sets the font. #19861: Escape also gives the keys back, with the list open or closed, so the next Q toggles
+//! Quick Mask with no click elsewhere; Tab still moves on to the font style. The real window and keys.
 
-use egui::Key;
 use egui::vec2;
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -47,23 +48,53 @@ fn type_filter(h: &mut H, typed: &str) {
     h.run();
 }
 
-#[test]
-fn escape_after_a_typed_filter_puts_the_font_name_back() {
-    let mut h = harness();
-    type_filter(&mut h, "q");
-    assert_eq!(shown(&h), "q", "the typed filter replaces the name");
-    h.key_press(Key::Escape);
-    h.run();
-    assert_eq!(shown(&h), "Inter", "Escape puts the current font name back");
-    assert_eq!(tool_font(&h), "Inter", "the tool font is unchanged");
+fn quick_mask_on(h: &H) -> bool {
+    h.state().session.active().unwrap().doc.quick_mask.is_some()
+}
+
+/// A press of Q, the Quick Mask key.
+fn press_q(h: &mut H) {
+    crate::input::shortcut_dispatch::tests::tap(h, Key::Q, Modifiers::NONE);
 }
 
 #[test]
-fn choosing_a_list_entry_still_sets_the_font() {
+fn escape_over_the_open_list_leaves_the_field_so_q_toggles_quick_mask() {
+    let mut h = harness();
+    type_filter(&mut h, "q");
+    assert!(field(&h).is_focused(), "typing keeps the focus in the field");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!field(&h).is_focused(), "Escape leaves the field");
+    assert_eq!(shown(&h), "Inter", "the current font name is back");
+    press_q(&mut h);
+    assert!(quick_mask_on(&h), "the next Q toggles Quick Mask");
+    assert_eq!(tool_font(&h), "Inter", "the Q reached no font field");
+}
+
+#[test]
+fn escape_after_a_pick_leaves_the_field_so_q_toggles_quick_mask() {
     let mut h = harness();
     type_filter(&mut h, "JetBrains");
     h.key_press(Key::Enter);
     h.run();
-    assert_eq!(tool_font(&h), "JetBrains Mono", "Enter on the filtered list picks its entry");
-    assert_eq!(shown(&h), "JetBrains Mono");
+    assert!(field(&h).is_focused(), "a pick with Enter keeps the field focused");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!field(&h).is_focused(), "Escape leaves the closed field");
+    assert_eq!(tool_font(&h), "JetBrains Mono", "Escape keeps the picked font");
+    assert_eq!(shown(&h), "JetBrains Mono", "the field names the picked font");
+    press_q(&mut h);
+    assert!(quick_mask_on(&h), "the next Q toggles Quick Mask");
+}
+
+#[test]
+fn tab_still_moves_on_to_the_font_style() {
+    let mut h = harness();
+    type_filter(&mut h, "JetBrains");
+    h.key_press(Key::Enter);
+    h.run();
+    h.key_press(Key::Tab);
+    h.run();
+    assert!(!field(&h).is_focused(), "Tab moves the focus on");
+    assert!(h.query_by_label("Set font style").is_some_and(|style| style.is_focused()), "Tab moves to the font style");
 }

@@ -1098,3 +1098,50 @@ fn hiding_a_knockout_layer_in_a_group_stays_in_its_change_bounds() {
         }
     }
 }
+
+/// #25497: if a distant shadow cannot reach the body, enabling it cannot change the layer's
+/// blend. The layer's own alpha joins Fill; a mask remains coverage.
+#[test]
+fn shapeless_premerge_keeps_fractional_alpha_inside_fill() {
+    for mode in [BlendMode::Difference, BlendMode::ColorDodge, BlendMode::HardMix] {
+        for mask in [1.0, 0.6] {
+            for fill in [0.6, 1.0] {
+                let mut d = doc(SampleType::U8, false);
+                d.layers.push(solid(&d, "backdrop", full(&d), [0.25, 0.4, 0.7, 0.75]));
+                let mut layer = solid(&d, "body", Rect::new(2, 2, 10, 6), [0.8, 0.2, 0.4, 0.5]);
+                layer.blend = mode;
+                layer.fill_opacity = fill;
+                layer.opacity = 0.7;
+                layer.advanced.transparency_shapes = false;
+                if mask < 1.0 {
+                    // Bound the mask so its displaced shadow does not cover the canvas.
+                    let mut surface = photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[0.0]);
+                    surface.fill_rect(d.bounds(), &[mask]);
+                    layer.mask = Some(LayerMask { surface, ..LayerMask::reveal_all() });
+                }
+                d.layers.push(layer);
+                let plain = render(&d, d.bounds());
+                d.layers[1].effects.items.push(Effect::DropShadow(photocraft_doc::Shadow {
+                    common: FxCommon::new(BlendMode::Multiply, 0.75),
+                    color: Color::BLACK,
+                    angle: 90.0,
+                    use_global_light: false,
+                    distance: 100.0,
+                    spread: 0.0,
+                    size: 0.0,
+                    contour: photocraft_doc::Contour::Linear,
+                    anti_alias: false,
+                    noise: 0.0,
+                    knocks_out: true,
+                }));
+                let styled = render(&d, d.bounds());
+                assert!(
+                    plain.px.iter().zip(&styled.px).all(|(p, q)| close(*p, *q)),
+                    "{mode:?}, Fill {fill}, mask {mask}: {:?} != {:?}",
+                    plain.get(4, 4),
+                    styled.get(4, 4)
+                );
+            }
+        }
+    }
+}

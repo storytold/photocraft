@@ -432,7 +432,7 @@ fn history(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<String> {
 }
 
 /// Photoshop's ⇧⌘K/U/B/I/: toggle All Caps, Underline, Faux Bold, Faux Italic and Strikethrough
-/// on the selected characters while typing, one step per press, and never reach the global
+/// on the selected characters while typing, all in the edit's one history step (#28582), and never reach the global
 /// ⇧⌘K/U/B/I (Color Settings, Desaturate, Auto Color, Inverse).
 #[test]
 fn type_tool_format_keys_toggle_character_styles() {
@@ -452,8 +452,8 @@ fn type_tool_format_keys_toggle_character_styles() {
         (Key::Slash, |s| s.strikethrough),
         (Key::Questionmark, |s| s.strikethrough),
     ];
+    let before = history(&h).len();
     for (key, has) in keys {
-        let before = history(&h).len();
         let was = has(&char_style(&h, id, 0));
         h.key_press_modifiers(cmd_shift, key);
         h.run_steps(2);
@@ -461,8 +461,8 @@ fn type_tool_format_keys_toggle_character_styles() {
         assert_eq!(has(&char_style(&h, id, 4)), !was, "{key:?}");
         assert!(!has(&char_style(&h, id, 6)), "{key:?} leaves the unselected characters");
         let steps = history(&h);
-        assert_eq!(steps.len(), before + 1, "{key:?}: one history step");
-        assert_eq!(steps.last().map(String::as_str), Some("Set Character Style"), "{key:?}");
+        assert_eq!(steps.len(), before + 1, "{key:?}: the edit's one history step");
+        assert_eq!(steps.last().map(String::as_str), Some("Edit Type Layer"), "{key:?}");
         assert!(!h.state().dialog_open(), "{key:?} must not open Color Settings");
         assert!(h.state().ui.text_edit.is_some());
     }
@@ -581,7 +581,7 @@ fn type_tool_format_keys_toggle_hyphenate() {
     h.key_press_modifiers(keys, Key::H);
     h.run_steps(2);
     assert_eq!([0, 5, 9].map(|c| para_style(&h, id, c).hyphenate), [false, false, false]);
-    assert_eq!(history(&h).len(), before + 3);
+    assert_eq!(history(&h).len(), before + 1, "the presses share the edit's one history step (#28582)");
 }
 
 /// The formatting keys never panic: an edit of a layer that has gone, or with no document.
@@ -674,9 +674,9 @@ fn esc_ends_a_pen_path_and_keeps_it() {
     assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"));
 }
 
-/// A rotated view takes the first idle Esc; the next retains normal deselection.
+/// A rotated view takes the first idle Esc; the next leaves the selection alone (#17609, #33022).
 #[test]
-fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
+fn escape_resets_rotation_and_keeps_the_selection_for_paint_tools() {
     for tool in [crate::state::Tool::Brush, crate::state::Tool::Pencil] {
         let mut h = harness();
         h.state_mut().ui.tool = tool;
@@ -691,9 +691,8 @@ fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
         assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "view reset is not an edit");
         h.key_press(Key::Escape);
         h.run_steps(2);
-        // The Brush keeps the selection on an idle Esc (#17609); the Pencil deselects.
-        let kept = h.state().session.active().unwrap().doc.selection.is_some();
-        assert_eq!(kept, tool == crate::state::Tool::Brush, "{tool:?}: second Esc");
+        assert!(h.state().session.active().unwrap().doc.selection.is_some(), "{tool:?}: second Esc keeps the selection");
+        assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "{tool:?}: no Deselect state");
     }
 }
 
@@ -701,6 +700,8 @@ fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
 #[test]
 fn escape_deselects_when_nothing_else_needs_cancelling() {
     let mut h = harness();
+    // The idle Esc of the Move tool, the marquees and the Lasso keeps the selection (#28387, #33060, #34073).
+    h.state_mut().ui.tool = crate::state::Tool::Eyedropper;
     h.state_mut().run("select.all", json!({})).unwrap();
     h.run_steps(1);
     assert!(h.state().session.active().unwrap().doc.selection.is_some());
@@ -739,35 +740,42 @@ fn visible_image(h: &Harness<'static, Box<PhotocraftApp>>) -> [f32; 2] {
 
 #[test]
 fn wheel_zoom_over_the_pasteboard_keeps_the_image_in_view() {
+    assert_pasteboard_zoom_keeps_the_image_in_view(true, Modifiers::NONE);
+}
+
+#[test]
+fn alt_wheel_zoom_over_the_pasteboard_keeps_the_image_in_view() {
+    assert_pasteboard_zoom_keeps_the_image_in_view(false, Modifiers::ALT);
+}
+
+fn assert_pasteboard_zoom_keeps_the_image_in_view(zoom_with_wheel: bool, modifiers: Modifiers) {
     // #3720: zooming in with the pointer on the gray pasteboard anchored on the pointer, so a few
     // notches pushed the image out of the window. The anchor is now the nearest point of the image.
-    for (zoom_with_wheel, m) in [(true, Modifiers::NONE), (false, Modifiers::ALT)] {
-        let mut h = harness();
-        h.state_mut().session.edit_prefs(|p| p.general.zoom_with_scroll_wheel = zoom_with_wheel);
-        let r = h.state().last_canvas_rect;
-        let p = pos2(r.left() + 20.0, r.top() + 20.0);
-        let d = doc_at(&h, p);
-        assert!(d[0] < 0.0 && d[1] < 0.0, "the pointer starts on the pasteboard: {d:?}");
-        h.hover_at(p);
-        h.run_steps(2);
-        let z0 = zoom(&h);
-        for _ in 0..20 {
-            wheel(&h, 1.0, m);
-            h.run_steps(3);
-        }
-        h.run_steps(20);
-        assert!(zoom(&h) > z0 * 5.0, "the notches zoomed in: {z0} -> {}", zoom(&h));
-        let v = visible_image(&h);
-        assert!(v[0] > 0.0 && v[1] > 0.0, "zoom_with_wheel {zoom_with_wheel}: the image left the view {v:?}");
-        // The image's corner nearest the pointer is the anchor: it stays where it was on screen.
-        let c = doc_at(&h, pos2(r.left() + 20.0, r.top() + 20.0));
-        assert!(c[0] < 0.0 && c[1] < 0.0, "still pasteboard under the pointer, the corner held: {c:?}");
-        // A pinch from there behaves the same.
-        h.event(egui::Event::Zoom(4.0));
+    let mut h = harness();
+    h.state_mut().session.edit_prefs(|p| p.general.zoom_with_scroll_wheel = zoom_with_wheel);
+    let r = h.state().last_canvas_rect;
+    let p = pos2(r.left() + 20.0, r.top() + 20.0);
+    let d = doc_at(&h, p);
+    assert!(d[0] < 0.0 && d[1] < 0.0, "the pointer starts on the pasteboard: {d:?}");
+    h.hover_at(p);
+    h.run_steps(2);
+    let z0 = zoom(&h);
+    for _ in 0..20 {
+        wheel(&h, 1.0, modifiers);
         h.run_steps(3);
-        let v = visible_image(&h);
-        assert!(v[0] > 0.0 && v[1] > 0.0, "pinch: the image left the view {v:?}");
     }
+    h.run_steps(20);
+    assert!(zoom(&h) > z0 * 5.0, "the notches zoomed in: {z0} -> {}", zoom(&h));
+    let v = visible_image(&h);
+    assert!(v[0] > 0.0 && v[1] > 0.0, "zoom_with_wheel {zoom_with_wheel}: the image left the view {v:?}");
+    // The image's corner nearest the pointer is the anchor: it stays where it was on screen.
+    let c = doc_at(&h, pos2(r.left() + 20.0, r.top() + 20.0));
+    assert!(c[0] < 0.0 && c[1] < 0.0, "still pasteboard under the pointer, the corner held: {c:?}");
+    // A pinch from there behaves the same.
+    h.event(egui::Event::Zoom(4.0));
+    h.run_steps(3);
+    let v = visible_image(&h);
+    assert!(v[0] > 0.0 && v[1] > 0.0, "pinch: the image left the view {v:?}");
 }
 
 #[test]
@@ -819,7 +827,7 @@ fn assignable_pick_layer_shortcut_follows_transformed_canvas_without_editing() {
 }
 
 #[test]
-fn marquee_drag_after_hiding_extras_restores_selection_visibility() {
+fn marquee_drag_after_hiding_extras_shows_only_the_selection() {
     let mut h = harness();
     h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
     let ctx = h.ctx.clone();
@@ -838,10 +846,16 @@ fn marquee_drag_after_hiding_extras_restores_selection_visibility() {
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(3);
     assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the pointer drag created a selection");
-    assert!(h.state().ui.view.shows(h.state().ui.view.show.selection_edges), "a new marquee must become visible after hiding Extras");
-    crate::menus::invoke(h.state_mut(), &ctx, "view.extras", json!({})).unwrap();
-    h.run_steps(2);
-    assert!(!h.state().ui.view.extras, "the user can hide the existing selection again");
+    let ants = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        crate::canvas::document_display::ants_shown(h.state(), crate::canvas::document_display::CanvasHost::main(0)).is_some()
+    };
+    assert!(ants(&h), "a new marquee must become visible after hiding Extras (#5597)");
+    assert!(!h.state().ui.view.extras, "Extras stays off (#21684)");
+    for on in [true, false] {
+        crate::menus::invoke(h.state_mut(), &ctx, "view.extras", json!({})).unwrap();
+        h.run_steps(2);
+        assert_eq!((h.state().ui.view.extras, ants(&h)), (on, on), "the user can hide the existing selection again");
+    }
     h.state_mut().run("edit.fill", json!({"color": "#22cc44"})).unwrap();
-    assert!(!h.state().ui.view.extras, "painting an existing selection must preserve the user's hide choice");
+    assert!(!ants(&h), "painting an existing selection must preserve the user's hide choice");
 }

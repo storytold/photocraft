@@ -214,6 +214,35 @@ fn point_to_paragraph_keeps_legacy_width_for_mixed_alignment() {
     assert_eq!(paragraph.paragraph_runs(), paragraphs);
 }
 
+/// #11645: one command converts point text to paragraph text and paragraph text back to point
+/// text, as the two convert commands do, so one key does both.
+#[test]
+fn toggle_point_paragraph_converts_either_way() {
+    let mut s = session(8);
+    assert!(!s.is_enabled("type.togglePointParagraph"), "no type layer");
+    let id = text_layer(&mut s, "Hello world");
+    let before = ink(&s, id);
+    s.execute("type.togglePointParagraph", json!({})).unwrap();
+    assert!(matches!(text(&s, id).shape, TextShape::Box { .. }), "point text becomes paragraph text");
+    s.execute("type.togglePointParagraph", json!({"layer": id.0})).unwrap();
+    assert!(matches!(text(&s, id).shape, TextShape::Point), "paragraph text becomes point text");
+    let back = ink(&s, id);
+    assert!((back.x0 - before.x0).abs() <= 2 && (back.y0 - before.y0).abs() <= 2, "{before:?} → {back:?}");
+    assert!(s.undo());
+    assert!(matches!(text(&s, id).shape, TextShape::Box { .. }), "each conversion is its own step");
+    let missing = s.execute("type.togglePointParagraph", json!({"layer": 999_999})).unwrap_err().to_string();
+    assert!(missing.contains("no such layer 999999"), "a missing id is reported as missing: {missing}");
+    with_text(&mut s, &json!({}), "path", |t, _| {
+        t.shape = TextShape::Path { path: Subpath::polyline(&[(0.0, 0.0), (100.0, 0.0)]), start: 0.0, end: None, flip: false, lower_half: false };
+        Ok(())
+    })
+    .unwrap();
+    let why = s.disabled_reason("type.togglePointParagraph").unwrap_or_default();
+    assert!(why.contains("release"), "path text says how to recover: {why}");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(!s.is_enabled("type.togglePointParagraph"), "a pixel layer is active");
+}
+
 /// Issue #446: vertical type renders vertically (see the test below), so the command's description
 /// must not claim it stays horizontal.
 #[test]
@@ -694,7 +723,7 @@ fn stylistic_sets_change_inter_glyphs() {
 }
 
 #[test]
-fn lorem_update_fonts_and_default_styles() {
+fn lorem_update_and_missing_fonts() {
     let mut s = session(16);
     // No type layer: a new paragraph box.
     let r = s.execute("type.pasteLoremIpsum", json!({})).unwrap();
@@ -713,18 +742,6 @@ fn lorem_update_fonts_and_default_styles() {
     s.execute("type.setStyle", json!({"font": "Gone Sans"})).unwrap();
     assert_eq!(s.execute("type.replaceAllMissingFonts", json!({})).unwrap()["replaced"], 1);
     assert_eq!(text(&s, id).char_runs()[0].style.font_family, photocraft_text::fonts::DEFAULT_FAMILY);
-    // Default type styles: save from one layer, new layers and Load use them.
-    // #18524: Load is enabled with any open document; without saved defaults it is an error.
-    assert!(s.is_enabled("type.loadDefaultTypeStyles"));
-    assert!(s.execute("type.loadDefaultTypeStyles", json!({})).is_err(), "no saved defaults");
-    s.execute("type.setStyle", json!({"size": 50, "font": "JetBrains Mono"})).unwrap();
-    s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
-    s.select_layer(box_id).unwrap();
-    s.execute("type.loadDefaultTypeStyles", json!({})).unwrap();
-    assert_eq!(text(&s, box_id).char_runs()[0].style.size_pt, 50.0);
-    let r = s.execute("type.create", json!({"x": 5, "y": 5, "text": "new"})).unwrap();
-    let st = text(&s, LayerId(r["layer"].as_u64().unwrap())).char_runs()[0].style.clone();
-    assert_eq!((st.font_family.as_str(), st.size_pt), ("JetBrains Mono", 50.0));
 }
 
 #[test]

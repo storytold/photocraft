@@ -1,5 +1,6 @@
 //! #16892: Float in Window and Float All in Windows size each window to its document, cascade Float All about 11
-//! points right and 24 down, and Float in Window leaves the tab strip on its last tab.
+//! points right and 24 down, and Float in Window leaves the tab strip on its last tab. #28370: Cascade gives the same
+//! places and keeps the windows' sizes.
 //!
 //! The six documents of the measured start state, W1..W6 tabbed in one strip with W1 active. A stand-in for the window
 //! system opens each document window where and as large as the app asks and runs its pass on the harness's context, as
@@ -189,4 +190,78 @@ fn float_in_window_leaves_the_strip_on_its_last_tab_and_keeps_the_document_activ
         .collect();
     assert_eq!(selected.len(), 1, "one document tab is selected in the strip: {selected:?}");
     assert!(selected[0].starts_with("W6"), "the strip shows its last tab, W6: {selected:?}");
+}
+
+/// Every floating window's rect, in the cascade's order.
+fn rects(h: &H) -> Vec<Rect> {
+    h.state().ui.document_windows.floating.iter().map(|(_, rect)| *rect).collect()
+}
+
+/// `after` has the windows of `before`, each at the same place and size to within half a point.
+fn assert_same(before: &[Rect], after: &[Rect], why: &str) {
+    assert_eq!(before.len(), after.len(), "{why}: the same windows");
+    for (a, b) in before.iter().zip(after) {
+        assert!((a.min - b.min).length() < 0.5 && (a.size() - b.size()).length() < 0.5, "{why}: {a:?} became {b:?}");
+    }
+}
+
+/// Cascade is Float All in Windows' cascade (#28370): right after it nothing moves or changes size, and after Tile,
+/// run once or twice, the windows go back to it. Rulers on, which take room of their own in each window.
+#[test]
+fn cascade_gives_float_all_s_places_and_sizes() {
+    let (mut h, host) = desktop();
+    h.state_mut().ui.extras.rulers = true;
+    steps(&mut h, &host, 2);
+    arrange(&mut h, &host, "floatAllInWindows");
+    let floated = rects(&h);
+    assert_eq!(floated.len(), SIZES.len(), "every document has a window");
+    arrange(&mut h, &host, "cascade");
+    assert_same(&floated, &rects(&h), "Cascade after Float All");
+    arrange(&mut h, &host, "tile");
+    arrange(&mut h, &host, "tile");
+    let tiled = rects(&h)[0].size();
+    assert!((tiled - floated[0].size()).length() > 1.0, "Tile gave the windows other sizes: {tiled:?}");
+    arrange(&mut h, &host, "cascade");
+    assert_same(&floated, &rects(&h), "Cascade after Tile");
+
+    // The user gives a window the size it had tiled: the next Cascade keeps it.
+    let window = &mut h.state_mut().ui.document_windows.floating[0].1;
+    *window = Rect::from_min_size(window.min, tiled);
+    arrange(&mut h, &host, "cascade");
+    assert!((rects(&h)[0].size() - tiled).length() < 0.5, "the window keeps the user's size: {:?}", rects(&h)[0]);
+}
+
+/// Cascade moves a single floating window back to the document area's top left and keeps its size (#28370), also a
+/// size it was given after Tile.
+#[test]
+fn cascade_only_moves_a_single_floating_window() {
+    let (mut h, host) = desktop();
+    arrange(&mut h, &host, "floatInWindow");
+    let placed = rects(&h);
+    h.state_mut().ui.document_windows.floating[0].1 = placed[0].translate(vec2(90.0, 70.0));
+    arrange(&mut h, &host, "cascade");
+    assert_same(&placed, &rects(&h), "Cascade with one floating window");
+
+    arrange(&mut h, &host, "floatAllInWindows");
+    arrange(&mut h, &host, "tile");
+    let resized = rects(&h)[0].size() + vec2(60.0, 40.0);
+    let window = &mut h.state_mut().ui.document_windows.floating[0].1;
+    *window = Rect::from_min_size(window.min, resized);
+    arrange(&mut h, &host, "cascade");
+    assert!((rects(&h)[0].size() - resized).length() < 0.5, "a window resized after Tile keeps that size: {:?}", rects(&h)[0]);
+}
+
+/// A floating window of several tabs keeps its size, tab row included, and only takes its place in the cascade.
+#[test]
+fn cascade_keeps_the_size_of_a_window_with_several_tabs() {
+    let (mut h, host) = desktop();
+    arrange(&mut h, &host, "floatInWindow");
+    // A new document opens as a tab of the active floating window.
+    h.state_mut().run("file.new", json!({"width": 320, "height": 240, "name": "W7"})).expect("open a second document in the window");
+    steps(&mut h, &host, 6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 2, "the window holds two tabs");
+    let size = rects(&h)[0].size();
+    arrange(&mut h, &host, "cascade");
+    let after = rects(&h)[0].size();
+    assert!((after - size).length() < 0.5, "the window keeps its size: {size:?} became {after:?}");
 }

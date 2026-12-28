@@ -2,7 +2,8 @@
 //! one line about what it does, in place of the text-only "<Tool> Tool (<key>)" label. Preferences › Notifications ›
 //! Rich Tooltips turns the card on and off, and Enable quiet mode turns it off ([`Notifications::rich_tooltips_on`]).
 //! With the card off the rail shows the plain label as before. Only the toolbar's buttons and their flyout rows show
-//! the card; every other control keeps its plain tooltip.
+//! the card; every other control keeps its plain tooltip. The card follows Rich Tooltips alone: it shows with
+//! Tooltips off too (#17390).
 //!
 //! [`Notifications::rich_tooltips_on`]: photocraft_engine::prefs::Notifications::rich_tooltips_on
 
@@ -17,6 +18,10 @@ use craft::ui::style::TypeRole;
 
 use super::super::tool_commands::command_of;
 use super::{PhotocraftApp, Tool};
+
+/// Seconds the pointer rests on a tool before its card shows: longer than a plain tooltip waits, so no card shows while
+/// the pointer only passes over the slots (#28434).
+const DELAY: f64 = 1.2;
 
 /// The toolbar's tool cards for one pass.
 pub(super) struct ToolCards {
@@ -51,6 +56,14 @@ impl ToolTips<Tool> for ToolCards {
             });
             Text::new(about.to_owned()).show(ui);
         });
+    }
+
+    fn independent_of_plain_tooltips(&self) -> bool {
+        true
+    }
+
+    fn delay(&self) -> Option<f64> {
+        Some(DELAY)
     }
 
     fn revision(&self) -> u64 {

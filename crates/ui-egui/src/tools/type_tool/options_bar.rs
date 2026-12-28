@@ -11,8 +11,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(size) = new_type_size(app) {
         character.size = Some(size);
     }
-    let paragraph = values::paragraph_values(app);
-    let families = fonts::families();
+    let paragraph = values::bar_paragraph_values(app);
+    let families = fonts::families_unless_scanning();
     let styles = values::style_names(app, &character);
     let methods = values::anti_alias_methods();
     let mut font_state = fonts::font_state(app);
@@ -28,8 +28,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // horizontal target keeps the suite's caret.
         .vertical_orientation_icon(IconId::new(crate::icons::TYPE_ORIENTATION_VERTICAL))
         .can_warp(crate::menus::is_enabled(app, "type.warpText"));
-    bar = bar.font_picker(font_state.source()).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
-    // A mixed selection leaves the anti-aliasing menu without a shown method.
+    let mut source = font_state.source();
+    // Escape in the family field gives the keys back to the canvas, so the next Q toggles Quick Mask (#19861).
+    source.escape_leaves = true;
+    bar = bar.font_picker(source).mixed_mark(craft::ui::primitives::MixedMark::QuestionOnWhite);
+    // For ordinary multi-layer selections, show the bottommost layer method.
     if let Some(method) = values::anti_alias(app) {
         bar = bar.anti_alias(method);
     }
@@ -39,8 +42,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let mut out = bar.show(ui);
     fonts::finish_font_state(app, font_state);
+    super::dynamic_text::toggle(app, ui);
     values::apply_bar_events(app, &out.edits);
-    values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
+    values::follow_family(app, crate::type_font_preview::PreviewOwner::OptionsBar, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
         // The "?" well still opens the Color Picker (Text Color); its OK changes nothing (`open_color_picker`, #12081).
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
@@ -48,6 +52,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(entry) = out.size_invalid_entry.take() {
         // The size typed with the other decimal mark (#19767): the field kept the number in front of it.
         crate::tools::option_cells::invalid_entry_alert(app, ui, &entry);
+    }
+    // A size typed outside the field's range was kept as the nearest limit; the reference says so in a modal
+    // alert, once, closed by OK (#12053). The measured case is the bar showing points; the same field with its
+    // Type unit in pixels or millimetres keeps today's silent clamp (*not measured*).
+    if let Some(alert) = out.size_out_of_range.take()
+        && values::doc_unit(app).kind == craft::ui::runtime::env::UnitKind::Points
+    {
+        crate::tools::option_cells::range_alert(app, ui, &alert);
     }
     let ctx = ui.ctx().clone();
     for (pressed, command) in [(out.warp, "type.warpText"), (out.panels, "window.panel.character")] {
@@ -66,9 +78,10 @@ fn automatic_size(zoom: f32, dpi: f32) -> f32 {
     (50.0 / zoom * 72.0 / dpi).round().clamp(1.0, photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT) as f32
 }
 
-/// A display fallback that leaves a selected/existing type layer's properties authoritative.
+/// A display fallback that leaves a selected/existing type layer's properties authoritative, unless a preset chosen
+/// since then describes the next text (#31404).
 pub(crate) fn new_type_size(app: &PhotocraftApp) -> Option<f32> {
-    if target(app).is_some() {
+    if target(app).is_some() && !super::chosen_preset::in_force(app) {
         return None;
     }
     creation_size(app)
@@ -205,8 +218,19 @@ pub(crate) fn colour_applies(app: &PhotocraftApp) -> bool {
 /// Character and paragraph style at the selection, caret, or first run of selected layers.
 /// The paragraph at a collapsed caret is the caret's, as the options bar and Paragraph panel show it.
 pub(crate) fn styles_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)> {
+    let (mut c, p) = styles_at_in(&target_doc(app)?.doc, app)?;
+    insertion_style::shown(app, &mut c);
+    Some((c, p))
+}
+
+/// The styles of the runs at the selection or caret, read from `doc`, the target's document or a preview of it. The
+/// caret's pending typing style ([`styles_at`]) is not in them.
+pub(super) fn styles_at_in(
+    doc: &photocraft_doc::Document,
+    app: &PhotocraftApp,
+) -> Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)> {
     let (layer, range) = target(app)?;
-    let t = text_layer(&target_doc(app)?.doc, LayerId(layer))?;
+    let t = text_layer(doc, LayerId(layer))?;
     let at = range.map_or_else(|| app.ui.text_edit.as_ref().map_or(0, |ed| byte_of(&t.text, ed.caret.saturating_sub(1))), |r| byte_of(&t.text, r[0]));
     let para_at = match (range, &app.ui.text_edit) {
         (None, Some(ed)) => byte_of(&t.text, ed.caret),
@@ -224,18 +248,17 @@ pub(crate) fn styles_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::Ch
     };
     let runs = t.char_runs();
     let paras = t.paragraph_runs();
-    let mut c = runs.get(pick_at(at, runs.iter().map(|r| r.len).collect())).map(|r| r.style.clone())?;
-    insertion_style::shown(app, &mut c);
+    let c = runs.get(pick_at(at, runs.iter().map(|r| r.len).collect())).map(|r| r.style.clone())?;
     let p = paras.get(pick_at(para_at, paras.iter().map(|r| r.len).collect())).map(|r| r.style.clone()).unwrap_or_default();
     Some((c, p))
 }
 
 /// Kerning shown for the target: at a collapsed caret, the pair before it (Photoshop's
-/// Character panel); else the style at the selection.
-pub(super) fn kerning_at(app: &PhotocraftApp) -> Option<(photocraft_doc::text::Kerning, f32)> {
+/// Character panel); else the style at the selection. The layer is read from `doc`, the target's document or a preview
+/// of it.
+pub(super) fn kerning_at(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> Option<(photocraft_doc::text::Kerning, f32)> {
     let ed = app.ui.text_edit.as_ref().filter(|e| e.caret == e.anchor && e.caret > 0)?;
-    let st = app.session.active()?;
-    let t = text_layer(&st.doc, LayerId(ed.layer))?;
+    let t = text_layer(doc, LayerId(ed.layer))?;
     let at = byte_of(&t.text, ed.caret - 1);
     let mut end = 0;
     t.char_runs()
@@ -260,5 +283,13 @@ mod orientation_toggle_state_tests;
 mod vertical_mask_align_buttons_tests;
 
 #[cfg(test)]
+#[path = "options_bar_mixed_alignment_tests.rs"]
+pub(super) mod options_bar_mixed_alignment_tests;
+
+#[cfg(test)]
 #[path = "auto_font_size_tests.rs"]
 mod auto_font_size_tests;
+
+#[cfg(test)]
+#[path = "size_range_tests.rs"]
+mod size_range_tests;

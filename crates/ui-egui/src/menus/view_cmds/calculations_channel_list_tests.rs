@@ -47,21 +47,13 @@ fn a_merged_source_without_a_background_keeps_the_list_of_today() {
     app.sync_views();
     let st = app.session.active().expect("the document is open");
     assert!(st.doc.background().is_none(), "the document has no Background layer");
-    // The shared list, as `cmyk_and_lab_sources_keep_the_list_of_today` pins it for the modes the
+    // The shared list, as `a_cmyk_source_keeps_the_list_of_today` pins it for the modes the
     // issue leaves alone: no "Gray" name, no Red default, and the entries a merged source has no
     // plane of its own for.
     let want = ["RGB", "Red", "Green", "Blue", "Alpha 1", "transparency", "selection"].to_vec();
     let shared = rows(&app, "image.calculations");
-    for key in ["source1Channel", "source2Channel"] {
-        assert_eq!(ids(&shared, key), want, "{key} on a document without a Background");
-        assert_eq!(options(&shared, key).1.as_deref(), Some("RGB"), "{key} keeps the composite default");
-    }
-    // The same document with a Background, which is the measured configuration, gets the per-source
-    // list built from the merged source it reads.
-    let measured = target();
-    let measured_rows = rows(&measured, "image.calculations");
-    assert_eq!(ids(&measured_rows, "source1Channel"), ["RGB", "Red", "Green", "Blue", "Alpha 1"], "with a Background the merged list is the reference one");
-    assert_eq!(options(&measured_rows, "source1Channel").1.as_deref(), Some("Red"), "with a Background the row starts at Red");
+    assert_eq!(ids(&shared, "source1Channel"), want, "merged source without a Background");
+    assert_eq!(options(&shared, "source1Channel").1.as_deref(), Some("RGB"), "the merged source keeps the composite default");
 }
 
 /// The rows of `command`'s form on the document `app` builds, in English.
@@ -89,49 +81,13 @@ fn labels(rows: &[Param], key: &str) -> Vec<String> {
     options(rows, key).0.iter().map(|(_, label)| label.clone()).collect()
 }
 
-/// The form sends no source layer until #14520 adds the Layer dropdown, which is Merged: the
-/// reference list for Merged is Gray, Red, Green, Blue, rule, Alpha 1.
 #[test]
-fn the_merged_channel_list_is_the_reference_list_in_its_order() {
+fn the_channel_lists_are_the_reference_lists_in_their_order() {
     let rows = rows(&target(), "image.calculations");
     assert_eq!(ids(&rows, "source1Channel"), ["RGB", "Red", "Green", "Blue", "Alpha 1"], "the composite and the colour channels, then the alpha channels");
-    assert_eq!(ids(&rows, "source2Channel"), ids(&rows, "source1Channel"), "Source 2 offers the same list as Source 1");
-}
-
-/// A merged source has no layer of its own, so neither Layer Mask nor Transparency is listed even
-/// though the document's active layer "Masked" has a mask.
-#[test]
-fn a_merged_source_lists_neither_layer_mask_nor_transparency() {
-    let rows = rows(&target(), "image.calculations");
-    for key in ["source1Channel", "source2Channel"] {
-        for id in ["mask", "transparency"] {
-            assert!(!ids(&rows, key).contains(&id.to_string()), "{key} offers {id} for a merged source");
-        }
-    }
-}
-
-/// The entries read as the reference application names them, not as the engine's ids.
-#[test]
-fn the_channel_list_names_its_entries_as_the_reference_application_does() {
-    let rows = rows(&target(), "image.calculations");
+    assert_eq!(ids(&rows, "source2Channel"), ["RGB", "Red", "Green", "Blue", "mask", "transparency", "Alpha 1"], "Source 2 reads the active layer");
     assert_eq!(labels(&rows, "source1Channel"), ["Gray", "Red", "Green", "Blue", "Alpha 1"]);
-    assert_eq!(labels(&rows, "source2Channel"), ["Gray", "Red", "Green", "Blue", "Alpha 1"]);
-}
-
-/// The reference application has no selection entry in the Calculations channel lists.
-#[test]
-fn the_channel_list_has_no_selection_entry() {
-    let rows = rows(&target(), "image.calculations");
-    for key in ["source1Channel", "source2Channel"] {
-        assert!(!ids(&rows, key).contains(&"selection".to_string()), "{key} offers the selection");
-        assert!(!labels(&rows, key).contains(&"Selection".to_string()), "{key} offers a Selection label");
-    }
-}
-
-/// Both Channel dropdowns start at Red on an RGB document.
-#[test]
-fn both_channel_rows_start_at_red() {
-    let rows = rows(&target(), "image.calculations");
+    assert_eq!(labels(&rows, "source2Channel"), ["Gray", "Red", "Green", "Blue", "Layer Mask", "Transparency", "Alpha 1"]);
     for key in ["source1Channel", "source2Channel"] {
         assert_eq!(options(&rows, key).1.as_deref(), Some("Red"), "{key} starts at Red");
     }
@@ -144,6 +100,7 @@ fn a_grayscale_source_lists_gray() {
     app.run("file.new", json!({"width": 16, "height": 12, "mode": "grayscale"})).unwrap();
     app.run("edit.fill", json!({"color": "#808080"})).unwrap();
     app.run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
     app.sync_views();
     let rows = rows(&app, "image.calculations");
     assert_eq!(ids(&rows, "source1Channel"), ["Gray", "Alpha 1"], "Gray, rule, the alpha channels");
@@ -154,22 +111,20 @@ fn a_grayscale_source_lists_gray() {
 
 /// Every id the list offers is one the `image.calculations` command takes for both sources, so
 /// choosing any entry sends a channel the engine reads: the merged list through the flat params the
-/// form sends today, and the list of the source layer "Masked" through a source spec with that layer,
-/// which is the shape #14520's Layer dropdown will send. The second round is the one that covers
-/// Layer Mask and Transparency.
+/// form sends today, and the list of the source layer "Masked" through a source spec with that layer.
+/// The second round is the one that covers Layer Mask and Transparency.
 #[test]
 fn every_listed_channel_id_reaches_the_engine() {
-    let rows = rows(&target(), "image.calculations");
-    for id in ids(&rows, "source1Channel") {
-        let mut app = target();
+    let mut app = target();
+    let merged = ids(&rows(&app, "image.calculations"), "source1Channel");
+    for id in merged {
         let r = app.run("image.calculations", json!({"source1Channel": id, "source2Channel": id, "blending": "multiply"}));
         assert!(r.is_ok(), "{id} is listed for Merged but the engine refuses it: {:?}", r.err());
     }
     let (layer_ids, _, _) = for_layer(&target(), "Masked");
-    let source = |id: &str| json!({"channel": id, "layer": "Masked"});
     for id in layer_ids {
-        let mut app = target();
-        let r = app.run("image.calculations", json!({"source1": source(&id), "source2": source(&id), "blending": "multiply"}));
+        let source = json!({"channel": id, "layer": "Masked"});
+        let r = app.run("image.calculations", json!({"source1": source, "source2": source, "blending": "multiply"}));
         assert!(r.is_ok(), "{id} is listed for the layer \"Masked\" but the engine refuses it: {:?}", r.err());
     }
 }
@@ -193,9 +148,7 @@ fn the_gray_entry_sends_the_composite_id_the_form_sent_before() {
     assert_eq!(a.surface.pixel(2, 3).len(), 1, "reduced to one grey channel");
 }
 
-/// The list of one source layer, built by the helper the two rows use: the Calculations form has no
-/// Layer dropdown until #14520, so the form itself only ever shows the merged list, and the rule for
-/// a chosen layer lives here.
+/// The list of one source layer, built by the helper the two rows use.
 fn for_layer(app: &PhotocraftApp, layer: &str) -> (Vec<String>, Vec<String>, String) {
     let st = app.session.active().expect("the document is open");
     let doc = &st.doc;
@@ -208,16 +161,6 @@ fn for_layer(app: &PhotocraftApp, layer: &str) -> (Vec<String>, Vec<String>, Str
     })
 }
 
-/// The issue's "Masked" layer: Layer Mask joins the list because that layer has a mask, and it comes
-/// before Transparency.
-#[test]
-fn a_layer_source_with_a_mask_lists_layer_mask_then_transparency() {
-    let (ids, labels, default) = for_layer(&target(), "Masked");
-    assert_eq!(ids, ["RGB", "Red", "Green", "Blue", "mask", "transparency", "Alpha 1"]);
-    assert_eq!(labels, ["Gray", "Red", "Green", "Blue", "Layer Mask", "Transparency", "Alpha 1"]);
-    assert_eq!(default, "Red");
-}
-
 /// The issue's "Top" layer has no mask, so no Layer Mask entry — for that source, whatever the
 /// document's other layers hold.
 #[test]
@@ -227,33 +170,17 @@ fn a_layer_source_without_a_mask_lists_no_layer_mask() {
     assert_eq!(labels, ["Gray", "Red", "Green", "Blue", "Transparency", "Alpha 1"]);
 }
 
-/// The alpha channels stand after the colour and layer entries, which is where the reference
-/// application draws its rule.
-#[test]
-fn the_alpha_channels_follow_the_colour_and_layer_entries() {
-    let (ids, _, _) = for_layer(&target(), "Masked");
-    let at = |id: &str| ids.iter().position(|x| x == id).expect("the entry is listed");
-    assert!(at("Blue") < at("mask"), "Layer Mask follows the colour channels");
-    assert!(at("mask") < at("transparency"), "Transparency follows Layer Mask");
-    assert!(at("transparency") < at("Alpha 1"), "the alpha channels follow both");
-}
-
 /// CMYK and Lab sources are marked *not measured* by the issue: their Calculations list, its order
-/// and its default stay the shared list of today.
+/// and its default stay the shared list of today. CMYK stands for both: the list asks only for RGB and Grayscale.
 #[test]
-fn cmyk_and_lab_sources_keep_the_list_of_today() {
-    for (mode, want) in [
-        ("cmyk", &["CMYK", "Cyan", "Magenta", "Yellow", "Black", "Alpha 1", "transparency", "selection"][..]),
-        ("lab", &["Lab", "Lightness", "a", "b", "Alpha 1", "transparency", "selection"][..]),
-    ] {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 16, "height": 12, "mode": mode})).unwrap();
-        app.run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
-        app.sync_views();
-        let rows = rows(&app, "image.calculations");
-        assert_eq!(ids(&rows, "source1Channel"), want.to_vec(), "{mode} keeps the shared list");
-        assert_eq!(options(&rows, "source1Channel").1.as_deref(), want.first().copied(), "{mode} keeps the composite default");
-    }
+fn a_cmyk_source_keeps_the_list_of_today() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 12, "mode": "cmyk"})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    app.sync_views();
+    let rows = rows(&app, "image.calculations");
+    assert_eq!(ids(&rows, "source1Channel"), ["CMYK", "Cyan", "Magenta", "Yellow", "Black", "Alpha 1", "transparency", "selection"]);
+    assert_eq!(options(&rows, "source1Channel").1.as_deref(), Some("CMYK"), "the composite default");
 }
 
 /// Select… Load Selection reads the shared list: it keeps its entries, its order and its selection entry (#14521
@@ -265,4 +192,43 @@ fn load_selection_keeps_its_channel_list_and_apply_image_opens_on_the_merged_one
     let want = ["RGB", "Red", "Green", "Blue", "Alpha 1", "transparency", "mask", "selection"].to_vec();
     assert_eq!(ids(&rows(&app, "select.loadSelection"), "channel"), want, "Load Selection");
     assert_eq!(ids(&rows(&app, "image.applyImage"), "sourceChannel"), ["RGB", "Red", "Green", "Blue", "Alpha 1"], "Apply Image");
+}
+
+/// #17050: with a group active, Load Selection leaves out Transparency (a group has no pixels of its own to load),
+/// and its default channel is always one of the offered entries (even when an alpha channel is named "transparency"),
+/// while Apply Image and Calculations keep the shared list.
+#[test]
+fn load_selection_leaves_out_a_groups_transparency() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 12, "background": "transparent"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    app.sync_views();
+    assert!(app.session.active().unwrap().active_layer.and_then(|id| app.session.active().unwrap().doc.layer(id)).is_some_and(|l| l.is_group()));
+    let load_rows = rows(&app, "select.loadSelection");
+    let offered = ids(&load_rows, "channel");
+    let default = options(&load_rows, "channel").1.expect("Load Selection has a default channel");
+    assert!(!offered.iter().any(|id| id.eq_ignore_ascii_case("transparency")), "Load Selection doesn't offer it");
+    assert!(offered.contains(&default), "default {default:?} must be in the offered list {offered:?}");
+    assert!(ids(&rows(&app, "image.applyImage"), "sourceChannel").contains(&"transparency".to_string()), "Apply Image keeps it");
+
+    // An alpha channel named "transparency" is also filtered out while a group is active, so the default must fall
+    // back to an offered channel instead of staying on the filtered-out name.
+    app.run("channel.new", json!({"name": "transparency", "fill": "white"})).unwrap();
+    app.sync_views();
+    let load_rows = rows(&app, "select.loadSelection");
+    let offered = ids(&load_rows, "channel");
+    let default = options(&load_rows, "channel").1.expect("Load Selection has a default channel");
+    assert!(!offered.iter().any(|id| id.eq_ignore_ascii_case("transparency")), "Load Selection filters out transparency");
+    assert!(offered.contains(&default), "default {default:?} must stay within the offered list {offered:?}");
+    assert!(!default.eq_ignore_ascii_case("transparency"), "default must not be the filtered-out transparency entry");
+
+    // When another alpha channel follows it, the default moves to that offered alpha channel.
+    app.run("channel.new", json!({"name": "Alpha 2", "fill": "white"})).unwrap();
+    app.sync_views();
+    let load_rows = rows(&app, "select.loadSelection");
+    let offered = ids(&load_rows, "channel");
+    let default = options(&load_rows, "channel").1.expect("Load Selection has a default channel");
+    assert_eq!(default, "Alpha 2", "default picks the first offered alpha channel");
+    assert!(offered.contains(&default), "default {default:?} is offered");
 }

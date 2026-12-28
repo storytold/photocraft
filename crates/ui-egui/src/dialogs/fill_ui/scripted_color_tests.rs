@@ -9,6 +9,7 @@ use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::color_picker_ui::hex;
 use crate::smart_filter_dialog::tests::{cancel, confirm, set};
 
 const GREEN: [f32; 3] = [0x33 as f32 / 255.0, 0xcc as f32 / 255.0, 0x66 as f32 / 255.0];

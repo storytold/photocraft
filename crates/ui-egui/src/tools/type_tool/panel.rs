@@ -1,17 +1,22 @@
-use craft::behavior::{EditEvent, Mixed};
+use craft::behavior::{EditEvent, IconId, Mixed};
 use craft::text::ui::DocUnit;
 use craft::text::ui::character::{CharacterControls, OpenTypeRow, ParagraphControls};
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::display::Text;
 use craft::ui::form::Field;
+use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
+use craft::ui::style::TypeRole;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
-use super::defaults::{apply_defaults, formatting_params, target, target_text};
+use super::defaults::{apply, apply_defaults, formatting_params, opentype_props, target, target_text};
+use super::editing::{edit_home, name_edit_history};
 use super::{PhotocraftApp, fonts, json, values};
 
 /// The Character panel's OpenType buttons, in Photoshop's order: (feature tag, command id,
@@ -44,13 +49,16 @@ pub(crate) fn opentype_command(tag: &str) -> Option<&'static str> {
 
 /// [`EAST_ASIAN_OPENTYPE_BUTTONS`] as the Character controls draw them, pressed and enabled as the Type menu shows the
 /// same rows: Kana and Roman Italics need Japanese text in a font with the feature, Proportional Metrics is always on
-/// and greyed. A greyed button's tooltip says why.
-fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
+/// and greyed. A greyed button's tooltip says why. A pixel layer selected beside the type layers greys only the menu's
+/// rows (#32344). With `preview`, a preview of the target's document, Kana and Roman Italics are pressed as it has them.
+fn east_asian_opentype_rows(app: &PhotocraftApp, preview: Option<&photocraft_doc::Document>) -> Vec<OpenTypeRow> {
     EAST_ASIAN_OPENTYPE_BUTTONS
         .iter()
         .map(|&(tag, id, name, icon)| {
-            let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(crate::view_cmds::checked(app, id).unwrap_or(false)));
-            if crate::menus::is_enabled(app, id) {
+            let previewed = (id != PROPORTIONAL_METRICS_COMMAND).then(|| values::japanese_toggle_in(app, preview, tag)).flatten();
+            let on = previewed.or_else(|| crate::view_cmds::checked(app, id)).unwrap_or(false);
+            let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(on));
+            if crate::menus::is_enabled_after_transform(app, id) {
                 row
             } else if id == PROPORTIONAL_METRICS_COMMAND {
                 row.disabled(tl!("Proportional Metrics is always on"))
@@ -66,11 +74,7 @@ fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
 /// is explicit, so it follows the button the user saw rather than the layer's first run. The new
 /// state is also new type's (#12463).
 pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool) {
-    let props = OPENTYPE_BUTTONS.iter().find(|(_, command, _)| *command == id).map(|(tag, _, _)| match *tag {
-        "liga" => json!({"ligatures": !shown_on}),
-        "dlig" => json!({"discretionaryLigatures": !shown_on}),
-        _ => json!({"features": { (*tag): !shown_on }}),
-    });
+    let props = OPENTYPE_BUTTONS.iter().find(|(_, command, _)| *command == id).map(|(tag, _, _)| opentype_props(tag, !shown_on));
     let Some(mut p) = formatting_params(app) else {
         if let Some(props) = props {
             apply_defaults(app, &props);
@@ -88,6 +92,7 @@ pub(crate) fn toggle_opentype(app: &mut PhotocraftApp, id: &str, shown_on: bool)
 /// Properties panel sections for a type layer: Character, Paragraph and Type Options (#155).
 pub fn type_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     type_sections(app, ui, true, true, false);
+    super::dynamic_text::section(app, ui);
     type_options(app, ui);
 }
 
@@ -113,14 +118,17 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
 }
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
-    let shown = values::character_values(app);
-    let families = fonts::families();
-    let styles = values::style_names(app, &shown);
-    let face = values::face_axes(app);
+    // Properties shows the pending style of the Character Style Options dialog, as the canvas does (#28051).
+    let pending = if anti_alias { None } else { crate::type_panels_ui::color_picker::pending_doc(app) };
+    let pending = pending.as_deref();
+    let shown = values::character_values_in(app, pending);
+    let families = fonts::families_unless_scanning();
+    let styles = values::style_names_in(app, pending, &shown);
+    let face = values::face_axes(app, pending);
     let mut font_state = fonts::font_state(app);
     let digits = values::digit_entries();
     let languages = values::language_entries();
-    let east_asian = east_asian_opentype_rows(app);
+    let east_asian = east_asian_opentype_rows(app, pending);
     // Size and leading shown in points go down to 0.01 pt, as `type.setStyle` takes them (#17864).
     let mut controls =
         CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).fine_point_sizes(true).digits(&digits).languages(&languages);
@@ -149,7 +157,8 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     } else if let Some(alert) = out.out_of_range.take() {
         crate::tools::option_cells::range_alert(app, ui, &alert);
     }
-    values::follow_family(app, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
+    let owner = if anti_alias { crate::type_font_preview::PreviewOwner::CharacterPanel } else { crate::type_font_preview::PreviewOwner::PropertiesPanel };
+    values::follow_family(app, owner, std::mem::take(&mut out.preview_family), out.rested_family.as_deref());
     if let Some(request) = out.requests.take_color() {
         values::pick_color(app, request.color.map(|c| [c.r, c.g, c.b]));
     }
@@ -185,9 +194,50 @@ fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
     let shown = if standalone_panel { values::paragraph_panel_values(app) } else { values::paragraph_values(app) };
     let vertical = values::orientation(app) == TextOrientation::Vertical;
-    // PhotoCraft's layout does not hyphenate (#6710): the check box stays hidden.
-    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).hyphenate(false).show(ui);
+    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).show(ui);
     values::apply_paragraph_events(app, &out.edits);
+    if standalone_panel {
+        list_buttons(app, ui);
+    }
+}
+
+/// The Paragraph panel's list buttons under a heading at the panel's foot (#26175): Bulleted list and Numbered list,
+/// one pressed when every targeted paragraph has that kind of list ([`values::paragraph_panel_list`]). A click on the
+/// pressed one ends the list, on the other one makes every targeted paragraph that kind of list, replacing the other
+/// kind, as in the reference application. Without a type target it sets the list of new type.
+fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let shown = values::paragraph_panel_list(app);
+    Text::new(tl!("Bullets and Numbering")).role(TypeRole::BodyStrong).show(ui);
+    let buttons =
+        [(values::ListKind::Bulleted, tl!("Bulleted list"), "list", "bullet"), (values::ListKind::Numbered, tl!("Numbered list"), "list_numbered", "numbered")];
+    let mut picked = None;
+    Row::new().show(ui, |ui, _| {
+        for (kind, name, icon, list) in buttons {
+            let on = shown == Some(kind);
+            let out = ToggleButton::new(name, Bind::given(on)).icon(IconId::new(icon)).icon_only().tooltip(name).show(ui);
+            if out.events.committed().is_some() {
+                picked = Some(if on { "none" } else { list });
+            }
+        }
+    });
+    let Some(list) = picked else { return };
+    // An edit of another document (switched to this frame, not yet committed) is not this document's target.
+    if app.ui.text_edit.as_ref().is_some_and(|ed| edit_home(app, ed) != app.session.active_index()) {
+        return;
+    }
+    // A bare caret lists only its own paragraph, the one the buttons show; with no range the command would take the
+    // whole text.
+    match app.ui.text_edit.as_ref().filter(|ed| ed.caret == ed.anchor) {
+        Some(ed) => {
+            let p = json!({"layer": ed.layer, "range": [ed.caret, ed.caret], "list": list, "coalesce": ed.session});
+            if let Err(e) = app.run("type.setStyle", p) {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+        }
+        None => apply(app, json!({ "list": list }), None),
+    }
+    name_edit_history(app);
 }
 
 /// Type Options: anti-aliasing and orientation of the whole layer (the Type menu's commands).
