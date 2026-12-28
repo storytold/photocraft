@@ -41,3 +41,22 @@ fn other_modes_and_other_repeats_stay_as_they_are() {
     assert!(s.is_enabled(TILES), "the Quick Mask keeps today's behaviour");
     assert!(!s.is_enabled_with(TILES, &json!({"target": "pixels"})));
 }
+
+/// A type layer in RGB 16 bit: Tiles and its repeat are refused for the depth, also with `rasterize`, which must not
+/// rasterize the layer for a filter that is then refused. Nothing changes.
+#[test]
+fn a_type_layer_is_not_rasterized_for_a_refused_tiles() {
+    let mut s = session("rgb", 8);
+    s.execute(TILES, json!({})).unwrap();
+    s.execute("image.mode.bits16", json!({})).unwrap();
+    s.execute("type.create", json!({"text": "A", "x": 2, "y": 12})).unwrap();
+    let (doc, past) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
+    for id in [TILES, LAST] {
+        for params in [json!({}), json!({"rasterize": true})] {
+            let err = s.execute(id, params.clone()).unwrap_err().to_string();
+            assert!(err.contains("16-bit"), "{id} {params}: {err}");
+            assert!(s.active().unwrap().doc == doc, "{id} {params}: the document is unchanged");
+            assert_eq!(s.active().unwrap().history.past_len(), past, "{id} {params}: no history state");
+        }
+    }
+}

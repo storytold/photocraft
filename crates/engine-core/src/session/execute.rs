@@ -282,10 +282,10 @@ impl Session {
         stylize_32_bit_refused(self, id, &channel_cmds::inject_target(self, id, params.clone()))
     }
 
-    /// Whether Tiles (or Last Filter repeating it) on `params`' target is refused for an RGB 16-bit or 32-bit document,
-    /// which `rasterize_then_filter` asks before it rasterizes a layer for a filter that is then refused.
-    pub(crate) fn tiles_depth_refuses_filter(&self, id: &str, params: &Value) -> bool {
-        tiles_depth_refusal(self, id, &channel_cmds::inject_target(self, id, params.clone())).is_some()
+    /// Whether a filter of [`modes_without`]'s table (or Last Filter repeating it) is refused on `params`' target in this
+    /// document, which `rasterize_then_filter` asks before it rasterizes a layer for a filter that is then refused.
+    pub(crate) fn mode_refuses_filter(&self, id: &str, params: &Value) -> bool {
+        filter_mode_refusal(self, id, params).is_some()
     }
 
     /// Is the command currently runnable? (drives menu enablement)
@@ -440,9 +440,6 @@ impl Session {
             return Err(why.into());
         }
         if let Some(why) = filter_mode_refusal(self, spec.id, params) {
-            return Err(why.into());
-        }
-        if let Some(why) = tiles_depth_refusal(self, spec.id, params) {
             return Err(why.into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
@@ -920,6 +917,8 @@ fn modes_without(filter: &str) -> (&'static [ColorMode], &'static [SampleType]) 
         "filter.other.hsbHsl" => (&[Grayscale, Cmyk, Lab], &[SampleType::F32]),
         "filter.render.lensFlare" | "filter.stylize.oilPaint" | "filter.video.ntscColors" => (&[Grayscale, Cmyk, Lab], &[]),
         "filter.stylize.extrude" => (&[Lab], &[SampleType::U16, SampleType::F32]),
+        // Tiles in RGB 16 and 32 bit (#32177).
+        "filter.stylize.tiles" => (&[], &[SampleType::U16, SampleType::F32]),
         _ => (&[], &[]),
     }
 }
@@ -983,28 +982,6 @@ fn rgb_32_bit_filter_refused(s: &Session, id: &str, params: &Value) -> bool {
 /// Fragment and the other filters, Grayscale and a targeted gray channel are not refused.
 fn stylize_32_bit_refused(s: &Session, id: &str, params: &Value) -> bool {
     ["filter.stylize.findEdges", "filter.stylize.solarize"].iter().any(|filter| rgb_32_bit_refused(s, id, params, filter))
-}
-
-/// Tiles (or Last Filter repeating it) on the RGB pixels of a 16-bit or 32-bit document (#32177). Indexed Color is
-/// refused by [`indexed_filter_refusal`]; 8-bit RGB, Grayscale, CMYK, Lab, other depths and a targeted gray channel are not.
-fn tiles_depth_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
-    const TILES: &str = "filter.stylize.tiles";
-    let depth = s.active().filter(|st| st.doc.mode == photocraft_color::ColorMode::Rgb).map(|st| st.doc.depth)?;
-    let why = match depth {
-        photocraft_color::SampleType::U16 => "not available in 16-bit documents",
-        photocraft_color::SampleType::F32 => "not available in 32-bit documents",
-        _ => return None,
-    };
-    let refused = if id == TILES {
-        channel_cmds::gray_target(params).is_none()
-    } else if id == "filter.lastFilter" {
-        // A repeat is redirected before dispatch, so resolve the target as the repeated filter does.
-        crate::filters::repeat_last_filter(s, id, params)
-            .is_some_and(|(last, p)| last == TILES && channel_cmds::gray_target(&channel_cmds::inject_target(s, TILES, p)).is_none())
-    } else {
-        false
-    };
-    refused.then_some(why)
 }
 
 #[cfg(test)]
