@@ -106,6 +106,22 @@ fn a_press_before_a_clip_starts_that_paints_no_frame_goes_on() {
     assert_eq!(app.ui.status, photocraft_engine::video_cmds::NOT_STARTED);
 }
 
+/// A Remove stroke that only builds the pending brushed area runs no command, so there is nothing to refuse yet.
+#[test]
+fn a_remove_press_that_only_builds_the_pending_area_goes_on_before_a_clip_starts() {
+    let pending = [(false, false, Modifiers::NONE), (true, true, Modifiers::NONE), (true, false, Modifiers::ALT)];
+    for (after_each_stroke, subtract, mods) in pending {
+        let mut app = app_before_clip(Tool::Remove);
+        app.ui.tool_options.remove_new_layer = false;
+        app.ui.tool_options.remove_after_each_stroke = after_each_stroke;
+        app.ui.tool_options.remove_subtract = subtract;
+        app.ui.status.clear();
+        tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, mods);
+        assert!(!app.ui.status_error, "{after_each_stroke} {subtract} {mods:?}: {}", app.ui.status);
+        assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    }
+}
+
 /// The Remove tool fills the layer's pixels although its mask is selected (#32972), so the press itself is refused.
 #[test]
 fn a_remove_press_with_the_mask_selected_is_refused_before_a_clip_starts() {

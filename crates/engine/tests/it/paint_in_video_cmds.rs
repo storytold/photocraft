@@ -352,6 +352,17 @@ fn painting_a_clip_before_it_starts_is_refused() {
         assert!(error.contains(NOT_STARTED), "{command}: {error}");
     }
     assert_eq!(s.active().unwrap().history.entries().len(), states);
+    // These ignore a targeted mask and still paint the layer's pixels, so the mask thumbnail does not lift the refusal.
+    // (Vanishing Point is unavailable while a mask is targeted.)
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    for (command, params) in &paints {
+        if ["filter.render.flame", "filter.render.pictureFrame", "filter.render.tree"].contains(command) {
+            let error = s.execute(command, params.clone()).unwrap_err().to_string();
+            assert!(error.contains(NOT_STARTED), "{command} with the layer mask targeted: {error}");
+        }
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), states);
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     s.execute("edit.fill", json!({"color": "#000000", "target": "mask"})).unwrap();
     for (command, mut params, option) in with_new_layer {
         s.execute("layer.select", json!({"layer": clip})).unwrap();

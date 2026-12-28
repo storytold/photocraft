@@ -505,10 +505,17 @@ fn press_refused(app: &mut PhotocraftApp, tool: Tool, alt: bool, context: crate:
 }
 
 /// A press that would paint a video layer before its clip starts is refused in the status bar, as the engine refuses the
-/// stroke. An ⌥-click that only picks a colour or a source goes on. Returns whether it was refused.
+/// stroke. An ⌥-click that only picks a colour or a source goes on, and so does a Remove press that only builds the
+/// pending brushed area. Returns whether it was refused.
 fn refuse_before_clip(app: &mut PhotocraftApp, tool: Tool, alt: bool) -> bool {
     let mods = egui::Modifiers { alt, ..Default::default() };
     if !crate::rasterize_prompt::paints_pixels(app, tool) || crate::alt_grab::alt_click_tool(tool, mods) {
+        return false;
+    }
+    // A Remove press that only adds to or subtracts from the pending brushed area runs no command: the one that removes
+    // is refused by the engine.
+    let pending_only = tool == Tool::Remove && crate::retouch_ui::remove_stays_pending(&app.ui.tool_options, craft::keymap::Mods { alt, ..Default::default() });
+    if pending_only {
         return false;
     }
     let (command, params) = match tool {

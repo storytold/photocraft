@@ -105,7 +105,18 @@ pub const NOT_STARTED: &str = "the video layer's clip has not started at the pla
 /// [`NOT_STARTED`] when command `id` would paint or fill the pixels of a video layer whose clip starts later.
 pub fn paint_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     use crate::channel_cmds::{Target, inject_target, target_of};
-    if !paints_frame(id, params) || target_of(&inject_target(s, id, params.clone())) != Target::Pixels {
+    if !paints_frame(id, params) {
+        return None;
+    }
+    let injected = inject_target(s, id, params.clone());
+    // A command that ignores its target paints the layer's pixels whatever the target says. Edit › Stroke edits a
+    // mask only when it names one (a layer mask or a filter mask); an alpha channel or the Quick Mask leave it on the layer.
+    let edits_layer = match target_of(&injected) {
+        Target::Pixels => true,
+        Target::Mask | Target::FilterMask => id != "edit.stroke" && crate::hidden_target::ignores_target(id),
+        Target::Alpha(_) | Target::QuickMask => crate::hidden_target::ignores_target(id),
+    };
+    if !edits_layer {
         return None;
     }
     let doc = &s.active()?.doc;
@@ -196,11 +207,13 @@ fn grow_duration(t: &mut Timeline, frames: usize) {
     t.clamp();
 }
 
-/// Grow the timeline so that a clip of `frames` frames from `start` fits. Refused past the timeline's frame limit.
-fn make_room_for_clip(t: &mut Timeline, start: usize, frames: usize) -> Result<()> {
+/// Grow the timeline so that a clip of `frames` frames from `start` fits. Refused past the timeline's frame limit when
+/// the clip's end moves past `was_end`, where it ended before the edit (0 for a new clip). An edit that does not push the
+/// end out, such as Delete Frame on a stored clip that already ends past the limit, is never refused, so it can be repaired.
+fn make_room_for_clip(t: &mut Timeline, start: usize, frames: usize, was_end: usize) -> Result<()> {
     let end = start.saturating_add(frames);
     let limit = crate::timeline_cmds::MAX_DURATION;
-    if end > limit.max(t.duration) {
+    if end > was_end && end > limit.max(t.duration) {
         return Err(EngineError::Other(format!("the clip would end at frame {end}, and a timeline is limited to {limit} frames")));
     }
     grow_duration(t, end);
@@ -242,13 +255,14 @@ fn edit_video_and_seek(s: &mut Session, label: &str, f: impl FnOnce(&mut VideoDa
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let v = l.video.as_mut().ok_or_else(|| EngineError::BadParams { cmd: label.into(), msg: "the active layer is not a video layer".into() })?;
         let at = v.frame_at(timeline.as_ref());
+        let was_end = v.start.saturating_add(v.frames.len());
         let seek = f(v, at)?;
         let (start, n) = (v.start, v.frames.len());
         if let Some(t) = &mut doc.timeline {
             if let Some(frame) = seek {
                 t.current = start.saturating_add(frame);
             }
-            make_room_for_clip(t, start, n)?;
+            make_room_for_clip(t, start, n, was_end)?;
         }
         sync(doc);
         Ok(n)
@@ -661,7 +675,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         if doc.timeline.is_none() {
             doc.timeline = Some(Timeline::new(n, fps));
         } else if let Some(t) = &mut doc.timeline {
-            make_room_for_clip(t, start, n)?;
+            make_room_for_clip(t, start, n, 0)?;
         }
         let name = doc.next_layer_suggestion();
         let mut l = Layer::raster(name, fmt);
