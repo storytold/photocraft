@@ -759,3 +759,28 @@ fn deleting_a_recorded_layer_after_an_application_refreshes_the_backup() {
     s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
     assert_eq!(pos(&s, a), home, "the backup holds the layout edited before the second application");
 }
+
+/// Hiding a layer with Make Layer Visibility Changes Undoable off leaves no history step, so the label and the
+/// stored states still look like the last application. The backup must still take the hidden layer.
+#[test]
+fn an_unrecorded_hide_after_an_application_refreshes_the_backup() {
+    for select_all_between in [false, true] {
+        let (mut s, a, _) = session(8);
+        s.execute("history.options", json!({"makeLayerVisibilityChangesUndoable": false})).unwrap();
+        let comp = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+        s.execute("layer.translate", json!({"layer": a.0, "dx": 10, "dy": 0})).unwrap();
+        s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+        let moved = pos(&s, a);
+        let steps = s.active().unwrap().history.entries().len();
+        s.execute("layer.hideLayers", json!({"layer": a.0})).unwrap();
+        assert_eq!(s.active().unwrap().history.entries().len(), steps, "the hide records no history step");
+        assert!(!doc(&s).layer(a).unwrap().visible);
+        if select_all_between {
+            s.execute("select.all", json!({})).unwrap();
+        }
+        s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+        s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+        assert!(!doc(&s).layer(a).unwrap().visible, "the backup keeps the layer hidden (select all between: {select_all_between})");
+        assert_eq!(pos(&s, a), moved);
+    }
+}

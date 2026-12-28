@@ -268,6 +268,19 @@ fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
     false
 }
 
+/// Whether the layers' visibility is still what applying the last applied comp left, when that comp records it:
+/// a layer it has a visibility for has it, and a layer it has no state for is hidden. A visibility change made
+/// with History Options › Make Layer Visibility Changes Undoable off leaves no history step, so neither the
+/// label nor the stored states show it; the live layers do. A comp that does not record visibility says nothing.
+fn visibility_as_applied(doc: &Document, now: &[CompLayerState]) -> bool {
+    let Some(comp) = doc.last_applied_comp.and_then(|id| doc.comp(id)) else { return true };
+    !comp.apply_visibility
+        || now.iter().all(|live| match comp.state(live.layer) {
+            Some(st) => st.visible.is_none() || st.visible == live.visible,
+            None => live.visible == Some(false),
+        })
+}
+
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
     // The layers are as the last application left them: nothing was edited since, so the backup still holds
     // the layout before the comps. The layout alone cannot always tell: a layer the last comp has no state for
@@ -278,7 +291,8 @@ fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
         // Ordinary edits can leave last_applied_comp pointing at an outdated layout (#919).
         // Preserve the edited layout, but keep the original backup while cycling unedited comps.
         let states = capture_states(doc);
-        if !(just_applied && doc.last_document_state.is_some()) && !matches_last_comp(doc, &states) {
+        let kept = just_applied && doc.last_document_state.is_some() && visibility_as_applied(doc, &states);
+        if !kept && !matches_last_comp(doc, &states) {
             doc.last_document_state = Some(LayerComp {
                 id: 0,
                 name: "Last Document State".into(),
