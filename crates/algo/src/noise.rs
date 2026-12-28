@@ -323,10 +323,11 @@ mod tests {
         for kind in 0..3 {
             let img = noisy(src_rect, kind);
             // A small, a medium and a large window; 9 is the first whose square and disc both hold more than 256 samples.
-            for (r, square) in [2, 3, 9].into_iter().flat_map(|r| [(r, false), (r, true)]) {
-                let expected: Vec<_> = median_direct(&img, out, r, square, false).into_iter().map(f32::to_bits).collect();
-                let fast: Vec<_> = median_ranked(&img, out, r, square, false).into_iter().map(f32::to_bits).collect();
-                assert_eq!(fast, expected, "kind {kind} r {r} square {square}");
+            // Locked transparency keeps the last channel as it is and lets only visible pixels vote.
+            for (r, square, locked) in [2, 3, 9].into_iter().flat_map(|r| [(r, false, false), (r, true, false), (r, false, true), (r, true, true)]) {
+                let expected: Vec<_> = median_direct(&img, out, r, square, locked).into_iter().map(f32::to_bits).collect();
+                let fast: Vec<_> = median_ranked(&img, out, r, square, locked).into_iter().map(f32::to_bits).collect();
+                assert_eq!(fast, expected, "kind {kind} r {r} square {square} locked {locked}");
             }
         }
     }
