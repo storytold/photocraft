@@ -2797,6 +2797,8 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     assert_eq!(app.session.documents()[1].history.past_len(), steps[1], "the second document is untouched");
 }
 
+#[path = "filter_several_layers_tests.rs"]
+mod filter_several_layers_tests;
 #[path = "lens_correction_defaults_tests.rs"]
 mod lens_correction_defaults_tests;
 #[path = "lens_labels_tests.rs"]

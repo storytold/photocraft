@@ -341,6 +341,10 @@ fn pause_for_dialog(app: &mut PhotocraftApp, action: &Action, step: usize, id: &
     // A dialog on a document target may switch to a layer-owned one, so remember the receiver of
     // every implicit step for run_step_dialog's confirmation check.
     let receiver = params.get("layer").is_none_or(Value::is_null).then_some(active_layer);
+    if receiver.is_none() {
+        // The step names its own layer (`explicit_layer`): the one active now must not stand in for it.
+        app.framework.opened_layer.remove(id);
+    }
     if let Some(paused) = app.paused_playbacks.paused.get_mut(&token) {
         paused.dialog = Some(dialog);
         paused.filter_receiver = receiver;

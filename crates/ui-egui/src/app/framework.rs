@@ -142,6 +142,8 @@ pub struct Framework {
     pub dialogs: DialogHost,
     /// The per-open state each open parameter dialog's family needs when its answer comes back, by dialog key.
     pub captured: std::collections::BTreeMap<String, serde_json::Value>,
+    /// The document and layer an open parameter dialog was opened on with that layer alone selected, by dialog key.
+    pub opened_layer: std::collections::BTreeMap<String, (photocraft_doc::DocId, photocraft_doc::LayerId)>,
     /// The runtime's keymap overrides. The runtime rebuilds its keymap when the `Arc` changes, so
     /// it is replaced only when the bindings it carries change.
     overrides: Arc<Overrides>,
@@ -485,6 +487,7 @@ impl Framework {
             lang,
             dialogs: DialogHost::new(),
             captured: Default::default(),
+            opened_layer: Default::default(),
             overrides: Arc::new(Overrides::new()),
             overrides_key: None,
             overrides_generation: 0,

@@ -100,6 +100,13 @@ pub(crate) fn filter_several_layers_refusal(s: &Session, id: &str, p: &Value) ->
     Some(mode.err().unwrap_or_else(|| "several layers selected; select one layer to filter it".into()))
 }
 
+/// Whether the filter or filter plug-in `id` with `params` is refused now unless it names its
+/// `"layer"`, since several layers are selected. A dialog opened before the others were selected
+/// asks this at OK, and then names the layer it was opened on.
+pub fn filter_must_name_layer(s: &Session, id: &str, params: &Value) -> bool {
+    filter_several_layers_refusal(s, id, &crate::channel_cmds::inject_target(s, id, params.clone())).is_some()
+}
+
 /// Several layers are selected and a call with `p` (its target filled in) edits the pixels of the
 /// active one: it names no `"layer"` and targets no mask, alpha channel or Quick Mask.
 fn edits_one_of_several_layers(s: &Session, p: &Value) -> bool {
