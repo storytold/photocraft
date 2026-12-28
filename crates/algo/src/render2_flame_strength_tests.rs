@@ -22,14 +22,34 @@ fn draw(opacity: f32) -> Surface {
     surface
 }
 
+/// Mean RGBA and the share of pixels whose alpha exceeds `strong`, over a band of rows spanning the flames.
+fn band(surface: &Surface, y: i32, strong: f32) -> ([f32; 4], f32) {
+    let pixels = surface.read_region(Rect::new(100, y, 300, y + 10));
+    let (pixels, _) = pixels.as_chunks::<4>();
+    let count = pixels.len() as f32;
+    let mut mean = [0.0f32; 4];
+    for p in pixels {
+        for (m, v) in mean.iter_mut().zip(p) {
+            *m += v / count;
+        }
+    }
+    let share = pixels.iter().filter(|p| p[3] > strong).count() as f32 / count;
+    (mean, share)
+}
+
 #[test]
 fn low_opacity_flames_have_a_bright_base_and_fading_tips() {
     let surface = draw(25.0);
-    let base = surface.rgba(200, 230);
-    let middle = surface.rgba(200, 200);
-    let tip = surface.rgba(200, 180);
-    assert!(base[3] > 0.85 && base[3] > middle[3] && middle[3] > tip[3]);
-    assert!(base[0] > base[1] && base[1] > base[2] && base[1] > middle[1]);
+    let (base, base_strong) = band(&surface, 225, 0.7);
+    let (middle, middle_strong) = band(&surface, 195, 0.7);
+    let (tip, _) = band(&surface, 175, 0.7);
+    // The whole lower body is strong, not a single bright strand.
+    assert!(base[3] > 0.8 && base_strong > 0.9);
+    assert!(base[3] > middle[3] + 0.2 && middle[3] > tip[3] + 0.2);
+    assert!(middle_strong < 0.5);
+    // Yellow at the bottom, more orange above.
+    assert!(base[0] > base[1] && base[1] > base[2] && base[1] > middle[1] && middle[1] > tip[1]);
+    // Single tongues can be told apart.
     let row = surface.read_region(Rect::new(50, 180, 350, 181));
     let alpha = |p: &[f32]| p[3];
     let (lo, hi) = row.chunks_exact(4).map(alpha).fold((1.0f32, 0.0f32), |(lo, hi), a| (lo.min(a), hi.max(a)));
