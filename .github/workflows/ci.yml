@@ -243,6 +243,11 @@ jobs:
       shard-archives: true
       # The tests and panic_hunt with `--locked --features heif` (TEST_TARGETS in xtask/src/main.rs).
       shard-command: bash scripts/ci-test-shard.sh --gpu-shard
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      # plus the hosts this app's build reached in the audit logs.
+      egress-policy: block
+      allowed-endpoints: >
+        www.schaik.com:80
 
   # The Windows tests and Clippy, when `platforms` says the run needs them, in windows-xwin-gate.yml:
   # the `build` job cross-compiles the tests once on the Linux runner into one nextest archive (xwin
