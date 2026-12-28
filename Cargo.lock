@@ -7616,6 +7616,7 @@ dependencies = [
  "robius-share",
  "roxmltree 0.21.2",
  "rustc-hash 2.1.3",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sys-locale",
