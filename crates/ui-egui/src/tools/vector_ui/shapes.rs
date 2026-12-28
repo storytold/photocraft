@@ -4,8 +4,10 @@ use craft::draw::geometry::shape::ShapeGeometry;
 use craft::draw::ui::shape_drag::{BoxConstraints, ShapeKind};
 use craft::keymap::Mods;
 
-use super::options::draws_path;
+use super::options::{drawing_mode, draws_path, paints_channel};
 use super::{Color32, PhotocraftApp, Tool, Value, json, paint_param};
+use crate::direct_select::PathRef;
+use crate::shape_controls::AddedComponent;
 use crate::state::ToolOptions;
 
 pub fn is_shape_tool(t: Tool) -> bool {
@@ -158,7 +160,7 @@ fn whole_box(rect: &Rect, whole: bool) -> Option<Rect> {
 pub(super) fn snaps_to_pixels(app: &PhotocraftApp, kind: ShapeKind) -> bool {
     let o = &app.ui.tool_options;
     !(matches!(kind, ShapeKind::Triangle | ShapeKind::Rectangle | ShapeKind::Polygon | ShapeKind::Star)
-        && o.shape_mode == super::VectorMode::Shape
+        && drawing_mode(app) == super::VectorMode::Shape
         && !o.align_edges)
 }
 
@@ -285,11 +287,21 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
-/// make a shape layer. A geometry too small to draw changes nothing. `mods` are the modifiers held
+/// make a shape layer. While the Quick Mask or an alpha channel is edited, every tool outside Path mode paints there
+/// instead ([`paint_into_channel`]). A geometry too small to draw changes nothing. `mods` are the modifiers held
 /// at release; `press` holds the modifiers at mouse-down, which can pick the Line, Rectangle, Polygon,
 /// Triangle, Ellipse or Custom Shape path operation.
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
+    if paints_channel(app) {
+        let Some(outline) = outline_of(app, kind, &geometry, mods.shift) else {
+            return report(app, tl!("This shape can't be created").into());
+        };
+        if let Err(e) = paint_into_channel(app, kind, &outline) {
+            report(app, e);
+        }
+        return;
+    }
     let history = tool_history_name(kind)
         .filter(|_| kind != ShapeKind::Polygon || matches!(app.ui.tool_options.shape_mode, super::VectorMode::Shape | super::VectorMode::Path));
     if draws_path(&app.ui.tool_options) {
@@ -307,29 +319,35 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         let first_new = path.subpaths.len();
         path.subpaths.extend(outline.subpaths);
         // The first component of a path always combines; the later ones take the drag's operation.
-        // Path mode keeps the options bar's operation: the press modifiers are not measured there (#13366).
+        // ⇧ or ⌥ at an Ellipse or Line press picks it ([`path_mode_press_op`]).
+        // A Custom Shape press with ⇧ or ⌥ picks it (#33423); ⇧⌥ and the other Shape tools' presses are
+        // not measured in Path mode and keep the options bar's operation (#13366).
+        let press_op = custom_press_path_op(press).filter(|_| kind == ShapeKind::Custom && press.shift != press.alt);
         if first_new > 0
-            && let Some(op) = drag_path_op(app, kind, press)
+            && let Some(op) = press_op.or_else(|| drag_path_op(app, kind, press))
             && let Some(sp) = path.subpaths.get_mut(first_new)
         {
             sp.op = path_op_of(op);
         }
         let path = photocraft_engine::vector_cmds::path_json(&path);
         match app.run("path.set", json!({"name": "work", "path": path, "historyName": history})) {
-            Ok(_) => app.ui.selected_path = Some("work".into()),
+            Ok(_) => {
+                app.ui.selected_path = Some("work".into());
+                if let Some((source, path)) = app.session.active_tracked().and_then(|st| Some((st.source(), st.doc.work_path.clone()?))) {
+                    app.ui.drawn_work_paths.insert(source, (path, first_new));
+                }
+                app.ui.drawn_work_path = app.session.active().and_then(|st| Some((st.doc.id.0, st.doc.work_path.clone()?, first_new)));
+            }
             Err(e) => report(app, e),
         }
         return;
     }
     if let ShapeGeometry::Custom { rect, keep_proportions } = &geometry {
-        // Multi-selection, Path/Pixels mode and multi-subpath presets were not measured.
-        // Their press keys keep the existing options-bar rule, including the compound-shape guard.
-        if kind == ShapeKind::Custom
-            && !press.ctrl
-            && !press.cmd
-            && (press.shift || press.alt)
-            && custom_shape_press_target(app)
-            && let Some(op) = custom_press_path_op(press)
+        // Multi-selection and Path/Pixels mode were not measured: their press keys keep the options-bar rule.
+        let press_op = custom_press_path_op(press).filter(|_| kind == ShapeKind::Custom && custom_shape_press_target(app));
+        // `shape.presets.place` gives every subpath the operation, so only a single contour can go through it.
+        if let Some(op) = press_op
+            && crate::panels::preset_browser::chosen_shape(app).is_some_and(|shape| shape.path.subpaths.len() == 1)
             && let Some(target) = super::options::selected_shape(&app.session)
             && let Ok(rect) = serde_json::from_value(json!(box_of(rect)))
         {
@@ -337,27 +355,54 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             return;
         }
         // With an operation other than New Layer the shape joins the active shape layer as one
-        // component, its holes joined to it as in Path mode. When the Custom Shape press did not
-        // choose an operation above, the options bar's operation decides as before.
-        if let Some(op) = drag_path_op(app, kind, press)
+        // component, its holes joined to it as in Path mode. The press chooses the operation first,
+        // then the options bar.
+        if let Some(op) = press_op.or_else(|| drag_path_op(app, kind, press))
             && let Some(id) = super::options::selected_shape(&app.session)
             && let Some(outline) = outline_of(app, kind, &geometry, mods.shift)
         {
             // `shape.create` gives every component the operation, so a shape of several components
             // that can't be made one (its parts intersect or exclude) would change: refuse it.
-            let outline = match as_one_component(&outline, outline.fill_rule) {
+            // The component is filled with the layer's rule, so the holes are joined and checked under it.
+            let rule = app.session.active().and_then(|st| match &st.doc.layer(id)?.content {
+                photocraft_doc::LayerContent::Shape(sh) => Some(sh.path.fill_rule),
+                _ => None,
+            });
+            let outline = match as_one_component(&outline, rule.unwrap_or(outline.fill_rule)) {
                 Some(one) => one,
                 None if outline.subpaths.len() <= 1 => outline,
                 None => {
-                    report(app, tl!("This custom shape can't be added to a shape layer with a path operation: choose New Layer").into());
+                    let why = if press_op.is_some() {
+                        tl!("This custom shape can't be added to a shape layer with a path operation: choose New Layer and start the drag without Shift or Alt")
+                    } else {
+                        tl!("This custom shape can't be added to a shape layer with a path operation: choose New Layer")
+                    };
+                    report(app, why.into());
                     return;
                 }
             };
+            // `shape.create` addTo drops the path's inversion, so a press cannot join an inverted outline.
+            if press_op.is_some() && outline.inverted {
+                let why =
+                    tl!("This custom shape can't be added to a shape layer with a path operation: choose New Layer and start the drag without Shift or Alt");
+                report(app, why.into());
+                return;
+            }
+            // The first subpath is the component's start: a Join there would fold it into the layer's last
+            // component and drop the operation, so it takes the operation as `shape.presets.place` does.
+            let mut outline = outline;
+            if let Some(first) = outline.subpaths.first_mut()
+                && first.op == photocraft_doc::vector::PathOp::Join
+            {
+                first.op = photocraft_doc::vector::PathOp::Combine;
+            }
             let path = photocraft_engine::vector_cmds::path_json(&outline);
-            match app.run(
-                "shape.create",
-                json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": history}),
-            ) {
+            let mut p = json!({"kind": "path", "path": path, "addTo": id.0, "op": op, "historyName": history});
+            // A press changes the path operation, not the existing layer's Align Edges.
+            if press_op.is_none() {
+                p["useAlignedRendering"] = json!(app.ui.tool_options.align_edges);
+            }
+            match app.run("shape.create", p) {
                 Ok(_) => {
                     // A join edits the existing layer: a placement record naming it must not keep a box round the combined path.
                     let doc = app.session.active().map(|st| st.doc.id);
@@ -380,12 +425,14 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         Err(e) => return report(app, e),
     };
     p["historyName"] = json!(history);
+    let mut before = 0;
     // With an operation other than New Layer the drag joins the active shape layer. The modifiers held
     // at the press ask for that operation for Line, Rectangle, Polygon, Triangle and Ellipse in Shape mode: the other
-    // Shape tools' rows in the same epic are open, and Path and Pixels mode keep the options bar's rule.
+    // Shape tools' rows in the same epic are open, and Pixels mode keeps the options bar's rule.
     if let Some(op) = drag_path_op(app, kind, press)
         && let Some(id) = super::options::selected_shape(&app.session)
     {
+        before = subpath_count(app, id);
         p["addTo"] = json!(id.0);
         p["op"] = json!(op);
         // `shape.create` gives every subpath of an arrow the operation, and the rasterizer applies
@@ -412,6 +459,7 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             && let Some(params) = p.as_object_mut()
         {
             params.remove("useAlignedRendering");
+            params.insert("addHistoryName".into(), json!("Rectangle Tool"));
         }
         // Press operations use the tool's own step (#26360 for Ellipse); options-bar additions keep
         // the Add Shape label.
@@ -423,19 +471,58 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
             p["addHistoryName"] = json!("Ellipse Tool");
         }
     }
-    if let Err(e) = app.run("shape.create", p) {
-        report(app, e);
+    let target = p.get("addTo").and_then(Value::as_u64);
+    match app.run("shape.create", p) {
+        Ok(_) => app.ui.added_component = target.and_then(|layer| AddedComponent::last_in(app, layer, before)),
+        Err(e) => report(app, e),
     }
+}
+
+/// Paints `outline` with the foreground colour into the Quick Mask or alpha channel being edited, as one step named
+/// after the tool and without a layer (#33437). The request carries the colour, so a recorded drag replays with the one
+/// it painted, whatever the foreground is by then.
+fn paint_into_channel(app: &mut PhotocraftApp, kind: ShapeKind, outline: &photocraft_doc::vector::Path) -> Result<Value, String> {
+    let history = match kind {
+        ShapeKind::Rectangle => Some("Rectangle Tool"),
+        ShapeKind::Star => Some("Star Tool"),
+        _ => tool_history_name(kind),
+    };
+    let path = photocraft_engine::vector_cmds::path_json(outline);
+    let target = crate::canvas::strokes::paint_target(app);
+    let color = app.session.tools.foreground;
+    app.run("paint.outlineFill", json!({"path": path, "color": color, "target": target, "historyName": history}))
+}
+
+/// How many subpaths the shape layer `id` has.
+fn subpath_count(app: &PhotocraftApp, id: photocraft_doc::LayerId) -> usize {
+    crate::direct_select::path_of(app, &PathRef::Layer(id.0)).map_or(0, |path| path.subpaths.len())
 }
 
 /// In Shape mode, the shared route uses the Line, Rectangle, Polygon, Triangle or Ellipse press operation first,
 /// then the options bar. The Custom Shape press operation ([`custom_press_path_op`], gated by
-/// [`custom_shape_press_target`]) is handled in [`finish_drag_pressed`] before this fallback.
+/// [`custom_shape_press_target`] in Shape mode; Path mode takes it for ⇧ or ⌥ alone, #33423) is handled
+/// in [`finish_drag_pressed`] before this fallback.
+/// In Path mode an Ellipse or Line press uses [`path_mode_press_op`].
 fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
     press_path_op(app, kind, press)
         .or_else(|| triangle_press_op(app, kind, press))
         .or_else(|| ellipse_press_op(app, kind, press))
+        .or_else(|| path_mode_press_op(app, kind, press))
         .or_else(|| super::pen::shape_path_op(&app.ui.tool_options))
+}
+
+/// In Path mode, ⇧ or ⌥ held at an Ellipse or Line press makes the new Work Path component a Combine
+/// or Subtract one, whatever layer is active (#33961). Not measured, so None: ⇧⌥, the Rectangle,
+/// Triangle and Polygon tools, and a press that also holds Ctrl or Cmd.
+fn path_mode_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
+    if !matches!(kind, ShapeKind::Ellipse | ShapeKind::Line) || !super::options::draws_path(&app.ui.tool_options) || press.cmd || press.ctrl {
+        return None;
+    }
+    match (press.shift, press.alt) {
+        (true, false) => Some("combine"),
+        (false, true) => Some("subtract"),
+        _ => None,
+    }
 }
 
 /// The Triangle tool's ⇧, ⌥ or ⇧⌥ held at the press, in Shape mode: the drag joins the active shape
@@ -458,6 +545,14 @@ fn triangle_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Optio
     }
 }
 
+/// Whether an Ellipse or Line press with Shift alone finds the active layer hidden or under Lock All.
+/// It then joins nothing and the options bar decides: New Layer makes a new layer (#33970). Not
+/// measured, so unchanged: Alt, Shift+Alt, a partial lock, and a lock or hiding by the layer's group.
+fn shift_press_skips_active_layer(app: &PhotocraftApp, press: Mods) -> bool {
+    let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
+    press.shift && !press.alt && layer.is_some_and(|layer| layer.locks.all || !layer.visible)
+}
+
 /// Ellipse press modifiers choose only the component operation (#13227). The framework still
 /// computes live geometry from the modifiers held during the drag. Unmeasured modes, mixed
 /// selections and Ctrl/Cmd chords retain the options bar's rule.
@@ -466,7 +561,7 @@ fn ellipse_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option
         return None;
     }
     let st = app.session.active()?;
-    if st.selected_layers().len() != 1 || super::options::selected_shape(&app.session).is_none() {
+    if st.selected_layers().len() != 1 || super::options::selected_shape(&app.session).is_none() || shift_press_skips_active_layer(app, press) {
         return None;
     }
     match (press.shift, press.alt) {
@@ -491,7 +586,17 @@ fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'
         return None;
     }
     let st = app.session.active()?;
-    if st.selected_layers().len() != 1 || super::options::selected_shape(&app.session).is_none() {
+    if st.selected_layers().len() != 1 {
+        return None;
+    }
+    let id = super::options::selected_shape(&app.session)?;
+    // The engine applies inversion to the whole path, including an appended component.
+    // For Line's press shortcut, retain the options-bar behavior on inverted targets.
+    if kind == ShapeKind::Line && matches!(&st.doc.layer(id)?.content, photocraft_doc::LayerContent::Shape(shape) if shape.path.inverted) {
+        return None;
+    }
+    // Rectangle and Polygon are not measured on a locked or hidden layer.
+    if kind == ShapeKind::Line && shift_press_skips_active_layer(app, press) {
         return None;
     }
     match (press.shift, press.alt) {
@@ -515,14 +620,11 @@ fn custom_press_path_op(press: Mods) -> Option<&'static str> {
     }
 }
 
+/// The Custom Shape press modifiers choose an operation in Shape mode with exactly one layer, a shape layer, selected.
 fn custom_shape_press_target(app: &PhotocraftApp) -> bool {
-    if app.ui.tool_options.shape_mode != super::VectorMode::Shape
-        || super::options::selected_shape(&app.session).is_none()
-        || app.session.active().is_none_or(|st| st.selected_layers().len() != 1)
-    {
-        return false;
-    }
-    crate::panels::preset_browser::chosen_shape(app).is_some_and(|shape| shape.path.subpaths.len() == 1)
+    app.ui.tool_options.shape_mode == super::VectorMode::Shape
+        && super::options::selected_shape(&app.session).is_some()
+        && app.session.active().is_some_and(|st| st.selected_layers().len() == 1)
 }
 
 #[cfg(test)]
@@ -556,10 +658,15 @@ pub(super) fn fill_param(app: &PhotocraftApp) -> Value {
     if app.ui.tool_options.shape_fill { tool_paint_param(app, false) } else { Value::Null }
 }
 
-/// Create a shape layer from `geometry` with the options bar's fill and stroke, as one History
+/// Paint `geometry` into the Quick Mask or alpha channel being edited ([`paint_into_channel`], which names the step
+/// itself), else create a shape layer from it with the options bar's fill and stroke, as one History
 /// step named `history` (the commands' own name without one): the Create Rectangle / Ellipse / …
 /// dialogs' OK (`shape_dialog`). The geometry is used as given, with no pixel rounding.
 pub fn create_geometry(app: &mut PhotocraftApp, geometry: &ShapeGeometry, kind: ShapeKind, history: Option<&str>) -> Result<Value, String> {
+    if paints_channel(app) {
+        let outline = photocraft_engine::vector_cmds::shape_path(&geometry_params(app, geometry, kind, false)?).map_err(|e| e.to_string())?;
+        return paint_into_channel(app, kind, &outline);
+    }
     let history =
         history.filter(|_| kind != ShapeKind::Polygon || matches!(app.ui.tool_options.shape_mode, super::VectorMode::Shape | super::VectorMode::Path));
     let mut p = create_params(app, geometry, kind, false)?;
@@ -573,7 +680,7 @@ pub fn create_geometry(app: &mut PhotocraftApp, geometry: &ShapeGeometry, kind: 
 /// after the first join it, holes wound against it so that `rule` cuts them, so its holes cut
 /// the shape only and not the work path under it. `None` for a single subpath, and when joined
 /// it would cover a different area (an intersect or exclude subpath, or a cut reaching past
-/// the shape, like the Crescent Moon's).
+/// the shape).
 fn as_one_component(outline: &photocraft_doc::vector::Path, rule: photocraft_doc::vector::FillRule) -> Option<photocraft_doc::vector::Path> {
     use photocraft_doc::vector::{Path, PathOp, Subpath};
     // Clockwise on screen (y down) or not, from the flattened outline's signed area.
@@ -607,7 +714,11 @@ fn as_one_component(outline: &photocraft_doc::vector::Path, rule: photocraft_doc
     const SIDE: f64 = 128.0;
     let rect = photocraft_geom::Rect::from_xywh(0, 0, SIDE as u32, SIDE as u32);
     let cover = |p: &Path| photocraft_vector::path_coverage(&photocraft_engine::presets::shapes::fit(p, [0.0, 0.0, SIDE, SIDE], true), rect);
-    let same = cover(outline).iter().zip(cover(&joined)).all(|(a, b)| (a - b).abs() <= 0.5);
+    let (before, after) = (cover(outline), cover(&joined));
+    // No pixel may flip, and the area that differs (the sum of the coverage differences, so a piece
+    // that stays under half coverage everywhere still counts) stays within 0.1% of the sample.
+    let gap = before.iter().zip(&after).map(|(a, b)| (a - b).abs());
+    let same = gap.clone().all(|g| g <= 0.5) && gap.sum::<f32>() <= (SIDE * SIDE / 1000.0) as f32;
     same.then_some(joined)
 }
 
@@ -631,6 +742,10 @@ fn shape_outline(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry,
 fn preview_layer(app: &PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, keep_angle: bool) -> Option<photocraft_doc::ShapeLayer> {
     let o = &app.ui.tool_options;
     let path = shape_outline(app, kind, geometry, keep_angle)?;
+    if paints_channel(app) {
+        // In the picked colour: the mask or channel gets its grey.
+        return Some(photocraft_doc::ShapeLayer { path, fill: Some(photocraft_doc::Fill::Solid(foreground_color(app))), ..Default::default() });
+    }
     let paint = !draws_path(o);
     Some(photocraft_doc::ShapeLayer {
         path,
@@ -745,6 +860,10 @@ mod triangle_history_ui_tests {
 #[cfg(test)]
 #[path = "shape_ctrl_path_selection_tests.rs"]
 mod shape_ctrl_path_selection_tests;
+
+#[cfg(test)]
+#[path = "shape_channel_target_tests.rs"]
+mod shape_channel_target_tests;
 
 #[cfg(test)]
 #[path = "star_align_edges_tests.rs"]

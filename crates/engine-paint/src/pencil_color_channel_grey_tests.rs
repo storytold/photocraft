@@ -47,5 +47,5 @@ fn multiple_components_and_the_composite_keep_the_original_foreground_components
     assert_eq!(pencil(session(8, "#ffffff", "#dc1e1e", &["red", "green"])), [220, 30, 255]);
     assert_eq!(pencil(session(8, "#dc1e1e", "#000000", &["red", "green"])), [0, 0, 30]);
     assert_eq!(pencil(session(8, "#ffffff", "#dc1e1e", &[])), [220, 30, 30]);
-    assert_eq!(pencil(session(16, "#ffffff", "#dc1e1e", &["green"])), [255, 30, 255]);
+    assert_eq!(pencil(session(16, "#ffffff", "#dc1e1e", &["red", "green"])), [220, 30, 255]);
 }
