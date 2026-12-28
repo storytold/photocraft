@@ -672,6 +672,9 @@ impl ColorState {
     /// shows it in, so the Gamut Warning count and Color Range › Out of Gamut agree with the pixels
     /// the canvas marks (#14224).
     pub fn gamut_mask(&self, doc: &Document, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {
+        if proofs_own_inks(doc, &self.document_profile(doc), setup) {
+            return Ok(in_gamut(doc));
+        }
         gamut_mask_against(doc, &self.composite_profile(doc), setup, threshold)
     }
 
@@ -974,7 +977,8 @@ impl ColorState {
         }
         let lut = self.display_lut_with(doc, size, hdr, on)?;
         let mut bytes = lut.to_rgba8();
-        let check = if pv.gamut_warning { Some(GamutCheck::new(&display.source, &pv.setup.profile, pv.gamut_threshold).map_err(cms_err)?) } else { None };
+        let warn = pv.gamut_warning && !proofs_own_inks(doc, &self.document_profile(doc), &pv.setup);
+        let check = if warn { Some(GamutCheck::new(&display.source, &pv.setup.profile, pv.gamut_threshold).map_err(cms_err)?) } else { None };
         let s = (size - 1) as f32;
         for (i, px) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let rgb = [(i % size) as f32 / s, ((i / size) % size) as f32 / s, (i / (size * size)) as f32 / s];
@@ -1943,7 +1947,21 @@ pub(crate) fn mode_step_label(mode: ColorMode) -> &'static str {
 /// in [`ColorState::composite_profile`] instead, the space the canvas shows ([`ColorState::gamut_mask`],
 /// #14224).
 pub fn gamut_mask(doc: &Document, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {
+    if proofs_own_inks(doc, &document_profile(doc), setup) {
+        return Ok(in_gamut(doc));
+    }
     gamut_mask_against(doc, &composite_profile(doc), setup, threshold)
+}
+
+/// Whether `setup` proofs a CMYK document in the document's own profile: every ink it holds is one the proof prints, so
+/// the gamut warning flags nothing, whatever the RGB composite on the display looks like (#30836).
+fn proofs_own_inks(doc: &Document, own: &Profile, setup: &ProofSetup) -> bool {
+    doc.mode == ColorMode::Cmyk && crate::file_cmds::same_profile(own, &setup.profile)
+}
+
+/// [`gamut_mask`] for a document with no pixel out of gamut.
+fn in_gamut(doc: &Document) -> (Vec<u8>, usize) {
+    (vec![0; doc.size.width as usize * doc.size.height as usize], 0)
 }
 
 fn gamut_mask_against(doc: &Document, source: &Profile, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {
@@ -3258,3 +3276,6 @@ mod extract_channel_tests;
 
 #[cfg(test)]
 mod mode_grayscale_dither_tests;
+
+#[cfg(test)]
+mod gamut_own_profile_tests;
