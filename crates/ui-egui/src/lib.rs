@@ -2024,6 +2024,9 @@ mod save_copy_extension_case_tests;
 mod view_compare_split_mode_tests;
 
 #[cfg(test)]
+mod view_compare_views_tests;
+
+#[cfg(test)]
 mod character_style_options_dialog_tests;
 
 #[cfg(test)]
@@ -2046,3 +2049,6 @@ mod warp_session_undo_tests;
 
 #[cfg(test)]
 mod vanishing_point_settings_kept_tests;
+
+#[cfg(test)]
+mod guide_layout_preview_color_tests;
