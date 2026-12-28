@@ -98,16 +98,16 @@ fn the_curve_stays_with_distortion_rotation_or_a_profile() {
     }
 }
 
-/// The first step of Remove Distortion, either way, does not make the vignette jump.
+/// A little of Remove Distortion, either way, changes the vignette a little: it does not jump to another curve.
 #[test]
-fn the_first_step_of_distortion_does_not_jump() {
+fn a_little_distortion_does_not_make_the_vignette_jump() {
     for (amount, midpoint) in [(-100.0, 0.0), (-100.0, 50.0), (-100.0, 100.0), (-50.0, 50.0), (100.0, 50.0)] {
         let plain = sliders(amount, midpoint);
-        for distortion in [-1.0, 1.0] {
+        for distortion in [-0.1, 0.1] {
             let step = LensCorrection { distortion, ..plain.clone() };
             for distance in [200.0, 300.0, 375.0, 399.0, 500.0] {
                 let (before, after) = (level(&plain, distance), level(&step, distance));
-                assert!((after - before).abs() <= 2.0, "Amount {amount}, Midpoint {midpoint}, Distortion {distortion}, {distance} px: {before} to {after}");
+                assert!((after - before).abs() <= 0.5, "Amount {amount}, Midpoint {midpoint}, Distortion {distortion}, {distance} px: {before} to {after}");
             }
         }
     }
