@@ -4,7 +4,7 @@ use super::*;
 
 fn app_with(recent: &[&str]) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.ui.recent_files = recent.iter().map(|s| (*s).to_string()).collect();
+    *app.ui.recent_files = recent.iter().map(|s| (*s).to_string()).collect();
     app
 }
 
@@ -46,8 +46,8 @@ fn open_recent_entries_are_unchanged() {
         (
             vec!["/tmp/a.png", "/dir/b.psd"],
             vec![
-                ("file.openRecent.0", "a.png", true),
-                ("file.openRecent.1", "b.psd", true),
+                ("file.openRecent.0", "0 a.png", true),
+                ("file.openRecent.1", "1 b.psd", true),
                 ("---", "---", false),
                 ("file.clearRecent", "Clear Recent File List", true),
             ],

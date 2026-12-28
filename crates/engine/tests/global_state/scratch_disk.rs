@@ -9,8 +9,12 @@ use std::sync::Arc;
 
 #[test]
 fn scratch_pixels_history_and_failed_save_are_transactional() {
+    photocraft_raster::spill::use_test_volume_space();
     let _scratch = crate::lock(&crate::PROCESS);
     let dir = std::env::temp_dir().join(format!("photocraft-engine-scratch-{}", std::process::id()));
+    // Open the scratch file under the test setup budget; the production configure below then
+    // reuses the open file for the same folder.
+    spill::configure_for_tests(&dir, 1).unwrap();
     let mut session = Session::new();
     session.edit_prefs(|p| {
         p.scratch_disks.disks = vec![photocraft_engine::prefs::ScratchDisk { path: dir.to_string_lossy().into(), enabled: true }];
@@ -44,9 +48,8 @@ fn scratch_pixels_history_and_failed_save_are_transactional() {
     assert_eq!(session.active().unwrap().doc.layer(id).unwrap().surface().unwrap().pixel(1, 1), vec![1.0, 0.0, 0.0, 1.0]);
     spill::settle();
 
-    // Force all tiles to disk, including the tile the failed edit will touch.
-    spill::configure(Some(&dir), 1).unwrap();
-    spill::settle();
+    // Force the fixture to disk without fighting the session's resident-memory budget.
+    spill::evict_all_for_tests();
     assert_eq!(spill::stats().resident_bytes, 0);
     // Damage only this test's scratch file; retain its exact contents to restore the backing.
     let mut file = spill::scratch_handle_for_tests().unwrap();
@@ -117,4 +120,121 @@ fn scratch_pixels_history_and_failed_save_are_transactional() {
     drop((session, before, retained, healthy, loaded, writer, file));
     spill::configure(None, 0).unwrap();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #10126: a canvas refresh through the CPU prefix cache while scratch pixels are unreadable
+/// draws their placeholder, but must not keep it: once the tiles read again, the cached refresh
+/// shows the real pixels, as the plain render does.
+#[test]
+fn a_prefix_cache_does_not_keep_composites_of_unreadable_scratch_tiles() {
+    spill::use_test_volume_space();
+    let _scratch = crate::lock(&crate::PROCESS);
+    let dir = std::env::temp_dir().join(format!("photocraft-engine-prefix-scratch-{}", std::process::id()));
+    let mut doc = Document::new("Prefix fixture", Size::new(512, 256), ColorMode::Rgb, SampleType::U8);
+    let bounds = doc.bounds();
+    for (name, color) in [("Bottom", [0.9, 0.2, 0.1, 1.0]), ("Top", [0.1, 0.3, 0.8, 0.5])] {
+        let mut layer = Layer::raster(name, PixelFormat::RGBA8);
+        layer.surface_mut().unwrap().fill_rect(bounds, &color);
+        doc.layers.push(layer);
+    }
+    let cache = photocraft_compose::PrefixCache::default();
+    spill::configure_for_tests(&dir, 1).unwrap();
+    spill::settle();
+    assert_eq!(spill::stats().resident_bytes, 0);
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    let _ = photocraft_compose::render_cached(&doc, bounds, &cache);
+    assert!(doc.scratch_health().is_err(), "the refresh read unreadable tiles");
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    for layer in doc.layers.iter() {
+        for (_, tile) in layer.surface().unwrap().tiles() {
+            tile.try_bytes().unwrap();
+        }
+    }
+    assert!(doc.scratch_health().is_ok());
+    let plain = photocraft_compose::render(&doc, bounds);
+    assert!(photocraft_compose::render_cached(&doc, bounds, &cache) == plain, "the cached refresh kept the placeholder composite");
+    assert!(photocraft_compose::render_cached(&doc, bounds, &cache) == plain, "the cache refilled from readable tiles");
+    drop((doc, file));
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #28466: a stroke on a spot channel paints a copy of its tiles turned into tone. A tile that can't be read back must
+/// refuse the stroke: its placeholder would become real, healthy-looking pixels, which a commit could take once the
+/// tile reads again.
+#[test]
+fn a_live_stroke_on_an_ink_channel_refuses_unreadable_scratch_tiles() {
+    use photocraft_engine::brush_cmds::LiveStroke;
+    spill::use_test_volume_space();
+    let _scratch = crate::lock(&crate::PROCESS);
+    let dir = std::env::temp_dir().join(format!("photocraft-engine-ink-scratch-{}", std::process::id()));
+    let mut session = Session::new();
+    let mut doc = Document::new("Ink fixture", Size::new(512, 256), ColorMode::Rgb, SampleType::U8);
+    let mut ink = photocraft_raster::Surface::new(PixelFormat::GRAY8);
+    for c in doc.bounds().tiles() {
+        ink.tile_mut(c).bytes_mut().iter_mut().enumerate().for_each(|(i, b)| *b = (i as u32).wrapping_mul(17) as u8 | 1);
+    }
+    let mut channel = photocraft_doc::AlphaChannel::new("Ink", ink);
+    channel.spot = Some((photocraft_color::Color::rgb(1.0, 0.0, 0.0), 0.5));
+    doc.channels.push(channel);
+    session.add_document(doc, None);
+    // The document has no layer: the channel is what the stroke paints on, as the Channels panel targets it.
+    session.execute("channel.target", serde_json::json!({"channel": {"alpha": 0}})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    spill::configure_for_tests(&dir, 1).unwrap();
+    spill::settle();
+    spill::evict_all_for_tests();
+    let mut file = spill::scratch_handle_for_tests().unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    let stroke = serde_json::json!({"points": [[40, 40]], "size": 9, "color": "#000000", "target": {"channel": 0}, "seed": 1});
+    let refused = LiveStroke::begin(&session, &stroke).err().map(|e| e.to_string());
+
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    for (_, tile) in doc.channels[0].surface.tiles() {
+        tile.try_bytes().unwrap();
+    }
+    let mut live = LiveStroke::begin(&session, &stroke).unwrap();
+    let recovered = live.doc.channels[0].surface.pixel(200, 200);
+    let stored = doc.channels[0].surface.pixel(200, 200);
+
+    // The tone the running stroke started from becomes unreadable for one step and reads again after it: what the step
+    // painted over placeholders must reach neither a later step nor the commit.
+    spill::settle();
+    spill::evict_all_for_tests();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut good = Vec::new();
+    file.read_to_end(&mut good).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&vec![0; good.len()]).unwrap();
+    file.sync_all().unwrap();
+    let point = |x| [photocraft_paint::StrokePoint::new(x, 40.0, 1.0)];
+    let failed = live.push(&point(60.0)).is_err();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&good).unwrap();
+    file.sync_all().unwrap();
+    let after = live.push(&point(80.0)).is_err();
+    let offered = live.into_commit().is_ok();
+    drop((session, doc, file));
+    spill::configure(None, 0).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(refused.as_ref().is_some_and(|e| e.contains("scratch")), "{refused:?}");
+    assert_eq!(recovered, stored, "the pixels around the dab are the channel's own");
+    assert!(failed && after, "the failed step {failed} and the one after it {after} are refused");
+    assert!(!offered, "a failed live stroke is not offered to the commit");
 }

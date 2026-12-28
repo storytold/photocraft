@@ -9,6 +9,7 @@ use serde_json::json;
 
 #[test]
 fn paused_scratch_disk_restores_the_history_limit() {
+    photocraft_raster::spill::use_test_volume_space();
     let _scratch = crate::lock(&crate::PROCESS);
     let dir = std::env::temp_dir().join(format!("photocraft-engine-scratch-pause-{}", std::process::id()));
     let mut session = Session::new();
@@ -38,8 +39,7 @@ fn paused_scratch_disk_restores_the_history_limit() {
 
     // The disk "fills up": a size limit below what eviction needs pauses spilling.
     spill::set_size_cap(Some(1));
-    spill::configure(Some(&dir), 1).unwrap_or_default();
-    spill::settle();
+    spill::evict_all_for_tests();
     assert!(spill::paused() && !spill::enabled(), "{:?}", spill::stats());
     let limit = session.prefs().performance.history_budget_bytes();
     assert!(limit > 0);

@@ -223,7 +223,7 @@ pub(super) fn run(args: &RunArgs, out: &mut dyn Write) -> Result {
 /// the transport's own diagnostics are kept.
 fn local_text(error: &AutomationError) -> String {
     match error {
-        AutomationError::App(_) => "the app refused the request".to_owned(),
+        AutomationError::App(_) | AutomationError::ReportedApp { .. } => "the app refused the request".to_owned(),
         other => other.to_string(),
     }
 }
@@ -236,7 +236,7 @@ fn step_error(line: usize, error: AutomationError) -> CliError {
                 .into(),
         ),
         // A refused command, such as a cancelled Batch, may still have applied part of its work.
-        AutomationError::App(_) => at(line, "server rejected command; it may have applied part of its work, so inspect state before rerunning (server error text is not shown)"),
+        AutomationError::App(_) | AutomationError::ReportedApp { .. } => at(line, "server rejected command; it may have applied part of its work, so inspect state before rerunning (server error text is not shown)"),
         other => at(line, other),
     }
 }

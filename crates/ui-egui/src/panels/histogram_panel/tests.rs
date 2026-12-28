@@ -124,9 +124,7 @@ fn cache_level_follows_size_and_the_preference_cap() {
     assert!(auto > 1, "a large document counts a proxy, level {auto}");
     assert_eq!(tone::cache_level(doc, 2), 2, "capped by Cache Levels");
     assert_eq!(tone::cache_level(doc, 0), 1, "out-of-range caps clamp");
-    let exact = tone::compute_histograms_at(doc, tone::IMAGE, ToneSpace::Rgb, HistScope::Selection, 1);
-    assert_eq!(exact.level, 1);
-    assert_eq!(exact[0][255], 6000 * 3000, "level 1 counts every pixel");
+    assert_eq!(tone::cache_level(doc, 1), 1, "a level-1 cap requests an exact count");
     let small = app_with(json!({"width": 64, "height": 64}));
     assert_eq!(tone::cache_level(&small.session.active().unwrap().doc, 8), 1, "small documents are exact");
 }
@@ -173,6 +171,8 @@ fn uncached_refresh_counts_every_pixel_for_the_current_state() {
     settle(&mut app);
     assert_eq!(inspect(&app)["cacheLevel"], 1);
     assert_eq!(inspect_stats(&app)["pixels"], 6000u64 * 3000);
+    let exact = shown(&mut app).expect("uncached histogram");
+    assert_eq!(exact.hist[0][255], 6000 * 3000, "level 1 counts every white pixel");
     // Cache Levels caps what the panel counts at.
     app.run("prefs.set", json!({"path": "performance.cacheLevels", "value": 2})).unwrap();
     app.run("edit.fill", json!({"color": "#000000"})).unwrap();
@@ -303,21 +303,26 @@ fn uncapped_counts_keep_their_proxy_and_a_cap_reduces_by_powers_of_two() {
     assert_eq!(pixels(&capped), 1500 * 750, "level 3 is a 4x proxy");
 }
 
-/// Photoshop opens the panel in Compact View, which shows no Source menu and represents the
-/// entire image whatever Source the Expanded View was left at.
+/// Photoshop opens the panel in Compact View, which shows no Source menu but keeps the Source the
+/// Expanded View was left at (#30369): the default counts the entire image, a chosen Source counts as in Expanded View.
 #[test]
-fn compact_view_is_the_default_and_counts_the_entire_image() {
+fn compact_view_is_the_default_and_counts_the_chosen_source() {
     assert_eq!(ScopePanelState::default().settings.view, ScopeView::Compact);
     let mut app = black_over_white_background_selected();
-    app.ui.histogram.settings.source = HistSourceChoice::SelectedLayer.key().into();
     settle(&mut app);
     let i = inspect(&app);
     assert_eq!(i["source"], "entireImage");
     assert_eq!(i["stats"]["median"], 0, "the black layer over the Background, not the Background alone");
+    app.ui.histogram.settings.source = HistSourceChoice::SelectedLayer.key().into();
+    settle(&mut app);
+    let i = inspect(&app);
+    assert_eq!(i["source"], "selectedLayer", "Compact View keeps the Source");
+    assert_eq!(i["stats"]["median"], 255, "the Background alone");
+    assert_eq!(i["sourceShown"], false, "Compact View shows no Source menu");
     app.ui.histogram.settings.view = ScopeView::Expanded;
     settle(&mut app);
     assert_eq!(inspect(&app)["source"], "selectedLayer");
-    assert_eq!(inspect_stats(&app)["median"], 255, "Expanded View counts the chosen Source");
+    assert_eq!(inspect_stats(&app)["median"], 255, "Expanded View counts the same Source");
 }
 
 /// `current` says whether the shown histogram is the one the panel wants: a Source change makes
@@ -446,4 +451,22 @@ fn the_tone_histogram_cache_ignores_selection_changes() {
     assert!(Arc::ptr_eq(&first, &tone::histograms(&mut app, src, ToneSpace::Rgb)), "a selection change is view-only for the whole-input histogram");
     app.run("select.deselect", json!({})).unwrap();
     assert!(Arc::ptr_eq(&first, &tone::histograms(&mut app, src, ToneSpace::Rgb)), "deselecting keeps it too");
+}
+
+/// A tile that fails to read counts as zeros, and as its pixels again once it reads, without a new revision or
+/// selection: the panel's histogram goes stale and is counted again (`crate::scratch_reads`).
+#[test]
+fn the_panel_recounts_after_a_scratch_read_error_transition() {
+    let mut app = app_with(json!({"width": 64, "height": 48}));
+    settle(&mut app);
+    let counted = app.doc_hist.clone().expect("landed");
+    frame(&mut app);
+    assert_eq!(inspect(&app)["current"], true, "nothing changed: still current");
+    crate::scratch_reads::tests::simulate_read_error_transition();
+    assert_eq!(inspect(&app)["current"], false, "stale after the transition");
+    settle(&mut app);
+    let recounted = app.doc_hist.clone().expect("landed");
+    assert_eq!(recounted.key.revision, counted.key.revision, "no new revision");
+    assert_ne!(recounted.key.source, counted.key.source, "counted again for the new generation");
+    assert_eq!(inspect(&app)["current"], true);
 }

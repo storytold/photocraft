@@ -1,5 +1,6 @@
-//! Style Options of a character or paragraph style: the framework's `TextStyleOptions` over the engine's style
-//! commands, and the one conversion from a style to the values the type panels show.
+//! Style Options of a character or paragraph style: what the inline form of the Paragraph Styles panel and the
+//! Character Style Options dialog (`options_dialog`) share, that form, and the one conversion from a style to the
+//! values the type panels show.
 
 use craft::behavior::EditEvent;
 use craft::text::ui::character::{
@@ -7,29 +8,14 @@ use craft::text::ui::character::{
     StyleOptionValues, StyleOptionsChange, TextAlign, TextStyleOptions,
 };
 use craft::theme::Rgba;
-use photocraft_doc::text::{CharStyle, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
 use serde_json::{Value, json};
 
 use super::{color_picker, run};
 use crate::PhotocraftApp;
 
-/// The rows of a character style.
-pub(crate) const ROWS_CHAR: [StyleAttribute; 10] = [
-    StyleAttribute::Font,
-    StyleAttribute::Size,
-    StyleAttribute::Leading,
-    StyleAttribute::Tracking,
-    StyleAttribute::BaselineShift,
-    StyleAttribute::Color,
-    StyleAttribute::FauxBold,
-    StyleAttribute::FauxItalic,
-    StyleAttribute::Underline,
-    StyleAttribute::Strikethrough,
-];
-
 /// The rows of a paragraph style: the character rows, then the paragraph rows.
-// #6710: layout never hyphenates; the editor does not offer it
-pub(crate) const ROWS_PARA: [StyleAttribute; 16] = [
+pub(crate) const ROWS_PARA: [StyleAttribute; 17] = [
     StyleAttribute::Font,
     StyleAttribute::Size,
     StyleAttribute::Leading,
@@ -46,6 +32,7 @@ pub(crate) const ROWS_PARA: [StyleAttribute; 16] = [
     StyleAttribute::EndIndent,
     StyleAttribute::SpaceBefore,
     StyleAttribute::SpaceAfter,
+    StyleAttribute::Hyphenate,
 ];
 
 /// The engine's attribute key of a style attribute (`attrs`, `characterAttrs`, `paragraphAttrs`, `resolved`).
@@ -157,7 +144,46 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     values.strikethrough = Some(style.strikethrough);
     values.opentype = opentype;
     values.language = style.language.clone();
+    values.digits = Some(digit_name(style.digits).to_string());
+    values.axes = stored_axes(style);
     values
+}
+
+/// The variable-font axis values `style` stores, as the axis controls take them (#12658): without them the sliders and
+/// the instance list show the font's defaults once the edit ends, as if the settings had been undone. `None` when the
+/// style sets no axis, so the sliders show what the style's weight and italic draw.
+fn stored_axes(style: &CharStyle) -> Option<Vec<([u8; 4], f32)>> {
+    let axes: Vec<([u8; 4], f32)> = style.variations.iter().filter(|v| v.value.is_finite()).filter_map(|v| Some((axis_tag(&v.axis)?, v.value))).collect();
+    (!axes.is_empty()).then_some(axes)
+}
+
+/// A stored axis name as a 4-byte tag: the axis commands store tags with their trailing spaces trimmed, so a shorter
+/// name is padded back with spaces. `None` for an empty or longer name.
+fn axis_tag(axis: &str) -> Option<[u8; 4]> {
+    let bytes = axis.as_bytes();
+    let mut tag = [b' '; 4];
+    tag.get_mut(..bytes.len()).filter(|_| !bytes.is_empty())?.copy_from_slice(bytes);
+    Some(tag)
+}
+
+/// The engine's `digits` name of a digit style.
+pub(crate) fn digit_name(d: Digits) -> &'static str {
+    match d {
+        Digits::AsTyped => "asTyped",
+        Digits::Western => "western",
+        Digits::Contextual => "contextual",
+        Digits::Devanagari => "devanagari",
+        Digits::Bengali => "bengali",
+        Digits::Gurmukhi => "gurmukhi",
+        Digits::Gujarati => "gujarati",
+        Digits::Odia => "odia",
+        Digits::Tamil => "tamil",
+        Digits::Telugu => "telugu",
+        Digits::Kannada => "kannada",
+        Digits::Malayalam => "malayalam",
+        Digits::ArabicIndic => "arabicIndic",
+        Digits::Persian => "persian",
+    }
 }
 
 /// The values the Paragraph controls show for `style`.
@@ -203,6 +229,7 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
             ParagraphChange::FirstLineIndent(v) => json!({ "first_line_indent_pt": v }),
             ParagraphChange::SpaceBefore(v) => json!({ "space_before_pt": v }),
             ParagraphChange::SpaceAfter(v) => json!({ "space_after_pt": v }),
+            ParagraphChange::Hyphenate(v) => json!({ "hyphenate": v }),
             _ => return None,
         },
         _ => return None,
@@ -220,48 +247,47 @@ fn resolved(style: &Value, paragraph: bool, attribute: StyleAttribute) -> &Value
     }
 }
 
-/// Runs one committed change of the editor as the style's engine command.
-fn apply(app: &mut PhotocraftApp, paragraph: bool, style: &Value, change: &StyleOptionsChange) {
-    let prefix = if paragraph { "type.paragraphStyle" } else { "type.characterStyle" };
-    let id = style["id"].as_u64().unwrap_or(0);
+/// One committed change of the editor.
+pub(super) enum Edit {
+    /// The style's new name.
+    Rename(String),
+    /// The parameters of the style's `set` command, without the id.
+    Set(Value),
+}
+
+/// What one committed change of the editor over `style` does; `None` for a change that does nothing.
+pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChange) -> Option<Edit> {
     match change {
         StyleOptionsChange::Rename(name) => {
+            // An empty name reaches the character styles' dialog, whose OK refuses it with a message.
             let name = name.trim();
-            if !name.is_empty() && name != style["name"].as_str().unwrap_or("") {
-                run(app, &format!("{prefix}.rename"), json!({ "id": id, "name": name }));
-            }
+            (!(paragraph && name.is_empty()) && name != style["name"].as_str().unwrap_or("")).then(|| Edit::Rename(name.to_owned()))
         }
         StyleOptionsChange::Include { attribute, on, .. } => {
             let key = attribute_key(*attribute);
             if key.is_empty() {
-                return;
+                return None;
             }
-            if *on {
+            Some(Edit::Set(if *on {
                 let value = resolved(style, paragraph, *attribute)[key].clone();
-                run(app, &format!("{prefix}.set"), json!({ "id": id, "attrs": { key: value } }));
+                json!({ "attrs": { key: value } })
             } else {
                 let mut clear = vec![key];
                 if *attribute == StyleAttribute::Font {
                     clear.extend(["font_style", "postscript_name", "weight", "italic"]);
                 }
-                run(app, &format!("{prefix}.set"), json!({ "id": id, "clear": clear }));
-            }
+                json!({ "clear": clear })
+            }))
         }
-        other => {
-            if let Some(attrs) = change_attrs(other) {
-                run(app, &format!("{prefix}.set"), json!({ "id": id, "attrs": attrs }));
-            }
-        }
+        other => change_attrs(other).map(|attrs| Edit::Set(json!({ "attrs": attrs }))),
     }
 }
 
-/// Style Options below a style list: the name plus the attributes, a check marking an attribute as part of the
-/// style (unchecked = inherited). `style` is the style's entry of `{prefix}.list`.
-pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool, style: &Value) {
-    let id = style["id"].as_u64().unwrap_or(0);
+/// The values the editor shows for `rows` of `style`, an entry of the style list, and the character style it
+/// resolves to.
+pub(super) fn option_values(style: &Value, paragraph: bool, rows: &[StyleAttribute]) -> (StyleOptionValues, CharStyle) {
     let (char_attrs, para_attrs) = if paragraph { (&style["characterAttrs"], &style["paragraphAttrs"]) } else { (&style["attrs"], &Value::Null) };
     let char_style: CharStyle = serde_json::from_value(resolved(style, paragraph, StyleAttribute::Size).clone()).unwrap_or_default();
-    let rows: &[StyleAttribute] = if paragraph { &ROWS_PARA } else { &ROWS_CHAR };
     let mut values = StyleOptionValues::new(style["name"].as_str().unwrap_or(""), character_values(&char_style));
     if paragraph {
         let para_style: ParagraphStyle = serde_json::from_value(style["resolved"]["paragraph"].clone()).unwrap_or_default();
@@ -275,23 +301,36 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool, 
             attrs.get(attribute_key(*a)).is_some()
         })
         .collect();
-    let families = crate::type_tool::families();
-    let styles = crate::type_tool::styles(&char_style.font_family);
+    (values, char_style)
+}
+
+/// Style Options below the Paragraph Styles list: the name plus the attributes, a check marking an attribute as part
+/// of the style (unchecked = inherited). `style` is the style's entry of `type.paragraphStyle.list`.
+pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, style: &Value) {
+    let id = style["id"].as_u64().unwrap_or(0);
+    let (values, char_style) = option_values(style, true, &ROWS_PARA);
+    let families = crate::type_tool::families_unless_scanning();
+    let styles = crate::type_tool::styles_unless_scanning(&char_style.font_family);
     let unit = crate::type_tool::doc_unit(app);
     let mut fonts = crate::type_tool::font_state(app);
-    let mut out = TextStyleOptions::new(tl!("Style Options"), &values, rows, &families, &styles)
-        .unit(unit)
-        .renamable(id != 0 || paragraph)
-        .font_picker(fonts.source())
-        .show(ui);
+    let mut out = TextStyleOptions::new(tl!("Style Options"), &values, &ROWS_PARA, &families, &styles).unit(unit).font_picker(fonts.source()).show(ui);
     crate::type_tool::finish_font_state(app, fonts);
     for event in &out.edits {
         if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
-            apply(app, paragraph, style, after);
+            match edit_of(style, true, after) {
+                Some(Edit::Rename(name)) => {
+                    run(app, "type.paragraphStyle.rename", json!({ "id": id, "name": name }));
+                }
+                Some(Edit::Set(mut params)) => {
+                    params["id"] = json!(id);
+                    run(app, "type.paragraphStyle.set", params);
+                }
+                None => {}
+            }
         }
     }
     if out.requests.take_color().is_some() {
-        let kind = if paragraph { color_picker::Kind::Paragraph } else { color_picker::Kind::Character };
+        let kind = color_picker::Kind::Paragraph;
         if let Err(error) = u32::try_from(id).map_err(|_| "invalid text style id".to_string()).and_then(|id| color_picker::open(app, kind, id)) {
             app.ui.status = error;
             app.ui.status_error = true;

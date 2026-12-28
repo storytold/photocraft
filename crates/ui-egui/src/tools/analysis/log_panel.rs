@@ -2,7 +2,8 @@
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, ColumnSpec, Props as _, Show as _, ShowCollection as _};
+use craft::ui::contract::{Bind, ColumnSpec, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::list::ListRow;
 use craft::ui::runtime::env::Label;
 use craft::ui::table::Table;
@@ -59,8 +60,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         log.iter().map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(r.values.get(*key)))).collect() }).collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
-    ui.horizontal(|ui| {
-        if Button::new(Label::from(tl!("Record Measurements"))).show(ui).clicked() {
+    LayoutRow::new().show(ui, |ui, _| {
+        let can_record = crate::menus::is_enabled(app, "image.analysis.recordMeasurements");
+        if Button::new(Label::from(tl!("Record Measurements"))).enabled(can_record).show(ui).clicked() {
             let ctx = ui.ctx().clone();
             let _ = crate::menus::invoke(app, &ctx, "image.analysis.recordMeasurements", json!({}));
         }
@@ -89,10 +91,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
     let specs: Vec<ColumnSpec> = columns.iter().map(|(key, name)| ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable()).collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
-    Table::<u64>::new("Measurement Log", specs).striped(true).selection(Bind::bound(&mut app.ui.analysis.log_selected)).show_items(
-        ui,
-        &Rows(&rows),
-        &mut |key, icx| {
+    Table::<u64>::new("Measurement Log", specs)
+        .striped(true)
+        .selection(Bind::bound(&mut app.ui.analysis.log_selected))
+        .column_layout(Bind::bound(&mut app.ui.analysis.log_columns))
+        .show_items(ui, &Rows(&rows), &mut |key, icx| {
             let mut row = ListRow::new(String::new()).cells(icx.cells()).striped(icx.row.striped);
             if let Some(r) = rows.iter().find(|r| r.id == *key) {
                 for (column, text) in &r.cells {
@@ -100,6 +103,5 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             row
-        },
-    );
+        });
 }
