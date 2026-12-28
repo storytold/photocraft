@@ -62,7 +62,8 @@ pub(crate) struct Source {
     original_format: PixelFormat,
 }
 
-/// Loaded sources, the common pixel format and the first source's ICC profile.
+/// Loaded sources, the common pixel format and its ICC profile: the first source's, or the first
+/// RGB source's when an 8-bit grayscale-first Photomerge is promoted to RGB.
 type Loaded = (Vec<Source>, PixelFormat, Option<std::sync::Arc<Vec<u8>>>);
 
 /// Pixel bytes every surface `doc` holds, counting a tile shared between surfaces once.
@@ -273,7 +274,9 @@ impl SourceLoad {
     }
 }
 
-/// Sources collected so far, with the first source's format and ICC profile.
+/// Sources collected so far, with the first source's format and ICC profile. `load_sources`
+/// replaces both with RGBA8 and the first RGB source's profile when an 8-bit grayscale-first
+/// Photomerge also holds an RGB source.
 #[derive(Default)]
 struct Sources {
     out: Vec<Source>,
@@ -287,7 +290,9 @@ struct Sources {
 }
 
 impl Sources {
-    /// Flattens `d` into the common format, admitted by `load` first.
+    /// Flattens `d`, admitted by `load` first, into the common format. In a grayscale-first
+    /// Photomerge an RGB source is flattened to RGBA8 while the common format is still gray;
+    /// `load_sources` converts the sources to the final format at its end.
     fn add(&mut self, load: &mut SourceLoad, name: String, d: &Document, encoded: usize, cmd: &str) -> Result<()> {
         let source_fmt = d.pixel_format();
         // These modes need an RGB intermediate for registration and blending.
