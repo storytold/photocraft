@@ -1198,10 +1198,13 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         .unwrap_or_else(|| "Batch".into());
     // Preserve the current Save snapshots and view-step policy while adding named actions.
     steps.retain(|(id, _)| batch_keeps_step(id) && id != "file.export.quickExport");
+    let skip_shell_saves = s.recording.skip_shell_saves;
     let mut override_save = false;
     if let Some(value) = p.get("overrideSaveAs").filter(|v| !v.is_null()) {
         override_save = value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "overrideSaveAs must be a boolean".into() })?;
-        let has_save = steps.iter().any(|(id, _)| batch_save_point(id));
+        // In CLI Save-skip mode, retained shell Save points are skipped (after authorization if gated),
+        // matching the old pre-strip behavior so `overrideSaveAs: false` is not rejected.
+        let has_save = !skip_shell_saves && steps.iter().any(|(id, _)| batch_save_point(id));
         if save_and_close && override_save {
             return Err(EngineError::BadParams { cmd: cmd.into(), msg: "Save and Close does not represent Override Save As".into() });
         }
@@ -1222,7 +1225,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The folder run's per-file close: Override Save As on with an action that holds no Save step
     // plays the action and writes nothing (#23111).
-    let override_saves_nothing = override_save && source == "folder" && !steps.iter().any(|(id, _)| batch_save_point(id));
+    let override_saves_nothing = override_save && source == "folder" && (skip_shell_saves || !steps.iter().any(|(id, _)| batch_save_point(id)));
     if let Some((id, _)) = steps.iter().find(|(id, _)| !batch_save_point(id) && crate::commands::find(id).is_none()) {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("unknown command `{id}` in the action") });
     }
@@ -1277,6 +1280,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         script_steps: s.recording.script_steps,
         budget_shared: nested,
         batch_depth: s.recording.batch_depth.saturating_add(1),
+        skip_shell_saves,
         ..Default::default()
     };
     if source == "open" {
@@ -1565,6 +1569,9 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                             // The scratch session never executes a save point, so the gate would not see it.
                             if let Some(gate) = scratch.authorize {
                                 gate(id, params)?;
+                            }
+                            if skip_shell_saves {
+                                continue;
                             }
                             let st = scratch.active_mut().ok_or(EngineError::NoDocument)?;
                             saved = Some(st.doc.clone());
@@ -1979,6 +1986,9 @@ impl OpenedBatch {
                     // folder source does, before the output is written.
                     if let Some(gate) = s.authorize {
                         gate(command, params)?;
+                    }
+                    if s.recording.skip_shell_saves {
+                        continue;
                     }
                     let state = s.active_mut().ok_or(EngineError::NoDocument)?;
                     saved = Some((state.doc.clone(), state.revision));

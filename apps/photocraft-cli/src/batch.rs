@@ -523,6 +523,105 @@ mod batch_action_set_tests {
         }
     }
 
+    /// An unmarked action running a nested `file.automate.batch` with `overrideSaveAs: false` on a
+    /// `Leaf` containing `file.saveAs` succeeds in CLI Save-skip mode (instead of failing pre-run
+    /// validation), while a marked `Leaf` or a nested Save inside a marked action still enforces
+    /// fail-closed Save authorization before skipping (`PRRT_kwDOU1UDD87JhIst`, #11578).
+    #[test]
+    fn nested_batch_honors_skip_shell_saves_and_keeps_save_authorization() {
+        use photocraft_engine::actions_cmds::ActionStep;
+
+        fn allow_all(_: &str, _: &Value) -> photocraft_engine::Result<()> {
+            Ok(())
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let nested_in = dir.path().join("nested-in");
+        let outer_in = dir.path().join("outer-in");
+        std::fs::create_dir(&nested_in).unwrap();
+        std::fs::create_dir(&outer_in).unwrap();
+        let Invoke { code, stderr, .. } = invoke(&["run", "--new", r#"{"width":8,"height":6}"#, "--out", &path("nested-in/n.png")]);
+        assert_eq!(code, 0, "{stderr}");
+        let Invoke { code, stderr, .. } = invoke(&["run", "--new", r#"{"width":8,"height":6}"#, "--out", &path("outer-in/a.png")]);
+        assert_eq!(code, 0, "{stderr}");
+
+        let save_target = dir.path().join("recorded-save.png");
+        let save_step = ActionStep::new("file.saveAs", json!({"path": save_target.to_string_lossy()}));
+        let leaf_unmarked = Action::new("Leaf", vec![save_step.clone(), ActionStep::new("image.imageRotation.90cw", json!({}))]);
+        let mut leaf_marked = Action::new("MarkedLeaf", vec![save_step.clone(), ActionStep::new("image.imageRotation.90cw", json!({}))]);
+        leaf_marked.automation = true;
+        let sub_save = Action::new("SubSave", vec![save_step]);
+        let mut leaf_calls_sub = Action::new("MarkedCallerLeaf", vec![ActionStep::new("actions.play", json!({"action": "SubSave"}))]);
+        leaf_calls_sub.automation = true;
+
+        let nested_out_ok = path("nested-out-ok");
+        let nested_out_marked = path("nested-out-marked");
+        let nested_out_sub = path("nested-out-sub");
+        let outer = Action::new(
+            "Outer",
+            vec![ActionStep::new(
+                "file.automate.batch",
+                json!({"action": "Leaf", "input": [path("nested-in/n.png")], "output": nested_out_ok, "format": "png", "overrideSaveAs": false}),
+            )],
+        );
+        let outer_marked = Action::new(
+            "OuterMarked",
+            vec![ActionStep::new(
+                "file.automate.batch",
+                json!({"action": "MarkedLeaf", "input": [path("nested-in/n.png")], "output": nested_out_marked, "format": "png", "overrideSaveAs": false}),
+            )],
+        );
+        let outer_sub = Action::new(
+            "OuterSub",
+            vec![ActionStep::new(
+                "file.automate.batch",
+                json!({"action": "MarkedCallerLeaf", "input": [path("nested-in/n.png")], "output": nested_out_sub, "format": "png", "overrideSaveAs": false}),
+            )],
+        );
+
+        // End-to-end CLI batch: unmarked Outer -> nested Batch on Leaf with file.saveAs succeeds.
+        let set_json = json!({"version": 1, "actions": [outer.clone(), leaf_unmarked.clone(), outer_marked.clone(), leaf_marked.clone(), outer_sub.clone(), leaf_calls_sub.clone(), sub_save.clone()]});
+        let actions_file = path("actions.json");
+        std::fs::write(&actions_file, set_json.to_string()).unwrap();
+
+        let Invoke { code, stdout, stderr } =
+            invoke(&["batch", "--actions", &actions_file, "--action", "Outer", "--in", &path("outer-in"), "--out", &path("outer-out-ok")]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(dir.path().join("outer-out-ok/a.png").is_file());
+        assert!(dir.path().join("nested-out-ok/n.png").is_file());
+        assert!(!save_target.exists(), "recorded file.saveAs must remain skipped");
+
+        // Direct session checks for marked nested Batch and marked Leaf calling an unmarked SubSave:
+        // fail closed without policy, fail under desktop policy, pass under allow_all while skipping Save.
+        let actions = vec![leaf_unmarked, leaf_marked, leaf_calls_sub, sub_save, outer, outer_marked, outer_sub];
+        for (outer_name, out_dir) in [("OuterMarked", &nested_out_marked), ("OuterSub", &nested_out_sub)] {
+            let run = |gate: Option<fn(&str, &Value) -> photocraft_engine::Result<()>>| {
+                let mut h = Headless::trusted_local();
+                h.session.actions_mut().list = ActionList::from_file(ActionsFile::new(actions.clone(), Vec::new()));
+                h.session.automation_gate = gate;
+                h.session.recording.skip_shell_saves = true;
+                h.session.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+                let res = h.session.execute("actions.play", json!({"action": outer_name}));
+                let failed = res.as_ref().ok().and_then(|v| photocraft_engine::actions_cmds::nested_failure("actions.play", v));
+                (res, failed)
+            };
+
+            let (res, failed) = run(None);
+            let msg = res.err().map(|e| e.to_string()).or(failed).unwrap_or_default();
+            assert!(msg.contains("no automation policy"), "{outer_name}: {msg}");
+
+            let (res, failed) = run(Some(photocraft_automation::workspace::authorize_desktop_engine_step));
+            let msg = res.err().map(|e| e.to_string()).or(failed).unwrap_or_default();
+            assert!(msg.contains("disabled"), "{outer_name}: {msg}");
+            assert!(!std::path::Path::new(out_dir).join("n.png").exists());
+
+            let (res, failed) = run(Some(allow_all));
+            assert!(res.is_ok() && failed.is_none(), "{outer_name}: {res:?} / {failed:?}");
+            assert!(!save_target.exists(), "{outer_name}: recorded file.saveAs must remain skipped");
+        }
+    }
+
     /// A folder of `.tx` textures (tiled MIP-mapped TIFFs the codecs read but can't write) is picked
     /// up by `batch`, and each one is written in the format asked for.
     #[test]
