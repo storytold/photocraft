@@ -91,7 +91,12 @@ pub(super) struct SaveCopyRow {
 /// for RGB/16. JPEG XL is left out of Grayscale/32, as it is of RGB/32: its writer reduces float
 /// samples to integers. Multichannel isn't here: the measured list is for a Multichannel document
 /// made from RGB, and the document doesn't record where it came from, so every Multichannel
-/// document keeps today's list, as Duotone does.
+/// document keeps today's list, as Duotone does. CMYK/32 and Lab/32 weren't measured and keep it
+/// too.
+///
+/// The own types follow their writers' capabilities. FITS stores floats as 0..1: values outside
+/// are clipped, and the fidelity warning says so. DDS holds gray only uncompressed or with BC4;
+/// BC1-BC3 write RGBA.
 const SAVE_COPY_ROWS: &[SaveCopyRow] = &[
     SaveCopyRow {
         mode: ColorMode::Rgb,

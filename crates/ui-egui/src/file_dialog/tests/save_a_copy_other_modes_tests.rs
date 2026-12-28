@@ -195,6 +195,14 @@ fn duotone_keeps_every_type() {
     assert_eq!(save_copy_types(&mut app, &files), catalogue(), "Duotone/16");
 }
 
+/// Not measured: CMYK/32 and Lab/32 are not in the issue's table, so they keep every type, as
+/// before #30987.
+#[test]
+fn cmyk_and_lab_32_keep_every_type() {
+    assert_eq!(listed(ColorMode::Cmyk, SampleType::F32), catalogue(), "CMYK/32");
+    assert_eq!(listed(ColorMode::Lab, SampleType::F32), catalogue(), "Lab/32");
+}
+
 /// Not measured: a Multichannel document that did not come from RGB keeps every type. The
 /// document doesn't record where it came from, so one made from RGB keeps them too.
 #[test]
