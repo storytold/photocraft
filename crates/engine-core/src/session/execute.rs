@@ -463,11 +463,10 @@ impl Session {
             return crate::active_layer_of(self).map(|_| ());
         }
         // Align To = Canvas (#10337 / PR #10358): an explicit `to: "canvas"` aligns one layer to the
-        // canvas, so it needs only a document and one selected layer; the menu (no `to`) keeps the
-        // two-layer rule.
+        // canvas, so it needs only a document and one selected layer that is not position-locked; the
+        // menu (no `to`) keeps the two-layer rule.
         if spec.id.starts_with("layer.align.") && params.get("to").and_then(Value::as_str) == Some("canvas") {
-            let d = self.active().ok_or_else(|| "no document open".to_string())?;
-            return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
+            return crate::layer_multi_cmds::can_align_to_canvas(self);
         }
         // A repeat uses the current target too. Keep grayscale targets and rendering
         // of previously stored smart filters independent of the RGB restriction (#30194).
