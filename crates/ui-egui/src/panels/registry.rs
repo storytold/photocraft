@@ -399,7 +399,10 @@ pub(crate) fn permissions(panel: &str) -> Permissions {
     match panel {
         CANVAS => Permissions::PROTECTED.accepts_splits(true),
         TOOLBAR => Permissions::ALL.collapses(false).shares_column(false).docks_outside_columns(false),
-        _ => Permissions::ALL,
+        // Dropped at the left or right edge of the documents, a panel gets a dock column with a collapse bar, unless a
+        // split stands between the documents and the dock (one saved by an earlier version, or made by a `left` or
+        // `right` zone beside the documents).
+        _ => Permissions::ALL.side_edge_columns(true),
     }
 }
 

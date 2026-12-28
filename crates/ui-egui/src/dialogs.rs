@@ -703,6 +703,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::tool_reset::answer,
     crate::analysis::note_alerts::answer,
     crate::analysis::no_data_points_answer,
+    crate::analysis::delete_measurements_answer,
     convert_layers_prompt::answer,
     type_styles_clash_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
@@ -1215,6 +1216,8 @@ pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
 #[cfg(test)]
+mod diffuse_position_tests;
+#[cfg(test)]
 mod diffuse_preview_remembered_tests;
 #[cfg(test)]
 mod discard_close_inactive_tests;
@@ -1245,6 +1248,8 @@ pub(super) mod filter_preview_worker;
 #[cfg(test)]
 mod filter_reset_tests;
 pub(crate) mod find_replace_ui;
+#[cfg(test)]
+mod flame_color_default_tests;
 #[cfg(test)]
 mod flame_type_order_tests;
 pub(crate) mod format_prompts;
@@ -1316,6 +1321,8 @@ mod paths_export_default_tests;
 #[cfg(test)]
 mod paths_export_document_bounds_tests;
 pub(crate) mod pattern_fill_ui;
+#[cfg(test)]
+mod picture_frame_swatches_tests;
 pub mod preset_group_prompt;
 #[cfg(test)]
 mod proof_setup_absolute_tests;

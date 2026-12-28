@@ -869,8 +869,10 @@ impl PhotocraftApp {
         {
             self.reveal_selection_edges();
         }
-        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is still shown.
         if let Ok(result) = result {
+            self.target_added_filter_mask(id, result);
+            // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is
+            // still shown.
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
@@ -1293,6 +1295,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
+    use photocraft_engine::render_cmds::PICTURE_FRAME_TOO_SMALL;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     use photocraft_engine::type_extra_cmds::{WARP_TEXT_LOCKED, WARP_TEXT_ONE_LOCKED};
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1323,6 +1326,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         WARP_TEXT_ONE_LOCKED,
         EMPTY_AREA_COPY,
         EMPTY_AREA_CUT,
+        PICTURE_FRAME_TOO_SMALL,
     ]
     .into_iter()
     .find_map(|reason| {

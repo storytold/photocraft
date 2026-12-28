@@ -1044,6 +1044,8 @@ mod cam_no_pixels_alert_tests;
 #[cfg(test)]
 mod character_styles_flyout_tests;
 #[cfg(test)]
+mod character_styles_rename_tests;
+#[cfg(test)]
 mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
@@ -1129,6 +1131,8 @@ mod pencil_behind_clear_refused_tests;
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
 mod per_tool_fill_options_tests;
+#[cfg(test)]
+mod radial_blur_spin_centre_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
