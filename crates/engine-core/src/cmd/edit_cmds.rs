@@ -1393,6 +1393,7 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
 }
 
 fn merge_visible(s: &mut Session) -> Result<Value> {
+    let selected = crate::layer_multi_cmds::selected(s);
     s.edit("Merge Visible", |doc, active| {
         let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
         // With hidden siblings and a single visible non-group layer, record the step
@@ -1409,12 +1410,29 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let lowest = visible[0];
         let base = doc.layers[lowest].clone();
         let is_background = lowest == 0 && doc.is_background(base.id);
+        let mut position = lowest;
+        let mut name = base.name.clone();
+        if !is_background {
+            let top = *visible.last().ok_or_else(|| EngineError::Other("no visible layers".into()))?;
+            let shown = active.and_then(|id| doc.path_of(id)).filter(|path| doc.shown_at(path));
+            if active.is_none() || (shown.is_some() && selected.len() > 1 && selected.contains(&doc.layers[top].id)) {
+                position = top;
+                name = doc.layers[top].name.clone();
+            } else if selected.len() <= 1
+                && let Some(path) = shown
+                && let (Some(&root), Some(layer)) = (path.first(), doc.layer_at(&path))
+            {
+                // A child contributes its name, but the result replaces its root group.
+                position = root;
+                name = layer.name.clone();
+            }
+        }
         // Composite of visible layers only (hidden ones stay where they are).
         let mut solo = doc.clone();
         solo.layers.retain(|l| l.visible);
         let fmt = doc.pixel_format();
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
-        let mut merged = Layer::raster(base.name.clone(), fmt);
+        let mut merged = Layer::raster(name, fmt);
         merged.locks = base.locks;
         // When the visible stack becomes a single Background, its history source is the original Background.
         if is_background && visible.len() == doc.layers.len() {
@@ -1424,7 +1442,7 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
         for (i, l) in doc.layers.drain(..).enumerate() {
-            if i == lowest {
+            if i == position {
                 out.push(merged.clone());
             } else if !l.visible {
                 out.push(l);
@@ -1525,7 +1543,7 @@ fn auto_layer_enabled(s: &Session) -> std::result::Result<(), String> {
     if d.selected_layers().len() > 1 {
         return Err("select one layer for an automatic adjustment".into());
     }
-    has_pixels(s)?;
+    has_auto_pixels(s)?;
     let layer = active_layer(s)?;
     if !layer.visible {
         return Err("the active layer is hidden".into());
@@ -1534,6 +1552,16 @@ fn auto_layer_enabled(s: &Session) -> std::result::Result<(), String> {
         return Err("the active layer's pixels are locked".into());
     }
     Ok(())
+}
+
+/// Image › Auto Color balances colour casts, so it also needs an RGB document: it is greyed in CMYK, Lab, Grayscale,
+/// Indexed Color and Multichannel (#30440). Duotone was not measured and stays as it was.
+fn auto_color_enabled(s: &Session) -> std::result::Result<(), String> {
+    use ColorMode::{Cmyk, Grayscale, Indexed, Lab, Multichannel};
+    if s.active().is_some_and(|d| matches!(d.doc.mode, Cmyk | Lab | Grayscale | Indexed | Multichannel)) {
+        return Err("Auto Color needs an RGB document".into());
+    }
+    auto_layer_enabled(s)
 }
 
 /// Image › Auto Tone, Auto Contrast and Auto Color.
@@ -1624,6 +1652,23 @@ fn auto_area(doc: &Document) -> Rect {
     doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()).intersect(&doc.bounds())
 }
 
+/// Auto adjustments can change an embedded object's rendered pixels without editing its source.
+fn has_auto_pixels(s: &Session) -> std::result::Result<(), String> {
+    let layer = active_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if let LayerContent::Smart(sm) = &layer.content
+        && photocraft_io::linked::is_embedded(&d.doc.metadata, &sm.source)
+        && sm.smart_filters.is_empty()
+        && sm.cache.is_some()
+    {
+        if !d.doc.path_of(layer.id).is_some_and(|path| d.doc.shown_at(&path)) {
+            return Err("the smart object is hidden".into());
+        }
+        return crate::cmd::check_pixels_unlocked(&d.doc, layer.id).map_err(|e| e.to_string());
+    }
+    has_pixels(s)
+}
+
 /// Image › Auto Tone / Auto Contrast / Auto Color (0.1% clipping, Photoshop's defaults), on the target of `p`.
 fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     let label = match kind {
@@ -1686,7 +1731,14 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
-        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let surf = if matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Smart(_))) {
+            crate::cmd::check_pixels_unlocked(doc, id)?;
+            let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let LayerContent::Smart(sm) = &mut layer.content else { return Err(EngineError::NoLayer(id)) };
+            sm.cache.as_mut().ok_or_else(|| EngineError::Other("the active layer has no pixels".into()))?
+        } else {
+            crate::commands::paint_surface(doc, id, &Value::Null)?
+        };
         crate::pixels::adjust_surface(surf, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
         Ok(())
     })?;
@@ -2074,8 +2126,10 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let label = match op {
         "new" => "New Guide",
         "move" => "Drag Guide",
+        // View › Guides › Clear Selected Guides deletes this way too, under its own name (#30843).
+        "delete" if p.get("selected").and_then(Value::as_bool) == Some(true) => "Clear Selected Guides",
         "delete" => "Delete Guide",
-        _ => "Clear Guides",
+        _ => "Clear All Guides",
     };
     s.edit(label, |doc, _| {
         let guides = &mut doc.guides;
@@ -2282,7 +2336,7 @@ pub fn specs() -> Vec<CommandSpec> {
             auto_tone
         ),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", auto_layer_enabled, |s, p| auto_adjust(s, "contrast", p)),
-        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", auto_layer_enabled, |s, p| auto_adjust(s, "color", p)),
+        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", auto_color_enabled, |s, p| auto_adjust(s, "color", p)),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", can_toggle_last_state, |s, _| toggle_last_state(s)),
         spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", can_transform_again, |s, _| transform_again(s)),
         spec!(
@@ -2321,7 +2375,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             edit_guide
         ),
-        spec!("view.deleteGuide", "Delete Guide", &[], None, r##"{"orientation":"horizontal|vertical","index":n}"##, has_doc, |s, p| guide_cmd(s, p, "delete")),
+        spec!(
+            "view.deleteGuide",
+            "Delete Guide",
+            &[],
+            None,
+            r##"{"orientation":"horizontal|vertical","index":n,"selected":bool?=false} (selected: name the step Clear Selected Guides)"##,
+            has_doc,
+            |s, p| guide_cmd(s, p, "delete")
+        ),
         spec!("view.clearGuides", "Clear Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, p| guide_cmd(s, p, "clear")),
         spec!(
             "view.setRulerOrigin",
@@ -2402,8 +2464,16 @@ mod transform_again_after_presets_tests;
 mod merge_visible_single_tests;
 
 #[cfg(test)]
+#[path = "merge_visible_name_tests.rs"]
+mod merge_visible_name_tests;
+
+#[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "image_auto_smart_object_tests.rs"]
+mod image_auto_smart_object_tests;
 
 #[cfg(test)]
 #[path = "image_auto_enabled_tests.rs"]
