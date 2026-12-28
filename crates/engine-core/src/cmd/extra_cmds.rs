@@ -1471,9 +1471,10 @@ pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
     })
 }
 
-/// A video layer: Rasterize › Layer turns it into a pixel layer (#30592).
+/// A video layer whose clip has started at the playhead: Rasterize › Layer turns it into a pixel layer, keeping the
+/// frame shown, as Rasterize › Video does (#30592). Before the clip starts there is no frame to keep, so both leave it.
 pub fn is_video(s: &Session, id: LayerId) -> bool {
-    s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| l.video.is_some())
+    s.active().is_some_and(|d| d.doc.layer(id).and_then(|l| l.video.as_ref()).is_some_and(|v| v.frame_at(d.doc.timeline.as_ref()).is_some()))
 }
 
 fn has_vector_mask(s: &Session, id: LayerId, only: Option<&str>) -> bool {
@@ -1577,6 +1578,15 @@ pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) 
     // only layer: with several selected a video layer among them is left as it was. All Layers and the callers of
     // `rasterize_one` leave video layers alone.
     let single = ids.len() == 1;
+    // Dropping the frames is Rasterize › Video's work: a session gate that refuses that command refuses it here too,
+    // before the step starts, as a command run on Rasterize › Layer's behalf would be.
+    if only.is_none()
+        && single
+        && ids.first().is_some_and(|&id| is_video(s, id))
+        && let Some(gate) = s.authorize
+    {
+        gate("layer.rasterize.video", &json!({}))?;
+    }
     rasterize_layers(s, ids, only, move |s, id, only, key| {
         let video = only.is_none() && single && crate::video_cmds::drop_video(s, id, key)?;
         Ok(rasterize_one(s, id, only, key)? || video)

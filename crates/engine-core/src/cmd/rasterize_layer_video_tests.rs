@@ -126,3 +126,53 @@ fn a_video_layer_next_to_a_fill_layer_keeps_its_frames_while_the_fill_is_rasteri
     assert!(layer(&s, video).video.is_some(), "the video layer keeps its frames");
     assert!(matches!(layer(&s, fill).content, photocraft_doc::LayerContent::Raster(_)), "the fill layer is rasterized");
 }
+
+/// Moves the clip of video layer `id` to start after the playhead, as a clip dragged right on the Timeline does.
+fn start_later(s: &mut Session, id: LayerId) {
+    s.edit("move clip", |doc, _| {
+        doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.video.as_mut().ok_or(EngineError::NoLayer(id))?.start = 3;
+        crate::video_cmds::sync(doc);
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.is_enabled("layer.rasterize.video"), "Rasterize › Video refuses before the clip starts");
+}
+
+/// Before the clip starts there is no frame to keep, so Rasterize › Video refuses; Rasterize › Layer keeps the
+/// behaviour it had before it learnt video layers: nothing to rasterize, no history step, the frames stay.
+#[test]
+fn layer_leaves_a_video_layer_alone_before_its_clip_starts() {
+    let (mut s, id) = with_video();
+    start_later(&mut s, id);
+    let frames_before = frame_count(&s, id);
+    let before = steps(&s);
+    assert!(s.execute("layer.rasterize.layer", json!({})).is_err(), "nothing to rasterize");
+    assert_eq!(frame_count(&s, id), frames_before, "the frames stay");
+    assert_eq!(steps(&s), before, "no history step");
+}
+
+/// The same with a vector mask: the mask is rasterized, as before, and the frames stay.
+#[test]
+fn before_its_clip_starts_a_video_layer_only_has_its_vector_mask_rasterized() {
+    let (mut s, id) = with_video();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    start_later(&mut s, id);
+    let frames_before = frame_count(&s, id);
+    s.execute("layer.rasterize.layer", json!({})).unwrap();
+    assert!(layer(&s, id).vector_mask.is_none(), "the vector mask is rasterized");
+    assert_eq!(frame_count(&s, id), frames_before, "the frames stay");
+}
+
+/// A session gate that runs Rasterize › Layer but refuses Rasterize › Video also stops Rasterize › Layer from dropping
+/// a video layer's frames: it is refused before a history step starts.
+#[test]
+fn a_gate_that_refuses_rasterize_video_keeps_the_frames_of_a_video_layer() {
+    let (mut s, id) = with_video();
+    s.authorize = Some(|id, _| if id == "layer.rasterize.video" { Err(EngineError::Other("denied".into())) } else { Ok(()) });
+    let frames_before = frame_count(&s, id);
+    let before = steps(&s);
+    let error = s.execute("layer.rasterize.layer", json!({})).unwrap_err().to_string();
+    assert!(error.contains("denied"), "{error}");
+    assert_eq!(frame_count(&s, id), frames_before, "the frames stay");
+    assert_eq!(steps(&s), before, "no history step");
+}
