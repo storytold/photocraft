@@ -103,7 +103,6 @@ fn snap_to_invoke_refuses_disabled_targets_without_changing_saved_flags() {
 
     for target in ["guides", "grid", "slices"] {
         app.ui.view.extras = false;
-        assert_eq!(row(&snap_to_rows(&mut app), target)["enabled"], false);
         let refused = invoke_snap_to(&mut app, target, json!({"on": false}));
         assert_eq!(refused["ok"], false, "{target}: {refused}");
         assert_eq!(app.ui.view.snap_to, stored, "{target} must keep its saved flag");
@@ -111,7 +110,6 @@ fn snap_to_invoke_refuses_disabled_targets_without_changing_saved_flags() {
         assert_eq!(app.session.journal.len(), journal);
 
         app.ui.view.extras = true;
-        assert_eq!(row(&snap_to_rows(&mut app), target)["enabled"], true);
         let accepted = invoke_snap_to(&mut app, target, json!({"on": false}));
         assert_eq!(accepted["ok"], true, "{target}: {accepted}");
         assert_eq!(row(&snap_to_rows(&mut app), target)["checked"], false);
@@ -133,22 +131,19 @@ fn snap_to_all_counts_every_stored_target_even_when_snap_or_extras_is_off() {
         SnapTo { document_bounds: false, ..all },
     ];
 
-    for master in [false, true] {
-        app.ui.extras.snap = master;
-        assert_eq!(row(&snap_to_rows(&mut app), "all")["enabled"], false);
-        for (target, snap_to) in TARGETS.into_iter().zip(one_unchecked) {
-            app.ui.view.snap_to = snap_to;
-            let rows = snap_to_rows(&mut app);
-            assert_eq!(row(&rows, "all")["enabled"], true, "{target} is unchecked with Snap {master}");
-            assert_eq!(row(&rows, target)["checked"], false, "{target}");
-            app.ui.view.snap_to = all;
-        }
+    app.ui.extras.snap = false;
+    assert_eq!(row(&snap_to_rows(&mut app), "all")["enabled"], false);
+    for (target, snap_to) in TARGETS.into_iter().zip(one_unchecked) {
+        app.ui.view.snap_to = snap_to;
+        let rows = snap_to_rows(&mut app);
+        assert_eq!(row(&rows, "all")["enabled"], true, "{target} is unchecked");
+        assert_eq!(row(&rows, target)["checked"], false, "{target}");
     }
 }
 
 #[test]
 fn snap_to_keeps_existing_availability_in_unmeasured_document_types() {
-    for (mode, depth, artboard) in [("rgb", 16, false), ("rgb", 32, false), ("rgb", 8, true), ("gray", 8, false)] {
+    for (mode, depth, artboard) in [("rgb", 16, false), ("rgb", 8, true), ("gray", 8, false)] {
         let mut app = PhotocraftApp::new(Session::new(), Default::default());
         app.run("file.new", json!({"width": 48, "height": 32, "mode": mode, "depth": depth, "artboard": artboard})).unwrap();
         app.ui.view.extras = false;

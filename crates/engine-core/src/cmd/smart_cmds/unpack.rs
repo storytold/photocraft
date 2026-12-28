@@ -20,15 +20,16 @@ use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Me
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
-use super::{authorize_source, authorized_source_bytes, bad, decode_source, detach_psd, lock_all, other, placement, shift_layer, smart};
+use super::{authorize_source, authorized_source_bytes, bad, decode_source_with_warnings, detach_psd, lock_all, other, placement, shift_layer, smart};
 use crate::commands::layer_param;
 use crate::{EngineError, Result, Session};
 
-/// The smart object's contents as they were saved, before any colour or depth conversion.
-fn source(s: &Session, doc: &Document, sm: &SmartObject) -> Result<Document> {
+/// The smart object's contents as they were saved, before any colour or depth conversion, with
+/// the warnings of opening them.
+fn source(s: &Session, doc: &Document, sm: &SmartObject) -> Result<(Document, Vec<String>)> {
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.convertToLayers", &doc.metadata, &sm.source)?
         .ok_or_else(|| other("the smart object's contents are unavailable (missing linked file?)"))?;
-    decode_source(&name, &bytes)
+    decode_source_with_warnings(&name, &bytes)
 }
 
 /// The decoded contents `src` as layers in `doc`'s colour model, profile and depth, still in
@@ -40,6 +41,7 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
     if src.pixel_format().mode != mode || src.icc_profile != doc.icc_profile {
         // An untagged document is taken in its working space (#14224): the contents are re-encoded
         // into that space so they keep their look once they are layers on this canvas.
+        s.color().await_untagged(doc);
         let destination = s.color().document_profile(doc);
         crate::color_cmds::convert_document(&mut src, &destination, intent, bpc)?;
         if src.pixel_format().mode != mode {
@@ -49,6 +51,9 @@ fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc:
     if src.depth != doc.depth {
         crate::image_cmds::convert_layers_depth(&mut src.layers, doc.depth);
     }
+    // Type sizes are points at the contents' resolution: rewrite them for the document's, keeping
+    // their pixels, as a copy between documents does, so the type keeps its size when laid out again.
+    crate::canvas_geom::retarget_type_resolution(&mut src, doc.resolution_dpi);
     let background_id = src.background().map(|l| l.id);
     let mut layers = std::mem::take(&mut *src.layers);
     for l in &mut layers {
@@ -362,6 +367,8 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &st.doc;
     let mut unpacked_layers = Vec::with_capacity(ids.len());
     let mut discarded = 0usize;
+    // Copies of one smart object lose the same things: say each once.
+    let mut warnings = Vec::<String>::new();
     // Copies of one smart object bring the same patterns: add each once.
     let mut patterns = Vec::<Pattern>::new();
     // Contents keep their stored layer ids, and copies of one smart object hold the same contents: an unpacked
@@ -372,7 +379,12 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     for &id in &ids {
         let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let sm = smart(doc, id)?;
-        let src = source(s, doc, sm)?;
+        let (src, lost) = source(s, doc, sm)?;
+        for warning in lost {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
         // Keeping the filters needs one layer of contents (filters that act on the whole smart object
         // can't be baked into several), as the reference drops them otherwise; only the layer count
         // is needed, so the contents are not converted. A group as the only top-level layer holds
@@ -418,7 +430,7 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(last_id);
         Ok(())
     })?;
-    Ok(json!({"layer": last_id.0, "layers": converted, "group": last_group, "discardedSmartFilters": discarded}))
+    Ok(json!({"layer": last_id.0, "layers": converted, "group": last_group, "discardedSmartFilters": discarded, "warnings": warnings}))
 }
 
 /// Preflight transformed SVG shape caches before an operation refreshes their raster caches:
@@ -469,3 +481,7 @@ mod convert_to_layers_transforms_tests;
 #[cfg(test)]
 #[path = "convert_to_layers_group_name_tests.rs"]
 mod convert_to_layers_group_name_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_type_resolution_tests.rs"]
+mod convert_to_layers_type_resolution_tests;

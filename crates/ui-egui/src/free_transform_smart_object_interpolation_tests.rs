@@ -74,7 +74,9 @@ fn the_mask_of_a_smart_object_still_follows_the_pick() {
         app.session
             .edit("Mask", |doc, active| {
                 let mut mask = photocraft_doc::LayerMask::hide_all();
-                mask.surface.fill_rect(photocraft_geom::Rect::new(30, 20, 45, 40), &[1.0]);
+                // The gap shows the method: a scale gives the outer edges no grey (#28926).
+                mask.surface.fill_rect(photocraft_geom::Rect::new(30, 20, 37, 40), &[1.0]);
+                mask.surface.fill_rect(photocraft_geom::Rect::new(43, 20, 50, 40), &[1.0]);
                 doc.layer_mut(active.unwrap()).unwrap().mask = Some(mask);
                 Ok(())
             })

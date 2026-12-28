@@ -101,19 +101,25 @@ pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles)
     // floats, the docked view it shows.
     if matches!(to, DropTo::Canvas { .. })
         && let Some(p) = at
-        && let Some(shown) = match super::document_area::arranged_view_cells(app, app.last_canvas_rect) {
-            Some(cells) => cells
-                .into_iter()
-                .find(|(_, _, cell)| cell.contains(p))
-                .and_then(|(host, d, _)| Some(crate::state::ViewKey { doc: app.session.documents().get(d)?.doc.id, view: host.view })),
-            None => super::tabs::main_canvas_key(app),
-        }
-        && super::document_windows::active_key(app) != Some(shown)
+        && activate_shown(app, p)
     {
-        super::document_windows::activate_view(app, shown);
         to = app.drop_to(ctx, at);
     }
     app.open_dropped(ctx, files.files, to);
+}
+
+/// Activates the view the canvas shows at `p`. Returns whether another one was active.
+pub(crate) fn activate_shown(app: &mut PhotocraftApp, p: egui::Pos2) -> bool {
+    let shown = match super::document_area::arranged_view_cells(app, app.last_canvas_rect) {
+        Some(cells) => cells
+            .into_iter()
+            .find(|(_, _, cell)| cell.contains(p))
+            .and_then(|(host, d, _)| Some(crate::state::ViewKey { doc: app.session.documents().get(d)?.doc.id, view: host.view })),
+        None => super::tabs::main_canvas_key(app),
+    };
+    let Some(shown) = shown.filter(|shown| super::document_windows::active_key(app) != Some(*shown)) else { return false };
+    super::document_windows::activate_view(app, shown);
+    true
 }
 
 #[cfg(test)]
