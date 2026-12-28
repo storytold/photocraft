@@ -826,6 +826,26 @@ fn adjustments_on_a_smart_object_record_a_smart_filter() {
     assert_eq!(flatten(&s), original);
 }
 
+/// A Desaturate smart filter limited by a selection keeps the Hue/Saturation path, as the command
+/// with that selection does; without one it takes the rounded-down midpoint, so the two differ.
+#[test]
+fn a_masked_desaturate_smart_filter_renders_like_the_command_with_that_selection() {
+    let selection = json!({"x": 0, "y": 0, "width": 24, "height": 32});
+    let mut plain = session(8, "rgb");
+    plain.execute("select.rect", selection.clone()).unwrap();
+    plain.execute("image.adjustments.desaturate", json!({})).unwrap();
+    let mut masked = smart_session();
+    masked.execute("select.rect", selection).unwrap();
+    masked.execute("image.adjustments.desaturate", json!({})).unwrap();
+    assert_eq!(max_diff(&flatten(&masked), &flatten(&plain)), 0.0, "the masked smart filter renders the selected command's result");
+
+    let mut whole = smart_session();
+    whole.execute("image.adjustments.desaturate", json!({})).unwrap();
+    let (whole, masked) = (flatten(&whole), flatten(&masked));
+    let inside = |px: &[[f32; 4]]| (0..32).flat_map(|y| (0..24).map(move |x| px[y * 48 + x])).collect::<Vec<_>>();
+    assert!(max_diff(&inside(&whole), &inside(&masked)) > 0.0, "the unmasked filter rounds the midpoint down");
+}
+
 /// A selection becomes the smart filter's mask, and the adjustment with its own command
 /// (Shadows/Highlights) records a filter too.
 #[test]
@@ -1749,7 +1769,7 @@ fn desaturate_edits_the_stored_tiles_of_a_sparse_layer_with_a_clear_coloured_def
     let surface = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
     for (x, y) in [(0, 0), (20_000, 20_000)] {
         let [r, g, b, a] = surface.rgba(x, y);
-        assert!(r == g && g == b, "pixel ({x}, {y}) is still coloured");
+        assert_eq!([r, g, b], [127.0 / 255.0; 3], "pixel ({x}, {y}) is not the rounded-down midpoint");
         assert_eq!(a, 1.0);
     }
 }

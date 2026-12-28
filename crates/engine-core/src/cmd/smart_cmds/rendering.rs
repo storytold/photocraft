@@ -285,8 +285,8 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     }
     let rendered = if f.command == "image.adjustments.equalize" {
         ctx.check()?;
-        crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref(), None)?
-    } else if let Some(out) = adjusted(f, &params, cur, doc.and_then(crate::adjust_cmds::tone_profile)) {
+        crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref(), false, None)?
+    } else if let Some(out) = adjusted(f, &params, cur, sm.filter_mask.as_ref().is_some_and(|m| m.enabled), doc.and_then(crate::adjust_cmds::tone_profile)) {
         out?
     } else {
         // Custom divides and rounds by the document's colour mode, which the surface's RGB format does not tell.
@@ -306,10 +306,11 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
 }
 
 /// An Image › Adjustments command recorded as a smart filter, run on `cur` with the document's profile `icc`, whose tone
-/// curve Exposure follows as the command does on a layer (#14633). `None` for any other filter.
-pub(super) fn adjusted(f: &SmartFilter, params: &Value, cur: &Surface, icc: Option<&Arc<Vec<u8>>>) -> Option<Result<Option<Surface>>> {
+/// curve Exposure follows as the command does on a layer (#14633). `masked` is whether an enabled filter mask or a selection
+/// limits the filter. `None` for any other filter.
+pub(super) fn adjusted(f: &SmartFilter, params: &Value, cur: &Surface, masked: bool, icc: Option<&Arc<Vec<u8>>>) -> Option<Result<Option<Surface>>> {
     let kind = f.command.strip_prefix("image.adjustments.")?;
-    Some(crate::jobs::authorize_render_command(&f.command, params).and_then(|()| crate::adjust_cmds::adjust_as_filter(kind, params, cur, None, icc)))
+    Some(crate::jobs::authorize_render_command(&f.command, params).and_then(|()| crate::adjust_cmds::adjust_as_filter(kind, params, cur, None, masked, icc)))
 }
 
 fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {

@@ -1313,11 +1313,14 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
+/// `masked` is whether an enabled filter mask (or a selection) limits the filter: Desaturate then
+/// keeps the Hue/Saturation path instead of the rounded-down midpoint.
 pub(crate) fn adjust_as_filter(
     kind: &str,
     p: &Value,
     surf: &Surface,
     histogram_mask: Option<&photocraft_doc::LayerMask>,
+    masked: bool,
     icc: Option<&std::sync::Arc<Vec<u8>>>,
 ) -> Result<Option<Surface>> {
     // A Color Lookup filter re-reads its LUT `file`, a path stored in the document: followed only
@@ -1341,11 +1344,18 @@ pub(crate) fn adjust_as_filter(
         })?;
     } else if kind == "desaturate" {
         let mode = surf.format().mode;
-        // A budget refusal leaves the filter unsupported; allocation and read failures are errors.
-        match desaturate_surface(&mut out, mode) {
-            Ok(()) => {}
-            Err(DesaturateError::Refused(_)) => return Ok(None),
-            Err(DesaturateError::Failed(e)) => return Err(e),
+        if masked {
+            // Partly covered pixels keep the existing Hue/Saturation result, as a selection does for the command.
+            if crate::pixels::adjust_surface(&mut out, &super::table::image::image_menu::desaturate_adjustment(), None, mode).is_err() {
+                return Ok(None);
+            }
+        } else {
+            // A budget refusal leaves the filter unsupported; allocation and read failures are errors.
+            match desaturate_surface(&mut out, mode) {
+                Ok(()) => {}
+                Err(DesaturateError::Refused(_)) => return Ok(None),
+                Err(DesaturateError::Failed(e)) => return Err(e),
+            }
         }
     } else if kind == "equalize" {
         process_surface(&mut out, None, &mut |px, area| {
