@@ -196,7 +196,7 @@ pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
     }
     let InterruptedPen { mut draft, state, committed, .. } = app.interrupted_pens.remove(i);
     // Another path picked in the Paths panel since is where the press draws.
-    if app.ui.selected_path.is_some() && app.ui.selected_path.as_ref() != target_name(&draft) {
+    if picked_elsewhere(app, &draft) {
         return;
     }
     if history_state(app, false) == state {
@@ -214,15 +214,15 @@ pub(crate) fn resume_interrupted(app: &mut PhotocraftApp, pressed: bool) {
 }
 
 /// The Pen starts a new draft (`host::ensure_draft`) while a path a switch interrupted waits in the active document: a
-/// press [`resume_interrupted`] was not told of, as the canvas judges it before the pass and a held key (Space) let go
-/// in the same pass leaves it unsure whether a momentary tool takes the press. The draft is not given back (the Pen has
+/// press [`resume_interrupted`] was not told of, as the canvas judges it before the pass and a momentary key other than Space
+/// (a Zoom's) let go in the same pass leaves it unsure whether a momentary tool takes the press. The draft is not given back (the Pen has
 /// its new anchor already), but the path is selected, so the new path joins it instead of replacing it.
 pub(super) fn join_interrupted(app: &mut PhotocraftApp) {
     let active = active_opening(app);
     let Some(i) = app.interrupted_pens.iter().position(|p| Some((p.document, p.source)) == active) else { return };
     let InterruptedPen { draft, committed, .. } = app.interrupted_pens.remove(i);
     // Another path picked in the Paths panel since is where the press draws.
-    if app.ui.selected_path.is_some() && app.ui.selected_path.as_ref() != target_name(&draft) {
+    if picked_elsewhere(app, &draft) {
         return;
     }
     select_path_of(app, &draft, committed);
@@ -271,6 +271,17 @@ fn target_name(draft: &PenPath) -> Option<&String> {
     match &draft.owner.as_ref()?.target {
         super::PenTarget::Path { name, .. } => Some(name),
         _ => None,
+    }
+}
+
+/// Is a path other than the one `draft` goes into picked in the Paths panel? The selection is a bare name, so a "layer"
+/// that the panel did not record as the saved path of that name is the layer's own path (a targeted vector mask), not the
+/// saved one the draft may go into.
+fn picked_elsewhere(app: &PhotocraftApp, draft: &PenPath) -> bool {
+    let Some(picked) = app.ui.selected_path.as_ref() else { return false };
+    match target_name(draft) {
+        Some(name) => picked != name || (name == "layer" && !app.ui.selected_path_saved),
+        None => true,
     }
 }
 

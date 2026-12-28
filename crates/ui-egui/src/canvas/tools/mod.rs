@@ -1030,12 +1030,17 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let primary = host.is_primary(app);
     if app.session.active_index() == Some(host.idx) && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
         // Not a press that ⌘/Ctrl (Direct Selection), a held Space (Hand, Zoom), Free Transform or a dialog's pick takes.
-        // The momentary tool is the last pass's: a Space that went down in this pass already takes the press. A key let go
-        // in this pass leaves it stale the other way: the press then counts as none here, and the Pen's first anchor
-        // selects the interrupted path instead (`vector_ui::host::ensure_draft`), so the new path joins it.
+        // The momentary tool is the last pass's: a Space that went down in this pass already takes the press. A Space
+        // let go in this pass ends the Hand the host still holds from the last one, so the press is the selected tool's
+        // and counts as none here. Another momentary tool let go in this pass leaves it stale the other way: the press
+        // then counts as none here, and the Pen's first anchor selects the interrupted path instead
+        // (`vector_ui::host::ensure_draft`), so the new path joins it.
+        let space_down = keys::held(&ctx).contains(&Key::Space);
+        let held = app.canvas_tools.momentary.held();
+        let momentary_in_effect = held.is_some_and(|held| held != MomentaryCommands::Hand || space_down);
         let draws = !out.press.mods.cmd
-            && app.canvas_tools.momentary.held().is_none()
-            && !keys::held(&ctx).contains(&Key::Space)
+            && !momentary_in_effect
+            && !space_down
             && app.ui.transform.is_none()
             && crate::dialogs::canvas_input::armed(app).is_none()
             && !crate::analysis::canvas::scale_ruler_on(app, host);
