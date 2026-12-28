@@ -160,4 +160,13 @@ fn admission_counts_what_glass_holds_around_a_cutout() {
     let whole = 600 * 400 * HELD;
     assert!(extra >= whole && extra <= whole + whole / 5, "{extra}");
     assert!(bytes(vec![cutout(), glass_only(5.0)]) > alone);
+
+    // After the last Cutout, every worker holds Glass's buffers over its tile grown by Glass's reach (2 pixels at Distortion 0). The
+    // 600 x 400 area has 3 x 2 tiles of 256 pixels, and no more workers than tiles are in flight.
+    let after_pencil = bytes(vec![cutout(), GalleryEffect::new(GalleryFilter::ColoredPencil)]);
+    let after = bytes(vec![cutout(), glass_only(0.0)]) - after_pencil;
+    let workers = (rayon::current_num_threads().max(1) as u64).min(6);
+    let side = 256 + 4;
+    assert!(after >= workers * HELD * side * side, "{after}");
+    assert!(after <= workers * HELD * (side + 40) * (side + 40), "{after}");
 }
