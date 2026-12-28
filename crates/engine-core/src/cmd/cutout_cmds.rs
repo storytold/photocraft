@@ -398,12 +398,13 @@ mod tests {
     }
 
     #[test]
-    fn remove_background_twice_replaces_the_mask() {
+    fn remove_background_replaces_the_mask_the_layer_has() {
         let (mut s, _) = disc(8);
-        s.execute(CMD, json!({})).unwrap();
+        s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+        s.execute("layer.layerMask.hideAll", json!({})).unwrap();
+        assert_eq!(mask_cov(&s, 100, 80), 0.0, "a mask that hides everything");
         s.execute(CMD, json!({"refine": false})).unwrap();
-        let masks = s.active().unwrap().doc.walk().into_iter().filter(|(_, _, l)| l.mask.is_some()).count();
-        assert_eq!(masks, 1);
+        assert!(mask_cov(&s, 0, 0) < 0.2 && mask_cov(&s, 100, 80) >= 0.8, "the subject's mask took its place");
     }
 
     #[test]

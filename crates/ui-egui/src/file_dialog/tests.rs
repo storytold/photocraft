@@ -463,6 +463,24 @@ fn plain_save_of_a_flat_jpeg_asks_jpeg_options_and_records_a_plain_save() {
     assert_eq!(app.session.actions().list.action(0).unwrap().steps, [ActionStep::new("file.save", json!({}))]);
 }
 
+/// #32920: a plain Save that waited in JPEG Options does not write the file it was parked for once that is no longer the
+/// document's file: the document lost its file, was given another one, or its file is in question.
+#[test]
+fn a_plain_save_waiting_for_its_options_does_not_write_a_file_it_lost() {
+    for (path, in_question) in [(None, false), (Some("/pics/other.jpg"), false), (Some("/pics/photo.jpg"), true)] {
+        let ctx = egui::Context::default();
+        let (mut app, _files, written) = jpeg_app(Some("/pics/photo.jpg"), false);
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        assert!(parked(&app).is_some());
+        let st = app.session.active_mut().unwrap();
+        st.path = path.map(str::to_owned);
+        st.file_in_question = in_question;
+        confirm_options(&mut app);
+        assert!(written.borrow().is_empty(), "{path:?}, in question: {in_question}: {:?}", written.borrow());
+        assert!(app.ui.status_error, "{path:?}, in question: {in_question}: {}", app.ui.status);
+    }
+}
+
 /// A plain Save confirmed in the dialog keeps a changed JPEG Options answer in its recorded step,
 /// and playing it writes the active flat JPEG with that answer, without asking.
 #[test]
@@ -1011,6 +1029,55 @@ fn replace_contents_picks_a_file_for_every_instance() {
     app.poll_file_dialog();
     assert!(app.ui.status_error);
     assert!(matches!(smart_source(&app, ids[1]), photocraft_doc::SmartSource::Embedded { ref file_name, .. } if file_name == "art.png"));
+}
+
+/// A file picked on the desktop arrives by its full path, but the contents and the layer names that follow the
+/// source file take only its file name.
+#[test]
+fn replace_contents_from_a_desktop_path_names_layers_by_the_file_name() {
+    let (mut app, files, _, ids) = smart_app();
+    let ctx = egui::Context::default();
+    let png = photocraft_io::export(&app.session.active().unwrap().doc, "png", &Default::default()).unwrap().bytes;
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap();
+    answer(&files, Picked::Contents(vec![("art.png".into(), png.clone())]));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    app.session
+        .edit("name", |doc, _| {
+            for id in ids {
+                doc.layer_mut(photocraft_doc::LayerId(id)).unwrap().name = "art copy".into();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fresh.png");
+    std::fs::write(&path, &png).unwrap();
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap();
+    answer(&files, chose(&path.to_string_lossy()));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let doc = &app.session.active().unwrap().doc;
+    for id in ids {
+        assert!(matches!(smart_source(&app, id), photocraft_doc::SmartSource::Embedded { ref file_name, .. } if file_name == "fresh.png"));
+        assert_eq!(doc.layer(photocraft_doc::LayerId(id)).unwrap().name, "fresh copy");
+    }
+}
+
+#[test]
+fn replace_contents_opens_no_picker_for_several_selected_smart_objects() {
+    let (mut app, files, _, [a, b]) = smart_app();
+    let ctx = egui::Context::default();
+    app.run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+    let before = ids_sources(&app, [a, b]);
+    let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap_err();
+    assert!(err.to_string().contains("one smart object"), "{err}");
+    assert_eq!(files.open(), 0, "no picker is opened");
+    assert_eq!(ids_sources(&app, [a, b]), before);
+}
+
+fn ids_sources(app: &PhotocraftApp, ids: [u64; 2]) -> [photocraft_doc::SmartSource; 2] {
+    ids.map(|id| smart_source(app, id))
 }
 
 /// Layer › Smart Objects › Relink to File… (and the layer context menu item) asks for a file and
