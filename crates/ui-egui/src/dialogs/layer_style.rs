@@ -1579,7 +1579,7 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     if let Some(blend) = style.blend {
         b.blend = blend.label().to_string();
     }
-    if let Some(fo) = style.fill_opacity {
+    if let Some(fo) = style.replacing_fill() {
         b.fill_opacity = (fo * 100.0).round();
     }
     if let Some(o) = style.opacity {

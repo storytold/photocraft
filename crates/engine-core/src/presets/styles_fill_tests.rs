@@ -1,5 +1,21 @@
 use serde_json::json;
 
+use crate::presets::PresetsExt;
+
+/// A settings file holds the whole style list once it differs from the built-in set, and the
+/// Default Style (None) that earlier versions saved there carries no Fill.
+#[test]
+fn a_saved_default_style_without_a_fill_still_resets_it() {
+    let mut s = crate::session();
+    s.load_saved_presets_json(json!({"styles": [{"name":"Basics", "items":[{"name":"Default Style (None)", "effects":[]}]}]}));
+    s.execute("file.new", json!({"width":8, "height":8, "background":"transparent"})).unwrap();
+    s.execute("style.presets.new", json!({"name":"Tint", "fillOpacity":40})).unwrap();
+    s.execute("style.presets.apply", json!({"preset":"Tint"})).unwrap();
+    s.execute("style.presets.apply", json!({"preset":"Default Style (None)"})).unwrap();
+    let d = s.active().unwrap();
+    assert_eq!(d.doc.layer(d.active_layer.unwrap()).unwrap().fill_opacity, 1.0);
+}
+
 #[test]
 fn an_effect_only_style_keeps_the_previous_fill() {
     let mut s = crate::session();

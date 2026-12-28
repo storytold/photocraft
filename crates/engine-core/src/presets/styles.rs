@@ -1,6 +1,8 @@
 //! Window › Styles: layer style presets. A style is a list of layer effects plus, optionally,
 //! the blending options it was saved with (blend mode, fill opacity). Applying one replaces the
-//! selected layers' effects (Photoshop; ⇧-click adds instead: `"add": true`).
+//! selected layers' effects (Photoshop; ⇧-click adds instead: `"add": true`). A layer keeps its
+//! Fill unless the style carries one, or is a clear style that holds nothing at all, which puts
+//! Fill back to 100%.
 //!
 //! The built-in groups are our own designs, built from the same effect params as
 //! `layer.layerStyle.*`.
@@ -51,6 +53,14 @@ impl StylePreset {
         StylePreset { name: name.into(), effects, blend: None, fill_opacity: fill, opacity: None }
     }
 
+    /// The Fill that replacing a layer's style with this preset writes: the one it carries, else
+    /// 100% for a clear style, which holds nothing at all (Default Style (None), whichever version
+    /// saved it). `None` leaves the layer's Fill alone.
+    pub fn replacing_fill(&self) -> Option<f32> {
+        let clear = self.effects.is_empty() && self.blend.is_none() && self.opacity.is_none();
+        self.fill_opacity.or_else(|| clear.then_some(1.0))
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "name": self.name,
@@ -69,7 +79,7 @@ pub fn builtin() -> Vec<Group<StylePreset>> {
         Group::new(
             "Basics",
             vec![
-                s("Default Style (None)", json!([]), Some(1.0)),
+                s("Default Style (None)", json!([]), None),
                 s("Drop Shadow", json!([["dropShadow", {"distance": 6, "size": 8, "opacity": 60}]]), None),
                 s("Soft Shadow", json!([["dropShadow", {"distance": 2, "size": 16, "opacity": 45}]]), None),
                 s("Black Stroke", json!([["stroke", {"size": 3, "color": "#000000", "position": "outside"}]]), None),
@@ -215,7 +225,8 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
         if let Some(b) = style.blend {
             l.blend = b;
         }
-        if let Some(f) = style.fill_opacity {
+        // A clear style has no blend or Opacity, so only a replacing apply gets here with one.
+        if let Some(f) = style.replacing_fill() {
             l.fill_opacity = f;
         }
         if let Some(o) = style.opacity {
