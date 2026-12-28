@@ -7580,6 +7580,7 @@ version = "0.24.6"
 dependencies = [
  "base64 0.23.1",
  "blake3",
+ "cap-std",
  "chrono",
  "core-graphics",
  "craft",

@@ -63,6 +63,8 @@ unicode-normalization = "0.1"
 web-time = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Keep one directory handle for the preset catalog and reader. Also used by photocraft-automation.
+cap-std = "4"
 # `FilePanels::pump_with`: rfd's folder picker and file paths exist on native only. Agents in the
 # open window (`craft::automation::agents`: the link, the launcher's switch, the Agents page) too.
 # RAW Develop's Done moves raws marked for deletion to the system's trash (`platform-trash`).

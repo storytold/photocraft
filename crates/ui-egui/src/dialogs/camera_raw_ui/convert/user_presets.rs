@@ -1,14 +1,15 @@
 //! The local desktop bundle keeps the user's XMP files outside the application.
 //! Only entries in that folder are selectable. Never construct a path from a UI request.
 use super::{CameraRaw, RawDevelopWorkspace};
+use cap_std::fs::Dir;
 use photocraft_io::camera_raw_xmp;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 struct PresetFile {
-    path: PathBuf,
-    #[cfg(unix)]
-    folder: std::sync::Arc<std::fs::File>,
+    folder: Arc<Dir>,
+    leaf: PathBuf,
 }
 
 impl PresetFile {
@@ -17,49 +18,41 @@ impl PresetFile {
         use rustix::fs::{Mode, OFlags, openat};
         // Use the scanned directory even if its path has since been replaced.
         // A changed entry must neither redirect the read nor wait on a pipe.
-        let name = self.path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        Ok(openat(&*self.folder, name, flags, Mode::empty())?.into())
+        Ok(openat(&*self.folder, &self.leaf, flags, Mode::empty())?.into())
     }
 
     #[cfg(not(unix))]
     fn open(&self) -> std::io::Result<std::fs::File> {
-        let mut options = std::fs::OpenOptions::new();
+        let mut options = cap_std::fs::OpenOptions::new();
         options.read(true);
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
+            use cap_std::fs::OpenOptionsExt;
             const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
             options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         }
-        options.open(&self.path)
+        self.folder.open_with(&self.leaf, &options).map(cap_std::fs::File::into_std)
     }
 }
 
 fn catalog(dir: &Path) -> std::io::Result<Vec<(String, PresetFile)>> {
-    #[cfg(unix)]
-    let folder = {
-        use rustix::fs::{Mode, OFlags, open};
-        let fd = open(dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
-        std::sync::Arc::new(std::fs::File::from(fd))
-    };
+    catalog_in(Dir::open_ambient_dir(dir, cap_std::ambient_authority())?)
+}
+
+// Enumerate and reopen names against the same directory, even if its path changes.
+fn catalog_in(dir: Dir) -> std::io::Result<Vec<(String, PresetFile)>> {
+    let folder = Arc::new(dir);
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for entry in folder.entries()? {
         let entry = entry?;
-        let path = entry.path();
+        let leaf = PathBuf::from(entry.file_name());
         if entry.file_type()?.is_file()
-            && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
-            && let Some(name) = path.file_stem().and_then(|s| s.to_str())
+            && leaf.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
+            && let Some(name) = leaf.file_stem().and_then(|s| s.to_str())
             && !name.starts_with('.')
         {
-            files.push((
-                name.to_owned(),
-                PresetFile {
-                    path,
-                    #[cfg(unix)]
-                    folder: folder.clone(),
-                },
-            ));
+            files.push((name.to_owned(), PresetFile { leaf, folder: folder.clone() }));
         }
     }
     // Keep names prefixed with an underscore at the top, ahead of numbers and letters.
@@ -135,6 +128,37 @@ mod tests {
         assert_eq!((applied.exposure, applied.contrast), (0.75, 17.));
         assert!(skipped.iter().any(|s| s == "Temperature"));
         assert!(read_preset(&files[3].1, &base).is_err());
+    }
+
+    #[test]
+    fn user_presets_enumerate_and_open_the_same_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("presets");
+        let original = root.path().join("original");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("old.xmp"), b"old").unwrap();
+        let handle = Dir::open_ambient_dir(&dir, cap_std::ambient_authority()).unwrap();
+        // Windows can deny a rename while the directory handle is live.
+        let renamed = match std::fs::rename(&dir, &original) {
+            Ok(()) => true,
+            Err(_) if cfg!(windows) => false,
+            Err(e) => panic!("rename: {e}"),
+        };
+        if renamed {
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("old.xmp"), b"replacement").unwrap();
+            std::fs::write(dir.join("extra.xmp"), b"extra").unwrap();
+        }
+        let files = catalog_in(handle).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "old");
+        let mut bytes = Vec::new();
+        files[0].1.open().unwrap().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"old");
+        if !renamed {
+            drop(files);
+            std::fs::rename(dir, original).unwrap();
+        }
     }
 
     #[cfg(unix)]
