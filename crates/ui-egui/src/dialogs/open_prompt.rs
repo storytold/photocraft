@@ -224,7 +224,7 @@ fn is_missing(question: &Value) -> bool {
 }
 
 /// Where the last choice confirmed for a file of `mode` without a profile is kept, for the session.
-fn missing_choice_id(mode: ProfileMode) -> egui::Id {
+fn missing_choice_id(mode: ColorMode) -> egui::Id {
     egui::Id::unique("photocraft.open-prompt.missing-profile-choice").with(mode)
 }
 
@@ -232,7 +232,7 @@ fn missing_choice_id(mode: ProfileMode) -> egui::Id {
 /// such file of the same mode (#30902).
 fn remember_missing(app: &PhotocraftApp, ctx: &egui::Context, action: ProfileAction) {
     let Some(front) = app.held_opens.front().filter(|front| front.question.as_ref().is_some_and(is_missing)) else { return };
-    let id = missing_choice_id(profile_mode(front.doc.mode));
+    let id = missing_choice_id(front.doc.mode);
     ctx.data_mut(|data| data.insert_temp(id, action));
 }
 
@@ -244,7 +244,7 @@ fn show(app: &mut PhotocraftApp) {
     let text = |key: &str| q.get(key).and_then(Value::as_str).unwrap_or("?").to_owned();
     let (question, action) = if is_missing(q) {
         // The last choice confirmed for this mode, whatever the policy is (#30902).
-        let last = app.ctx().data(|data| data.get_temp(missing_choice_id(mode)));
+        let last = app.ctx().data(|data| data.get_temp(missing_choice_id(front.doc.mode)));
         (ProfileQuestion::missing(text("working")), last.unwrap_or(ProfileAction::LeaveAsIs))
     } else {
         let action = match q.get("action").and_then(Value::as_str) {

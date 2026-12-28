@@ -14,6 +14,7 @@ fn app() -> Box<PhotocraftApp> {
         let mode = match name {
             n if n.contains("cmyk") => ColorMode::Cmyk,
             n if n.contains("gray") => ColorMode::Grayscale,
+            n if n.contains("duotone") => ColorMode::Duotone,
             _ => ColorMode::Rgb,
         };
         Ok((Document::with_background(name, Size::new(8, 8), mode, SampleType::U8, Color::WHITE), Vec::new()))
@@ -75,10 +76,12 @@ fn files_of_one_open_start_on_the_choice_for_the_file_before() {
 fn each_color_mode_remembers_its_own_choice() {
     let mut app = app();
     assert_eq!(answer_file(&mut app, "a.png", ASSIGN), LEAVE);
-    assert_eq!(answer_file(&mut app, "cmyk.tif", LEAVE), LEAVE);
-    assert_eq!(answer_file(&mut app, "gray.tif", ASSIGN), LEAVE);
+    assert_eq!(answer_file(&mut app, "cmyk.tif", ASSIGN), LEAVE);
+    // The prompt words a Duotone file as RGB, but its choice is not an RGB file's.
+    assert_eq!(answer_file(&mut app, "duotone.tif", LEAVE), LEAVE);
+    assert_eq!(answer_file(&mut app, "gray.tif", LEAVE), LEAVE);
     let again = ["a.png", "cmyk.tif", "gray.tif"].map(|name| answer_file(&mut app, name, LEAVE));
-    assert_eq!(again, [ASSIGN, LEAVE, ASSIGN]);
+    assert_eq!(again, [ASSIGN, ASSIGN, LEAVE]);
 }
 
 #[test]
