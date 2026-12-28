@@ -248,6 +248,20 @@ pub(crate) fn end_preview(app: &mut PhotocraftApp) {
     revert(app);
 }
 
+/// The document whose Preview is currently live (matching its current revision).
+pub(crate) fn preview_doc(app: &PhotocraftApp) -> Option<DocId> {
+    let p = app.data_set_preview.shown.as_ref()?;
+    let st = app.session.documents().iter().find(|st| st.doc.id == p.doc)?;
+    (st.revision == p.revision).then_some(p.doc)
+}
+
+/// Shows the open dialog's selected set in Preview again if its Preview box is ticked.
+pub(crate) fn sync_preview(app: &mut PhotocraftApp) {
+    if let Some(wanted) = app.framework.dialogs.get::<ApplyDataSetDialog>().and_then(ApplyDataSetDialog::previewed) {
+        sync(app, Some(wanted));
+    }
+}
+
 /// Whether Preview is showing a set (autosave waits for it to end).
 pub(crate) fn previewing(app: &PhotocraftApp) -> bool {
     app.data_set_preview.shown.is_some()

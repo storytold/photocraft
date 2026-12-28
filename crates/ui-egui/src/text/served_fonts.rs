@@ -74,13 +74,16 @@ pub(crate) fn served(ctx: &egui::Context) -> Option<Served> {
 /// must apply the manifest's integrity check before delivery. Call it every frame: it also retries
 /// the layers of a document that was busy.
 pub fn install(app: &mut PhotocraftApp, ctx: &egui::Context, delivered: Vec<(String, Vec<u8>)>) {
+    let layers = std::mem::take(&mut *PENDING.lock().unwrap_or_else(PoisonError::into_inner));
+    if delivered.is_empty() && layers.is_empty() {
+        return;
+    }
+    let families: Vec<String> = delivered.iter().map(|(f, _)| f.clone()).collect();
     let mut ui_changed = false;
-    let mut layers = std::mem::take(&mut *PENDING.lock().unwrap_or_else(PoisonError::into_inner));
-    if !delivered.is_empty() {
-        let families: Vec<String> = delivered.iter().map(|(f, _)| f.clone()).collect();
-        // Decided before the fonts are in: "shows our own layout" compares the layer's pixels
-        // with what the engine draws now, that is with the fallback font.
-        pick(&app.session, &families, &mut layers);
+    refresh_with_fonts(app, &PENDING, layers, &families, || {
+        if delivered.is_empty() {
+            return;
+        }
         let mut eng = photocraft_text::shared().lock().unwrap_or_else(PoisonError::into_inner);
         for (family, bytes) in delivered {
             ui_changed |= loaded::cache(ctx, &bytes);
@@ -89,13 +92,37 @@ pub fn install(app: &mut PhotocraftApp, ctx: &egui::Context, delivered: Vec<(Str
                 log::warn!("a served font file listed as {family:?} registers {added:?}; the family in fonts/manifest.txt must be the font's own");
             }
         }
-    }
+    });
     if ui_changed {
         crate::theme::install_fonts(ctx);
     }
+}
+
+/// Re-renders `layers` and any layers matching `families`, reverting an active Apply Data Set
+/// preview beforehand so `pick` and [`photocraft_engine::Session::refresh_type_layers`] act on the
+/// real document (preserving its clean state) and rebuilding the preview afterward (#34884).
+pub(super) fn refresh_with_fonts(
+    app: &mut PhotocraftApp,
+    pending: &Mutex<Vec<TypeLayerRef>>,
+    mut layers: Vec<TypeLayerRef>,
+    families: &[String],
+    register: impl FnOnce(),
+) {
+    let preview_doc = crate::panels::apply_data_set_ui::preview_doc(app);
+    let touches_preview = preview_doc.is_some_and(|doc| !families.is_empty() || layers.iter().any(|l| l.doc == doc && app.session.job_on(doc).is_none()));
+    if touches_preview {
+        crate::panels::apply_data_set_ui::end_preview(app);
+    }
+    if !families.is_empty() {
+        pick(&app.session, families, &mut layers);
+    }
+    register();
     if !layers.is_empty() {
         let busy = app.session.refresh_type_layers(&layers);
-        PENDING.lock().unwrap_or_else(PoisonError::into_inner).extend(busy);
+        pending.lock().unwrap_or_else(PoisonError::into_inner).extend(busy);
+    }
+    if touches_preview {
+        crate::panels::apply_data_set_ui::sync_preview(app);
     }
 }
 
