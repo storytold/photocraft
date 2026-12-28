@@ -110,6 +110,14 @@ pub(crate) struct Pending {
     then: Then,
 }
 
+/// The purpose of the Video Frames to Layers picker: its remembered folder is its own (#26744).
+const FOOTAGE_PURPOSE: &str = "video-frames";
+
+/// The extensions of the Video file type of the Video Frames to Layers picker, as the reference
+/// application lists them (#26744).
+const FOOTAGE_EXTS: &[&str] =
+    &["264", "3gp", "3gpp", "avc", "avi", "f4v", "flv", "m4v", "mov", "mp4", "mpe", "mpeg", "mpg", "mts", "mxf", "r3d", "ts", "vob", "wm", "wmv"];
+
 /// The error of a cancelled dialog: not reported, since backing out is the user's choice.
 pub(crate) const CANCELLED: &str = "cancelled";
 pub(crate) const UNEXPECTED: &str = "the file dialog gave an unexpected answer";
@@ -308,6 +316,26 @@ impl PhotocraftApp {
         self.ask_file(request, move |app, picked| match path_strings(&picked).into_iter().next() {
             Some(path) => then(app, path),
             None => Err(UNEXPECTED.into()),
+        })
+    }
+
+    /// File › Import › Video Frames to Layers (#26744): ask for one file. All Formats comes first,
+    /// so the picker starts on it, then the footage types. The request names no folder of its own
+    /// after the first time: the file service starts it where the last file of this purpose was
+    /// picked, and before that in the folder of the most recent file. `then` gets the chosen path
+    /// (on the web, where there are no paths, the file's name).
+    pub(crate) fn ask_footage_file(&mut self, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        // The command reads a path, and a browser's picker answers with contents.
+        if cfg!(target_arch = "wasm32") {
+            return Err(tl!("Video Frames to Layers is unavailable on the web").to_string());
+        }
+        let mut request = PickRequest::open(FOOTAGE_PURPOSE).filter(tl!("All Formats"), &["*"]).filter(tl!("Video"), FOOTAGE_EXTS);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.default_directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = picked_files(picked)?.into_iter().next().ok_or(CANCELLED)?;
+            then(app, path)
         })
     }
 

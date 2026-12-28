@@ -597,10 +597,25 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             }
         }
         "file.import.videoFramesToLayers" if params.get("path").and_then(Value::as_str).is_none() => {
-            app.ask_folder(|app, path| {
-                let r = app.run("file.import.videoFramesToLayers", json!({"path": &path}));
+            // #26744: the menu item asks for one file (an animated GIF or WebP, a multi-page TIFF,
+            // footage), as the reference application does. A folder of stills stays on `path`.
+            // The frames go to the document the item was chosen in, also when another one became
+            // active while the dialog was open.
+            let document = app.active_doc_id()?;
+            app.ask_footage_file(move |app, path| {
+                // The import's view sync sees `document` become active. The user did not switch to
+                // it, so what a switch resets in the document they are in (its Paths panel
+                // selection, Crop's Fill, a Gradient mode `document` greys) stays as it was.
+                let elsewhere = app.active_doc_id().ok() != Some(document);
+                let viewed = (app.ui.selected_path.clone(), app.ui.selected_path_saved, app.path_document.clone());
+                let options = (app.ui.tool_options.crop.fill, app.ui.tool_options.gradient_blend_mode);
+                let r = app.with_document(document, |app| app.run("file.import.videoFramesToLayers", json!({"path": &path})));
+                if elsewhere && app.active_doc_id().ok() != Some(document) {
+                    (app.ui.selected_path, app.ui.selected_path_saved, app.path_document) = viewed;
+                    (app.ui.tool_options.crop.fill, app.ui.tool_options.gradient_blend_mode) = options;
+                }
                 if let Ok(v) = &r {
-                    // #11113: a truncated GIF or WebP in the folder salvages its early frames;
+                    // #11113: a truncated GIF or WebP salvages its early frames;
                     // the command's warning says the animation arrived shortened.
                     let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
                     crate::notices::footage_warnings(app, v, &what);
