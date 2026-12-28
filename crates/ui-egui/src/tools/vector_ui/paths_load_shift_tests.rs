@@ -1,6 +1,6 @@
 //! #29270: Shift+click on the Paths panel's Load path as a selection adds the path to the selection, with or without
-//! Ctrl. A plain click and Ctrl+click replace it. Alt clicks and a row dropped on the button are not part of the
-//! item and still replace it.
+//! Ctrl. A plain click and Ctrl+click replace it, and so does a row dropped on the button. Alt clicks open Make
+//! Selection (#29278, `paths_load_alt_click_tests`).
 
 use craft::draw::ui::paths::{PathsEvent, PathsFooterButton};
 use craft::keymap::Mods;
@@ -58,7 +58,7 @@ fn shift_click_without_a_selection_selects_the_path() {
 
 #[test]
 fn other_clicks_and_a_dropped_row_replace_the_selection() {
-    for mods in [Mods::NONE, Mods { cmd: true, ..Mods::NONE }, Mods::ALT, Mods { alt: true, ..Mods::SHIFT }] {
+    for mods in [Mods::NONE, Mods { cmd: true, ..Mods::NONE }] {
         let mut app = app(true);
         load(&mut app, mods);
         assert_eq!(bounds(&app), Some(PATH), "{mods:?}");
