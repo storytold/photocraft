@@ -129,7 +129,7 @@ fn an_emptied_layer_comes_back_on_escape_and_a_click_outside() {
         crate::canvas::testing::key(&mut app, Key::A, Modifiers::COMMAND);
         crate::canvas::testing::key(&mut app, Key::Backspace, Modifiers::NONE);
         assert_eq!(text_of(&app, id), "", "{how}: the text is deleted");
-        assert_eq!(rows(&app).len(), before.len() + 1 + usize::from(styled), "{how}: the style is a step of its own");
+        assert_eq!(rows(&app).len(), before.len() + 1, "{how}: the edit is one state, also with a style in it");
         match how {
             "Escape" => crate::canvas::testing::key(&mut app, Key::Escape, Modifiers::NONE),
             "click outside" => super::mask_replace_selection_tests::click(&mut app, 380.0, 20.0, Modifiers::NONE),
@@ -200,7 +200,12 @@ fn a_recording_keeps_no_history_step_the_user_made_in_a_discarded_edit() {
     super::commit_tests::edit_active(&mut app);
     crate::canvas::testing::key(&mut app, egui::Key::A, egui::Modifiers::COMMAND);
     crate::canvas::testing::key(&mut app, egui::Key::Backspace, egui::Modifiers::NONE);
+    // A style joins the edit's one state (#28582), except after a History step: then it makes a second one to step back over.
+    let deleted = history(&app).len();
+    app.run("history.stepBackward", json!({})).unwrap();
+    app.run("history.stepForward", json!({})).unwrap();
     super::toggle_char_style(&mut app, super::CharToggle::FauxBold);
+    assert_eq!(history(&app).len(), deleted + 1, "the style after the History steps is a state of its own");
     app.run("history.stepBackward", json!({})).unwrap();
     crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
     assert!(app.ui.text_edit.is_none(), "the session ended");
