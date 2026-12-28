@@ -1404,7 +1404,10 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
             if !value.is_finite() || value.abs() > f64::from(f32::MAX) {
                 return Err(bad("type.setStyle", "shown size and leading must convert to finite point values"));
             }
-            params[key] = json!(value);
+            // A shown size at the fields' floor, on a layer scaled up, converts below it: keep the floor, as Reset
+            // Character does (#34701).
+            let at_floor = key == "size" && value < TYPE_SIZE_MIN_PT && p.get(key).and_then(Value::as_f64).is_some_and(type_size_in_range);
+            params[key] = json!(if at_floor { TYPE_SIZE_MIN_PT } else { value });
         }
     }
     Ok(std::borrow::Cow::Owned(params))

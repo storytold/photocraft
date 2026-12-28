@@ -127,6 +127,21 @@ fn a_value_outside_a_field_s_range_applies_the_closest_limit_with_one_alert_and_
     }
 }
 
+/// On a layer scaled up, the field's smallest size converts to less than the engine stores: the layer takes the smallest
+/// size it can hold instead of keeping the old one (#34701).
+#[test]
+fn a_size_below_the_range_on_a_layer_scaled_up_applies_the_smallest_size_the_layer_holds() {
+    for typed in ["0", "0.01"] {
+        let (mut f, app, id) = rig(DOT, "points");
+        app.borrow_mut().run("type.edit", json!({"layer": id.0, "transform": [2, 0, 0, 2, 40, 100]})).unwrap();
+        f.settle();
+        let steps = history(&app.borrow());
+        enter(&mut f, "Font size", typed);
+        assert_eq!(style(&app.borrow(), id).size_pt, twin("points", json!({"size": 0.01})).size_pt, "{typed}: the smallest size");
+        assert_eq!(history(&app.borrow()), steps + 1, "{typed}: one history state");
+    }
+}
+
 #[test]
 fn a_value_in_range_applies_without_an_alert() {
     for (field, typed, props) in [
