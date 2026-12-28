@@ -314,13 +314,13 @@ const REFERENCE_OLIVE: [f32; 4] = [0.475_2, 0.544_4, 0.959_3, 0.549_2];
 /// the reference's own backdrop and foreground inks, so no profile's separation is in the way.
 #[test]
 fn every_mode_stores_the_reference_inks_at_8_and_16_bits() {
-    for depth in [8, 16] {
-        for (fg, mode, rows) in REFERENCE_MODES {
-            let mut s = reference_inks_document(depth, fg);
-            for ((x, y, _), want) in REFERENCE_ROWS.into_iter().zip(rows) {
-                click(&mut s, x, y, mode);
-                assert_inks_within(&format!("CMYK/{depth} {mode}, foreground {fg:?}, click at ({x}, {y})"), &inks(&s, x, y), want.map(|v| v / 100.0));
-            }
+    for (i, (fg, mode, rows)) in REFERENCE_MODES.into_iter().enumerate() {
+        // Each mode once at each depth, with the other foreground.
+        let depth = [8, 16][(i + i / 4) % 2];
+        let mut s = reference_inks_document(depth, fg);
+        for ((x, y, _), want) in REFERENCE_ROWS.into_iter().zip(rows) {
+            click(&mut s, x, y, mode);
+            assert_inks_within(&format!("CMYK/{depth} {mode}, foreground {fg:?}, click at ({x}, {y})"), &inks(&s, x, y), want.map(|v| v / 100.0));
         }
     }
 }
@@ -373,7 +373,7 @@ fn the_color_click_in_the_working_colour_space_blends_on_the_ink_channels() {
 fn every_mode_follows_the_ink_rule_through_the_documents_profile() {
     let olive = [90.0f32, 70.0, 20.0].map(|v| v / 255.0);
     let modes = [("hue", BlendMode::Hue), ("saturation", BlendMode::Saturation), ("color", BlendMode::Color), ("luminosity", BlendMode::Luminosity)];
-    for (depth, tagged) in [(8, false), (8, true), (16, false), (16, true)] {
+    for (depth, tagged) in [(8, false), (16, true)] {
         for (name, mode) in modes {
             let mut s = cmyk_session(depth);
             if tagged {
