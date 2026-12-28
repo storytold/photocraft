@@ -257,7 +257,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         && let Some(l) = listed.doc.layer(listed.layer)
     {
         let target = (st.doc.id, Some(l.id), app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, Some(l.id));
-        inspector.target(target).header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()).show(ui, |_, _| {});
+        inspector.target(target).header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()).show(ui, |_, _| {});
         return false;
     }
     let doc = st.doc.clone();
