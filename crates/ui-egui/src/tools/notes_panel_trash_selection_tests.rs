@@ -28,12 +28,14 @@ fn panel(selected: usize) -> H {
     h
 }
 
-/// Clicks the trash and answers Yes; returns the selected note's text.
-fn trash(h: &mut H) -> Option<String> {
+/// Clicks the trash, answering Yes if `asks`; returns the selected note's text.
+fn trash(h: &mut H, asks: bool) -> Option<String> {
     h.get_by_label("Delete note").click();
     h.run_steps(3);
     let app = h.state_mut();
-    if let Some(id) = crate::dialogs::alerts::prompt_tagged::<crate::analysis::note_alerts::NoteQuestion>(app) {
+    let prompt = crate::dialogs::alerts::prompt_tagged::<crate::analysis::note_alerts::NoteQuestion>(app);
+    assert_eq!(prompt.is_some(), asks, "the delete question");
+    if let Some(id) = prompt {
         let ctx = app.ctx().clone();
         crate::dialogs::confirm(app, &ctx, id).unwrap();
     }
@@ -45,13 +47,13 @@ fn trash(h: &mut H) -> Option<String> {
 #[test]
 fn the_trash_selects_the_next_note_or_the_previous_after_the_last() {
     let mut h = panel(0);
-    assert_eq!(trash(&mut h).as_deref(), Some("1"));
+    assert_eq!(trash(&mut h, true).as_deref(), Some("1"));
     assert!(h.query_by_label("1 / 2").is_some());
 
     let mut h = panel(2);
-    assert_eq!(trash(&mut h).as_deref(), Some("1"));
-    assert_eq!(trash(&mut h).as_deref(), Some("0"));
-    assert_eq!(trash(&mut h), None, "no note is left");
+    assert_eq!(trash(&mut h, true).as_deref(), Some("1"));
+    assert_eq!(trash(&mut h, true).as_deref(), Some("0"));
+    assert_eq!(trash(&mut h, true), None, "no note is left");
 }
 
 #[test]
@@ -60,5 +62,5 @@ fn the_trash_selects_the_next_note_when_the_question_is_turned_off() {
     h.state_mut().session.edit_prefs(|prefs| {
         prefs.dialogs.insert(crate::analysis::note_alerts::DELETE_NOTE_PREF.into(), json!({"skip": true}));
     });
-    assert_eq!(trash(&mut h).as_deref(), Some("1"));
+    assert_eq!(trash(&mut h, false).as_deref(), Some("1"));
 }
