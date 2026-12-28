@@ -45,9 +45,18 @@ const CORNERS_OUTLINE_LABEL: &str = "Rounded shape outlines";
 /// Shows the box and the corner widgets over the canvas of `ui`, and the outlines the running drag
 /// proposes. The box comes first so a widget wins a press where both reach.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    if !editing(app) {
+        app.shape_controls_gesture = None;
+    }
     let rect = ui.max_rect();
     show_box(app, ui, rect);
     show_widgets(app, ui, rect);
+}
+
+/// The control and document state that own a press.
+pub(crate) struct Gesture {
+    salt: (DocId, u64, Tool),
+    corners: bool,
 }
 
 /// Whether the box or the corner widgets have a drag running. Their own gestures, not the framework's
@@ -55,15 +64,18 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// same canvas, which would hide those controls under their own press. A drag left running past the button's
 /// release (the controls went away mid-drag) counts no more.
 pub(crate) fn editing(app: &PhotocraftApp) -> bool {
-    app.shape_controls_gesture && app.ctx().input(|i| i.pointer.any_down())
+    let Some(gesture) = &app.shape_controls_gesture else { return false };
+    salt(app).as_ref() == Some(&gesture.salt)
+        && app.ctx().input(|i| i.pointer.any_down())
+        && if gesture.corners { !corner_targets(app).is_empty() } else { box_shows(app) && selection(app, live_line(app).is_some()).is_some() }
 }
 
 /// Notes a drag of the box or the corner widgets beginning or ending in this pass's `events`, for [`editing`].
-fn note_gesture<T>(app: &mut PhotocraftApp, events: &craft::behavior::EditEvents<T>) {
+fn note_gesture<T>(app: &mut PhotocraftApp, corners: bool, events: &craft::behavior::EditEvents<T>) {
     if events.ended().is_some() {
-        app.shape_controls_gesture = false;
+        app.shape_controls_gesture = None;
     } else if events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
-        app.shape_controls_gesture = true;
+        app.shape_controls_gesture = salt(app).map(|salt| Gesture { salt, corners });
     }
 }
 
@@ -240,7 +252,7 @@ fn show_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         transform_box = transform_box.line(line);
     }
     let out = transform_box.show_at(ui, rect);
-    note_gesture(app, &out.edit.events);
+    note_gesture(app, false, &out.edit.events);
     // Only this pass's events count: a second pass of the frame sees its own. The box has no session to apply
     // (`apply` and `discard` are ignored), and a key nudge moves nothing here because the box is re-given from
     // the document.
@@ -421,7 +433,7 @@ fn show_widgets(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         return;
     }
     let out = CornerWidgets::new(CORNERS_LABEL, Bind::given(targets.clone())).id_salt((CORNERS_LABEL, salt)).show_at(ui, rect);
-    note_gesture(app, &out.edit.events);
+    note_gesture(app, true, &out.edit.events);
     // Only this pass's events count: a second pass of the frame sees its own, so a commit is run once.
     let key = match out.edit.events.ended() {
         Some(EditEvent::Commit { id, .. }) => Some(format!("corner-radius-{}", id.0)),

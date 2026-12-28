@@ -154,6 +154,11 @@ fn a_tool_change_cancels_a_handle_drag() {
         testing::frame(&mut app);
         testing::release(&mut app, CORNER_TO, NONE);
         assert_unscaled(&app, a, b, steps, &format!("{next:?}"));
+        assert!(app.shape_controls_gesture.is_none());
+        app.ui.tool = Tool::Move;
+        testing::press(&mut app, [50.0, 50.0], NONE);
+        assert!(!super::editing(&app));
+        testing::release(&mut app, [50.0, 50.0], NONE);
     }
 }
 

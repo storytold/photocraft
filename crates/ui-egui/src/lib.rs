@@ -373,7 +373,7 @@ pub struct PhotocraftApp {
     /// a second transform session (#23555).
     pub(crate) transform_controls_ignore_press: bool,
     /// The shape box or the corner widgets have a drag running: begun and not yet ended (`shape_controls::editing`).
-    pub(crate) shape_controls_gesture: bool,
+    pub(crate) shape_controls_gesture: Option<shape_controls::Gesture>,
     /// Footprint trail of a retouching drag (see `stroke_trail`).
     trail: Option<stroke_trail::Trail>,
     /// The selection a Selection Brush drag will commit, shown while it runs (`selection_brush_preview`).
