@@ -38,8 +38,10 @@ pub struct HeldRaw {
     thumb_due: bool,
     /// The worker reading `thumb_stage`.
     stage_read: Option<Receiver<Option<std::sync::Arc<photocraft_io::raw::RawStage>>>>,
-    /// The file at the raw's path when its import was queued here: `thumb_stage` is read only from that file, not from
-    /// one saved over it since.
+    /// The file at the raw's path as its import read it, taken from the handle the import decoded (`None`: it read
+    /// bytes, or the file changed while it was read, so no file is known to match the imported pixels): `thumb_stage`
+    /// is read only from that file, not from one saved over it since, so the stage and the thumbnail's pixels come
+    /// from the same file.
     pub(super) file: Option<photocraft_io::FileIdentity>,
     // PLAN: the framework tile takes a `SizedTexture`, which does not own its texture: the handle stays here so the texture lives as long as the raw is held.
     tex: Option<egui::TextureHandle>,

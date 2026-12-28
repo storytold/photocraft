@@ -190,6 +190,8 @@ impl PhotocraftApp {
                 path: path.map(str::to_string),
                 warnings: warnings.clone(),
                 bytes: (wants_raw && path.is_none()).then(|| std::sync::Arc::new(bytes.to_vec())),
+                // Decoded from `bytes`: nothing says the file at `path` is what they were read from.
+                file: None,
                 slot,
                 order,
                 question,

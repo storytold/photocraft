@@ -40,6 +40,9 @@ pub struct Held {
     pub warnings: Vec<String>,
     /// The file's bytes, for Camera Raw to develop from when there is no path.
     pub bytes: Option<Arc<Vec<u8>>>,
+    /// The file at `path` as the import read it, when it read the path (`None`: it read bytes, or the file changed
+    /// while it was read).
+    pub file: Option<photocraft_io::FileIdentity>,
     /// The tab position a reopened file keeps.
     pub slot: Option<usize>,
     /// The file's place in a set opened together, when it is one of several
@@ -369,7 +372,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     }
     app.sync_document_snap();
     app.sync_document_show();
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object } = held;
+    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, file, slot, order, question, policy_applied, smart_object } = held;
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
             && let Err(e) = app.session.color().resolve_open(&mut doc, action)
@@ -403,7 +406,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
         None => index,
     };
     app.session.set_active(index);
-    crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref())?;
+    crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref(), file)?;
     Ok(json!({"document": index, "action": action}))
 }
 

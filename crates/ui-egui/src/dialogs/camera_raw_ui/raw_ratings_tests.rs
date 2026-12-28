@@ -152,7 +152,7 @@ fn open_without_changes_keeps_a_sidecar_saved_before_a_queued_raw_is_shown() {
     app.open_bytes("IMG_0100.cr2", &dng).unwrap();
     let raw = take_queued(&mut app).unwrap();
     // Queued with the sidecar's rating 2: its filmstrip tile shows that.
-    super::super::open::queue_open_dialog(&mut app, raw.document, &raw.name, Some(&raw_path), raw.bytes.as_ref(), &[]).unwrap();
+    super::super::open::queue_open_dialog(&mut app, raw.document, &raw.name, Some(&raw_path), raw.bytes.as_ref(), None, &[]).unwrap();
     // Another PhotoCraft saves rating 4 before the raw is shown.
     std::fs::write(sidecar_path(&raw_path), own_sidecar(10.0, 4, None)).unwrap();
     super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();

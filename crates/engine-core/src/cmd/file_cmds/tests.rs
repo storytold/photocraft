@@ -1874,6 +1874,33 @@ fn a_developed_raw_opens_at_the_raw_defaults_resolution() {
     assert_eq!(doc(&s).resolution_dpi, 72.0, "not a raw");
 }
 
+/// An interactive open of a raw says which file it decoded, read from the handle it decoded: Camera Raw's filmstrip
+/// reads a thumbnail's tone curve only from that file. Opens that have no such dialog, and opens of bytes, name none.
+#[test]
+fn an_interactive_raw_open_names_the_file_it_decoded() {
+    use crate::jobs::{OpenSource, Started};
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (24, 16);
+    let dir = tmp("raw-source-file");
+    let path = join(&dir, "IMG_0004.dng");
+    let raw = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build();
+    std::fs::write(&path, &raw).unwrap();
+    let mut s = crate::session();
+    let Started::Done(opened) = s.start_open_for_user_with_background(&path, OpenSource::Path(path.clone()), false).unwrap() else { panic!("inline") };
+    let id = opened["sourceFile"].as_u64().expect("the open names the file it decoded");
+    assert_eq!(s.take_source_file(id), photocraft_io::FileIdentity::of_path(std::path::Path::new(&path)).ok());
+    assert_eq!(s.take_source_file(id), None, "taken once");
+    let headless = match s.start_open(&path, OpenSource::Path(path.clone())).unwrap() {
+        Started::Job(id) => s.wait_job(id).unwrap(),
+        Started::Done(v) => v,
+    };
+    assert!(headless.get("sourceFile").is_none(), "{headless}");
+    let Started::Done(from_bytes) = s.start_open_for_user_with_background("IMG_0004.dng", OpenSource::Bytes(std::sync::Arc::new(raw)), false).unwrap() else {
+        panic!("inline")
+    };
+    assert!(from_bytes.get("sourceFile").is_none(), "{from_bytes}");
+}
+
 /// The other ways a raw becomes a document of its own take Raw Defaults › Resolution too:
 /// File › Revert, Batch and Load Files into Stack (all of them opened a raw at 72 ppi).
 #[test]
