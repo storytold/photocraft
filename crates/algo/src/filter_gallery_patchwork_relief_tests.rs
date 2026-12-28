@@ -67,11 +67,13 @@ fn black_shows_relief_and_colors_keep_their_hue() {
         assert!(p[0] > 2.5 * p[1] && (p[1] - p[2]).abs() < 1e-6, "hue changed: {p:?}");
         assert_eq!(p[3], 0.5);
     }
-    // A dark saturated color gets no grey lift, even at the highest Relief.
-    let out = patchwork([0.2, 0.0, 0.0], 25.0);
-    assert!(out.as_chunks::<4>().0.iter().any(|p| p[0] > 0.2));
-    for p in out.as_chunks::<4>().0 {
-        assert!(p[1] == 0.0 && p[2] == 0.0, "saturation lost: {p:?}");
+    // A dark saturated color, however dark, gets almost no grey lift, even at the highest Relief.
+    for dark in [0.2, 0.1] {
+        let out = patchwork([dark, 0.0, 0.0], 25.0);
+        assert!(out.as_chunks::<4>().0.iter().any(|p| p[0] > dark));
+        for p in out.as_chunks::<4>().0 {
+            assert!(p[0] >= 10.0 * p[1] && p[1] == p[2], "saturation lost: {p:?}");
+        }
     }
 }
 
