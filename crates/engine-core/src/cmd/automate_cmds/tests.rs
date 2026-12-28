@@ -36,6 +36,24 @@ pub(super) fn images(dir: &str, n: usize, w: u32, h: u32) -> Vec<String> {
 }
 
 #[test]
+fn statistics_defaults_to_the_mean_and_accepts_explicit_median() {
+    let dir = tmp("statistics-default");
+    let paths = images(&dir, 4, 8, 6);
+    // Unevenly spaced inputs make Mean and Median distinguishable (20, 60, 140).
+    let input = [&paths[0], &paths[1], &paths[3]];
+    for (params, mode, expected) in
+        [(json!({"input": input}), "mean", (20.0 + 60.0 + 140.0) / 3.0), (json!({"input": input, "mode": "median"}), "median", 60.0)]
+    {
+        let mut s = crate::session();
+        let result = s.execute("file.scripts.statistics", params).unwrap();
+        assert_eq!(result["mode"], mode);
+        let pixel = photocraft_compose::flatten(&s.active().unwrap().doc).px[0];
+        assert!((pixel[0] * 255.0 - expected).abs() < 1.5, "{mode}: {pixel:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn scripts_parse_json_and_lines() {
     let a = parse_script(r#"[["file.new", {"width": 10}], {"command": "layer.flattenImage"}, "edit.undo"]"#).unwrap();
     assert_eq!(a.len(), 3);
