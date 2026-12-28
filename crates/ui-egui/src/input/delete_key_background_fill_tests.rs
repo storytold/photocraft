@@ -203,6 +203,7 @@ fn delete_belongs_to_the_active_path_tool() {
         up: None,
         used: false,
         released: false,
+        commits_pencil_normal: false,
     });
     assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear", "held");
 }

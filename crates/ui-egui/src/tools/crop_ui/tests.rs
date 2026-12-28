@@ -290,6 +290,7 @@ fn a_pending_crop_greys_the_menus_photoshop_greys() {
         "view.newGuide",
         "window.arrange.tile",
         "window.panel.layers",
+        "plugin.manage",
         "help.about",
     ];
     let greyed = [

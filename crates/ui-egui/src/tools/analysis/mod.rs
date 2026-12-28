@@ -7,9 +7,10 @@
 //! [`bars`], the two panels in [`log_panel`] and [`notes_panel`], the dialogs in [`dialogs`], and the note alerts in
 //! [`note_alerts`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use craft::behavior::Selection;
+use craft::ui::contract::ColumnLayout;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_engine::analysis_cmds;
 use photocraft_engine::color_cmds::ColorExt;
@@ -32,7 +33,12 @@ mod menu_enabled_no_doc_tests;
 mod tests;
 
 #[cfg(test)]
+mod log_histogram_column_tests;
+#[cfg(test)]
 mod log_select_new_row_tests;
+
+#[cfg(test)]
+mod log_width_reset_tests;
 
 #[cfg(test)]
 mod sampler_menu_tests;
@@ -44,10 +50,16 @@ mod sampler_ctrl_tests;
 mod sampler_shift_tests;
 
 #[cfg(test)]
+mod log_row_menu_tests;
+
+#[cfg(test)]
 mod data_points_submenu_tests;
 
 #[cfg(test)]
 mod scale_submenu_tests;
+
+#[cfg(test)]
+mod log_delete_confirm_tests;
 
 #[cfg(test)]
 #[path = "../count_readout_tests.rs"]
@@ -56,6 +68,10 @@ mod count_readout_tests;
 #[cfg(test)]
 #[path = "../note_show_on_new_tests.rs"]
 mod note_show_on_new_tests;
+
+#[cfg(test)]
+#[path = "../note_selection_per_document_tests.rs"]
+mod note_selection_per_document_tests;
 
 #[cfg(test)]
 #[path = "../notes_panel_layout_tests.rs"]
@@ -111,8 +127,14 @@ pub struct AnalysisUi {
     /// Measurement Log rows selected (row ids). The framework selection has no serde form, so it is not saved.
     #[serde(skip)]
     pub log_selected: Selection<u64>,
-    /// Notes panel: the note shown (index).
-    pub note_selected: Option<usize>,
+    /// The Measurement Log's column arrangement: the widths the user dragged. Closing the panel forgets them
+    /// ([`panels_closed`]).
+    #[serde(skip)]
+    pub(crate) log_columns: ColumnLayout,
+    /// Notes panel: the note shown (index) in each open document. By opening, so a file opened again starts with none
+    /// selected (#31272).
+    #[serde(skip)]
+    pub note_selected: HashMap<photocraft_engine::Opening, usize>,
     /// A note was just made with a click: the panel's text field takes the keyboard when it next shows the note.
     #[serde(skip)]
     pub focus_note_text: bool,
@@ -126,7 +148,7 @@ pub struct AnalysisUi {
     /// The Note tool's own default colour for new notes, which a selected note's never overwrites (#11790).
     pub note_default_color: [f32; 3],
     /// The (document, note) whose author and colour the bar shows. When the active document or the selection has
-    /// moved on, the bar loads the note now selected (#11790).
+    /// moved on, the bar, or a new note made without it, loads the note now selected (#11790).
     #[serde(skip)]
     pub note_shown: Option<(u64, usize)>,
     /// The author and colour the shown note had when the bar last read them, so a change made elsewhere (undo, redo, a
@@ -144,6 +166,14 @@ pub struct AnalysisUi {
     pub(crate) samplers_over_extras: HashSet<photocraft_engine::Opening>,
 }
 
+/// The panels the workspace just closed: the Measurement Log forgets the column widths the user dragged, so it opens at
+/// the default widths again. Its rows and their selection stay.
+pub(crate) fn panels_closed(app: &mut PhotocraftApp, closed: &[String]) {
+    if closed.iter().any(|panel| panel == MEASUREMENT_LOG) {
+        app.ui.analysis.log_columns = ColumnLayout::default();
+    }
+}
+
 impl AnalysisUi {
     fn restore_note_defaults(&mut self) {
         self.note_author.clone_from(&self.note_default_author);
@@ -157,7 +187,8 @@ impl Default for AnalysisUi {
     fn default() -> Self {
         Self {
             log_selected: Selection::default(),
-            note_selected: None,
+            log_columns: ColumnLayout::default(),
+            note_selected: HashMap::new(),
             focus_note_text: false,
             note_author: String::new(),
             note_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
@@ -344,6 +375,70 @@ fn no_data_points_alert(app: &mut PhotocraftApp, error: &str) {
     let _ = crate::dialogs::alerts::open_prompt(app, prompt);
 }
 
+/// The "Don't show again" choice of the delete question, kept with the other dialog preferences.
+pub(crate) const DELETE_MEASUREMENTS_PREF: &str = "measurementLog.delete.confirmation";
+
+/// The tag of the question the Measurement Log's trash button asks, with the rows it would delete.
+pub(crate) struct DeleteMeasurements(Vec<u64>);
+
+fn log_delete_skipped(app: &PhotocraftApp) -> bool {
+    app.session.prefs().dialogs.get(DELETE_MEASUREMENTS_PREF).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true)
+}
+
+/// Deletes `rows` of the log and leaves nothing selected.
+fn delete_measurements(app: &mut PhotocraftApp, rows: Vec<u64>) -> Result<(), String> {
+    app.run("measurementLog.delete", json!({"rows": rows}))?;
+    app.ui.analysis.log_selected = Selection::default();
+    Ok(())
+}
+
+/// The trash button: asks whether to delete the selected measurements, as the reference does, since a delete cannot
+/// be undone. Yes deletes them; No and Escape change nothing. "Don't show again" makes the next delete go at once.
+/// `measurementLog.delete` through automation never asks.
+pub(crate) fn ask_delete_measurements(app: &mut PhotocraftApp, rows: Vec<u64>) {
+    if rows.is_empty() {
+        return;
+    }
+    if log_delete_skipped(app) {
+        if let Err(e) = delete_measurements(app, rows) {
+            app.ui.status = e;
+        }
+        return;
+    }
+    let prompt = StandardPrompt::custom(tl!("Delete the selected measurements?"))
+        .title(tl!("PhotoCraft"))
+        .paragraph(tl!("This cannot be undone."))
+        .icon(craft::behavior::IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("Yes"))
+        .button(PromptChoice::Cancel, tl!("No"))
+        .escape(PromptChoice::Cancel)
+        .dont_show_again()
+        .tag(DeleteMeasurements(rows));
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+}
+
+/// The `PROMPTS` entry of that question: Yes deletes the rows that were selected when it was asked (those still in
+/// the log) and keeps "Don't show again".
+pub(crate) fn delete_measurements_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(DeleteMeasurements(rows)) = answer.take_tag::<DeleteMeasurements>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    if let Err(e) = delete_measurements(app, rows) {
+        app.ui.status = e;
+    }
+    if answer.skip {
+        app.session.edit_prefs(|prefs| {
+            prefs.dialogs.insert(DELETE_MEASUREMENTS_PREF.into(), json!({"skip": true}));
+        });
+        if let Err(error) = crate::prefs_ui::save_preferences(app) {
+            app.ui.status = crate::i18n::fmt(tl!("Measurements deleted, but the preference could not be saved: {error}"), &[("error", &error)]);
+            app.ui.status_error = true;
+        }
+    }
+    true
+}
+
 /// The `PROMPTS` entry of that alert: Set Data Points… opens Select Data Points, whose OK only stores the set.
 pub(crate) fn no_data_points_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     if answer.take_tag::<NoDataPoints>().is_none() {
@@ -373,15 +468,19 @@ pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Res
 /// After `notes.add` succeeds, select the note and open the Notes panel. Enable Show Notes
 /// while leaving the master Extras switch alone.
 pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Value, String> {
-    // With Window > Options hidden, the bar never gets a chance to drop a deselected note's values (#13164).
-    if app.ui.analysis.note_shown.is_some() && selected_note(app).is_none() {
-        app.ui.analysis.restore_note_defaults();
+    // With Window > Options hidden, the bar never gets a chance to drop a deselected note's values (#13164), or to load
+    // the note now selected, as after a switch to another document.
+    match selected_note(app) {
+        Some(i) => sync_note_options(app, i),
+        None if app.ui.analysis.note_shown.is_some() => app.ui.analysis.restore_note_defaults(),
+        None => {}
     }
     let a = &app.ui.analysis;
     let params = json!({"x": x.round(), "y": y.round(), "author": a.note_author, "color": a.note_color});
     let result = app.run("notes.add", params)?;
-    app.ui.analysis.note_selected = result["index"].as_u64().map(|v| v as usize);
-    app.ui.analysis.focus_note_text = app.ui.analysis.note_selected.is_some();
+    let added = result["index"].as_u64().map(|v| v as usize);
+    select_note(app, added);
+    app.ui.analysis.focus_note_text = added.is_some();
     let _ = crate::panel_docking::show_panel(app, NOTES, Some(true));
     app.ui.view.show.notes = true;
     Ok(result)
@@ -389,8 +488,17 @@ pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Val
 
 /// The note selected in the Notes panel, if it still exists in the active document.
 pub(crate) fn selected_note(app: &PhotocraftApp) -> Option<usize> {
-    let n = app.session.active().map_or(0, |d| d.doc.notes.len());
-    app.ui.analysis.note_selected.filter(|&i| i < n)
+    let st = app.session.active()?;
+    app.ui.analysis.note_selected.get(&st.opening).copied().filter(|&i| i < st.doc.notes.len())
+}
+
+/// Selects note `index` in the active document, or none. Other documents keep their own.
+pub(crate) fn select_note(app: &mut PhotocraftApp, index: Option<usize>) {
+    let Some(opening) = app.session.active().map(|st| st.opening) else { return };
+    match index {
+        Some(i) => app.ui.analysis.note_selected.insert(opening, i),
+        None => app.ui.analysis.note_selected.remove(&opening),
+    };
 }
 
 /// Selecting note `i` shows its author and colour in the Note tool's options bar, as Photoshop
@@ -403,6 +511,17 @@ pub(crate) fn show_note_options(app: &mut PhotocraftApp, i: usize) {
     app.ui.analysis.note_author = author;
     app.ui.analysis.note_color = color;
     app.ui.analysis.note_shown = app.session.active().map(|d| (d.doc.id.0, i));
+}
+
+/// Brings the Note tool's options up to date with the selected note `i`.
+pub(crate) fn sync_note_options(app: &mut PhotocraftApp, i: usize) {
+    if app.ui.analysis.note_shown != app.session.active().map(|d| (d.doc.id.0, i)) {
+        // Another document's note, or a note selected without loading it: show this one.
+        show_note_options(app, i);
+    } else {
+        // The same note, changed since it was read (undo, redo): show what it holds now.
+        refresh_note_options(app, i);
+    }
 }
 
 /// Whether the Note tool's bar holds an Author typed over the selected note's and not committed yet (see

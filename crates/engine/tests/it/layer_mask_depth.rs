@@ -31,7 +31,7 @@ fn newly_created_layer_masks_follow_document_depth() {
         .into_iter()
         .enumerate()
         {
-            // Every command at every depth, the modes in turn (Invert, refused in RGB 32-bit, doesn't meet it).
+            // Every command at every depth, the modes in turn (Invert, refused in RGB and Grayscale 32-bit, doesn't meet them).
             let mode = ["rgb", "gray", "cmyk", "lab"][(c + d) % 4];
             let mut s = session(depth, mode);
             if selected {

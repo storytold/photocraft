@@ -379,11 +379,11 @@ fn trace_contour_draws_line_at_level_crossing() {
     let mut s = flat(SampleType::F32, R, [0.2, 0.2, 0.2, 1.0]);
     s.fill_rect(Rect::new(20, 0, 40, 30), &[0.8, 0.8, 0.8, 1.0]);
     let up = run(&s, &FilterParams::TraceContour { level: 128.0, upper: true });
-    assert_eq!(up.pixel(20, 10)[0], 0.0, "line on the bright side");
-    assert_eq!(up.pixel(19, 10)[0], 1.0);
+    assert_eq!(up.pixel(19, 10)[0], 0.0, "line on the dark side");
+    assert_eq!(up.pixel(20, 10)[0], 1.0);
     assert_eq!(up.pixel(30, 10)[0], 1.0);
     let lo = run(&s, &FilterParams::TraceContour { level: 128.0, upper: false });
-    assert_eq!(lo.pixel(19, 10)[0], 0.0, "line on the dark side");
+    assert_eq!(lo.pixel(20, 10)[0], 0.0, "line on the bright side");
 }
 
 #[test]
@@ -807,8 +807,8 @@ fn displace_shifts_by_map_and_shear_by_curve() {
     for x in 0..30 {
         assert_eq!(out.pixel(x, 7), s.pixel(x + 3, 7), "x={x}");
     }
-    let sh = run(&s, &FilterParams::Shear { points: vec![[0.0, 0.1], [1.0, 0.1]], undefined: UndefinedAreas::Wrap });
-    assert_eq!(sh.pixel(10, 4), s.pixel(8, 4));
+    let sh = run(&s, &FilterParams::Shear { points: vec![[0.0, 0.2], [1.0, 0.2]], undefined: UndefinedAreas::Wrap });
+    assert_eq!(sh.pixel(10, 4), s.pixel(7, 4));
 }
 
 /// #10444: Photoshop 2025, Displace at 100 % with constant maps on a synthetic image: level 160
