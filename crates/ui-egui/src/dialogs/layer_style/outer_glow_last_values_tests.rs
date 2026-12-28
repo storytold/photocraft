@@ -40,6 +40,12 @@ fn confirm(app: &mut PhotocraftApp, id: DialogId) {
     assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
+/// Reset to Default on the glow's page.
+fn reset(app: &mut PhotocraftApp, id: DialogId) {
+    let glow = first_of(app, id, EffectKind::OuterGlow);
+    super::reset_to_default(app, id, glow);
+}
+
 fn other_document(app: &mut PhotocraftApp) {
     app.run("file.new", json!({"width": 40, "height": 32})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -163,33 +169,27 @@ fn reset_uses_factory_or_user_defaults_and_a_fresh_app_starts_at_factory() {
     cancel(&mut app, initial);
     remember_glow(&mut app);
     let id = open_glow(&mut app);
-    let mut h = harness(app);
-    h.get_by_label("Reset to Default").click();
-    h.run_steps(3);
-    assert_eq!(values(h.state(), id), factory);
+    reset(&mut app, id);
+    assert_eq!(values(&app, id), factory);
 
     let saved_default = json!({"kind": "outerGlow", "params": {"opacity": 18.0}});
-    h.state_mut().run("layer.layerStyle.makeDefault", saved_default).unwrap();
+    app.run("layer.layerStyle.makeDefault", saved_default).unwrap();
     // Reset must replace every remembered field, even when the saved default is partial.
-    cancel(h.state_mut(), id);
-    let id = open_glow(h.state_mut());
-    h.run_steps(3);
-    h.get_by_label("Reset to Default").click();
-    h.run_steps(3);
+    cancel(&mut app, id);
+    let id = open_glow(&mut app);
+    reset(&mut app, id);
     let mut user = factory.clone();
     user["opacity"] = json!(18.0);
-    assert_eq!(values(h.state(), id), user);
+    assert_eq!(values(&app, id), user);
 
     // A fresh app opens at factory values even with an existing Make Default entry.
-    let saved = h.state().session.prefs_to_json();
+    let saved = app.session.prefs_to_json();
     let mut restarted = app_with_layer(32);
     restarted.session.load_prefs_json(&saved).unwrap();
     let id = open_glow(&mut restarted);
     assert_eq!(values(&restarted, id), factory);
-    let mut h = harness(restarted);
-    h.get_by_label("Reset to Default").click();
-    h.run_steps(3);
-    assert_eq!(values(h.state(), id), user);
+    reset(&mut restarted, id);
+    assert_eq!(values(&restarted, id), user);
 }
 
 #[test]

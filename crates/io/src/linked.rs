@@ -42,6 +42,22 @@ pub fn embedded_file_name(meta: &Metadata, uuid: &str) -> Option<String> {
         .map(|header| header.name)
 }
 
+/// The file name the linked-layer blocks record for `uuid`, whether its file is embedded (`liFD`),
+/// external (`liFE`) or an alias (`liFA`).
+pub fn linked_file_name(meta: &Metadata, uuid: &str) -> Option<String> {
+    if uuid.is_empty() {
+        return None;
+    }
+    meta.psd_global_blocks
+        .iter()
+        .filter(|(_, k, _)| craft_psd::smart::is_linked_layer_key(k))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter(|record| record.uuid == Some(uuid.as_bytes()))
+        .flat_map(|record| craft_psd::smart::linked_files(record.raw))
+        .map(|file| file.name)
+        .next()
+}
+
 /// The file name of a PSD linked-layer item that is not embedded: an external (`liFE`) or alias
 /// (`liFA`) item with `uuid`, which PSD import keeps as `Linked { path: <uuid> }`. `None` when no such
 /// item exists (the path is then a path on disk, or the uuid of an embedded file); an empty name
@@ -217,6 +233,17 @@ pub fn library_uuids(meta: &Metadata) -> std::collections::HashSet<String> {
     library_items(meta).map(|(uuid, _)| uuid).collect()
 }
 
+/// The uuids of every item in the document's PSD linked-layer blocks, embedded or not: the `Linked`
+/// paths that name such an item and not a file by its path.
+pub fn item_uuids(meta: &Metadata) -> std::collections::HashSet<String> {
+    meta.psd_global_blocks
+        .iter()
+        .filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE"))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter_map(|record| record.uuid.filter(|u| !u.is_empty()).map(|u| String::from_utf8_lossy(u).into_owned()))
+        .collect()
+}
+
 /// One external (`liFE`, version 7) linked-layer record that links `uuid` to a library graphic,
 /// with its length field and padding, ready to append to a linked layer block's data. Test data:
 /// the layout of [`library_link_in_item`], with no cached file data.
@@ -326,6 +353,9 @@ fn find_slice_in_blocks<'a>(blocks: impl IntoIterator<Item = (&'a [u8; 4], &'a [
         .into_iter()
         .filter(|(key, _)| matches!(*key, b"lnk2" | b"lnk3" | b"lnkD"))
         .flat_map(|(_, data)| craft_psd::smart::iter_linked_records(data))
+        // The uuid comes first in the record: compare it before decoding the file name and
+        // descriptor, which a lookup per layer would otherwise repeat for every record.
+        .filter(|record| record.uuid.is_some_and(|id| String::from_utf8_lossy(id) == uuid))
         .filter_map(|record| item_data(record.item()?))
         .find(|(id, _, _)| id == uuid)
 }
@@ -474,6 +504,13 @@ pub fn select_items(data: &[u8], keep: &dyn Fn(&str, &[u8]) -> bool) -> Result<O
     })
 }
 
+/// Every complete raw record of a block (length prefix and padding included), without decoding
+/// their file bytes: what [`contains_item`] compares against, for a caller with many lookups.
+pub fn records(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    craft_psd::smart::iter_linked_records(data).filter_map(|record| record.item().map(|_| record.raw))
+}
+
+/// Whether a complete raw record already occurs in a block, without decoding its file bytes.
 pub fn contains_item(data: &[u8], record: &[u8]) -> bool {
     craft_psd::smart::contains_linked_record(data, record)
 }

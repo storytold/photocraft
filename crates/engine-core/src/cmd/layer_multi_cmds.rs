@@ -29,7 +29,9 @@ pub use moves::{
     MoveAim, affected_mockups, background_moves, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_inks, moves_mask_alone,
     preview_move, set_position, split_move, translate, wrapped_delta,
 };
-pub(crate) use moves::{mockup_dependency_order, move_layer_fitting, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks};
+pub(crate) use moves::{
+    mockup_dependency_order, move_layer_fitting, translate_step_name, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks,
+};
 pub use selection::targets;
 pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
@@ -87,10 +89,18 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
     let sel = d.selected_layers();
-    if d.doc.background().is_some_and(|bg| sel.contains(&bg.id)) {
-        return Err("cannot distribute layers with the Background selected".into());
+    // Where links join, a layer linked to a selected one counts as selected (#30479).
+    let joining = align::distribute_partners(&d.doc, sel);
+    let partners = joining.as_deref().unwrap_or_default();
+    if d.doc.background().is_some_and(|bg| sel.contains(&bg.id) || partners.contains(&bg.id)) {
+        return Err("cannot distribute layers with the Background selected or linked to a selected layer".into());
     }
-    if sel.len() >= 3 { Ok(()) } else { Err("select three or more layers to distribute".into()) }
+    if sel.len() + partners.len() < 3 {
+        return Err("select three or more layers to distribute".into());
+    }
+    // A layer with Lock Position that takes part greys the entries, as for Align (#30481). Lock All is refused by the
+    // command only: its menu state was not measured.
+    position_locked(&d.doc, &align::distribute_items(&d.doc, sel, partners), false).map_or(Ok(()), Err)
 }
 fn can_link(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
@@ -196,7 +206,7 @@ pub fn specs() -> Vec<CommandSpec> {
             structure::can_group_from_layers,
             structure::group_from_layers
         ),
-        spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", two_plus, |s, _| reverse(s)),
+        spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", structure::can_reverse, |s, _| reverse(s)),
         spec!(
             "layer.lockLayers",
             "Lock Layers…",
@@ -267,6 +277,9 @@ mod move_nest_locked_target_tests;
 mod move_board_position_lock_tests;
 
 #[cfg(test)]
+mod translate_step_name_tests;
+
+#[cfg(test)]
 mod move_board_takes_layers_tests;
 
 #[cfg(test)]
@@ -274,3 +287,6 @@ mod align_one_layer_enabled_tests;
 
 #[cfg(test)]
 mod distribute_background_enabled_tests;
+
+#[cfg(test)]
+mod reverse_parents_tests;

@@ -91,12 +91,12 @@ fn eye_action(row: Row, visible: bool, gray_view: bool, layer_id: Option<u64>) -
 fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible: bool) -> RowPresentation {
     let (name, visible, selected) = match row {
         Row::Composite => (
-            channel_cmds::composite_name(context.mode).to_string(),
+            channel_cmds::duotone_channel_name(context.doc).unwrap_or(channel_cmds::composite_name(context.mode)).to_string(),
             context.view.visible_colors(context.colors) == context.colors && !context.gray_view,
             context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted,
         ),
         Row::Color(k) => (
-            channel_cmds::color_names(context.mode)[k].to_string(),
+            channel_cmds::duotone_channel_name(context.doc).unwrap_or(channel_cmds::color_names(context.mode)[k]).to_string(),
             context.view.color_visible(k) && !context.gray_view,
             (context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted)
                 || context.view.color_selection(context.colors).is_some_and(|c| c.contains(k)),
@@ -201,6 +201,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
             row.targeted = selected;
             // In Quick Mask the footer greys Save Selection and lets Delete leave Quick Mask (#19852).
             row.quick_mask_footer = key == Row::QuickMask;
+            // `channel.delete` refuses the only channel of a Multichannel document, so the trash is greyed for it (#28412).
+            row.refuse_footer_delete = multichannel && doc.channels.len() == 1 && matches!(key, Row::Alpha(_));
             // In an RGB document without alpha channels the Quick Mask row shows the number after the colour rows,
             // Ctrl+6 (#17800). Other modes and alpha channels before it were not measured: no number there.
             if key == Row::QuickMask && doc.mode == photocraft_doc::ColorMode::Rgb && doc.channels.is_empty() {

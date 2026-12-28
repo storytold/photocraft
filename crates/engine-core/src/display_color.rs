@@ -516,8 +516,10 @@ impl ColorState {
         // resolves to, because this runs on every frame and `working` would clone the profile's
         // tables (or read its `.icc` file) each time. Every other mode keeps the built-in default
         // and stays keyed 0.
+        // A profile file on a silent server is replaced by the default until it answers, so the revision of what
+        // answers joins too, read here, before the profile is resolved.
         let working = if embedded.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
-            Some(hash_of((self.working_space_spec(doc.mode), self.settings.intent().id())))
+            Some(hash_of((self.working_space_spec(doc.mode), crate::silent_path::revision(), self.settings.intent().id())))
         } else {
             None
         };
@@ -570,7 +572,10 @@ impl ColorState {
         // Per frame: read the proof state in place (the default state allocates a profile).
         let proof = self.proof_ref(doc.id).filter(|pv| pv.enabled || pv.gamut_warning).map(|pv| {
             let s = &pv.setup;
-            (pv.enabled, pv.gamut_warning, s.profile.content_hash(), s.intent, s.bpc, s.simulate_paper, s.kind, pv.gamut_threshold.to_bits())
+            // Legacy Macintosh RGB reads 8-bit numbers with other primaries (#32405).
+            let eight_bit = s.kind == crate::proof_sim::ProofKind::LegacyMacintoshRgb && doc.depth == photocraft_color::SampleType::U8;
+            let kind = (s.kind, eight_bit);
+            (pv.enabled, pv.gamut_warning, s.profile.content_hash(), s.intent, s.bpc, s.simulate_paper, kind, pv.gamut_threshold.to_bits())
         });
         let hdr =
             crate::proof_sim::hdr_active(self, doc).then(|| self.hdr.get(&doc.id).map(|h| (h.highlight_compression, h.exposure.to_bits(), h.gamma.to_bits())));

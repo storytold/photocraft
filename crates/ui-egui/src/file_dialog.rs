@@ -1103,7 +1103,7 @@ pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
     }
     let Some(layer) = crate::services::plain_raster(doc) else {
         // Not a Lab document's layers, nor what PSD's layer blocks can't keep.
-        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::losses_at(doc, "doc.tif").is_empty();
+        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::holds_layers(doc, "psd");
         return SaveAsState::Layered { tiff };
     };
     let lone = if doc.background().is_some() {
@@ -1124,12 +1124,13 @@ pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
 impl SaveAsState {
     /// Whether Save As offers the type `id` (a save type's first extension) for `doc`, whose
     /// state this is: only types that keep the whole document, as measured on #26060. PSD, PSB,
-    /// .pcraft and OpenRaster when they drop nothing ([`photocraft_engine::file_cmds::holds`]); a
+    /// .pcraft and OpenRaster when they keep the layers ([`photocraft_engine::file_cmds::holds_layers`]:
+    /// Content Credentials that are on, which only .pcraft stores, take no type off the list); a
     /// layered document also PDF, and TIFF where it keeps the layers; a flat document the types
     /// [`flat_keeps`] names. States the measurements don't cover keep every type.
     pub(crate) fn keeps(self, doc: &photocraft_doc::Document, id: &str) -> bool {
         if matches!(id, "psd" | "psb" | "pcraft" | "ora") {
-            return photocraft_engine::file_cmds::holds(doc, id);
+            return photocraft_engine::file_cmds::holds_layers(doc, id);
         }
         match self {
             SaveAsState::Unmeasured => true,
@@ -1209,6 +1210,9 @@ mod save_as_format_list_tests;
 #[path = "file_dialog/save_dialog_title_tests.rs"]
 mod save_dialog_title_tests;
 
+#[cfg(test)]
+#[path = "file_dialog/replace_title_tests.rs"]
+mod replace_title_tests;
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]
 mod scripts_browse_title_tests;
