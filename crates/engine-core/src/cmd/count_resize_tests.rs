@@ -1,6 +1,6 @@
 //! #11762: count points keep their document coordinates through Image Size, Canvas Size and Image
 //! Rotation (right angles, flips and arbitrary), also off the new canvas; other marks still follow
-//! the image, and Crop keeps today's behaviour.
+//! the image. Crop and Trim keep them too (#33353); the tests are in the engine's `vector_in_count_resize`.
 
 use serde_json::json;
 

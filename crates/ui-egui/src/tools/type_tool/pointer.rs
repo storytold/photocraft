@@ -1,6 +1,6 @@
-//! The Type tool on the canvas host: a press on shown type edits it (type set in a font that is not installed asks
-//! the missing-font question first), a press elsewhere starts new text on release (a point, a paragraph box dragged
-//! out, or text on or in a path).
+//! The Type tool on the canvas host: a press on shown type edits it and its drag selects (type set in a font that
+//! is not installed asks the missing-font question first), a press elsewhere starts new text on release (a point, a
+//! paragraph box dragged out, or text on or in a path).
 //!
 //! While a session is open the text editor, the text frame and the type transform's move zone take their
 //! presses first (`controls.rs`, shown before the tool runs); the editor commits on a background press.
@@ -49,6 +49,10 @@ pub(crate) struct TypeState {
     /// Whether ⇧ and ⌥ were held together at the press of the running gesture. Set with `press`, taken by its
     /// release: a Type Mask started so is not measured and keeps replacing the selection (#12508).
     press_shift_alt: bool,
+    /// The press of the running gesture began editing the type under it: its drag selects from the press to the
+    /// pointer, as a drag on type already being edited does (#27103). The editor takes only presses made after it
+    /// shows, so the tool follows this one. Set by that press, taken by its release, cleared by a cancel or `drain`.
+    selecting: Option<EditDrag>,
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
@@ -76,6 +80,17 @@ pub(crate) struct TypeState {
     /// Spell check as you type (`spell_underline`): the misspelled words of the edited text, the words Ignore All
     /// took this run, and the notice for languages without a dictionary.
     pub(super) spell: super::spell_underline::SpellState,
+    /// The selection highlight and the line under the text that View › Extras hid in the open edit (`edit_marks`).
+    pub(super) hidden_marks: Option<super::edit_marks::HiddenMarks>,
+}
+
+/// A press that began an edit, while its button is held.
+#[derive(Debug)]
+struct EditDrag {
+    /// The edit session it began: the drag selects in no other.
+    session: String,
+    /// The pointer moved past the click distance. Until then the press is a click, which leaves a bare caret.
+    moved: bool,
 }
 
 /// What a hover type hit depends on: the document and its revision, the document point, the zoom (the hit slop),
@@ -83,6 +98,11 @@ pub(crate) struct TypeState {
 type HoverKey = (u64, u64, [u64; 2], u32, bool, u64);
 
 impl TypeState {
+    /// The text editor last shown over an edit.
+    pub(crate) fn editor(&self) -> Option<egui::Id> {
+        self.editor
+    }
+
     pub(crate) fn take_context(&mut self) -> Option<(egui::Pos2, Mods)> {
         self.context.take()
     }
@@ -104,6 +124,7 @@ pub(crate) fn drain(state: &mut TypeState, in_gesture: bool) {
         state.shift_after_commit_moved = false;
         state.press_shift = false;
         state.press_shift_alt = false;
+        state.selecting = None;
     }
 }
 
@@ -546,10 +567,20 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     let n = p.get("text").and_then(serde_json::Value::as_str).unwrap_or("").chars().count();
     let key = session_key(app);
     p["coalesce"] = json!(key);
+    // The tool's method, Sharp unless changed, is the new layer's (#9938), set in the creation itself so that a recorded
+    // action folds the typed text into that step. A Type Mask still starts Smooth when the tool is at Sharp: its method is
+    // not measured (#28616).
+    if !(mask && o.type_aa == "sharp") {
+        p["antialias"] = json!(o.type_aa);
+    }
+    let from_preset = super::chosen_preset::in_force(app);
     let before = app.session.active().filter(|_| mask).map(|st| (st.active_layer, st.selected_layers.clone(), st.layer_anchor));
     // #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     // tools still edit and show their text on this working layer there; the commit decides what it
     // becomes. Only this call makes it past the refusal.
+    // The document a Type Mask starts from: History may list another state before the mask's first (non-linear
+    // History moves the later states in between), so Cancel and Undo compare with this one (#33252).
+    let start = app.session.active().filter(|_| mask).map(|st| st.doc.clone());
     app.session.type_tool_working_layer = true;
     let made = app.run("type.create", p);
     app.session.type_tool_working_layer = false;
@@ -569,9 +600,6 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
         app.ui.status = e;
         app.ui.status_error = true;
     }
-    if o.type_aa != "sharp" {
-        let _ = app.run("type.edit", json!({"layer": id, "antialias": o.type_aa, "coalesce": key}));
-    }
     // A Type Mask's text is a hidden working layer: the canvas shows the mask overlay
     // instead, and committing turns it into the selection.
     if mask {
@@ -580,10 +608,14 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
             let _ = app.session.restore_layer_selection(*active, selected, *anchor);
         }
         app.ui.type_mask_layer_changes = Some(app.session.active_layer_changes());
+        app.ui.type_mask_start = start;
         // The session's one state is the mask's from the start, not a New Type Layer (#12071).
         if let Some(st) = app.session.active_mut() {
             st.history.set_current_label(photocraft_engine::type_mask_cmds::TYPE_MASK_LABEL);
         }
+    }
+    if from_preset {
+        super::chosen_preset::new_text_started(app, &key);
     }
     // Like Photoshop: the placeholder is selected, so typing replaces it.
     app.ui.text_edit =
@@ -605,11 +637,18 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     // (#12508).
     let mut snapshot = TypeSnapshot::at_zoom(app, zoom);
     snapshot.mask_start_mode = mask_start_mode(app, is_box, alt_at_press, shift_at_press, shift_alt_at_press);
-    // Photoshop (#12044): Alt+drag with the Type tool sizes the new paragraph box in the
-    // Paragraph Text Size dialog instead of committing the drag, and its OK creates the text.
-    // Measured for the horizontal Type tool, so the vertical Type tool and the Horizontal Type
-    // Mask tool keep the plain drag; Alt+click (a drag too small for a box) stays point text.
-    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::Type {
+    // The reference application (#12044, #29448): Alt+drag sizes the new paragraph box in the
+    // Paragraph Text Size dialog instead of committing the drag, and its OK creates the text with
+    // the box's top-left where the drawn rectangle's was. A drag up or to the left of its start is
+    // measured for the Horizontal Type tool only, so the Vertical Type and Horizontal Type Mask
+    // tools keep the plain box there. Alt+click (a drag too small for a box) stays point text.
+    let right_and_down = end[0] >= start[0] && end[1] >= start[1];
+    let sized_from_corner = match app.ui.tool {
+        crate::state::Tool::Type => true,
+        crate::state::Tool::VerticalType | crate::state::Tool::HorizontalTypeMask => right_and_down,
+        _ => false,
+    };
+    if alt_at_press && is_box && sized_from_corner {
         crate::paragraph_text_size::open(app, [start[0].min(end[0]), start[1].min(end[1])], w, h, &snapshot);
         return;
     }
@@ -618,7 +657,7 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
     // twice the dragged size and OK centres the box on the drag start. With a selection it
     // prefills the dragged size and OK puts the box's top-left at the drag start. A drag up or
     // to the left of its start is not measured, so it keeps today's plain box.
-    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::VerticalTypeMask && end[0] >= start[0] && end[1] >= start[1] {
+    if alt_at_press && is_box && app.ui.tool == crate::state::Tool::VerticalTypeMask && right_and_down {
         if crate::canvas::tool_feedback::has_selection(app) {
             crate::paragraph_text_size::open(app, [start[0], start[1]], w, h, &snapshot);
         } else {
@@ -644,6 +683,19 @@ fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: 
 }
 
 impl TypeTool<'_> {
+    /// Puts the caret of the edit this gesture began at the character under `pointer`; the anchor stays at the press.
+    fn select_to(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+        let (Some(drag), Some(space)) = (self.state.selecting.as_ref(), cx.space()) else { return };
+        let at = space.view.to_doc(pointer.pos);
+        self.scope.with_app(|app| {
+            let Some(layer) = app.ui.text_edit.as_ref().filter(|ed| ed.session == drag.session).map(|ed| LayerId(ed.layer)) else { return };
+            let caret = offset_at(app, layer, at.x, at.y);
+            if let Some(ed) = app.ui.text_edit.as_mut() {
+                ed.caret = caret;
+            }
+        });
+    }
+
     fn current_box(&self, cx: &ToolContext<'_>) -> Option<BoxDrag> {
         cx.gesture_id()?;
         let start = self.state.press?;
@@ -668,14 +720,21 @@ impl CanvasTool for TypeTool<'_> {
         }
         let at = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
-        let action = self.scope.with_app(|app| press_at(app, &ctx, at.x, at.y, pointer.mods));
+        let (action, began) = self.scope.with_app(|app| {
+            let idle = app.ui.text_edit.is_none();
+            let action = press_at(app, &ctx, at.x, at.y, pointer.mods);
+            let began = app.ui.text_edit.as_ref().filter(|_| idle).map(|ed| EditDrag { session: ed.session.clone(), moved: false });
+            (action, began)
+        });
         self.state.shift_after_commit = shift_new && action == ToolAction::Claimed;
         self.state.shift_after_commit_moved = false;
         self.state.press = (action == ToolAction::Claimed).then_some(at);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         self.state.press_shift = action == ToolAction::Claimed && pointer.mods.shift && !pointer.mods.alt && !pointer.mods.cmd && !pointer.mods.ctrl;
         self.state.press_shift_alt = action == ToolAction::Claimed && pointer.mods.shift && pointer.mods.alt;
-        action
+        self.state.selecting = began;
+        // A press that began an edit keeps its gesture, so its drag selects.
+        if self.state.selecting.is_some() { ToolAction::Claimed } else { action }
     }
 
     /// With an edit open and the type box hidden, another type layer is the tool's over the edit's move reach and
@@ -708,6 +767,11 @@ impl CanvasTool for TypeTool<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(drag) = self.state.selecting.as_mut() {
+            drag.moved = true;
+            self.select_to(pointer, cx);
+            return;
+        }
         let (Some(start), Some(space)) = (self.state.press, cx.space()) else { return };
         if !self.state.shift_after_commit || self.state.shift_after_commit_moved {
             return;
@@ -717,6 +781,16 @@ impl CanvasTool for TypeTool<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if self.state.selecting.as_ref().is_some_and(|drag| drag.moved) {
+            self.select_to(pointer, cx);
+        }
+        if let Some(drag) = self.state.selecting.take() {
+            if drag.moved {
+                self.state.glyph_flyout.tool_drag_ended(drag.session);
+                craft::ui::runtime::frame::request_repaint(self.scope.ctx());
+            }
+            return;
+        }
         let Some(start) = self.state.press.take() else { return };
         let alt = std::mem::take(&mut self.state.press_alt);
         let after_commit = std::mem::take(&mut self.state.shift_after_commit);
@@ -747,6 +821,7 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press_alt = false;
         self.state.press_shift = false;
         self.state.press_shift_alt = false;
+        self.state.selecting = None;
         self.state.began_with_session = false;
         self.state.shift_after_commit = false;
         self.state.shift_after_commit_moved = false;

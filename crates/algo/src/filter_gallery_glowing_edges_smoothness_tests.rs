@@ -109,12 +109,13 @@ fn smoothness_drops_lines_narrower_than_about_half_its_size() {
 #[test]
 fn higher_smoothness_cuts_corners_more_and_the_border_makes_no_edge() {
     let square = |x: i32, y: i32| (16..48).contains(&x) && (16..48).contains(&y);
+    // Where the line first crosses the diagonal into the corner: further in the more it is cut.
     let corner = |smoothness: f32| {
         let out = glow(smoothness, 256, square);
-        (8..16).flat_map(|y| (8..16).map(move |x| (y * SIZE + x) as usize)).map(|i| out[i]).sum::<f32>()
+        (8..32).find(|&i| out[(i * SIZE + i) as usize] > 0.1).expect("no line across the corner")
     };
     let (none, some, more) = (corner(1.0), corner(5.0), corner(15.0));
-    assert!(none > some && some > more, "{none} {some} {more}");
+    assert!(none < some && some < more, "{none} {some} {more}");
 
     // A square in the image's own corner: the two sides on the border stay dark.
     let at_border = glow(15.0, 256, |x, y| x < 32 && y < 32);

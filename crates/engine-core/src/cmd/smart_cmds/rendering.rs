@@ -181,7 +181,9 @@ pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opa
 
 /// Runs the smart filter stack on the placed (unfiltered) content. A filter the session's
 /// authority denies surfaces its error (the trusted compositor path has no gate installed, so
-/// this reads ambiently only when the caller established one and it refuses).
+/// this reads ambiently only when the caller established one and it refuses). It is given no
+/// document, so it counts as an RGB one: Custom in 8-bit rounds in whole numbers, as it does not
+/// in an Indexed or Multichannel document's [`render`].
 pub fn apply_smart_filters(placed: &Surface, sm: &SmartObject, canvas: Rect) -> Result<Surface> {
     apply_smart_filters_in(None, placed, sm, canvas)
 }
@@ -283,9 +285,14 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     }
     let rendered = if f.command == "image.adjustments.equalize" {
         ctx.check()?;
-        crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref())?
+        crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref(), None)?
+    } else if let Some(out) = adjusted(f, &params, cur, doc.and_then(crate::adjust_cmds::tone_profile)) {
+        out?
     } else {
-        crate::filters::apply_filter_to_surface_in(&f.command, &params, cur, canvas, None, extent, ctx)?
+        // Custom divides and rounds by the document's colour mode, which the surface's RGB format does not tell.
+        photocraft_algo::paint::in_document_mode(doc.map(|d| d.mode), || {
+            crate::filters::apply_filter_to_surface_in(&f.command, &params, cur, canvas, None, extent, ctx)
+        })?
     };
     let mut out = match rendered {
         // Unknown ids (e.g. Photoshop filters we don't implement) leave the pixels alone.
@@ -296,6 +303,13 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
         super::mockup::shade(doc, &mut out, &f.params, ctx)?;
     }
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
+}
+
+/// An Image › Adjustments command recorded as a smart filter, run on `cur` with the document's profile `icc`, whose tone
+/// curve Exposure follows as the command does on a layer (#14633). `None` for any other filter.
+pub(super) fn adjusted(f: &SmartFilter, params: &Value, cur: &Surface, icc: Option<&Arc<Vec<u8>>>) -> Option<Result<Option<Surface>>> {
+    let kind = f.command.strip_prefix("image.adjustments.")?;
+    Some(crate::jobs::authorize_render_command(&f.command, params).and_then(|()| crate::adjust_cmds::adjust_as_filter(kind, params, cur, None, icc)))
 }
 
 fn is_vector_svg(sm: &SmartObject, name: &str, bytes: &[u8]) -> bool {
@@ -667,8 +681,8 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
 }
 
 /// [`render`], reporting progress per smart filter to `ctx` and stopping between filters once it
-/// is cancelled. Gives the same pixels as [`apply_smart_filters`] on the placed source, but
-/// starts from the deepest stage of the stack already rendered (see [`stack_cache`]).
+/// is cancelled. Gives the same pixels as [`render`] (and as [`apply_smart_filters`] on the placed
+/// source, in an RGB document), but starts from the deepest stage of the stack already rendered (see [`stack_cache`]).
 pub(super) fn render_in(doc: &Document, sm: &SmartObject, ctx: &JobCtx) -> Result<Option<Surface>> {
     render_in_with_source(doc, sm, ctx, None)
 }
@@ -705,6 +719,8 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
     h.update(&[u8::from(is_svg)]);
     let profile = if is_svg { crate::color_cmds::document_profile(doc) } else { raster_profile(doc) };
     h.update(&profile.to_bytes());
+    // Grayscale and Duotone documents share the pixel format and the profile, but not Exposure's curve.
+    h.update(&[u8::from(crate::adjust_cmds::tone_profile(doc).is_some())]);
     let placed_key: StageKey = *h.finalize().as_bytes();
     let placed = || -> Result<Stage> {
         if let Some(stage) = stack_cache::get(&placed_key) {
@@ -719,10 +735,12 @@ fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, byt
     if filters.is_empty() {
         return Ok(placed()?.surface);
     }
+    // Filters run as the document's mode says (see `apply_smart_filter`), so its stages are keyed by it.
+    let rgb_document = doc.mode == photocraft_color::ColorMode::Rgb;
     let keys: Vec<StageKey> = filters
         .iter()
         .scan(placed_key, |key, f| {
-            *key = stack_cache::filter_key(key, f, sm.filter_mask.as_ref());
+            *key = stack_cache::filter_key(key, f, sm.filter_mask.as_ref(), rgb_document);
             Some(*key)
         })
         .collect();
@@ -770,12 +788,14 @@ pub fn purge_stack_cache() -> usize {
 
 /// The smart object's pixels below smart filter `index` (the input that filter edits): the placed
 /// source and the filters under it, without the filter mask. `Ok(None)` when the source is
-/// unavailable.
+/// unavailable. For a dialog on the interface thread: a plug-in filter below `index` whose folder is still loading is
+/// waited for at most [`crate::silent_path::WAIT`] in all, then left out of these pixels (the edit itself is rendered
+/// again by the command that applies it, which waits for the plug-in).
 pub fn render_below_filter(doc: &Document, sm: &SmartObject, index: usize) -> Result<Option<Surface>> {
     let mut below = sm.clone();
     below.smart_filters.truncate(index);
     below.filter_mask = None;
-    render(doc, &below)
+    render_in(doc, &below, &JobCtx::for_interface_thread())
 }
 
 /// The bounds smart filters that work within the object (Blur Gallery, Lens Flare, Clouds, ...)
@@ -930,7 +950,7 @@ fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool, ctx: &JobCtx) -
     Ok(true)
 }
 
-fn require_refresh(doc: &Document, id: LayerId, refreshed: bool) -> Result<()> {
+pub(crate) fn require_refresh(doc: &Document, id: LayerId, refreshed: bool) -> Result<()> {
     if refreshed {
         return Ok(());
     }
