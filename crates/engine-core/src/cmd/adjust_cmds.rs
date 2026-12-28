@@ -1358,11 +1358,13 @@ pub(crate) fn adjust_as_filter(
             }
         }
     } else if kind == "equalize" {
+        // A smart object's placed surface is in the document's pixel format, so its depth is the document's.
+        let depth = surf.format().sample;
         process_surface(&mut out, None, &mut |px, area| {
             let width = area.width() as usize;
             let cover =
                 (0..px.len()).map(|i| histogram_mask.map_or(1.0, |m| m.value(area.x0 + (i % width) as i32, area.y0 + (i / width) as i32))).collect::<Vec<_>>();
-            crate::extra_cmds::equalize_pixels(px, &cover);
+            crate::extra_cmds::equalize_pixels(px, &cover, depth);
         })?;
     } else if kind == "shadowsHighlights" {
         let sh = shadows_highlights_params(p);

@@ -189,6 +189,24 @@ fn edit_filters_excluding_then(
     )
 }
 
+/// Add Filter Mask: the selection becomes the mask and is dropped; without one the mask is white.
+pub(super) fn add_filter_mask(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    super::filter_mask_addable(s, id, smart(doc, id)?).map_err(EngineError::Other)?;
+    let mask = doc.selection.as_ref().map_or_else(LayerMask::reveal_all, mask_from_selection);
+    crate::jobs::edit_job(
+        s,
+        "Add Filter Mask",
+        move |doc, _, ctx| {
+            smart_mut(doc, id)?.filter_mask = Some(mask);
+            doc.selection = None;
+            refresh_filter_edit(doc, id, ctx)
+        },
+        move |()| json!({"layer": id.0}),
+    )
+}
+
 fn refresh_filter_edit(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
     refresh_or_fail_in(doc, id, ctx)?;
     refresh_mockup_consumers(doc, id, ctx)
@@ -202,7 +220,7 @@ fn refresh_mockup_consumers(doc: &mut Document, id: LayerId, ctx: &crate::jobs::
 }
 
 /// A visible filter this build cannot re-render keeps its effect only in cached pixels.
-fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
+pub(super) fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
     let kept = |index: usize, f: &photocraft_doc::SmartFilter| {
         sm.filters_enabled && f.visible && Some(index) != removed && crate::commands::find(&f.command).is_none()
     };
@@ -241,10 +259,22 @@ fn filter_index(cmd: &str, p: &Value, sm: &SmartObject) -> Result<usize> {
 
 pub(super) fn set_filter_visible(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.setVisible";
-    edit_filters(s, p, "Smart Filter Visibility", |sm| {
-        let i = filter_index(CMD, p, sm)?;
-        let f = &mut sm.smart_filters[i];
-        f.visible = p.get("visible").and_then(Value::as_bool).unwrap_or(!f.visible);
+    let sm = super::filter_target(s, p)?;
+    let i = filter_index(CMD, p, sm)?;
+    let f = &sm.smart_filters[i];
+    let visible = p.get("visible").and_then(Value::as_bool).unwrap_or(!f.visible);
+    let verb = if visible { "Enable" } else { "Disable" };
+    let name = match f.command.as_str() {
+        _ if f.params["__mockupSurface"] == true => "Mockup Settings",
+        "image.adjustments.vibrance" => "Color and vibrance",
+        command => crate::commands::find(command).map(|spec| spec.label).unwrap_or_else(|| f.params["name"].as_str().unwrap_or(command)),
+    };
+    let name = name.trim_end_matches('…').trim_end_matches("...");
+    // A PSD filter stored without `Nm  ` is imported with an empty name.
+    let name = if name.trim().is_empty() { "Smart filter" } else { name };
+    let label = format!("{verb} Filter Effect ( {name} )");
+    edit_filters(s, p, &label, |sm| {
+        sm.smart_filters[i].visible = visible;
         Ok(())
     })
 }
