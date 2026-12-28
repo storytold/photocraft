@@ -190,6 +190,7 @@ fn a_hidden_adjustment_layer_of_the_same_kind_refuses_the_press() {
 
     app.ui.tool_options.adjustment_brush_choose_object = false;
     app.run("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
+    crate::adjustment_brush::set_subtract(&mut app, false);
     stroke(&mut app, 30.0);
     assert!(mask_at(&app, 100, 30) > 0.98, "shown again, it paints");
 }
