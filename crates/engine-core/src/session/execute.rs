@@ -449,6 +449,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = smart_blur_depth_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = deinterlace_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -858,6 +861,33 @@ fn makes_selection(params: &Value) -> bool {
     params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
         edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
     })
+}
+
+/// Limit new Smart Blur edits on layer pixels. Masks and alpha channels keep their own targets.
+fn smart_blur_depth_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    use photocraft_color::SampleType;
+    const SMART: &str = "filter.blur.smartBlur";
+    if !matches!(id, SMART | "filter.lastFilter") {
+        return None;
+    }
+    // Last Filter runs as the filter it repeats, so judge the target that filter gets (a shown filter
+    // mask is the target of Smart Blur but not of Last Filter itself).
+    let (filter, run_params) = match crate::filters::repeat_last_filter(s, id, params) {
+        Some((filter, p)) => {
+            let p = channel_cmds::inject_target(s, &filter, p);
+            (filter, p)
+        }
+        None if id == SMART => (id.to_string(), channel_cmds::inject_target(s, id, params.clone())),
+        None => return None,
+    };
+    if filter != SMART || channel_cmds::target_of(&run_params) != channel_cmds::Target::Pixels {
+        return None;
+    }
+    match s.active()?.doc.depth {
+        SampleType::U8 => None,
+        SampleType::U16 => Some("not available in 16-bit documents"),
+        SampleType::F32 => Some("not available in 32-bit documents"),
+    }
 }
 
 /// Last Filter repeats on the current target. Only RGB pixels have the measured depth restriction (#30251).
