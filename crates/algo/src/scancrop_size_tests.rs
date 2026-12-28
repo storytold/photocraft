@@ -272,6 +272,27 @@ fn a_line_at_the_edge_goes_whatever_lies_behind_it() {
     }
 }
 
+/// The search works on a smaller copy. At the right and the bottom its last pixel is narrower on this scan, and the outermost
+/// row of the photo lies in one that is mostly background.
+#[test]
+fn a_line_goes_at_each_edge_of_a_scan_of_any_size() {
+    let (w, h, band) = (1601, 1199, 10);
+    let same = |f: &[FoundPhoto]| f.iter().map(|f| (f.center, f.width, f.height, f.angle)).collect::<Vec<_>>();
+    let deep = band as f64 + 150.0;
+    for (center, across) in [([deep, 600.4], false), ([w as f64 - deep, 600.4], false), ([800.4, deep], true), ([800.4, h as f64 - deep], true)] {
+        let clean = scan(w, h, &[(center, 300.0, 300.0, 0.0, 160.0)]);
+        let mut px = clean.clone();
+        for (i, p) in px.iter_mut().enumerate().filter(|(_, p)| p[0] > 0.93) {
+            let (at, size, place) = if across { (i / w, h, center[1]) } else { (i % w, w, center[0]) };
+            let from_edge = if place > size as f64 / 2.0 { size - 1 - at } else { at };
+            if from_edge < band {
+                *p = [0.1, 0.1, 0.1, 1.0];
+            }
+        }
+        assert_eq!(same(&find(w, h, &px)), same(&find(w, h, &clean)), "{center:?}");
+    }
+}
+
 /// What a photo has at the edge of the scan is no line: the corner of a turned photo that is cut off there, or its frame.
 #[test]
 fn the_corner_or_the_frame_of_a_photo_at_the_edge_is_no_line() {

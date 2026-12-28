@@ -231,7 +231,9 @@ fn edge_lines(
             let line_at = |deep: &usize| rows.clone().filter(|along| photo_at(*along, *deep)).count() * 2 >= rows.len();
             let Some(start) = (0..(most * k).min(depth)).find(line_at) else { continue };
             let end = (start..depth).find(|deep| !line_at(deep)).unwrap_or(depth);
-            let behind = end.div_ceil(k);
+            // The first pixel of the working copy that has nothing of the run. Its pixels are counted from the left and the
+            // top, so the last one can be narrower.
+            let behind = if far { deep_cells - (depth - end) / k } else { end.div_ceil(k) };
             let nothing = |to: usize| !(behind..to.min(deep_cells)).any(|deep| dark_at(cell, deep));
             if end > most * k {
                 long.push(cell);
@@ -271,12 +273,17 @@ fn edge_lines(
             sum.map(|sum| sum / count.max(1.0))
         };
         let apart = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
-        let at_edge = 0..width.min(k);
-        let line = mean(if free.is_empty() { &all } else { &free }, at_edge.clone());
+        let line = mean(if free.is_empty() { &all } else { &free }, 0..width.min(k));
         for reached in long.chunk_by(|a, b| b - a == 1) {
-            let (here, photo) = (mean(reached, at_edge.clone()), mean(reached, zone..(zone + k).min(depth)));
-            if apart(here, line) < apart(here, photo) {
-                reached.iter().flat_map(|cell| cell * k..(cell * k + k).min(length)).for_each(|along| cut[along] = cut[along].max(width));
+            let (Some(first), Some(last)) = (reached.first(), reached.last()) else { continue };
+            let photo = mean(reached, zone..(zone + k).min(depth));
+            // Its outermost row can lie in the next pixel of the working copy, which is mostly background.
+            for (along, cut) in cut.iter_mut().enumerate().take((last + 2) * k).skip(first.saturating_sub(1) * k) {
+                let is_line = |deep: &usize| {
+                    let (x, y) = place(along, *deep, depth);
+                    !is_photo(x, y) || apart(colour(x, y), line) < apart(colour(x, y), photo)
+                };
+                *cut = (*cut).max((0..width).take_while(is_line).count());
             }
         }
         cut
