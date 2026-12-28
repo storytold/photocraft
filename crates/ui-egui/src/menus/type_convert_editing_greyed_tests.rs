@@ -44,6 +44,13 @@ fn both_convert_commands_are_greyed_while_a_type_layer_is_edited_and_enabled_aga
         assert!(is_enabled(&app, id), "{id} stays enabled while editing");
     }
 
+    // Leaving the Type tool does not close the edit by itself (the frame commits it): the session decides, not the tool.
+    app.ui.tool = crate::state::Tool::Move;
+    for id in CONVERT {
+        assert!(!is_enabled(&app, id), "{id} is greyed by the open session, whichever tool is picked");
+    }
+    app.ui.tool = crate::state::Tool::Type;
+
     // Committing or cancelling the edit closes the session; the commands are judged by layer kind
     // again, exactly as before it opened.
     app.ui.text_edit = None;
@@ -79,22 +86,4 @@ fn an_edit_open_in_another_document_greys_nothing_here() {
     app.run("type.create", json!({"text": "World", "size": 24, "x": 10, "y": 60})).unwrap();
     assert_ne!(app.session.active().map(|st| st.doc.id.0), Some(first), "the new document is active");
     assert!(is_enabled(&app, "type.convertToParagraphText"), "no edit in this document: Convert to Paragraph Text is enabled");
-}
-
-/// The rule reads the editing session, not the tool: the caret can be in a type layer while another
-/// document is active, and an edit left open must not grey the commands in a document that has none.
-#[test]
-fn the_greying_follows_the_editing_session_and_not_the_picked_tool() {
-    let (mut app, layer) = app_with_point_type();
-
-    // The Type tool alone, with no session, greys nothing.
-    assert!(is_enabled(&app, "type.convertToParagraphText"), "the Type tool without an editing session greys nothing");
-
-    // A session on another tool still greys them: leaving the Type tool does not close the edit by
-    // itself (the frame commits it), so the state that matters is the session.
-    app.ui.text_edit = Some(editing(layer));
-    app.ui.tool = crate::state::Tool::Move;
-    for id in CONVERT {
-        assert!(!is_enabled(&app, id), "{id} is greyed by the open session, whichever tool is picked");
-    }
 }

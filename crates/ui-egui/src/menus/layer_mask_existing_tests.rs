@@ -91,7 +91,7 @@ fn from_transparency_follows_the_active_layer_of_a_selection() {
         app.run("layer.select", json!({"layer": active.0, "mode": "add"})).unwrap();
         let st = app.session.active().unwrap();
         assert_eq!((st.active_layer, st.selected_layers().len()), (Some(active), 2));
-        assert_eq!(enabled(&app).contains(&"layer.layerMask.fromTransparency"), allowed);
+        assert_eq!(crate::menus::can_run(&app, "layer.layerMask.fromTransparency"), allowed);
     }
 }
 
@@ -103,5 +103,5 @@ fn commands_and_a_mixed_selection_keep_working() {
     let masked = app.session.active().unwrap().active_layer.unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("layer.select", json!({"layer": masked.0, "mode": "add"})).unwrap();
-    assert!(enabled(&app).contains(&"layer.layerMask.revealAll"), "one of the two selected layers has no mask");
+    assert!(crate::menus::can_run(&app, "layer.layerMask.revealAll"), "one of the two selected layers has no mask");
 }

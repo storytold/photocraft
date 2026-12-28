@@ -236,8 +236,8 @@ mod tests {
         assert_eq!(s.active().unwrap().doc.channels[0].surface.pixel(5, 5)[0], 0.0, "the channel is left alone");
     }
 
-    /// Edit › Stroke and the Magic Eraser follow the Channels panel's target but still edit the layer,
-    /// so with an alpha channel targeted Fade fades the layer they changed, not the untouched channel.
+    /// Edit › Stroke still edits the layer with an alpha channel targeted, and so does the Magic Eraser told to edit
+    /// the pixels (without that it is refused, #34062): Fade fades the layer they changed, not the untouched channel.
     #[test]
     fn fade_after_a_routed_command_that_edited_the_layer_fades_the_layer() {
         for depth in [8, 16, 32] {
@@ -253,7 +253,7 @@ mod tests {
                     assert_eq!(px(&s, 10, 15)[0], 0.0, "{depth} {command}: the layer was stroked");
                     (10, 15)
                 } else {
-                    s.execute(command, json!({"x": 5, "y": 5, "antiAlias": false})).unwrap();
+                    s.execute(command, json!({"x": 5, "y": 5, "antiAlias": false, "target": "pixels"})).unwrap();
                     assert_eq!(px(&s, 5, 5)[3], 0.0, "{depth} {command}: the layer was erased");
                     (5, 5)
                 };
