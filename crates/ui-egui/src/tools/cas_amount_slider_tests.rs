@@ -20,13 +20,10 @@ fn bar() -> H {
     begin(&mut app, &ctx).unwrap();
     crate::theme::install_fonts(app.ctx());
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1600.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
-            ui.horizontal(|ui| {
-                if let Some(t) = app.ui.transform.clone() {
-                    fields(app, ui, &t);
-                }
-            });
+            // The real options bar, which wraps the Amount field and decides where Escape goes.
+            crate::panels::options_bar(app, ui);
             crate::dialogs::run(app, ui);
         },
         app,
@@ -35,12 +32,33 @@ fn bar() -> H {
     h
 }
 
+/// The whole app with a Content-Aware Scale box open: the options bar, the canvas and the window keys, so Escape goes
+/// where it goes in the app.
+fn app_with_box() -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+    app.sync_views();
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        app
+    });
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_some(), "the Content-Aware Scale box is open");
+    h
+}
+
 fn amount(h: &H) -> f32 {
     h.state().ui.transform.as_ref().and_then(|t| t.content_aware.as_ref()).map(|o| o.amount).expect("Content-Aware Scale options")
 }
 
 fn open_slider(h: &mut H) {
-    h.get_by_role_and_label(Role::Button, "Slider").click();
+    // The options bar's arrow is the topmost one; the whole app also has the Layers panel's.
+    h.query_all_by_role_and_label(Role::Button, "Slider").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).expect("the Amount arrow").click();
     h.run_steps(4);
 }
 
@@ -69,7 +87,7 @@ fn the_slider_sets_the_amount_by_keyboard() {
     assert_eq!(amount(&h), 0.0, "Home goes to 0 %");
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(3);
-    assert!(amount(&h) > 0.0 && amount(&h) <= 100.0, "an arrow key steps inside 0-100, got {}", amount(&h));
+    assert_eq!(amount(&h), 1.0, "an arrow key steps one percent");
     h.key_press(egui::Key::End);
     h.run_steps(3);
     assert_eq!(amount(&h), 100.0, "End goes to 100 %");
@@ -77,12 +95,17 @@ fn the_slider_sets_the_amount_by_keyboard() {
 
 #[test]
 fn escape_closes_the_slider_and_keeps_the_session() {
-    let mut h = bar();
+    let mut h = app_with_box();
+    // The app has sliders of its own (the panels'); the popup's is the one that opens.
+    let before: Vec<_> = h.query_all_by_role(Role::Slider).map(|n| n.accesskit_node().id()).collect();
     open_slider(&mut h);
-    slider(&h).focus();
+    h.query_all_by_role(Role::Slider).find(|n| !before.contains(&n.accesskit_node().id())).expect("the open slider").focus();
     h.run_steps(2);
     h.key_press(egui::Key::Escape);
     h.run_steps(4);
-    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0);
-    assert!(h.state().ui.transform.is_some());
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), before.len(), "the first Escape closes the slider");
+    assert!(h.state().ui.transform.is_some(), "the first Escape keeps the session");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_none(), "the second Escape cancels the session");
 }
