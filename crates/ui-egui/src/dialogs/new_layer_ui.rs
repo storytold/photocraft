@@ -20,7 +20,9 @@ use crate::dialogs::params;
 
 /// The command the dialog stands for; it is also the dialog's key.
 pub const COMMAND: &str = "layer.new.layer";
-const PATTERN_LAYER: &str = photocraft_engine::pattern_fill_cmds::CREATE;
+/// The key of the menu's Pattern Fill properties form. It is not the command's id: the generic step editor of Record
+/// Again and paused playback keys its dialog by that id and must reach its own family.
+const PATTERN_LAYER: &str = "patternFillLayerProperties";
 
 /// Whether the hosted dialog with `key` is this one.
 pub(crate) fn owns(key: &str) -> bool {
