@@ -95,6 +95,7 @@ pub(crate) use steps_content_aware::caf_remembered;
 pub use steps_content_aware::{CAF_CUSTOM_AREA_NOT_REMEMBERED, CAF_WORKSPACE_PREFS};
 #[cfg(test)]
 use steps_doc::crop_from;
+pub use steps_doc::{bitmap_seed_unsupported, paste_keeps_position};
 /// The key an imported Flame step keeps its recorded descriptor under: the settings editor hides it (`__`) and its
 /// answer must keep it, or the edited step could no longer be saved back as the recorded event (#30317).
 pub use steps_flame::SOURCE as FLAME_SOURCE;
@@ -239,6 +240,9 @@ mod measurement_tests;
 
 #[cfg(test)]
 mod selection_tests;
+
+#[cfg(test)]
+mod select_mask_output_tests;
 
 #[cfg(test)]
 mod render_tests;

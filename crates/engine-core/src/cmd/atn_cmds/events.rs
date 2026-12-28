@@ -178,6 +178,8 @@ fn levels_event_from(d: &Descriptor) -> Mapped {
 
 fn levels_event_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
+        // `Auto` is the per-channel stretch; an action file has no known key for another algorithm (#28043).
+        "image.autoTone" if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel") => return None,
         // The flags have no field for a mask or channel: played back, such a step would edit the layer (#30420).
         "image.autoTone" | "image.autoContrast" if !pixel_target(p) => return None,
         "image.autoTone" => desc("null").with("Auto", D::Boolean(true)),
@@ -632,7 +634,7 @@ pub(super) const EVENTS: &[Event] = &[
         to: |_, p| keys_to(p, ZIGZAG, &[("amount", json!(10)), ("ridges", json!(5)), ("style", json!("pondRipples"))], &[]),
     },
     ev!("Rple", "ripple", "Ripple", "filter.distort.ripple", &[F("Amnt", "amount", Kind::ExactLong), F("RplS", "size", Kind::Enum("RplS", RIPPLE_SIZE))]),
-    ev!("Crst", "crystallize", "Crystallize", "filter.pixelate.crystallize", &[F("ClSz", "cellSize", Kind::ExactLong)]),
+    ev!("Crst", "crystallize", "Crystallize", "filter.pixelate.crystallize", &[F("ClSz", "cellSize", Kind::Long)]),
     ev!("Dfs ", "diffuse", "Diffuse", "filter.stylize.diffuse", &[F("Md  ", "mode", Kind::Enum("DfsM", DIFFUSE_MODE)), F("FlRs", "seed", Kind::Long)]),
     Event { code: "GEfc", name: "filterGallery", label: "Filter Gallery", ids: GALLERY_IDS, from: gallery_from, to: gallery_to },
     // What Photoshop needs in a written step (process version, the full settings set) is
@@ -1230,7 +1232,7 @@ pub(super) const EVENTS: &[Event] = &[
     },
     ev!("copy", "copyEvent", "Copy", "edit.copy", &[]),
     ev!("CpyM", "copyMerged", "Copy Merged", "edit.copyMerged", &[]),
-    ev!("cut ", "cut", "Cut", "edit.cut", &[]),
+    ev!("cut ", "cut", "Cut", "edit.cut", &[], unless | p | jbool(p, "wholeLayer") == Some(true)),
     Event { code: "past", name: "paste", label: "Paste", ids: &["edit.paste", "edit.pasteSpecial.pasteInPlace"], from: paste_from, to: paste_to },
     Event {
         code: "Prge",
