@@ -226,6 +226,24 @@ pub(crate) fn undo_history_removal(s: &mut Session) {
     }
 }
 
+/// Drops the boundaries kept for Undo of a History panel deletion ([`reconcile_history_removal`]) whose document no
+/// longer holds that deletion: Edit › Purge › Undo, or another change to the list, forgot it, so Undo can't use them.
+pub(crate) fn forget_released_deletions(s: &mut Session) {
+    let Some(group) = &s.action_history else { return };
+    if group.deleted.is_empty() {
+        return;
+    }
+    let held: Vec<DocId> = s
+        .docs
+        .iter()
+        .filter(|st| matches!(st.history.deleted().map(|d| &d.rows), Some(photocraft_ops::DeletedRows::States { .. })))
+        .map(|st| st.doc.id)
+        .collect();
+    if let Some(group) = &mut s.action_history {
+        group.deleted.retain(|before| held.contains(&before.id));
+    }
+}
+
 /// Fold ordinary edits while retaining real Clear History and irreversible purge boundaries.
 fn consolidate(s: &mut Session, group: &ActionHistory) {
     for before in &group.before {
@@ -348,10 +366,12 @@ struct HistoryBinding {
     source: Option<usize>,
     source_snapshot: Option<u64>,
     cleared: bool,
+    /// The History panel deletion the next Undo takes back: its label and the deleted state's or snapshot's id.
+    deleted: Option<(&'static str, u64)>,
 }
 
 impl HistoryBinding {
-    /// Rows and source identity detect history changes that leave document pixels untouched.
+    /// Rows, source identity and the held deletion detect history changes that leave document pixels untouched.
     fn of(history: &History) -> Self {
         let labels = history.entries().into_iter().chain(history.redo_labels().map(str::to_string));
         Self {
@@ -360,6 +380,13 @@ impl HistoryBinding {
             source: history.brush_source(),
             source_snapshot: history.brush_source_snapshot(),
             cleared: history.is_cleared(),
+            deleted: history.deleted().map(|deleted| {
+                let id = match &deleted.rows {
+                    photocraft_ops::DeletedRows::States { state, .. } => *state,
+                    photocraft_ops::DeletedRows::Snapshot { id, .. } => *id,
+                };
+                (deleted.label, id)
+            }),
         }
     }
 }
@@ -670,5 +697,44 @@ mod tests {
             assert_eq!(s.active().unwrap().history.entries(), rows);
             finish_document_history(&mut s);
         }
+    }
+
+    /// New and three New Layers, with Create Single History State on and an action scope open.
+    fn scope_with_states() -> Session {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width":4,"height":4})).unwrap();
+        for k in 1..=3 {
+            s.execute("layer.new.layer", json!({"name": format!("L{k}")})).unwrap();
+        }
+        s.execute("actions.setHistory", json!({"singleState":true})).unwrap();
+        begin_document_history(&mut s, "Spell");
+        s
+    }
+
+    /// Review of #34317: Purge › Undo during an action forgets the held deletion of the action's start state, and the
+    /// action lets go of the boundary it kept for Undo of that deletion too.
+    #[test]
+    fn purge_undo_releases_the_actions_copy_of_a_held_deletion() {
+        let mut s = scope_with_states();
+        s.execute("history.deleteState", json!({})).unwrap();
+        assert_eq!(s.action_history.as_ref().unwrap().deleted.len(), 1, "the action keeps its boundary for Undo");
+        s.execute("edit.purge.undo", json!({})).unwrap();
+        assert!(!s.active().unwrap().history.is_deleted());
+        assert!(s.action_history.as_ref().unwrap().deleted.is_empty(), "nothing left for Undo to put back");
+        finish_document_history(&mut s);
+    }
+
+    /// Review of #34317: a paused action that deleted a state does not resume once another deletion (a snapshot)
+    /// replaced the one its Undo would take back.
+    #[test]
+    fn a_paused_action_does_not_resume_after_another_deletion() {
+        let mut s = scope_with_states();
+        s.execute("history.deleteState", json!({})).unwrap();
+        let continuation = ActionHistoryContinuation::capture(&mut s);
+        assert!(continuation.is_current(&s));
+        let snapshot = s.active().unwrap().snapshots()[0].id;
+        s.execute("history.deleteSnapshot", json!({"snapshot": snapshot})).unwrap();
+        assert!(!continuation.is_current(&s), "the held deletion is another one now");
+        assert!(continuation.resume(&mut s).is_err());
     }
 }
