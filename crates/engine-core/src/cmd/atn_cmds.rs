@@ -94,6 +94,7 @@ pub(crate) use steps_content_aware::caf_remembered;
 pub use steps_content_aware::{CAF_CUSTOM_AREA_NOT_REMEMBERED, CAF_WORKSPACE_PREFS};
 #[cfg(test)]
 use steps_doc::crop_from;
+pub use steps_doc::{bitmap_seed_unsupported, paste_keeps_position};
 pub(crate) use steps_gallery::RECORDED_EVENT;
 #[cfg(test)]
 use steps_image::{apply_image_from, transform_to};
@@ -210,6 +211,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod hsb_hsl_empty_step_tests;
+
+#[cfg(test)]
 mod caf_action_values_tests;
 
 #[cfg(test)]
@@ -235,6 +239,9 @@ mod measurement_tests;
 
 #[cfg(test)]
 mod selection_tests;
+
+#[cfg(test)]
+mod select_mask_output_tests;
 
 #[cfg(test)]
 mod render_tests;
