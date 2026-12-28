@@ -1142,6 +1142,10 @@ mod radial_blur_spin_centre_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
+mod ripple_percent_sign_tests;
+#[cfg(test)]
+mod ripple_range_alert_tests;
+#[cfg(test)]
 mod shape_blur_dialog_ok_tests;
 #[cfg(test)]
 mod shape_blur_reset_tests;
@@ -1536,6 +1540,8 @@ mod content_credentials_save_tests;
 mod psd_open_tests;
 #[cfg(test)]
 mod save_identity_tests;
+#[cfg(test)]
+mod save_selection_channel_order_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;
@@ -1791,6 +1797,9 @@ mod clone_source_angle_range_tests;
 mod view_sync_tests;
 
 #[cfg(test)]
+mod wave_min_max_tests;
+
+#[cfg(test)]
 mod stamp_tests;
 
 #[cfg(test)]
@@ -1912,6 +1921,8 @@ mod selection_move_step_tests;
 mod vertical_type_icon_tests;
 #[cfg(test)]
 mod view_guides_submenu_tests;
+#[cfg(test)]
+mod wave_slider_whole_tests;
 
 #[cfg(test)]
 mod home_screen_way_back_tests;

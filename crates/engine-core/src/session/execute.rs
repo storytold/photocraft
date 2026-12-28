@@ -141,6 +141,9 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        if let Some(why) = crate::video_cmds::paint_refusal(self, id, params) {
+            return Err(EngineError::Other(why.into()));
+        }
         // Tree on a smart object likewise, so a refused call leaves a floating selection floating (#32299).
         if id == "filter.render.tree" {
             crate::render_cmds::smart_object_refusal(self, &run_params)?;
@@ -460,11 +463,10 @@ impl Session {
             return crate::active_layer_of(self).map(|_| ());
         }
         // Align To = Canvas (#10337 / PR #10358): an explicit `to: "canvas"` aligns one layer to the
-        // canvas, so it needs only a document and one selected layer; the menu (no `to`) keeps the
-        // two-layer rule.
+        // canvas, so it needs only a document and one selected layer that is not position-locked; the
+        // menu (no `to`) keeps the two-layer rule.
         if spec.id.starts_with("layer.align.") && params.get("to").and_then(Value::as_str) == Some("canvas") {
-            let d = self.active().ok_or_else(|| "no document open".to_string())?;
-            return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
+            return crate::layer_multi_cmds::can_align_to_canvas(self);
         }
         // A repeat uses the current target too. Keep grayscale targets and rendering
         // of previously stored smart filters independent of the RGB restriction (#30194).
@@ -493,6 +495,9 @@ impl Session {
         }
         if sharpen_edges_refused(self, spec.id, params) || reduce_noise_refused(self, spec.id, params) {
             return Err("not available in 32-bit documents".into());
+        }
+        if let Some(why) = wind_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
         }
         if let Some(why) = commands::fill_several_layers_refusal(self, spec.id, params) {
             return Err(why.into());
@@ -1060,6 +1065,31 @@ fn solarize_lab_refusal(s: &Session, id: &str, params: &Value) -> Option<&'stati
     let repeats = || crate::filters::last_filter(s).is_some_and(|(last, _)| last == SOLARIZE);
     let pixels = || channel_cmds::target_of(&channel_cmds::inject_target(s, SOLARIZE, params.clone())) == channel_cmds::Target::Pixels;
     (lab && (id == SOLARIZE || (id == "filter.lastFilter" && repeats())) && pixels()).then_some("not available in Lab mode")
+}
+
+/// Wind is not available in 16-bit or 32-bit RGB documents (#32466; Indexed Color and Bitmap are
+/// refused above). A targeted layer mask, smart filter mask, alpha channel or Quick Mask is not
+/// measured in the reference application and keeps its previous behaviour.
+fn wind_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    const WIND: &str = "filter.stylize.wind";
+    let is_wind = id == WIND || (id == "filter.lastFilter" && crate::filters::last_filter(s).is_some_and(|(last, _)| last == WIND));
+    if !is_wind {
+        return None;
+    }
+    // Last Filter runs as Wind, which takes a shown smart filter mask although Last Filter's own
+    // target does not: judge the target the run takes.
+    if channel_cmds::gray_target(&channel_cmds::inject_target(s, WIND, params.clone())).is_some() {
+        return None;
+    }
+    let doc = &s.active()?.doc;
+    if doc.mode != photocraft_color::ColorMode::Rgb {
+        return None;
+    }
+    match doc.depth {
+        photocraft_color::SampleType::U16 => Some("not available in 16-bit RGB documents"),
+        photocraft_color::SampleType::F32 => Some("not available in 32-bit RGB documents"),
+        photocraft_color::SampleType::U8 => None,
+    }
 }
 
 #[cfg(test)]

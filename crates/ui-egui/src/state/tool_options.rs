@@ -799,6 +799,10 @@ pub struct ToolOptions {
     pub move_target: String,
     #[serde(default)]
     pub move_show_transform: bool,
+    /// Move tool and Properties › Align To: Canvas aligns the selected layers to the canvas;
+    /// off (Selection) to their own bounds, or an active selection's (#10337).
+    #[serde(default)]
+    pub move_align_to_canvas: bool,
     /// Content-Aware Scale: Amount, the Protect channel (by name) and Protect Skin Tones, as the last session left
     /// them, also after Cancel (#30921). The W/H link is not one of them: it is on at every start.
     pub content_aware_amount: f32,
@@ -1309,6 +1313,7 @@ impl Default for ToolOptions {
             move_auto_select: true,
             move_target: default_move_target(),
             move_show_transform: false,
+            move_align_to_canvas: false,
             content_aware_amount: 100.0,
             content_aware_protect: None,
             content_aware_skin_tones: false,

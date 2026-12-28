@@ -219,7 +219,9 @@ fn range_unit(command: &str, p: Param) -> Param {
         p.unit(UnitKind::Pixels)
     } else if p.key == "angle" {
         p.unit(UnitKind::Degrees)
-    } else if (p.key == "amount" && max <= 500.0) || (command == "filter.sharpen.smartSharpen" && p.key == "reduceNoise") {
+    } else if (p.key == "amount" && (max <= 500.0 || command == "filter.distort.ripple"))
+        || (command == "filter.sharpen.smartSharpen" && p.key == "reduceNoise")
+    {
         p.unit(UnitKind::Percent)
     } else {
         p
@@ -703,6 +705,26 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    fn wave_limit_row(command: &str, p: Param) -> Param {
+        if command != "filter.distort.wave" {
+            return p;
+        }
+        // Only an edit moves the opposite endpoint. Preserve equal values and stored reversed pairs.
+        fn follow(fields: &mut DialogFields, edited: &str, other: &str, step: f64) {
+            if let (Some(value), Some(limit)) = (fields.number(edited), fields.number(other))
+                && (value - limit) * step > 0.0
+            {
+                fields.set(other, FieldValue::Number((value + step).clamp(1.0, 999.0)));
+            }
+        }
+        match p.key.as_str() {
+            "wavelengthMin" => p.on_change(|f| follow(f, "wavelengthMin", "wavelengthMax", 1.0)),
+            "wavelengthMax" => p.on_change(|f| follow(f, "wavelengthMax", "wavelengthMin", -1.0)),
+            "amplitudeMin" => p.on_change(|f| follow(f, "amplitudeMin", "amplitudeMax", 1.0)),
+            "amplitudeMax" => p.on_change(|f| follow(f, "amplitudeMax", "amplitudeMin", -1.0)),
+            _ => p,
+        }
+    }
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
@@ -792,6 +814,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return scale_effects_row(p);
             }
             p = range_unit(command, p);
+            p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
             filter_slider_scale(command, &mut p);
             color_halftone_angle_range(command, &mut p);
@@ -840,6 +863,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = p.decimals(0);
             }
             p = radial_blur_amount_row(command, p);
+            p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
@@ -1459,6 +1483,7 @@ fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)
         "filter.blur.boxBlur" => &[("radius", [1.0, 2000.0], Some(Asks::Integer))],
         "filter.blur.motionBlur" => &[("angle", [-180.0, 180.0], Some(Asks::Integer)), ("distance", [1.0, 2000.0], Some(Asks::Integer))],
         "filter.distort.pinch" => &[("amount", [-100.0, 100.0], Some(Asks::Value))],
+        "filter.distort.ripple" => &[("amount", [-999.0, 999.0], Some(Asks::Value))],
         "filter.distort.twirl" => &[("angle", [-999.0, 999.0], Some(Asks::Value))],
         "filter.render.fibers" => &[("variance", [1.0, 64.0], Some(Asks::Value)), ("strength", [1.0, 64.0], Some(Asks::Value))],
         "filter.render.lensFlare" => &[("brightness", [10.0, 300.0], Some(Asks::Value)), ("centerX", [0.0, 1.0], None), ("centerY", [0.0, 1.0], None)],
@@ -2333,6 +2358,12 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
     crate::dialogs::params::open_param_unsaved(app, command, opening, target, build)
 }
 
+const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
+
+fn wave_slider_row(command: &str, p: Param) -> Param {
+    if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) { p.decimals(0) } else { p }
+}
+
 /// Crystallize's cell size is a whole number (#27711).
 fn crystallize_size_row(command: &str, p: Param) -> Param {
     if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0) } else { p }
@@ -2460,6 +2491,14 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("depthChannel".into(), json!(index));
     }
     apply_whole_radial_blur_amount(command, fields, &mut map);
+    // Older Wave dialogs could remember fractions that the field now shows as a whole number.
+    if command == "filter.distort.wave" {
+        for key in WAVE_SLIDERS {
+            if let Some(value) = fields.number(key) {
+                map.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
+    }
     apply_whole_crystallize_size(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")

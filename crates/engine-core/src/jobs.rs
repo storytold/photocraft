@@ -2185,6 +2185,20 @@ impl Session {
         if let Some(gate) = self.authorize {
             gate(id, &params)?;
         }
+        let mut params = params;
+        // Color Halftone fills the values a call leaves out from the session's last run, for the run and its journal
+        // entry, so the next call reads them there too (#27341). A played action step keeps today's defaults for the
+        // values it leaves out: #27341 changes the scripted run, not actions saved before it.
+        // A droplet runs a saved action's steps too, raising `batch_depth` rather than `playing` (autocraft-bot on #27741).
+        if id == crate::filters::COLOR_HALFTONE && self.recording.playing == 0 && self.recording.batch_depth == 0 {
+            let asked = params.clone();
+            crate::filters::supply_last_halftone_values(self.slot_or_default::<crate::filters::LastHalftoneValues>(), &mut params);
+            // The gate judged the request as asked; it judges the values that will run as well, also before any side
+            // effect: a refusal leaves a floating selection floating.
+            if let Some(gate) = self.authorize.filter(|_| params != asked) {
+                gate(id, &params)?;
+            }
+        }
         // Whether this request runs under automation's gate: its step, journaled now or when its
         // job is applied, marks the recording that owns it as automation's.
         let automation = self.authorize.is_some();
@@ -2230,7 +2244,6 @@ impl Session {
                 return Ok(Started::Done(v));
             }
         }
-        let mut params = params;
         if id == "image.adjustments.gradientMap" || id == "layer.newAdjustmentLayer.gradientMap" {
             // Capture once for both execution and its journal entry, including jobs that finish later.
             use crate::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
@@ -2599,6 +2612,11 @@ impl Session {
                 }
             }
         }));
+        // Color Halftone's last values are those of the last run that succeeded, wherever it ran: a step of a played
+        // action leaves no entry in the journal, but still is the run the next scripted call repeats.
+        if id == crate::filters::COLOR_HALFTONE {
+            crate::filters::remember_halftone_values(self, &params);
+        }
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }

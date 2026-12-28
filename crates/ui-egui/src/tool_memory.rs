@@ -25,6 +25,7 @@ use craft::draw::ui::{LINE_WEIGHT_RANGE, RADIUS_RANGE};
 use craft::imaging::ui::select::MagneticSettings;
 use craft::ui::bars::ConstraintFields;
 use photocraft_engine::BrushSettings;
+use photocraft_engine::type_cmds::{TYPE_SIZE_MAX_PT, TYPE_SIZE_MIN_PT};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -1074,7 +1075,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     }
     drop_default_edges(o);
     fit(&mut o.fill_opacity, 1.0, 100.0, d.fill_opacity);
-    fit(&mut o.type_size, 0.1, 1296.0, d.type_size);
+    fit(&mut o.type_size, TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32, d.type_size);
     fit(&mut o.pattern_stamp_scale, 1.0, 1000.0, d.pattern_stamp_scale);
     fit(&mut o.pattern_stamp_angle, -180.0, 180.0, d.pattern_stamp_angle);
     fit(&mut o.patch_structure, 1.0, 7.0, d.patch_structure);
@@ -1343,6 +1344,30 @@ mod tests {
             restore(&mut app);
             assert_eq!(app.ui.tool_options.spot_mode, expected);
             assert_eq!(app.ui.tool_options.spot_type, "proximityMatch", "restoring the mode leaves other settings intact");
+        }
+    }
+
+    /// The smallest and largest type size the engine takes are still the size for new type after a restart (#34700); a
+    /// damaged file's size comes back as one it takes.
+    #[test]
+    fn a_remembered_type_size_comes_back_as_chosen() {
+        use photocraft_engine::type_cmds::type_size_in_range;
+        for size in [TYPE_SIZE_MIN_PT as f32, 0.05, 30.0, TYPE_SIZE_MAX_PT as f32] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.ui.tool_options.type_size = size;
+            let ctx = app.ctx().clone();
+            persist(&mut app, &ctx);
+            let saved = app.session.prefs().tool_options.clone();
+
+            let mut restored = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            restored.session.prefs.edit(|p| p.tool_options = saved);
+            restore(&mut restored);
+            assert_eq!(restored.ui.tool_options.type_size, size);
+        }
+        for damaged in [-3.0, 0.0, 1e30, f32::NAN] {
+            let mut o = ToolOptions { type_size: damaged, ..ToolOptions::default() };
+            sanitize(&mut o);
+            assert!(type_size_in_range(f64::from(o.type_size)), "{damaged} restored as {}", o.type_size);
         }
     }
 

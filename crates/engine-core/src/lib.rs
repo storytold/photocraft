@@ -616,6 +616,8 @@ mod add_noise_script_amount_tests;
 #[cfg(test)]
 mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
+mod color_halftone_last_values_tests;
+#[cfg(test)]
 mod color_halftone_script_radius_tests;
 #[cfg(test)]
 mod crystallize_seed_tests;
@@ -629,6 +631,8 @@ mod guide_color_at_creation_tests;
 mod maximum_radius_clamp_tests;
 #[cfg(test)]
 mod smart_blur_bit_depth_tests;
+#[cfg(test)]
+mod unsharp_mask_script_values_tests;
 
 #[cfg(test)]
 mod smart_blur_quality_default_tests;
@@ -651,3 +655,6 @@ mod vector_mask_load_empty_tests;
 
 #[cfg(test)]
 mod median_lock_transparency_tests;
+
+#[cfg(test)]
+mod wind_modes_tests;
