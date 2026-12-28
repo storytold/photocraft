@@ -472,6 +472,41 @@ fn is_lock_layers_dialog(command: &CommandRef) -> bool {
     crate::layers_panel_ui::LayersMenuCommand::from_ref(command) == Some(crate::layers_panel_ui::LayersMenuCommand::LockLayersDialog)
 }
 
+fn last_key_press_id() -> egui::Id {
+    egui::Id::unique("photocraft.last-key-press")
+}
+
+/// Notes the last key press of every window, as the key it typed and the key at its position on a US keyboard (egui's
+/// `physical_key`, none when the platform reports none), for [`slash_from_another_key`]. The runtime's fired command
+/// carries neither. It must be added ahead of the runtime's plugin (`app::framework::install`), whose input hook routes
+/// the keys.
+pub(crate) struct NoteKeyPress;
+
+impl egui::Plugin for NoteKeyPress {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.note_key_press"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let last = input.events.iter().rev().find_map(|event| match event {
+            egui::Event::Key { key, physical_key, pressed: true, .. } => Some((*key, *physical_key)),
+            _ => None,
+        });
+        if let Some(last) = last {
+            ctx.data_mut(|d| d.insert_temp(last_key_press_id(), last));
+        }
+    }
+}
+
+/// Whether the last key press typed `/` with a key that is not where `/` is on a US keyboard: on a layout that types it
+/// with Shift (German: Shift+7) the main-keyboard Ctrl+/ also holds Shift, so it is the chord Ctrl+Shift+/ of the Lock
+/// Layers dialog, and Ctrl+/ must keep its own command (#28590). Without a physical key (none reported) it is the
+/// chord pressed as it reads.
+fn slash_from_another_key(ctx: &egui::Context) -> bool {
+    let last = ctx.data(|d| d.get_temp::<(egui::Key, Option<egui::Key>)>(last_key_press_id()));
+    last.is_some_and(|(typed, physical)| typed == egui::Key::Slash && physical.is_some_and(|at| !matches!(at, egui::Key::Slash | egui::Key::Questionmark)))
+}
+
 /// Whether the user gave the Lock Layers dialog's key to another command. The catalog rows depend on it: the dialog's
 /// row has the key as its default only while this is false.
 pub(crate) fn lock_layers_key_taken(app: &PhotocraftApp) -> bool {
@@ -1497,6 +1532,13 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     // other states the panel's own row does not (#28590).
     if f.source == FireSource::Key && is_lock_layers_dialog(&f.command) {
         let item = CommandRef::new(crate::layers_panel_ui::LOCK_LAYERS);
+        // A Ctrl+/ pressed on a layout that types / with Shift is Ctrl+/, whose command is the menu item's.
+        if slash_from_another_key(ctx) {
+            let mut slash = f.clone();
+            slash.command = item;
+            run_pressed(app, ctx, &slash);
+            return;
+        }
         if !crate::menus::can_run(app, &item.id) {
             dispatch_as(app, ctx, &item, false);
             return;

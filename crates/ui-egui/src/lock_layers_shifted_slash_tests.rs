@@ -1,5 +1,6 @@
-//! Ctrl+Shift+/ opens the Lock Layers dialog outside a type edit, while Ctrl+/ still locks at once (#28590). During a
-//! type edit the key is Strikethrough: `input_tests::type_tool_format_keys_toggle_character_styles`.
+//! Ctrl+Shift+/ opens the Lock Layers dialog outside a type edit, while Ctrl+/ still locks at once (#28590), also on a
+//! layout that types / with Shift, where Ctrl+/ holds Shift too. During a type edit the key is Strikethrough:
+//! `input_tests::type_tool_format_keys_toggle_character_styles`.
 
 use egui::{Key, Modifiers};
 use serde_json::json;
@@ -75,4 +76,37 @@ fn the_dialog_follows_the_key_being_given_to_another_command_and_freed() {
     app.run("edit.keyboardShortcuts", json!({"set": {"image.duplicate": null}})).unwrap();
     let freed = opened(&mut app);
     assert!(freed.iter().any(|key| crate::layers_panel_ui::owns(key)), "the key opens the Lock Layers dialog again: {freed:?}");
+}
+
+/// A press and release of `typed` at the physical key `physical`, with Ctrl+Shift held, through full app frames.
+fn shifted_press(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, typed: Key, physical: Key) {
+    h.event(egui::Event::ModifiersChanged(SHIFTED));
+    for pressed in [true, false] {
+        h.event(egui::Event::Key { key: typed, physical_key: Some(physical), pressed, repeat: false, modifiers: SHIFTED });
+    }
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+}
+
+/// On a layout that types / with Shift (German: Shift+7) the main keyboard's Ctrl+/ arrives with Shift held, at the
+/// physical key of 7. It toggles Lock All as Ctrl+/ does, and opens no dialog; the key where / is on a US keyboard still
+/// opens the dialog.
+#[test]
+fn slash_typed_with_shift_on_another_key_keeps_ctrl_slash_behaviour() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    crate::canvas::testing::not_a_mac(app.ctx());
+    app.run("file.new", json!({"width": 20, "height": 10})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let mut h = crate::shortcut_dispatch::tests::app_harness(app);
+    assert!(!locks(h.state()).all);
+
+    shifted_press(&mut h, Key::Slash, Key::Num7);
+    assert!(!h.state().dialog_open(), "Ctrl+/ on the main keyboard opens no dialog");
+    assert!(locks(h.state()).all, "Ctrl+/ toggles Lock All");
+    shifted_press(&mut h, Key::Slash, Key::Num7);
+    assert!(!locks(h.state()).all, "and toggles it back");
+
+    shifted_press(&mut h, Key::Questionmark, Key::Slash);
+    assert!(h.state().dialog_open(), "Ctrl+Shift+/ at the key of / opens the dialog");
+    assert!(!locks(h.state()).all, "nothing is locked until OK");
 }

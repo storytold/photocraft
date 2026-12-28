@@ -111,6 +111,7 @@ pub(crate) fn install(
     // Ahead of the runtime, to read each pass's input before it appends injected steps.
     ctx.add_plugin(crate::canvas::tools::PersonPress);
     ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
+    ctx.add_plugin(crate::shortcut_dispatch::NoteKeyPress);
     ctx.add_plugin(crate::shortcuts::WakeMainWindow);
     ctx.add_plugin(crate::panels::preset_browser::TabAfterClick);
     match embed::install(ctx, spec, fonts) {
