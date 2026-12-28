@@ -315,6 +315,27 @@ fn modified_commands_other_tools_and_unmeasured_modes_keep_the_options_rule() {
     assert_eq!(count(&app), layers + 1, "Star does not inherit the Custom Shape press override");
 }
 
+/// #33423: in Path mode ⇧ and ⌥ at the press choose the Work Path component's operation.
+#[test]
+fn path_mode_presses_choose_the_work_path_operation() {
+    let mut app = app();
+    app.ui.tool_options.shape_mode = super::super::VectorMode::Path;
+    let both = Modifiers { shift: true, alt: true, ..Modifiers::NONE };
+    // The first component combines whatever the press asks for; the modifiers held later do not count.
+    for (press, live) in [
+        (Modifiers::ALT, Modifiers::ALT),
+        (Modifiers::ALT, Modifiers::NONE),
+        (Modifiers::SHIFT, Modifiers::ALT),
+        (Modifiers::NONE, Modifiers::SHIFT),
+        (both, both),
+    ] {
+        drag(&mut app, [450.0, 250.0], [550.0, 350.0], press, live);
+    }
+    let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
+    let ops: Vec<PathOp> = path.subpaths.iter().map(|sp| sp.op).collect();
+    assert_eq!(ops, [PathOp::Combine, PathOp::Subtract, PathOp::Combine, PathOp::Exclude, PathOp::Exclude]);
+}
+
 #[test]
 fn joining_the_shape_just_placed_clears_its_previous_placement_box() {
     for (press, op) in [

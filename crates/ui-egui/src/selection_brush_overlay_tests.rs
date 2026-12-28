@@ -13,7 +13,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::canvas::document_display::selection_look;
+use crate::canvas::document_display::{CanvasHost, selection_look};
 use crate::selection_brush_preview::SelectionTint;
 use crate::state::{SelectionOverlayColor, Tool};
 
@@ -110,13 +110,13 @@ fn the_tint_matches_the_measured_screen_colours() {
 fn the_tint_replaces_the_ants_only_while_the_selection_brush_is_active() {
     let mut app = app();
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 150})).unwrap();
-    assert_eq!(selection_look(&app, 0, None), (None, true), "the Selection Brush tints a selection made by another tool, without ants");
+    assert_eq!(selection_look(&app, CanvasHost::main(0)), (None, true), "the Selection Brush tints a selection made by another tool, without ants");
     app.ui.tool = Tool::RectMarquee;
-    assert_eq!(selection_look(&app, 0, None), (Some((0, 0)), false), "another tool shows the ants of the same selection");
+    assert_eq!(selection_look(&app, CanvasHost::main(0)), (Some((0, 0)), false), "another tool shows the ants of the same selection");
     app.ui.tool = Tool::SelectionBrush;
-    assert_eq!(selection_look(&app, 0, None), (None, true), "picking the Selection Brush again tints it");
+    assert_eq!(selection_look(&app, CanvasHost::main(0)), (None, true), "picking the Selection Brush again tints it");
     app.ui.view.show.selection_edges = false;
-    assert_eq!(selection_look(&app, 0, None), (None, false), "with Selection Edges off nothing shows, as before");
+    assert_eq!(selection_look(&app, CanvasHost::main(0)), (None, false), "with Selection Edges off nothing shows, as before");
 }
 
 #[test]
