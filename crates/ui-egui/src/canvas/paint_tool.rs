@@ -496,7 +496,7 @@ fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
             } else {
                 o.bucket_blend_mode.label()
             };
-            let params = json!({
+            let mut params = json!({
                 "x": at[0].floor(),
                 "y": at[1].floor(),
                 "tolerance": o.bucket_tolerance,
@@ -508,6 +508,11 @@ fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
                 "mode": mode,
                 "target": paint_target(app),
             });
+            if o.bucket_fill_pattern
+                && let Some(pattern) = crate::panels::options_bar::fill::bucket_pattern(app)
+            {
+                params["pattern"] = json!(pattern.id);
+            }
             match app.run("paint.bucket", params) {
                 // A Bitmap document answers with the reference's alert (#12536), once however many clicks arrive
                 // while it is open; no status-bar error as well.

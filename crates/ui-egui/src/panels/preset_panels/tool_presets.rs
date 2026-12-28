@@ -12,15 +12,16 @@ use crate::state::Tool;
 /// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
 /// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494),
 /// and so does Path Selection's Constrain Path Dragging (#13279). The internal stroke-group memory
-/// belongs to preferences, not to any one tool's preset.
-const NOT_IN_PRESETS: &[&str] = &["gradient_classic", "path_constrain_dragging", "shape_stroke_memory"];
+/// belongs to preferences, not to any one tool's preset. The Patch tool's pattern was not in its presets before it was an
+/// option of its own, and the Paint Bucket's has rules of its own ([`BUCKET_PATTERN`]).
+const NOT_IN_PRESETS: &[&str] = &["gradient_classic", "path_constrain_dragging", "shape_stroke_memory", "patch_pattern", BUCKET_PATTERN];
 
 /// Resize Windows to Fit lives in Preferences › Zoom Resizes Windows, not in [`crate::state::ToolOptions`].
 /// A Zoom preset still stores and restores it under this key (#18192).
 const ZOOM_RESIZES_WINDOWS: &str = "zoom_resizes_windows";
 
-/// The pattern the Paint Bucket fills with is the library's current one, not in [`crate::state::ToolOptions`].
-/// A Paint Bucket preset whose Source is Pattern stores its id under this key (#31827).
+/// The Paint Bucket's own pattern. A preset whose Source is Pattern stores the id of the one the tool shows, also when
+/// that is the library's current one; any other preset has none (#31827).
 const BUCKET_PATTERN: &str = "bucket_pattern";
 
 /// The colour of new type, RGBA: a type preset stores the colour itself, not [`crate::state::TypeColor`] (#31825).
@@ -569,12 +570,11 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         if let Some(show) = show_reference_point {
             crate::transform_tool::set_reference_point(app, show);
         }
-        // Set here and not through `pattern.presets.select`, which is journaled as a step of its own. A
-        // pattern no longer in the library leaves the current one.
+        // A pattern no longer in the library leaves the tool's current one.
         if let Some(id) = bucket_pattern.as_ref().and_then(Value::as_str)
             && app.session.patterns.items.iter().any(|pattern| pattern.id == id)
         {
-            app.session.presets_mut().pattern = Some(id.to_owned());
+            app.ui.tool_options.bucket_pattern = Some(id.to_owned());
         }
         // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once. Only once the options
         // took it: a rejected preset leaves them, and so the frame, as they were.

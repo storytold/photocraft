@@ -536,8 +536,11 @@ pub struct ToolOptions {
     /// and after Reset Tool.
     pub gradient_transparency: bool,
     pub fill_opacity: f32,
-    /// Paint Bucket fill source: false = Foreground colour, true = Pattern (Patterns panel selection).
+    /// Paint Bucket fill source: false = Foreground colour, true = Pattern (`bucket_pattern`).
     pub bucket_fill_pattern: bool,
+    /// The Paint Bucket's own pattern, by id (#31097). `None` follows the shared selection until the tool's picker chooses
+    /// one; a pick in the Patterns panel puts it back to `None`.
+    pub bucket_pattern: Option<String>,
     /// Paint Bucket › Mode (any layer mode; Clear is `bucket_clear`).
     pub bucket_blend_mode: photocraft_color::BlendMode,
     /// Paint Bucket › Mode: Clear, which erases the filled area (see `brush_clear`).
@@ -603,8 +606,8 @@ pub struct ToolOptions {
     pub pattern_stamp_scale: f32,
     /// Pattern Stamp rotation in degrees (counter-clockwise).
     pub pattern_stamp_angle: f32,
-    /// Pattern Stamp's own pattern, separate from the shared selection Fill and the Paint Bucket
-    /// read (#12868). `None` follows the shared selection until the tool chooses or resets one.
+    /// Pattern Stamp's own pattern, separate from the shared selection Edit › Fill reads
+    /// (#12868). `None` follows the shared selection until the tool chooses or resets one.
     pub pattern_stamp_pattern: Option<String>,
     /// current | currentAndBelow | all
     pub clone_sample: String,
@@ -635,6 +638,8 @@ pub struct ToolOptions {
     pub patch_content_aware: bool,
     pub patch_structure: f32,
     pub patch_color: f32,
+    /// The pattern of the Patch tool's Use Pattern, its own as `bucket_pattern` is the Paint Bucket's (#31097).
+    pub patch_pattern: Option<String>,
     /// Content-Aware Move: move | extend, Structure 1..7, Color 0..10.
     pub cam_mode: String,
     pub cam_structure: f32,
@@ -1194,6 +1199,8 @@ impl Default for ToolOptions {
             gradient_transparency: true,
             fill_opacity: 100.0,
             bucket_fill_pattern: false,
+            bucket_pattern: None,
+            patch_pattern: None,
             bucket_blend_mode: photocraft_color::BlendMode::Normal,
             bucket_clear: false,
             bucket_behind: false,

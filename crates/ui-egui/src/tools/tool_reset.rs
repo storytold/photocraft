@@ -210,7 +210,9 @@ fn reset_session_brush(app: &mut PhotocraftApp) {
 fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
     match tool {
         Tool::Zoom => &["zoom_in"],
-        Tool::Patch => &["patch_structure", "patch_color"],
+        // The pattern of the Patch tool and the Paint Bucket stayed when it was the shared one (#31097).
+        Tool::Patch => &["patch_structure", "patch_color", "patch_pattern"],
+        Tool::PaintBucket => &["bucket_pattern"],
         Tool::ContentAwareMove => &["cam_mode"],
         // Reset Tool puts the Healing Brush's Source back to Sampled but keeps the pattern the
         // picker last chose (measured, #12104).
@@ -405,7 +407,17 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             fill_opacity
         ),
         Tool::PaintBucket => {
-            reset!(bucket_fill_pattern, bucket_blend_mode, bucket_clear, bucket_behind, fill_opacity, bucket_tolerance, bucket_anti_alias, bucket_contiguous)
+            reset!(
+                bucket_fill_pattern,
+                bucket_pattern,
+                bucket_blend_mode,
+                bucket_clear,
+                bucket_behind,
+                fill_opacity,
+                bucket_tolerance,
+                bucket_anti_alias,
+                bucket_contiguous
+            )
         }
         Tool::OutlineFill => reset!(
             outline_fill_blend_mode,
@@ -430,7 +442,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::RotateView => reset!(rotate_all_windows),
         Tool::SpotHealing => reset!(spot_type, spot_mode),
         Tool::Healing => reset!(healing_aligned, clone_sample, healing_ignore_adjustments, healing_replace, healing_source, healing_pattern),
-        Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
+        Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color, patch_pattern),
         Tool::ContentAwareMove => reset!(cam_mode, cam_structure, cam_color, cam_transform_on_drop),
         Tool::RedEye => reset!(red_eye_pupil_size, red_eye_darken),
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
