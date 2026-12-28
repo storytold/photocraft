@@ -24,13 +24,15 @@ pub(crate) fn is_input(p: &Path) -> bool {
     p.is_file() && p.file_name().is_some_and(|name| photocraft_engine::file_cmds::openable_name(&name.to_string_lossy()))
 }
 
-/// Drops the Save and view steps the desktop records from `action` (Batch saves each result
-/// itself, #3143), keeping its unchecked and dialog flags on the steps that remain (#6860).
+/// Drops the view steps the desktop records from `action` (#3143), keeping its unchecked and
+/// dialog flags on the steps that remain (#6860). Recorded Save steps stay in `action` so
+/// playback can authorize them under the active or inherited automation gate on the selected path
+/// before skipping execution (`skip_shell_saves`).
 fn strip_shell_steps(action: &mut Action) {
-    use photocraft_engine::actions_cmds::{shell_save_command, shell_view_command};
+    use photocraft_engine::actions_cmds::shell_view_command;
     let (mut steps, mut disabled, mut dialogs) = (Vec::new(), std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
     for (i, step) in std::mem::take(&mut action.steps).into_iter().enumerate() {
-        if shell_save_command(&step.command) || shell_view_command(&step.command) {
+        if shell_view_command(&step.command) {
             continue;
         }
         if action.disabled.contains(&i) {
@@ -74,42 +76,9 @@ fn shared_target_warnings(inputs: &[photocraft_engine::file_cmds::BatchInput], t
     warnings
 }
 
-/// Authorize enabled Save steps in called actions before `strip_shell_steps` drops them
-/// (#11578). The CLI still skips executing those Save steps and writes the batch destination
-/// itself; unmarked user actions remain unchanged.
-fn authorize_called_save_steps(
-    actions: &[(String, serde_json::Value)],
-    set: &[Action],
-    outer_automation: bool,
-    gate: Option<fn(&str, &serde_json::Value) -> photocraft_engine::Result<()>>,
-) -> Result {
-    let mut probe = actions.to_vec();
-    for called in photocraft_engine::actions_cmds::called_actions(set, &mut probe) {
-        if !outer_automation && !called.automation {
-            continue;
-        }
-        for (_, step) in called.enabled_steps() {
-            if !photocraft_engine::actions_cmds::shell_save_command(&step.command) {
-                continue;
-            }
-            let authorize = gate.ok_or_else(|| CliError::Command {
-                id: step.command.clone(),
-                source: photocraft_engine::EngineError::Other(format!(
-                    "action `{}` was written by automation, but no automation policy is available to run it",
-                    called.name
-                ))
-                .into(),
-            })?;
-            authorize(&step.command, &step.params).map_err(|source| CliError::Command { id: step.command.clone(), source: source.into() })?;
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result {
     let (in_dir, out_dir) = (a.in_dir.as_path(), a.out.as_path());
     let (actions, mut set, warnings, automation) = load_batch_actions_file(&a.actions, a.action.as_deref())?;
-    let raw_set = set.clone();
     set.iter_mut().for_each(strip_shell_steps);
     let mut seen_warnings = std::collections::HashSet::<String>::new();
     warn_dedup(err, &warnings, &mut seen_warnings);
@@ -193,6 +162,10 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             // Actions automation wrote (marked droplets, actions.json entries, or calledActions)
             // keep automation's gate in CLI batch runs too (#11578).
             h.session.automation_gate = Some(photocraft_automation::workspace::authorize_desktop_engine_step);
+            // Recorded Save steps stay in called actions until playback reaches them on the
+            // selected path, where they are authorized under the active or inherited gate and then
+            // skipped instead of executed.
+            h.session.recording.skip_shell_saves = true;
             let opened = h.open_with_approval(input, a.approve_high_memory)?;
             import_warnings = serde_json::from_value(opened["warnings"].clone()).unwrap_or_default();
             for warning in &import_warnings {
@@ -202,7 +175,6 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
                 if automation {
                     h.session.authorize = h.session.automation_gate;
                 }
-                authorize_called_save_steps(&actions, &raw_set, automation, h.session.authorize.or(h.session.automation_gate))?;
                 for (id, p) in &actions {
                     if photocraft_engine::actions_cmds::shell_view_command(id) || photocraft_engine::actions_cmds::noop_step(&h.session, id, p) {
                         continue;
@@ -432,12 +404,11 @@ mod batch_action_set_tests {
         assert!(dir.path().join("batch-mine/a.png").is_file());
     }
 
-    /// An unmarked wrapper calling a marked action with an enabled `file.saveAs` step must still
-    /// authorize that Save step before `strip_shell_steps` removes it: refused without a policy or
-    /// under the desktop policy, allowed when the policy permits it (while Save remains skipped),
-    /// and leaving unmarked user actions unaffected.
+    /// Recorded Save steps stay in called actions during CLI Batch so playback authorizes them
+    /// only on the selected path under the active or inherited automation gate before skipping
+    /// execution (`PRRT_kwDOU1UDD87JgUi8`, `PRRT_kwDOU1UDD87JgUjD`, #11578).
     #[test]
-    fn called_marked_action_save_step_is_authorized_before_stripping() {
+    fn called_save_steps_are_authorized_on_selected_path_with_inherited_gate() {
         use photocraft_engine::actions_cmds::ActionStep;
 
         fn allow_all(_: &str, _: &Value) -> photocraft_engine::Result<()> {
@@ -449,60 +420,107 @@ mod batch_action_set_tests {
         let save_target = dir.path().join("side-effect.png");
         let save_step = ActionStep::new("file.saveAs", json!({"path": save_target.to_string_lossy()}));
 
-        let mut planted = Action::new("PlantedSave", vec![save_step.clone(), ActionStep::new("image.imageRotation.90cw", json!({}))]);
-        planted.automation = true;
-        let wrapper = Action::new("WrapperSave", vec![ActionStep::new("actions.play", json!({"action": "PlantedSave"}))]);
+        let mut planted_save = Action::new("PlantedSave", vec![save_step.clone(), ActionStep::new("image.imageRotation.90cw", json!({}))]);
+        planted_save.automation = true;
+        let wrapper_save = Action::new("WrapperSave", vec![ActionStep::new("actions.play", json!({"action": "PlantedSave"}))]);
+        let cond_skip = Action::new("CondSkip", vec![ActionStep::new("actions.conditional", json!({"if": "never", "then": "PlantedSave"}))]);
+        let cond_take = Action::new("CondTake", vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "PlantedSave"}))]);
+
+        // Unmarked outer `A` -> marked `B` -> unmarked `C` containing a recorded Save step.
+        let nested_c = Action::new("NestedC", vec![save_step.clone(), ActionStep::new("image.imageRotation.90cw", json!({}))]);
+        let mut nested_b = Action::new("NestedB", vec![ActionStep::new("actions.play", json!({"action": "NestedC"}))]);
+        nested_b.automation = true;
+        let nested_a = Action::new("NestedA", vec![ActionStep::new("actions.play", json!({"action": "NestedB"}))]);
+
         let mine_save = Action::new("MineSave", vec![save_step]);
         let mine_wrapper = Action::new("MineWrapper", vec![ActionStep::new("actions.play", json!({"action": "MineSave"}))]);
+        let all_actions = vec![planted_save, wrapper_save, cond_skip, cond_take, nested_c, nested_b, nested_a, mine_save, mine_wrapper];
 
-        let actions = vec![("actions.play".to_string(), json!({"action": "WrapperSave"}))];
-        let set = vec![wrapper.clone(), planted.clone(), mine_wrapper.clone(), mine_save.clone()];
+        let run_with_policy = |action: &str, gate: Option<fn(&str, &Value) -> photocraft_engine::Result<()>>| {
+            let mut h = Headless::trusted_local();
+            h.session.actions_mut().list = ActionList::from_file(ActionsFile::new(all_actions.clone(), Vec::new()));
+            h.session.automation_gate = gate;
+            h.session.recording.skip_shell_saves = true;
+            h.session.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+            let result = h.session.execute("actions.play", json!({"action": action}));
+            let failed = result.as_ref().ok().and_then(|v| photocraft_engine::actions_cmds::nested_failure("actions.play", v));
+            let dims = h.session.active().map(|d| (d.doc.size.width, d.doc.size.height));
+            (result, failed, dims)
+        };
 
-        // Direct policy checks: fail closed without policy, reject under desktop policy, allow under
-        // permissive policy.
-        let err = authorize_called_save_steps(&actions, &set, false, None).unwrap_err();
-        assert!(err.to_string().contains("no automation policy"), "{err}");
+        // 1. Unselected conditional branch pointing to a marked action with Save does not fail.
+        let (res, failed, dims) = run_with_policy("CondSkip", None);
+        assert!(res.is_ok() && failed.is_none(), "{res:?} / {failed:?}");
+        assert_eq!(dims, Some((8, 6)));
 
-        let err = authorize_called_save_steps(&actions, &set, false, Some(photocraft_automation::workspace::authorize_desktop_engine_step)).unwrap_err();
-        assert!(err.to_string().contains("disabled"), "{err}");
+        // 2. Selected conditional branch pointing to a marked action with Save fails closed without
+        //    a policy, fails under desktop policy, and passes with allow_all while skipping Save.
+        let (res, failed, _) = run_with_policy("CondTake", None);
+        let msg = res.err().map(|e| e.to_string()).or(failed).unwrap_or_default();
+        assert!(msg.contains("no automation policy"), "{msg}");
 
-        authorize_called_save_steps(&actions, &set, false, Some(allow_all)).unwrap();
+        let (res, failed, _) = run_with_policy("CondTake", Some(photocraft_automation::workspace::authorize_desktop_engine_step));
+        let msg = res.err().map(|e| e.to_string()).or(failed).unwrap_or_default();
+        assert!(msg.contains("disabled"), "{msg}");
 
-        // Unmarked wrapper calling an unmarked action with `file.saveAs` is unaffected even with no policy.
-        let mine_actions = vec![("actions.play".to_string(), json!({"action": "MineWrapper"}))];
-        authorize_called_save_steps(&mine_actions, &set, false, None).unwrap();
+        let (res, failed, dims) = run_with_policy("CondTake", Some(allow_all));
+        assert!(res.is_ok() && failed.is_none(), "{res:?} / {failed:?}");
+        assert_eq!(dims, Some((6, 8)), "editing step after skipped Save still ran");
+        assert!(!save_target.exists());
 
-        // End-to-end CLI batch: rejected for the marked wrapper droplet and allowed for the unmarked
-        // wrapper droplet, with neither executing the recorded `file.saveAs` side effect.
+        // 3. Nested A (unmarked) -> B (marked) -> C (unmarked with Save) fails closed without a
+        //    policy, fails under desktop policy, and passes with allow_all while skipping Save.
+        let (res, failed, _) = run_with_policy("NestedA", None);
+        let msg = res.err().map(|e| e.to_string()).or(failed).unwrap_or_default();
+        assert!(msg.contains("no automation policy"), "{msg}");
+
+        let (res, failed, _) = run_with_policy("NestedA", Some(photocraft_automation::workspace::authorize_desktop_engine_step));
+        let msg = res.err().map(|e| e.to_string()).or(failed).unwrap_or_default();
+        assert!(msg.contains("disabled"), "{msg}");
+
+        let (res, failed, dims) = run_with_policy("NestedA", Some(allow_all));
+        assert!(res.is_ok() && failed.is_none(), "{res:?} / {failed:?}");
+        assert_eq!(dims, Some((6, 8)), "editing step after skipped Save still ran");
+        assert!(!save_target.exists());
+
+        // 4. Unmarked wrapper calling an unmarked action with Save succeeds with no policy.
+        let (res, failed, _) = run_with_policy("MineWrapper", None);
+        assert!(res.is_ok() && failed.is_none(), "{res:?} / {failed:?}");
+        assert!(!save_target.exists());
+
+        // End-to-end CLI batch checks with droplets.
         std::fs::create_dir(dir.path().join("in")).unwrap();
         let Invoke { code, stderr, .. } = invoke(&["run", "--new", r#"{"width":8,"height":6}"#, "--out", &path("in/a.png")]);
         assert_eq!(code, 0, "{stderr}");
 
         let mut maker = photocraft_engine::Session::new();
-        let list = &mut maker.actions_mut().list;
-        list.push(planted).unwrap();
-        list.push(wrapper).unwrap();
-        list.push(mine_save).unwrap();
-        list.push(mine_wrapper).unwrap();
-        maker
-            .execute("file.automate.createDroplet", json!({"path": path("wrapper-save.pcdroplet"), "action": "WrapperSave", "format": "png", "shim": false}))
-            .unwrap();
-        maker
-            .execute("file.automate.createDroplet", json!({"path": path("mine-save.pcdroplet"), "action": "MineWrapper", "format": "png", "shim": false}))
-            .unwrap();
+        maker.actions_mut().list = ActionList::from_file(ActionsFile::new(all_actions, Vec::new()));
+        for (file, action) in [
+            ("wrapper-save.pcdroplet", "WrapperSave"),
+            ("cond-skip.pcdroplet", "CondSkip"),
+            ("cond-take.pcdroplet", "CondTake"),
+            ("nested-a.pcdroplet", "NestedA"),
+            ("mine-save.pcdroplet", "MineWrapper"),
+        ] {
+            maker.execute("file.automate.createDroplet", json!({"path": path(file), "action": action, "format": "png", "shim": false})).unwrap();
+        }
 
-        let Invoke { code, stderr, .. } =
-            invoke(&["batch", "--actions", &path("wrapper-save.pcdroplet"), "--in", &path("in"), "--out", &path("batch-wrapper-save")]);
-        assert_ne!(code, 0, "CLI batch on unmarked wrapper calling marked action with file.saveAs must fail");
-        assert!(stderr.contains("disabled"), "{stderr}");
-        assert!(!dir.path().join("batch-wrapper-save/a.png").exists());
-        assert!(!save_target.exists());
+        for (file, out_name) in
+            [("wrapper-save.pcdroplet", "batch-wrapper-save"), ("cond-take.pcdroplet", "batch-cond-take"), ("nested-a.pcdroplet", "batch-nested-a")]
+        {
+            let Invoke { code, stderr, .. } = invoke(&["batch", "--actions", &path(file), "--in", &path("in"), "--out", &path(out_name)]);
+            assert_ne!(code, 0, "{file} must fail under desktop policy");
+            assert!(stderr.contains("disabled"), "{file}: {stderr}");
+            assert!(!dir.path().join(out_name).join("a.png").exists());
+            assert!(!save_target.exists());
+        }
 
-        let Invoke { code, stdout, stderr } =
-            invoke(&["batch", "--actions", &path("mine-save.pcdroplet"), "--in", &path("in"), "--out", &path("batch-mine-save")]);
-        assert_eq!(code, 0, "{stdout}{stderr}");
-        assert!(dir.path().join("batch-mine-save/a.png").is_file());
-        assert!(!save_target.exists(), "recorded file.saveAs remains skipped for unmarked user actions");
+        for (file, out_name) in [("cond-skip.pcdroplet", "batch-cond-skip"), ("mine-save.pcdroplet", "batch-mine-save")] {
+            let Invoke { code, stdout, stderr } = invoke(&["batch", "--actions", &path(file), "--in", &path("in"), "--out", &path(out_name)]);
+            assert_eq!(code, 0, "{file}: {stdout}{stderr}");
+            assert!(dir.path().join(out_name).join("a.png").is_file());
+            assert!(!save_target.exists(), "{file}: recorded file.saveAs must remain skipped");
+        }
     }
 
     /// A folder of `.tx` textures (tiled MIP-mapped TIFFs the codecs read but can't write) is picked

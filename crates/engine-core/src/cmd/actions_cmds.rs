@@ -958,6 +958,12 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
                 break;
             }
         }
+        // CLI Batch owns saving, so once the active or inherited gate has authorized a reached
+        // recorded Save step on the selected path, skip executing it (#11578).
+        if s.recording.skip_shell_saves && shell_save_command(id) {
+            ran += 1;
+            continue;
+        }
         if noop_step(s, id, params) {
             ran += 1;
             continue;
