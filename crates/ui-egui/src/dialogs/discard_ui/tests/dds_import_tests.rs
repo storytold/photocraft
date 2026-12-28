@@ -5,6 +5,7 @@ use super::*;
 use crate::dds_import_ui;
 use craft::ui::runtime::drag::OsFile;
 use egui_kittest::kittest::Queryable;
+use photocraft_engine::jobs::OpenSource;
 use photocraft_io::DdsImport;
 use std::{cell::RefCell, rc::Rc};
 
@@ -181,4 +182,104 @@ fn scripted_dds_import_answers_and_plain_textures_skip_the_prompt() {
     let flat = photocraft_codecs::encode(&img, photocraft_codecs::Format::Dds, &photocraft_codecs::EncodeOptions::default()).unwrap();
     h.state_mut().open_file("flat.dds", &flat).unwrap();
     assert!(h.state().dds_imports.is_empty(), "nothing to ask");
+}
+
+/// The open documents' names.
+fn doc_names(h: &Prompted) -> Vec<String> {
+    h.state().session.documents().iter().map(|d| d.doc.name.clone()).collect()
+}
+
+/// A file opened by path in the background is probed for the prompt on the worker, not the
+/// main thread (#8632): an ordinary file opens without ever asking, and a DDS with choices
+/// parks behind the prompt and opens once it's answered.
+#[test]
+fn a_path_open_in_the_background_probes_on_the_worker() {
+    let temp = tempfile::tempdir().unwrap();
+    // An untagged PNG: an open that decodes with nothing to ask.
+    let plain = photocraft_doc::Document::with_background(
+        "t",
+        photocraft_geom::Size::new(8, 8),
+        photocraft_color::ColorMode::Rgb,
+        photocraft_color::SampleType::U8,
+        photocraft_color::Color::rgba(0.2, 0.6, 0.9, 1.0),
+    );
+    let png = temp.path().join("plain.png");
+    std::fs::write(&png, photocraft_io::export(&plain, "t.png", &Default::default()).unwrap().bytes).unwrap();
+    let dds = temp.path().join("mip.dds");
+    std::fs::write(&dds, dds_bytes()).unwrap();
+    let mut h = crate::profile_open_tests::harness(true);
+
+    h.state_mut().open_path(&png.to_string_lossy()).unwrap();
+    crate::profile_open_tests::settle(&mut h);
+    assert!(h.state().dds_imports.is_empty(), "nothing is asked of an ordinary file");
+    assert_eq!(doc_names(&h), ["plain.png"]);
+
+    h.state_mut().open_path(&dds.to_string_lossy()).unwrap();
+    crate::profile_open_tests::settle(&mut h);
+    assert_eq!(h.state().dds_imports.front().map(|p| p.name.as_str()), Some("mip.dds"), "the probe's open parked");
+    assert_eq!(doc_names(&h), ["plain.png"], "nothing decoded before the answer");
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    crate::profile_open_tests::settle(&mut h);
+    assert_eq!(doc_names(&h), ["plain.png", "mip.dds"], "the answered open finished in the background");
+}
+
+/// Cancelling a parked background open drops it: no document, and the set it was part of
+/// settles instead of waiting on a prompt that's gone.
+#[test]
+fn a_background_dds_open_cancelled_drops_the_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let dds = temp.path().join("mip.dds");
+    std::fs::write(&dds, dds_bytes()).unwrap();
+    let mut h = crate::profile_open_tests::harness(true);
+    h.state_mut().open_paths(&[dds.to_string_lossy().to_string()]);
+    crate::profile_open_tests::settle(&mut h);
+    assert!(h.state().dds_imports.front().is_some(), "the probe's open parked");
+    h.run_steps(2);
+    h.get_by_label("Cancel").click();
+    crate::profile_open_tests::settle(&mut h);
+    assert!(h.state().dds_imports.is_empty() && doc_names(&h).is_empty(), "the cancelled open opened nothing");
+    assert!(h.state().jobs.batches.is_empty(), "the open's set settled with it");
+}
+
+/// An open refused at the background job limit keeps its scripted DDS answers in the queue
+/// (#23908): when it starts it opens with them instead of asking again.
+#[test]
+fn a_queued_open_keeps_its_dds_answers() {
+    let temp = tempfile::tempdir().unwrap();
+    let dds = temp.path().join("mip.dds");
+    std::fs::write(&dds, dds_bytes()).unwrap();
+    let mut h = crate::profile_open_tests::harness(true);
+    let app = h.state_mut();
+    app.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen {
+        path: dds.to_string_lossy().to_string(),
+        order: None,
+        dds: Some(DdsImport { mips_as_layers: true, ..Default::default() }),
+    });
+    app.drain_pending_opens();
+    crate::profile_open_tests::settle(&mut h);
+    assert!(h.state().dds_imports.is_empty(), "answered opens don't ask");
+    let st = h.state().session.documents().iter().find(|d| d.doc.name == "mip.dds").expect("the queued open finished");
+    assert!(st.doc.layers.len() > 1, "the queued open kept its mip-answer: one layer per mip level");
+}
+
+/// The prompt queue is bounded: parked opens hold their file until answered, so a run of them
+/// is refused rather than kept without limit.
+#[test]
+fn a_full_prompt_queue_refuses_the_open() {
+    let (mut h, _chosen) = app_importing();
+    let info = photocraft_io::DdsInfo { width: 16, height: 8, levels: 2, alpha: true, compression: None };
+    let source = |i: usize| OpenSource::Path(format!("/textures/{i}.dds"));
+    let mut refused = None;
+    for i in 0..64 {
+        match dds_import_ui::park(h.state_mut(), format!("{i}.dds"), None, source(i), info, None, None) {
+            Ok(()) => {}
+            Err(e) => {
+                refused = Some(e);
+                break;
+            }
+        }
+    }
+    assert!(refused.is_some(), "a bounded queue refuses");
+    assert!(h.state().dds_imports.len() < 64, "the refused opens were not parked");
 }

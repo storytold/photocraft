@@ -126,7 +126,7 @@ impl PhotocraftApp {
         order: Option<crate::jobs_ui::OpenOrder>,
         dds: Option<photocraft_io::DdsImport>,
     ) -> Result<Vec<String>, String> {
-        self.open_bytes_placed_with(name, bytes, path, slot, order, dds, Vec::new())
+        self.open_bytes_placed_with(name, bytes, path, crate::jobs_ui::OpenPlacement { slot, order }, dds, Vec::new())
     }
 
     /// [`Self::open_bytes_placed`] with `extra` warnings from before the decode, shown and
@@ -136,16 +136,20 @@ impl PhotocraftApp {
         name: &str,
         bytes: &[u8],
         path: Option<&str>,
-        slot: Option<usize>,
-        order: Option<crate::jobs_ui::OpenOrder>,
+        placement: crate::jobs_ui::OpenPlacement,
         dds: Option<photocraft_io::DdsImport>,
         extra: Vec<String>,
     ) -> Result<Vec<String>, String> {
+        let crate::jobs_ui::OpenPlacement { slot, order } = placement;
         if let Some(r) = preset_files_ui::open(self, name, bytes) {
             return r.map(|()| Vec::new());
         }
-        if dds.is_none() && crate::dds_import_ui::park_bytes(self, name.to_string(), path.map(str::to_string), bytes, slot, order) {
-            return Ok(Vec::new());
+        if dds.is_none() {
+            match crate::dds_import_ui::park_bytes(self, name.to_string(), path.map(str::to_string), bytes, slot, order) {
+                Ok(true) => return Ok(Vec::new()),
+                Err(e) => return Err(e),
+                Ok(false) => {}
+            }
         }
         // Decoded on a worker: a tab with progress appears now, the document when it's ready
         // (warnings are shown then).

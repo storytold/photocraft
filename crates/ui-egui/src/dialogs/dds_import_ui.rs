@@ -38,25 +38,35 @@ pub fn params(p: &serde_json::Value) -> Result<Option<DdsImport>, String> {
     photocraft_engine::file_cmds::dds_import_param(p, "file.open").map_err(|e| e.to_string())
 }
 
-/// What opening `bytes` would ask, from the file's header: a mip chain or an alpha channel
-/// there are choices about. `None` for a file that isn't a readable DDS or has none (the
-/// answers would change nothing).
-fn wants(bytes: &[u8]) -> Option<DdsInfo> {
-    let info = photocraft_io::dds_info(bytes).ok()?;
-    (info.levels > 1 || info.alpha).then_some(info)
+/// The most opens parked behind the prompt at once: each holds the file's bytes or path until
+/// answered, so the queue is bounded like the drop queue's, and a set opened together sees a
+/// refusal rather than an unbounded pile of prompts.
+const MAX_PARKED: usize = 32;
+/// The most file contents parked prompts keep in memory; a path source holds none, its open
+/// reading the file once confirmed.
+const MAX_PARKED_BYTES: usize = 256 * 1024 * 1024;
+
+/// The bytes a prompt's source keeps parked (a path source holds none until confirmed).
+fn held_bytes(source: &OpenSource) -> usize {
+    match source {
+        OpenSource::Bytes(b) => b.len(),
+        OpenSource::Path(_) => 0,
+    }
 }
 
-/// `wants` for a path whose bytes aren't read yet: the probe reads only the header.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn wants_path(path: &str) -> Option<DdsInfo> {
-    use std::io::Read;
-    let mut head = [0u8; 256];
-    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
-    wants(&head[..n])
+/// The refusal a full queue returns instead of parking.
+fn refused() -> String {
+    tl!("Too many files are waiting on the DDS Import prompt; answer or cancel some and try again").to_string()
+}
+
+/// Whether the queue takes one more parked open holding `incoming` bytes.
+fn takes(app: &PhotocraftApp, incoming: usize) -> bool {
+    app.dds_imports.len() < MAX_PARKED && app.dds_imports.iter().map(|p| held_bytes(&p.source)).sum::<usize>().saturating_add(incoming) <= MAX_PARKED_BYTES
 }
 
 /// Park `name`'s open behind the prompt. The queue keeps later opens' prompts in order; the
-/// drop's tab slot or place in a set travels to the open once the prompt is answered.
+/// drop's tab slot or place in a set travels to the open once the prompt is answered. A full
+/// queue refuses (`Err`): the open fails with the message, settling its set if it had one.
 pub fn park(
     app: &mut PhotocraftApp,
     name: String,
@@ -65,12 +75,17 @@ pub fn park(
     info: DdsInfo,
     slot: Option<usize>,
     order: Option<crate::jobs_ui::OpenOrder>,
-) {
+) -> Result<(), String> {
+    if !takes(app, held_bytes(&source)) {
+        return Err(refused());
+    }
     app.dds_imports.push_back(Prompt { name, path, source, options: DdsImport::default(), info, slot, order });
+    Ok(())
 }
 
 /// Park an open whose bytes are in hand (`bytes` is the whole file), when it has choices to
-/// make. Returns whether the open parked.
+/// make. `Ok(true)`: parked; `Ok(false)`: no choices to ask; `Err`: the queue is full and the
+/// open is refused without copying `bytes`.
 pub fn park_bytes(
     app: &mut PhotocraftApp,
     name: String,
@@ -78,14 +93,15 @@ pub fn park_bytes(
     bytes: &[u8],
     slot: Option<usize>,
     order: Option<crate::jobs_ui::OpenOrder>,
-) -> bool {
-    match wants(bytes) {
-        Some(info) => {
-            park(app, name, path, OpenSource::Bytes(std::sync::Arc::new(bytes.to_vec())), info, slot, order);
-            true
-        }
-        None => false,
+) -> Result<bool, String> {
+    let Some(info) = photocraft_io::dds_import_choices(bytes) else {
+        return Ok(false);
+    };
+    if !takes(app, bytes.len()) {
+        return Err(refused());
     }
+    park(app, name, path, OpenSource::Bytes(std::sync::Arc::new(bytes.to_vec())), info, slot, order)?;
+    Ok(true)
 }
 
 /// Answers the front prompt and runs its open.
@@ -99,8 +115,10 @@ fn confirm(app: &mut PhotocraftApp, p: Prompt) {
             OpenSource::Path(path) => match photocraft_format::read_file(std::path::Path::new(&path)) {
                 Ok(b) => std::borrow::Cow::Owned(b),
                 Err(e) => {
-                    app.ui.status = crate::i18n::fmt(tl!("Open failed: {error}"), &[("error", &e.to_string())]);
-                    app.ui.status_error = true;
+                    // The prompt's file could not be read: the set it belonged to still settles,
+                    // with the failure in its grouped alert like a member the worker failed.
+                    app.open_failed_in_batch(&p.name, &e.to_string(), p.order);
+                    crate::jobs_ui::end_batch(app);
                     return;
                 }
             },
@@ -110,7 +128,7 @@ fn confirm(app: &mut PhotocraftApp, p: Prompt) {
         app.open_bytes_placed(&p.name, &bytes, p.path.as_deref(), p.slot, p.order, Some(p.options)).map(|_| ())
     };
     if let Err(e) = r {
-        app.open_failed(&p.name, &e);
+        app.open_failed_in_batch(&p.name, &e, p.order);
     }
     crate::jobs_ui::end_batch(app);
 }

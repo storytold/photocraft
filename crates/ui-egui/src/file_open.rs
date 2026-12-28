@@ -365,14 +365,18 @@ impl PhotocraftApp {
         // Read before the bytes are decoded, so the type in them lays out in its own fonts.
         let fonts = photocraft_engine::document_fonts::activate(std::path::Path::new(path));
         if self.background_jobs {
-            if dds.is_none() && crate::dds_import_ui::park_bytes(self, display_name(path), Some(path.to_string()), bytes, slot, order) {
-                return Ok(Vec::new());
+            if dds.is_none() {
+                match crate::dds_import_ui::park_bytes(self, display_name(path), Some(path.to_string()), bytes, slot, order) {
+                    Ok(true) => return Ok(Vec::new()),
+                    Err(e) => return Err(e),
+                    Ok(false) => {}
+                }
             }
             // The path and Open Recent are recorded when the background open finishes.
             crate::jobs_ui::start_open_opts(self, &display_name(path), Some(path.to_string()), crate::jobs_ui::bytes(bytes), slot, order, dds)?;
             return Ok(fonts.warnings);
         }
-        self.open_bytes_placed_with(&display_name(path), bytes, Some(path), slot, order, dds, fonts.warnings)
+        self.open_bytes_placed_with(&display_name(path), bytes, Some(path), crate::jobs_ui::OpenPlacement { slot, order }, dds, fonts.warnings)
     }
 
     /// Record that the active document was just opened from `path`: File › Save writes back to it
@@ -448,20 +452,8 @@ impl PhotocraftApp {
             return result.map(|()| Vec::new());
         }
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
-            if dds.is_none()
-                && let Some(info) = crate::dds_import_ui::wants_path(path)
-            {
-                crate::dds_import_ui::park(
-                    self,
-                    display_name(path),
-                    Some(path.to_string()),
-                    photocraft_engine::jobs::OpenSource::Path(path.to_string()),
-                    info,
-                    slot,
-                    order,
-                );
-                return Ok(Vec::new());
-            }
+            // The DDS Import prompt's probe runs on the worker too: an ordinary file pays no
+            // synchronous read here (#8632); a DDS with choices parks when its job reports them.
             crate::jobs_ui::start_open_opts(
                 self,
                 &display_name(path),
@@ -543,7 +535,7 @@ impl PhotocraftApp {
                 // At the background job limit the file waits its turn instead of failing: queued
                 // batch opens start as running jobs end (#23908).
                 Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
-                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), order: Some(order) });
+                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), order: Some(order), dds });
                 }
                 Err(e) => self.open_failed_in_batch(abs, &e, Some(order)),
             }
@@ -657,8 +649,8 @@ impl PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn drain_pending_opens(&mut self) {
         while let Some(next) = self.jobs.pending_opens.front() {
-            let (path, order) = (next.path.clone(), next.order);
-            match self.open_path_placed(&path, None, order, None) {
+            let (path, order, dds) = (next.path.clone(), next.order, next.dds);
+            match self.open_path_placed(&path, None, order, dds) {
                 Ok(_) => {
                     self.jobs.pending_opens.pop_front();
                     // An open that finished without a job leaves no later event to end the batch.

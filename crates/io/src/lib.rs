@@ -750,6 +750,14 @@ pub fn dds_info(bytes: &[u8]) -> Result<DdsInfo, IoError> {
     })
 }
 
+/// What opening `bytes` would ask on File › Open, from the DDS header alone: a mip chain or an
+/// alpha channel the import answers would change. `None` for a file that isn't a readable DDS
+/// or has no choices (its answers would change nothing).
+pub fn dds_import_choices(bytes: &[u8]) -> Option<DdsInfo> {
+    let info = dds_info(bytes).ok()?;
+    (info.levels > 1 || info.alpha).then_some(info)
+}
+
 /// Imports a file. PSD/PSB, Affinity containers and camera raws are detected by magic; everything
 /// else is decoded with `photocraft-codecs`.
 pub fn import(name: &str, bytes: &[u8]) -> Result<ImportResult, IoError> {
