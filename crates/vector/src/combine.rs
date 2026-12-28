@@ -66,7 +66,7 @@ pub fn combined_outlines(path: &Path) -> Option<Path> {
         let a =
             Anchor::with_handles(GeomPoint::new(k.anchor.x, k.anchor.y), GeomPoint::new(k.in_ctrl.x, k.in_ctrl.y), GeomPoint::new(k.out_ctrl.x, k.out_ctrl.y));
         let handles = usize::from(a.has_in()) + usize::from(a.has_out());
-        index.entry(cell(k.anchor)).or_default().push(Input { at: k.anchor, smooth: k.smooth, handles });
+        index.entry(cell(k.anchor)).or_default().push(Input { at: k.anchor, smooth: k.smooth, handles, ctrls: (a.h_in, a.h_out) });
     }
     let subpaths = acc
         .0
@@ -77,6 +77,12 @@ pub fn combined_outlines(path: &Path) -> Option<Path> {
             let mut out = from_geom(sp, if i == 0 { PathOp::Combine } else { PathOp::Exclude });
             for (k, a) in out.knots.iter_mut().zip(&sp.anchors) {
                 let Some(input) = nearest_input(&index, k.anchor) else { continue };
+                // A knot with the anchor and both handles it had (in either order: a hole winds the other
+                // way) was not touched, however its handles line up: it keeps its flag.
+                if input.keeps(a) {
+                    k.smooth = input.smooth;
+                    continue;
+                }
                 // A smooth knot another curve met (a crossing on it) is a corner now: its handles are two
                 // curves' that don't line up, or an edge of the other shape took one of them.
                 let handles = usize::from(a.has_in()) + usize::from(a.has_out());
@@ -94,6 +100,17 @@ struct Input {
     at: Point,
     smooth: bool,
     handles: usize,
+    /// The in and out handle points as the boolean sees them (the anchor itself for a retracted handle).
+    ctrls: (GeomPoint, GeomPoint),
+}
+
+impl Input {
+    /// Whether `a` is this knot unchanged: the same two handle points, in the same or the swapped order.
+    fn keeps(&self, a: &Anchor) -> bool {
+        let near = |p: GeomPoint, q: GeomPoint| (p.x - q.x).abs() <= SAME_ANCHOR && (p.y - q.y).abs() <= SAME_ANCHOR;
+        let (i, o) = self.ctrls;
+        (near(a.h_in, i) && near(a.h_out, o)) || (near(a.h_in, o) && near(a.h_out, i))
+    }
 }
 
 /// Two anchors this close (per axis) are the same one: the boolean recomputes points in floating point.

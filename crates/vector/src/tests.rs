@@ -773,6 +773,21 @@ fn combined_outlines_keep_the_smooth_flag_of_untouched_knots() {
     assert!(top.smooth, "the smooth knot stays smooth");
 }
 
+/// A knot flagged smooth whose handles are slightly off line reads as a corner to the boolean, but no
+/// crossing touches it: it keeps its flag.
+#[test]
+fn combined_outlines_keep_the_flag_of_an_untouched_knot_with_handles_off_line() {
+    use crate::shapes::ellipse;
+    let mut a = ellipse(0.0, 0.0, 100.0, 60.0);
+    // The left knot: its in handle is moved off the line through the anchor and the out handle.
+    a.subpaths[0].knots[3].in_ctrl.y += 0.01;
+    assert!(a.subpaths[0].knots[3].smooth);
+    a.subpaths.extend(ellipse(50.0, 20.0, 100.0, 60.0).subpaths.into_iter().map(|s| s.with_op(PathOp::Combine)));
+    let merged = combine::combined_outlines(&a).expect("combinable");
+    let left = merged.subpaths[0].knots.iter().find(|k| k.anchor.x == 0.0).expect("left anchor survives");
+    assert!(left.smooth, "the untouched knot keeps its flag");
+}
+
 /// Knots made by the combination (the crossings) are not looked up in the input.
 #[test]
 fn combined_rectangles_get_corner_knots() {
