@@ -46,6 +46,7 @@ fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
             | ("lab", "channelMixer")
             | ("cmyk" | "lab", "exposure")
             | ("gray" | "cmyk" | "lab", "vibrance")
+            | ("gray" | "lab", "selectiveColor")
     ) || (matches!(kind, "invert" | "threshold") && mode == "rgb" && depth == 32)
         || (kind == "vibrance" && depth == 32)
 }
