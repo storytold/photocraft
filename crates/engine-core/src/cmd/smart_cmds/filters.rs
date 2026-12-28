@@ -22,7 +22,7 @@ pub(super) fn smart_mut(doc: &mut Document, id: LayerId) -> Result<&mut SmartObj
 /// Whether `l`'s filter mask can be painted (`"target":"filterMask"`): a smart object with smart
 /// filters. Its filter mask need not exist yet: painting starts it white (Reveal All), the mask
 /// Photoshop adds with the first smart filter.
-pub(crate) fn filter_mask_paintable(l: &Layer) -> std::result::Result<(), String> {
+pub fn filter_mask_paintable(l: &Layer) -> std::result::Result<(), String> {
     match &l.content {
         LayerContent::Smart(sm) if !sm.smart_filters.is_empty() => Ok(()),
         LayerContent::Smart(_) => Err(format!("smart object \"{}\" has no smart filters, so no filter mask", l.name)),
@@ -107,7 +107,7 @@ pub(crate) fn add_smart_filter_in(
         map.insert(super::PIN_SPACE.into(), json!("canvas"));
     }
     // A Blur Gallery filter's pins are fractions of the canvas whatever the selection is, as recorded (the re-render and the dialog, which ignores the selection on a smart layer, read them so too).
-    // Offset and the filters that size their pattern by the canvas do so on a pixel layer as well.
+    // Offset, the filters that size their pattern by the canvas and Trace Contour use the canvas on a pixel layer as well.
     let by_canvas = super::is_blur_gallery(&sf.command) || crate::filters::params_for(&sf.command, &sf.params).is_some_and(|filter| filter.sizes_by_canvas());
     let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !by_canvas).unwrap_or(canvas);
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
@@ -189,6 +189,24 @@ fn edit_filters_excluding_then(
     )
 }
 
+/// Add Filter Mask: the selection becomes the mask and is dropped; without one the mask is white.
+pub(super) fn add_filter_mask(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    super::filter_mask_addable(s, id, smart(doc, id)?).map_err(EngineError::Other)?;
+    let mask = doc.selection.as_ref().map_or_else(LayerMask::reveal_all, mask_from_selection);
+    crate::jobs::edit_job(
+        s,
+        "Add Filter Mask",
+        move |doc, _, ctx| {
+            smart_mut(doc, id)?.filter_mask = Some(mask);
+            doc.selection = None;
+            refresh_filter_edit(doc, id, ctx)
+        },
+        move |()| json!({"layer": id.0}),
+    )
+}
+
 fn refresh_filter_edit(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
     refresh_or_fail_in(doc, id, ctx)?;
     refresh_mockup_consumers(doc, id, ctx)
@@ -202,7 +220,7 @@ fn refresh_mockup_consumers(doc: &mut Document, id: LayerId, ctx: &crate::jobs::
 }
 
 /// A visible filter this build cannot re-render keeps its effect only in cached pixels.
-fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
+pub(super) fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
     let kept = |index: usize, f: &photocraft_doc::SmartFilter| {
         sm.filters_enabled && f.visible && Some(index) != removed && crate::commands::find(&f.command).is_none()
     };

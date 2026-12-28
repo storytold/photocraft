@@ -53,6 +53,8 @@ document.activate
 document.move
 command.list
 document.pixel
+document.before
+document.openBefore
 layer.newAdjustmentLayer.light
 layer.newAdjustmentLayer.brightnessContrast
 image.adjustments.brightnessContrast
@@ -481,6 +483,7 @@ select.lasso
 select.magneticLasso
 select.sky
 select.isolateLayers
+view.showActiveLayerOnly
 select.transformSelection
 paint.bucket
 paint.outlineFill
@@ -519,6 +522,7 @@ layer.new.backgroundFromLayer
 file.closeAll
 file.closeOthers
 file.revealInFinder
+file.setContentCredentials
 file.revert
 file.saveACopy
 file.openAs
@@ -639,6 +643,7 @@ type.paragraphStyle.apply
 type.paragraphStyle.redefine
 type.paragraphStyle.clearOverride
 type.paragraphStyle.list
+type.paragraphStyle.load
 edit.checkSpelling
 type.insertText
 type.hitTest
@@ -664,6 +669,7 @@ layer.smartObjects.convertToEmbedded
 layer.smartObjects.embedAllLinked
 layer.smartObjects.convertToLinked
 layer.smartFilter.disableSmartFilters
+layer.smartFilter.addFilterMask
 layer.smartFilter.deleteFilterMask
 layer.smartFilter.disableFilterMask
 layer.smartFilter.blendingOptions
