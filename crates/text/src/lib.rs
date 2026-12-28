@@ -35,6 +35,10 @@ pub mod font_class;
 pub mod fonts;
 pub mod glyphs;
 #[cfg(test)]
+mod justification_spacing_values_tests;
+#[cfg(test)]
+mod justified_line_limits_tests;
+#[cfg(test)]
 mod justify_all_tests;
 pub mod layout;
 pub mod match_font;
@@ -446,7 +450,14 @@ mod block_tests;
 #[cfg(test)]
 mod color_tests;
 #[cfg(test)]
+mod hanging_punctuation_tests;
+#[cfg(test)]
 mod hyphen_tests;
+#[cfg(test)]
+mod list_hanging_indent_tests;
+
+#[cfg(test)]
+mod hyphenation_limit_values_tests;
 #[cfg(test)]
 mod list_marker_tests;
 #[cfg(test)]
@@ -454,4 +465,8 @@ mod tests;
 #[cfg(test)]
 mod type_box_tests;
 #[cfg(test)]
+mod vertical_hyphenation_tests;
+#[cfg(test)]
 mod vertical_tests;
+#[cfg(test)]
+mod warp_text_box_tests;

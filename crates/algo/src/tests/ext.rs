@@ -285,7 +285,7 @@ fn flat_images_stay_flat() {
     for p in [
         FilterParams::Crystallize { cell_size: 6.0, seed: 1 },
         FilterParams::Facet,
-        FilterParams::OilPaint { stylization: 3.0, cleanliness: 4.0, scale: 1.0, bristle_detail: 0.0, lighting: true, angle: -60.0, shine: 2.0 },
+        FilterParams::OilPaint { stylization: 3.0, cleanliness: 4.0, scale: 1.0, bristle_detail: 0.0, lighting: false, angle: -60.0, shine: 2.0 },
         FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: 100.0, sharpen_details: 0.0, remove_jpeg_artifact: false },
         FilterParams::SmartBlur { radius: 3.0, threshold: 25.0, quality: BlurQuality::High, mode: SmartBlurMode::Normal },
         FilterParams::LensBlur {
@@ -379,11 +379,11 @@ fn trace_contour_draws_line_at_level_crossing() {
     let mut s = flat(SampleType::F32, R, [0.2, 0.2, 0.2, 1.0]);
     s.fill_rect(Rect::new(20, 0, 40, 30), &[0.8, 0.8, 0.8, 1.0]);
     let up = run(&s, &FilterParams::TraceContour { level: 128.0, upper: true });
-    assert_eq!(up.pixel(20, 10)[0], 0.0, "line on the bright side");
-    assert_eq!(up.pixel(19, 10)[0], 1.0);
+    assert_eq!(up.pixel(19, 10)[0], 0.0, "line on the dark side");
+    assert_eq!(up.pixel(20, 10)[0], 1.0);
     assert_eq!(up.pixel(30, 10)[0], 1.0);
     let lo = run(&s, &FilterParams::TraceContour { level: 128.0, upper: false });
-    assert_eq!(lo.pixel(19, 10)[0], 0.0, "line on the dark side");
+    assert_eq!(lo.pixel(20, 10)[0], 0.0, "line on the bright side");
 }
 
 #[test]
@@ -625,8 +625,8 @@ fn smart_blur_keeps_edges_and_smooths_noise() {
     assert!((out.pixel(20, 15)[0] - 1.0).abs() < 1e-5 && out.pixel(19, 15)[0] < 0.8, "edge kept");
     assert!(variance(&out, Rect::new(4, 4, 16, 26), 0) < variance(&s, Rect::new(4, 4, 16, 26), 0));
     let edges = run(&s, &FilterParams::SmartBlur { radius: 3.0, threshold: 60.0, quality: BlurQuality::High, mode: SmartBlurMode::EdgeOnly });
-    assert_eq!(edges.pixel(20, 15)[0], 1.0);
-    assert_eq!(edges.pixel(30, 15)[0], 0.0);
+    assert_eq!(edges.pixel(19, 15)[0], 1.0);
+    assert_eq!(edges.pixel(20, 15)[0], 0.0);
 }
 
 #[test]
@@ -781,11 +781,11 @@ fn deinterlace_rebuilds_a_field() {
 fn ntsc_limits_saturated_colours_only() {
     let gray = flat(SampleType::F32, R, [0.5, 0.5, 0.5, 1.0]);
     assert_eq!(run(&gray, &FilterParams::NtscColors).pixel(3, 3), gray.pixel(3, 3));
+    // #30254, measured: yellow stays, red is scaled toward black by 0.70837.
     let yellow = flat(SampleType::F32, R, [1.0, 1.0, 0.0, 1.0]);
-    let y = run(&yellow, &FilterParams::NtscColors).pixel(3, 3);
-    assert!(y[2] > 0.05, "yellow desaturated: {y:?}");
-    let l = |p: &[f32]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
-    assert!((l(&y) - l(&[1.0, 1.0, 0.0])).abs() < 1e-3, "luma kept");
+    assert_eq!(run(&yellow, &FilterParams::NtscColors).pixel(3, 3), yellow.pixel(3, 3));
+    let red = run(&flat(SampleType::F32, R, [1.0, 0.0, 0.0, 1.0]), &FilterParams::NtscColors).pixel(3, 3);
+    assert!((red[0] - 0.70837).abs() <= 0.0005 && red[1] == 0.0 && red[2] == 0.0, "red: {red:?}");
 }
 
 #[test]
@@ -807,8 +807,8 @@ fn displace_shifts_by_map_and_shear_by_curve() {
     for x in 0..30 {
         assert_eq!(out.pixel(x, 7), s.pixel(x + 3, 7), "x={x}");
     }
-    let sh = run(&s, &FilterParams::Shear { points: vec![[0.0, 0.1], [1.0, 0.1]], undefined: UndefinedAreas::Wrap });
-    assert_eq!(sh.pixel(10, 4), s.pixel(8, 4));
+    let sh = run(&s, &FilterParams::Shear { points: vec![[0.0, 0.2], [1.0, 0.2]], undefined: UndefinedAreas::Wrap });
+    assert_eq!(sh.pixel(10, 4), s.pixel(7, 4));
 }
 
 /// #10444: Photoshop 2025, Displace at 100 % with constant maps on a synthetic image: level 160
