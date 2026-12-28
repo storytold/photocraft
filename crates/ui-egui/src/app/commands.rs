@@ -105,6 +105,9 @@ impl PhotocraftApp {
         if gate.is_some() {
             self.session.authorize = gate;
         }
+        // Undoing a note deletion selects the restored note (#31274).
+        crate::tools::analysis::retire_closed_note_records(self);
+        let notes_before = crate::tools::analysis::note_count(self);
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
@@ -134,6 +137,9 @@ impl PhotocraftApp {
         }
         if let Some(color) = extension.filter(|_| result.is_ok()) {
             crate::sizing::note_canvas_extension(self, color);
+        }
+        if result.is_ok() {
+            crate::tools::analysis::reselect_restored_note(self, notes_before);
         }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
@@ -179,6 +185,17 @@ impl PhotocraftApp {
             && let Ok(reply) = &result
         {
             notices::io_result_warnings(self, reply, tl!("Updated the Smart Object contents"));
+        }
+        // SVG contents become layers here, and some of their shapes only pixels.
+        if id == "layer.smartObjects.editContents"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Edit Contents"));
+        }
+        if id == "layer.smartObjects.convertToLayers"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Convert to Layers"));
         }
         if id == "layer.smartObjects.saveContents"
             && let Ok(reply) = &result

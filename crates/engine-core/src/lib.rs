@@ -618,11 +618,15 @@ mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
 mod color_halftone_script_radius_tests;
 #[cfg(test)]
+mod crystallize_seed_tests;
+#[cfg(test)]
 mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
 #[cfg(test)]
 mod maximum_radius_clamp_tests;
+#[cfg(test)]
+mod smart_blur_bit_depth_tests;
 
 #[cfg(test)]
 mod smart_blur_quality_default_tests;

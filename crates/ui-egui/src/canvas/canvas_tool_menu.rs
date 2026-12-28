@@ -2379,7 +2379,14 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
         let selected = crate::guide_select::selected(app);
         return match command {
             GUIDE_EDIT => ("view.editGuide".into(), json!({})),
-            GUIDE_CLEAR => ("view.deleteGuide".into(), selected.map_or(json!({}), |(v, i)| crate::guide_select::delete_params(v, i))),
+            GUIDE_CLEAR => {
+                let params = selected.map_or(json!({}), |(v, i)| {
+                    let mut params = crate::guide_select::delete_params(v, i);
+                    params["selected"] = json!(true);
+                    params
+                });
+                ("view.deleteGuide".into(), params)
+            }
             _ => (command.into(), json!({})),
         };
     }

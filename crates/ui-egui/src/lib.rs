@@ -195,6 +195,7 @@ pub use dialogs::delete_layer_prompt;
 pub use dialogs::discard_ui;
 pub use dialogs::disk_change_prompt;
 pub use dialogs::distort_ui;
+pub use dialogs::duplicate_image_ui;
 pub use dialogs::duplicate_layer_ui;
 pub use dialogs::equalize_ui;
 pub use dialogs::export_dialog;
@@ -1153,6 +1154,10 @@ mod smudge_alt_finger_tests;
 mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod wand_no_pixels_warning_tests;
+#[cfg(test)]
+mod wave_script_values_tests;
+#[cfg(test)]
+mod zigzag_last_values_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -1889,6 +1894,8 @@ mod artboards_include_name_dialog_tests;
 #[cfg(test)]
 mod doc_tab_menu_tests;
 #[cfg(test)]
+mod image_adjustments_menu_separator_tests;
+#[cfg(test)]
 mod preferences_submenu_tests;
 #[cfg(test)]
 mod selection_move_snap_tests;
@@ -2021,7 +2028,13 @@ mod lens_blur_shape_menu_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod clone_source_temporary_overlay_tests;
+
+#[cfg(test)]
 mod view_compare_split_mode_tests;
+
+#[cfg(test)]
+mod view_compare_views_tests;
 
 #[cfg(test)]
 mod character_style_options_dialog_tests;
@@ -2031,6 +2044,9 @@ mod character_style_options_preview_tests;
 
 #[cfg(test)]
 mod polar_coordinates_radio_tests;
+
+#[cfg(test)]
+mod layer_comps_delete_confirm_tests;
 
 #[cfg(test)]
 mod view_pixel_aspect_label_tests;
@@ -2046,3 +2062,6 @@ mod warp_session_undo_tests;
 
 #[cfg(test)]
 mod vanishing_point_settings_kept_tests;
+
+#[cfg(test)]
+mod guide_layout_preview_color_tests;

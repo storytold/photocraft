@@ -78,6 +78,8 @@ mod gradient_overlay_group_tests;
 #[cfg(test)]
 mod gradient_overlay_last_values_tests;
 #[cfg(test)]
+mod gradient_overlay_method_menu_tests;
+#[cfg(test)]
 mod gradient_overlay_reset_alignment_tests;
 #[cfg(test)]
 mod inner_shadow_last_values_tests;

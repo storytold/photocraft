@@ -2348,6 +2348,8 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     let select = matches!(event, PresetEvent::Select { .. });
     Some(match panel.id {
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
+        // A double click's first click has selected the pattern; the second opens its rename, adding no fill layer.
+        "patterns" if at.is_none() => Act::Rename(key.clone()),
         "patterns" => {
             let mut params = json!({"pattern": key});
             if let Some(at) = at {
@@ -2789,7 +2791,7 @@ fn moved_key(item_key: &str, dest: &str) -> String {
 
 /// What a command's reply changes in the panel: the selection follows a rename (of the preset, its subgroup or its
 /// folder) and a move to the preset's new folder, a delete clears it, and a new group and a new preset open their
-/// rename.
+/// rename. A pattern's key is its id, which a rename keeps.
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
     // A pattern New placed after the selection (#31578) stands in that pattern's folder, which may be closed.
     if panel.id == PATTERNS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) && app.ui.presets_ui.selected.contains_key(panel.id) {
@@ -2846,7 +2848,8 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         }
     }
     match event {
-        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
+        // A pattern row is keyed by id, not by name: its selection needs no change.
+        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if panel.id != PATTERNS.id && ui.selected.get(panel.id) == Some(key) => {
             // A subgroup preset keeps its qualified key, with the new name in the last segment.
             let text = if panel.id == GRADIENTS.id { gradient_component(text) } else { text.clone() };
             let renamed = match key.rfind(SUBGROUP_SEP) {
@@ -3402,3 +3405,7 @@ mod tool_presets_double_click_tests;
 #[cfg(test)]
 #[path = "pattern_drop_tests.rs"]
 mod pattern_drop_tests;
+
+#[cfg(test)]
+#[path = "pattern_double_click_tests.rs"]
+mod pattern_double_click_tests;

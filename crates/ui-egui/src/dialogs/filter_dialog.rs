@@ -276,6 +276,9 @@ fn is_pixel_param_of(command: &str, key: &str) -> bool {
 /// kernels with no size parameter, so a proxy changes their look: edges average away, making
 /// the sharpening and edge detection invisible. These must preview at full resolution (#3929).
 ///
+/// Wave adds up its generators' shifts, so neighbouring pixels can sample places far apart. A reduced
+/// copy averages away that detail, and its preview would differ from what OK writes (#32440).
+///
 /// Content-Aware Fill searches for matching patches, and the matches found on a reduced copy
 /// differ from those found at full size, so its preview would not show what OK writes (#6530).
 ///
@@ -285,6 +288,7 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     // Color Settings changes no pixels: a reduced proxy would only blur the canvas (#14230).
     "edit.colorSettings",
     "filter.distort.ripple",
+    "filter.distort.wave",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
     // The lines between the tiles are 2 px wide at every size (#32164).
@@ -603,7 +607,8 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209), De-Interlace (#28012), Displace (#29517),
-/// Pinch (#31643), Ripple (#31800), Spherize (#32056) and Twirl (#32310). A dialog run remembers its values itself on OK.
+/// Pinch (#31643), Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846),
+/// Lens Flare (#30718) and Wave (#32453). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
     "filter.video.deInterlace",
@@ -612,6 +617,11 @@ const STICKY_RUNS: &[&str] = &[
     "filter.distort.ripple",
     "filter.distort.spherize",
     "filter.distort.twirl",
+    "filter.distort.wave",
+    "filter.render.lensFlare",
+    "filter.render.fibers",
+    "filter.distort.zigZag",
+    "filter.distort.shear",
     super::stroke_ui::COMMAND,
 ];
 
@@ -629,7 +639,9 @@ pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
     }
 }
 
-/// Merges the values `passed` to `command` into its dialog's remembered values.
+/// Merges the values `passed` to `command` into its dialog's remembered values. A number is stored as the dialog's row can
+/// hold it: a Range value is limited to the row's bounds, and a non-finite number or a whole-number float beyond the i64 range is not stored. Shear's
+/// Amount is not stored when the run passed a `points` curve.
 fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
     let (Some(spec), Some(passed)) = (photocraft_engine::commands::find(command), passed.as_object()) else { return };
@@ -655,13 +667,21 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
         }
         return;
     }
+    // Shear draws the curve of `points` when a run passes one, and reads Amount only without it.
+    let shear_curve = command == "filter.distort.shear" && shear_points_used(passed);
     let mut changed = false;
     for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered()) {
+        if shear_curve && param.key == "amount" {
+            continue;
+        }
         let Some(v) = passed.get(&param.key) else { continue };
         let value = match &param.kind {
             ParamKind::Bool { .. } => v.as_bool().map(FieldValue::Bool),
-            ParamKind::Int { .. } => v.as_i64().map(FieldValue::Int),
-            ParamKind::Range { .. } => v.as_f64().map(FieldValue::Number),
+            ParamKind::Int { .. } => grid_cell(v).map(FieldValue::Int),
+            // The engine runs a Wave value outside the dialog's range clamped, and Lens Flare's centre can lie outside the
+            // image (#30718). The dialog drops a remembered number its row does not accept, so the run's own limit is stored.
+            ParamKind::Range { min, max, .. } if min <= max => v.as_f64().filter(|n| n.is_finite()).map(|n| FieldValue::Number(n.clamp(*min, *max))),
+            ParamKind::Range { .. } => None,
             ParamKind::Choice { .. } | ParamKind::Radio { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
             _ => None,
         };
@@ -848,6 +868,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p
         })
+        // Match Color's Luminance, Color Intensity and Fade take whole numbers and alert past their range (#25778).
+        .map(|p| super::match_color_amounts::row(command, &p).unwrap_or(p))
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
@@ -1103,7 +1125,14 @@ fn captured_target(app: &PhotocraftApp, command: &str, spec_dialog: bool) -> Opt
 
 /// A grid cell: a whole number, also when written as a decimal (`5.0`, as imported actions store it).
 fn grid_cell(value: &Value) -> Option<i64> {
-    value.as_i64().or_else(|| value.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64))
+    // A float beyond the i64 range would saturate in the cast to a number the run never used. `i64::MAX as f64` is 2^63.
+    value.as_i64().or_else(|| value.as_f64().filter(|f| f.fract() == 0.0 && *f >= i64::MIN as f64 && *f < i64::MAX as f64).map(|f| f as i64))
+}
+
+/// Whether the engine's Shear takes the curve of `passed` and so never reads its `amount`: a `points` list with a
+/// point it can read.
+fn shear_points_used(passed: &Map<String, Value>) -> bool {
+    passed.get("points").and_then(Value::as_array).is_some_and(|list| list.iter().any(|point| serde_json::from_value::<[f32; 2]>(point.clone()).is_ok()))
 }
 
 /// `value` as the field of `param`, when the row can hold it.
@@ -1263,6 +1292,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
+    }
+    if command == MATCH_COLOR {
+        super::match_color_amounts::remember(ctx, &result.fields);
     }
     if filter_of(command) == MOTION_BLUR {
         remember_line_angle(ctx, command);
@@ -1957,6 +1989,11 @@ fn open_as(
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
+    // Crystallize draws new cells on every run: the preview and OK share a seed drawn here, and the Seed field keeps
+    // its 0 (#27685).
+    if command == "filter.pixelate.crystallize" {
+        fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
+    }
     if let Some(recorded) = recorded {
         // A recorded step, played or recorded again, does not join the history state of an open text edit.
         fields.remove("coalesce");
@@ -2040,6 +2077,10 @@ fn open_as(
             .and_then(|saved| saved.number("opacity"))
     {
         fields.set("opacity", opacity);
+    }
+    // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
+    if command == MATCH_COLOR {
+        super::match_color_amounts::restore(app.ctx(), &mut fields);
     }
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
