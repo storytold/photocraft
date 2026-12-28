@@ -94,9 +94,11 @@ pub(crate) use steps_content_aware::caf_remembered;
 pub use steps_content_aware::{CAF_CUSTOM_AREA_NOT_REMEMBERED, CAF_WORKSPACE_PREFS};
 #[cfg(test)]
 use steps_doc::crop_from;
+pub use steps_doc::{bitmap_seed_unsupported, paste_keeps_position};
 pub(crate) use steps_gallery::RECORDED_EVENT;
 #[cfg(test)]
 use steps_image::{apply_image_from, transform_to};
+pub use steps_layer::duplicate_targets_artboard;
 #[cfg(test)]
 use steps_layer::quick_mask_ref;
 #[cfg(test)]
@@ -209,6 +211,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod hsb_hsl_empty_step_tests;
+
+#[cfg(test)]
 mod caf_action_values_tests;
 
 #[cfg(test)]
@@ -221,6 +226,9 @@ mod layer_effects_set_tests;
 mod layer_list_tests;
 
 #[cfg(test)]
+mod expand_canvas_bounds_tests;
+
+#[cfg(test)]
 mod automate_tests;
 
 #[cfg(test)]
@@ -231,6 +239,9 @@ mod measurement_tests;
 
 #[cfg(test)]
 mod selection_tests;
+
+#[cfg(test)]
+mod select_mask_output_tests;
 
 #[cfg(test)]
 mod render_tests;
@@ -248,6 +259,9 @@ mod default_gradient_fill_step_tests;
 mod mode_change_tests;
 
 #[cfg(test)]
+mod contract_canvas_bounds_tests;
+
+#[cfg(test)]
 mod artboard_section_tests;
 
 #[cfg(test)]
@@ -258,6 +272,9 @@ mod perspective_crop_step_tests;
 
 #[cfg(test)]
 mod deleted_call_export_tests;
+
+#[cfg(test)]
+mod levels_auto_entry_tests;
 
 #[cfg(test)]
 #[path = "atn_cmds/canvas_size_default_anchor_tests.rs"]

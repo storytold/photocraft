@@ -7,37 +7,56 @@ use super::{CommandSpec, EngineError, Map, Result, Session, ToolbarCustomization
 use crate::color_cmds::ColorExt;
 
 pub const RESET_WARNING_DIALOGS: &str = "prefs.resetWarningDialogs";
+pub const RESET_ON_QUIT: &str = "prefs.resetOnQuit";
+/// The [`Preferences::sections`](super::Preferences::sections) key of View › Pixel Aspect Ratio's list: the saved
+/// ratios and the deleted factory ones.
+pub const PIXEL_ASPECT_RATIOS_SECTION: &str = "photocraft.pixel-aspect-ratios";
+/// A copy of [`PIXEL_ASPECT_RATIOS_SECTION`] that builds which don't know it leave alone: an older build rewrites that
+/// section without what it can't read.
+pub const PIXEL_ASPECT_RATIOS_COPY_SECTION: &str = "photocraft.pixel-aspect-ratios.copy";
 /// Preference entries used by the app's "Don't show again" warnings.
 pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.delete.confirmation",
+    "layer.delete.menuConfirmation",
     "path.deleteAnchor.liveShape",
     "edit.assignProfile.layers",
     "edit.freeTransform.videoLayer",
     "edit.freeTransform.smartFilters",
+    "edit.transform.warpGrid.discard",
     "notes.delete.confirmation",
+    "measurementLog.delete.confirmation",
+    "type.characterStyle.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
     "layer.blankVideo.noPixelsSelected",
     "contentAwareFill.customSampling",
     "quickMask.noPixelsSelected",
     "ellipseMarquee.noPixelsSelected",
     "rectMarquee.noPixelsSelected",
+    "lineMarquee.noPixelsSelected",
     "polygonLasso.noPixelsSelected",
+    "lasso.noPixelsSelected",
     "magicWand.noPixelsSelected",
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
+    "layer.flattenImage.hiddenLayers",
+    "filter.convertForSmartFilters.info",
+    "edit.purge.confirmation",
     "view.screenMode.fullScreen.notice",
+    "view.pixelAspectRatioCorrection.note",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
     "smartObject.editContents.hint",
     "layer.smartObjects.convertToLayers.smartFilters",
+    "layer.smartFilter.blendingOptions.filtersAbove",
     "findReplaceHidden",
     "findReplaceLocked",
     "findReplaceEnd",
     "symmetry.unsupportedTool",
     "toolPresets.new.brushPreset",
     "image.mode.grayscale.discard",
+    "image.mode.grayscale.discardChannels",
     "type.convertToPointText.overflow",
     "batch.overrideOpenMessage",
     "edit.menus.switchSet",
@@ -49,6 +68,8 @@ pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
 
 const RAW_SIDECAR_WRITE: &str = "rawDefaults.writeXmpSidecars";
 const RAW_SIDECAR_IGNORE: &str = "rawDefaults.ignoreXmpSidecars";
+const MEMORY_MB: &str = "performance.memoryUsageMb";
+const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 
 // ------------------------------------------------------------------ commands
 
@@ -92,6 +113,7 @@ fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
     let (candidate, color_changed) = stage_changes(s, &changes).map_err(|e| bad(cmd, e))?;
     if color_changed {
         s.color_mut().settings = candidate.color;
+        s.color().release_unnamed_holds();
     }
     s.prefs.edit(|p| *p = candidate.prefs);
     // `colorSettings.blendTextGamma` and `spotDotGain` live in the compositor too, as
@@ -134,11 +156,30 @@ fn stage_changes(s: &Session, changes: &[(String, Value)]) -> std::result::Resul
     } else if !sets_ignore && sets_write {
         candidate.prefs.raw_defaults.ignore_xmp_sidecars = false;
     }
+    // Set one after the other, the later of the two memory limits would replace the lower one.
+    if let (Some(mb), Some(percent)) = (requested(changes, MEMORY_MB), requested(changes, MEMORY_PERCENT)) {
+        let decode = |e: serde_json::Error| format!("invalid value for `{MEMORY_MB}` or `{MEMORY_PERCENT}`: {e}");
+        let performance = &mut candidate.prefs.performance;
+        performance.memory_usage_mb = serde_json::from_value(mb.clone()).map_err(decode)?;
+        performance.memory_usage_percent = serde_json::from_value(percent.clone()).map_err(decode)?;
+        performance.adopt_memory_percent(crate::memory::reachable_memory());
+    }
     if color_changed {
         crate::color_cmds::validate_settings(&candidate.color)?;
     }
     validate_grid_edit(changes, s.prefs().guides_grid_and_slices.grid_unit, &candidate.prefs.guides_grid_and_slices)?;
     Ok((candidate, color_changed))
+}
+
+/// The last value `changes` give the preference `key` (`section.leaf`): by its own path, in its section, or in the root
+/// object.
+fn requested<'a>(changes: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    let (section, leaf) = key.split_once('.')?;
+    changes.iter().rev().find_map(|(path, value)| match path.as_str() {
+        "" => value.get(key).or_else(|| value.get(section)?.get(leaf)),
+        path if path == section => value.get(leaf),
+        path => (path == key).then_some(value),
+    })
 }
 
 /// Gridline Every can arrive before Grid Unit, so check the final pair. A legacy spacing
@@ -175,7 +216,10 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     match path {
-        Some("colorSettings") => s.color_mut().settings = Default::default(),
+        Some("colorSettings") => {
+            s.color_mut().settings = Default::default();
+            s.color().release_unnamed_holds();
+        }
         // One colour setting: `Preferences` has no `colorSettings`, so take the default
         // from `ColorSettings` and route it like `prefs.set` does.
         Some(path) if path.starts_with("colorSettings.") => {
@@ -186,6 +230,7 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => {
             s.color_mut().settings = Default::default();
+            s.color().release_unnamed_holds();
             s.edit_prefs(|p| p.reset(None)).map_err(|e| bad("prefs.reset", e))?;
         }
         Some(path) => {
@@ -199,6 +244,9 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
             s.edit_prefs(|p| *p = next);
         }
     }
+    if path.is_none_or(|path| matches!(path, "performance" | MEMORY_MB | MEMORY_PERCENT)) {
+        s.prefs.forget_stored_memory();
+    }
     s.prefs.edit(|_| ());
     if path.is_none_or(|path| path == "colorSettings" || path.starts_with("colorSettings.")) {
         photocraft_compose::psblend::set_text_gamma(s.color().settings.text_gamma());
@@ -211,6 +259,62 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         prefs_get(s, &json!({"path": path.unwrap_or("")}))
     }
+}
+
+fn reset_on_quit(s: &mut Session, p: &Value) -> Result<Value> {
+    if !p.is_null() && !p.as_object().is_some_and(Map::is_empty) {
+        return Err(bad(RESET_ON_QUIT, "no parameters are accepted"));
+    }
+    s.prefs.mark_reset_on_quit();
+    Ok(json!({"scheduled": true}))
+}
+
+/// Apply the session-only mark after the frontend has saved its final tool state. Only the
+/// saved settings change here; applying live preferences would also change open documents.
+pub fn finish_preferences_on_quit(s: &mut Session) -> Result<bool> {
+    if !s.prefs.take_reset_on_quit() {
+        return Ok(false);
+    }
+    s.prefs.edit(reset_kept).map_err(|e| bad(RESET_ON_QUIT, e))?;
+    s.prefs.forget_stored_memory();
+    s.color_mut().settings = Default::default();
+    s.color().release_unnamed_holds();
+    Ok(true)
+}
+
+/// Resets a settings file's contents as Reset Preferences On Quit does, for a reset before there
+/// is a session (the desktop app's `--reset-preferences`).
+pub fn reset_saved(saved: &mut super::SavedPrefs) -> std::result::Result<(), String> {
+    reset_kept(&mut saved.prefs)?;
+    saved.color_settings = Default::default();
+    Ok(())
+}
+
+/// Every preference back to its default, except what the user made or opened.
+fn reset_kept(p: &mut super::Preferences) -> std::result::Result<(), String> {
+    let recent_file_count = p.file_handling.recent_file_count;
+    let recent_files = p.file_handling.recent_files.clone();
+    let recent_opened = p.file_handling.recent_opened.clone();
+    let shortcut_sets = p.shortcut_sets.clone();
+    let menu_sets = p.menu_sets.clone();
+    let workflow_presets = p.raw_defaults.workflow_presets.clone();
+    // The words the user added are their own content, not a setting.
+    let user_dictionary = std::mem::take(&mut p.user_dictionary);
+    let pixel_aspect_ratios: Vec<_> =
+        [PIXEL_ASPECT_RATIOS_SECTION, PIXEL_ASPECT_RATIOS_COPY_SECTION].iter().filter_map(|key| p.sections.remove_entry(*key)).collect();
+    p.reset(None)?;
+    // The default limit would drop the files past it from the kept list at the next open.
+    if recent_files.len().min(recent_file_count as usize) > p.file_handling.recent_file_count as usize {
+        p.file_handling.recent_file_count = recent_file_count;
+    }
+    p.sections.extend(pixel_aspect_ratios);
+    p.file_handling.recent_files = recent_files;
+    p.file_handling.recent_opened = recent_opened;
+    p.shortcut_sets = shortcut_sets;
+    p.menu_sets = menu_sets;
+    p.user_dictionary = user_dictionary;
+    p.raw_defaults.workflow_presets = workflow_presets;
+    Ok(())
 }
 
 fn reset_warning_dialogs(s: &mut Session, p: &Value) -> Result<Value> {
@@ -241,7 +345,7 @@ fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Edit › Toolbar: the toolbar's group layout (`toolbar` slots and `extras`, each a list of tool
-/// groups), the older flat `hidden` list, and the five Show flags. `loadPreset` reads a `.tbr`
+/// groups), the older flat `hidden` list, the five Show flags, and `disableHiddenShortcuts` (extra tools answer no key). `loadPreset` reads a `.tbr`
 /// toolbar preset into them first (its lists, where `toolbar` / `extras` aren't given too, its Show
 /// flags, where they aren't given too, and its tool letters, taken with no conflict check);
 /// `letters` sets tool letters the same way, after a preset's; `savePreset` writes the result as
@@ -316,15 +420,17 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
             pr.toolbar.show_quick_mask = preset.show_quick_mask;
             pr.toolbar.show_screen_mode = preset.show_screen_mode;
             pr.toolbar.show_add_images = preset.show_add_images;
+            pr.toolbar.disable_hidden_shortcuts = preset.disable_hidden_shortcuts;
         }
-        // The five Show flags (#14622, #25470): each one given is stored as given, after `reset` has put
-        // every one back on.
+        // The five Show flags (#14622, #25470) and `disableHiddenShortcuts` (#12594): each one given is stored as given,
+        // after `reset` has put every one back to its default.
         for (key, shown) in [
             ("showMore", &mut pr.toolbar.show_more),
             ("showColors", &mut pr.toolbar.show_colors),
             ("showQuickMask", &mut pr.toolbar.show_quick_mask),
             ("showScreenMode", &mut pr.toolbar.show_screen_mode),
             ("showAddImages", &mut pr.toolbar.show_add_images),
+            ("disableHiddenShortcuts", &mut pr.toolbar.disable_hidden_shortcuts),
         ] {
             if let Some(on) = p.get(key).and_then(Value::as_bool) {
                 *shown = on;
@@ -360,6 +466,7 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
         "showQuickMask": custom.show_quick_mask,
         "showScreenMode": custom.show_screen_mode,
         "showAddImages": custom.show_add_images,
+        "disableHiddenShortcuts": custom.disable_hidden_shortcuts,
     });
     // Written before the change is kept, so a target that can't be written changes nothing.
     if let Some(target) = save {
@@ -437,6 +544,16 @@ pub fn specs() -> Vec<CommandSpec> {
             false
         ),
         CommandSpec {
+            id: RESET_ON_QUIT,
+            label: "Reset Preferences On Quit",
+            menu: &[],
+            shortcut: None,
+            params: "{} → {scheduled:true} (applied when the desktop app running this session quits)",
+            enabled: always,
+            run: reset_on_quit,
+            journal: false,
+        },
+        CommandSpec {
             id: RESET_WARNING_DIALOGS,
             label: "Reset All Warning Dialogs",
             menu: &[],
@@ -452,7 +569,7 @@ pub fn specs() -> Vec<CommandSpec> {
         section!("edit.preferences.workspace", "Workspace…"),
         section!("edit.preferences.notifications", "Notifications…"),
         section!("edit.preferences.tools", "Tools…"),
-        section!("edit.preferences.historyLog", "History Log…"),
+        section!("edit.preferences.historyLog", "History & Content Credentials…"),
         section!("edit.preferences.fileHandling", "File Handling…"),
         section!("edit.preferences.export", "Export…"),
         section!("edit.preferences.performance", "Performance…"),
@@ -499,7 +616,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Toolbar…",
             ["Edit"],
             None,
-            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"showAddImages":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives the letter of each tool they set; a `hidden` list given with lists or a preset moves its tools to Extra Tools after them; `apply: false` keeps no setting, but still writes a `savePreset` path)"##,
+            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"showAddImages":bool?,"disableHiddenShortcuts":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags, `disableHiddenShortcuts` and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives the letter of each tool they set; a `hidden` list given with lists or a preset moves its tools to Extra Tools after them; `apply: false` keeps no setting, but still writes a `savePreset` path)"##,
             toolbar,
             true
         ),

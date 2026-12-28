@@ -92,7 +92,7 @@ fn alt_and_ctrl_step_opacity_like_a_plain_notch_and_ctrl_shift_steps_ten() {
 
 #[test]
 fn alt_and_ctrl_leave_feather_and_plain_and_shift_step_a_tenth_and_one() {
-    let mut h = app_with(Tool::RectMarquee, |app| app.ui.tool_options.feather = 0.5);
+    let mut h = app_with(Tool::RectMarquee, |app| app.ui.tool_options.set_feather(Tool::RectMarquee, 0.5));
     focus(&mut h, "Feather");
     let start = value(&h, "Feather");
     assert!((start - 0.5).abs() < 1e-6, "Feather starts at 0.5 px: {start}");

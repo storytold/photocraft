@@ -121,6 +121,41 @@ fn unmeasured_tools_follow_in_toolbar_order() {
     assert!(at(&s, "Spot 20 px") < at(&s, "Eraser Edge"));
 }
 
+#[test]
+fn rename_with_sort_off_reorders_only_the_adjacent_run_and_survives_reload() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let history = s.active().unwrap().history.past_len();
+    s.presets_mut().tool_presets.clear();
+    for (name, tool) in [("Z", "crop"), ("B", "brush"), ("C", "brush"), ("D", "eraser"), ("A", "brush")] {
+        add(&mut s, name, tool);
+    }
+    for (from, to, expected) in [("B", "E", ["Z", "C", "E", "D", "A"]), ("E", "b", ["Z", "b", "C", "D", "A"]), ("D", "F", ["Z", "b", "C", "F", "A"])] {
+        s.execute("tool.presets.edit", json!({"action": "rename", "preset": from, "name": to})).unwrap();
+        assert_eq!(names(&s), expected);
+    }
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    let mut restored = crate::session();
+    restored.load_presets_json(s.presets().to_json(&s));
+    let list = restored.execute("tool.presets.list", json!({})).unwrap();
+    assert_eq!(list["sortByTool"], false);
+    assert_eq!(list["presets"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), names(&s));
+}
+
+/// Neighbours the user left out of alphabetical order stay as they are when another preset is renamed.
+#[test]
+fn rename_with_sort_off_moves_only_the_renamed_preset() {
+    let mut s = crate::session();
+    s.presets_mut().tool_presets.clear();
+    for name in ["C", "A", "B"] {
+        add(&mut s, name, "brush");
+    }
+    for (from, to, expected) in [("A", "A", ["C", "A", "B"]), ("B", "D", ["C", "A", "D"]), ("D", "B", ["B", "C", "A"])] {
+        s.execute("tool.presets.edit", json!({"action": "rename", "preset": from, "name": to})).unwrap();
+        assert_eq!(names(&s), expected, "{from} renamed {to}");
+    }
+}
+
 /// A preset renamed while the sort is on moves to its sorted place.
 #[test]
 fn a_renamed_preset_takes_its_sorted_place_while_on() {
@@ -151,4 +186,16 @@ fn a_settings_file_without_presets_sorts_the_built_in_set_while_on() {
     assert_eq!(s.execute("tool.presets.list", json!({})).unwrap()["sortByTool"], true);
     assert_ne!(names(&s), builtin_names(false), "the order changed, so sort did something");
     assert_eq!(names(&s), builtin_names(true));
+}
+
+#[test]
+fn an_unordered_legacy_saved_list_still_sorts_on_restore() {
+    let mut s = crate::session();
+    s.execute("tool.presets.sortByTool", json!({"on": true})).unwrap();
+    let mut saved = s.presets().to_json(&s);
+    let rows = saved["tool_presets"].as_array_mut().expect("saved tool presets");
+    rows.reverse();
+    let mut restored = crate::session();
+    restored.load_presets_json(saved);
+    assert_eq!(names(&restored), names(&s));
 }
