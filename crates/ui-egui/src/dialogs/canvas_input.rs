@@ -195,7 +195,7 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     if app.ui.text_edit.is_some() || crate::canvas::tools::in_gesture(app) {
         return;
     }
-    if !matches!(crate::color_picker_ui::target(app, dialog), Some(PickTarget::Foreground | PickTarget::Background)) {
+    if !samples_with_the_eyedropper(crate::color_picker_ui::target(app, dialog)) {
         return;
     }
     if app.ui.tool == Tool::Eyedropper {
@@ -209,6 +209,17 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     app.stylus.tool_before_eraser = None;
     crate::tool_memory::set_tool_and_sync_stroke(app, Tool::Eyedropper);
     crate::tool_memory::ended_by_tool(app);
+}
+
+/// Whether the picker for `target` makes the Eyedropper the active tool and samples with its Sample setting: the
+/// foreground and background colours (#16746), a Solid Color fill layer's, changing it or creating one, and a shape's
+/// solid fill opened through Layer Content Options… (#27184). The other pickers keep their tool and sample every layer.
+fn samples_with_the_eyedropper(target: Option<&PickTarget>) -> bool {
+    match target {
+        Some(PickTarget::Foreground | PickTarget::Background | PickTarget::SolidFill { .. } | PickTarget::NewSolidFill { .. }) => true,
+        Some(PickTarget::Shape(shape)) => shape.thumbnail,
+        _ => false,
+    }
 }
 
 /// Is the armed dropper the foreground or background Color Picker's (not a dialog's, like Fill's)?
@@ -350,9 +361,11 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
         return true;
     }
     // The foreground and background pickers sample with the Eyedropper's Sample Size and Sample, as the tool itself
-    // (#16746); the other pickers sample every layer, the composite when the native read has nothing.
+    // (#16746), and so do the Solid Color fill pickers (#27184); the other pickers sample every layer, the composite when
+    // the native read has nothing.
     let toolbar = matches!(crate::color_picker_ui::target(app, id), Some(PickTarget::Foreground | PickTarget::Background));
-    let source = if toolbar { options.source } else { craft::color_ui::ui::SampleSource::All };
+    let eyedropper = samples_with_the_eyedropper(crate::color_picker_ui::target(app, id));
+    let source = if eyedropper { options.source } else { craft::color_ui::ui::SampleSource::All };
     // A Lab document's pixel is taken as its stored L, a and b, without rounding it through 8-bit RGB first (#19720).
     if crate::color_picker_ui::lab_document(app)
         && let Some(lab) = crate::canvas::sampling::native_lab(app, at, options.size, source)
@@ -368,7 +381,7 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     }
     let native = crate::canvas::sampling::native_color(app, at, options.size, source);
     let fallback = |app: &mut PhotocraftApp| {
-        if toolbar { crate::canvas::sampling::sample_color(app, at, options.size, source).map(Srgba::from_rgb_array) } else { sampled(app, at) }
+        if eyedropper { crate::canvas::sampling::sample_color(app, at, options.size, source).map(Srgba::from_rgb_array) } else { sampled(app, at) }
     };
     let Some(color) = native.map(|(rgb, _)| Srgba::from_rgb_array(rgb)).or_else(|| fallback(app)) else {
         return true;

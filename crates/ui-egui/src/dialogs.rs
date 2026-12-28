@@ -1164,6 +1164,8 @@ mod new_brush_include_pattern_tests;
 mod new_brush_remember_tests;
 #[cfg(test)]
 mod new_brush_tip_thumbnail_tests;
+#[cfg(test)]
+mod solid_fill_eyedropper_tests;
 
 #[cfg(test)]
 mod calculations_source2_group_tests;
