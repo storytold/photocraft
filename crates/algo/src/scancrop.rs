@@ -132,11 +132,15 @@ fn edge_pixels(
     let on_edge = |&&(x, y): &&(usize, usize)| around(x, y, sw, sh).filter(|cell| cells.contains(cell)).count() < 9;
     let edge: Vec<(usize, usize)> = cells.iter().filter(on_edge).copied().collect();
     let pixels = || edge.iter().flat_map(|&(x, y)| (y * k..(y * k + k).min(h)).flat_map(move |v| (x * k..(x * k + k).min(w)).map(move |u| (u, v))));
-    // Noise makes a single pixel here and there, a print in dots many of them side by side.
+    // Noise makes a single pixel here and there, even a few close together; a print in dots has a field of them, at least
+    // three dots across and down, side by side.
     let single = |x: usize, y: usize| is_photo(x, y) && around(x, y, w, h).filter(|&(x, y)| is_photo(x, y)).count() <= 2;
     let printed = |x: usize, y: usize| {
-        (y.saturating_sub(4)..(y + 5).min(h)).flat_map(|y| (x.saturating_sub(4)..(x + 5).min(w)).map(move |x| (x, y))).filter(|&(x, y)| single(x, y)).count()
-            > 3
+        (y.saturating_sub(8)..(y + 9).min(h))
+            .flat_map(|y| (x.saturating_sub(8)..(x + 9).min(w)).map(move |x| (x, y)))
+            .filter(|&(x, y)| single(x, y))
+            .nth(6)
+            .is_some()
     };
     let mut points: Vec<(usize, usize)> = pixels().filter(|&(x, y)| is_photo(x, y) && (!single(x, y) || printed(x, y))).collect();
     if points.is_empty() {
@@ -249,9 +253,39 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     let mask: Vec<bool> = (0..sw * sh).map(|i| whole[i] && goes_on(i % sw, i / sw)).collect();
     // The widest line that goes has two cells more than `r`. It is dark all the way to the edge, unlike the gap beside a photo.
     let to_edge = |out: usize, cell: &dyn Fn(usize) -> usize| out < r as usize + 2 && (1..=out).all(|i| dark[cell(i)]);
+    // A band a cell or more in from the edge is no less one: where the photo touches the edge it is dark beside the photo
+    // but dropped by the closing and opening, or it is the cell next to such a one.
+    let dropped =
+        |x: i64, y: i64| x >= 0 && y >= 0 && x < sw as i64 && y < sh as i64 && dark[y as usize * sw + x as usize] && !mask[y as usize * sw + x as usize];
     let in_line = |x: usize, y: usize| {
         let at = y * sw + x;
-        !goes_on(x, y) && (to_edge(x, &|i| at - i) || to_edge(sw - 1 - x, &|i| at + i) || to_edge(y, &|i| at - i * sw) || to_edge(sh - 1 - y, &|i| at + i * sw))
+        let near = x.min(sw - 1 - x).min(y).min(sh - 1 - y) < r as usize + 2;
+        !goes_on(x, y)
+            && (to_edge(x, &|i| at - i)
+                || to_edge(sw - 1 - x, &|i| at + i)
+                || to_edge(y, &|i| at - i * sw)
+                || to_edge(sh - 1 - y, &|i| at + i * sw)
+                || (near && (-1..=1).any(|dy| (-1..=1).any(|dx| dropped(x as i64 + dx, y as i64 + dy)))))
+    };
+    // The closing also joins such a line to a photo a little away from the edge, over the background between them, and the
+    // line then goes on like the photo. It is no part of it: it is dark from the cell to the edge, no wider than the widest
+    // line, and has background (no more than the closing fills) and then more dark straight inwards. `at(d)` is the cell `d`
+    // cells inwards (`d` < 0: towards the edge); `out` cells lie between the cell and the edge, `room` beyond it.
+    let line_to = |out: usize, room: usize, at: &dyn Fn(i64) -> usize| {
+        let line = r as usize + 2;
+        if out >= line || !(0..=out as i64).all(|d| dark[at(-d)]) {
+            return false;
+        }
+        let run = (1..=room as i64).take_while(|&d| dark[at(d)]).take(line).count();
+        let gap = (1 + run as i64..=room as i64).take_while(|&d| !dark[at(d)]).take(line * 2).count();
+        out + 1 + run <= line && (1..=2 * r as usize).contains(&gap) && 1 + run + gap <= room
+    };
+    let edge_line = |x: usize, y: usize| {
+        let (xi, yi, swi) = (x as i64, y as i64, sw as i64);
+        line_to(x, sw - 1 - x, &|d| (yi * swi + xi + d) as usize)
+            || line_to(sw - 1 - x, x, &|d| (yi * swi + xi - d) as usize)
+            || line_to(y, sh - 1 - y, &|d| ((yi + d) * swi + xi) as usize)
+            || line_to(sh - 1 - y, y, &|d| ((yi - d) * swi + xi) as usize)
     };
     // Connected components (8-connected).
     let mut label = vec![u32::MAX; sw * sh];
@@ -289,8 +323,8 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
         .filter(|c| c.len() as f64 > total * 0.01)
         .map(|c| {
             let is_photo = |x: usize, y: usize| rgba.get(y * w + x).is_some_and(|p| distance(p) > thr);
-            // Without what was only filled in between the photo and the edge of the scan, or a speck.
-            let shown = c.iter().copied().filter(|&i| dist[i] > thr);
+            // Without what was only filled in between the photo and the edge of the scan, a line along that edge, or a speck.
+            let shown = c.iter().copied().filter(|&i| dist[i] > thr && !edge_line(i % sw, i / sw));
             let hull = convex_hull(edge_pixels(shown, sw, k, [w, h], is_photo, in_line));
             let (center, wd, ht, ang) = min_rect(&hull);
             // From the centres of the outermost pixels to their edges.

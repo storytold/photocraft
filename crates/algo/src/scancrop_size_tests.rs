@@ -164,3 +164,59 @@ fn dust_is_ignored_and_near_photos_stay_apart() {
     let found = find(w, h, &px);
     assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0); 2], "{found:?}");
 }
+
+/// The first whole working pixel of a photo that is a little away from the edge is `r + 1` or `r + 2` pixels in, and the one
+/// before it holds only a part of the photo.
+#[test]
+fn a_photo_a_few_working_pixels_from_the_edge_keeps_its_width() {
+    // k = 4 and r = 3 here.
+    for x in [14.5, 15.25, 18.5, 19.25] {
+        check(3100, 2300, ([x + 200.0, 1000.5], 400.0, 300.0, 0.0, 90.0), 1.0);
+    }
+}
+
+/// A thin line at the edge with background between it and a photo is no part of the photo, however far from the edge.
+#[test]
+fn a_line_at_the_edge_and_a_gap_before_the_photo_stay_out_of_it() {
+    for (w, h, lines, gaps) in [(800, 600, [1, 2], [1, 2, 5, 8]), (3100, 2300, [4, 8], [5, 13, 21, 24])] {
+        for line in lines {
+            for gap in gaps {
+                let (pw, ph) = (w as f64 / 4.0, h as f64 / 4.0);
+                let photo = ([(line + gap) as f64 + pw / 2.0, h as f64 / 2.0], pw, ph, 0.0, 90.0);
+                let clean = find(w, h, &scan(w, h, &[photo]));
+                let mut px = scan(w, h, &[photo]);
+                for y in 0..h {
+                    px[y * w..y * w + line].fill([0.1, 0.1, 0.1, 1.0]);
+                }
+                // The area is that of what the search joined, the line and the gap included.
+                let same = |f: &[FoundPhoto]| f.iter().map(|f| (f.center, f.width, f.height, f.angle)).collect::<Vec<_>>();
+                assert_eq!(same(&find(w, h, &px)), same(&clean), "{line} px, {gap} px away on {w} x {h}");
+            }
+        }
+    }
+}
+
+/// A band a cell or more in from the edge, over a photo that touches it, adds nothing above or below the photo.
+#[test]
+fn a_band_in_from_the_edge_adds_nothing_to_a_photo_that_touches_the_edge() {
+    let (w, h) = (3100, 2300);
+    let photo = ([200.0, 950.0], 400.0, 300.0, 0.0, 90.0);
+    let clean = find(w, h, &scan(w, h, &[photo]));
+    let mut px = scan(w, h, &[photo]);
+    for y in 0..h {
+        px[y * w + 4..y * w + 20].fill([0.1, 0.1, 0.1, 1.0]);
+    }
+    assert_eq!(find(w, h, &px), clean);
+}
+
+/// A few specks close together beside a photo are dust, unlike the field of dots of a print.
+#[test]
+fn a_few_specks_together_beside_a_photo_are_dust() {
+    let (w, h) = (800, 600);
+    let mut px = scan(w, h, &[([100.0, 300.0], 200.0, 150.0, 0.0, 90.0)]);
+    for (x, y) in [(205, 300), (208, 300), (205, 303), (208, 303)] {
+        px[y * w + x] = [0.0, 0.0, 0.0, 1.0];
+    }
+    let found = find(w, h, &px);
+    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0)], "{found:?}");
+}
