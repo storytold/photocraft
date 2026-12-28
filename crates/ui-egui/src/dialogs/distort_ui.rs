@@ -416,7 +416,7 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Valu
         "edit.redo" | "history.redo" => true,
         _ if moves_history(id) => {
             cancel_stale(app);
-            return session_history(app).map(|_| Err("Commit or cancel the warp first".to_string()));
+            return session_history(app).map(|_| Err(tl!("Commit or cancel the warp first").into()));
         }
         _ => return None,
     };
