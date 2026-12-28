@@ -90,6 +90,13 @@ fn an_external_psd_item_starts_in_the_folder_of_the_path_it_records() {
     let picked = request_with(&doc, &recent, Some("uuid-1"), item(full.to_str().unwrap()));
     assert_eq!(picked.title.as_deref(), Some("Replace logo.png"));
     assert_eq!(picked.directory.as_deref(), Some(assets.as_path()));
+    // A `file:` URL is percent-decoded, in the title as in the folder.
+    let url = format!("file://{}{}/my%20logo.png", if cfg!(windows) { "/" } else { "" }, assets.to_str().unwrap().replace('\\', "/"));
+    let item = |path: &str| Some(photocraft_io::linked::encode_file_linked_file("uuid-1", "", path));
+    let picked = request_with(&doc, &recent, Some("uuid-1"), item(&url));
+    assert_eq!(picked.title.as_deref(), Some("Replace my logo.png"));
+    assert_eq!(picked.directory.as_deref(), Some(assets.as_path()));
+    let item = |path: &str| Some(photocraft_io::linked::encode_file_linked_file("uuid-1", "logo.png", path));
     // A relative path is taken from the document's folder.
     assert_eq!(request_with(&doc, &recent, Some("uuid-1"), item("assets/logo.png")).directory.as_deref(), Some(assets.as_path()));
     // A missing folder, or no recorded path, keeps the recent folder.

@@ -2813,14 +2813,23 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             let item_path = linked.and_then(|path| photocraft_io::linked::external_item_path(&st.doc.metadata, path));
             // An external item without a recorded path has no folder to start in; its uuid is no path.
             let start_path = if item_name.is_some() { item_path.as_deref() } else { linked };
-            let name = item_name.as_deref().filter(|name| !name.is_empty()).or_else(|| start_path.and_then(|path| path.rsplit(['/', '\\']).next()));
+            // A stored `file:` URL is percent-encoded: the file is named by the path it resolves to,
+            // and by the stored text only where it does not resolve (a relative path of an unsaved document).
+            let resolved = start_path.and_then(|path| photocraft_io::doc_path::resolve(path, st.path.as_deref().map(std::path::Path::new)).ok());
+            let name = item_name
+                .clone()
+                .filter(|name| !name.is_empty())
+                .or_else(|| resolved.as_deref().and_then(std::path::Path::file_name).map(|name| name.to_string_lossy().into_owned()))
+                .or_else(|| start_path.and_then(|path| path.rsplit(['/', '\\']).next()).map(str::to_owned));
             let title = match name.filter(|name| !name.is_empty()) {
-                Some(name) => crate::i18n::fmt(crate::i18n::t("Replace {name}"), &[("name", name)]),
+                Some(name) => crate::i18n::fmt(crate::i18n::t("Replace {name}"), &[("name", &name)]),
                 None => tl!("Replace File").to_string(),
             };
-            let initial_dir = start_path
-                .and_then(|path| photocraft_io::doc_path::resolve(path, st.path.as_deref().map(std::path::Path::new)).ok())
-                .and_then(|file| file.parent().filter(|dir| dir.is_dir()).map(|dir| dir.to_string_lossy().into_owned()))
+            let initial_dir = resolved
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .filter(|dir| dir.is_dir())
+                .map(|dir| dir.to_string_lossy().into_owned())
                 .or_else(|| crate::file_dialog::last_used_dir(&app.ui.recent_files));
             // A link needs a file on disk: the desktop picker answers its full path, the web
             // picker only a name and the bytes, which can't be linked to.
