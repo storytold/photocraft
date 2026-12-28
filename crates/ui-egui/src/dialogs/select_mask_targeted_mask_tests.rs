@@ -28,6 +28,17 @@ fn ui(app: &mut PhotocraftApp, v: Value) -> Value {
 /// Opens the workspace and returns the pixels its preview starts from (the unedited selection it shows).
 fn starting_pixels(app: &mut PhotocraftApp) -> u64 {
     select_mask_ui::open(app).unwrap();
+    preview_pixels(app)
+}
+
+/// Opens the workspace through `select.selectAndMask` with `params`, as the entry points do.
+fn starting_pixels_via_command(app: &mut PhotocraftApp, params: Value) -> u64 {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, "select.selectAndMask", params).unwrap();
+    preview_pixels(app)
+}
+
+fn preview_pixels(app: &mut PhotocraftApp) -> u64 {
     for _ in 0..3 {
         crate::canvas::testing::frame(app);
     }
@@ -43,6 +54,22 @@ fn a_selection_wins_over_the_targeted_mask() {
     let mut app = app_with_mask();
     app.session.execute("select.rect", json!({"x": 20, "y": 10, "width": 50, "height": 50})).unwrap();
     assert_eq!(starting_pixels(&mut app), 50 * 50, "the 50 x 50 selection, not the 100 x 50 mask");
+}
+
+/// The entries that are about the mask (thumbnail double click, Refine Mask and Enhance, the Properties button) keep
+/// the mask as the start with a selection standing; the Select menu's plain command starts from the selection.
+#[test]
+fn the_mask_entries_start_from_the_mask_with_a_selection() {
+    let mut app = app_with_mask();
+    app.session.execute("select.rect", json!({"x": 20, "y": 10, "width": 50, "height": 50})).unwrap();
+    assert_eq!(starting_pixels_via_command(&mut app, select_mask_ui::on_mask_params()), 100 * 50, "the 100 x 50 mask");
+}
+
+#[test]
+fn the_menu_command_starts_from_the_selection_with_a_targeted_mask() {
+    let mut app = app_with_mask();
+    app.session.execute("select.rect", json!({"x": 20, "y": 10, "width": 50, "height": 50})).unwrap();
+    assert_eq!(starting_pixels_via_command(&mut app, json!({})), 50 * 50, "the 50 x 50 selection");
 }
 
 #[test]
