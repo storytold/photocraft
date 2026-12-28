@@ -1458,11 +1458,12 @@ pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) 
         // the reference application (#18460). Rasterize > Layer and All Layers were not measured.
         crate::smart_cmds::lock_all(s, &crate::smart_cmds::rasterize_targets(s, p)?)?;
     }
-    // Rasterize › Layer also turns a video layer into a pixel layer, like Rasterize › Video (#30592); All Layers
-    // and the callers of `rasterize_one` leave video layers alone.
+    // Rasterize › Layer also turns a video layer into a pixel layer, like Rasterize › Video (#30592), when it is the
+    // only layer: with several selected a video layer among them is left as it was. All Layers and the callers of
+    // `rasterize_one` leave video layers alone.
     let single = ids.len() == 1;
-    rasterize_layers(s, ids, only, |s, id, only, key| {
-        let video = only.is_none() && crate::video_cmds::drop_video(s, id, key)?;
+    rasterize_layers(s, ids, only, move |s, id, only, key| {
+        let video = only.is_none() && single && crate::video_cmds::drop_video(s, id, key)?;
         // A lone group holding a type layer: nothing in it changes, but the command still adds its history state (#30598).
         if only.is_none() && single && is_type_group(s, id) {
             s.coalesce_request = Some(key.to_string());
@@ -1513,7 +1514,7 @@ fn rasterize_layers(
     let many = ids.len() > 1;
     // Refused before a step starts: a failed `compound` still moves the revision, and a command
     // that changes nothing must leave it alone.
-    if !ids.iter().any(|&id| has_rasterize_work(s, id, only) || (only.is_none() && (is_video(s, id) || (!many && is_type_group(s, id))))) {
+    if !ids.iter().any(|&id| has_rasterize_work(s, id, only) || (only.is_none() && !many && (is_video(s, id) || is_type_group(s, id)))) {
         return Err(nothing_to_rasterize(only, many));
     }
     let key = step_key(s, "rasterize");

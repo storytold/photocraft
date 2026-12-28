@@ -372,8 +372,10 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
     };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
     // A group takes Rasterize › Layer only on its own; in a selection with other layers it keeps today's state (#30598).
+    // A video layer likewise takes it alone only (#30592).
     let can = |l: &Layer| {
         !(id == "layer.rasterize.layer" && holds_type_layer(l) && l.vector_mask.is_none())
+            && !(id == "layer.rasterize.layer" && l.video.is_some())
             && !disabled_for(doc, Some(l), id)
             && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)))
     };

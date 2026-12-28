@@ -21,3 +21,21 @@ fn layer_is_enabled_on_a_video_layer_and_still_greyed_on_a_pixel_layer() {
     assert!(!enabled(&mut app, "layer.rasterize.video"), "it is a pixel layer now");
     assert!(!enabled(&mut app, "layer.rasterize.layer"));
 }
+
+/// With a video layer and a pixel layer selected, Layer stays greyed whichever is active, as on main: the command leaves
+/// the video layer alone among several layers.
+#[test]
+fn layer_stays_greyed_for_a_video_and_a_pixel_layer_selected_together() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let pixel = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let video = app.session.active().unwrap().active_layer.unwrap();
+    for (first, active) in [(pixel, video), (video, pixel)] {
+        app.run("layer.select", json!({"layer": first.0, "mode": "replace"})).unwrap();
+        app.run("layer.select", json!({"layer": active.0, "mode": "add"})).unwrap();
+        assert_eq!(app.session.active().unwrap().selected_layers().len(), 2);
+        assert!(!enabled(&mut app, "layer.rasterize.layer"));
+    }
+}
