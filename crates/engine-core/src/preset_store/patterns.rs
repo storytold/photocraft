@@ -301,10 +301,13 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         })
         .collect();
     // A queued removal of a file the library names again (the pattern came back under the same id)
-    // is dropped: retrying it would delete that pattern's file. The rest are tried again.
+    // is dropped: retrying it would delete that pattern's file. The file stays the store's own, so
+    // the pattern's new pixels may overwrite it. The rest are tried again.
     let wanted_files: HashSet<String> = want.iter().flat_map(|e| [e.file.clone(), preview_name(&e.id)]).collect();
+    let mut reclaimed: HashSet<String> = HashSet::new();
     files.pending_removals.retain(|f| {
         if wanted_files.contains(f) {
+            reclaimed.insert(f.clone());
             return false;
         }
         match backend.remove(f) {
@@ -354,14 +357,17 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     // Deleted built-ins whose id a pattern that couldn't be saved took over: still deleted on disk.
     let mut still_hidden: HashSet<String> = HashSet::new();
     for e in want {
+        // A pattern that failed once this session is not encoded and tried again on every sync, and
+        // its saved entry stays as it was: the files on disk still hold the old pixels.
+        let failed = files.failed.contains(&e.id);
         // Already on disk (a preview in the library included: its pixels never left the disk).
-        if (have.contains(e.id.as_str()) && !pixels_changed) || files.skipped.contains(&e.file) || library.stored.contains_key(&e.id) {
+        if files.skipped.contains(&e.file) || (!failed && ((have.contains(e.id.as_str()) && !pixels_changed) || library.stored.contains_key(&e.id))) {
             written.push(e);
             continue;
         }
         let Some(p) = library.items.iter().find(|p| p.id == e.id) else { continue };
-        // A pattern that failed once this session is not encoded and tried again on every sync.
-        let result = if files.failed.contains(&e.id) { Err(None) } else { write_pattern(backend, p, &e, have.contains(e.id.as_str())).map_err(Some) };
+        let owned = have.contains(e.id.as_str()) || reclaimed.contains(&e.file);
+        let result = if failed { Err(None) } else { write_pattern(backend, p, &e, owned).map_err(Some) };
         match result {
             Ok(()) => written.push(e),
             Err(err) => {

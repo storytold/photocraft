@@ -448,3 +448,55 @@ fn a_queued_file_removal_spares_a_pattern_that_came_back() {
     let t = restart(&settings(&s), &store.mem, false);
     assert!(library_names(&t).iter().any(|n| n == "Grit"), "{:?}", library_names(&t));
 }
+
+/// `p` with other pixels and another size (12 × 10, opaque white), under the same id and name.
+fn resized(p: &photocraft_doc::Pattern) -> photocraft_doc::Pattern {
+    let fmt = p.surface.format();
+    let mut surface = photocraft_raster::Surface::new(fmt);
+    let px = vec![1.0f32; 12 * 10 * fmt.channels()];
+    surface.write_region(photocraft_geom::Rect::new(0, 0, 12, 10), &px);
+    photocraft_doc::Pattern { width: 12, height: 10, surface, ..p.clone() }
+}
+
+/// After a replacement's pixels fail to write, later syncs keep the saved entry (its old size),
+/// since the files still hold the old pixels.
+#[test]
+fn a_failed_replacement_keeps_the_saved_size_on_later_syncs() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+    store.refuse_pat(true);
+    s.patterns.upsert(resized(&grit));
+    for _ in 0..3 {
+        s.execute("pattern.list", json!({})).unwrap();
+    }
+    let saved = index(&store.mem);
+    let entry = &saved["patterns"][0];
+    assert_eq!((entry["width"].as_u64(), entry["height"].as_u64()), (Some(8), Some(6)), "{saved}");
+}
+
+/// A pattern deleted while its file couldn't be removed, then brought back with other pixels
+/// once removals work: its new pixels are written over the store's own old file.
+#[test]
+fn a_pattern_back_with_new_pixels_overwrites_its_queued_file() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+    let file = super::file_name_for_test(&grit.id);
+    let old_bytes = store.mem.files.lock().unwrap().get(&file).cloned().expect("Grit's file written");
+
+    store.refuse_remove(true);
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Grit"})).unwrap();
+    store.refuse_remove(false);
+    s.patterns.upsert(resized(&grit));
+    s.execute("pattern.list", json!({})).unwrap();
+    let new_bytes = store.mem.files.lock().unwrap().get(&file).cloned();
+    assert!(new_bytes.is_some_and(|b| b != old_bytes), "the new pixels were not written");
+    assert_eq!(index(&store.mem)["patterns"].as_array().map(Vec::len), Some(1));
+
+    let t = restart(&settings(&s), &store.mem, false);
+    let back = t.patterns.items.iter().find(|p| p.name == "Grit").expect("Grit loads");
+    assert_eq!((back.width, back.height), (12, 10));
+}
