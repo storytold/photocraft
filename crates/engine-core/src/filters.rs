@@ -837,6 +837,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
+    // The composite reads full ink as black. A single channel still filters the stored samples (#30266).
+    let filter_tone = s.filtering_all_inks && matches!(fp, FilterParams::FindEdges | FilterParams::Solarize);
     // The colour of the moment, also when an action or Last Filter runs the filter again.
     let background = s.tools.background;
     // A background job when started with `Session::start` (#210): the filter runs on a worker,
@@ -877,7 +879,14 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let content = doc_bounds.union(&surf.content_bounds()).union(&masked.unwrap_or(doc_bounds));
                 let frame = if whole_mask { content } else { bounds };
                 let area = algo::output_area(&fp, content, frame, sel_bounds);
-                *surf = filter(surf, &fp, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
+                let extent = algo::separable::edge_extent(doc_bounds, content);
+                if filter_tone {
+                    let mut tone = crate::channel_cmds::InkTone::of(surf)?;
+                    tone.painted = filter(&tone.painted, &fp, area, frame, selection.as_ref(), extent)?;
+                    tone.store(surf, area)?;
+                } else {
+                    *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                }
                 return Ok(fp.clone());
             }
             // Filters that make pixels transparent (Color to Alpha) turn the Background into a

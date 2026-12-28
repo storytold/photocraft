@@ -2459,13 +2459,16 @@ impl Session {
         if let Some(st) = self.active_mut() {
             st.channel_view.all_inks = false;
         }
+        let ink_filter = crate::channel_cmds::INK_FILTERS.contains(&id);
+        let previous = std::mem::replace(&mut self.filtering_all_inks, ink_filter);
         let result = self.run_on_inks(id, &params, inks, &key, &mut last);
+        self.filtering_all_inks = previous;
         match result {
             Ok(()) => {
                 if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
                     st.channel_view.all_inks = true;
                 }
-                if crate::channel_cmds::INK_FILTERS.contains(&id) {
+                if ink_filter {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
                     self.journal_inks_as_one_step(journal_mark, own_key);
                     // Fade holds the last ink alone: fading it would shift the colours (#27246).
@@ -2976,6 +2979,10 @@ mod zigzag_multichannel_tests;
 #[cfg(test)]
 #[path = "trace_contour_multichannel_tests.rs"]
 mod trace_contour_multichannel_tests;
+
+#[cfg(test)]
+#[path = "stylize_multichannel_tests.rs"]
+mod stylize_multichannel_tests;
 
 #[cfg(test)]
 #[path = "emboss_multichannel_tests.rs"]
