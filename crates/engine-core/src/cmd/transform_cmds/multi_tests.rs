@@ -437,3 +437,62 @@ fn a_recorded_transform_of_other_layers_than_the_selection_keeps_their_ids() {
     s.execute("actions.stop", json!({})).unwrap();
     assert_eq!(s.actions().list.actions()[0].steps[0].params["layers"], json!([paint.0]));
 }
+
+/// Edit › Transform's flips and rotations with no layer named turn the selected layer's link group about the
+/// selected layer's own frame, as they do when the layer is named (#34698).
+#[test]
+fn edit_transform_presets_take_the_selected_layers_link_group_along() {
+    for id in PRESETS {
+        // Ids are unique across sessions, so each session has its own.
+        let (mut selected, a, b, c) = linked_layers();
+        let (mut named, na, nb, nc) = linked_layers();
+        let c0 = bounds(&selected, c);
+        let r = selected.execute(id, json!({})).unwrap();
+        assert_eq!(moved_layers(&r), [a.0, b.0], "{id}: B turns with A");
+        named.execute(id, json!({"layer": na.0})).unwrap();
+        let got = [a, b, c].map(|l| bounds(&selected, l));
+        let want = [na, nb, nc].map(|l| bounds(&named, l));
+        assert_eq!(got, want, "{id}: as the named-layer run");
+        assert_eq!(got[2], c0, "{id}: an unlinked layer stays put");
+    }
+    // About A's frame (x 10..30): B at x 60..80 lands at x -40..-20.
+    let (mut s, a, b, _) = linked_layers();
+    s.execute("edit.transform.flipHorizontal", json!({})).unwrap();
+    assert_eq!((bounds(&s, a), bounds(&s, b)), (Rect::new(10, 10, 30, 30), Rect::new(-40, 10, -20, 30)));
+}
+
+/// A flip that names the only selected layer, as the Properties panel's Flip buttons do, records no layer; the step
+/// replays with the linked layers as the flip itself took them (#34698).
+#[test]
+fn a_recorded_flip_of_the_only_selected_linked_layer_replays_with_its_link_group() {
+    let (mut s, a, b, _) = linked_layers();
+    let (a0, b0) = (bounds(&s, a), bounds(&s, b));
+    s.execute("actions.record", json!({"name": "Flip"})).unwrap();
+    s.execute("edit.transform.flipHorizontal", json!({"layer": a.0})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let step = s.actions().list.actions()[0].steps[0].params.clone();
+    assert!(step.get("layer").is_none(), "the step plays on the selection: {step}");
+    let live = (bounds(&s, a), bounds(&s, b));
+    assert_ne!(live.1, b0, "the flip took B along");
+    s.undo();
+    assert_eq!((bounds(&s, a), bounds(&s, b)), (a0, b0));
+    let r = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert!(r.get("failed").is_none(), "{r}");
+    assert_eq!((bounds(&s, a), bounds(&s, b)), live, "the replay moves what the flip moved");
+}
+
+/// A position-locked linked layer refuses Edit › Transform's flips and rotations of its partner, as it refuses Free
+/// Transform and the named-layer run, instead of the partner turning alone (#28317, #34698).
+#[test]
+fn a_locked_linked_layer_refuses_the_edit_transform_presets() {
+    for id in PRESETS {
+        let (mut s, _, b, _) = linked_layers();
+        s.execute("layer.setProps", json!({"layer": b.0, "locks": {"position": true}})).unwrap();
+        let st = s.active().unwrap();
+        let (before, steps) = (st.doc.clone(), st.history.past_len());
+        let err = s.execute(id, json!({})).unwrap_err().to_string();
+        assert!(err.contains("locked"), "{id}: {err}");
+        let st = s.active().unwrap();
+        assert!(st.doc == before && st.history.past_len() == steps, "{id}: nothing changed");
+    }
+}

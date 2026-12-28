@@ -444,9 +444,12 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         None => {
             let ids = explicit.map_or_else(|| crate::transform_cmds::selection_targets(d), |id| vec![id]);
             let bounds = crate::transform_cmds::transform_frame_of(&d.doc, &ids);
+            // The frame is the selected layers' own; the layers linked to them turn with them about it, as they do
+            // with a named layer, whose `edit.transform` takes them along (#11217). A list is taken as given, so it
+            // holds them too, and a recorded step that drops the only selected layer's name replays the same (#34698).
             let params = match explicit {
                 Some(id) => json!({"layer": id.0}),
-                None => json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>()}),
+                None => json!({"layers": crate::transform_cmds::box_targets(&d.doc, &ids).iter().map(|id| id.0).collect::<Vec<_>>()}),
             };
             // A lone point type layer moves by its matrix, not by pixels: it turns about the exact
             // centre of its text box, so a preset repeated on it comes back to where it began (#20036).
