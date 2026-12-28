@@ -418,6 +418,27 @@ fn smart_filter_double_click_edits_the_stored_camera_raw_filter_in_its_own_dialo
     assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"smartFilter": {"layer": "x"}})).unwrap().is_err());
 }
 
+/// #31333: the Control Protocol's opener refuses a smart object with Lock All as the Layers panel does, and opens after unlocking.
+#[test]
+fn a_locked_smart_objects_camera_raw_filter_stays_closed_for_the_control_protocol() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.cameraRaw", json!({"exposure": 1.0})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let open = json!({"smartFilter": {"layer": layer.0, "index": 0}});
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let refused = menu(&mut app, &ctx, "filter.cameraRaw", &open).unwrap().unwrap_err();
+    assert!(refused.contains("locked"), "{refused}");
+    assert!(app.raw.is_none());
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &open).unwrap().unwrap();
+    assert!(app.raw.is_some());
+}
+
 #[test]
 fn distant_sparse_pixels_cannot_trigger_an_unbounded_proxy_scan() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -1789,6 +1810,7 @@ fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preferenc
             question: None,
             policy_applied: false,
             smart_object: false,
+            smart_origins: Vec::new(),
         },
     );
     app.open_bytes("IMG_0001.dng", &dng).unwrap();

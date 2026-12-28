@@ -44,7 +44,9 @@ pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribu
         // Integer storage clamps on write; float surfaces keep the value.
         if mono {
             let v = value(0);
-            for pv in px.iter_mut().take(cc) {
+            // In Lab it is the lightness that gets the noise: a and b hold the colour (#27284).
+            let noisy = if ctx.mode == photocraft_color::ColorMode::Lab { cc.min(1) } else { cc };
+            for pv in px.iter_mut().take(noisy) {
                 *pv += v;
             }
         } else {
@@ -291,7 +293,8 @@ mod tests {
         let out = Rect::new(-14, -3, 30, 34);
         for kind in 0..3 {
             let img = noisy(src_rect, kind);
-            for (r, square) in [2, 3, 7, 16].into_iter().flat_map(|r| [(r, false), (r, true)]) {
+            // A small, a medium and a large window; 9 is the first whose square and disc both hold more than 256 samples.
+            for (r, square) in [2, 3, 9].into_iter().flat_map(|r| [(r, false), (r, true)]) {
                 let expected: Vec<_> = median_direct(&img, out, r, square).into_iter().map(f32::to_bits).collect();
                 let fast: Vec<_> = median_ranked(&img, out, r, square).into_iter().map(f32::to_bits).collect();
                 assert_eq!(fast, expected, "kind {kind} r {r} square {square}");
