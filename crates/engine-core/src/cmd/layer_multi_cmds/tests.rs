@@ -1478,7 +1478,7 @@ fn select_linked_layers_excludes_an_unlinked_active_layer() {
         assert_eq!(result["selected"], sel(&s).len());
         assert_eq!(s.active().unwrap().active_layer, Some(b));
         assert_eq!(s.active().unwrap().layer_anchor, Some(b));
-        assert_eq!(s.active().unwrap().history.past_len(), past);
+        assert_eq!(s.active().unwrap().history.past_len(), past + 1);
         assert_eq!(s.active().unwrap().is_dirty(), dirty);
 
         // A following multi-layer delete must leave the unrelated layer intact.
@@ -1510,7 +1510,7 @@ fn select_linked_layers_preserves_a_linked_active_layer() {
                 assert_eq!(result["selected"], sel(&s).len());
                 assert_eq!(s.active().unwrap().active_layer, Some(active));
                 assert_eq!(s.active().unwrap().layer_anchor, Some(active));
-                assert_eq!(s.active().unwrap().history.past_len(), past);
+                assert_eq!(s.active().unwrap().history.past_len(), past + 1);
                 assert!(!s.active().unwrap().is_dirty());
             }
         }
@@ -2285,7 +2285,8 @@ fn lock_layers_rejects_unknown_params_without_changing_locks_or_history() {
     assert!(toggled[0].all && toggled[1].all);
     assert_eq!(toggled[2], original[2]);
     s.execute("layer.lockLayers", json!({})).unwrap();
-    assert_eq!(locks(&s), partial);
+    // The second press clears every lock, the earlier Position lock included (#30765).
+    assert_eq!(locks(&s), original);
 }
 
 /// #4892: Lock Image Pixels includes Lock Transparent Pixels, so the two are never both on:
@@ -2620,6 +2621,23 @@ fn wrap_path_caps_repeated_edge_crossings() {
         path = wrap_path(&path, 1, 0, tile);
     }
     assert!(path.subpaths.len() <= 8, "wrap copies stay bounded: {}", path.subpaths.len());
+}
+
+/// A traced selection outline stores exclude on its first subpath, which still combines, so it wraps.
+#[test]
+fn wrap_path_folds_a_traced_outline() {
+    let tile = Rect::new(0, 0, 8, 4);
+    let mut path = photocraft_vector::shapes::rect(7.0, 1.0, 1.0, 1.0);
+    path.subpaths[0].op = photocraft_doc::PathOp::Exclude;
+    let wrapped = wrap_path(&path, 1, 0, tile);
+    assert!(photocraft_vector::path_coverage(&wrapped, tile)[8] > 0.9, "the outline came back on the opposite edge");
+
+    // Left off the canvas, that first subpath goes behind the copies and must not exclude there.
+    let mut two = photocraft_vector::shapes::rect(-4.0, 1.0, 1.0, 1.0);
+    two.subpaths[0].op = photocraft_doc::PathOp::Exclude;
+    two.subpaths.extend(photocraft_vector::shapes::rect(7.0, 1.0, 1.0, 1.0).subpaths);
+    let wrapped = wrap_path(&two, 1, 0, tile);
+    assert!(wrapped.subpaths.iter().skip(1).all(|s| s.op == photocraft_doc::PathOp::Combine));
 }
 
 /// Shapes keep the raw delta, so a selection carried with them must too: wrapping it would leave

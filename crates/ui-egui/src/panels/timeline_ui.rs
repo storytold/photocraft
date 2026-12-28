@@ -28,6 +28,11 @@ pub struct TimelineUi {
     /// Drives playback; the playhead follows its position while it runs.
     #[serde(skip)]
     clock: PlaybackClock,
+    /// The document Play was pressed on, by its [`photocraft_engine::Session::document_serial`]. The clock is the app's,
+    /// so playback ends when another document is the active one, also a copy of the closed one opened again: it would
+    /// move that document's playhead.
+    #[serde(skip)]
+    doc: Option<u64>,
 }
 
 /// `PlaybackClock` has no equality; two states are equal when both play or both are stopped.
@@ -66,14 +71,16 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let tl = app.session.active().and_then(|d| d.doc.timeline.clone());
     let mut act: Option<(&'static str, Value)> = None;
-    let Some(tl) = tl else {
+    let Some(mut tl) = tl else {
         app.ui.timeline.clock.stop(now);
+        let refused = app.session.disabled_reason("timeline.create");
         Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
-                if clicked(&Button::new(tl!("Create Video Timeline")).show(ui)) {
+                if clicked(&Button::new(tl!("Create Video Timeline")).enabled(refused.is_none()).show(ui)) {
                     act = Some(("timeline.create", json!({ "duration": 150, "fps": 30.0 })));
                 }
-                Text::new(tl!("150 frames @ 30 fps")).shade(Shade::Muted).show(ui);
+                let note = refused.as_deref().map_or(tl!("150 frames @ 30 fps"), |why| tl!(why)).to_owned();
+                Text::new(note).shade(Shade::Muted).show(ui);
             });
         });
         if let Some((cmd, p)) = act {
@@ -82,15 +89,29 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     };
 
+    let doc = app.session.active().and_then(|d| app.session.document_serial(d.doc.id));
+    if app.ui.timeline.playing() && app.ui.timeline.doc != doc {
+        stop(app);
+    }
     let rate = FrameRate::from_f64(f64::from(tl.fps));
     let duration = tl.duration as i64;
     let current = tl.current as i64;
+    // A playhead that moves under a running job makes the document another one, and the job's result is discarded; a
+    // prompt that asked about the document as it was refuses its answer the same way. Playback waits for both on the
+    // playhead's frame.
+    let held = app.session.active_job().is_some() || app.dialog_open();
     let clock = &mut app.ui.timeline.clock;
     clock.set_loop(Some(TimeRange::new(Tick(0), rate.tick_of(duration.max(1)))));
 
     // Playback: the playhead follows the clock; the next pass is asked for at the next frame boundary.
     let mut frame_from_clock = None;
     if clock.is_playing() {
+        // Play starts the clock waiting for its first frames. PhotoCraft has none to wait for, so the step ends the wait.
+        let _ = clock.step(now, true);
+        if held {
+            // The clock waits with the playhead, so playback goes on from this frame and does not jump ahead.
+            clock.seek(now, rate.tick_of(current));
+        }
         let at = clock.position(now);
         let frame = rate.frame_at(at);
         if frame != current {
@@ -102,6 +123,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let _ = app.run("timeline.setFrame", json!({ "frame": frame as u64 }));
     }
     let current = frame_from_clock.unwrap_or(current);
+    // The rows below show the frame the playhead is on now, not the one before the clock moved it.
+    tl.current = current.max(0) as usize;
 
     let playing = app.ui.timeline.playing();
     let mut stop = false;
@@ -160,6 +183,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.timeline.clock.stop(now);
     } else if toggle {
         app.ui.timeline.clock.toggle(now, rate.tick_of(current));
+        app.ui.timeline.doc = doc;
     }
     if let Some((cmd, p)) = act {
         let _ = app.run(cmd, p);
@@ -284,6 +308,165 @@ mod tests {
         h.run_steps(2);
         assert!(!h.state().ui.timeline.playing(), "scrubbing pauses playback");
         assert!(frame(&h) > 0);
+    }
+
+    /// The panel over a document with a timeline of 100 frames at 10 fps, playing, each pass `dt` seconds after the
+    /// one before.
+    fn playing_panel(dt: f32) -> Harness<'static, Box<PhotocraftApp>> {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+        app.run("timeline.create", json!({"duration": 100, "fps": 10.0})).unwrap();
+        let mut h =
+            Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).with_step_dt(dt).build_ui_state(|ui, app| body(app, ui), app);
+        h.run_steps(2);
+        play(&mut h);
+        h
+    }
+
+    /// The playhead's frame after each of `passes` passes.
+    fn watch(h: &mut Harness<'static, Box<PhotocraftApp>>, passes: usize) -> Vec<u64> {
+        (0..passes)
+            .map(|_| {
+                h.step();
+                frame(h)
+            })
+            .collect()
+    }
+
+    /// Play left the clock waiting for frames and nothing ended the wait, so the playhead never left its frame.
+    #[test]
+    fn playback_moves_the_playhead_forward() {
+        // A tenth of a frame per pass.
+        let mut h = playing_panel(0.01);
+        let before = frame(&h);
+        let seen = watch(&mut h, 60);
+        assert!(h.state().ui.timeline.playing());
+        assert!(frame(&h) > before, "the playhead moved on from frame {before}: {seen:?}");
+        assert!(seen.windows(2).all(|pair| pair[1] == pair[0] || pair[1] == pair[0] + 1), "one frame at a time while the passes keep up: {seen:?}");
+    }
+
+    /// A pass that comes late skips the frames it missed instead of slowing playback down, and at the timeline's end
+    /// the playhead goes back to its start.
+    #[test]
+    fn late_passes_skip_frames_and_playback_wraps_at_the_end() {
+        // Three frames per pass.
+        let mut h = playing_panel(0.3);
+        let seen = watch(&mut h, 6);
+        assert!(seen.windows(2).all(|pair| pair[1] > pair[0] + 1), "frames are skipped: {seen:?}");
+        // Longer than the timeline.
+        let seen = watch(&mut h, 40);
+        assert!(seen.windows(2).any(|pair| pair[1] < pair[0]), "the playhead went back to the start: {seen:?}");
+        assert!(h.state().ui.timeline.playing(), "and playback goes on");
+    }
+
+    /// The clock is the app's, not the document's: started on one document, it moved the playhead of whichever
+    /// document was the active one.
+    #[test]
+    fn playback_ends_when_another_document_is_the_active_one() {
+        let mut h = playing_panel(0.05);
+        watch(&mut h, 6);
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+        app.run("timeline.create", json!({"duration": 100, "fps": 10.0})).unwrap();
+        app.run("timeline.setFrame", json!({"frame": 40})).unwrap();
+        let before = frame(&h);
+        let seen = watch(&mut h, 12);
+        assert!(seen.iter().all(|at| *at == before), "the other document's playhead stays where it is: {seen:?}");
+        assert!(!h.state().ui.timeline.playing(), "and nothing plays");
+    }
+
+    /// The same document closed and opened again between two passes keeps its id, but it is not the one Play was
+    /// pressed on.
+    #[test]
+    fn playback_ends_when_the_document_is_closed_and_opened_again() {
+        let mut h = playing_panel(0.05);
+        watch(&mut h, 6);
+        let app = h.state_mut();
+        let doc = (*app.session.active().unwrap().doc).clone();
+        let index = app.session.documents().iter().position(|d| d.doc.id == doc.id).unwrap();
+        app.session.close(index);
+        app.session.add_document(doc, None);
+        let before = frame(&h);
+        let seen = watch(&mut h, 12);
+        assert!(seen.iter().all(|at| *at == before), "the opened document's playhead stays where it is: {seen:?}");
+        assert!(!h.state().ui.timeline.playing(), "and nothing plays");
+    }
+
+    /// A playhead that moves under a running job (a filter that takes a while) changes the document the job works on,
+    /// and its result is discarded: playback waits for the job on the playhead's frame and goes on from there.
+    #[test]
+    fn playback_waits_for_a_job_on_the_document_and_goes_on_after_it() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // Half a frame per pass.
+        let mut h = playing_panel(0.05);
+        watch(&mut h, 6);
+        let gate = Arc::new(AtomicBool::new(false));
+        let open = Arc::clone(&gate);
+        let work = move |job: &photocraft_engine::jobs::JobCtx| {
+            while !open.load(Ordering::Relaxed) {
+                job.check()?;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(())
+        };
+        let started = h.state_mut().session.start_job("test.hold", json!({}), "Held Job", true, work, |_, ()| Ok(json!({"applied": true}))).unwrap();
+        let photocraft_engine::jobs::Started::Job(job) = started else { panic!("the job ran inline") };
+
+        let before = frame(&h);
+        let during = watch(&mut h, 12);
+        assert!(during.iter().all(|at| *at == before), "the playhead waits for the job: {during:?}");
+        assert!(h.state().ui.timeline.playing(), "and the timeline still plays");
+
+        gate.store(true, Ordering::Relaxed);
+        assert_eq!(h.state_mut().session.wait_job(job).unwrap()["applied"], true, "the job's result applies");
+        let after = watch(&mut h, 12);
+        assert!(after[0] <= before + 1, "playback goes on from the frame it waited on: {after:?}");
+        assert!(after.last().is_some_and(|at| *at > before), "and moves on: {after:?}");
+    }
+
+    /// A prompt asks about the document as it is and refuses its answer once the document changed: under an open dialog
+    /// the playhead waits, and playback goes on from its frame when the dialog has closed.
+    #[test]
+    fn playback_waits_under_an_open_dialog_and_goes_on_after_it() {
+        use craft::ui::dialog::{PromptKind, StandardPrompt};
+        let mut h = playing_panel(0.05);
+        watch(&mut h, 6);
+        let ctx = h.state().ctx().clone();
+        let id = h.state_mut().framework.dialogs.open(StandardPrompt::new(PromptKind::TrashMask));
+
+        let before = frame(&h);
+        let during = watch(&mut h, 12);
+        assert!(during.iter().all(|at| *at == before), "the playhead waits under the dialog: {during:?}");
+        assert!(h.state().ui.timeline.playing(), "and the timeline still plays");
+
+        h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
+        let after = watch(&mut h, 12);
+        assert!(after[0] <= before + 1, "playback goes on from the frame it waited on: {after:?}");
+        assert!(after.last().is_some_and(|at| *at > before), "and moves on: {after:?}");
+    }
+
+    /// #32230: in a mode without layers the button is off, and the text under it says why.
+    #[test]
+    fn the_create_button_is_off_in_a_mode_without_layers() {
+        let panel = |indexed: bool| {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+            if indexed {
+                app.run("image.mode.indexedColor", json!({"palette": "exact"})).unwrap();
+            }
+            let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1000.0, 700.0)).build_ui_state(|ui, app| body(app, ui), app);
+            h.run_steps(2);
+            h
+        };
+        for indexed in [false, true] {
+            let mut h = panel(indexed);
+            assert_eq!(h.get_by_label("Create Video Timeline").accesskit_node().is_disabled(), indexed);
+            assert_eq!(h.query_by_label_contains("unavailable in Indexed Color mode").is_some(), indexed);
+            h.get_by_label("Create Video Timeline").click();
+            h.run_steps(2);
+            assert_eq!(h.state().session.active().unwrap().doc.timeline.is_some(), !indexed);
+        }
     }
 
     /// #18171: the panel lists a track per layer and the audio track, never one for the Background; Layer from

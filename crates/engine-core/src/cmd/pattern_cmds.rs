@@ -586,14 +586,21 @@ fn library_index(s: &Session, cmd: &str, p: &Value) -> Result<usize> {
 }
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
+    const MAX_NAME_CHARS: usize = 240;
     let cmd = "pattern.rename";
-    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
+    let name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|n| n.chars().take(MAX_NAME_CHARS).collect::<String>())
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| bad(cmd, "missing `name`"))?;
     let i = library_index(s, cmd, p)?;
     let id = s.patterns.items[i].id.clone();
     s.patterns.items[i].name = name.clone();
-    // A copy stored in the document is renamed too (a document edit, so undoable).
-    if s.active().is_some_and(|d| d.doc.patterns.iter().any(|q| q.id == id)) {
-        s.edit("Rename Pattern", |doc, _| {
+    // A copy stored in the document is renamed too, as the reference does it: no History step (#31586), but the
+    // document is modified, so closing it asks to save.
+    if s.active().is_some_and(|st| st.doc.patterns.iter().any(|q| q.id == id)) {
+        s.edit_with("Rename Pattern", false, |doc, _| {
             for q in doc.patterns.iter_mut().filter(|q| q.id == id) {
                 q.name = name.clone();
             }
@@ -619,12 +626,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         (None, None) => return Err(bad(cmd, "missing `path` (.pat file) or `data`")),
     };
     let pats = photocraft_io::pattern_map::read_pat(&bytes).map_err(EngineError::Other)?;
-    let mut ids = Vec::new();
-    for pat in pats {
-        ids.push(pat.id.clone());
-        s.patterns.stored.remove(&pat.id);
-        s.patterns.upsert(pat);
-    }
+    let ids: Vec<String> = pats.iter().map(|pat| pat.id.clone()).collect();
+    s.patterns.upsert_all(pats);
     Ok(json!({"imported": ids, "count": ids.len()}))
 }
 
@@ -666,12 +669,7 @@ pub(crate) fn insert_fill_layer(
     p: &Value,
     default_mask: bool,
 ) -> Result<photocraft_doc::LayerId> {
-    let (scale, angle, link, phase) = placement("layer.newFillLayer.pattern", p)?;
-    ensure_in_doc(doc, pat);
-    let fill = Fill::Pattern { name: pat.name.clone(), scale, id: pat.id.clone(), angle, link, phase };
-    let mut l = Layer::new(doc.next_numbered_layer_name("Pattern Fill"), LayerContent::Fill(fill));
-    crate::commands::mask_new_layer(doc, &mut l, p, "layer.newFillLayer.pattern", default_mask)?;
-    origin_phase(doc, &mut l);
+    let l = build_fill_layer(doc, pat, p, default_mask)?;
     // Like Photoshop, an empty pixel layer selected becomes the fill layer instead of getting one
     // above it; it keeps its place, opacity and blending, and a name the user gave it.
     if let Some(id) = *active
@@ -689,6 +687,17 @@ pub(crate) fn insert_fill_layer(
     let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
     *active = Some(id);
     Ok(id)
+}
+
+/// The Pattern Fill layer of `pat`, scaled, turned and masked as `p` asks, for the caller to insert.
+pub(crate) fn build_fill_layer(doc: &mut Document, pat: &Pattern, p: &Value, default_mask: bool) -> Result<Layer> {
+    let (scale, angle, link, phase) = placement("layer.newFillLayer.pattern", p)?;
+    ensure_in_doc(doc, pat);
+    let fill = Fill::Pattern { name: pat.name.clone(), scale, id: pat.id.clone(), angle, link, phase };
+    let mut l = Layer::new(doc.next_numbered_layer_name("Pattern Fill"), LayerContent::Fill(fill));
+    crate::commands::mask_new_layer(doc, &mut l, p, "layer.newFillLayer.pattern", default_mask)?;
+    origin_phase(doc, &mut l);
+    Ok(l)
 }
 
 /// Where the compositor anchors a Pattern Fill of `l` with Link with Layer `link`: the top-left of
@@ -1121,3 +1130,11 @@ mod pattern_fill_indexed_bitmap_tests;
 #[cfg(test)]
 #[path = "../../../engine/src/cmd/pattern_cmds/define_empty_area_tests.rs"]
 mod define_empty_area_tests;
+
+#[cfg(test)]
+#[path = "pattern_rename_history_tests.rs"]
+mod pattern_rename_history_tests;
+
+#[cfg(test)]
+#[path = "pattern_name_length_tests.rs"]
+mod pattern_name_length_tests;

@@ -67,6 +67,8 @@ impl PhotocraftApp {
             self.automation_pass_dialogs = Some(crate::automation_preview::snapshot(self));
         }
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
+        // Before this pass's shortcuts and requests act on a document a save is still asking about.
+        self.poll_other_files();
         // Caps Lock once per frame: the state injected input holds (`ui.capsLock`), else the OS's
         // (`Services::caps_lock`); the canvas cursor block needs it before the frame renders.
         // `None` (web) keeps `false`.
@@ -83,6 +85,7 @@ impl PhotocraftApp {
         if !shortcuts::measuring(self) {
             crate::brush_picker::note_recent(self);
         }
+        crate::canvas::compare_split::settle(self);
         // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
         crate::retouch_ui::settle_selection_brush_mode(self);
         // An Enter that asked for the Selection Brush's Opacity field lapses with the tool (#20341).
@@ -112,7 +115,6 @@ impl PhotocraftApp {
         }
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
-        type_tool::follow_anti_alias(self);
         transform_tool::end_if_left(self);
         prefs_ui::tick(self, ctx, web_time::Instant::now());
         #[cfg(not(target_arch = "wasm32"))]
@@ -143,6 +145,9 @@ impl PhotocraftApp {
             crate::shortcut_dispatch::record_view_commands(self);
             shortcuts::handle(self, ctx);
         }
+        // After the handlers above that can make a text layer active, so a canvas release later in this frame starts new
+        // text with its method (#28616); after the commit of a left edit above.
+        type_tool::follow_anti_alias(self);
         let arrived: Vec<(String, Vec<u8>)> =
             self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
         for (name, bytes) in arrived {
@@ -175,6 +180,8 @@ impl PhotocraftApp {
     /// Shared UI body.
     pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // What the logic tick left of a type edit, for the input of every window this pass shows (#28596).
+        type_tool::note_text_edit_open(self, &ctx);
         crate::canvas::paint_tool::note_press(&ctx);
         // A real UI pass, not a hidden `run_logic` tick, which leaves these input values stale:
         // only this phase counts toward settling.
@@ -298,9 +305,10 @@ impl PhotocraftApp {
                 },
             )
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
-            // The grip floats the bar and only the band under the menu bar docks it again.
+            // The grip floats the bar and only a drop less than 12 points below the menu bar docks it again.
             .options_place(Bind::bound(&mut options_place))
             .options_bottom_dock(false)
+            .options_dock_band(12)
             .fixed_floating_options_bar(1100, 14, 34)
             .body(|ui, cx, app| {
                 app.full_screen_bars = cx.shell().is_some_and(|shell| crate::view_cmds::tab_shows_bars(&shell));
@@ -312,7 +320,9 @@ impl PhotocraftApp {
                 } else {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
-                    crate::panel_docking::show(app, ui, panels_hidden);
+                    // Edit › Search takes the end edge at full height, and the dock lays out in what it leaves (#26535).
+                    let room = crate::palette::dock(app, ui);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| crate::panel_docking::show(app, ui, panels_hidden));
                 }
                 transform_tool::apply_waiting_warp(app);
                 notices::show(app, ui);

@@ -25,13 +25,18 @@ pub(super) fn link_layers(s: &mut Session, p: &Value) -> Result<Value> {
     if requested == Some(true) && linked_group || requested == Some(false) && groups.iter().all(Option::is_none) {
         return Ok(json!({"linked": requested == Some(true)}));
     }
-    let label = if requested == Some(false) { "Unlink Layers" } else { "Link Layers" };
+    // The menu toggles a shared group off. Recorded commands keep their explicit direction.
+    let link = requested.unwrap_or(!same_group);
+    let label = if link { "Link Layers" } else { "Unlink Layers" };
     let linked = s.edit(label, |doc, _| {
-        // Already one link group (or a single linked layer): unlink, like Photoshop's toggle.
-        let unlink = requested.map_or(same_group, |linked| !linked) || sel.len() < 2;
-        // A loaded file can store any id up to u64::MAX, so the new id must not be a bare
-        // max + 1 (#961). Unlinking needs no new id at all.
-        let next = if unlink { None } else { Some(doc.unused_link_group().ok_or_else(|| bad("layer.linkLayers", "no free link group id is left"))?) };
+        let unlink = !link || sel.len() < 2;
+        // Layers added to one existing link group join it. Otherwise the id is a new one, not a bare
+        // max + 1: a loaded file can store any id up to u64::MAX (#961). Unlinking needs none.
+        let next = match only_group(&groups).filter(|group| holds_several(doc, *group)) {
+            _ if unlink => None,
+            Some(group) => Some(group),
+            None => Some(doc.unused_link_group().ok_or_else(|| bad("layer.linkLayers", "no free link group id is left"))?),
+        };
         for id in &sel {
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
             l.link_group = next;
@@ -55,14 +60,46 @@ pub(super) fn link_layers(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"linked": linked}))
 }
 
+/// The link group of the linked layers in `groups`, when they are all in the same one.
+fn only_group(groups: &[Option<u64>]) -> Option<u64> {
+    let mut linked = groups.iter().flatten();
+    let first = linked.next()?;
+    linked.all(|group| group == first).then_some(*first)
+}
+
+/// A group with one layer left links nothing.
+fn holds_several(doc: &Document, group: u64) -> bool {
+    doc.walk().iter().filter(|(_, _, layer)| layer.link_group == Some(group)).count() > 1
+}
+
 pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = selected(s);
     let keys = ["transparency", "pixels", "position", "artboard", "all"];
     let given: Vec<(&str, bool)> = keys.iter().filter_map(|k| Some((*k, p.get(*k)?.as_bool()?))).collect();
-    s.edit("Lock Layers", |doc, _| {
-        // No explicit locks: toggle "lock all" (on unless every selected layer is already locked).
-        let all_locked = sel.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
-        let mut given: Vec<(&str, bool)> = if given.is_empty() { vec![("all", !all_locked)] } else { given.clone() };
+    let toggle = if given.is_empty() { Some(lock_toggle(&s.active().ok_or(EngineError::NoDocument)?.doc, &sel)) } else { None };
+    let label = match toggle {
+        Some(Toggle::Replace { lock, several }) => match (lock, several) {
+            (true, false) => "Lock Layer",
+            (true, true) => "Lock Layers",
+            (false, false) => "Unlock Layer",
+            (false, true) => "Unlock Layers",
+        },
+        _ => "Lock Layers",
+    };
+    s.edit(label, |doc, _| {
+        let mut given: Vec<(&str, bool)> = match toggle {
+            // Ctrl+/ with a group and a layer selected: switch only the All lock, unless every layer has it.
+            Some(Toggle::AllOnly) => {
+                let all_locked = sel.iter().all(|id| doc.layer(*id).is_some_and(|l| l.locks.all));
+                vec![("all", !all_locked)]
+            }
+            // Ctrl+/ otherwise: the locks become All alone, or none, as the topmost layer says.
+            Some(Toggle::Replace { lock, .. }) => ["transparency", "pixels", "position", "artboard", "all"].map(|key| (key, lock && key == "all")).to_vec(),
+            None => given.clone(),
+        };
+        // The Background is known by its Transparency and Position locks: Ctrl+/ switches only its
+        // All lock, so its other locks are put back after the loop.
+        let background = toggle.and(crate::background_cmds::background_id(doc)).and_then(|id| Some((id, doc.layer(id)?.locks)));
         // The locks taken off go first: an Image lock still on would refuse Transparency (#30766).
         given.sort_by_key(|(_, on)| *on);
         for id in &sel {
@@ -71,9 +108,34 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
                 l.locks.set(k, *v);
             }
         }
+        if let Some((id, before)) = background
+            && let Some(l) = doc.layer_mut(id)
+        {
+            l.locks = Locks { all: l.locks.all, ..before };
+        }
         Ok(())
     })?;
     Ok(json!({"layers": sel.len()}))
+}
+
+/// What Ctrl+/ does to the selection (#30765).
+#[derive(Clone, Copy)]
+enum Toggle {
+    /// Replace every lock with All (`lock`), or clear them all, like the topmost selected layer's All lock says.
+    Replace { lock: bool, several: bool },
+    /// A single group, or a group and a layer (not measured): only the All lock switches, as before.
+    AllOnly,
+}
+
+fn lock_toggle(doc: &Document, sel: &[LayerId]) -> Toggle {
+    let roots = top_level(doc, sel);
+    let is_group = |id: &LayerId| doc.layer(*id).is_some_and(Layer::is_group);
+    // A single group (#30765: "as today") and a group with a layer (not measured) keep the All-only toggle.
+    if roots.iter().any(is_group) && (roots.len() == 1 || roots.iter().any(|id| !is_group(id))) {
+        return Toggle::AllOnly;
+    }
+    let topmost_all = layers_top_down(doc, sel).first().and_then(|id| doc.layer(*id)).is_some_and(|l| l.locks.all);
+    Toggle::Replace { lock: !topmost_all, several: sel.len() > 1 }
 }
 
 /// The given layers in Layers panel order: top sibling first, with a group above its children.
@@ -175,6 +237,21 @@ pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
         crate::type_cmds::note_typed_name(s, *id, name);
     }
     Ok(Value::Null)
+}
+
+/// Reverse needs two or more selected layers with one parent (#30466). For a group selected with only
+/// its own descendants the greying was not measured: the entry stays enabled and [`reverse`] refuses.
+pub(super) fn can_reverse(s: &Session) -> std::result::Result<(), String> {
+    super::two_plus(s)?;
+    let d = super::doc_state(s)?;
+    let sel = d.selected_layers();
+    if top_level(&d.doc, sel).len() < 2 {
+        return Ok(());
+    }
+    let index = d.doc.layers.index();
+    let mut parents = sel.iter().map(|id| index.parent(*id));
+    let first = parents.next();
+    if parents.all(|parent| Some(parent) == first) { Ok(()) } else { Err("the selected layers are not in the same group".into()) }
 }
 
 pub(super) fn reverse(s: &mut Session) -> Result<Value> {
@@ -793,6 +870,14 @@ mod group_from_layers_lock_carry_tests;
 #[cfg(test)]
 #[path = "group_from_layers_artboard_tests.rs"]
 mod group_from_layers_artboard_tests;
+
+#[cfg(test)]
+#[path = "../unlink_history_tests.rs"]
+mod unlink_history_tests;
+
+#[cfg(test)]
+#[path = "../link_extend_tests.rs"]
+mod link_extend_tests;
 
 #[cfg(test)]
 #[path = "../lock_layers_replace_order_tests.rs"]

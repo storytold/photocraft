@@ -475,11 +475,19 @@ pub struct ContentAwareOptions {
     pub protect: Option<String>,
     #[serde(default)]
     pub protect_skin_tones: bool,
+    /// The W/H link of this session: on at every start, whatever Free Transform's own link is (#30922). It lives
+    /// with the session, so turning it off here leaves Free Transform's remembered link alone.
+    #[serde(default = "linked")]
+    pub aspect_linked: bool,
+}
+
+fn linked() -> bool {
+    true
 }
 
 impl Default for ContentAwareOptions {
     fn default() -> Self {
-        Self { amount: 100.0, protect: None, protect_skin_tones: false }
+        Self { amount: 100.0, protect: None, protect_skin_tones: false, aspect_linked: true }
     }
 }
 
@@ -499,6 +507,8 @@ pub enum MadeLayer {
 pub struct CamTransform {
     pub document: u64,
     pub revision: u64,
+    /// The box's own id: the contextual task bar tells one drop's box from the next by it.
+    pub id: u64,
     /// How far the selection was dragged; the session's frame is the selection's bounds there.
     pub offset: [i32; 2],
     /// The box over the dropped patch.
