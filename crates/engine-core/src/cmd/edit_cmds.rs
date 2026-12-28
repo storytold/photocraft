@@ -1629,17 +1629,24 @@ fn auto_area(doc: &Document) -> Rect {
     doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()).intersect(&doc.bounds())
 }
 
-/// The smallest and largest sample of a grayscale ink over `area`, at its own depth. An empty area gives a reversed range.
-fn ink_range(surface: &Surface, area: Rect) -> Result<(f32, f32)> {
+/// The histogram of a grayscale ink over `area` in 8-bit bins, and its smallest and largest finite sample at its own depth.
+/// Every pixel counts: sampling can miss all the variation of a fine pattern. An empty area gives a reversed range.
+fn ink_statistics(surface: &Surface, area: Rect) -> Result<([u64; 256], (f32, f32))> {
+    let mut h = [0u64; 256];
     let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
     for y in area.y0..area.y1 {
         let row = crate::allocation::read_region(surface, Rect::new(area.x0, y, area.x1, y + 1), "measuring an ink")?;
-        for value in row.chunks_exact(surface.channels()) {
-            low = low.min(value[0]);
-            high = high.max(value[0]);
+        for value in row.chunks_exact(surface.channels()).filter_map(|px| px.first()) {
+            if value.is_finite() {
+                low = low.min(*value);
+                high = high.max(*value);
+            }
+            if let Some(bin) = h.get_mut((value.clamp(0.0, 1.0) * 255.0).round() as usize) {
+                *bin += 1;
+            }
         }
     }
-    Ok((low, high))
+    Ok((h, (low, high)))
 }
 
 /// Image › Auto Tone / Auto Contrast / Auto Color (0.1% clipping, Photoshop's defaults), on the target of `p`.
@@ -1671,42 +1678,39 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             if !selected {
                 continue;
             }
-            let [gray, ..] = histograms(&channel.surface, area);
+            let (gray, range) = ink_statistics(&channel.surface, area)?;
             combined.iter_mut().zip(gray).for_each(|(a, count)| *a += count);
-            let mut varies = several_bins(&gray);
-            // A deeper ink may have distinct values in a single byte bin: its own samples decide.
-            let mut range = None;
-            if !varies && channel.surface.format().sample != photocraft_color::SampleType::U8 {
-                let (low, high) = ink_range(&channel.surface, area)?;
-                varies = low < high;
-                range = Some((low, high));
-            }
+            // A deeper ink may have distinct values in a single bin: its own samples decide.
+            let varies = several_bins(&gray) || range.0 < range.1;
             planes.push((index, gray, varies, range));
         }
         let any_varies = planes.iter().any(|(_, _, varies, _)| *varies);
-        // With one bin for all the inks, every deeper ink has its range: together they are the common one.
         let common = planes
             .iter()
-            .filter_map(|(.., range)| *range)
+            .map(|(.., range)| *range)
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), (own_low, own_high)| (low.min(own_low), high.max(own_high)));
         let mut changed = Vec::new();
         for (index, gray, varies, range) in planes {
             let channel = &d.doc.channels[index];
             // Auto Tone leaves a flat ink alone. Auto Contrast moves it with the others, which keeps their relation,
             // unless every ink is flat.
-            let (histogram, native, stretches) = if kind == "contrast" { (&combined, Some(common), any_varies) } else { (&gray, range, varies) };
+            let (histogram, (low, high), stretches) = if kind == "contrast" { (&combined, common, any_varies) } else { (&gray, range, varies) };
             if !stretches {
                 continue;
             }
-            let ends = match native {
-                Some(native) if !several_bins(histogram) => native,
-                _ => clip_points(histogram, AUTO_CLIP),
-            };
-            if ends == (0.0, 1.0) {
-                continue;
-            }
             let mut adjusted = channel.surface.clone();
-            crate::pixels::adjust_mask(&mut adjusted, &stretch(ends), d.doc.selection.as_ref()).map_err(EngineError::Other)?;
+            let selection = d.doc.selection.as_ref();
+            if several_bins(histogram) {
+                let ends = clip_points(histogram, AUTO_CLIP);
+                if ends == (0.0, 1.0) {
+                    continue;
+                }
+                crate::pixels::adjust_mask(&mut adjusted, &stretch(ends), selection)
+            } else {
+                // One bin holds every sample: too narrow for the Levels table and, at 32 bit, taken as a threshold.
+                crate::pixels::map_mask(&mut adjusted, selection, |v| ((v - low) / (high - low)).clamp(0.0, 1.0))
+            }
+            .map_err(EngineError::Other)?;
             if adjusted != channel.surface {
                 changed.push((index, adjusted));
             }
@@ -1786,7 +1790,8 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
 }
 
 /// The [`auto_adjust`] kind of the algorithm `p` names for Image › Auto Tone: `perChannel`, its own, or `darkLight`,
-/// Find Dark & Light Colors (#28043), which the reference application greys in CMYK documents. Also run before a
+/// Find Dark & Light Colors (#28043), which the reference application greys in CMYK documents. It compares whole
+/// colours, so a Multichannel image made only of inks refuses it too. Also run before a
 /// floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
 pub(crate) fn auto_tone_kind(s: &Session, p: &Value) -> Result<&'static str> {
     let bad = || EngineError::BadParams { cmd: "image.autoTone".into(), msg: "`algorithm` is \"perChannel\" or \"darkLight\"".into() };
@@ -1796,6 +1801,9 @@ pub(crate) fn auto_tone_kind(s: &Session, p: &Value) -> Result<&'static str> {
             "perChannel" => Ok("tone"),
             "darkLight" if s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk) => {
                 Err(EngineError::Other("Find Dark & Light Colors is not available in CMYK documents".into()))
+            }
+            "darkLight" if s.active().is_some_and(|d| d.doc.is_multichannel_inks_only()) => {
+                Err(EngineError::Other("Find Dark & Light Colors is not available in a Multichannel document made only of inks".into()))
             }
             "darkLight" => Ok("darkLight"),
             _ => Err(bad()),
@@ -2369,7 +2377,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Tone",
             &["Image"],
             Some("Cmd+Shift+L"),
-            r##"{"algorithm":"perChannel|darkLight"="perChannel"} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK)"##,
+            r##"{"algorithm":"perChannel|darkLight"="perChannel"} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks)"##,
             auto_layer_enabled,
             auto_tone
         ),

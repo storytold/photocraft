@@ -84,8 +84,7 @@ fn auto_contrast_shares_one_native_range_within_a_byte_bin() {
     for (channel, halves) in channels.iter().zip(inks) {
         for (x, v) in [2, 12].into_iter().zip(halves) {
             let mapped = (level(v) - level(32800)) / (level(32950) - level(32800));
-            // The Levels table is coarse next to so narrow a range.
-            assert!((channel.surface.pixel(x, 2)[0] - mapped).abs() <= 0.1, "{v}");
+            assert!((channel.surface.pixel(x, 2)[0] - mapped).abs() <= 1.0 / 65535.0, "{v}");
         }
     }
 }
@@ -122,4 +121,55 @@ fn explicit_color_indices_only_stretch_the_named_inks() {
     assert_eq!(channels[1].surface, before.channels[1].surface);
     assert_ne!(channels[0].surface, before.channels[0].surface);
     assert_ne!(channels[2].surface, before.channels[2].surface);
+}
+
+#[test]
+fn ranges_narrower_than_a_histogram_bin_stretch_fully() {
+    let level = |v: u16| f32::from(v) / 65535.0;
+    let step = 2.0_f32.powi(-22);
+    for (depth, samples) in [(16, [level(32900), level(32900), level(32901)]), (32, [0.5, 0.5 + step, 0.5 + 2.0 * step])] {
+        for command in ["image.autoTone", "image.autoContrast"] {
+            let mut s = bands_at(depth, true);
+            s.edit("setup", |doc, _| {
+                let surface = &mut doc.channels[1].surface;
+                surface.fill_rect(Rect::new(0, 0, 16, 8), &[samples[0]]);
+                surface.fill_rect(Rect::new(5, 0, 10, 8), &[samples[1]]);
+                surface.fill_rect(Rect::new(10, 0, 16, 8), &[samples[2]]);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("channel.target", json!({"channel": 1})).unwrap();
+            s.execute(command, json!({})).unwrap();
+            let surface = &s.active().unwrap().doc.channels[1].surface;
+            let [low, mid, high] = [2, 7, 12].map(|x| surface.pixel(x, 2)[0]);
+            let between = (samples[1] - samples[0]) / (samples[2] - samples[0]);
+            assert_eq!((low, high), (0.0, 1.0), "{command} {depth}");
+            assert!((mid - between).abs() <= 1.0 / 65535.0, "{command} {depth}: {mid}");
+        }
+    }
+}
+
+#[test]
+fn find_dark_and_light_colors_is_refused_for_an_image_of_inks() {
+    let mut s = bands(false);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let error = s.execute("image.autoTone", json!({"algorithm": "darkLight"})).unwrap_err().to_string();
+    assert!(error.contains("Find Dark & Light Colors") && error.contains("Multichannel"), "{error}");
+    assert_eq!(s.active().unwrap().doc, before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn fade_follows_the_one_changed_ink_and_is_off_after_several() {
+    for command in ["image.autoTone", "image.autoContrast"] {
+        let mut s = bands(false);
+        let before = s.active().unwrap().doc.clone();
+        s.execute(command, json!({"target":{"colors":[1]}})).unwrap();
+        s.execute("edit.fade", json!({"opacity": 0})).unwrap();
+        assert_eq!(s.active().unwrap().doc.channels, before.channels, "{command}");
+        let mut s = bands(false);
+        s.execute(command, json!({})).unwrap();
+        assert!(!s.is_enabled("edit.fade"), "{command}");
+    }
 }
