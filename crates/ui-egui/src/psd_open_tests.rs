@@ -1,4 +1,5 @@
-//! Damaged PSD confirmation is an opening decision, not a persistent save policy.
+//! Damaged PSD confirmation is an opening decision, not a persistent save policy. A damaged
+//! `.pcraft` is asked about in the same way, but opens read-only.
 //! The exact same generated files exercise IO, the synchronous web-style path,
 //! background opening and the agent-visible dialog commands.
 
@@ -15,9 +16,15 @@ use std::{cell::RefCell, rc::Rc};
 
 /// Creates a minimal UI application with in-memory import/export services for PSD tests.
 fn app() -> Box<PhotocraftApp> {
+    app_over(None)
+}
+
+/// [`app`] with these file pickers.
+fn app_over(files: Option<std::sync::Arc<dyn craft::host::Files>>) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(
         Session::new(),
         Services {
+            files,
             import: Some(Box::new(|name, bytes, opts| {
                 photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
             })),
@@ -164,6 +171,122 @@ fn damaged_psd_automation_import_does_not_require_interactive_confirmation() {
     assert!(warnings.iter().any(|w| w.contains("could not be decoded")));
 }
 
+/// A `.pcraft` file with one layer, "Sky", whose only tile is damaged beside an intact "Sea".
+fn damaged_pcraft() -> Vec<u8> {
+    damaged_pcraft_with("Sky", None)
+}
+
+/// [`damaged_pcraft`] with this name for the damaged layer and this colour profile.
+fn damaged_pcraft_with(damaged: &str, profile: Option<Vec<u8>>) -> Vec<u8> {
+    use photocraft_doc::{ColorMode, Document, Layer, SampleType, Size};
+    let mut doc = Document::new("Work", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.icc_profile = profile.map(std::sync::Arc::new);
+    for (name, red) in [("Sea", 1.0), (damaged, 0.0)] {
+        let mut layer = Layer::raster(name, doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(2, 3, &[red, 1.0, 1.0, 1.0]);
+        doc.layers.push(layer);
+    }
+    let sky = photocraft_format::save_to_bytes(&Document { layers: vec![doc.layers[1].clone()].into(), ..doc.clone() }, &Default::default()).unwrap();
+    let tile = |bytes: &[u8]| {
+        photocraft_format::zip::ZipReader::new(bytes).unwrap().entries.iter().find(|e| e.name.starts_with("tiles/")).map(|e| e.name.clone()).unwrap()
+    };
+    let bad = tile(&sky);
+    let whole = photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap();
+    let (reader, mut writer) = (photocraft_format::zip::ZipReader::new(&whole).unwrap(), photocraft_format::zip::ZipWriter::new());
+    for entry in &reader.entries {
+        let data = reader.read(entry, usize::MAX).unwrap();
+        writer.add(&entry.name, if entry.name == bad { b"damaged" } else { &data[..] }).unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+/// A `.pcraft` file with a damaged tile opens after a question that names the layer, and Save can't
+/// put the document, which lacks what was damaged, over the file.
+#[test]
+fn damaged_pcraft_opens_after_consent_and_its_file_is_never_saved_over() {
+    for background in [false, true] {
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
+        let mut app = app_over(Some(files.clone()));
+        app.background_jobs = background;
+        let written = Rc::new(RefCell::new(Vec::new()));
+        let log = written.clone();
+        app.services.write = Some(Box::new(move |p, _| {
+            log.borrow_mut().push(p.to_string());
+            Ok(())
+        }));
+        let bytes = damaged_pcraft();
+        app.open_bytes_from("work.pcraft", &bytes, Some("work.pcraft")).unwrap();
+        while background && app.session.has_jobs() {
+            let ctx = app.ctx().clone();
+            crate::jobs_ui::tick(&mut app, &ctx);
+            std::thread::yield_now();
+        }
+        assert!(app.session.documents().is_empty(), "nothing opens before the answer");
+        let warnings = app.held_opens.front().unwrap().warnings.clone();
+        assert!(warnings.len() == 1 && warnings[0].contains("layer \"Sky\""), "{warnings:?}");
+        let id = damage_dialog(&mut app);
+        assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": id}))["ok"], true);
+        let st = app.session.active().unwrap();
+        assert!(st.source_read_only && st.path.is_none());
+        assert_eq!(st.doc.name, "work (recovered).pcraft");
+        let recovery_copy = photocraft_format::save_to_bytes(&st.doc, &Default::default()).unwrap();
+        let pixel = |i: usize| st.doc.layers[i].surface().unwrap().pixel(2, 3);
+        assert_eq!((pixel(0), pixel(1)), (vec![1.0; 4], vec![0.0; 4]), "the intact layer is whole, the damaged one blank");
+
+        app.run("layer.new.layer", json!({})).unwrap();
+        let ctx = app.ctx().clone();
+        for command in ["file.save", "file.saveAs"] {
+            let _ = crate::menus::invoke(&mut app, &ctx, command, json!({}));
+            let asked = files.requests().pop().expect("a save dialog");
+            assert_eq!(asked.file_name.as_deref(), Some("work (recovered).pcraft"), "{command}");
+            files.answer(craft::host::Picked::Cancelled).unwrap();
+            app.poll_file_dialog();
+        }
+        assert!(written.borrow().is_empty(), "Save has no file of its own to write to");
+        assert!(app.session.active().unwrap().is_dirty());
+        app.save_as(Some("rescued.pcraft".into())).unwrap();
+        while app.session.has_jobs() {
+            crate::jobs_ui::tick(&mut app, &ctx);
+            std::thread::yield_now();
+        }
+        assert_eq!(*written.borrow(), ["rescued.pcraft"]);
+
+        // After a crash only the document's own name is left, and Save doesn't suggest the original's.
+        app.session.add_document(photocraft_format::load_from_bytes(&recovery_copy).unwrap(), None);
+        let _ = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+        let asked = files.requests().pop().expect("a save dialog");
+        assert!(asked.file_name.as_deref().is_some_and(|n| n.starts_with("work (recovered).")), "{:?}", asked.file_name);
+    }
+}
+
+/// With bytes before the archive it isn't recognized as a `.pcraft` before it is decoded. It is never
+/// opened as if it were whole.
+#[test]
+fn damaged_pcraft_behind_other_bytes_never_opens_unasked() {
+    let bytes = [&b"prefix"[..], &damaged_pcraft()].concat();
+    let mut app = app();
+    assert!(app.open_bytes_from("work.pcraft", &bytes, Some("work.pcraft")).is_err());
+    assert!(app.session.documents().is_empty() && app.held_opens.is_empty());
+}
+
+/// The question lists at most 20 damaged parts and counts the others.
+#[test]
+fn the_damage_question_lists_the_first_parts_and_counts_the_rest() {
+    let warnings: Vec<_> = (0..23).map(|i| format!("part {i}")).collect();
+    assert_eq!(crate::open_prompt::damage_lines(&warnings[..20]), warnings[..20]);
+    let lines = crate::open_prompt::damage_lines(&warnings);
+    assert_eq!((&lines[..20], &lines[20..]), (&warnings[..20], &["and 3 more".to_string()][..]));
+}
+
+/// Automation and batch imports can't ask, so they refuse a damaged `.pcraft`, as before.
+#[test]
+fn damaged_pcraft_is_still_an_error_where_nobody_is_asked() {
+    let mut app = app();
+    assert!(app.open_automation_bytes("work.pcraft", &damaged_pcraft()).unwrap_err().contains("corrupt"));
+    assert!(photocraft_io::import("work.pcraft", &damaged_pcraft()).is_err());
+    assert!(app.session.documents().is_empty());
+}
+
 /// Verifies queued damaged PSD files each require independent user confirmation.
 #[test]
 fn cancelling_one_damaged_open_does_not_open_the_next_damaged_file_without_consent() {
@@ -204,6 +327,32 @@ fn damage_confirmation_precedes_the_profile_question() {
     let profile = only_dialog(&mut app);
     assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": profile}))["ok"], true);
     assert_eq!(app.session.documents().len(), 1);
+}
+
+/// The damage warning names the layer, whose name can read like the note of a developed raw. The file is no raw: its
+/// profile is asked about, and it keeps its resolution.
+#[test]
+fn a_damaged_layer_named_like_a_raw_note_does_not_make_the_file_a_raw() {
+    let name = format!("NEF: {} (ahd demosaic) into 16-bit ProPhoto RGB", photocraft_io::raw::DEVELOPED_NOTE);
+    let profile = craft::cms::Builtin::from_id("adobe-rgb-compat").unwrap().profile().to_bytes().to_vec();
+    let bytes = damaged_pcraft_with(&name, Some(profile));
+    for background in [false, true] {
+        let mut app = app();
+        app.background_jobs = background;
+        app.run("edit.colorSettings", json!({"askOnMismatch": true, "policyRgb": "preserve"})).unwrap();
+        app.open_bytes("work.pcraft", &bytes).unwrap();
+        while background && app.session.has_jobs() {
+            let ctx = app.ctx().clone();
+            crate::jobs_ui::tick(&mut app, &ctx);
+            std::thread::yield_now();
+        }
+        let id = damage_dialog(&mut app);
+        assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": id}))["ok"], true);
+        assert!(app.framework.dialogs.is_open::<ProfileMismatchDialog>(), "background={background}: the profile is asked about");
+        let profile = only_dialog(&mut app);
+        assert_eq!(call(&mut app, "ui.dialog.confirm", json!({"dialog": profile}))["ok"], true);
+        assert_eq!(app.session.active().unwrap().doc.resolution_dpi, 72.0, "background={background}");
+    }
 }
 
 /// Verifies background decoding shows only the damage prompt when no profile question exists.

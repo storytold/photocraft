@@ -18,7 +18,7 @@ A save writes `composite/full.png` only when it is asked to: *Save Full-Size Com
 
 `save.lock` exists only in directory bundles: a save holds an OS file lock on it while it writes objects, publishes the manifest and removes unreferenced objects, so concurrent saves of one bundle take turns. It is empty, and readers ignore it.
 
-The manifest is versioned and describes the document tree. Tiles and blobs are content-addressed. Loaders verify ZIP entry bounds and CRCs; document content also uses stored hashes to detect mismatched or corrupted tile/blob content. Unsupported newer format versions fail explicitly.
+The manifest is versioned and describes the document tree. Tiles and blobs are content-addressed. Loaders verify ZIP entry bounds and CRCs; document content also uses stored hashes to detect mismatched or corrupted tile/blob content. When only tiles are damaged, File › Open names the affected layers and asks whether to open the rest; those areas are then blank, and Save asks for a new name so the damaged file stays as it is. Any other damage, and any damage outside File › Open (scripts, the command line, placing a file), is an error. Unsupported newer format versions fail explicitly.
 
 ## Implemented load limits
 

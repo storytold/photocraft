@@ -61,6 +61,7 @@ fn decompress_bounded(data: &[u8], max: usize, exact: Option<usize>, what: &str)
     craft_pcraft_bundle::decode_frame(data, max, exact, what).map_err(bundle_error)
 }
 
+#[cfg(test)]
 fn decompress(data: &[u8], expected: usize, what: &str) -> Result<Vec<u8>> {
     decompress_bounded(data, expected, Some(expected), what)
 }
@@ -417,17 +418,30 @@ impl LoadFetch<'_> {
 }
 
 impl Fetch for LoadFetch<'_> {
-    fn tile(&mut self, hash: &str, len: usize) -> Result<Vec<u8>> {
+    fn tile(&mut self, hash: &str, len: usize) -> Result<Result<Vec<u8>>> {
         let Some(path) = tile_path(hash) else {
             return Err(FormatError::corrupt(format!("invalid tile hash `{hash}`")));
         };
+        let z = match self.src.get(&path, len + len / 8 + 4096) {
+            Ok(z) => z,
+            Err(damage @ FormatError::Corrupt(_)) => return Ok(Err(damage)),
+            Err(e) => return Err(e),
+        };
+        // Counted once there is something to decompress: a tile that isn't there takes no room from the others.
         self.account(len)?;
-        let z = self.src.get(&path, len + len / 8 + 4096)?;
-        let data = decompress(&z, len, &path)?;
+        let data = match decompress_bounded(&z, len, None, &path) {
+            Ok(data) => data,
+            Err(damage @ FormatError::Corrupt(_)) => return Ok(Err(damage)),
+            Err(e) => return Err(e),
+        };
         if hash_bytes(&data) != hash {
-            return Err(FormatError::corrupt(format!("{path}: content does not match its hash")));
+            return Ok(Err(FormatError::corrupt(format!("{path}: content does not match its hash"))));
         }
-        Ok(data)
+        // The tile is what was saved under this hash, so it is the manifest that asks for another size.
+        if data.len() != len {
+            return Err(FormatError::corrupt(format!("{path}: expected {len} bytes, got {}", data.len())));
+        }
+        Ok(Ok(data))
     }
 
     /// Fetch a content-addressed blob under the load options' per-blob limit.
@@ -494,7 +508,19 @@ pub(crate) fn load_measured(src: &dyn ByteSource, opts: &LoadOptions) -> Result<
     load_manifest(src, opts, &m)
 }
 
+/// [`load`], leaving unreadable tiles blank and saying where (see [`crate::load_from_bytes_salvaging`]).
+pub(crate) fn load_salvaging(src: &dyn ByteSource, opts: &LoadOptions) -> Result<(Document, Vec<crate::Damage>)> {
+    let m = read_manifest(src, opts)?;
+    let mut salvage = convert::Salvage::default();
+    let (doc, _) = load_manifest_with(src, opts, &m, Some(&mut salvage))?;
+    Ok((doc, salvage.damage))
+}
+
 pub(crate) fn load_manifest(src: &dyn ByteSource, opts: &LoadOptions, m: &Manifest) -> Result<(Document, u64)> {
+    load_manifest_with(src, opts, m, None)
+}
+
+fn load_manifest_with(src: &dyn ByteSource, opts: &LoadOptions, m: &Manifest, salvage: Option<&mut convert::Salvage>) -> Result<(Document, u64)> {
     admit_canvas(m.document.size, opts)?;
     let mut fetch = LoadFetch { src, opts: *opts, total: 0, blobs: HashMap::new() };
     let mut loader = Loader {
@@ -504,6 +530,7 @@ pub(crate) fn load_manifest(src: &dyn ByteSource, opts: &LoadOptions, m: &Manife
         contents_id_map: HashMap::new(),
         legacy_linked_contents: HashMap::new(),
         tiles: HashMap::new(),
+        salvage,
     };
     let document = loader.document(&m.document)?;
     Ok((document, fetch.total))

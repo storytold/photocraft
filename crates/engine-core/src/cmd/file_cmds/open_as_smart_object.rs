@@ -187,7 +187,7 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
 
     // File › Open's completion: a raw has no embedded profile to ask about; otherwise the profile
     // prompt holds the document, and without a question the Color Settings policy is applied.
-    let raw = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
+    let raw = photocraft_io::raw::was_developed(&warnings);
     let question = s.color().open_question(&doc).filter(|_| !raw);
     if damaged || question.is_some() {
         let held = s.hold_open(doc, false);
