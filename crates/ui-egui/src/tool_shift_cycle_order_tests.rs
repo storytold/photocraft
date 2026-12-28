@@ -180,3 +180,20 @@ fn a_plain_w_from_outside_the_group_keeps_selecting_what_it_selected_before() {
     tap(&mut h, Key::W, Modifiers::NONE);
     assert_eq!(h.state().ui.tool, Tool::ObjectSelection, "fresh W selects the first tool in the flyout");
 }
+
+#[test]
+fn shift_u_restores_the_shape_tools_stroke_when_coming_from_the_pen() {
+    let (mut app, ctx) = bare_app();
+    let stroke = 4.0;
+    crate::tool_memory::select(&mut app, Tool::Rectangle);
+    app.ui.tool_options.stroke_width = stroke;
+    crate::tool_memory::select(&mut app, Tool::Pen);
+    assert_ne!(app.ui.tool_options.stroke_width, stroke, "the Pen has its own stroke");
+
+    // Inspect the dispatch itself, before another frame's sync_views can repair a missed switch.
+    let id = crate::shortcut_dispatch::next_in_group_id('U');
+    let command = crate::shortcut_dispatch::keymap_command(&id);
+    crate::shortcut_dispatch::run_fired(&mut app, &ctx, &[Fired::new(command, FireSource::Key, FirePhase::Press, 0.0)]);
+    assert_eq!(app.ui.tool.key(), 'U');
+    assert_eq!(app.ui.tool_options.stroke_width, stroke, "the shape tools' stroke is active on the key's dispatch frame");
+}

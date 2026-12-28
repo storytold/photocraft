@@ -7,12 +7,16 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("select.all", "All", ["Select"], Some("Cmd+A"), "{}", has_doc, |s, _| {
             // With the active layer on an artboard (the board itself or a layer inside it), Select
             // All selects that board, as Photoshop does; otherwise the whole canvas (#10258).
-            let active = s.active().and_then(|d| d.active_layer);
-            s.edit("Select All", |doc, _| {
-                let board = active.and_then(|id| doc.artboard_of(id)).and_then(|id| doc.layer(id)).and_then(|l| l.artboard()).map(|a| a.rect);
-                // A board the canvas no longer reaches (cropped away) selects the canvas, never an
-                // empty selection that would block painting.
-                let area = board.map(|r| r.intersect(&doc.bounds())).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
+            let d = s.active().ok_or(crate::EngineError::NoDocument)?;
+            let doc = &d.doc;
+            let board = d.active_layer.and_then(|id| doc.artboard_of(id)).and_then(|id| doc.layer(id)).and_then(|l| l.artboard()).map(|a| a.rect);
+            // A board the canvas no longer reaches (cropped away) selects the canvas, never an
+            // empty selection that would block painting.
+            let board = board.map(|r| r.intersect(&doc.bounds())).filter(|r| !r.is_empty());
+            // The whole canvas is the reference's "Select Canvas"; one board keeps "Select All" (#31841).
+            let step = if board.is_some() { "Select All" } else { "Select Canvas" };
+            s.edit(step, |doc, _| {
+                let area = board.unwrap_or_else(|| doc.bounds());
                 let mut m = Surface::new(photocraft_color::PixelFormat::GRAY8);
                 m.fill_rect(area, &[1.0]);
                 doc.selection = Some(m);
@@ -34,7 +38,10 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("select.inverse", "Inverse", ["Select"], Some("Cmd+Shift+I"), "{}", has_selection, |s, _| {
             s.edit("Select Inverse", |doc, _| {
                 let old = doc.selection.take().unwrap_or_else(|| Surface::new(photocraft_color::PixelFormat::GRAY8));
-                doc.selection = Some(photocraft_algo::selection::inverse_surface(&old, doc.bounds()));
+                let inverted = photocraft_algo::selection::inverse_surface(&old, doc.bounds());
+                // Nothing left selected (the inverse of the whole canvas): leave no selection,
+                // not an invisible empty one that keeps Deselect and Grow enabled (#31842).
+                doc.selection = if has_on_canvas_pixels(&inverted, doc.bounds()) { Some(inverted) } else { None };
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -142,7 +149,7 @@ fn has_on_canvas_pixels(mask: &Surface, canvas: Rect) -> bool {
 }
 
 /// The final selection is nonempty but has no GRAY8 level at least 128 (#18107).
-/// Called once after a marquee command or a channel load (#18436), never while painting its preview. Selections produced
+/// Called once after a marquee or lasso command (#34064) or a channel load (#18436), never while painting its preview. Selections produced
 /// here are GRAY8 regardless of document depth; other mask formats keep their existing behavior.
 pub(crate) fn no_pixels_above_half(mask: &Surface, canvas: Rect) -> bool {
     if mask.format() != photocraft_color::PixelFormat::GRAY8 || canvas.is_empty() {
@@ -175,6 +182,9 @@ pub(crate) fn no_pixels_above_half(mask: &Surface, canvas: Rect) -> bool {
     nonempty
 }
 
+#[cfg(test)]
+#[path = "../../../select_inverse_empty_tests.rs"]
+mod select_inverse_empty_tests;
 #[cfg(test)]
 #[path = "../../../select_inverse_history_name_tests.rs"]
 mod select_inverse_history_name_tests;
