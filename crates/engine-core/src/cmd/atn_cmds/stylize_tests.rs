@@ -318,9 +318,6 @@ fn exports_materialize_native_defaults_and_reject_unrepresentable_settings() {
         if fixture.code == "Msc " {
             expected = desc("null").with("ClSz", px(10.0));
         }
-        if fixture.code == "TrcC" {
-            expected = desc("null").with("Lvl ", D::Integer(128)).with("Edg ", enm("CntE", "Lwr "));
-        }
         assert_eq!(item.descriptor, Some(expected), "{}", fixture.id);
         for (key, value) in [
             ("seed", json!(1)),
@@ -372,11 +369,26 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
         .collect();
     for single_state in [true, false] {
         for (depth, mode) in [(8, "rgb"), (16, "rgb"), (32, "rgb"), (8, "gray"), (8, "cmyk"), (16, "lab")] {
+            // #32466: Wind is refused in 16-bit and 32-bit RGB documents.
+            let wind_refused = mode == "rgb" && depth != 8;
             let mut imported = load_items(items.clone());
             imported.execute("actions.setHistory", json!({"singleState": single_state})).unwrap();
             imported.actions_mut().list.set_step(0, 10, false).unwrap();
+            if wind_refused {
+                imported.actions_mut().list.set_step(0, 2, false).unwrap();
+            }
+            // Solarize is refused in Lab, as in the reference (#30264): that playback leaves its step out.
+            let solarize = fixtures().len() + 1; // after the fixtures and Find Edges
+            if mode == "lab" {
+                imported.actions_mut().list.set_step(0, solarize, false).unwrap();
+            }
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
             let steps = imported.actions().list.actions()[0].steps.clone();
+            // Extrude is refused in these documents (#29824).
+            let refused = steps.iter().position(|step| step.command == "filter.stylize.extrude" && (depth > 8 || mode == "lab"));
+            if let Some(index) = refused {
+                imported.actions_mut().list.set_step(0, index, false).unwrap();
+            }
             let mut direct = crate::session();
             for s in [&mut imported, &mut direct] {
                 prepare_pattern(s, depth, mode);
@@ -386,9 +398,9 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             let history = imported.active().unwrap().history.past_len();
             let result = imported.execute("actions.play", json!({"action":"A"})).unwrap();
             assert!(result.get("failed").is_none(), "{depth}/{mode}: {result}");
-            assert_eq!(result["ran"], 11);
+            assert_eq!(result["ran"], 11 - usize::from(mode == "lab") - usize::from(refused.is_some()) - usize::from(wind_refused));
             for (index, ActionStep { command: id, params }) in steps.into_iter().enumerate() {
-                if index != 10 {
+                if index != 10 && !(mode == "lab" && index == solarize) && Some(index) != refused && !(wind_refused && index == 2) {
                     direct.execute(&id, params).unwrap();
                 }
             }
@@ -438,7 +450,12 @@ fn native_and_measured_defaults_stay_distinct_through_playback() {
     assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",measured),Some(FilterParams::Mosaic{cell_size}) if cell_size==2.0));
     let trace = load_items(vec![code_item("TrcC", desc("null"))]);
     let measured = &trace.actions().list.actions()[0].steps[0].params;
-    assert!(matches!(crate::filters_ext::params_for("filter.stylize.traceContour", &json!({})), Some(FilterParams::TraceContour { upper: false, .. })));
+    // Trace Contour starts with Upper everywhere, also in the dialog, where Lower stays the first entry (#32263).
+    assert!(matches!(crate::filters_ext::params_for("filter.stylize.traceContour", &json!({})), Some(FilterParams::TraceContour { upper: true, .. })));
+    let schema = crate::param_schema::of(crate::commands::find("filter.stylize.traceContour").unwrap()).unwrap();
+    let edge = schema.param("edge").unwrap();
+    assert_eq!(edge.default(), Some(&crate::param_schema::DefaultValue::Str("upper".into())));
+    assert_eq!(edge.kinds, [crate::param_schema::Kind::Choice(vec!["lower".into(), "upper".into()])]);
     assert!(matches!(crate::filters_ext::params_for("filter.stylize.traceContour", measured), Some(FilterParams::TraceContour { upper: true, .. })));
     for id in ["filter.pixelate.mosaic", "filter.stylize.traceContour"] {
         let item = export_item(id, &json!({}), "Group D").unwrap();

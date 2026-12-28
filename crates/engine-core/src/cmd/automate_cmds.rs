@@ -275,16 +275,27 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"enabled": ev.enabled, "bindings": ev.bindings, "events": events}))
 }
 
+/// The bindings [`fire_event`] runs for `event`: none while Script Events are off.
+fn bindings_for(s: &Session, event: &str) -> Vec<ScriptBinding> {
+    let ev = &s.prefs().script_events;
+    if !ev.enabled {
+        return Vec::new();
+    }
+    ev.bindings.iter().filter(|b| b.event == event || b.event == "everything").cloned().collect()
+}
+
+/// Whether [`fire_event`] would run a script for `event` now. A shell that holds the document still while it shows it
+/// (the comparison with the opened image) asks before it fires an event whose scripts can edit.
+pub fn event_has_scripts(s: &Session, event: &str) -> bool {
+    !s.file_menu.firing && !bindings_for(s, event).is_empty()
+}
+
 /// Runs the scripts bound to `event` (when Script Events are enabled). Returns how many ran.
 pub fn fire_event(s: &mut Session, event: &str) -> usize {
     if s.file_menu.firing {
         return 0;
     }
-    let ev = &s.prefs().script_events;
-    if !ev.enabled {
-        return 0;
-    }
-    let jobs: Vec<ScriptBinding> = ev.bindings.iter().filter(|b| b.event == event || b.event == "everything").cloned().collect();
+    let jobs = bindings_for(s, event);
     if jobs.is_empty() {
         return 0;
     }
@@ -1126,7 +1137,7 @@ fn folder_images(dir: &str, include_subfolders: bool, skip: &str, cmd: &str) -> 
 
 fn statistics(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.scripts.statistics";
-    let mode = p.get("mode").or_else(|| p.get("stackMode")).and_then(Value::as_str).unwrap_or("median");
+    let mode = p.get("mode").or_else(|| p.get("stackMode")).and_then(Value::as_str).unwrap_or("mean");
     let sm = photocraft_doc::StackMode::ALL
         .into_iter()
         .find(|m| m.id().eq_ignore_ascii_case(mode))
@@ -1188,6 +1199,44 @@ pub const CONTACT_SHEET_GRID: std::ops::RangeInclusive<f64> = 1.0..=100.0;
 /// Contact Sheet II's caption size in points (#13690).
 pub const CONTACT_SHEET_FONT_PT: std::ops::RangeInclusive<f64> = 4.0..=72.0;
 
+/// A Contact Sheet II sheet's thumbnail profile, pixel format and conversion options.
+type SheetSpace = (std::sync::Arc<craft_cms::Profile>, photocraft_color::PixelFormat, craft_cms::TransformOptions);
+
+/// Starts Contact Sheet II's sheet number `page`: a white document of `size` pixels at `res` ppi, active.
+/// Returns the profile the thumbnails are converted into, the sheet's pixel format and the colour
+/// intent and black point compensation read once the sheet exists (a New Document script event may
+/// change them while it is made).
+fn contact_sheet_new(s: &mut Session, page: usize, size: [u32; 2], mode: &str, depth: i64, res: f64) -> Result<SheetSpace> {
+    let name = format!("ContactSheet-{page:03}");
+    s.execute("file.new", json!({"width": size[0], "height": size[1], "mode": mode, "depth": depth, "background": "white", "name": name}))?;
+    if let Some(st) = s.active_mut() {
+        std::sync::Arc::make_mut(st.doc_mut()).resolution_dpi = res as f32;
+    }
+    let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let fmt = sheet.pixel_format();
+    // Thumbnails go into the profile the sheet is read in (#13703).
+    s.color().await_untagged(sheet);
+    let to = s.color().document_profile(sheet);
+    let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
+    Ok((to, fmt, opts))
+}
+
+/// Ends the active Contact Sheet II sheet: with `flatten`, flattens it into one normal layer.
+fn contact_sheet_finish(s: &mut Session, flatten: bool) -> Result<()> {
+    if flatten {
+        s.execute("layer.flattenImage", json!({}))?;
+        // The reference ends a flattened sheet with a normal layer, not a Background (#13702).
+        s.edit("Make Layer", |doc, active| {
+            let l = doc.background_mut().ok_or(EngineError::Other("the flattened sheet has no Background layer".into()))?;
+            crate::extra_cmds::unlock_background(l);
+            l.name = "Contact Sheet II".into();
+            *active = Some(l.id);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.contactSheetII";
     let groups = contact_sheet_sources(p, cmd)?;
@@ -1248,21 +1297,41 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let mut placed = 0usize;
     let mut errors = Vec::new();
     let mut caption_warnings = Vec::new();
-    // A full sheet continues on the next one; with `groupByFolder` each folder also starts one.
-    for (page, chunk) in groups.iter().flat_map(|g| g.chunks(per_page)).enumerate() {
-        let name = format!("ContactSheet-{:03}", page + 1);
-        s.execute("file.new", json!({"width": pw, "height": ph, "mode": mode, "depth": depth, "background": "white", "name": name}))?;
-        let idx = s.active_index().ok_or(EngineError::NoDocument)?;
-        if let Some(st) = s.active_mut() {
-            std::sync::Arc::make_mut(st.doc_mut()).resolution_dpi = res as f32;
+    // The open sheet's profile, pixel format and conversion options, and how many images it holds. A file that
+    // cannot be read uses up no cell: the sheet and the cell are taken only once a file has been read, so
+    // the next image takes the cell and unreadable files alone never start a sheet. A full sheet
+    // continues on the next one; with `groupByFolder` each folder also starts one.
+    let mut open: Option<SheetSpace> = None;
+    let mut on_sheet = 0usize;
+    for group in &groups {
+        if open.take().is_some() {
+            contact_sheet_finish(s, flatten)?;
         }
-        let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
-        let fmt = sheet.pixel_format();
-        // Thumbnails go into the profile the sheet is read in (#13703).
-        let to = s.color().document_profile(sheet);
-        let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
-        for (k, path) in chunk.iter().enumerate() {
-            let k = k as u32;
+        // With several lists (one per folder) each one that has files starts its own sheet, readable or not.
+        if groups.len() > 1 && !group.is_empty() {
+            open = Some(contact_sheet_new(s, docs.len() + 1, [pw, ph], &mode, depth, res)?);
+            docs.push(s.active_index().ok_or(EngineError::NoDocument)?);
+            on_sheet = 0;
+        }
+        for path in group {
+            let source = read_file(path).and_then(|bytes| import(&file_name(path), &bytes));
+            let src = match source {
+                Ok(src) => src,
+                Err(e) => {
+                    errors.push(json!({"file": path, "error": e.to_string()}));
+                    continue;
+                }
+            };
+            if open.is_none() || on_sheet == per_page {
+                if open.take().is_some() {
+                    contact_sheet_finish(s, flatten)?;
+                }
+                open = Some(contact_sheet_new(s, docs.len() + 1, [pw, ph], &mode, depth, res)?);
+                docs.push(s.active_index().ok_or(EngineError::NoDocument)?);
+                on_sheet = 0;
+            }
+            let Some((to, fmt, opts)) = open.clone() else { return Err(EngineError::NoDocument) };
+            let k = on_sheet as u32;
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
             let x0 = f64::from(c) * cell_w + ix;
             let y0 = f64::from(r) * cell_h + iy;
@@ -1303,8 +1372,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 Some((row_bottom - (bottom - top)).floor() as i32)
             });
             let thumb = (|| -> Result<(photocraft_doc::Surface, i32, i32)> {
-                let bytes = read_file(path)?;
-                let mut src = import(&file_name(path), &bytes)?;
+                let mut src = src;
                 crate::file_cmds::tag_exr_colorspace(s, &file_name(path), &mut src);
                 // As File › Open: an untagged file is in the working space of its mode. The
                 // built-in profile is the fallback when the file's own profile cannot be linked.
@@ -1326,6 +1394,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                     .and_then(|b| crate::color_cmds::profile_from_bytes(b).ok())
                     .filter(|p| p.color_space == crate::color_cmds::mode_space(src.mode));
                 let off = s.color().settings.policy(src.mode) == crate::color_cmds::Policy::Off;
+                s.color().await_working(None, src.mode);
                 let working = s.color().working(src.mode);
                 match own {
                     // Off discards a profile other than the working one; 32-bit linear files keep theirs.
@@ -1407,6 +1476,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok(())
             })?;
             placed += 1;
+            on_sheet += 1;
             if let Some((mut text, anchor, ink)) = caption_layout {
                 if let Some([_, top, _, bottom]) = ink {
                     let lowest = f64::from(image_bottom) - top;
@@ -1425,18 +1495,15 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 s.execute("type.create", text)?;
             }
         }
-        if flatten {
-            s.execute("layer.flattenImage", json!({}))?;
-            // The reference ends a flattened sheet with a normal layer, not a Background (#13702).
-            s.edit("Make Layer", |doc, active| {
-                let l = doc.background_mut().ok_or(EngineError::Other("the flattened sheet has no Background layer".into()))?;
-                crate::extra_cmds::unlock_background(l);
-                l.name = "Contact Sheet II".into();
-                *active = Some(l.id);
-                Ok(())
-            })?;
-        }
-        docs.push(idx);
+    }
+    if open.take().is_some() {
+        contact_sheet_finish(s, flatten)?;
+    }
+    if docs.is_empty() {
+        // Only unreadable files still give one white sheet.
+        contact_sheet_new(s, 1, [pw, ph], &mode, depth, res)?;
+        docs.push(s.active_index().ok_or(EngineError::NoDocument)?);
+        contact_sheet_finish(s, flatten)?;
     }
     let mut reply = json!({"documents": docs, "pages": docs.len(), "images": placed, "errors": errors, "width": pw, "height": ph});
     if !caption_warnings.is_empty() {
@@ -1481,7 +1548,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.scripts.statistics",
             "Statistics…",
             &["File", "Scripts"],
-            r##"{"mode":"mean|median|maximum|minimum|range|summation|variance|standardDeviation|skewness|kurtosis|entropy"="median","input":folder|[paths],"paths":folder|[paths]? (older name for input),"align":bool=false (Auto-Align first)} → new document with one stack-mode smart object"##,
+            r##"{"mode":"mean|median|maximum|minimum|range|summation|variance|standardDeviation|skewness|kurtosis|entropy"="mean","input":folder|[paths],"paths":folder|[paths]? (older name for input),"align":bool=false (Auto-Align first)} → new document with one stack-mode smart object"##,
             native,
             statistics
         ),
@@ -1553,6 +1620,10 @@ mod contact_sheet_gray_tests;
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_ranges_tests.rs"]
 mod contact_sheet_ranges_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_failed_file_cell_tests.rs"]
+mod contact_sheet_failed_file_cell_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_caption_font_tests.rs"]

@@ -42,7 +42,8 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f64>, h: Option<f64>,
     if !bw.is_finite() || !bh.is_finite() || bw <= 0.0 || bh <= 0.0 {
         return None;
     }
-    let (mut nw, mut nh) = (w.unwrap_or(bw).max(1.0), h.unwrap_or(bh).max(1.0));
+    // Only a dimension the user typed is held to the 1 px minimum; an unedited one keeps its own (maybe subpixel) size.
+    let (mut nw, mut nh) = (w.map_or(bw, |v| v.max(1.0)), h.map_or(bh, |v| v.max(1.0)));
     if linked {
         if w.is_some() {
             nh = (nw * bh / bw).max(1.0);
@@ -79,15 +80,19 @@ fn edit_tolerance(layer: &Layer, step_px: f64) -> f64 {
     }
 }
 
+/// An outline no wider or higher than this, in px, is flat: the points computed along a straight curve miss its line
+/// by a rounding error, which is no size to scale from.
+pub(crate) const FLAT: f64 = 1e-6;
+
 /// The box the Transform fields show and edit, [x0, y0, x1, y1]: the layer's pixel frame `px`,
-/// or for a shape its path's geometry, as Photoshop's Properties shows it, without the pixels its
-/// stroke adds around it; W/H then scale the path to exactly the typed size.
+/// or for a shape its outline, without the handles that reach past the curve (#33438) and without
+/// the pixels its stroke adds around it; W/H then scale the path to exactly the typed size.
 pub(crate) fn frame(layer: &Layer, px: photocraft_geom::Rect) -> [f64; 4] {
     let path = match &layer.content {
-        LayerContent::Shape(sh) if !sh.path.inverted => sh.path.control_bounds().filter(|c| c.2 > c.0 && c.3 > c.1),
+        LayerContent::Shape(sh) if !sh.path.inverted => crate::vector_ui::outline_bounds(&sh.path).filter(|b| b.width() > FLAT && b.height() > FLAT),
         _ => None,
     };
-    path.map_or([f64::from(px.x0), f64::from(px.y0), f64::from(px.x1), f64::from(px.y1)], |c| [c.0, c.1, c.2, c.3])
+    path.map_or([f64::from(px.x0), f64::from(px.y0), f64::from(px.x1), f64::from(px.y1)], |b| [b.x0, b.y0, b.x1, b.y1])
 }
 
 /// A live line's Transform box (#13265): the box before the transform, `length` x `thickness` at
@@ -224,11 +229,19 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
         return;
     }
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
-    if dx != 0 || dy != 0 {
-        // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
-        let params = crate::move_ui::pattern_wrap(app, json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false}));
-        run(app, "layer.translate", params);
+    if dx == 0 && dy == 0 {
+        return;
     }
+    // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
+    let mut params = json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false});
+    // A smart object moved here is the reference's one "Free Transform" step (#31368). It is the same move as for any
+    // other layer (canvas, linked layers, locks, hidden layers); only the step's name differs. A move that wraps the
+    // pattern preview stays "Move".
+    if matches!(layer.content, LayerContent::Smart(_)) && !app.ui.view.pattern_preview {
+        params["stepName"] = json!("Free Transform");
+    }
+    let params = crate::move_ui::pattern_wrap(app, params);
+    run(app, "layer.translate", params);
 }
 
 /// The live line of layer `id` as it is now, read again after an edit of the same pass.
@@ -856,11 +869,12 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
     }
 }
 
-/// The Align and Distribute section: the framework's align bar. The align commands are app commands
-/// that `crate::align_bar` states and runs, so the section only shows the bar.
-fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
+/// The Align and Distribute section: the framework's align bar, then Align To (#10337). The align
+/// commands are app commands that `crate::align_bar` states and runs, with Align To.
+fn align_and_distribute(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
         crate::align_bar::bar(app, ui);
+        Field::new(tl!("Align To")).show(ui, |ui, _| crate::align_bar::align_to(app, ui));
     });
 }
 
@@ -888,7 +902,7 @@ pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
 
 /// Several layers selected with the Background active: Photoshop's Properties keeps Align and
 /// Distribute for the selection there, above the Document properties (#4608).
-pub fn selection_align(app: &PhotocraftApp, ui: &mut egui::Ui) {
+pub fn selection_align(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     align_and_distribute(app, ui);
 }
 
@@ -1074,6 +1088,28 @@ mod tests {
     }
 
     #[test]
+    fn an_unedited_subpixel_dimension_keeps_its_size() {
+        let b = [100.0, 100.0, 200.0, 100.9];
+        let p = transform_params(7, b, Some(150.0), None, false, 0.05).unwrap();
+        assert_eq!(p["quad"], json!([[100.0, 100.0], [250.0, 100.0], [250.0, 100.9], [100.0, 100.9]]));
+        let b = [100.0, 100.0, 100.9, 200.0];
+        let p = transform_params(7, b, None, Some(150.0), false, 0.05).unwrap();
+        assert_eq!(p["quad"][2], json!([100.9, 250.0]));
+        assert!(transform_params(7, b, None, None, false, 0.05).is_none());
+    }
+
+    #[test]
+    fn a_closed_subpath_with_one_knot_has_no_outline_size() {
+        use photocraft_doc::{Knot, Path, Subpath};
+        use photocraft_geom::Point;
+        let k = Knot::smooth(Point::new(50.0, 50.0), Point::new(10.0, 50.0), Point::new(90.0, 50.0));
+        let mut sub = Subpath::polygon(&[(50.0, 50.0)]);
+        sub.knots = vec![k];
+        let b = crate::vector_ui::outline_bounds(&Path::new(vec![sub])).unwrap();
+        assert_eq!((b.width(), b.height()), (0.0, 0.0), "a lone knot draws no segment");
+    }
+
+    #[test]
     fn transform_params_resize_a_layer_in_the_engine() {
         let mut s = photocraft_engine::Session::new();
         s.execute("file.new", json!({"width": 200, "height": 200, "background": "transparent"})).unwrap();
@@ -1255,6 +1291,9 @@ mod path_components_properties_tests;
 #[cfg(test)]
 #[path = "properties_transform_live_tests.rs"]
 mod properties_transform_live_tests;
+#[cfg(test)]
+#[path = "smart_object_position_history_tests.rs"]
+mod smart_object_position_history_tests;
 
 #[cfg(test)]
 #[path = "properties_transform_units_menu_tests.rs"]

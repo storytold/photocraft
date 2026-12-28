@@ -89,7 +89,7 @@ pub fn queue_open_dialog(
     }
     // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop, and its tile shows the
     // sidecar's rating and label.
-    let report = path.and_then(|path| read_configured_sidecar(app, path)).map(|(_, report, _)| report).unwrap_or_default();
+    let report = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(_, report, _)| report).unwrap_or_default();
     let raw = RawOpen {
         document,
         name: name.to_string(),
@@ -141,7 +141,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
     // status bar names what it could not apply.
     let mut params = CameraRaw::default();
-    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
+    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
         params = loaded;
         raw.crop = report.crop;
         // A filmstrip raw keeps the marks its queueing read (`queue_open_dialog`): its tile shows
@@ -496,7 +496,7 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         original_from_sidecar: false,
     };
     let mut params = CameraRaw::default();
-    let sidecar = path.and_then(|path| read_configured_sidecar(app, path)).map(|(loaded, report, _)| {
+    let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
         raw.read_marks = report.marks.clone();
         raw.marks = report.marks;
@@ -649,6 +649,10 @@ pub fn open(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> 
 /// a Camera Raw smart filter does in Photoshop.
 pub fn open_smart_filter(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId, index: usize) -> Result<(), String> {
     use photocraft_engine::lens_cmds::{RAW, raw_params};
+    // The Control Protocol opens it without the Layers panel: a locked layer refuses the edit on OK, so it stays closed.
+    if let Some(why) = crate::smart_ui::locked_refusal(app, layer) {
+        return Err(why);
+    }
     let st = app.session.active().ok_or("no document")?;
     let Some(photocraft_doc::LayerContent::Smart(sm)) = st.doc.layer(layer).map(|l| &l.content) else {
         return Err("the layer is not a smart object".into());
