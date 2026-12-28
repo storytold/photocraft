@@ -48,10 +48,15 @@ fn a_float_map_is_written_with_linear_values() {
     let doc = document(ColorMode::Rgb, &[&[128.0 / 255.0; 3], &[200.0 / 255.0, 0.0, 1.0], &[1.805, 0.0, -0.621]]);
     let written = row(&save(&doc, "map.pfm"), "PF\n", 3);
     assert_near(&written, &[0.21585, 0.21585, 0.21585, 0.57756, 0.0, 1.0, 3.9, 0.0, -0.04807], 1e-3);
-    // Gray has its own working profile: the same light as an OpenEXR file of the document holds.
-    let gray = document(ColorMode::Grayscale, &[&[0.2], &[0.5], &[0.8]]);
+    // An untagged gray document is shown in the Dot Gain 20 %-compatible working gray: the light of
+    // an OpenEXR file of the document with that profile, not of its samples read as sGray.
+    let mut gray = document(ColorMode::Grayscale, &[&[0.2], &[0.5], &[0.8]]);
+    let written = row(&save(&gray, "map.pfm"), "Pf\n", 1);
+    gray.icc_profile = Some(std::sync::Arc::new(craft_cms::Builtin::DotGain20Compat.profile().to_bytes().to_vec()));
     let light = shown(&import("map.exr", &save(&gray, "map.exr")).unwrap().document, 1);
-    assert_near(&row(&save(&gray, "map.pfm"), "Pf\n", 1), &light, 1e-3);
+    assert_near(&written, &light, 1e-3);
+    let srgb_reading = shown(&import("map.exr", &save(&document(ColorMode::Grayscale, &[&[0.2], &[0.5], &[0.8]]), "map.exr")).unwrap().document, 1);
+    assert!((written[1] - srgb_reading[1]).abs() > 1e-3, "{written:?} is the sGray reading {srgb_reading:?}");
 }
 
 #[test]

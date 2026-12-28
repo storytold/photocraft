@@ -2363,6 +2363,11 @@ fn prepare_flat(mut img: Image, format: Format, warnings: &mut Vec<String>) -> R
             if own.is_some_and(|own| !plain.iter().any(|plain| own.same_colors(plain))) {
                 warnings.push(format!("colours converted to linear light; {format:?} can't embed the document's colour profile"));
             }
+            if gray && img.icc.is_none() {
+                // An untagged gray document is shown in the Dot Gain 20 %-compatible working gray
+                // (see below), not sGray, which `convert_gray` would take for it.
+                img.icc = Some(Builtin::DotGain20Compat.profile().to_bytes().to_vec());
+            }
         }
         if let Some(linear) = convert_rgb(&img, Builtin::LinearSrgb.profile(), Intent::RelativeColorimetric, false, CSample::F32)? {
             img = linear;
