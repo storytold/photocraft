@@ -158,11 +158,16 @@ pub(crate) fn thumbnail_color(app: &PhotocraftApp, document: DocId, layer: Layer
 /// engine builds it, including the original alpha and the picked inks in CMYK documents (#8568).
 /// `None` while the picker still shows the fill as it is ([`is_edit`]).
 fn picked_color(picked: &PickedColor, original: Color, doc: &Document, domain: PickerDomain) -> Option<Color> {
+    picked_color_with(picked, inks_of(picked), original, doc, domain)
+}
+
+/// [`picked_color`] with the inks the colour is stored as given.
+fn picked_color_with(picked: &PickedColor, inks: Option<[f32; 4]>, original: Color, doc: &Document, domain: PickerDomain) -> Option<Color> {
     if !is_edit(picked, original, doc.mode, domain) {
         return None;
     }
     let color = cmds::color_param(&domain.color_value(picked.color), original, doc.mode, doc.depth).ok()?;
-    Some(inks_of(picked).filter(|_| doc.mode == photocraft_color::ColorMode::Cmyk).map_or(color, |c| Color {
+    Some(inks.filter(|_| doc.mode == photocraft_color::ColorMode::Cmyk).map_or(color, |c| Color {
         mode: photocraft_color::ColorMode::Cmyk,
         c,
         alpha: color.alpha,
@@ -307,8 +312,10 @@ fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain
     }
     s.add_document((*st.doc).clone(), None);
     s.set_active_layer(st.active_layer);
-    // The params `confirm_new` runs with the picker unchanged.
+    // The params `confirm_new` runs with the picker unchanged, with the path selected in the Paths panel as `app.run`
+    // adds it.
     let params = json!({"color": domain.color_value(opening.color), "cmyk": inks_of(&opening)});
+    let params = crate::vector_ui::with_active_path(app, "layer.newFillLayer.solidColor", params);
     let layer = LayerId(s.execute("layer.newFillLayer.solidColor", params).ok()?.get("layer")?.as_u64()?);
     let made = s.active()?;
     let LayerContent::Fill(Fill::Solid(start)) = made.doc.layer(layer)?.content else { return None };
@@ -321,6 +328,13 @@ fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain
         listed.isolated_layers.push(layer);
     }
     Some(Creation { document, revision: st.revision, dialog, open, layer, start, listed: Tracked::new(listed) })
+}
+
+/// The inks `layer.newFillLayer.solidColor` gives a colour picked without them (`ToolState::matching_cmyk`).
+fn remembered_inks(app: &PhotocraftApp, picked: &PickedColor, domain: PickerDomain) -> Option<[f32; 4]> {
+    let params = json!({"color": domain.color_value(picked.color)});
+    let c = photocraft_engine::commands::color_param("layer.newFillLayer.solidColor", &params, "color", app.session.tools.foreground).ok()?;
+    app.session.tools.matching_cmyk([c[0], c[1], c[2]])
 }
 
 /// Where the Layers panel's options are kept in the preferences (`layer_panel_option` in the engine).
@@ -357,9 +371,15 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let current = app.framework.dialogs.get_by_id::<ColorPickerDialog>(dialog)?.current()?;
     let open = app.framework.dialogs.open_serial(dialog)?;
     let creating = !Arc::ptr_eq(&base, &st.doc);
+    // A new fill picked without inks takes the ones OK stores: a remembered CMYK pick of that colour, as
+    // `layer.newFillLayer.solidColor` resolves it. An edited fill keeps its picker's inks.
+    let inks = match inks_of(&current) {
+        None if creating => remembered_inks(app, &current, domain),
+        inks => inks,
+    };
     // A new fill shows its layer in the opening colour too; an edited one shows the document itself until the colour
     // changes.
-    let color = match picked_color(&current, original, &base, domain) {
+    let color = match picked_color_with(&current, inks, original, &base, domain) {
         Some(color) => color,
         None if creating => original,
         None => return None,

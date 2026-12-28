@@ -345,3 +345,53 @@ fn a_refused_copy_is_not_rebuilt_on_every_pass() {
     let _ = display_doc(app, 0);
     assert!(app.solid_fill_preview.is_none(), "closing the picker forgets the refusal");
 }
+
+/// With a path selected in the Paths panel, OK makes it the new layer's vector mask, so the copy the canvas and the
+/// Layers panel show has it too.
+#[test]
+fn a_selected_path_masks_the_copy_as_ok_masks_the_layer() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("path.set", json!({"path": {"subpaths": [{"closed": true, "knots": [[10, 10], [40, 10], [40, 30], [10, 30]]}]}})).unwrap();
+    app.ui.selected_path = Some("work".into());
+    let work = app.session.active().unwrap().doc.work_path.clone().unwrap();
+    let (doc, state) = before(app);
+    let dialog = open_new(app).unwrap();
+    let (shown, _) = display_doc(app, 0).unwrap();
+    let layer = added(&shown, &doc).unwrap();
+    let previewed = shown.layer(layer).unwrap().clone();
+    assert_eq!(previewed.vector_mask.as_ref().map(|v| &v.path), Some(&work), "the copy's layer has the selected path as its vector mask");
+    assert_eq!(rgb_at(&shown, 20, 20), [255, 0, 0], "red inside the path");
+    assert_eq!(rgb_at(&shown, 55, 40), [255, 255, 255], "the background shows outside it");
+    let listed_layer = listed(app).unwrap().doc.layer(layer).cloned().unwrap();
+    assert_eq!(listed_layer.vector_mask, previewed.vector_mask, "the Layers panel lists the same layer");
+    assert_eq!(before(app).1, state);
+
+    crate::dialogs::testing::confirm(app, dialog).unwrap();
+    let st = app.session.active().unwrap();
+    let made = st.doc.layer(added(&st.doc, &doc).unwrap()).unwrap();
+    assert_eq!((&made.vector_mask, &made.mask), (&previewed.vector_mask, &previewed.mask), "OK adds the layer the canvas showed");
+}
+
+/// In a CMYK document, a colour picked without inks takes the inks OK stores: a remembered CMYK pick of that colour,
+/// not the colour converted through the profile.
+#[test]
+fn a_remembered_cmyk_pick_shows_the_inks_ok_stores() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("image.mode.cmyk", json!({})).unwrap();
+    let inks = [0.5, 0.0, 0.9, 0.1];
+    app.session.tools.remember_cmyk([0.0, 1.0, 0.0], inks);
+    let (doc, _) = before(app);
+    let dialog = open_new(app).unwrap();
+    testing::set_color(app, dialog, "#00ff00");
+    display_doc(app, 0).unwrap();
+    // The fill the canvas draws, before the display conversion of the CMYK document.
+    let previewed = app.solid_fill_preview.as_ref().and_then(|p| p.shown.as_ref()).unwrap().color;
+    crate::dialogs::testing::confirm(app, dialog).unwrap();
+    let st = app.session.active().unwrap();
+    let made = &st.doc.layer(added(&st.doc, &doc).unwrap()).unwrap().content;
+    let LayerContent::Fill(Fill::Solid(stored)) = made else { panic!("not a solid fill: {made:?}") };
+    assert_eq!(stored.c, inks, "OK stores the remembered inks");
+    assert_eq!(previewed, *stored, "the canvas showed the fill OK stores");
+}
