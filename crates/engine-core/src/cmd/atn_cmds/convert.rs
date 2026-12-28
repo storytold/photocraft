@@ -270,14 +270,7 @@ fn retain_action_scopes(d: &Descriptor, id: &str, params: &mut Value) {
     }
 }
 
-fn convert_action(
-    file: &AtnFile,
-    a: &AtnAction,
-    set: &str,
-    own: &std::collections::HashSet<String>,
-    unsupported: &mut Vec<Unsupported>,
-    replacing: bool,
-) -> Action {
+fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Vec<Unsupported>, replacing: bool) -> Action {
     let name = clip_name(&a.name.to_string_lossy());
     let mut action = Action::new(name.clone(), Vec::new());
     action.set = Some(clip_name(set));
@@ -321,21 +314,8 @@ fn convert_action(
                 retain_action_scopes(descriptor, &s.0, &mut s.1);
             }
             normalise(&mut s.1);
-            // A Play step qualified with the set this very file is: the qualifier names the set
-            // every action of this import belongs to, so it carries no target. Dropping it here
-            // keeps a call of a *different* set, which is the one that must survive (#11523). A
-            // child this set does not hold keeps the qualifier too: bare, the call would reach a
-            // same-named action of another loaded set, so the load reports it and playback refuses.
-            // A whole-library replacement resolves its explicit scopes against the archive and
-            // keeps them all (retain_action_scopes above).
-            if !replacing
-                && s.0 == "actions.play"
-                && s.1.get("set").and_then(Value::as_str) == Some(set)
-                && s.1.get("action").and_then(Value::as_str).is_none_or(|child| own.contains(&clip_name(child)))
-                && let Some(object) = s.1.as_object_mut()
-            {
-                object.remove("set");
-            }
+            // A Play step keeps the set it names, this very file's included: another loaded set may
+            // hold an action of the same name, which a bare call would reach (#11523, #26172).
             let idx = action.steps.len();
             action.steps.push(s.into());
             if !enabled {
@@ -402,9 +382,8 @@ fn convert_set(file: &AtnFile, mut unsupported_rows: Option<&mut Vec<usize>>) ->
     let set = file.name.to_string_lossy();
     let set = if set.trim().is_empty() { DEFAULT_SET.to_string() } else { clip_name(&set) };
     let mut out = Imported { set: set.clone(), warnings: file.warnings.clone(), encoding: file.encoding.clone(), ..Default::default() };
-    let own: std::collections::HashSet<String> = file.actions.iter().map(|a| clip_name(&a.name.to_string_lossy())).collect();
     for (row, a) in file.actions.iter().enumerate() {
-        let action = convert_action(file, a, &set, &own, &mut out.unsupported, unsupported_rows.is_some());
+        let action = convert_action(file, a, &set, &mut out.unsupported, unsupported_rows.is_some());
         if let Some(owners) = unsupported_rows.as_deref_mut() {
             owners.resize(out.unsupported.len(), row);
         }
@@ -608,26 +587,26 @@ fn export_targeted_items(id: &str, params: &Value, set: &str, targets: &ExportTa
     export_items(id, &params, set)
 }
 
-/// The `.atn` bytes of `actions` as the set `set`. `function_keys` gives each action's key
-/// (`F1`…`F15`, with `Shift+` and `Cmd+` as [`function_key_name`] writes them). Steps with no
+/// The `.atn` bytes of `actions` as the set `set`. `function_keys` gives an action's key by its
+/// index in `actions` (`F1`…`F15`, with `Shift+` and `Cmd+` as [`function_key_name`] writes them). Steps with no
 /// Photoshop equivalent are kept as PhotoCraft library events unless `skip_unsupported`.
 pub fn export(
     set: &str,
     actions: &[&Action],
-    function_keys: &[(String, String)],
+    function_keys: &[(usize, String)],
     skip_unsupported: bool,
 ) -> std::result::Result<(Vec<u8>, Vec<Skipped>), String> {
     let targets = ExportTargets::new(actions);
     let mut skipped = Vec::new();
     let mut file = AtnFile { name: UnicodeString::new_nul(set), expanded: true, actions: Vec::new(), warnings: Vec::new(), ..Default::default() };
-    for a in actions {
+    for (at, a) in actions.iter().enumerate() {
         // The shared Button Mode palette is in ATN header order.
         let color = (0u16..)
             .zip(ActionColor::ALL)
             .find_map(|(index, color)| (color == a.color).then_some(index))
             .ok_or_else(|| format!("action `{}` has a color with no ATN index", a.name))?;
         let mut out = AtnAction { name: UnicodeString::new_nul(&a.name), expanded: false, color, ..Default::default() };
-        if let Some((n, shift, command)) = function_keys.iter().find(|(n, _)| n == &a.name).and_then(|(_, key)| parse_function_key(key)) {
+        if let Some((n, shift, command)) = function_keys.iter().find(|(index, _)| *index == at).and_then(|(_, key)| parse_function_key(key)) {
             (out.function_key, out.shift, out.command) = (n, shift, command);
         }
         for (i, ActionStep { command: id, params }) in a.steps.iter().enumerate() {

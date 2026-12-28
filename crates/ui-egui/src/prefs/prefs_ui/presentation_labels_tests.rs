@@ -28,11 +28,17 @@ fn the_presentation_rows_read_ui_language_ui_font_size_and_ui_scaling() {
     let (_, files) = app_with_store();
     let h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
     let texts = painted(&h);
-    let top = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, top)| *top);
+    // The Presentation rows are those under the Presentation heading.
+    let heading = texts.iter().find(|(text, _)| text == "Presentation").map(|(_, top)| *top);
+    assert!(heading.is_some(), "the Presentation heading is painted");
+    let below = heading.unwrap_or_default();
+    let top = |name: &str| texts.iter().find(|(text, top)| text == name && *top > below).map(|(_, top)| *top);
     let tops: Vec<Option<f32>> = ["UI Language", "UI Font Size", "UI Scaling"].iter().map(|name| top(name)).collect();
     assert!(tops.iter().all(Option::is_some), "all three labels are painted: {tops:?}");
     let tops: Vec<f32> = tops.into_iter().flatten().collect();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "in this order, top to bottom: {tops:?}");
+    // #26502: the shared Appearance group above leaves its own UI Font Size out.
+    assert_eq!(texts.iter().filter(|(text, _)| text == "UI Font Size").count(), 1, "one UI Font Size row");
     for old in ["Language", "UI font size", "UI scale"] {
         assert!(top(old).is_none(), "the old label {old:?} is gone");
     }

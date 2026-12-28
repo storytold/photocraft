@@ -11,6 +11,7 @@ use craft::imaging::ui::select::{LassoTool, MarqueeKind, MarqueeTool, SelectEven
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
+use photocraft_doc::DocId;
 use serde_json::json;
 
 use super::selection::PcSelection;
@@ -27,6 +28,9 @@ pub(crate) struct OutlineFillState {
     marquee: MarqueeTool,
     /// The Shape the open outline was started with: a change of Shape ends it unfilled.
     shape: String,
+    /// The canvas that began the Lasso outline, including when Alt keeps it open between clicks; the other canvases
+    /// run an idle tool, as the selection lassos' do (#26498).
+    canvas: Option<(DocId, Option<u64>)>,
 }
 
 impl OutlineFillState {
@@ -39,12 +43,26 @@ impl OutlineFillState {
     pub(crate) fn end_outline(&mut self) {
         self.lasso.reset();
         self.marquee.reset();
+        self.canvas = None;
+    }
+
+    /// Ends the open outline unfilled when its document or window closes or its canvas is no longer shown.
+    pub(crate) fn retain_canvas(&mut self, keep: impl FnOnce(DocId, Option<u64>) -> bool) {
+        if self.canvas.is_some_and(|(doc, window)| !keep(doc, window)) {
+            self.end_outline();
+        }
     }
 }
 
 /// The tool for one pass.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut OutlineFillState, _host: CanvasHost) -> FamilyTool<'a> {
-    let (probe, shape) = scope.with_app(|app| (FillProbe(PcSelection::of(app)), app.ui.tool_options.outline_fill_shape.clone()));
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut OutlineFillState, host: CanvasHost) -> FamilyTool<'a> {
+    let (probe, shape, canvas) = scope.with_app(|app| {
+        (
+            FillProbe(PcSelection::of(app)),
+            app.ui.tool_options.outline_fill_shape.clone(),
+            app.session.documents().get(host.idx).map(|state| (state.doc.id, host.window)),
+        )
+    });
     if state.shape != shape {
         state.end_outline();
         state.shape.clone_from(&shape);
@@ -57,7 +75,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut OutlineFillState
     if let Some(kind) = marquee {
         state.marquee.kind(kind);
     }
-    Box::new(OutlineFillTool { state: RefCell::new(state), probe, marquee: marquee.is_some() })
+    Box::new(OutlineFillTool { state: RefCell::new(state), probe, marquee: marquee.is_some(), canvas })
 }
 
 /// Fills each outline the pass closed. An outline of fewer than three points (a click) fills nothing.
@@ -161,13 +179,21 @@ struct OutlineFillTool<'a> {
     probe: FillProbe,
     /// The outline is a marquee drag (Shape: Rectangle or Ellipse), not the Lasso's.
     marquee: bool,
+    canvas: Option<(DocId, Option<u64>)>,
 }
 
 impl OutlineFillTool<'_> {
     /// Runs `f` on the lasso, or the marquee for a Rectangle or Ellipse, as a pass over this pass's probe.
     fn with<R>(&self, f: impl FnOnce(&mut dyn CanvasTool) -> R) -> R {
         let mut guard = self.state.borrow_mut();
-        if self.marquee { f(&mut guard.marquee.pass(&self.probe)) } else { f(&mut guard.lasso.pass(&self.probe)) }
+        if self.marquee {
+            f(&mut guard.marquee.pass(&self.probe))
+        } else if guard.canvas.is_some() && guard.canvas != self.canvas {
+            // Other canvases still have the idle tool's cursor, but must not paint or advance the open outline.
+            f(&mut LassoTool::new().pass(&self.probe))
+        } else {
+            f(&mut guard.lasso.pass(&self.probe))
+        }
     }
 }
 
@@ -177,6 +203,16 @@ impl CanvasTool for OutlineFillTool<'_> {
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        if !self.marquee && pointer.button == PointerButton::Primary {
+            let mut state = self.state.borrow_mut();
+            if state.canvas != self.canvas {
+                state.lasso.reset();
+                state.canvas = self.canvas;
+                // The pass before this press used an idle tool in this canvas.
+                drop(state);
+                self.with(|t| t.each_pass(cx));
+            }
+        }
         self.with(|t| t.press(pointer, cx))
     }
 
