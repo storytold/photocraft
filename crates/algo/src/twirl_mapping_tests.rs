@@ -131,6 +131,23 @@ fn the_pixels_that_stay_keep_their_exact_colour() {
     }
 }
 
+/// An output area larger than the bounds: what lies outside the bounds is given back as it is, not as the nearest pixel
+/// inside them.
+#[test]
+fn pixels_outside_the_bounds_keep_their_own_colour() {
+    let selected = Rect::new(64, 64, 192, 192);
+    let mut surface = Surface::new(PixelFormat::RGBA32F);
+    for (x, y) in pixels(SQUARE) {
+        surface.write_pixel(x, y, &[x as f32 / 512.0, y as f32 / 512.0, 0.0, 1.0]);
+    }
+    for angle in [0.0, 100.0] {
+        let out = apply_tiled(&surface, &FilterParams::Twirl { angle }, SQUARE, selected, None, 256, Some(SQUARE));
+        for (x, y) in pixels(SQUARE).filter(|&(x, y)| !selected.contains(x, y)) {
+            assert_eq!(out.pixel(x, y), surface.pixel(x, y), "{angle}: ({x}, {y})");
+        }
+    }
+}
+
 /// The square of the issue on a transparent layer: its alpha moves with its colour.
 #[test]
 fn the_outline_of_a_layer_turns_with_it() {

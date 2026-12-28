@@ -58,9 +58,11 @@ pub(crate) fn twirl(src: &Image, out: Rect, ctx: &Ctx, angle: f32) -> Vec<f32> {
             let (u, v) = if hx > 0.0 && hy > 0.0 { ((px - cx) / hx, (py - cy) / hy) } else { (0.0, 0.0) };
             let r = (u * u + v * v).sqrt();
             // The pixel in the middle and the ones from the edge of the ellipse on read from their own place:
-            // they are copied, as sampling would round soft colours and drop the colour of clear pixels.
+            // they are copied, as sampling would round soft colours and drop the colour of clear pixels. A pixel of the
+            // output area outside the bounds keeps its own colour too, as at angle 0, instead of the colour of the
+            // nearest pixel inside the bounds.
             if r >= 1.0 || r <= 0.0 {
-                res.extend((0..n).map(|c| src.get_edge(x, y, c, Edge::Repeat, ctx.bounds)));
+                res.extend((0..n).map(|c| src.get(x, y, c)));
                 continue;
             }
             let (s, c) = (a * (1.0 - r).powi(2)).sin_cos();
