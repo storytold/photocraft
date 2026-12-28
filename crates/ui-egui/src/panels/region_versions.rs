@@ -278,6 +278,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 crate::layer_props_ui::changed_type_box_key(app),
                 // The Character size of several type layers follows their changed box (#25390, #26497).
                 crate::type_tool::box_size_key(app),
+                // Its Align To drop-down shows the Move tool's option, which the options bar's Align To also sets.
+                app.ui.tool_options.move_align_to_canvas,
             ),
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
@@ -702,6 +704,8 @@ mod tests {
         let colours = moved(&mut app, &|app| app.session.tools.background[2] = 0.5);
         assert_eq!(colours, ["properties", "character", "color", "swatches", "gradients", "gradientEditor", "optionsBar"], "the colours");
         assert_eq!(moved(&mut app, &|app| app.ui.tool_options.type_size += 1.0), ["character", "paragraph", "optionsBar"], "the type defaults");
+        let align_to = moved(&mut app, &|app| app.ui.tool_options.move_align_to_canvas = true);
+        assert_eq!(align_to, ["properties", "optionsBar"], "Align To, which Properties shows too");
         app.ui.tool = Tool::Crop;
         let ratio = moved(&mut app, &|app| app.ui.tool_options.crop.ratio = craft::draw::ui::crop::CROP_RATIOS[1]);
         assert_eq!(ratio, ["optionsBar"], "a crop ratio picked in the task bar");

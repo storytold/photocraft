@@ -44,14 +44,28 @@ pub(crate) fn command_id(action: AlignAction) -> Option<&'static str> {
     }
 }
 
-/// The enabled state of every action: the session's, as the Layer menu reads it.
-pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    all().map(|action| (CommandRef::new(action.id()), CommandState::new().enabled(command_id(action).is_some_and(|id| app.session.is_enabled(id))))).collect()
+/// The parameters a command is run with: the aligns get Align To ([`align_params`]), the distributes none.
+fn params_of(app: &PhotocraftApp, id: &str) -> Value {
+    if id.starts_with("layer.align.") { align_params(app) } else { json!({}) }
 }
 
-/// [`command_states`], derived from what the rules read.
+/// The enabled state of every action: the session's, as the Layer menu reads it, for the parameters the action would
+/// run with, so Align To Canvas enables the aligns for one selected layer, as the engine accepts that run.
+pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
+    all()
+        .map(|action| {
+            (
+                CommandRef::new(action.id()),
+                CommandState::new().enabled(command_id(action).is_some_and(|id| app.session.is_enabled_with(id, &params_of(app, id)))),
+            )
+        })
+        .collect()
+}
+
+/// [`command_states`], derived from what the rules read and the Align To the aligns run with.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
-    crate::app::framework::derived_states(app, name, &crate::menus::facts::RuleFacts::of(app), || command_states(app))
+    let to_canvas = align_params(app) != json!({});
+    crate::app::framework::derived_states(app, name, &(crate::menus::facts::RuleFacts::of(app), to_canvas), || command_states(app))
 }
 
 /// Runs a fired `AlignAction`. False when `command` is not one of them. The context is the
@@ -59,8 +73,7 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
     let Some(action) = AlignAction::from_ref(command) else { return false };
     let Some(id) = command_id(action) else { return false };
-    let params = if id.starts_with("layer.align.") { align_params(app) } else { json!({}) };
-    if let Err(e) = app.run(id, params) {
+    if let Err(e) = app.run(id, params_of(app, id)) {
         app.ui.status = e;
     }
     true
@@ -209,10 +222,34 @@ mod tests {
             align_left(&mut app);
             assert_eq!(lefts(&app, &ids), if canvas { [0, 0] } else { [40, 40] }, "Align To Canvas: {canvas}");
         }
-        // The distributes take no Align To.
+    }
+
+    /// The distributes take no Align To, with Canvas set; the aligns do.
+    #[test]
+    fn the_distributes_are_sent_no_align_to() {
         let (mut app, _) = two_squares();
         app.ui.tool_options.move_align_to_canvas = true;
-        assert!(run_fired(&mut app, &egui::Context::default(), &CommandRef::new(AlignAction::DistributeHorizontally.id())));
+        for action in all() {
+            let id = command_id(action).expect("an engine command");
+            let expected = if id.starts_with("layer.align.") { json!({"to": "canvas"}) } else { json!({}) };
+            assert_eq!(params_of(&app, id), expected, "{id}");
+        }
+    }
+
+    /// #10337: with Align To Canvas one selected layer enables the aligns, as the engine accepts that run, and aligns to
+    /// the canvas; with Selection the same layer greys them.
+    #[test]
+    fn align_to_canvas_enables_the_aligns_for_one_layer() {
+        let (mut app, ids) = two_squares();
+        app.run("layer.select", json!({"layer": ids[1]})).unwrap();
+        let enabled = |app: &PhotocraftApp| {
+            command_states(app).iter().find(|(c, _)| *c == CommandRef::new(AlignAction::AlignLeftEdges.id())).map(|(_, s)| s.is_enabled()).unwrap()
+        };
+        assert!(!enabled(&app), "Selection: one layer without a selection has nothing to align to");
+        app.ui.tool_options.move_align_to_canvas = true;
+        assert!(enabled(&app), "Canvas: one layer aligns to the canvas");
+        align_left(&mut app);
+        assert_eq!(lefts(&app, &ids[1..]), [0]);
     }
 
     /// #10337, as measured in the reference application: in a document with artboards Align To is
