@@ -634,6 +634,8 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (opacity, fill) = (unit_prop(p, "opacity")?, unit_prop(p, "fill")?);
     clipping_refusal(s, p)?;
+    // Dispatch asks this before a floating selection drops; a direct call of the command refuses too.
+    crate::extra_cmds::admit_hiding_index_layer(s, "layer.setProps", p)?;
     let label = props_label(p);
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.

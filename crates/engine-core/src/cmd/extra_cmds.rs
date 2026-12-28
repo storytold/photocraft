@@ -1258,6 +1258,8 @@ fn set_visible(s: &mut Session, p: &Value, visible: bool) -> Result<Value> {
 fn hide_or_show(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let targets = hide_targets(s, p)?;
+    // Dispatch asks this before a floating selection drops; a direct call of the command refuses too.
+    admit_hiding_index_layer(s, "layer.hideLayers", p)?;
     let all_hidden = targets.iter().all(|id| st.doc.layer(*id).is_some_and(|l| !l.visible));
     set_visible(s, p, all_hidden)
 }
