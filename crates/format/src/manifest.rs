@@ -335,6 +335,11 @@ pub enum ContentM {
         /// from its `psd_raw` and the document's shared text block, as they held them.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hyphenation_limits: bool,
+        /// Whether `paragraphs` hold every paragraph's word spacing, letter spacing and glyph scaling (#29156).
+        /// Written only when so; files from before the ranges existed lack it, and the load then reads a type
+        /// layer's ranges from its `psd_raw` and the document's shared text block, as they held them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        paragraph_spacing: bool,
     },
     Shape {
         fill: Option<Fill>,
