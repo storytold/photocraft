@@ -209,6 +209,41 @@ fn attributes_sent_back_as_read_keep_one_this_build_does_not_know() {
     assert_eq!((&attrs["size_pt"], &attrs["fromTheFuture"]), (&json!(50.0), &json!(7)), "OK applies the one and keeps the other");
 }
 
+/// A command gives the style the value the draft has, then another one: the edit is still the user's, and OK stores it.
+#[test]
+fn an_edit_that_a_command_repeats_stays_pending_through_the_next_change() {
+    let (mut h, _, style) = opened();
+    let mut attrs = fields(&h)["attrs"].clone();
+    attrs["size_pt"] = json!(44.0);
+    set(&mut h, "attrs", attrs).unwrap();
+    for size in [44, 45] {
+        h.state_mut().run("type.characterStyle.set", json!({"id": style, "attrs": {"size": size}})).unwrap();
+        h.run_steps(SETTLE);
+        assert_eq!(fields(&h)["attrs"]["size_pt"], json!(44.0), "after the command that sets {size}");
+    }
+    click(&mut h, "OK");
+    let styles = h.state().session.active().unwrap().doc.text_styles.clone();
+    assert_eq!(styles.char_style(style).unwrap().attrs["size_pt"], json!(44.0));
+}
+
+/// A font the draft no longer sets is dropped as a whole: a part of it that a command adds meanwhile does not stay.
+#[test]
+fn a_font_part_added_by_a_command_goes_with_the_font_the_draft_dropped() {
+    let (mut h, _, style) = window(false);
+    h.state_mut().run("type.characterStyle.set", json!({"id": style, "attrs": {"font_family": "Inter"}})).unwrap();
+    options_dialog::open(h.state_mut(), style).unwrap();
+    h.run_steps(SETTLE);
+    let mut attrs = fields(&h)["attrs"].clone();
+    assert!(attrs.as_object_mut().unwrap().remove("font_family").is_some(), "the style sets a font");
+    set(&mut h, "attrs", attrs).unwrap();
+    h.state_mut().run("type.characterStyle.set", json!({"id": style, "attrs": {"font_style": "Bold"}})).unwrap();
+    h.run_steps(SETTLE);
+    click(&mut h, "OK");
+    let styles = h.state().session.active().unwrap().doc.text_styles.clone();
+    let attrs = &styles.char_style(style).unwrap().attrs;
+    assert_eq!((attrs.get("font_family"), attrs.get("font_style")), (None, None));
+}
+
 /// A set by the command's own key beside the stored one as it was read gives the new value.
 #[test]
 fn a_new_size_counts_beside_the_size_read_before() {

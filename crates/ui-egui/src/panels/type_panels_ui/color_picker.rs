@@ -89,6 +89,11 @@ fn valid(app: &PhotocraftApp, t: &Target) -> bool {
 /// Opens the picker of a style's colour over the style's options dialog, which opens first when it is not open yet.
 /// Validate before changing the dialog stack. Also used by automation.
 pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<DialogId, String> {
+    // A command may have changed the style since the last pass: the dialog's colour is read from its draft as it is now.
+    let document = app.session.active().ok_or("no active document")?.doc.id;
+    if options_of(app, document, kind, id).is_some() && !options_dialog::sync(app) {
+        return Err("the style has changed: open its options again".into());
+    }
     let st = app.session.active().ok_or("no active document")?;
     let options = options_of(app, st.doc.id, kind, id).filter(|open| app.framework.dialogs.stack().top() == Some(open.id()));
     if options.is_none() && app.dialog_open() {
@@ -99,7 +104,6 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<Dialo
     if !rgb.iter().all(|v| v.is_finite()) {
         return Err("invalid text style color".into());
     }
-    let document = st.doc.id;
     // Style colors use encoded RGB, just like the existing compact style picker.
     let domain = PickerDomain::for_document(&st.doc);
     let mut color = Srgba::from_rgb_array(rgb);

@@ -320,15 +320,22 @@ pub(super) fn feature_source(style: &Value, paragraph: bool) -> Value {
     if paragraph && own.is_null() { style["resolved"]["character"]["features"].clone() } else { own.clone() }
 }
 
-/// The list `now` with the changes that lead from the list `before` to `pending`.
+/// The list `now` with the changes that lead from the list `before` to `pending`. An entry is told from the entry of the
+/// same place among those of its tag, so a tag that the list has twice changes at the entry that was edited.
 pub(super) fn merged_features(pending: &Value, before: &Value, now: &Value) -> Value {
     let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
     let (pending, before, mut merged) = (list(pending), list(before), list(now));
     let of = |list: &[Value], tag: &Value| list.iter().position(|feature| feature["tag"] == *tag);
+    // The `nth` entry of `tag` in `list`.
+    let nth = |list: &[Value], tag: &Value, place: usize| list.iter().enumerate().filter(|(_, feature)| feature["tag"] == *tag).nth(place).map(|(at, _)| at);
     merged.retain(|feature| of(&before, &feature["tag"]).is_none() || of(&pending, &feature["tag"]).is_some());
-    for feature in pending.iter().filter(|feature| !before.contains(feature)) {
-        match of(&merged, &feature["tag"]) {
-            Some(at) => merged[at].clone_from(feature),
+    for (at, feature) in pending.iter().enumerate() {
+        let place = pending[..at].iter().filter(|earlier| earlier["tag"] == feature["tag"]).count();
+        if nth(&before, &feature["tag"], place).is_some_and(|was| before[was] == *feature) {
+            continue;
+        }
+        match nth(&merged, &feature["tag"], place) {
+            Some(slot) => merged[slot].clone_from(feature),
             None => merged.push(feature.clone()),
         }
     }

@@ -187,6 +187,10 @@ pub(crate) struct TextStyleOptionsDialog {
     /// The style as the document has it: what Reset brings back. A character style is held as one without paragraph
     /// attributes.
     opening: ParagraphStyleDef,
+    /// The style as the edits of `pending` are told from: the style as it was when each edit began. It follows the
+    /// document except where an edit is pending, so an edit stays one when a command gives the style the same value
+    /// ([`rebased`]). Reset brings it back to `opening`.
+    origin: ParagraphStyleDef,
     /// The style as edited so far.
     pending: ParagraphStyleDef,
     page: Page,
@@ -342,7 +346,10 @@ impl TextStyleOptionsDialog {
 
     /// Sets the pending colour the picker gave: `params` as [`color_picker`] builds them for the command.
     pub(super) fn set_color(&mut self, params: Value) -> Result<(), String> {
-        edit(&self.styles, self.kind, &mut self.pending, params)
+        let before = self.pending.clone();
+        let result = edit(&self.styles, self.kind, &mut self.pending, params);
+        touched(&mut self.origin, &self.opening, &before, &self.pending);
+        result
     }
 
     /// The parameters that show the pending look on the canvas; `None` while it is the document's own or
@@ -371,10 +378,11 @@ impl StackDialog for TextStyleOptionsDialog {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<()>> {
-        let TextStyleOptionsDialog { kind, styles, opening, pending, page, preview, unit, fonts, pick_color, refusal, held, .. } = self;
+        let TextStyleOptionsDialog { kind, styles, opening, origin, pending, page, preview, unit, fonts, pick_color, refusal, held, .. } = self;
         let kind = *kind;
         let title = Label::from(title(kind));
-        let shown = FormDialog::new(title.clone(), Bind::bound(pending))
+        let before = pending.clone();
+        let shown = FormDialog::new(title.clone(), Bind::bound(&mut *pending))
             .opening(opening.clone())
             .held(held)
             .button_place(ButtonPlace::Side)
@@ -449,6 +457,8 @@ impl StackDialog for TextStyleOptionsDialog {
                 }
                 true
             });
+        // What the pass changed, also Reset and Undo of the form, is the user's.
+        touched(origin, opening, &before, pending);
         match (shown.accepted, shown.closed) {
             (Some(_), _) => Some(DialogResult::Ok(())),
             (None, Some(_)) => Some(DialogResult::Cancel),
@@ -485,11 +495,13 @@ impl StackDialog for TextStyleOptionsDialog {
         if self.held.is_waiting() {
             return Err(FieldRefusal::Inactive.message(field));
         }
+        let before = self.pending.clone();
         match field {
             "name" if self.kind.paragraph() && self.pending.id == 0 => Err(FieldRefusal::Inactive.message(field)),
             "name" => match value.as_str().map(str::trim) {
                 Some(name) if !name.is_empty() => {
                     name.clone_into(&mut self.pending.name);
+                    touched(&mut self.origin, &self.opening, &before, &self.pending);
                     Ok(())
                 }
                 _ => Err(FieldRefusal::Rejects(&value).message(field)),
@@ -508,6 +520,7 @@ impl StackDialog for TextStyleOptionsDialog {
                 let replaced = |attrs: &StyleAttrs| edited(&self.styles, self.kind, &self.pending, json!({ "attrs": attrs, "replace": true }));
                 if let Ok(next) = replaced(&attrs) {
                     self.pending = next;
+                    touched(&mut self.origin, &self.opening, &before, &self.pending);
                     return Ok(());
                 }
                 // This build may not know an attribute a newer file's style has: one sent back as it was read is kept as it is.
@@ -523,6 +536,7 @@ impl StackDialog for TextStyleOptionsDialog {
                     }
                 }
                 self.pending = next;
+                touched(&mut self.origin, &self.opening, &before, &self.pending);
                 Ok(())
             }
             _ => Err(FieldRefusal::Unknown.message(field)),
@@ -535,6 +549,7 @@ impl StackDialog for TextStyleOptionsDialog {
 
     fn reset(&mut self, _ctx: &egui::Context) -> bool {
         self.pending = self.opening.clone();
+        self.origin = self.opening.clone();
         true
     }
 }
@@ -586,6 +601,7 @@ pub(crate) fn open_kind(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<
         document,
         styles,
         pending: opening.clone(),
+        origin: opening.clone(),
         opening,
         page: Page::default(),
         preview: true,
@@ -639,57 +655,111 @@ fn replaced(st: &DocState, open: &TextStyleOptionsDialog) -> bool {
     }
 }
 
-/// The edits of a draft, from `opening` to `pending` in `before`, on the style as `now` has it.
-fn rebased(kind: Kind, before: &TextStyles, opening: &ParagraphStyleDef, pending: &ParagraphStyleDef, now: &TextStyles) -> Option<ParagraphStyleDef> {
-    let current = style_of(now, kind, pending.id)?;
-    let mut next = current.clone();
-    if pending.name != opening.name {
-        next.name.clone_from(&pending.name);
-    }
-    for (own, from, to) in [(&mut next.char_attrs, &opening.char_attrs, &pending.char_attrs), (&mut next.para_attrs, &opening.para_attrs, &pending.para_attrs)]
-    {
-        let keys: std::collections::BTreeSet<&String> = from.keys().chain(to.keys()).collect();
-        for key in keys.into_iter().filter(|key| one_value(key).iter().any(|key| from.get(*key) != to.get(*key)) || from.get(*key) != to.get(*key)) {
-            match to.get(key) {
-                Some(value) => own.insert(key.clone(), value.clone()),
-                None => own.remove(key),
-            };
-        }
-    }
-    if pending.char_attrs.get("features") != opening.char_attrs.get("features")
-        && let Some(features) = pending.char_attrs.get("features")
-    {
-        let merged = merged_features(
-            features,
-            &feature_source(&entry(before, kind, opening), kind.paragraph()),
-            &feature_source(&entry(now, kind, &current), kind.paragraph()),
-        );
-        next.char_attrs.insert("features".into(), merged);
-    }
-    Some(next)
+/// The keys of `to` that differ from `from`, each with the other keys that are [`one_value`] with it: half of a font
+/// would mix with a later change of the style.
+fn changed_keys(from: &StyleAttrs, to: &StyleAttrs) -> std::collections::BTreeSet<String> {
+    let differs = |key: &str| from.get(key) != to.get(key);
+    from.keys()
+        .chain(to.keys())
+        .filter(|key| differs(key))
+        .flat_map(|key| std::iter::once(key.as_str()).chain(one_value(key).iter().copied()))
+        .map(str::to_owned)
+        .collect()
 }
 
-/// Once per pass before the host runs: hands the dialog the font picker's settings and the type unit, or cancels it
-/// when its document is no longer the active one or its style is gone or another one has its id. After a change from
-/// outside the edits stay, on the document's styles as they are now.
-pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some((kind, document, style)) = current(app).map(|open| (open.kind, open.document, open.style())) else { return };
+/// Sets `key` of `attrs` to `value`, or takes it out when there is none.
+fn put(attrs: &mut StyleAttrs, key: &str, value: Option<&Value>) {
+    match value {
+        Some(value) => attrs.insert(key.to_owned(), value.clone()),
+        None => attrs.remove(key),
+    };
+}
+
+/// Notes in `origin` that the user changed `before` to `after`: what they changed is told from `opening` from now on, so
+/// it is an edit only while it differs from that, whatever a command does to the style in the meantime.
+fn touched(origin: &mut ParagraphStyleDef, opening: &ParagraphStyleDef, before: &ParagraphStyleDef, after: &ParagraphStyleDef) {
+    if before.name != after.name {
+        origin.name.clone_from(&opening.name);
+    }
+    for (kept, own, from, to) in [
+        (&mut origin.char_attrs, &opening.char_attrs, &before.char_attrs, &after.char_attrs),
+        (&mut origin.para_attrs, &opening.para_attrs, &before.para_attrs, &after.para_attrs),
+    ] {
+        for key in changed_keys(from, to) {
+            put(kept, &key, own.get(&key));
+        }
+    }
+}
+
+/// The edits of a draft, from `origin` to `pending` in `before`, on the style as `now` has it, and the origin they are
+/// told from next: `now`'s style, with what the draft edits as `origin` has it, so an edit that a command gives the
+/// style as well stays one.
+fn rebased(
+    kind: Kind,
+    before: &TextStyles,
+    origin: &ParagraphStyleDef,
+    pending: &ParagraphStyleDef,
+    now: &TextStyles,
+) -> Option<(ParagraphStyleDef, ParagraphStyleDef)> {
+    let current = style_of(now, kind, pending.id)?;
+    let (mut next, mut base) = (current.clone(), current.clone());
+    if pending.name != origin.name {
+        next.name.clone_from(&pending.name);
+        base.name.clone_from(&origin.name);
+    }
+    for (own, kept, from, to) in [
+        (&mut next.char_attrs, &mut base.char_attrs, &origin.char_attrs, &pending.char_attrs),
+        (&mut next.para_attrs, &mut base.para_attrs, &origin.para_attrs, &pending.para_attrs),
+    ] {
+        for key in changed_keys(from, to) {
+            put(own, &key, to.get(&key));
+            put(kept, &key, from.get(&key));
+        }
+    }
+    if pending.char_attrs.get("features") != origin.char_attrs.get("features")
+        && let Some(features) = pending.char_attrs.get("features")
+    {
+        let was = feature_source(&entry(before, kind, origin), kind.paragraph());
+        let list = feature_source(&entry(now, kind, &current), kind.paragraph());
+        next.char_attrs.insert("features".into(), merged_features(features, &was, &list));
+        // The list as it was before the edits, on the one the style has now.
+        base.char_attrs.insert("features".into(), merged_features(&was, features, &list));
+    }
+    Some((next, base))
+}
+
+/// Whether the open dialog still stands on its style, and brings its draft onto the document as it is now: the edits stay,
+/// on the document's styles as they are now. `false` when its document is no longer the active one, its style is gone or
+/// another one has its id. Without a dialog, `true`.
+pub(super) fn sync(app: &mut PhotocraftApp) -> bool {
+    let Some((kind, document, style)) = current(app).map(|open| (open.kind, open.document, open.style())) else { return true };
     if !holds(app, kind, document, style) {
-        app.framework.dialogs.cancel_by_id(ctx, dialog_id(key(kind)));
-        return;
+        return false;
     }
     let changed = app.session.active().zip(current(app)).filter(|(st, open)| st.revision != open.revision);
     if let Some((st, open)) = changed {
         if replaced(st, open) {
-            app.framework.dialogs.cancel_by_id(ctx, dialog_id(key(kind)));
-            return;
+            return false;
         }
         let (revision, state, styles) = (st.revision, st.history.current_id(), without_records(&st.doc.text_styles));
         let newest = st.history.row_ids().max().unwrap_or_default();
-        let draft = rebased(kind, &open.styles, &open.opening, &open.pending, &styles).zip(style_of(&styles, kind, style));
-        if let (Some((pending, opening)), Some(open)) = (draft, app.framework.dialogs.get_mut::<TextStyleOptionsDialog>()) {
-            (open.revision, open.state, open.newest, open.styles, open.pending, open.opening) = (revision, state, newest, styles, pending, opening);
+        let draft = rebased(kind, &open.styles, &open.origin, &open.pending, &styles).zip(style_of(&styles, kind, style));
+        if let (Some(((pending, origin), opening)), Some(open)) = (draft, app.framework.dialogs.get_mut::<TextStyleOptionsDialog>()) {
+            (open.revision, open.state, open.newest, open.styles, open.pending, open.origin, open.opening) =
+                (revision, state, newest, styles, pending, origin, opening);
         }
+    }
+    true
+}
+
+/// Once per pass before the host runs: hands the dialog the font picker's settings and the type unit, or cancels it
+/// when its document is no longer the active one or its style is gone or another one has its id ([`sync`]). After a
+/// change from outside the edits stay.
+pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some(kind) = current(app).map(|open| open.kind) else { return };
+    if !sync(app) {
+        app.framework.dialogs.cancel_by_id(ctx, dialog_id(key(kind)));
+        return;
     }
     let (fonts, unit) = (crate::type_tool::font_state(app), crate::type_tool::doc_unit(app));
     if let Some(open) = app.framework.dialogs.get_mut::<TextStyleOptionsDialog>() {

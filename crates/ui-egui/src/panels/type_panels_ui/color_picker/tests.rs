@@ -156,6 +156,20 @@ fn an_invalidated_picker_never_redirects() {
     }
 }
 
+/// A command changes the colour after the options dialog took its draft and before the next pass: the picker opens on the
+/// colour the draft has now, not the one it had.
+#[test]
+fn a_picker_opens_on_the_colour_a_command_gave_the_style_since_the_last_pass() {
+    for kind in [Kind::Character, Kind::Paragraph] {
+        let (mut app, id) = fixture(kind, 8);
+        options_dialog::open_kind(&mut app, kind, id).unwrap();
+        app.run(&format!("type.{}Style.set", kind.name()), json!({"id": id, "attrs": {"color": "#0000ff"}})).unwrap();
+        let picker = open(&mut app, kind, id).unwrap();
+        let opened = app.framework.dialogs.get_by_id::<ColorPickerDialog>(picker).unwrap().opening().unwrap();
+        assert_eq!(opened.color, Srgba::from_hex("#0000ff").unwrap(), "{}", kind.name());
+    }
+}
+
 /// A deleted style's id is given out again: the options dialog does not go on to the style that took it over.
 #[test]
 fn a_style_that_takes_over_the_id_gets_no_draft() {

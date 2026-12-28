@@ -163,3 +163,17 @@ fn a_box_keeps_the_features_a_command_set_meanwhile() {
         }
     }
 }
+
+/// A tag the style lists twice: the first entry is the switch, so an edit of it stays one when a command changes the style.
+#[test]
+fn a_box_of_a_tag_the_style_lists_twice_keeps_its_edit_through_a_command() {
+    let (mut h, _, style) = window(true, json!({"size": 20, "features": [{"tag": "frac", "value": 0}, {"tag": "frac", "value": 1}]}));
+    open(&mut h, style);
+    page(&mut h, PAGES[2]);
+    click(&mut h, Role::CheckBox, "Fractions");
+    h.state_mut().run("type.paragraphStyle.set", json!({"id": style, "attrs": {"size": 30}})).unwrap();
+    h.run_steps(4);
+    assert!(ticked(&h).contains(&"frac"), "Fractions is still ticked");
+    click(&mut h, Role::Button, "OK");
+    assert_eq!(stored(&h)["features"][0], json!({"tag": "frac", "value": 1}));
+}
