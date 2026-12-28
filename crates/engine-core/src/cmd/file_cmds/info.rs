@@ -748,7 +748,7 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
 
 fn prepare_file_info(xmp: Option<&str>, p: &Value) -> Result<Option<String>> {
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
-    let media = media::edits(p)?;
+    let media = media::edits(p, &media::read(xmp.unwrap_or_default()))?;
     let current = read_file_info(xmp);
     let basic: serde_json::Map<_, _> = keys
         .into_iter()

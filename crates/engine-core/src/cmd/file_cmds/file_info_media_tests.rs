@@ -321,3 +321,55 @@ fn file_info_media_uses_the_basic_packet_envelope_only_for_a_fresh_packet() {
     assert_eq!(packet_envelope(&preview), packet_envelope(&before), "an existing packet keeps its own envelope");
     assert!(preview.contains(FOREIGN));
 }
+
+#[test]
+fn file_info_result_sent_back_with_a_new_title_keeps_nonconforming_media_values() {
+    let stored = r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/" dm:tempo="120 BPM" dm:key="Db" dm:releaseDate="2024:05:06"/></r:RDF>"#;
+    let unreadable = ["<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>", "<r:RDF xmlns:r=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><unclosed>"];
+    for packet in std::iter::once(stored).chain(unreadable) {
+        let mut s = with_packet(Some(packet));
+        let mut info = s.execute("file.fileInfo", json!({})).unwrap();
+        info["title"] = json!("Changed title");
+        let sent_back = s.execute("file.fileInfo", info.clone()).unwrap();
+        assert_eq!(sent_back["title"], "Changed title", "{packet}");
+        for key in ["tempo", "rootNote", "releaseDate"] {
+            assert_eq!(sent_back[key], info[key], "{packet}: {key}");
+        }
+    }
+    let mut s = with_packet(Some(stored));
+    s.execute("file.fileInfo", json!({"title": "Changed title"})).unwrap();
+    assert!(document(&s).metadata.xmp.as_deref().unwrap().contains("dm:tempo=\"120 BPM\""), "the untouched media value stays in the packet");
+}
+
+#[test]
+fn file_info_null_title_and_copyright_clear_the_stored_values() {
+    let mut s = with_packet(Some(&packet()));
+    let set = s.execute("file.fileInfo", json!({"title": "Keep?", "copyright": "Notice"})).unwrap();
+    assert_eq!((set["title"].as_str(), set["copyright"].as_str()), (Some("Keep?"), Some("Notice")));
+    let cleared = s.execute("file.fileInfo", json!({"title": null, "copyright": null})).unwrap();
+    assert_eq!(cleared["title"], "");
+    assert_eq!(cleared["copyright"], "");
+}
+
+#[test]
+fn file_info_media_clearing_an_abbreviated_alternate_timecode_leaves_it_settable() {
+    let compact = "<dm:altTimecode dm:timeValue='00:09:00:03'/>".to_owned();
+    let with_format = format!("<dm:altTimecode {TIMECODE_FORMAT} dm:timeValue='00:09:00:03'/>");
+    let nested = format!("<dm:altTimecode><r:Description {TIMECODE_FORMAT} dm:timeValue='00:09:00:03'/></dm:altTimecode>");
+    for (node, element_stays) in [(compact, false), (with_format, true), (nested.clone(), true)] {
+        let before = packet().replace(&nested, &node);
+        let mut s = with_packet(Some(&before));
+        assert_eq!(s.execute("file.fileInfo", json!({"alternateTimecode": ""})).unwrap()["alternateTimecode"], "", "{node}");
+        let cleared = document(&s).metadata.xmp.clone().unwrap();
+        assert_eq!(cleared.contains("altTimecode"), element_stays, "{node}");
+        assert!(cleared.contains(FOREIGN));
+        let value = "00:19:12:02";
+        let info = s.execute("file.fileInfo", json!({"alternateTimecode": value, "artist": "Also saved"})).unwrap();
+        assert_eq!(info["alternateTimecode"], value, "{node}");
+        assert_eq!(info["artist"], "Also saved");
+        let after = document(&s).metadata.xmp.clone().unwrap();
+        let xml = roxmltree::Document::parse(&after).unwrap();
+        let alternates = xml.descendants().filter(|n| n.has_tag_name(("http://ns.adobe.com/xmp/1.0/DynamicMedia/", "altTimecode"))).count();
+        assert_eq!(alternates, 1, "{node}: one alternate timecode");
+    }
+}

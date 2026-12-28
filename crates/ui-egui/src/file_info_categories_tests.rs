@@ -746,3 +746,66 @@ fn populated_media_date_rejects_blur_without_writing_and_accepts_a_new_valid_dat
         assert_eq!(h.state().session.active().unwrap().history.entries().len(), entries + 1);
     }
 }
+
+#[test]
+fn media_date_cleared_on_purpose_after_a_rejected_entry_is_removed_from_the_document() {
+    for (category, key, label) in [("audioData", "releaseDate", "Release Date"), ("videoData", "shotDate", "Shot Date")] {
+        let mut h = harness(vec2(1200.0, 1200.0), false);
+        let packet = format!(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/" dm:{key}="2024-05"/></r:RDF>"#
+        );
+        h.state_mut()
+            .session
+            .edit("Original media date", |doc, _| {
+                doc.metadata.xmp = Some(packet.into());
+                Ok(())
+            })
+            .unwrap();
+        open(&mut h);
+        set(&mut h, "category", json!(category));
+        h.get_by_role_and_label(Role::TextInput, label).click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("2025/02/30".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, label).accesskit_node().value().as_deref(), Some(""));
+
+        h.get_by_role_and_label(Role::TextInput, label).click();
+        h.run_steps(1);
+        h.event(egui::Event::Text("1".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(2);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert_eq!(dialog(&mut h)["fields"][key], "", "{label}: the deliberately emptied field is the stored value");
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        assert!(h.state().framework.dialogs.is_empty());
+        let info = h.state_mut().session.execute("file.fileInfo", json!({})).unwrap();
+        assert_eq!(info[key], "", "{label}: the stored date is cleared");
+    }
+}
+
+#[test]
+fn stored_date_text_that_is_not_a_date_is_shown_unchanged() {
+    for stored in ["TBD", "Tue 5 Mar 2024"] {
+        let mut h = harness(vec2(1200.0, 1200.0), false);
+        let packet = format!(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/" dm:releaseDate="{stored}"/></r:RDF>"#
+        );
+        h.state_mut()
+            .session
+            .edit("Unparsed media date", |doc, _| {
+                doc.metadata.xmp = Some(packet.into());
+                Ok(())
+            })
+            .unwrap();
+        open(&mut h);
+        set(&mut h, "category", json!("audioData"));
+        assert_eq!(dialog(&mut h)["fields"]["releaseDate"], stored);
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Release Date").accesskit_node().value().as_deref(), Some(stored));
+    }
+}

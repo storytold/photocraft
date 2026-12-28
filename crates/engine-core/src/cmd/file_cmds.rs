@@ -534,7 +534,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 r##""durationValue":str?,"durationScale":str?,"audioFormat":str?,"loop":json?,"stretchMode":str?,"frameRate":str?,"compressor":str?,"fieldOrder":str?,"##,
                 r##""alphaMode":str?,"frameWidth":str?,"frameHeight":str?,"pixelAspectRatio":str?,"startTimecode":str?} "##,
                 r##"(read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only) "##,
-                "Camera, history, and GPS are read-only and ignored on resubmission. Dates accept full or partial XMP dates. Audio technical metadata (trackNumber through stretchMode) and video technical metadata (frameRate through startTimecode) are read-only. Loop is boolean or null."
+                "Camera, history, and GPS are read-only and ignored on resubmission. Dates accept full or partial XMP dates. Audio technical metadata (trackNumber through stretchMode) and video technical metadata (frameRate through startTimecode) are read-only. Loop is boolean or null. An editable key whose value equals the stored one is ignored and not validated."
             ),
             has_doc,
             file_info

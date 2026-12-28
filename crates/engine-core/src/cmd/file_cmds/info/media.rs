@@ -128,15 +128,14 @@ fn checked_text<'a>(key: &str, value: &'a Value) -> Result<&'a str> {
     Ok(text)
 }
 
-pub(super) fn edits(params: &Value) -> Result<Vec<Edit>> {
-    for key in ["title", "copyright"] {
-        if let Some(value) = params.get(key) {
-            checked_text(key, value)?;
-        }
-    }
+/// The edits `params` asks for. A key whose value equals the one `current` (from [`read`]) shows is
+/// not an edit and is not validated: a `file.fileInfo` result sent back unchanged stays valid
+/// whatever the packet stores. Title and copyright are Basic fields and are checked by the caller.
+pub(super) fn edits(params: &Value, current: &Map<String, Value>) -> Result<Vec<Edit>> {
     EDITABLE
         .iter()
         .filter_map(|&(key, property, kind)| params.get(key).map(|value| (key, property, kind, value)))
+        .filter(|&(key, _, _, value)| current.get(key) != Some(value))
         .map(|(key, property, kind, value)| {
             let text = checked_text(key, value)?;
             let value = match kind {
@@ -290,6 +289,14 @@ fn insert_timecode_value(packet: &str, node: Node<'_, '_>, container: Node<'_, '
     Ok((range.start..range.start, format!("{prefix}:timeValue=\"{value}\" ")))
 }
 
+/// Whether a timecode property holds nothing but its `timeValue` (as attributes or child elements,
+/// apart from whitespace), so that it has no time format or foreign data to keep.
+fn only_time_value(node: Node<'_, '_>, container: Node<'_, '_>) -> bool {
+    container == node
+        && node.attributes().all(|attr| attr.namespace() == Some(DM) && attr.name() == "timeValue")
+        && node.children().all(|child| if child.is_text() { child.text().is_none_or(|text| text.trim().is_empty()) } else { is_name(child, DM, "timeValue") })
+}
+
 fn place_timecode(packet: &str, desc: Node<'_, '_>, edit: &Edit, found: &mut bool, replacements: &mut Vec<(Range<usize>, String)>) -> Result<()> {
     for property in properties(desc, DM, edit.property) {
         let Property::Element(node) = property else {
@@ -297,6 +304,11 @@ fn place_timecode(packet: &str, desc: Node<'_, '_>, edit: &Edit, found: &mut boo
             continue;
         };
         let container = resource(node);
+        if edit.value.is_empty() && only_time_value(node, container) {
+            // Clearing the only content would leave an empty element that cannot take a value again.
+            replacements.push((node.range(), String::new()));
+            continue;
+        }
         for field in properties(container, DM, "timeValue") {
             let span = field.range();
             let replacement = if *found || edit.value.is_empty() {

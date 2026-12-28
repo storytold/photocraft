@@ -55,29 +55,32 @@ pub(super) fn date_key(key: &str) -> bool {
     matches!(key, "releaseDate" | "shotDate")
 }
 
+/// The text shown for a stored date: a date File Info accepts shows a space between day and time.
+/// Any other stored text is shown as it is.
 pub(super) fn date_display(value: &str) -> String {
-    value.replacen('T', " ", 1)
+    if normalize_media_date(value).is_some() { value.replacen('T', " ", 1) } else { value.to_owned() }
 }
 
+/// `None` is a rejected entry: shown empty, but different from the empty date a user types to clear it.
 #[derive(Clone, Copy)]
 struct MediaDate;
 
 impl Codec for MediaDate {
-    type Value = String;
+    type Value = Option<String>;
 
-    fn format(&self, value: &String) -> String {
-        date_display(value)
+    fn format(&self, value: &Option<String>) -> String {
+        value.as_deref().map(date_display).unwrap_or_default()
     }
 
-    fn parse(&self, text: &str, _: &String) -> Result<String, NotAValue> {
-        normalize_media_date(text).map(|date| date_display(&date)).ok_or(NotAValue)
+    fn parse(&self, text: &str, _: &Option<String>) -> Result<Option<String>, NotAValue> {
+        normalize_media_date(text).map(|date| Some(date_display(&date))).ok_or(NotAValue)
     }
 }
 
 fn date(key: &'static str, rejected: &'static str, label: impl Into<Label>) -> Param {
     let label = label.into();
     Param::custom(key, label.clone(), move |ui, fields, cx| {
-        let value = if fields.contains(rejected) { String::new() } else { fields.text(key).unwrap_or_default().to_owned() };
+        let value = if fields.contains(rejected) { None } else { Some(fields.text(key).unwrap_or_default().to_owned()) };
         let shown = TextField::with_codec(label.clone(), Bind::given(value), MediaDate)
             .limit(40)
             .unparsed(tl!("Enter a valid date, such as 2024, 2024-05 or 2024-05-06."))
@@ -89,7 +92,7 @@ fn date(key: &'static str, rejected: &'static str, label: impl Into<Label>) -> P
         } else {
             for event in shown.events.iter() {
                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
-                    fields.set(key, after.clone());
+                    fields.set(key, after.clone().unwrap_or_default());
                     fields.remove(rejected);
                 }
             }
