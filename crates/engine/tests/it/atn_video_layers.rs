@@ -198,18 +198,23 @@ fn other_footage_forms_stay_kept_steps() {
 fn frames(colours: &[&str]) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
     for (i, colour) in colours.iter().enumerate() {
-        let mut s = Session::new();
-        s.execute("file.new", json!({"width": 1, "height": 1, "background": colour})).unwrap();
-        let bytes = photocraft_io::export(&s.active().unwrap().doc, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes;
-        std::fs::write(dir.path().join(format!("f{i}.png")), bytes).unwrap();
+        write_frame(dir.path(), i, colour);
     }
     let path = dir.path().to_string_lossy().into_owned();
     (dir, path)
 }
 
+/// Write (or overwrite) frame `i` of a frame folder as a one-pixel PNG.
+fn write_frame(dir: &std::path::Path, i: usize, colour: &str) {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 1, "height": 1, "background": colour})).unwrap();
+    let bytes = photocraft_io::export(&s.active().unwrap().doc, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes;
+    std::fs::write(dir.join(format!("f{i}.png")), bytes).unwrap();
+}
+
 #[test]
 /// Recorded footage steps play: a new video layer from the recorded folder, its footage replaced
-/// from another, and Reload Frame bringing back the file's frame after an edit.
+/// from another, and Reload Frame refreshing the originals from the file while the edit stays.
 fn footage_and_reload_steps_play() {
     let (_first, first) = frames(&["#ff0000", "#00ff00"]);
     let (_second, second) = frames(&["#0000ff", "#ffffff"]);
@@ -227,8 +232,13 @@ fn footage_and_reload_steps_play() {
     // The fill lands on the displayed frame, which the next video edit stores into the stack.
     s.execute("edit.fill", json!({"color": "#ffff00"})).unwrap();
     assert_eq!(display(&s, id), [1.0, 1.0, 0.0, 1.0]);
+    // The file changes on disk: Reload Frame refreshes the originals and keeps the edit.
+    for (i, colour) in ["#ff00ff", "#00ffff"].iter().enumerate() {
+        write_frame(std::path::Path::new(&second), i, colour);
+    }
     load(&mut s, item("reloadFrame", Some(Descriptor::default())));
     play(&mut s);
-    assert_eq!(pixels(&s, id, false), [vec![0.0, 0.0, 1.0, 1.0], vec![1.0, 1.0, 1.0, 1.0]], "the frames come back from the file");
-    assert_eq!(display(&s, id), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(pixels(&s, id, false), [vec![1.0, 1.0, 0.0, 1.0], vec![1.0, 1.0, 1.0, 1.0]], "the edited frames stay");
+    assert_eq!(pixels(&s, id, true), [vec![1.0, 0.0, 1.0, 1.0], vec![0.0, 1.0, 1.0, 1.0]], "the originals come from the file");
+    assert_eq!(display(&s, id), [1.0, 1.0, 0.0, 1.0]);
 }

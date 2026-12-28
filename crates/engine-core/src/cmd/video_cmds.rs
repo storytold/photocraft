@@ -581,7 +581,7 @@ fn interpret_footage(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
-    // Reload the whole stack from its file source (what a frame reload needs for a sequence).
+    // Re-read the footage from its file source (a sequence needs the whole stack), keeping the edits.
     let (src, fmt) = {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let id = st.active_layer.ok_or(EngineError::NoDocument)?;
@@ -599,8 +599,15 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let file = crate::doc_path::resolve(&path).map_err(|why| crate::doc_path::refusal("the footage", &path, why))?;
     let Footage { frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
     let mut out = edit_video(s, "Reload Frame", move |v, _| {
-        v.original_frames = Some(frames.clone());
-        v.frames = frames;
+        // The edited frames are kept apart from the footage: when the file still has the same
+        // number of frames only the originals are refreshed. A different count no longer lines
+        // the edits up with the file's frames, so then both stacks come from the file.
+        if frames.len() == v.frames.len() {
+            v.original_frames = Some(frames);
+        } else {
+            v.original_frames = Some(frames.clone());
+            v.frames = frames;
+        }
         Ok(())
     })?;
     if !warnings.is_empty() {

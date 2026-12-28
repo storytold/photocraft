@@ -648,6 +648,39 @@ fn a_truncated_gif_import_is_reported_as_salvaged() {
     assert_eq!(r["warnings"].as_array().unwrap().len(), 1, "{r}");
 }
 
+#[test]
+fn reload_frame_keeps_the_edited_frames_when_the_frame_count_matches() {
+    let dir = tmpdir("reload-keeps");
+    let path = format!("{dir}/anim.gif");
+    write_gif(&path, 8, 8, &[([255, 0, 0], 5), ([0, 255, 0], 5)]);
+    let mut s = session();
+    s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": path})).unwrap();
+    // Paint the displayed first frame blue.
+    {
+        let st = s.active_mut().unwrap();
+        let id = st.active_layer.unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        let LayerContent::Raster(display) = &mut doc.layer_mut(id).unwrap().content else { panic!("video display") };
+        display.write_pixel(0, 0, &[0.0, 0.0, 1.0, 1.0]);
+    }
+    let red_of = |s: &Session, original: bool| {
+        let st = s.active().unwrap();
+        let v = st.doc.layer(st.active_layer.unwrap()).unwrap().video.clone().unwrap();
+        let frames = if original { v.original_frames.unwrap() } else { v.frames };
+        frames.iter().map(|f| f.pixel(0, 0)[0].round()).collect::<Vec<_>>()
+    };
+    // The same count: the originals come from the file again, the painted frame stays.
+    write_gif(&path, 8, 8, &[([255, 255, 255], 5), ([255, 255, 255], 5)]);
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(red_of(&s, false), [0.0, 0.0], "the fill (blue) and the second frame (green) have no red");
+    assert_eq!(red_of(&s, true), [1.0, 1.0], "the originals are the file's new frames");
+    // Another count: the edits no longer line up, so both stacks are the file's.
+    write_gif(&path, 8, 8, &[([255, 255, 255], 5), ([255, 255, 255], 5), ([255, 255, 255], 5)]);
+    s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
+    assert_eq!(red_of(&s, false), [1.0, 1.0, 1.0]);
+    assert_eq!(red_of(&s, true), [1.0, 1.0, 1.0]);
+}
+
 // ------------------------------------------------------------------ animated WebP footage (#1198)
 
 /// An animated WebP of solid `w`x`h` frames: one `(colour, duration in ms)` each, every frame a
