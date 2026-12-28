@@ -95,6 +95,9 @@ pub(crate) use steps_content_aware::caf_remembered;
 pub use steps_content_aware::{CAF_CUSTOM_AREA_NOT_REMEMBERED, CAF_WORKSPACE_PREFS};
 #[cfg(test)]
 use steps_doc::crop_from;
+/// The key an imported Flame step keeps its recorded descriptor under: the settings editor hides it (`__`) and its
+/// answer must keep it, or the edited step could no longer be saved back as the recorded event (#30317).
+pub use steps_flame::SOURCE as FLAME_SOURCE;
 pub(crate) use steps_gallery::RECORDED_EVENT;
 #[cfg(test)]
 use steps_image::{apply_image_from, transform_to};

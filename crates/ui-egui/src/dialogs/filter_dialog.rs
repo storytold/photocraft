@@ -441,12 +441,15 @@ fn document_derived(command: &str, key: &str) -> bool {
 
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
-/// background still makes that artboard.
+/// background still makes that artboard. An imported Flame step hides the recorded descriptor it is saved back from.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
-    if command != "layer.new.artboardFromLayers" {
-        return Map::new();
-    }
-    ["background", "color"].into_iter().filter_map(|key| recorded.get(key).map(|value| (key.to_owned(), value.clone()))).collect()
+    // An imported Flame step keeps the recorded descriptor its `.atn` text is saved back from.
+    let keys: &[&str] = match command {
+        "layer.new.artboardFromLayers" => &["background", "color"],
+        "filter.render.flame" => &[photocraft_engine::atn_cmds::FLAME_SOURCE],
+        _ => return Map::new(),
+    };
+    keys.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
 }
 
 /// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.

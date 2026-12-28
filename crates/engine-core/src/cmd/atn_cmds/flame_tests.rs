@@ -69,6 +69,24 @@ fn file(descriptor: Descriptor) -> Vec<u8> {
     .unwrap()
 }
 
+/// A `decoRenderFlame` item with no descriptor stays an unsupported Photoshop step, not a menu item.
+#[test]
+fn a_flame_item_without_a_descriptor_stays_unsupported() {
+    let bytes = atn::write(&AtnFile {
+        name: UnicodeString::new_nul("Render set"),
+        actions: vec![AtnAction {
+            name: UnicodeString::new_nul("Render"),
+            items: vec![AtnItem { event: AtnEvent::name("decoRenderFlame"), dictionary: b"Flame".to_vec(), ..Default::default() }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    let loaded = import(&bytes).unwrap();
+    assert_eq!(loaded.unsupported.len(), 1);
+    assert_eq!(loaded.actions[0].steps[0].command, PHOTOSHOP_STEP);
+}
+
 /// The imported step's command and its settings without engine bookkeeping (`_` keys).
 fn imported(descriptor: Descriptor) -> (Imported, String, Value) {
     let loaded = import(&file(descriptor)).unwrap();
@@ -395,6 +413,7 @@ fn imported_steps_with_settings_the_text_cant_hold_are_not_written_as_flame() {
         edit("length", json!(5000)),
         edit("flameType", json!("unknown")),
         edit("color", json!([0.5, 0.5, 0.5])),
+        edit("color", json!("#+f+f+f")),
         edit("quality", json!(2)),
     ] {
         assert!(export_item("filter.render.flame", &q, "S").is_none_or(|item| item.event != AtnEvent::name("decoRenderFlame")), "{q}");

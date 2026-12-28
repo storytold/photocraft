@@ -15,7 +15,7 @@ use super::{D, Descriptor, Map, UnicodeString, Value, json};
 
 const CMD: &str = "filter.render.flame";
 /// The key an imported Flame step keeps its recorded descriptor under (base64).
-const SOURCE: &str = "__atnFlame";
+pub const SOURCE: &str = "__atnFlame";
 
 /// Longest parameter text read, in UTF-16 units (the measured default text has about 300).
 pub(super) const MAX_SCRIPT_UNITS: usize = 4096;
@@ -352,7 +352,7 @@ fn flame_params(script: &Script) -> Option<Map<String, Value>> {
 }
 
 fn hex_levels(v: &Value) -> Option<[u8; 3]> {
-    let h = v.as_str()?.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii())?;
+    let h = v.as_str()?.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
     let c = |i: usize| h.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok());
     Some([c(0)?, c(2)?, c(4)?])
 }
