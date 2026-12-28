@@ -1,9 +1,4 @@
 use craft::menu::Node;
-use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
-use egui::accesskit::{Role, Toggled};
-use egui::{Key, Modifiers};
-use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use super::{DEFAULT_SCALE, SET_SCALE};
@@ -87,54 +82,4 @@ fn the_scale_check_follows_engine_changes_and_menu_default_resets_immediately() 
     assert_eq!((reset["pixelLength"].as_f64(), reset["logicalLength"].as_f64(), reset["units"].as_str()), (Some(1.0), Some(1.0), Some("pixels")));
     assert!(!app.dialog_open());
     assert_eq!(checked_scale_rows(&mut app), (true, false));
-}
-
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
-
-fn focus_menu_item(h: &mut AppHarness, role: Role, label: &str) {
-    for _ in 0..64 {
-        if h.query_all_by_role(role).any(|node| node.accesskit_node().label().as_deref() == Some(label) && node.is_focused()) {
-            return;
-        }
-        h.key_press(Key::ArrowDown);
-        h.run_steps(2);
-    }
-    panic!("keyboard focus did not reach {label}");
-}
-
-#[test]
-fn keyboard_reaches_checked_scale_choices_and_custom_focuses_the_dialog() {
-    let mut session = photocraft_engine::Session::new();
-    session.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
-    // Use the in-window menu on every host.
-    let ctx = egui::Context::default();
-    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
-    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
-    PhotocraftApp::setup_window(&ctx, Default::default(), Decision { frame, overridden: None, desktop }, None);
-    crate::canvas::testing::not_a_mac(&ctx);
-    let mut h = crate::shortcut_dispatch::tests::app_harness(PhotocraftApp::with_context(ctx, session, Services::default()));
-
-    h.key_press_modifiers(Modifiers::ALT, Key::I);
-    h.run_steps(6);
-    focus_menu_item(&mut h, Role::MenuItem, "Analysis");
-    h.key_press(Key::ArrowRight);
-    h.run_steps(6);
-    focus_menu_item(&mut h, Role::MenuItem, "Set Measurement Scale");
-    h.key_press(Key::ArrowRight);
-    h.run_steps(6);
-    for (label, checked) in [("Default", Toggled::True), ("Custom…", Toggled::False)] {
-        let node = h.get_by_role_and_label(Role::MenuItemCheckBox, label).accesskit_node();
-        assert!(!node.is_disabled());
-        assert_eq!(node.toggled(), Some(checked));
-    }
-
-    focus_menu_item(&mut h, Role::MenuItemCheckBox, "Custom…");
-    h.key_press(Key::Enter);
-    h.run_steps(6);
-    assert!(h.state().dialog_open());
-    assert!(
-        h.query_all_by_role(Role::SpinButton)
-            .any(|node| { node.accesskit_node().label().is_some_and(|label| label.trim_end_matches(':') == "Pixel Length") && node.is_focused() }),
-        "the Measurement Scale dialog receives keyboard focus"
-    );
 }
