@@ -304,7 +304,12 @@ fn average_native(
                 let a = *v;
                 *v = if k >= 1. { b } else { a + (b - a) * k };
                 if !v.is_finite() {
-                    return Err(Error::NonFiniteSample);
+                    // The f32 difference overflowed; a blend of two finite samples is finite, so mix in f64.
+                    let precise = f64::from(a) + (f64::from(b) - f64::from(a)) * f64::from(k);
+                    if !precise.is_finite() || precise.abs() > f64::from(f32::MAX) {
+                        return Err(Error::NonFiniteSample);
+                    }
+                    *v = precise as f32;
                 }
             }
         }

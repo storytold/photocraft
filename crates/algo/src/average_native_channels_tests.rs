@@ -180,6 +180,22 @@ fn soft_selection_edges_in_the_native_branch() {
     }
 }
 
+/// A blend of two finite samples is finite even where the f32 difference overflows: the mean is MAX, and the second pixel
+/// (coverage 0.25) mixes -MAX toward it, to -MAX/2.
+#[test]
+fn a_finite_blend_whose_f32_difference_overflows_is_written() {
+    let format = PixelFormat::new(ColorMode::Cmyk, SampleType::F32, true);
+    let mut s = Surface::new(format);
+    s.write_pixel(0, 0, &[f32::MAX, 0., 0., 0., 1.]);
+    s.write_pixel(1, 0, &[-f32::MAX, 0., 0., 0., 1.]);
+    let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    selection.write_pixel(0, 0, &[1.]);
+    selection.write_pixel(1, 0, &[0.25]);
+    let out = average(&s, Some(&selection));
+    assert_eq!(out.pixel(0, 0)[0], f32::MAX);
+    assert_eq!(out.pixel(1, 0)[0], -f32::MAX / 2.);
+}
+
 /// A Smart Object's render keeps the mean of the RGB conversion in CMYK and Lab: only a layer's own pixels take the native
 /// mean.
 #[test]
