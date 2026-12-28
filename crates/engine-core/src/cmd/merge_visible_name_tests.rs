@@ -50,7 +50,7 @@ fn merge_uses_the_target_name_and_position_and_keeps_hidden_layers() {
             s.execute("select.deselectLayers", json!({})).unwrap();
         }
         let doc = &s.active().unwrap().doc;
-        let locks = doc.effective_locks(doc.walk().into_iter().find(|(_, _, l)| l.name == expected).unwrap().2.id);
+        let locks = doc.layers.iter().find(|l| l.visible).unwrap().locks;
         let steps = s.active().unwrap().history.past_len();
         s.execute("layer.mergeVisible", json!({})).unwrap();
         let d = s.active().unwrap();
@@ -66,8 +66,9 @@ fn merge_uses_the_target_name_and_position_and_keeps_hidden_layers() {
 
 #[test]
 fn merge_does_not_turn_target_locks_into_a_background() {
-    // The top layer is locked for transparency and position over an unlocked bottom layer; the
-    // merged layer ends up at the bottom, where those two locks would make it the Background.
+    // The top layer is locked for transparency and position over an unlocked bottom layer. The
+    // merged layer ends up at the bottom, where those two locks would make it the Background, so
+    // it must keep the bottom layer's locks.
     for grouped in [false, true] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
@@ -100,6 +101,6 @@ fn merge_does_not_turn_target_locks_into_a_background() {
         let merged = d.doc.layer(d.active_layer.unwrap()).unwrap();
         assert!(!d.doc.is_background(merged.id), "grouped: {grouped}");
         assert!(d.doc.background().is_none(), "grouped: {grouped}");
-        assert!(!(merged.locks.transparency && merged.locks.position), "grouped: {grouped}");
+        assert_eq!(merged.locks, Default::default(), "grouped: {grouped}");
     }
 }
