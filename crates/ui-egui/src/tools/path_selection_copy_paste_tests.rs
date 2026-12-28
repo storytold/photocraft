@@ -179,6 +179,8 @@ fn cut_takes_the_selected_anchors_not_the_pixels_of_the_active_layer() {
     assert_eq!((saved(&app), &app.session.active().unwrap().doc.layers), (before.clone(), &pixels), "a selected segment is refused");
     app.ui.direct_selection = Default::default();
     app.ui.selected_path = None;
+    // With no path selected either, cutting pixels needs a selection (#29608).
+    app.run("select.all", json!({})).unwrap();
     crate::canvas::testing::key(&mut app, Key::X, Modifiers::COMMAND);
     assert_eq!((saved(&app), last_step(&app).as_deref()), (before, Some("Cut Pixels")));
     assert_ne!(app.session.active().unwrap().doc.layers, pixels);

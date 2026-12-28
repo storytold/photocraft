@@ -199,6 +199,8 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         Ok(crate::menus::view_cmds::dialogs::layer_comps_recorded_editor(app, &label_of(command), values))
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
+    } else if command == "type.warpText" {
+        crate::filter_dialog::open_recorded_warp_text(app, values)
     } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app) {
         // The step's own choice, not the one the dialog last used by hand (#30381).
         Ok(crate::equalize_ui::open_step(app, values))
@@ -264,6 +266,7 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
+        crate::dialogs::convert_profile_smart_alert::keep_recorded(app, id, &values);
         if id == "file.automate.batch" {
             crate::menus::view_cmds::dialogs::batch_keep_refused(app, dialog, refused);
         } else if id == crate::filter_dialog::COLOR_HALFTONE {
@@ -625,6 +628,8 @@ impl ActionRunner for ShellRunner<'_> {
         let id = step.command.as_str();
         let p = self.resolved.take().unwrap_or_else(|| step.params.clone());
         let interactive = self.interactive;
+        // Steps run on the session directly, also after a pause in which a text edit may have ended.
+        crate::type_tool::tell_edited_layer(self.app);
         // A Stop shows its message or ends the playback (`stop_step`). Agents keep the headless
         // semantics of the engine command.
         if id == photocraft_engine::atn_cmds::STOP_MESSAGE && interactive {
@@ -770,6 +775,9 @@ impl ActionRunner for ShellRunner<'_> {
                 }
                 let journal_start = app.session.journal.len();
                 let r = app.session.execute(id, p.clone());
+                if r.is_ok() {
+                    app.after_clipboard_purge(id);
+                }
                 if id == "tools.swapColors" && r.is_ok() {
                     crate::tool_memory::colors_swapped(app);
                 }
@@ -778,6 +786,9 @@ impl ActionRunner for ShellRunner<'_> {
                         || (id == "file.scripts.browse" && app.script_resets_pencil_chain(reply, journal_start)))
                 {
                     app.last_pencil_auto_erase = None;
+                }
+                if let Ok(reply) = &r {
+                    app.target_added_filter_mask(id, reply);
                 }
                 // A Canvas Size step that runs without its dialog sets the colour the dialog opens on, as the same
                 // run from `PhotocraftApp::run` does (CodeRabbit on #16146).

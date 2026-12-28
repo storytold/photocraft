@@ -1299,6 +1299,7 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("curves.presets.load", serde_json::json!({"path": "/outside/Curve.pcrv"})),
         ("tool.presets.load", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
         ("type.characterStyle.load", serde_json::json!({"path": "/outside/Styles.psd"})),
+        ("type.paragraphStyle.load", serde_json::json!({"path": "/outside/Styles.psd"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
         ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets", "listOnly": true})),
         ("shadowsHighlights.presets.save", serde_json::json!({"path": "/outside/Untitled.SHH"})),
@@ -1323,6 +1324,7 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("layer.layerStyle.contours.load", serde_json::json!({"data": "QUJD"})),
         ("tool.presets.load", serde_json::json!({"data": "QUJD"})),
         ("type.characterStyle.load", serde_json::json!({"data": "QUJD"})),
+        ("type.paragraphStyle.load", serde_json::json!({"data": "QUJD"})),
         ("tool.presets.save", serde_json::json!({})),
         ("layer.layerStyle.contours.save", serde_json::json!({"names": ["a"]})),
         ("curves.presets.load", serde_json::json!({"data": "QUJD"})),
@@ -1728,6 +1730,8 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "layer.vectorMask.info"
             | "layer.vectorMask.currentPath"
             | "paint.symmetryFromPath"
+            // The `path` form of Outline Fill fills an inline vector path, as shape.create takes it.
+            | "paint.outlineFill"
             // "New Symmetry Path" and "Transform Path" name History steps; a path symmetry's
             // source is a document path (#17381).
             | "paint.setSymmetry"

@@ -43,6 +43,15 @@ fn clip_coverage(rect: Rect, cov: &[f32], to: Rect) -> (Rect, Vec<f32>) {
 /// Seamless-clone `src` into `dst` over the mask (both regions cover the same rect). The solve runs
 /// only on the mask's bounding box plus a one-pixel Dirichlet ring; the rest is `dst`.
 pub(super) fn heal_region(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool]) -> Region {
+    heal_region_with(fmt, src, dst, mask, poisson::seamless_clone)
+}
+
+/// A seamless-clone solver: width, height, channels, source, destination, mask.
+type CloneSolver = fn(usize, usize, usize, &[f32], &[f32], &[bool]) -> Vec<f32>;
+
+/// [`heal_region`] with the solver given: Proximity Match uses the one that distrusts boundary
+/// pixels the translated patch does not match (#12585).
+fn heal_region_with(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool], clone: CloneSolver) -> Region {
     let w = dst.width();
     let bbox = mask.iter().enumerate().filter(|(_, m)| **m).fold(Rect::EMPTY, |r, (i, _)| {
         let (x, y) = (dst.rect.x0 + (i % w) as i32, dst.rect.y0 + (i / w) as i32);
@@ -55,7 +64,7 @@ pub(super) fn heal_region(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &
     let r = bbox.inflate(1).intersect(&dst.rect);
     let (s, d) = (src.crop(r), dst.crop(r));
     let m: Vec<bool> = (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| (x, y))).map(|(x, y)| mask[dst.index(x, y)]).collect();
-    let mut data = poisson::seamless_clone(d.width(), d.height(), d.ch, &s.data, &d.data, &m);
+    let mut data = clone(d.width(), d.height(), d.ch, &s.data, &d.data, &m);
     clamp_samples(fmt, &mut data);
     let (n, rw) = (dst.ch, r.width() as usize);
     for y in r.y0..r.y1 {
@@ -477,7 +486,7 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
             if measured { HISTORY_BRUSH_LACKS_LAYER } else { "the target did not exist (as pixels, a mask or a channel) in that history state" }.into(),
         )
     };
-    match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
+    match crate::history_source::read_source_target(&st.doc, source_doc.as_ref(), id, p) {
         Ok(surf) => Ok(HistorySource::plain(surf.clone())),
         // Image › Mode › Indexed Color again replaces the layers with a new Background: the
         // Background is the same layer for the source, and its pixels keep their palette indices
@@ -1041,7 +1050,10 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, option
     // only through the exact brush/selection coverage below.
     let (paint, blend) = match options.mode {
         SpotMode::Blend(blend) if reconstructed => (src, blend),
-        SpotMode::Blend(blend) => (heal_region(&fmt, &src, &img, &dilate(w, h, &hole, 1)), blend),
+        SpotMode::Blend(blend) => {
+            let solver = if options.kind == SpotType::ProximityMatch { poisson::seamless_clone_trimmed } else { poisson::seamless_clone };
+            (heal_region_with(&fmt, &src, &img, &dilate(w, h, &hole, 1), solver), blend)
+        }
         // As with the Healing Brush, Replace copies the source patch without the healing solve.
         SpotMode::Replace => (src, BlendMode::Normal),
     };
@@ -1186,6 +1198,10 @@ mod history_brush_mask_channel_refusal_tests;
 #[cfg(test)]
 #[path = "history_brush_airbrush_hold_tests.rs"]
 mod history_brush_airbrush_hold_tests;
+
+#[cfg(test)]
+#[path = "spot_healing_proximity_tests.rs"]
+mod spot_healing_proximity_tests;
 
 #[cfg(test)]
 #[path = "history_brush_behind_tests.rs"]

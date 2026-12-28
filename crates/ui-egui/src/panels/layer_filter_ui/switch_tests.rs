@@ -9,11 +9,11 @@ use photocraft_doc::{Layer, PixelFormat};
 use photocraft_engine::Session;
 use serde_json::{Value, json};
 
-use crate::layers_panel_nodes::{H, click, harness, layer_id, row_drawn};
+use crate::layers_panel_nodes::{H, click, layer_id, panel_harness, row_drawn};
 
 const SWITCH: &str = "Turn layer filtering on or off";
 
-/// Background, "Loose" and "Other" on top; "Loose" selected and active, in the real window.
+/// Background, "Loose" and "Other" on top; "Loose" selected and active, in the Layers panel.
 fn fixture() -> H {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -23,7 +23,7 @@ fn fixture() -> H {
         Ok(())
     })
     .unwrap();
-    let mut h = harness(s);
+    let mut h = panel_harness(s);
     select(&mut h, "Loose");
     h
 }
