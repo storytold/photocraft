@@ -899,6 +899,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list.insert(0, custom_shape_preview_row(app, crate::menus::targeted_custom_shape_path(app).as_deref()));
     }
     rows::custom_rows(app, command, &mut list);
+    // Rasterizing smart objects is asked after OK instead (#14265); the command keeps the parameter for callers. A
+    // recorded step's value travels in the dialog's captured state instead (`convert_profile_smart_alert::keep_recorded`).
+    if command == CONVERT_PROFILE {
+        list.retain(|param| param.key != "rasterizePlaced");
+    }
     // Proof Setup: Black Point Compensation has no meaning with the absolute intent, so it is greyed and unchecked (#27942).
     if command == "view.proofSetup" {
         for param in &mut list {
@@ -2921,7 +2926,9 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         let mut params = command_params(key, &result.fields);
         crate::menus::drop_unchanged_frame_size(key, &crate::dialogs::params::captured(app, key), &mut params);
         let params = with_exr_parts_source(app, key, params);
-        return crate::actions::record_again::confirm(app, dialog, key, crate::actions::playback_params(app, key, &result.fields, params));
+        let params = crate::actions::playback_params(app, key, &result.fields, params);
+        let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, key, params);
+        return crate::actions::record_again::confirm(app, dialog, key, params);
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
@@ -2936,6 +2943,7 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     crate::menus::drop_unchanged_frame_size(command, &captured, &mut params);
     let params = with_exr_parts_source(app, command, params);
     let params = crate::actions::playback_params(app, command, &result.fields, params);
+    let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, command, params);
     if let Err(error) = crate::actions::authorize_panel_preview(app, dialog, command, &params) {
         app.filter_preview = None;
         abandon(app, token);
@@ -3081,6 +3089,15 @@ pub(super) fn finish(
             return Err(error);
         }
     };
+    // Convert to Profile with a smart object asks whether to rasterize it before anything runs (#14265). A step of a
+    // playing action keeps its recorded parameters and never asks.
+    if cmd == CONVERT_PROFILE && token.is_none() && crate::dialogs::convert_profile_smart_alert::asks(app, &params) {
+        // Refused while another question is open: nothing is remembered, and the reply says so.
+        crate::dialogs::convert_profile_smart_alert::open(app, params)?;
+        app.filter_preview = None;
+        result.remember(ctx);
+        return Ok(json!({"asked": "rasterizeSmartObjects"}));
+    }
     // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531); Apply
     // Image its Source document (#14487).
     let opened_on = app.session.active().map(|st| st.doc.id);

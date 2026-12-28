@@ -46,7 +46,8 @@ fn zigzag_is_one_step_that_one_undo_takes_back_and_every_ink_stays_targeted() {
     assert!(s.active().unwrap().channel_view.all_inks);
 }
 
-/// Not changed by the fix: one channel that is targeted or named is filtered alone.
+/// One channel that is targeted is filtered alone, as before the fix. One that is named used to be
+/// refused right after the conversion and now is filtered alone too.
 #[test]
 fn zigzag_on_one_targeted_or_named_channel_changes_only_that_channel() {
     for channel in [0, 1, 3] {
