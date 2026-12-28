@@ -3,7 +3,7 @@ use super::*;
 fn ramp(bounds: Rect) -> Image {
     let mut image = Image::new(bounds, 3);
     let width = bounds.width() as usize;
-    for (i, px) in image.data.chunks_exact_mut(3).enumerate() {
+    for (i, px) in image.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         px[0] = (i % width) as f32 / 255.0;
         px[1] = (i / width) as f32 / 255.0;
     }
