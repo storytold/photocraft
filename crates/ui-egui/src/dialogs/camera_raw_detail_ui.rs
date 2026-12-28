@@ -137,7 +137,8 @@ pub(crate) struct DetailPreview {
     /// The develop of the settings in force; kept while the view needs none, so zooming back in
     /// does not develop the same settings again.
     wanted: Option<Wanted>,
-    /// The source's proxy develops queued or running: a refinement waits until there is none.
+    /// The source's proxy develops queued or running, each counted once its request was wanted: a refinement waits until
+    /// there is none.
     pub(crate) proxies: Arc<AtomicUsize>,
     /// When the source's settings last changed, also while the view needed no refinement.
     pub(crate) changed: Instant,

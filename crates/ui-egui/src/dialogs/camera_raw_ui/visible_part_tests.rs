@@ -220,6 +220,13 @@ fn a_job_for_replaced_settings_develops_nothing() {
     assert_eq!(source.developed().map(|d| d.settings.exposure), Some(-0.3));
 }
 
+/// New settings whose proxy job is dropped unrun, then a rest: the requests below refine at once (their own proxy jobs are
+/// no reason to wait), and no frame of these settings is shown.
+fn rested_without_a_frame(source: &PcRawSource, settings: &CameraRaw) {
+    drop(source.preview(&request(1, settings, RasterRect::new(0, 0, 2400, 1200), 0.2)));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+}
+
 /// A refinement that waits for the proxy's frame to run its develop at screen size does not wait on when a request of the
 /// same settings no longer wants that develop (a zoom into the photo): the proxy jobs below never run.
 #[test]
@@ -228,7 +235,9 @@ fn a_zoom_that_skips_the_screen_develop_ends_its_wait_for_the_proxy() {
     let source = source(&app);
     let whole = RasterRect::new(0, 0, 2400, 1200);
     let warm = settings(|s| s.exposure = 0.4);
+    rested_without_a_frame(&source, &warm);
     let fit = source.preview(&request(1, &warm, whole, 0.45));
+    assert!(source.detail.lock().unwrap().developing().is_some(), "the refinement started with its develop at screen size");
     let zoomed = source.preview(&request(1, &warm, whole, 0.8));
     wait_refined(&app);
     assert!(source.developed().is_none(), "the refinement did not wait for the proxy of its settings");
@@ -246,7 +255,9 @@ fn back_at_fit_the_screen_develop_does_not_wait_for_the_running_refinement() {
         let source = source(&app);
         let whole = RasterRect::new(0, 0, 2400, 1200);
         let warm = settings(|s| s.exposure = 0.4);
+        rested_without_a_frame(&source, &warm);
         let mut jobs: Vec<_> = zooms.iter().map(|&zoom| source.preview(&request(1, &warm, whole, zoom))).collect();
+        assert!(source.detail.lock().unwrap().developing().is_some(), "the refinement runs after zooms {zooms:?}");
         jobs.pop().unwrap()(&Cancel::new()).unwrap();
         let shown = || source.screen.lock().unwrap().as_ref().is_some_and(|(.., generation)| *generation == source.generation.load(Ordering::Relaxed));
         for _ in 0..6000 {

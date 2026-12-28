@@ -246,6 +246,9 @@ pub(crate) struct PcRawSource {
     after: AfterRaster,
     /// The last develop's result; the jobs fill it before they return.
     developed: Arc<Mutex<Option<Arc<Developed>>>>,
+    /// The develop jobs queued or running, each counted before its request reaches the refinement: the develop at screen
+    /// size waits while one may still show its settings' frame. The refinement counts them after
+    /// ([`DetailPreview::proxies`]): it does not wait for the job of the request that starts it.
     running: Arc<AtomicUsize>,
     /// Develops started so far: the order of the results.
     issued: AtomicU64,
@@ -315,7 +318,6 @@ impl PcRawSource {
         // Before (Y) is the undeveloped proxy, shown through the document's display.
         let picture = SharedPicture::new(size);
         picture.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
-        let running = detail.proxies.clone();
         let detail = Arc::new(Mutex::new(detail));
         let before = BeforeRaster { picture, detail: detail.clone() };
         let picture = SharedPicture::new(size);
@@ -341,7 +343,7 @@ impl PcRawSource {
             after,
             detail,
             developed: Arc::default(),
-            running,
+            running: Arc::default(),
             issued: AtomicU64::new(0),
             asked: Mutex::new(None),
             generation: Arc::default(),
@@ -534,9 +536,9 @@ impl PcRawSource {
             }
             self.generation.load(Ordering::Relaxed)
         };
-        // Counted before the refinement starts, which waits for this job's frame.
+        // Counted before the refinement starts, whose develop at screen size waits for this job's frame.
         let running = Running::start(&self.running);
-        {
+        let proxy_running = {
             let mut detail = self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // New settings, whether or not the view needs a refinement: a later zoom does not count as a change.
             if generation == order {
@@ -549,7 +551,9 @@ impl PcRawSource {
             } else {
                 detail.unwant();
             }
-        }
+            // Counted after: a zoom or a pan with rested settings refines at once, and later refinements wait for this job.
+            Running::start(&detail.proxies)
+        };
         let wants_scope = self.scope_asked.swap(false, Ordering::Relaxed);
         let job = self.proxy_job(&request.settings);
         let gray = self.gray;
@@ -570,7 +574,7 @@ impl PcRawSource {
         #[cfg(test)]
         let before_preview_publish = self.before_preview_publish.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         move |cancel: &Cancel| {
-            let _running = running;
+            let _running = (running, proxy_running);
             let done = |developed: &Developed| {
                 let label = if developed.backend == "gpu" { "GPU" } else { "CPU" };
                 PreviewDone::new(Duration::from_secs_f64(developed.render_ms.max(0.0) / 1000.0)).backend(label)
