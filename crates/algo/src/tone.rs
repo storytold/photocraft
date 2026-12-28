@@ -111,7 +111,10 @@ pub fn replace_color_masked(px: &mut [[f32; 4]], mask: &[f32], hue: f32, saturat
             continue;
         }
         let c = [q[0], q[1], q[2]];
-        let o = hue_saturation(c, hue, saturation / 100.0, lightness / 100.0, false);
+        // The result is clamped to 0..1 below, so the transform gets a colour in 0..1: HSL
+        // saturation of a pixel outside it can be infinite (divisor 0), which Saturation -100
+        // turns into NaN.
+        let o = hue_saturation(c.map(|v| v.clamp(0.0, 1.0)), hue, saturation / 100.0, lightness / 100.0, false);
         for i in 0..3 {
             q[i] = (c[i] + (o[i] - c[i]) * k).clamp(0.0, 1.0);
         }
@@ -458,6 +461,19 @@ mod tests {
             assert!((pixels[0][i] - (input[i] * 0.75 + result[i] * 0.25)).abs() < 1e-6);
         }
         assert_eq!(pixels[0][3], 0.6);
+    }
+
+    #[test]
+    fn replace_color_never_writes_non_finite_pixels_for_out_of_range_input() {
+        for c in [[1.5, 0.5, 0.5], [2.0, 0.0, 0.0], [0.5, 0.0, -0.5], [-0.5, 0.0, 0.5]] {
+            for k in [0.5, 1.0] {
+                let mut px = [[c[0], c[1], c[2], 1.0]];
+                replace_color_masked(&mut px, &[k], 0.0, -100.0, 0.0);
+                for v in &px[0][..3] {
+                    assert!(v.is_finite() && (0.0..=1.0).contains(v), "{c:?} gave {:?}", px[0]);
+                }
+            }
+        }
     }
 
     /// #6278: the Result swatch is the sampled colour after the shift, and a picked Result sets
