@@ -366,25 +366,44 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
         option_cells::range_alert(app, ui, &alert);
     }
     Divider::vertical().show(ui);
+    // The session previews the entry the open list is on and goes back on Escape; only a pick is remembered, also a
+    // pick of None where the remembered channel is missing (#30921).
+    let mut picked_protect: Option<Option<String>> = None;
     Field::new(tl!("Protect")).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
         let channels: Vec<String> = app.session.active().map(|st| st.doc.channels.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
         let mut entries: Vec<Entry<Option<String>>> = vec![Entry::new(None, tl!("None"))];
         entries.extend(channels.iter().map(|name| Entry::new(Some(name.clone()), name.clone())));
         let pick = Select::new(tl!("Protect"), Bind::given(o.protect.clone()), &entries).sizing(Sizing::Content).show(ui);
-        if let Some(protect) = pick.value() {
+        if let Some(protect) = pick.events.landed() {
             next.protect = protect.clone();
         }
+        picked_protect = pick.events.committed().cloned();
     });
     let skin = Checkbox::new(Bind::given(o.protect_skin_tones)).label(tl!("Protect skin tones")).show(ui);
     if let Some(on) = skin.value().copied() {
         next.protect_skin_tones = on;
     }
-    if next != o
-        && let Some(s) = app.ui.transform.as_mut()
-    {
-        s.content_aware = Some(next);
+    if next != o {
+        // The next session starts with what was left here, after Commit and after Cancel (#30921).
+        let remembered = &mut app.ui.tool_options;
+        if next.amount != o.amount {
+            remembered.content_aware_amount = next.amount;
+        }
+        if next.protect_skin_tones != o.protect_skin_tones {
+            remembered.content_aware_skin_tones = next.protect_skin_tones;
+        }
+        if let Some(s) = app.ui.transform.as_mut() {
+            s.content_aware = Some(next);
+        }
+    }
+    if let Some(protect) = picked_protect {
+        app.ui.tool_options.content_aware_protect = protect;
     }
 }
+
+#[cfg(test)]
+#[path = "cas_options_remembered_tests.rs"]
+mod cas_options_remembered_tests;
 
 #[cfg(test)]
 #[path = "cas_link_default_tests.rs"]

@@ -854,7 +854,13 @@ impl DockPanels<String> for Panels<'_> {
             CANVAS => Some(super::region_versions::canvas_dock(self.app)),
             TOOLBAR => Some(super::region_versions::toolbar(self.app)),
             id if !is_front(self.app, id) => Some(super::region_versions::hidden_panel(self.app)),
-            id => Some(super::region_versions::panel(self.app, id)),
+            id => {
+                // The dock feeds the version of every panel body it shows, replayed or run, in each pass.
+                if id == "properties" {
+                    super::properties_shown(self.app.ctx());
+                }
+                Some(super::region_versions::panel(self.app, id))
+            }
         }
     }
 

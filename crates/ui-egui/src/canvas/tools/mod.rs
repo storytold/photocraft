@@ -501,7 +501,32 @@ fn press_refused(app: &mut PhotocraftApp, tool: Tool, alt: bool, context: crate:
         }
         return true;
     }
-    false
+    refuse_before_clip(app, tool, alt)
+}
+
+/// A press that would paint a video layer before its clip starts is refused in the status bar, as the engine refuses the
+/// stroke. An ⌥-click that only picks a colour or a source goes on, and so does a Remove press that only builds the
+/// pending brushed area. Returns whether it was refused.
+fn refuse_before_clip(app: &mut PhotocraftApp, tool: Tool, alt: bool) -> bool {
+    let mods = egui::Modifiers { alt, ..Default::default() };
+    if !crate::rasterize_prompt::paints_pixels(app, tool) || crate::alt_grab::alt_click_tool(tool, mods) {
+        return false;
+    }
+    // A Remove press that only adds to or subtracts from the pending brushed area runs no command: the one that removes
+    // is refused by the engine.
+    let pending_only = tool == Tool::Remove && crate::retouch_ui::remove_stays_pending(&app.ui.tool_options, craft::keymap::Mods { alt, ..Default::default() });
+    if pending_only {
+        return false;
+    }
+    let (command, params) = match tool {
+        // Its fill can go to a new layer above the target.
+        Tool::Remove => ("paint.remove", crate::retouch_ui::remove_press_params(app)),
+        _ => ("paint.stroke", serde_json::json!({"target": super::paint_target(app)})),
+    };
+    let Some(why) = photocraft_engine::video_cmds::paint_refusal(&app.session, command, &params) else { return false };
+    app.ui.status = why.into();
+    app.ui.status_error = true;
+    true
 }
 
 /// A Remove press on a hidden active pixel layer does nothing and says nothing, as in Photoshop (#12554). Only that
@@ -778,9 +803,11 @@ impl Preflight<'_, '_> {
         };
         self.scope.with_app(|app| {
             // The Adjustment Brush paints a new layer's mask whatever the active layer is (hidden, locked, a group or
-            // type): only Indexed Color refuses it (#12519).
+            // type): only Indexed Color refuses it (#12519), and a hidden adjustment layer whose own mask it would
+            // paint (#31672). An Alt-click that samples a colour paints nothing, so a hidden layer does not stop it.
             if tool == Tool::AdjustmentBrush {
-                return crate::adjustment_brush::press_refused(app);
+                return crate::adjustment_brush::press_refused(app)
+                    || (!super::cursor_policy::adjustment_brush_alt_samples(tool, mods) && crate::adjustment_brush::hidden_refused(app));
             }
             // Auto-Select's press picks the layer to move, so the hidden active layer is not its target. A press inside
             // the selection picks nothing while a layer is active (#27053); with none, it picks.
