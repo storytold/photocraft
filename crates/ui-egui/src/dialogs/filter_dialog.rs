@@ -2388,7 +2388,10 @@ pub fn preview_document_with(
 
 /// Canvas previews also come from other dialogs that do not use the filter dialog's Preview checkbox.
 fn canvas_preview_command(command: &str) -> bool {
-    previews(command) || is_smart_edit(command) || crate::adjust_dialog::has_dialog(command) || matches!(command, "image.calculations" | "layer.setFilterLayer")
+    previews(command)
+        || is_smart_edit(command)
+        || crate::adjust_dialog::has_dialog(command)
+        || matches!(command, "image.calculations" | "layer.setFilterLayer" | "image.rotation.arbitrary")
 }
 
 /// Run the preview with the same pixel target as the final command, including individual channels.
