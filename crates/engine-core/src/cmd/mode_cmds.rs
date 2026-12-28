@@ -994,8 +994,9 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32, grain_seed: u32) 
                 return Err(bad(CMD, format!("angle {angle} is outside -180..180")));
             }
             let shape = HalftoneShape::from_id(str_or(p, "shape", "round")).ok_or_else(|| bad(CMD, "shape: round|ellipse|line|square|diamond|cross"))?;
-            // The screen is laid out at the output resolution.
-            BitmapMethod::Halftone { cell: (dpi / freq).max(2.0), angle: angle as f32, shape }
+            // The screen is laid out at the output resolution. The cell goes unclamped: the algorithm
+            // draws cells under 2 px on its sampled screen at 2 px.
+            BitmapMethod::Halftone { cell: dpi / freq, angle: angle as f32, shape }
         }
         "customPattern" => {
             custom = Some(custom_pattern_map(s, CMD, p)?);

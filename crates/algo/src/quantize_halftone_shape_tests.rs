@@ -295,3 +295,36 @@ fn the_other_bitmap_methods_are_unchanged() {
     }
     assert_eq!(got, [0x1193_47a7_a0a8_92ad, 0x8dc2_81ef_440c_db21, 0xa8a5_7173_d5cb_76da, 0x2407_8ba2_8ee7_6f67], "{got:x?}");
 }
+
+#[test]
+fn mirror_pixels_whiten_upper_and_left_first_in_a_cell_that_is_not_a_power_of_two() {
+    // A 10 px cell: the position of a pixel and of its mirror image must be exactly opposite, so
+    // the tie between them goes to the upper (left) one, as in the 16 px cell.
+    let n = 10;
+    let line = cell_thresholds(HalftoneShape::Line, n, 0);
+    for x in 0..n {
+        assert!(line[x] < line[(n - 1) * n + x], "Line: ({x}, 0) whitens at {}, ({x}, 9) at {}", line[x], line[(n - 1) * n + x]);
+    }
+    let cross = cell_thresholds(HalftoneShape::Cross, n, 0);
+    for y in 1..n - 1 {
+        assert!(cross[y * n] < cross[y * n + n - 1], "Cross: (0, {y}) whitens at {}, (9, {y}) at {}", cross[y * n], cross[y * n + n - 1]);
+    }
+    // On the image: a 10 px Line screen at a light grey, where only part of the outer rows is
+    // white, has more white in the top row of a cell than in its bottom row.
+    let out = flat(BitmapMethod::Halftone { cell: 10.0, angle: 0.0, shape: HalftoneShape::Line }, 235, 20, 20);
+    let row = |y: usize| (0..10).filter(|&x| white(&out, 20, x, y)).count();
+    assert!(row(0) > row(9), "top row {} white pixels, bottom row {}", row(0), row(9));
+}
+
+#[test]
+fn a_frequency_above_the_output_resolution_stays_on_the_sampled_screen() {
+    // The command passes resolution / frequency unclamped: a cell under 2 px (72 ppi at 144 lpi
+    // is 0.5 px) is drawn on the sampled 2 px screen, as before, even at 0° and quarter turns.
+    for (cell, angle) in [(0.5f32, 0.0f32), (1.0, 0.0), (1.0, 90.0), (1.5, 180.0)] {
+        let strips = BitmapStrips::new(8, BitmapMethod::Halftone { cell, angle, shape: HalftoneShape::Round });
+        assert!(matches!(strips.kind, StripKind::Halftone { cell: c, .. } if c == 2.0), "cell {cell} at {angle}° takes the per-pixel matrix");
+    }
+    // A whole 2 px cell keeps the matrix.
+    let strips = BitmapStrips::new(8, BitmapMethod::Halftone { cell: 2.0, angle: 0.0, shape: HalftoneShape::Round });
+    assert!(matches!(strips.kind, StripKind::HalftoneCell { n: 2, .. }), "a 2 px cell at 0° uses the matrix");
+}

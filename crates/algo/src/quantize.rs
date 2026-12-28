@@ -721,7 +721,9 @@ const MAX_THRESHOLD_CELL: usize = 512;
 /// the way the rotated screen of the other angles lays it on the pixels.
 fn cell_thresholds(shape: HalftoneShape, n: usize, turns: usize) -> Vec<f32> {
     const NUDGE: f64 = 1e-6;
-    let at = |i: usize| (i as f64 + 0.5) / n as f64 * 2.0 - 1.0;
+    // (2i + 1 - n) / n rather than (i + 0.5) / n * 2 - 1: mirror pixels get exactly opposite
+    // positions for every n, so their tie is left to the nudge.
+    let at = |i: usize| (2.0 * i as f64 + 1.0 - n as f64) / n as f64;
     let count = n * n;
     let mut keys: Vec<(f64, f64, f32, usize)> = (0..count)
         .map(|k| {
@@ -809,9 +811,13 @@ impl<'a> BitmapStrips<'a> {
             BitmapMethod::GrainDiffusion => StripKind::Diffusion { errs: Vec::new(), grain_seed: Some(11) },
             BitmapMethod::SeededGrainDiffusion(seed) => StripKind::Diffusion { errs: Vec::new(), grain_seed: Some(seed) },
             BitmapMethod::Halftone { cell, angle, shape } => {
-                let cell = cell.max(2.0);
+                // Only a cell that really is a whole number of pixels, 2 or more, gets the matrix: a
+                // frequency above the output resolution (a cell under 2 px) stays on the sampled
+                // screen at the 2 px minimum.
                 let n = cell.round();
-                if angle.rem_euclid(90.0) == 0.0 && (cell - n).abs() <= 1e-4 && n <= MAX_THRESHOLD_CELL as f32 {
+                let whole = cell >= 2.0 - 1e-4 && (cell - n).abs() <= 1e-4 && n <= MAX_THRESHOLD_CELL as f32;
+                let cell = cell.max(2.0);
+                if angle.rem_euclid(90.0) == 0.0 && whole {
                     let n = n as usize;
                     let turns = (angle.rem_euclid(360.0) / 90.0) as usize;
                     StripKind::HalftoneCell { n, thresholds: cell_thresholds(shape, n, turns) }
@@ -1015,11 +1021,11 @@ pub fn to_bitmap_custom(gray: &mut [f32], w: usize, map: &[f32], mw: usize, mh: 
 #[path = "quantize_diffusion_noise_tests.rs"]
 mod diffusion_noise_tests;
 #[cfg(test)]
-#[path = "quantize_halftone_shape_tests.rs"]
-mod halftone_shape_tests;
-#[cfg(test)]
 #[path = "quantize_forced_order_tests.rs"]
 mod forced_order_tests;
+#[cfg(test)]
+#[path = "quantize_halftone_shape_tests.rs"]
+mod halftone_shape_tests;
 #[cfg(test)]
 #[path = "quantize_windows_table_tests.rs"]
 mod quantize_windows_table_tests;
