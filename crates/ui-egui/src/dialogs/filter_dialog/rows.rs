@@ -106,7 +106,25 @@ fn tiles(params: &mut [Param]) {
                 p.label = Label::from(tl!("Maximum Offset"));
                 p.unit = Some(super::UnitKind::Percent);
             }
-            "fill" => p.label = Label::from(tl!("Fill Empty Area With")),
+            "fill" => {
+                let default = match &p.kind {
+                    ParamKind::Choice { default, .. } => default.clone(),
+                    _ => Some("background".to_owned()),
+                };
+                *p = Param::new(
+                    "fill",
+                    Label::from(tl!("Fill Empty Area With")),
+                    ParamKind::radio(
+                        vec![
+                            ("background".into(), Label::from(tl!("Background Color"))),
+                            ("foreground".into(), Label::from(tl!("Foreground Color"))),
+                            ("inverse".into(), Label::from(tl!("Inverse Image"))),
+                            ("unaltered".into(), Label::from(tl!("Unaltered Image"))),
+                        ],
+                        default,
+                    ),
+                );
+            }
             _ => {}
         }
     }
