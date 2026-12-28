@@ -177,11 +177,16 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
             }
             c.states = states;
         }
-        // Once the marked comp records exactly the live layout, it stands for that layout.
-        if doc.layout_comp.is_some()
-            && doc.last_applied_comp.filter(|id| ids.contains(id)).and_then(|id| doc.comp(id)).is_some_and(|c| c.states == capture_states(doc))
-        {
-            doc.layout_comp = None;
+        // Once the marked comp records the live layout, it stands for that layout, unless the comp the
+        // layers came from still records it too: that one stays the source, so a delete of the copy
+        // gives the marker back to it. Only the properties a comp restores count, as in an apply.
+        if let Some(source) = doc.layout_comp {
+            let now = capture_states(doc);
+            let marked_matches = doc.last_applied_comp.filter(|id| ids.contains(id)).and_then(|id| doc.comp(id)).is_some_and(|c| comp_matches(c, &now));
+            let source_matches = source != 0 && doc.comp(source).is_some_and(|c| comp_matches(c, &now));
+            if marked_matches && !source_matches {
+                doc.layout_comp = None;
+            }
         }
         Ok(())
     })?;
@@ -192,7 +197,11 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
 /// the marked comp, unless a duplicate took the marker without being applied.
 /// Compare only on comp application: ordinary edits must not scan pixel bounds each frame.
 fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
-    let Some(comp) = doc.layout_comp.or(doc.last_applied_comp).and_then(|id| doc.comp(id)) else { return false };
+    doc.layout_comp.or(doc.last_applied_comp).and_then(|id| doc.comp(id)).is_some_and(|comp| comp_matches(comp, now))
+}
+
+/// Whether `now` equals what `comp` records, for the properties it restores.
+fn comp_matches(comp: &LayerComp, now: &[CompLayerState]) -> bool {
     let saved: std::collections::HashMap<_, _> = comp.states.iter().map(|st| (st.layer, st)).collect();
     now.len() == saved.len()
         && now.iter().all(|live| {
@@ -317,7 +326,11 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
             // An unchanged copy that has the marker still holds the deleted comp's layout. Else no
             // comp does, and 0 also keeps a later comp that reuses the id from standing in for it.
             let marked = doc.last_applied_comp.and_then(|id| doc.comp(id));
-            let same = doc.comp(id).zip(marked).is_some_and(|(a, b)| a.captured_info() == b.captured_info() && a.states == b.states);
+            // Equal for what they restore: a property neither applies does not tell them apart.
+            let same = doc
+                .comp(id)
+                .zip(marked)
+                .is_some_and(|(a, b)| a.captured_info() == b.captured_info() && comp_matches(a, &b.states) && comp_matches(b, &a.states));
             doc.layout_comp = if same { None } else { Some(0) };
         }
         doc.layer_comps.retain(|c| c.id != id);

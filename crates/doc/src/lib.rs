@@ -1188,7 +1188,8 @@ pub struct Document {
     /// Id of the comp the layers were last laid out from, where that is not `last_applied_comp`: a
     /// duplicated comp takes the apply marker without being applied (#30506). None = the marked
     /// comp; 0 = the document's own state. Applying a comp reads it to tell an edited layout, which
-    /// becomes the Last Document State, from an unedited one. `.pcraft` keeps it; PSD has no field for
+    /// becomes the Last Document State, from an unedited one. `.pcraft` keeps it, and names this comp as
+    /// `last_applied_comp` too so that older builds compare the layers with it; PSD has no field for
     /// it, so a PSD marks this comp instead where the marked one records something else.
     pub layout_comp: Option<u32>,
     /// "Last Document State": layer state saved when a comp is applied over the document's own

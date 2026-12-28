@@ -122,3 +122,31 @@ fn a_psd_saved_after_duplicating_keeps_the_last_document_state() {
     s.execute("layerComp.apply", json!({"comp": "Two"})).unwrap();
     assert_eq!(shown(restored(&mut s)), shown(edited));
 }
+
+#[test]
+fn updating_the_marked_copy_for_the_properties_it_restores_keeps_the_last_document_state() {
+    // "One" does not restore the position, which then differs from what it records. Hiding the layer
+    // and updating the copy's visibility makes the copy match the layout for what it restores.
+    let (mut s, layer, edited) = applied_over_an_edit();
+    s.execute("layerComp.setOptions", json!({"comp": "One", "position": false})).unwrap();
+    s.execute("layer.translate", json!({"layer": layer, "dx": 3, "dy": 0})).unwrap();
+    s.execute("layerComp.duplicate", json!({"comp": "One"})).unwrap();
+    s.execute("layer.hideLayers", json!({"layer": layer})).unwrap();
+    s.execute("layerComp.update", json!({"what": "visibility"})).unwrap();
+    s.execute("layerComp.apply", json!({"comp": "Two"})).unwrap();
+    assert_eq!(restored(&mut s), edited);
+}
+
+#[test]
+fn updating_the_marked_copy_to_a_layout_the_source_still_holds_keeps_the_marker_recoverable() {
+    // The copy is updated from the unchanged layout, which "One" records too. Deleting the copy gives
+    // the marker back to "One", and the next apply keeps the backup.
+    let (mut s, _, edited) = applied_over_an_edit();
+    let one = s.active().unwrap().doc.last_applied_comp;
+    s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap();
+    s.execute("layerComp.update", json!({})).unwrap();
+    s.execute("layerComp.delete", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.last_applied_comp, one);
+    s.execute("layerComp.apply", json!({"comp": "Two"})).unwrap();
+    assert_eq!(restored(&mut s), edited);
+}
