@@ -119,7 +119,12 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
         && w > 0.
         && h > 0.
     {
-        let r = app.run("layer.frame.set", json!({"layer":id.0,"transform":[a*nw/w,b*nw/w,c*nh/h,d*nh/h,nx,ny],"coalesce":ch.coalesce,"historyName":photocraft_engine::frame_cmds::EDIT_FRAME}));
+        // X and Y take the image along; W and H change the frame alone. A hidden frame or one that isn't a rectangle keeps moving alone (#31341).
+        let moves_image = (nx, ny) != (x, y) && l.visible && photocraft_engine::frame_cmds::is_rectangle(f);
+        let r = app.run(
+            "layer.frame.set",
+            json!({"layer":id.0,"transform":[a*nw/w,b*nw/w,c*nh/h,d*nh/h,nx,ny],"coalesce":ch.coalesce,"historyName":photocraft_engine::frame_cmds::EDIT_FRAME,"moveContent":moves_image}),
+        );
         report(app, r);
     }
     if let Some(ch) = stroke_change {
