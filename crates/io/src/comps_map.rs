@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use craft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
 use craft_psd::metadata::{MetadataItem, parse_shmd, write_shmd};
-use photocraft_doc::comps::layer_position;
+use photocraft_doc::comps::{capture_states, comp_matches, layer_position, stands_in_for};
 use photocraft_doc::{Artboard, ArtboardBackground, CompLayerState, Document, Guides, Layer, LayerComp};
 use photocraft_geom::Rect;
 
@@ -269,14 +269,24 @@ pub(crate) fn decode_comps(resource: Option<&[u8]>, doc: &Document) -> (Vec<Laye
 
 /// The comp a PSD names as `lastAppliedComp`. A duplicated comp takes the apply marker without being
 /// applied, and PSD has no field for the comp the layers came from ([`Document::layout_comp`]).
-/// Where the marked comp does not record what that one does, the file marks the latter instead, so a
-/// reopened file still tells an edited layout from an unedited one.
+/// The file marks the marked comp where it equals that one, or where it stands in for that one as an
+/// apply would take it (the layout was saved into it, and it records what that one does:
+/// [`stands_in_for`]). Else it marks the comp the layers came from, so a reopened file still tells
+/// an edited layout from an unedited one.
 fn written_marker(doc: &Document) -> Option<u32> {
     let Some(source) = doc.layout_comp else { return doc.last_applied_comp };
     // 0: the layers are the document's own state, which no comp records.
     let source = doc.comp(source).filter(|c| c.id != 0)?;
     let marked = doc.last_applied_comp.and_then(|id| doc.comp(id));
-    Some(marked.filter(|c| c.captured_info() == source.captured_info() && c.states == source.states).unwrap_or(source).id)
+    let equal = marked.filter(|c| c.captured_info() == source.captured_info() && c.states == source.states);
+    if let Some(equal) = equal {
+        return Some(equal.id);
+    }
+    // Unequal: the marked comp is named only where the source does not hold the layout and it took
+    // the source's place.
+    let now = capture_states(doc);
+    let stands_in = !comp_matches(source, &now) && stands_in_for(marked, source, &now);
+    Some(if stands_in { marked.unwrap_or(source) } else { source }.id)
 }
 
 /// The 1065 resource data for `doc`'s comps (None when there are none).

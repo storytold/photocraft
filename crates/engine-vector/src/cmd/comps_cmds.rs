@@ -7,7 +7,7 @@
 //! `"comp": id | name` and default to the comp with the apply marker: the one applied, created or
 //! duplicated last.
 
-use photocraft_doc::comps::{capture_states, layer_position, next_comp_id};
+use photocraft_doc::comps::{capture_states, comp_matches, layer_position, next_comp_id, records_what, stands_in_for};
 use photocraft_doc::{CompAppearance, CompLayerState, Document, LayerComp, LayerId};
 use photocraft_engine_core::artboard_cmds;
 use serde_json::{Value, json};
@@ -206,39 +206,12 @@ fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
     // The marked copy may stand in for the comp the layers came from, once it was updated to the
     // live layout, but only if it records every property the source restores: else a change to one
     // of those would go unseen.
-    source_comp(doc, source).is_some_and(|src| {
-        let restored = [src.apply_visibility, src.apply_position, src.apply_appearance];
-        comp_matches(src, now) || marked.is_some_and(|comp| comp_matches(comp, now) && records_what(comp, restored, &src.states))
-    })
+    source_comp(doc, source).is_some_and(|src| comp_matches(src, now) || stands_in_for(marked, src, now))
 }
 
 /// The comp `layout_comp` names, unless it is 0 (the document's own state) or no longer exists.
 fn source_comp(doc: &Document, id: u32) -> Option<&LayerComp> {
     doc.comp(id).filter(|_| id != 0)
-}
-
-/// Whether `comp` restores and records, for each layer, every property `states` holds among those
-/// selected (visibility, position, appearance).
-fn records_what(comp: &LayerComp, [visibility, position, appearance]: [bool; 3], states: &[CompLayerState]) -> bool {
-    states.iter().all(|held| {
-        let Some(own) = comp.state(held.layer) else { return false };
-        (!visibility || held.visible.is_none() || (comp.apply_visibility && own.visible.is_some()))
-            && (!position || held.position.is_none() || (comp.apply_position && own.position.is_some()))
-            && (!appearance || held.appearance.is_none() || (comp.apply_appearance && own.appearance.is_some()))
-    })
-}
-
-/// Whether `now` equals what `comp` records, for the properties it restores.
-fn comp_matches(comp: &LayerComp, now: &[CompLayerState]) -> bool {
-    let saved: std::collections::HashMap<_, _> = comp.states.iter().map(|st| (st.layer, st)).collect();
-    now.len() == saved.len()
-        && now.iter().all(|live| {
-            saved.get(&live.layer).is_some_and(|saved| {
-                (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
-                    && (!comp.apply_position || saved.position.is_none() || saved.position == live.position)
-                    && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance)
-            })
-        })
 }
 
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {

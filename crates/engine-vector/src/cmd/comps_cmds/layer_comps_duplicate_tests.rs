@@ -124,6 +124,33 @@ fn a_psd_saved_after_duplicating_keeps_the_last_document_state() {
 }
 
 #[test]
+fn a_psd_saved_after_updating_the_marked_copy_keeps_the_last_document_state() {
+    // PSD gives layers new ids: compare what they show, not which they are.
+    let shown = |states: Vec<CompLayerState>| states.into_iter().map(|st| (st.visible, st.position)).collect::<Vec<_>>();
+    // The copy holds the moved layout, which "One" does not: the file marks the copy, as apply takes it.
+    let (mut s, layer, edited) = applied_over_an_edit();
+    s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap();
+    s.execute("layer.translate", json!({"layer": layer, "dx": 1, "dy": 1})).unwrap();
+    s.execute("layerComp.update", json!({})).unwrap();
+    let copy = s.active().unwrap().doc.last_applied_comp;
+    let psd = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    let doc = photocraft_io::import("comps.psd", &psd).unwrap().document;
+    assert_eq!(doc.last_applied_comp, copy);
+    s.add_document(doc, None);
+    s.execute("layerComp.apply", json!({"comp": "Two"})).unwrap();
+    assert_eq!(shown(restored(&mut s)), shown(edited));
+    // A copy that records less than "One" does not take its place, in the file as in the app.
+    let (mut s, layer, _) = applied_over_an_edit();
+    s.execute("layerComp.setOptions", json!({"comp": "Two", "position": false, "appearance": false})).unwrap();
+    let one = s.active().unwrap().doc.last_applied_comp;
+    s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap();
+    s.execute("layer.translate", json!({"layer": layer, "dx": 1, "dy": 1})).unwrap();
+    s.execute("layerComp.update", json!({"what": "visibility"})).unwrap();
+    let psd = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    assert_eq!(photocraft_io::import("comps.psd", &psd).unwrap().document.last_applied_comp, one);
+}
+
+#[test]
 fn updating_the_marked_copy_for_the_properties_it_restores_keeps_the_last_document_state() {
     // "One" does not restore the position, which then differs from what it records. Hiding the layer
     // and updating the copy's visibility makes the copy match the layout for what it restores.
