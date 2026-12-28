@@ -287,7 +287,15 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate
 /// Replace a pixel layer's or a smart object's content with an image file, scaled (method) and
 /// aligned.
 fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelMethod, align: PixelAlign, clip: bool, ctx: &crate::jobs::JobCtx) -> Result<()> {
-    let target = doc.layer(layer).and_then(|l| l.surface()).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
+    let target_layer = doc.layer(layer);
+    // These layers can have a variable, but changing their rendered pixels would leave
+    // the fill or shape that generates them unchanged.
+    if let Some(l) = target_layer
+        && matches!(l.content, LayerContent::Fill(_) | LayerContent::Shape(_))
+    {
+        return Err(EngineError::Other(format!("Pixel Replacement is not supported for the fill or shape layer “{}”.", l.name)));
+    }
+    let target = target_layer.and_then(|l| l.surface()).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
     if target.is_empty() {
         return Ok(());
     }
