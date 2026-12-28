@@ -246,6 +246,9 @@ mod equalize_label_tests;
 mod language_options_text_entries_tests;
 
 #[cfg(test)]
+mod rasterize_all_layers_enabled_tests;
+
+#[cfg(test)]
 mod rasterize_menu_rows_tests;
 
 #[cfg(test)]
