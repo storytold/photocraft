@@ -136,3 +136,102 @@ fn a_call_without_mode_points_at_multichannel() {
     let err = s.execute("channel.merge", json!({})).unwrap_err().to_string();
     assert!(!err.contains("multichannel"), "{err}");
 }
+
+/// A source that is not the active document with a moved floating piece would be read without the
+/// move and closed, losing it: refused before anything drops, is read or closes (review on #34304).
+#[test]
+fn an_inactive_source_with_a_floating_piece_is_refused() {
+    let mut s = crate::session();
+    open(&mut s, "moved", 8, 40);
+    open(&mut s, "plain", 8, 200);
+    s.set_active(0);
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 3, "height": 3})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "a piece floats");
+    s.set_active(1);
+    let err = s.execute("channel.merge", json!({"mode": "multichannel"})).expect_err("the floating piece is refused").to_string();
+    assert!(err.contains("moved") && err.contains("floating"), "{err}");
+    assert_eq!(s.documents().len(), 2, "nothing closed");
+    assert!(crate::float_cmds::floating(&s.documents()[0]).is_some(), "the piece still floats");
+}
+
+/// The active document's floating piece drops into it first, as for any other command, and is merged.
+#[test]
+fn the_active_sources_floating_piece_drops_and_is_merged() {
+    let mut s = crate::session();
+    open(&mut s, "plain", 8, 40);
+    open(&mut s, "moved", 8, 200);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 4})).unwrap();
+    s.execute("channel.merge", json!({"mode": "multichannel"})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.channels.len(), 2);
+    // The piece moved right by 4: (5, 1) has the source's gray, (1, 1) what the move left behind.
+    let at = |x: i32| (1.0 - st.doc.channels[1].surface.pixel(x, 1)[0]) * 255.0;
+    assert!((at(5) - 200.0).abs() < 0.6, "the moved piece: {}", at(5));
+}
+
+/// A refusal for a source (a running job here) comes before the active document's floating piece
+/// drops: the piece still floats and no Move step is added (review on #34304).
+#[test]
+fn a_refused_source_leaves_the_active_documents_floating_piece_alone() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut s = crate::session();
+    open(&mut s, "busy", 8, 40);
+    open(&mut s, "moved", 8, 200);
+    s.set_active(0);
+    let gate = Arc::new(AtomicBool::new(false));
+    let open_gate = gate.clone();
+    let started = s
+        .start_job(
+            "test.slow",
+            json!({}),
+            "Slow",
+            true,
+            move |job| {
+                while !open_gate.load(Ordering::Relaxed) {
+                    job.check()?;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(())
+            },
+            |_, ()| Ok(json!({})),
+        )
+        .unwrap();
+    let crate::jobs::Started::Job(job) = started else { panic!("ran inline") };
+    s.set_active(1);
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 3, "height": 3})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let result = s.execute("channel.merge", json!({"mode": "multichannel"}));
+    let still_floating = crate::float_cmds::floating(s.active().unwrap()).is_some();
+    let steps_after = s.active().unwrap().history.past_len();
+    gate.store(true, Ordering::Relaxed);
+    s.wait_job(job).unwrap();
+    let err = result.expect_err("the busy source is refused").to_string();
+    assert!(err.contains("still running"), "{err}");
+    assert!(still_floating, "the active document's piece still floats");
+    assert_eq!(steps_after, steps, "no Move step");
+}
+
+/// 16-bit gray codes that are not multiples of 257 come through exactly, so the merge keeps 16-bit
+/// precision rather than passing through 8 bit (review on #34304).
+#[test]
+fn sixteen_bit_codes_come_through_exactly() {
+    let mut s = crate::session();
+    let codes = [1000u16, 40_001];
+    for (k, code) in codes.iter().enumerate() {
+        let v = f64::from(*code) / 65535.0;
+        let p = json!({"name": format!("s{k}"), "width": 8, "height": 8, "mode": "grayscale", "depth": 16, "background": "backgroundColor", "backgroundColor": [v, v, v]});
+        s.execute("file.new", p).unwrap();
+    }
+    let source: Vec<u16> = s.documents().iter().map(|d| (d.doc.layers[0].surface().unwrap().pixel(1, 1)[0] * 65535.0).round() as u16).collect();
+    assert_eq!(source, codes, "the sources hold the codes asked for");
+    s.execute("channel.merge", json!({"mode": "multichannel"})).unwrap();
+    let st = s.active().unwrap();
+    for (k, code) in codes.iter().enumerate() {
+        let ink = (st.doc.channels[k].surface.pixel(1, 1)[0] * 65535.0).round() as u16;
+        assert_eq!(65535 - ink, *code, "channel {k}: the stored ink is the source's code inverted");
+    }
+}

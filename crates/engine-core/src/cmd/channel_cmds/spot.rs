@@ -200,10 +200,15 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, format!("document {dup} is listed more than once")));
     }
     // A source another job still works on would be read from its old pixels and closed under the job.
+    // So would a source other than the active document with a floating piece, losing the move: only the
+    // active document's piece drops before a command (and comes back if the merge is refused).
     for &i in &srcs {
         let Some(d) = s.documents().get(i) else { continue };
         if let Some(job) = s.job_on(d.doc.id) {
             return Err(bad(cmd, format!("\"{}\": “{}” is still running; wait for it to finish or cancel it (Esc)", d.doc.name, job.label)));
+        }
+        if s.active_index() != Some(i) && crate::float_cmds::floating(d).is_some() {
+            return Err(bad(cmd, format!("\"{}\" has a floating selection; drop it first", d.doc.name)));
         }
     }
     super::limit::admit_merge(srcs.len())?;
