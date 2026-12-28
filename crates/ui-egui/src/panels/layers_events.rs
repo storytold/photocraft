@@ -129,7 +129,8 @@ fn unlock_action(doc: &photocraft_doc::Document, id: LayerId) -> Action {
 fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, actions: &mut Vec<Action>) {
     let layer = |id: &LayerId| doc.layer(*id);
     let filter_index = |id: &LayerId, row: usize| layers_tree::filter_index(doc, id, row);
-    // One sweep down the eye column is one gesture, so its steps share a key and are one undo step.
+    // One sweep down the eye column is one gesture, so its steps share a key and are one undo step,
+    // the layers' eyes and those of their effects and smart filters alike.
     let coalesce = crate::history_keys::coalesce("layer-eye-sweep", &toggle.edit);
     let value = match toggle.edit {
         EditEvent::Set { after, .. } | EditEvent::Update { value: after, .. } | EditEvent::Commit { after, .. } => Some(after),
@@ -159,17 +160,22 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
                 if let Some(i) = index {
                     p["index"] = json!(i);
                 }
+                if let Some(key) = &coalesce {
+                    p["coalesce"] = json!(key);
+                }
                 actions.push(("layer.setEffectsVisible".into(), p));
             }
             (LayerColumn::Visibility, LayerRowKey::Filters(id, row)) => {
                 let Some(LayerContent::Smart(sm)) = layer(id).map(|l| &l.content) else { continue };
-                match row.and_then(|r| filter_index(id, r)) {
-                    None if row.is_none() && sm.filters_enabled != on => actions.push(("layer.smartFilter.disableSmartFilters".into(), json!({"layer": id.0}))),
-                    Some(i) if sm.smart_filters.get(i).is_some_and(|f| f.visible != on) => {
-                        actions.push(("layer.smartFilter.setVisible".into(), json!({"layer": id.0, "index": i})))
-                    }
-                    _ => {}
+                let (cmd, mut p) = match row.and_then(|r| filter_index(id, r)) {
+                    None if row.is_none() && sm.filters_enabled != on => ("layer.smartFilter.disableSmartFilters", json!({"layer": id.0})),
+                    Some(i) if sm.smart_filters.get(i).is_some_and(|f| f.visible != on) => ("layer.smartFilter.setVisible", json!({"layer": id.0, "index": i})),
+                    _ => continue,
+                };
+                if let Some(key) = &coalesce {
+                    p["coalesce"] = json!(key);
                 }
+                actions.push((cmd.into(), p));
             }
             (LayerColumn::Lock, LayerRowKey::Layer(id)) if layer(id).is_some() => actions.push(unlock_action(doc, *id)),
             _ => {}
@@ -178,6 +184,8 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
 }
 
 const LOAD_BLANK_VIDEO_SELECTION: &str = "ui.loadBlankVideoSelection";
+/// The Select and Mask command; the mask entries run it with [`crate::select_mask_ui::on_mask_params`].
+const SELECT_AND_MASK: &str = "select.selectAndMask";
 
 /// The commands a click on a layer's thumbnail makes.
 fn thumb_click_actions(st: &photocraft_engine::DocState, id: LayerId, part: LayerPart, mods: Mods, actions: &mut Vec<Action>) {
@@ -839,9 +847,14 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
             }
         }
         LayersFooterAction::Adjustment(id) => actions.push((id, json!({}))),
-        LayersFooterAction::Style(kind) => {
-            crate::layer_style::open(app, (!kind.is_empty()).then_some(kind.as_str()));
-        }
+        LayersFooterAction::Style(kind) => match app.session.disabled_reason("layer.layerStyle.blendingOptions") {
+            // The entries look enabled for any non-Background layer, so a refusal (a job running
+            // on the document) is reported instead of dropping the pick.
+            Some(why) => crate::notices::error(app, why),
+            None => {
+                crate::layer_style::open(app, (!kind.is_empty()).then_some(kind.as_str()));
+            }
+        },
         _ => {}
     }
 }
@@ -936,13 +949,13 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<L
         actions.push(("select.loadSelection".into(), json!({"channel": "mask", "layer": id.0, "operation": operation})));
     } else if command == layers_tree::MASK_REFINE {
         actions.push(("ui.maskTarget".into(), json!(true)));
-        actions.push(("select.selectAndMask".into(), Value::Null));
+        actions.push((SELECT_AND_MASK.into(), crate::select_mask_ui::on_mask_params()));
     } else if command == layers_tree::MASK_OPTIONS {
         actions.push(("ui.maskTarget".into(), json!(true)));
         actions.push(("channel.options".into(), Value::Null));
     } else if command == layers_tree::MASK_ENHANCE {
         actions.push(("ui.maskTarget".into(), json!(true)));
-        actions.push(("select.selectAndMask".into(), Value::Null));
+        actions.push((SELECT_AND_MASK.into(), crate::select_mask_ui::on_mask_params()));
     } else {
         let _ = ctx;
         actions.push((command.to_string(), Value::Null));
@@ -1158,6 +1171,7 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             continue;
         }
         if p.is_null()
+            || id == SELECT_AND_MASK
             || id == "layer.new.frameFromLayers"
             || (id == crate::new_layer_ui::COMMAND && crate::new_layer_ui::from_footer_request(&p))
             || id == "layer.newFillLayer.solidColor"

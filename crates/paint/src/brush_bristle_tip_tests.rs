@@ -230,7 +230,7 @@ fn a_timed_dab_moves_the_bristles_when_it_is_newer() {
     let mut touch = |x: f64, time: f64, timed: bool| {
         let point = StrokePoint { time, ..StrokePoint::new(x, 200.0, 1.0) };
         let mut out = Vec::new();
-        dabs.build(&crate::dynamics::StepInput { point, direction: std::f32::consts::PI, initial_direction: 0.0, step: 1, timed }, &mut out);
+        dabs.build(&crate::dynamics::StepInput { point, direction: std::f32::consts::PI, initial_direction: 0.0, step: 1, path: 0.0, timed }, &mut out);
         out.last().map(|d| d.center.x)
     };
     // The bristles lag 9 px behind the pointer.

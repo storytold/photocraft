@@ -151,6 +151,12 @@ jobs:
             fi
           fi
 
+      # A build of nearly every crate can use up a hosted runner's memory, and the runner then shuts
+      # down mid-build (exit 143). Not on the cluster runners, whose containers can't add swap.
+      - name: Add swap
+        if: ${{ !inputs.use_k8s }}
+        uses: storytold/craft-common-actions/actions/add-swap@main
+
       - name: Cross-compile Windows test archive
         env:
           EXCLUDE: ${{ inputs.exclude }}
@@ -280,6 +286,12 @@ jobs:
               echo "SCCACHE_GHA_VERSION=v2-xwin" >> "$GITHUB_ENV"
             fi
           fi
+
+      # A build of nearly every crate can use up a hosted runner's memory, and the runner then shuts
+      # down mid-build (exit 143). Not on the cluster runners, whose containers can't add swap.
+      - name: Add swap
+        if: ${{ !inputs.use_k8s }}
+        uses: storytold/craft-common-actions/actions/add-swap@main
 
       - name: Run Windows Clippy on Linux
         env:

@@ -297,6 +297,23 @@ mod tests {
         assert!(prompt(&app).is_none());
     }
 
+    /// #30935: opening or dropping a styles file a second time adds the group "d 2" and leaves the
+    /// first "d" as it is, without asking.
+    #[test]
+    fn opening_a_styles_file_again_adds_a_numbered_group() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let data = app.run("style.presets.exportAsl", json!({"group": "Text Effects"})).unwrap()["data"].as_str().unwrap().to_string();
+        let asl = photocraft_engine::paint::tile::b64_decode(&data).unwrap();
+        let styles = |app: &PhotocraftApp, g: &str| app.session.presets().styles.iter().find(|x| x.name == g).map(|x| x.items.len());
+        open(&mut app, "d.asl", &asl).unwrap().unwrap();
+        let first = styles(&app, "d").unwrap();
+        assert!(first > 0 && styles(&app, "d 2").is_none());
+        open(&mut app, "d.asl", &asl).unwrap().unwrap();
+        assert!(app.ui.status.ends_with("from d into “d 2”"), "{}", app.ui.status);
+        assert_eq!((styles(&app, "d"), styles(&app, "d 2")), (Some(first), Some(first)));
+        assert!(!app.ui.status_error);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn import_brushes_imports_a_small_native_abr_through_its_selected_path() {

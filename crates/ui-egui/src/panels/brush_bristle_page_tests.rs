@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::theme::AppTheme;
+use craft::ui::contract::Scroll;
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -26,8 +27,11 @@ fn harness(section: usize, tip: TipShape) -> Harness<'static, State> {
                 ready = true;
                 return;
             }
-            let out = section_body(&mut state.app, ui, &mut state.brush, section, Tool::Brush);
-            state.out.merge(out);
+            // As `BrushSettingsPanel` shows a page: the tip grid fills what the page's other rows leave (#28353).
+            Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                let out = section_body(&mut state.app, ui, &mut state.brush, section, Tool::Brush);
+                state.out.merge(out);
+            });
         },
         state,
     );
