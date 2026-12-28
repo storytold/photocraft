@@ -373,6 +373,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "toolPresets" => settings(app, (super::preset_browser::panel_key(app, id), super::preset_panels::tool_preset_sets::listed(app))),
         // With a gradient fill layer selected, the editor shows that layer's Properties.
         "gradientEditor" => version(app, colours(app)),
+        // Clicking a note on the canvas selects it without a command, and so does switching documents (#31271).
+        "notes" => version(app, (app.session.active_generation(), crate::analysis::selected_note(app))),
         _ => version(app, ()),
     }
 }

@@ -290,10 +290,27 @@ fn quick_mask_blocks(doc: &Document, id: &str) -> bool {
             ))
 }
 
+/// A document whose layers are only pixel layers, groups and adjustment layers without a vector mask, layer style,
+/// video or generative data. Layer styles, video and generative layers were not measured, so they keep All Layers
+/// enabled; so do filter layers.
+fn nothing_to_rasterize(doc: &Document) -> bool {
+    doc.walk().iter().all(|(_, _, l)| {
+        matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_) | LayerContent::Adjustment(_))
+            && l.vector_mask.is_none()
+            && l.effects.items.is_empty()
+            && l.video.is_none()
+            && l.generative.is_none()
+    })
+}
+
 /// Is `id` greyed in Photoshop for this document state, regardless of the engine's own check?
 pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     let only_background = doc.layers.len() == 1 && doc.layers.first().is_some_and(|b| crate::doc_props_ui::is_background(doc, b));
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
+        return true;
+    }
+    // Nothing in the document for All Layers to rasterize, in any group, whichever layer is selected (#30595).
+    if id == "layer.rasterize.allLayers" && nothing_to_rasterize(doc) {
         return true;
     }
     // Hiding a lone Background would leave nothing to show (#30569). One that is hidden already can still be shown.
