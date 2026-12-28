@@ -153,10 +153,11 @@ fn an_area_path_that_encloses_nothing_keeps_the_bar_with_the_text() {
     set(&mut h, Path::new(vec![Subpath::polyline(&[(300.0, 200.0), (380.0, 280.0), (300.0, 280.0)])]));
     let open = anchor(&mut h);
     assert!(open[2] < 300.0 && open[3] < 200.0, "the lines of the text, not the open path: {open:?}");
-    // A closed path with a height and a width is the anchor.
+    // A closed path with a height and a width is the anchor. The path is in text space, so the layer's transform (a
+    // translation to its position, 100,100) moves its bounds into document pixels.
     set(&mut h, Path::new(vec![Subpath::polygon(&[(300.0, 200.0), (380.0, 200.0), (380.0, 280.0), (300.0, 280.0)])]));
     let closed = anchor(&mut h);
-    assert_eq!(closed, [300.0, 200.0, 380.0, 280.0], "the path's bounds");
+    assert_eq!(closed, [400.0, 300.0, 480.0, 380.0], "the path's bounds, moved by the layer's transform");
 }
 
 #[test]
