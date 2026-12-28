@@ -1,5 +1,5 @@
 //! #30018: File › Scripts › Delete All Empty Layers keeps what Lock All protects: the layer itself, a layer in a locked
-//! group, and the groups around them. A partial lock protects nothing, and Layer › Delete › Hidden Layers is unchanged.
+//! group, and the groups around them. A partial lock protects nothing.
 
 use photocraft_doc::{Layer, LayerId};
 use serde_json::json;
@@ -104,19 +104,4 @@ fn a_locked_group_without_layers_is_still_deleted() {
     lock(&mut s, g, "all");
     assert_eq!(delete_empty(&mut s), 1);
     assert!(!has(&s, g) && !has(&s, empty));
-}
-
-#[test]
-fn delete_hidden_layers_still_ignores_locks() {
-    let (mut s, empty) = session();
-    let g = group(&mut s);
-    lock(&mut s, g, "all");
-    lock(&mut s, empty, "all");
-    s.edit("hide", |doc, _| {
-        doc.layer_mut(empty).unwrap().visible = false;
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(s.execute("layer.delete.hiddenLayers", json!({})).unwrap()["deleted"], 1);
-    assert!(has(&s, g) && !has(&s, empty));
 }

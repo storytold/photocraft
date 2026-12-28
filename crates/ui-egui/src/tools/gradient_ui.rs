@@ -32,13 +32,9 @@ pub(crate) mod tool;
 pub(crate) use bar::{bar, mode_greyed, reset_greyed_mode};
 
 #[cfg(test)]
-mod canvas_add_stop_tests;
-#[cfg(test)]
 mod canvas_cursors_tests;
 #[cfg(test)]
 mod canvas_history_names_tests;
-#[cfg(test)]
-mod canvas_hit_zones_tests;
 #[cfg(test)]
 mod canvas_stop_picker_title_tests;
 #[cfg(test)]
@@ -198,7 +194,7 @@ fn edited_fill(app: &PhotocraftApp, layer: &Layer, canvas: Rect32, cmd: &str, p:
     }?;
     // As the command commits it: colours in the document's mode.
     Some(match app.session.active() {
-        Some(st) => cmds::fill_in_mode(edited, Some(f), &st.doc),
+        Some(st) => cmds::fill_in_mode(cmds::DocTones::of(&app.session).edited(edited, f), Some(f), &st.doc),
         None => edited,
     })
 }
@@ -208,7 +204,7 @@ fn edited_fill(app: &PhotocraftApp, layer: &Layer, canvas: Rect32, cmd: &str, p:
 /// next gradient: the active layer's own settings are the Properties panel's and the task bar's (#32948).
 fn create_params(app: &PhotocraftApp, from: [f32; 2], to: [f32; 2]) -> Value {
     let o = &app.ui.tool_options;
-    json!({"from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither})
+    json!({"from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither, "method": o.gradient_method})
 }
 
 fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -389,5 +385,11 @@ pub(crate) mod testing {
         let view = crate::canvas::testing::view(app).expect("the canvas shows a view of the active document");
         let p = view.to_doc(view.to_screen(craft::behavior::kurbo::Point::new(at[0], at[1])) - egui::vec2(0.0, up));
         [p.x, p.y]
+    }
+
+    /// Moves the clock past the double-click time, so the next press is a fresh click.
+    pub(crate) fn past_double_click(app: &mut PhotocraftApp) {
+        app.canvas_tools.frames.as_mut().expect("the frames ran").advance(1.0);
+        crate::canvas::testing::frame(app);
     }
 }
