@@ -109,13 +109,13 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
                         .invalid_entries()
                         .show(ui);
                     // A typed value past the range was clamped to its closest end and still lands below; text that is no
-                    // number leaves the old value, so its pass adds no edit. Each says so once (#31690).
+                    // number is cancelled, and the cancel's edit below writes the value from before typing back. Each says so
+                    // once (#31690).
                     if let Some(alert) = out.out_of_range.clone() {
                         alerts.push((alert, false));
                     }
                     if let Some(alert) = out.invalid_entry.clone() {
                         alerts.push((alert, true));
-                        continue;
                     }
                     for event in &out.events {
                         // A cancel lands on the value from before the drag, written into the same undo step.

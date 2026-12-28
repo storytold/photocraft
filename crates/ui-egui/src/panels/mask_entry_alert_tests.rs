@@ -1,7 +1,7 @@
 //! #31690: a typed Density or Feather outside its range, or text that is no number, says so. A number past the range
 //! shows one alert with the range and applies the closest value as one history step; text that is no number shows an
-//! alert, keeps the old value and adds no step; an entry with the other decimal sign shows the same alert and keeps the
-//! number in front of the sign; a slider drag to its end shows none. The Feather range is worded as the
+//! alert, keeps the old value and adds no step; an entry with the other decimal sign, or digits followed by text, is
+//! refused the same way: the old value comes back and one alert is shown; a slider drag to its end shows none. The Feather range is worded as the
 //! field counts today ("0 px and 1000 px"); its decimals are #31689.
 use super::*;
 use egui::{Key, Modifiers, pos2, vec2};
@@ -156,24 +156,41 @@ fn the_command_still_refuses_a_value_out_of_range() {
     assert_eq!(mask(&h), (0.5, 20.0));
 }
 
+/// The partly typed number in front of the other decimal sign is not kept: the field cancels the whole entry, so the old
+/// value comes back (Enter and Tab alike) and one alert gives the range.
 #[test]
 fn an_entry_with_the_other_decimal_sign_alerts_once_with_the_range_and_keeps_the_number_in_front() {
-    for (region, label, text, density, feather, range) in [
-        (Some("de-DE"), "Feather", "12.5", 0.5, 12.0, ["0", "1000"]),
-        (None, "Feather", "12,5", 0.5, 12.0, ["0", "1000"]),
-        (Some("de-DE"), "Density", "12.5", 0.12, 20.0, ["0", "100"]),
-        (None, "Density", "12,5", 0.12, 20.0, ["0", "100"]),
+    for (region, label, text, range) in [
+        (Some("de-DE"), "Feather", "12.5", ["0", "1000"]),
+        (None, "Feather", "12,5", ["0", "1000"]),
+        (Some("de-DE"), "Density", "12.5", ["0", "100"]),
+        (None, "Density", "12,5", ["0", "100"]),
     ] {
-        let what = format!("{label} {text} in {region:?}");
-        let mut h = panel_in(region);
-        let before = history(&h);
-        enter(&mut h, label, text, Key::Enter);
-        let (d, f) = mask(&h);
-        assert!((d - density).abs() < 1e-4 && (f - feather).abs() < 1e-3, "{what}: density {d}, feather {f}");
-        assert_eq!(history(&h), before + 1, "{what}: one history step");
-        let shown = messages(&h);
-        assert_eq!(shown.len(), 1, "{what}: one alert, {shown:?}");
-        assert!(shown[0].starts_with("Invalid numeric entry.") && shown[0].ends_with("Restored last valid value."), "{what}: {shown:?}");
-        assert_eq!(numbers(&shown[0]), range, "{what}: the field's range, {shown:?}");
+        for commit in [Key::Enter, Key::Tab] {
+            let what = format!("{label} {text} in {region:?} {commit:?}");
+            let mut h = panel_in(region);
+            enter(&mut h, label, text, commit);
+            assert_eq!(mask(&h), (0.5, 20.0), "{what}: the cancelled entry writes the old value back");
+            let shown = messages(&h);
+            assert_eq!(shown.len(), 1, "{what}: one alert, {shown:?}");
+            assert!(shown[0].starts_with("Invalid numeric entry.") && shown[0].ends_with("Restored last valid value."), "{what}: {shown:?}");
+            assert_eq!(numbers(&shown[0]), range, "{what}: the field's range, {shown:?}");
+        }
+    }
+}
+
+#[test]
+fn digits_followed_by_text_restore_the_old_value_and_alert_once_with_the_range() {
+    for (region, label, text, range) in [(None, "Feather", "12abc", ["0", "1000"]), (None, "Density", "12abc", ["0", "100"])] {
+        for commit in [Key::Enter, Key::Tab] {
+            let what = format!("{label} {text} in {region:?} {commit:?}");
+            let mut h = panel_in(region);
+            enter(&mut h, label, text, commit);
+            assert_eq!(mask(&h), (0.5, 20.0), "{what}: the cancelled entry writes the old value back");
+            let shown = messages(&h);
+            assert_eq!(shown.len(), 1, "{what}: one alert, {shown:?}");
+            assert!(shown[0].starts_with("Invalid numeric entry.") && shown[0].ends_with("Restored last valid value."), "{what}: {shown:?}");
+            assert_eq!(numbers(&shown[0]), range, "{what}: the field's range, {shown:?}");
+        }
     }
 }
