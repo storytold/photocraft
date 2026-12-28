@@ -131,6 +131,7 @@ fn menu_invoke_refuses_an_item_the_menu_greys() {
 fn alt_left_taps_alt_onto_the_menu_bar() {
     for key in ["AltLeft", "AltRight"] {
         let (mut h, transport) = crate::lifecycle_tests::app_harness(crate::Services::default(), 1);
+        crate::canvas::testing::not_a_mac(&h.ctx);
         assert!(!craft::ui::menu::bar::is_focused(&h.ctx), "{key}: the bar starts without the keyboard");
         let reply = crate::lifecycle_tests::answered(&mut h, &transport, "ui.key", json!({"key": key}));
         assert_eq!(reply["ok"], true, "{key}: {reply}");
