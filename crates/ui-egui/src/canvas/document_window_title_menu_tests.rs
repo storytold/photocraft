@@ -286,6 +286,25 @@ fn a_right_click_under_a_dialog_opens_nothing() {
     assert!(d.labels().is_empty(), "{:?}", d.labels());
 }
 
+/// On Windows the system reports a caption right click after the modal dropped the presses, and the runtime replays it
+/// as a press and a release in one pass: that opens nothing under a dialog and keeps the active document.
+#[test]
+fn a_right_click_replayed_under_a_dialog_opens_nothing() {
+    let mut d = Desktop::new();
+    let at = d.band();
+    d.click(at, PointerButton::Secondary);
+    d.pick("Image Size…");
+    assert!(d.h.state().dialog_open());
+    d.h.state_mut().session.set_active(1);
+    d.steps(1);
+    assert_eq!(d.active(), "docked");
+    let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    d.send(vec![Event::PointerMoved(at), press(true), press(false)]);
+    d.steps(3);
+    assert!(d.labels().is_empty(), "{:?}", d.labels());
+    assert_eq!(d.active(), "docked", "the click switched the active document");
+}
+
 #[test]
 fn assistive_technology_opens_the_menu() {
     let mut d = Desktop::new();

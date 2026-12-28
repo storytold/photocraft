@@ -1944,7 +1944,7 @@ struct TitleBarMenu {
 }
 
 /// The menu a right click on the title bar `bar` of the floating window `window` opens at the pointer (#27778), and
-/// assistive technology's context menu action on the bar opens under it, unless a dialog is open. The request makes the view `key`, which the window shows, the active one, so the entries are enabled as in the menu bar.
+/// assistive technology's context menu action on the bar opens under it, in neither case while a dialog is open. The request makes the view `key`, which the window shows, the active one, so the entries are enabled as in the menu bar.
 /// The app mark, the caption buttons and the resize edges open nothing. Returns the command picked in this pass.
 fn title_bar_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, window: u64, key: ViewKey, bar: &ShownBar) -> Option<&'static str> {
     let ctx = ui.ctx().clone();
@@ -1971,7 +1971,9 @@ fn title_bar_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, window: u64, key: 
     if let Some(at) = pressed {
         menu.pressed_here = on_band(at);
     }
-    let clicked = Opener::context_release_at(&bar.response).filter(|&at| menu.pressed_here && on_band(at));
+    // Under a dialog nothing opens, whether the press never came (the modal drops it) or the system replays it with its
+    // release in this pass (a caption click on Windows), after the modal dropped the presses.
+    let clicked = Opener::context_release_at(&bar.response).filter(|&at| !app.dialog_open() && menu.pressed_here && on_band(at));
     // A release ends its press: one whose own press never came, as under a modal dialog, opens nothing.
     menu.pressed_here &= !ends_released;
     offer_context_menu(&ctx, bar.response.id);
