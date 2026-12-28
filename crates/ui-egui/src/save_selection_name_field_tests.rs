@@ -8,6 +8,11 @@ use crate::PhotocraftApp;
 
 #[test]
 fn save_selection_only_names_new_channels() {
+    check_save_selection(false);
+    check_save_selection(true);
+}
+
+fn check_save_selection(replace: bool) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 40, "height": 40})).unwrap();
     app.run("select.all", json!({})).unwrap();
@@ -35,12 +40,20 @@ fn save_selection_only_names_new_channels() {
             assert!(name.accesskit_node().value().unwrap_or_default().is_empty());
         }
     }
-    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "operation", json!("replace")).unwrap();
-    h.run_steps(4);
+    if replace {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "operation", json!("replace")).unwrap();
+        h.run_steps(4);
+    }
     crate::dialogs::confirm(h.state_mut(), &ctx, dialog).unwrap();
     let doc = &h.state().session.active().unwrap().doc;
-    assert_eq!(doc.channels.len(), 1);
     assert_eq!(doc.channels[0].name, "Keep");
+    if !replace {
+        // The default New operation creates a channel without reusing the disabled draft name.
+        assert_eq!(doc.channels.len(), 2);
+        assert_ne!(doc.channels[1].name, "Draft");
+        return;
+    }
+    assert_eq!(doc.channels.len(), 1);
     let app = h.state_mut();
     app.run("select.saveSelection", json!({"channel":"Keep", "operation":"replace", "name":"Explicit"})).unwrap();
     assert_eq!(app.session.active().unwrap().doc.channels[0].name, "Explicit");
