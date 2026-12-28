@@ -134,7 +134,8 @@ fn a_save_without_a_path_is_refused_once_the_write_roots_link_moves() {
     assert!(refused.contains("now leads somewhere else") && refused.contains("pass `path`"), "{refused}");
     let menu = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
     assert!(menu.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "File › Save: {menu:?}");
-    assert_eq!(writes.user.lock().unwrap().len(), 1, "no further write by path: {:?}", writes.user.lock().unwrap());
+    let user = writes.user.lock().unwrap().clone();
+    assert_eq!(user.len(), 1, "no further write by path: {user:?}");
     assert_eq!(*writes.automation.lock().unwrap(), ["t.psd"], "no further automation write");
     assert!(!roots.y.join("t.psd").exists(), "nothing went into Y");
     assert!(app.session.active().unwrap().is_dirty(), "the document stays unsaved");
@@ -171,7 +172,8 @@ fn the_mockup_guard_finds_the_editable_original_after_the_link_moves() {
     roots.retarget();
     let after = refused(&mut app);
     assert!(after.contains("preserve the editable original"), "after the link moved: {after:?}");
-    assert!(writes.automation.lock().unwrap().is_empty(), "{:?}", writes.automation.lock().unwrap());
+    let automation = writes.automation.lock().unwrap().clone();
+    assert!(automation.is_empty(), "{automation:?}");
     assert_eq!(std::fs::read(roots.x.join("source.psd")).unwrap(), b"original");
 }
 
@@ -217,6 +219,10 @@ fn a_pin_notices_a_removed_or_replaced_folder() {
     roots.retarget();
     assert!(pin.moved(), "the link leads to Y");
     assert_eq!(pin.pinned_file().map(PathBuf::from), Some(roots.x.join("f.psd")), "still X's file");
+    // X itself moved away and another folder took its path: where the file is isn't known.
+    std::fs::rename(&roots.x, roots.y.join("x-old")).unwrap();
+    std::fs::create_dir(&roots.x).unwrap();
+    assert_eq!(pin.pinned_file(), None);
 
     let sub = roots.y.join("sub");
     std::fs::create_dir(&sub).unwrap();
@@ -226,4 +232,24 @@ fn a_pin_notices_a_removed_or_replaced_folder() {
     assert!(pin.moved(), "gone from the path");
     std::fs::create_dir(&sub).unwrap();
     assert!(pin.moved(), "another folder under the same path");
+}
+
+/// After the link moved, a Save As the user points at the recorded path writes there (into Y) and ends the pin:
+/// File › Save then writes that file again.
+#[test]
+fn a_save_as_to_the_recorded_path_after_the_link_moves_ends_the_pin() {
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("t.psd".into())).unwrap();
+    roots.retarget();
+    app.save_as_with(Some(roots.at("t.psd")), crate::FormatChoices::default()).unwrap();
+    assert!(roots.y.join("t.psd").exists(), "the Save As wrote into Y");
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    let user = writes.user.lock().unwrap().clone();
+    assert_eq!(user, [roots.at("t.psd"), roots.at("t.psd")]);
+    assert!(!app.session.active().unwrap().is_dirty());
 }

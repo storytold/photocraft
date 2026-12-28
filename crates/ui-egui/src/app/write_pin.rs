@@ -30,10 +30,14 @@ struct Folder {
 
 impl Folder {
     /// The folder that holds `file` now, links resolved.
-    #[cfg(not(target_arch = "wasm32"))]
     fn holding(file: &str) -> Option<Folder> {
-        let parent = Path::new(file).parent().filter(|p| !p.as_os_str().is_empty())?;
-        let path = std::fs::canonicalize(parent).ok()?;
+        Folder::at(Path::new(file).parent().filter(|p| !p.as_os_str().is_empty())?)
+    }
+
+    /// The folder `dir` names now, links resolved.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn at(dir: &Path) -> Option<Folder> {
+        let path = std::fs::canonicalize(dir).ok()?;
         #[cfg(unix)]
         let id = {
             use std::os::unix::fs::MetadataExt;
@@ -49,7 +53,7 @@ impl Folder {
 
     /// No file system on the web: nothing is pinned.
     #[cfg(target_arch = "wasm32")]
-    fn holding(_file: &str) -> Option<Folder> {
+    fn at(_dir: &Path) -> Option<Folder> {
         None
     }
 }
@@ -71,8 +75,13 @@ impl WritePin {
         Folder::holding(&self.file).is_none_or(|now| now != self.folder)
     }
 
-    /// The file where it was pinned: its name in the pinned folder. `None` when the path isn't lossless text.
+    /// The file where it was pinned: its name in the pinned folder, while that folder is still where it was. `None`
+    /// when the pinned folder was moved or replaced too (its old path may name another folder now), or when the path
+    /// isn't lossless text.
     pub(crate) fn pinned_file(&self) -> Option<String> {
+        if Folder::at(&self.folder.path).is_none_or(|now| now != self.folder) {
+            return None;
+        }
         let name = Path::new(&self.file).file_name()?;
         self.folder.path.join(name).to_str().map(str::to_owned)
     }

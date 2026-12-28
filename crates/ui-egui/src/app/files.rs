@@ -858,8 +858,12 @@ impl PhotocraftApp {
             .filter(|st| st.doc.id != saver)
             .filter_map(|st| {
                 let own = st.path.clone()?;
-                let pinned = self.write_pin(st).filter(|pin| pin.moved()).and_then(write_pin::WritePin::pinned_file);
-                Some((st.doc.id, pinned.unwrap_or(own)))
+                // Where that is isn't known when the pinned folder moved too: then no write here is known to be its
+                // file, so it isn't compared.
+                match self.write_pin(st).filter(|pin| pin.moved()) {
+                    Some(pin) => Some((st.doc.id, pin.pinned_file()?)),
+                    None => Some((st.doc.id, own)),
+                }
             })
             .collect();
         self.other_files.written(path, saver, bound);
@@ -1018,10 +1022,10 @@ impl PhotocraftApp {
                     self.write_pins.remove(&doc);
                 }
             },
-            // A user's save to another file leaves no pin; one back to the pinned file keeps it, since File › Save
-            // writes there only while its folder hasn't moved.
+            // A user's save to another file leaves no pin; one back to the pinned file keeps it while its folder
+            // hasn't moved (File › Save is refused once it has, so a save there then was an explicit Save As).
             SaveKind::User => {
-                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path) {
+                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path || pin.moved()) {
                     self.write_pins.remove(&doc);
                 }
             }
@@ -1124,6 +1128,8 @@ impl PhotocraftApp {
         } else {
             self.restamp_own_file(doc, path);
         }
+        // A flat output or a copy never became the document's file: its pin, taken as the save started, goes.
+        self.pending_write_pins.retain(|(d, pin)| !(*d == doc && pin.file() == path));
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;
         let what = crate::i18n::fmt(tl!("Saved {name}"), &[("name", file_open::display_name(path).as_str())]);
