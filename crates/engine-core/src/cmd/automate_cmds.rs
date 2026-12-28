@@ -128,21 +128,31 @@ fn shared_playback_budget(s: &Session) -> bool {
     s.recording.playing > 0 || s.recording.budget_shared
 }
 
+/// Count the step in its playback and in any enclosing script. A script started
+/// directly by an action has no outer script, so its playback alone owns the limit.
+fn charge_step(s: &mut Session) -> std::result::Result<(), String> {
+    let shared = shared_playback_budget(s);
+    if shared {
+        s.recording.playback_steps = s.recording.playback_steps.saturating_add(1);
+        if s.recording.playback_steps > crate::actions_cmds::MAX_PLAYBACK_STEPS {
+            return Err(format!("action playback exceeded the {}-step limit", crate::actions_cmds::MAX_PLAYBACK_STEPS));
+        }
+    }
+    if !shared || s.recording.script_depth > 1 {
+        s.recording.script_steps = s.recording.script_steps.saturating_add(1);
+        if s.recording.script_steps > MAX_SCRIPT_STEPS {
+            return Err(format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)"));
+        }
+    }
+    Ok(())
+}
+
 /// Direct Batch file errors remain script results; called action failures stop later script steps.
 fn run_steps(s: &mut Session, steps: &[(String, Value)]) -> Vec<Value> {
     let mut results = Vec::new();
     for (id, params) in steps {
-        // Inside an action's playback the script's steps are steps of that playback: they draw on the playback's own
-        // budget, which sibling script calls of one action share, instead of a counter each call starts again.
-        let over = if shared_playback_budget(s) {
-            s.recording.playback_steps = s.recording.playback_steps.saturating_add(1);
-            s.recording.playback_steps > crate::actions_cmds::MAX_PLAYBACK_STEPS
-        } else {
-            s.recording.script_steps = s.recording.script_steps.saturating_add(1);
-            s.recording.script_steps > MAX_SCRIPT_STEPS
-        };
-        if over {
-            results.push(json!({"command": id, "error": format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)")}));
+        if let Err(error) = charge_step(s) {
+            results.push(json!({"command":id,"error":error}));
             break;
         }
         match s.execute(id, params.clone()) {
@@ -1061,12 +1071,8 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
                 if crate::file_cmds::batch_save_point(id) {
                     continue;
                 }
-                // A droplet run inside a script charges each step to the script's total, as Batch does.
                 if s.recording.script_depth > 0 {
-                    if s.recording.script_steps >= MAX_SCRIPT_STEPS {
-                        return Err(EngineError::Other(format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)")));
-                    }
-                    s.recording.script_steps += 1;
+                    charge_step(s).map_err(EngineError::BatchLimit)?;
                 }
                 let params = crate::actions_cmds::playback_params(s, id, params)?;
                 let response = s.execute(id, params)?;

@@ -900,12 +900,6 @@ impl DataSetsExportReport {
 /// so colliding names are rejected before any file is written, and automation writes exactly
 /// these bytes beneath its write root (#3216) — the two paths cannot drift. Returns the
 /// filenames written, in order.
-/// Whether `name` is a relative path of ordinary components (`a/b.psd`): no empty or `.`/`..`
-/// component, no root, no drive or stream colon, no NUL, whichever separator it uses.
-pub(crate) fn relative_name_ok(name: &str) -> bool {
-    !name.is_empty() && !name.contains(['\0', ':']) && name.split(['/', '\\']).all(|part| !matches!(part, "" | "." | ".."))
-}
-
 pub fn export_data_sets_with(s: &Session, p: &Value, write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<Vec<String>> {
     export_data_sets_report_with(s, p, write).map(|report| report.files)
 }
@@ -1088,7 +1082,13 @@ impl DataSetExport {
                     crate::file_cmds::portable_device_name(part.strip_suffix(sep).unwrap_or(part).to_string()) + sep
                 })
                 .collect();
-            if let Some(first) = claimed.insert(collision_key(&name), &set.name) {
+            // Check every planned destination before any file is written, including skipped
+            // sets. Normalize redundant separators and current-directory components for collisions.
+            if name.starts_with(['/', '\\']) || name.contains(['\0', ':']) || name.split(['/', '\\']).any(|part| part == "..") {
+                return Err(bad("file.export.dataSetsAsFiles", format!("`{name}` is not a relative file name inside the export folder")));
+            }
+            let normalized = name.split(['/', '\\']).filter(|part| !matches!(*part, "" | ".")).collect::<Vec<_>>().join("/");
+            if let Some(first) = claimed.insert(collision_key(&normalized), &set.name) {
                 return Err(bad(
                     "file.export.dataSetsAsFiles",
                     format!(
@@ -1130,11 +1130,6 @@ impl DataSetExport {
                     break;
                 }
                 Err(e) => return Err(e),
-            }
-            // The names are planned from sanitised parts, but the writer is a public seam: hand it only a relative path
-            // of ordinary components (folders from the template stay), never `..`, a root or a drive.
-            if !relative_name_ok(name) {
-                return Err(bad("file.export.dataSetsAsFiles", format!("`{name}` is not a relative file name inside the export folder")));
             }
             // The shared encoder: linked-file resolution against the document, the encoder's
             // warnings and the allocation checkpoint apply as in Save As. `encode` names its format

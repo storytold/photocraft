@@ -267,11 +267,12 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
             // stays revealed), not as colour, which would come back grey + alpha reading 0 outside.
             let mask = match l.mask.as_ref() {
                 Some(m) => Some({
-                    // The mask warp expands the mask's whole content bounds: the grey samples, their grey+alpha copy and the
-                    // warped result (about 24 bytes a pixel), however few tiles are stored.
-                    crate::allocation::check_dense(m.surface.content_bounds(), 24, "Auto-Align Layers")?;
                     match plane_matrix(pl, (0.0, 0.0)) {
-                        Some(h) => crate::transform_cmds::warp_gray(&m.surface, &h, Interp::Bilinear)?,
+                        Some(h) => {
+                            // Only the planar mask warp materializes the full grey and grey+alpha windows.
+                            crate::allocation::check_dense(m.surface.content_bounds(), 24, "Auto-Align Layers")?;
+                            crate::transform_cmds::warp_gray(&m.surface, &h, Interp::Bilinear)?
+                        }
                         None => {
                             warp_mesh_gray_checked(&m.surface, &|x, y| pl.forward(x, y), Fold::Rows, Interp::Bilinear, &photocraft_raster::Interrupt::NONE)?
                                 .ok_or(EngineError::Cancelled)?

@@ -794,6 +794,16 @@ fn script_steps_inside_an_action_playback_draw_on_the_playbacks_budget() {
     let steps = vec![("edit.undo".to_string(), json!({}))];
     let results = run_steps(&mut s, &steps);
     assert_eq!(results.len(), 1);
-    assert!(results[0]["error"].as_str().is_some_and(|e| e.contains("steps in all")), "{results:?}");
+    assert!(results[0]["error"].as_str().is_some_and(|e| e.contains("action playback")), "{results:?}");
     assert_eq!(s.recording.script_steps, 0, "the script's own counter is not what the budget reads");
+}
+
+#[test]
+fn a_nested_script_draws_on_the_enclosing_script_and_playback() {
+    let mut s = crate::session();
+    s.recording.script_depth = 2;
+    s.recording.playing = 1;
+    s.recording.script_steps = MAX_SCRIPT_STEPS;
+    assert!(charge_step(&mut s).unwrap_err().contains("script ran"));
+    assert_eq!(s.recording.playback_steps, 1);
 }
