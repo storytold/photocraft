@@ -2033,6 +2033,8 @@ mod satin_last_values_tests {
 }
 
 #[cfg(test)]
+mod contour_editor_save_tests;
+#[cfg(test)]
 mod inner_glow_groups_tests;
 #[cfg(test)]
 mod inner_glow_last_values_tests;
