@@ -16,12 +16,13 @@ struct Dab {
     opacity: f32,
     flow: f32,
     hardness: f32,
+    aliased: bool,
     paint: [f32; 3],
 }
 
 impl Dab {
     fn hard(mode: BlendMode) -> Self {
-        Self { mode, opacity: 1.0, flow: 1.0, hardness: 1.0, paint: PAINT }
+        Self { mode, opacity: 1.0, flow: 1.0, hardness: 1.0, aliased: false, paint: PAINT }
     }
 
     /// One 61 px dab centred on pixel (100, 100) over `base` (levels) at `alpha`.
@@ -35,6 +36,7 @@ impl Dab {
             opacity: self.opacity,
             flow: self.flow,
             hardness: self.hardness,
+            aliased: self.aliased,
             color: [r, g, b, 1.0],
             ..BrushSettings::default()
         };
@@ -59,21 +61,71 @@ fn opacity_scales_the_colour_inside_the_blend() {
         (BlendMode::LinearDodge, [236.0, 204.0, 192.0]),
         (BlendMode::VividLight, [174.0, 127.0, 106.0]),
         (BlendMode::HardMix, [208.0, 126.0, 97.0]),
-        (BlendMode::Difference, [164.0, 36.0, 72.0]),
     ];
     for (mode, expected) in cases {
         let dab = Dab { opacity: 0.6, ..Dab::hard(mode) };
         for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
             for lock in [false, true] {
-                assert_levels(&dab.over(format, BASE, 1.0, lock), 100, expected, &format!("{mode:?} lock {lock}"));
+                assert_levels(&dab.over(format, BASE, 1.0, lock), 100, expected, &format!("{mode:?} {format:?} lock {lock}"));
             }
         }
+    }
+    // Difference scales the colour inside the blend at 8 bit, but fades the finished blend at 16 bit (#34331).
+    let diff = Dab { opacity: 0.6, ..Dab::hard(BlendMode::Difference) };
+    for lock in [false, true] {
+        assert_levels(&diff.over(PixelFormat::RGBA8, BASE, 1.0, lock), 100, [164.0, 36.0, 72.0], &format!("Difference 8-bit lock {lock}"));
+        assert_levels(&diff.over(PixelFormat::RGBA16, BASE, 1.0, lock), 100, [164.0, 60.0, 120.0], &format!("Difference 16-bit lock {lock}"));
     }
     // Linear Burn and Linear Light only show the difference where the blend clips.
     for (mode, expected) in [(BlendMode::LinearBurn, [0.0, 31.0, 0.0]), (BlendMode::LinearLight, [18.0, 114.0, 0.0])] {
         let dab = Dab { opacity: 0.6, paint: [60.0, 140.0, 20.0], ..Dab::hard(mode) };
-        assert_levels(&dab.over(PixelFormat::RGBA8, [100.0; 3], 1.0, false), 100, expected, &format!("{mode:?}"));
+        for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+            assert_levels(&dab.over(format, [100.0; 3], 1.0, false), 100, expected, &format!("{mode:?} {format:?}"));
+        }
     }
+}
+
+#[test]
+fn difference_at_16_bit_fades_the_finished_blend() {
+    // Brush and Pencil at partial Opacity (and lock transparency) fade the finished blend at 16 bit.
+    for aliased in [false, true] {
+        let dab = Dab { opacity: 0.6, aliased, ..Dab::hard(BlendMode::Difference) };
+        for lock in [false, true] {
+            assert_levels(
+                &dab.over(PixelFormat::RGBA16, BASE, 1.0, lock),
+                100,
+                [164.0, 60.0, 120.0],
+                &format!("16-bit Difference aliased={aliased} lock={lock}"),
+            );
+        }
+        assert_levels(&dab.over(PixelFormat::RGBA8, BASE, 1.0, false), 100, [164.0, 36.0, 72.0], &format!("8-bit Difference aliased={aliased}"));
+    }
+    // Partial Flow fades the finished blend at 16 bit too.
+    let low_flow = Dab { flow: 0.5, ..Dab::hard(BlendMode::Difference) };
+    assert_levels(&low_flow.over(PixelFormat::RGBA16, BASE, 1.0, false), 100, [170.0, 70.0, 110.0], "16-bit Difference Flow 50%");
+
+    // Soft round edge at 100% Opacity/Flow: 40,160,60 over 200,100,50 (#34331).
+    let base = [200.0, 100.0, 50.0];
+    let paint = [40.0, 160.0, 60.0];
+    let blended = [160.0, 60.0, 10.0];
+    let soft16 = Dab { hardness: 0.0, paint, ..Dab::hard(BlendMode::Difference) }.over(PixelFormat::RGBA16, base, 1.0, false);
+    let mut partial_pixels = 0;
+    for x in 70..100 {
+        let px = soft16.rgba(x, 100).map(|v| v * 255.0);
+        // Red is strictly decreasing with coverage c (base.r > paint.r), so c = (200 - R) / 40.
+        let c = (base[0] - px[0]) / (base[0] - blended[0]);
+        if c > 0.05 && c < 0.95 {
+            partial_pixels += 1;
+            let expected = [0, 1, 2].map(|i| base[i] * (1.0 - c) + blended[i] * c);
+            assert_levels(&soft16, x, expected, "16-bit Difference soft edge");
+        }
+    }
+    assert!(partial_pixels >= 10, "expected partly covered soft-edge pixels, got {partial_pixels}");
+
+    // Half-transparent backdrop at 16 bit takes the finished blend over the backdrop's alpha.
+    let over_alpha = Dab { opacity: 0.6, ..Dab::hard(BlendMode::Difference) }.over(PixelFormat::RGBA16, BASE, 0.5, false);
+    assert_levels(&over_alpha, 100, [125.0, 90.0, 157.5], "16-bit Difference over 50% alpha");
+    assert!((over_alpha.rgba(100, 100)[3] - 0.8).abs() < 0.01);
 }
 
 #[test]
