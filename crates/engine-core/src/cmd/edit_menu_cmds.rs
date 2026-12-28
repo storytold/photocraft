@@ -94,7 +94,29 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
         });
         return;
     }
-    let Some(layer) = st.active_layer else { return };
+    // Lens Correction and Adaptive Wide Angle may edit a layer their `layer` param names while
+    // another is active: Fade follows the edit, never a layer the step left alone.
+    let lens = matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE);
+    let layer = if lens && !matches!(params.get("layer"), None | Some(Value::Null)) {
+        let changed: Vec<LayerId> = prev.map_or_else(Vec::new, |prev| {
+            let layers = st.doc.walk().into_iter().map(|(_, _, l)| l);
+            layers.filter(|l| !surf_eq(l.surface(), prev.layer(l.id).and_then(Layer::surface))).map(|l| l.id).collect()
+        });
+        match changed[..] {
+            // The pixels tell even when the selector no longer does (a Background became "Layer 0").
+            [only] => Some(only),
+            // None (a layer mask took the edit) or several (a coalesced step): the named one.
+            _ => crate::commands::explicit_layer(s, params).ok().flatten().filter(|id| changed.is_empty() || changed.contains(id)),
+        }
+    } else {
+        st.active_layer
+    };
+    let Some(layer) = layer else {
+        if lens {
+            s.edit_state.fade = None;
+        }
+        return;
+    };
     let mask = st.doc.layer(layer).is_some_and(|l| l.mask.is_some())
         && prev.is_some_and(|prev| {
             // The mask changed and the pixels didn't: the command painted the mask.
@@ -106,9 +128,7 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     let target = if mask { FadeTarget::Mask(layer) } else { FadeTarget::Pixels(layer) };
     // Lens Correction and Adaptive Wide Angle change the whole pixel layer, not just the selection;
     // only a targeted set of colour channels still keeps them inside it (`lens_cmds::run_filter`).
-    let ignored_selection = matches!(target, FadeTarget::Pixels(_))
-        && matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE)
-        && crate::color_channels::target(s, params).is_ok_and(|colors| colors.is_none());
+    let ignored_selection = lens && matches!(target, FadeTarget::Pixels(_)) && crate::color_channels::target(s, params).is_ok_and(|colors| colors.is_none());
     s.edit_state.fade = Some(FadeSource {
         doc: st.doc.id,
         revision: st.revision,

@@ -3,7 +3,7 @@
 
 use photocraft_doc::LayerContent;
 use photocraft_raster::{Surface, from_rgba};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{RAW, WIDE};
 use crate::Session;
@@ -102,6 +102,33 @@ pub(super) fn check_fade_whole_layer(apply: impl Fn(&mut Session)) {
 #[test]
 fn fade_in_a_blend_mode_after_the_wide_angle_filter_ignores_the_selection_too() {
     check_fade_whole_layer(wide);
+}
+
+/// Edit › Fade after a filter on a named layer, with another one active, fades the named layer as
+/// if it were active, and leaves the active one as it was.
+pub(super) fn check_fade_named_layer(command: &str, params: Value) {
+    let fade = json!({"mode": "multiply", "opacity": 100});
+    let mut whole = session(false);
+    whole.execute(command, params.clone()).unwrap();
+    whole.execute("edit.fade", fade.clone()).unwrap();
+
+    let mut s = session(false);
+    let named = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.duplicate", json!({})).unwrap();
+    let other = pixels(&s);
+    select_left_half(&mut s, 0);
+    let mut params = params;
+    params["layer"] = json!(named.0);
+    s.execute(command, params).unwrap();
+    s.execute("edit.fade", fade).unwrap();
+    assert!(pixels(&s) == other, "{command}: the active layer is left alone");
+    let faded = s.active().unwrap().doc.layer(named).unwrap().surface().unwrap();
+    assert!(*faded == pixels(&whole), "{command}: the named layer is faded");
+}
+
+#[test]
+fn fade_after_the_wide_angle_filter_on_a_named_layer_fades_that_layer() {
+    check_fade_named_layer(WIDE, json!({"model": "perspective", "scale": 60}));
 }
 
 #[test]
