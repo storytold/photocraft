@@ -1017,6 +1017,21 @@ fn bits32_discard_choice_is_not_exported_as_a_plain_depth() {
     assert!(export_item("image.mode.bits32", &json!({}), "S").is_some());
 }
 
+/// The Bitmap event has no field for a Diffusion Dither step's own grain seed, so saving names the step instead of
+/// losing the seed. The other methods ignore the key.
+#[test]
+fn a_bitmap_step_with_a_grain_seed_is_not_saved_without_it() {
+    let save = |method: &str, skip: bool| {
+        let step = ActionStep::new("image.mode.bitmap", json!({"method": method, "seed": 37}));
+        let mut s = crate::session();
+        s.actions_mut().list.push(Action::new("Dither", vec![step])).unwrap();
+        s.execute("actions.save", json!({"action": "Dither", "skipUnsupported": skip}))
+    };
+    assert!(save("diffusion", false).unwrap_err().to_string().contains("image.mode.bitmap"));
+    assert_eq!(save("diffusion", true).unwrap()["skipped"][0]["id"], json!("image.mode.bitmap"));
+    assert_eq!(save("threshold", false).unwrap()["skipped"], json!([]));
+}
+
 #[test]
 /// Each mapped command retains its parameters through its corresponding ATN descriptor.
 fn every_mapped_command_exports_and_imports_back() {
@@ -2898,18 +2913,13 @@ fn transform_selection_keeps_its_interpolation_and_refuses_what_it_cannot_carry(
     }
 }
 
-/// #7540-#7542: Feather and Smooth with Apply Effect at Canvas Bounds (Expand and Contract carry
-/// that choice), and #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or
-/// phase, can't be written, so strict export refuses them. Their defaults still export and round-trip.
+/// #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or phase can't be
+/// written, so strict export refuses it. Its defaults still export and round-trip. (Feather and
+/// Smooth with Apply Effect at Canvas Bounds, #7540-#7542, now carry that choice: see
+/// `feather_canvas_bounds_tests` and `smooth_canvas_bounds_tests`.)
 #[test]
 fn canvas_bound_modify_and_placed_pattern_bucket_refuse_strict_export() {
     let one = |id: &str, p: Value| Action { name: "Probe".into(), steps: vec![ActionStep::new(id, p)], ..Default::default() };
-    for id in ["select.modify.feather", "select.modify.smooth"] {
-        assert!(export("Audit7", &[&one(id, json!({"radius": 2, "applyAtCanvasBounds": true}))], &[], false).is_err(), "{id}");
-        let plain = json!({"radius": 2, "applyAtCanvasBounds": false});
-        let (bytes, _) = export("Audit7", &[&one(id, plain)], &[], false).unwrap_or_else(|e| panic!("{id}: {e}"));
-        assert_eq!(import(&bytes).unwrap().actions[0].steps, vec![ActionStep::new(id, json!({"radius": 2}))]);
-    }
     let bucket = |extra: Value| {
         let mut p = json!({"x": 5, "y": 5, "contents": "pattern", "opacity": 70, "tolerance": 80});
         if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
@@ -3331,6 +3341,23 @@ fn duplicate_in_place_is_not_exported_as_plain_duplicate() {
         assert!(skipped.is_empty());
         let imported = import(&bytes).unwrap();
         assert_eq!(imported.actions[0].steps, vec![ActionStep::new("layer.duplicate", json!({}))]);
+    }
+}
+
+/// A Paste step in the file has no field for where the copy lands: a paste that keeps its origin (recorded by Edit >
+/// Paste in a view of a part of the canvas) must not export as a plain Paste, which replays centred on the canvas.
+#[test]
+fn paste_that_keeps_its_position_is_not_exported_as_plain_paste() {
+    let kept = Action { name: "Probe".into(), steps: vec![ActionStep::new("edit.paste", json!({"keepPosition": true}))], ..Default::default() };
+    assert!(export("Audit6", &[&kept], &[], false).is_err());
+    let (_, skipped) = export("Audit6", &[&kept], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "edit.paste".into() }]);
+    for params in [json!({}), json!({"keepPosition": false})] {
+        let plain = Action { name: "Plain".into(), steps: vec![ActionStep::new("edit.paste", params)], ..Default::default() };
+        let (bytes, skipped) = export("Audit6", &[&plain], &[], false).unwrap();
+        assert!(skipped.is_empty());
+        let imported = import(&bytes).unwrap();
+        assert_eq!(imported.actions[0].steps, vec![ActionStep::new("edit.paste", json!({}))]);
     }
 }
 
@@ -5975,8 +6002,9 @@ fn video_other_and_matting_steps_load_play_and_save_back() {
     // Missing keys are Photoshop's defaults.
     let Mapped::Steps(steps) = other_step("Dntr", desc("null")) else { panic!("kept") };
     assert_eq!(steps[0].1, json!({"eliminate": "oddFields", "createBy": "interpolation"}));
+    // HSB/HSL without settings changes no pixel (#30245): see `hsb_hsl_empty_step_tests`.
     let Mapped::Steps(steps) = other_step("HsbP", desc("null")) else { panic!("kept") };
-    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "hsb"}));
+    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "rgb"}));
 }
 
 /// A step the commands cannot play keeps the Photoshop step: a Custom matrix that is not 5 × 5,
@@ -7348,6 +7376,21 @@ fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
     }
 }
 
+/// #30609: the Photoshop event targets the active layer. A Blending Options step for one smart filter loads back with no
+/// new param (the stored library keeps its format) and plays for the active layer with several layers selected; one
+/// that opts out of the active layer is not written as that event.
+#[test]
+fn smart_filter_blending_options_keep_their_selection_policy_across_save_and_load() {
+    let id = "layer.smartFilter.blendingOptions";
+    for p in [json!({"index": 1, "opacity": 0.5}), json!({"index": 1, "opacity": 0.5, "activeLayer": true})] {
+        let item = export_item(id, &p, "S").unwrap();
+        let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(&item.descriptor.unwrap()) else { panic!("{p}: not a step") };
+        assert_eq!(steps, vec![(id.to_string(), json!({"index": 1, "opacity": 0.5}))], "{p}");
+        assert_eq!(crate::actions_cmds::playback_params(&crate::session(), id, &steps[0].1).unwrap()["activeLayer"], true, "{p}");
+    }
+    assert!(export_item(id, &json!({"index": 1, "opacity": 0.5, "activeLayer": false}), "S").is_none());
+}
+
 /// #23998: a Blend If range whose black pair runs past its white pair (`[100, 200, 50, 150]`) is
 /// valid, so an ATN Blnd carrying it imports, plays and saves back unchanged.
 #[test]
@@ -7705,4 +7748,13 @@ fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {
     let (_, overridden) = group_round_trip(id, &p).unwrap();
     assert_eq!(overridden["hue"], 200.0);
     assert_eq!(overridden["saturation"], 0.0);
+}
+
+/// An ATN step can't say "the whole layer", so such a step is left out instead of replaying as a refused one (#29608).
+#[test]
+fn a_whole_layer_cut_or_clear_is_not_written() {
+    for command in ["edit.cut", "edit.clear"] {
+        assert!(export_item(command, &json!({}), "S").is_some(), "{command}");
+        assert!(export_item(command, &json!({"wholeLayer": true}), "S").is_none(), "{command}");
+    }
 }

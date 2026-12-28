@@ -194,7 +194,7 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     app.dialog_dropper_tool = Some(DropperTool::Replaced(crate::tool_memory::selected(app)));
     app.ui.spring = None;
     app.stylus.tool_before_eraser = None;
-    app.ui.tool = Tool::Eyedropper;
+    crate::tool_memory::set_tool_and_sync_stroke(app, Tool::Eyedropper);
     crate::tool_memory::ended_by_tool(app);
 }
 
@@ -235,7 +235,7 @@ pub(crate) fn disarm_dropper(app: &mut PhotocraftApp) {
     app.dialog_dropper = None;
     let Some(DropperTool::Replaced(tool)) = app.dialog_dropper_tool.take() else { return };
     if app.ui.tool == Tool::Eyedropper {
-        app.ui.tool = tool;
+        crate::tool_memory::set_tool_and_sync_stroke(app, tool);
         crate::tool_memory::ended_by_tool(app);
         return;
     }

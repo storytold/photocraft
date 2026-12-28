@@ -29,7 +29,9 @@ pub use moves::{
     MoveAim, affected_mockups, background_moves, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_inks, moves_mask_alone,
     preview_move, set_position, split_move, translate, wrapped_delta,
 };
-pub(crate) use moves::{mockup_dependency_order, move_layer_fitting, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks};
+pub(crate) use moves::{
+    mockup_dependency_order, move_layer_fitting, translate_step_name, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks,
+};
 pub use selection::targets;
 pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
@@ -84,6 +86,17 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
         }
     }
 }
+/// The precondition of an align with an explicit `to: "canvas"` (#10337): a document and a selected layer, which may be
+/// alone. A selected layer with Lock Position or Lock All still refuses it, as the command does when it runs: the
+/// menu rule's exception for one layer does not reach the locks, and a pixel selection lifts them as it does there.
+pub(crate) fn can_align_to_canvas(s: &Session) -> std::result::Result<(), String> {
+    let d = doc_state(s)?;
+    let sel = d.selected_layers();
+    if sel.is_empty() {
+        return Err("no layer selected".into());
+    }
+    position_locked(&d.doc, sel, true).map_or(Ok(()), Err)
+}
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
     let sel = d.selected_layers();
@@ -96,7 +109,9 @@ fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     if sel.len() + partners.len() < 3 {
         return Err("select three or more layers to distribute".into());
     }
-    position_locked(&d.doc, &align::linked_taking_part(&d.doc, sel, joining.as_deref()), false).map_or(Ok(()), Err)
+    // A layer with Lock Position that takes part greys the entries, as for Align (#30481). Lock All is refused by the
+    // command only: its menu state was not measured.
+    position_locked(&d.doc, &align::distribute_items(&d.doc, sel, partners), false).map_or(Ok(()), Err)
 }
 fn can_link(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
@@ -202,7 +217,7 @@ pub fn specs() -> Vec<CommandSpec> {
             structure::can_group_from_layers,
             structure::group_from_layers
         ),
-        spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", two_plus, |s, _| reverse(s)),
+        spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", structure::can_reverse, |s, _| reverse(s)),
         spec!(
             "layer.lockLayers",
             "Lock Layers…",
@@ -273,6 +288,9 @@ mod move_nest_locked_target_tests;
 mod move_board_position_lock_tests;
 
 #[cfg(test)]
+mod translate_step_name_tests;
+
+#[cfg(test)]
 mod move_board_takes_layers_tests;
 
 #[cfg(test)]
@@ -280,3 +298,6 @@ mod align_one_layer_enabled_tests;
 
 #[cfg(test)]
 mod distribute_background_enabled_tests;
+
+#[cfg(test)]
+mod reverse_parents_tests;

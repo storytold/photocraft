@@ -700,8 +700,8 @@ fn escape_resets_rotation_and_keeps_the_selection_for_paint_tools() {
 #[test]
 fn escape_deselects_when_nothing_else_needs_cancelling() {
     let mut h = harness();
-    // The Move tool's and the marquees' idle Esc keeps the selection (#28387, #33060).
-    h.state_mut().ui.tool = crate::state::Tool::Lasso;
+    // The idle Esc of the Move tool, the marquees and the Lasso keeps the selection (#28387, #33060, #34073).
+    h.state_mut().ui.tool = crate::state::Tool::Eyedropper;
     h.state_mut().run("select.all", json!({})).unwrap();
     h.run_steps(1);
     assert!(h.state().session.active().unwrap().doc.selection.is_some());
@@ -846,7 +846,9 @@ fn marquee_drag_after_hiding_extras_shows_only_the_selection() {
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(3);
     assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the pointer drag created a selection");
-    let ants = |h: &Harness<'static, Box<PhotocraftApp>>| crate::canvas::document_display::ants_shown(h.state(), 0, None).is_some();
+    let ants = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        crate::canvas::document_display::ants_shown(h.state(), crate::canvas::document_display::CanvasHost::main(0)).is_some()
+    };
     assert!(ants(&h), "a new marquee must become visible after hiding Extras (#5597)");
     assert!(!h.state().ui.view.extras, "Extras stays off (#21684)");
     for on in [true, false] {
