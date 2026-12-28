@@ -1731,8 +1731,9 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // The relative form scales and turns about the box Free Transform opens, as a
             // recorded Photoshop Transform plays: with a selection that is the selection's own
-            // bounds, also where the layer fills less of it (#17071).
-            let b = match (quad_param(p).is_some() || p.get("matrix").is_some_and(|m| !m.is_null()), lone) {
+            // bounds, also where the layer fills less of it (#17071). Whole layers (`withBackground`) drop the
+            // selection, so they keep their whole bounds.
+            let b = match (quad_param(p).is_some() || p.get("matrix").is_some_and(|m| !m.is_null()) || whole, lone) {
                 (true, _) => b,
                 (false, Some(surf)) => target_frame(&st.doc, surf),
                 (false, None) => transform_frame_of(&st.doc, &ids),
