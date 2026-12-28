@@ -112,3 +112,57 @@ fn a_black_matte_entry_does_not_turn_clear_pixels_opaque() {
     assert_eq!(alpha(&s, 0, 0), 0.0, "the margin stays clear");
     assert_eq!(alpha(&s, 1, 1), 1.0);
 }
+
+/// With the recorded indices gone (a change other than Color Table's), the black entry can no longer tell the
+/// pixels that were clear before from ones Color Table cleared: they stay clear.
+#[test]
+fn a_black_matte_entry_keeps_clear_pixels_clear_once_the_indices_are_unknown() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 7, "height": 7, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let data = photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]);
+        surf.write_region(photocraft_geom::Rect::from_xywh(1, 1, 1, 1), &data);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "web", "forced": "none", "dither": "none", "transparency": true, "matte": "black"})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let data = photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]);
+        surf.write_region(photocraft_geom::Rect::from_xywh(5, 5, 1, 1), &data);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.colorTable", json!({"transparent": null})).unwrap();
+    let alpha = |s: &Session, x, y| s.active().unwrap().doc.layers[0].surface().unwrap().rgba(x, y)[3];
+    assert_eq!(alpha(&s, 3, 3), 0.0, "a clear pixel stays clear");
+    assert_eq!(alpha(&s, 1, 1), 1.0);
+    assert_eq!(alpha(&s, 5, 5), 1.0);
+}
+
+/// A pixel Color Table cleared itself comes back when the transparent entry is moved off its colour.
+#[test]
+fn pixels_color_table_cleared_come_back_when_the_entry_is_removed() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 7, "height": 7, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let data = photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]);
+        surf.write_region(photocraft_geom::Rect::from_xywh(1, 1, 1, 1), &data);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "web", "forced": "none", "dither": "none", "transparency": true, "matte": "black"})).unwrap();
+    let alpha = |s: &Session, x, y| s.active().unwrap().doc.layers[0].surface().unwrap().rgba(x, y)[3];
+    let red = s.active().unwrap().doc.color_table.as_ref().unwrap().nearest_paint([1.0, 0.0, 0.0]);
+    s.execute("image.mode.colorTable", json!({"transparent": red})).unwrap();
+    assert_eq!(alpha(&s, 1, 1), 0.0, "Color Table cleared the red pixel");
+    assert_eq!(alpha(&s, 3, 3), 0.0);
+    s.execute("image.mode.colorTable", json!({"transparent": null})).unwrap();
+    assert_eq!(alpha(&s, 1, 1), 1.0, "it comes back");
+    assert_eq!(alpha(&s, 3, 3), 0.0, "a pixel that was clear before stays clear");
+}

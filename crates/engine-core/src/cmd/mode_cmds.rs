@@ -772,6 +772,11 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
                     if indices.get(k).is_some_and(|&known| usize::from(known) != i) {
                         continue;
                     }
+                    // Without a recorded index a black entry cannot tell a pixel Color Table cleared
+                    // from one that was clear before (stored as black): leave it clear.
+                    if indices.get(k).is_none() && rgb == [0.0; 3] {
+                        continue;
+                    }
                     i
                 } else {
                     // A known index past the table stays: its pixel shows black until the table
