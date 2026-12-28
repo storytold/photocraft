@@ -172,7 +172,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
         return None;
     }
     // Both tools repeat source reads in Pattern Preview; this also refreshes a stationary hover.
-    let wrap = app.ui.view.pattern_preview;
+    let wrap = crate::view_cmds::pattern_preview_on(app);
     let ignore_adjustments = tool == Tool::Healing && app.ui.tool_options.healing_ignore_adjustments;
     let st = app.session.active()?;
     let target = paint_target(app);
