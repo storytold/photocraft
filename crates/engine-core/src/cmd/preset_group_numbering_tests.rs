@@ -130,6 +130,16 @@ fn distinct_names_in_one_file_number_a_library_clash_from_2() {
     assert_eq!(names(&r), ["Brand 2", "Paper"]);
 }
 
+/// Review of #33772: a file's own "Brand 2" keeps its name when its "Brand" clashes with the
+/// library; that one takes the next number free in both.
+#[test]
+fn a_files_own_numbered_group_keeps_its_name() {
+    let mut s = crate::session();
+    s.execute("swatches.newGroup", json!({"name": "Brand"})).unwrap();
+    let r = s.execute("swatches.import", json!({"data": ase(&["Brand", "Brand 2"])})).unwrap();
+    assert_eq!(names(&r), ["Brand 3", "Brand 2"]);
+}
+
 /// The numbered name stays within the name limit, so `swatches.renameGroup` and
 /// `swatches.deleteGroup` can address it.
 #[test]

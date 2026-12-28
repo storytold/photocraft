@@ -551,6 +551,9 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         let mut seen = std::collections::HashSet::new();
         groups.iter().all(|g| seen.insert(clip(&g.name)))
     };
+    // Such a file's own names are skipped too, so a later group of it ("e 2") keeps its name.
+    let file_names: std::collections::HashSet<String> =
+        if distinct_in_file { groups.iter().map(|g| clip(&g.name)).collect() } else { std::collections::HashSet::new() };
     let mut group_next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut group_taken: std::collections::HashSet<String> = lib.iter().map(|g| g.name.clone()).collect();
     for mut g in groups {
@@ -564,7 +567,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
                 let room = MAX_NAME.saturating_sub(suffix.len());
                 format!("{}{suffix}", g.name.chars().take(room).collect::<String>())
             };
-            let (i, n) = (from..).map(|i| (i, numbered(i))).find(|(_, n)| !group_taken.contains(n)).unwrap_or((from, g.name.clone()));
+            let (i, n) =
+                (from..).map(|i| (i, numbered(i))).find(|(_, n)| !group_taken.contains(n) && !file_names.contains(n)).unwrap_or((from, g.name.clone()));
             group_next.insert(g.name.clone(), i + 1);
             g.name = n;
         }
