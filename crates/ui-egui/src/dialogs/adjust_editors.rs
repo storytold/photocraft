@@ -514,15 +514,13 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             lifted(out.events.map(|value| reset_legacy_toggle(value, legacy, reset)), |value| AdjustValue::BrightnessContrast { value })
         }
         ("levels", AdjustValue::Levels { levels }) => {
-            let in_dialog = context.is_dialog();
             let panel = LevelsPanel::new("Levels", Bind::bound(&mut *levels), setup.channels.clone())
                 .histograms(&setup.histograms)
                 .channel(Bind::bound(&mut *cx.channel))
-                // Options… stands after Auto in the dialog (#25743); a Levels layer has it in the Properties menu.
-                .auto_options(in_dialog)
                 .context(context);
-            // The dialog has Auto and the point pickers in its button column (#25727, `adjust_dialog::levels_column`),
-            // and the levels in a group box; Properties keeps them in the panel.
+            // The dialog has Auto, Options… (#25743) and the point pickers in its button column (#25727,
+            // `adjust_dialog::levels_column`), and the levels in a group box; Properties keeps the pickers in the panel
+            // and has no Options… (a Levels layer has it in the Properties menu).
             let mut panel = if context.is_dialog() { panel.footer_auto(cx.pressed == Some(0)).framed() } else { panel.pickers(Bind::bound(&mut *cx.picker)) };
             if let Some(canvas) = cx.canvas {
                 panel = panel.canvas(canvas);
@@ -534,7 +532,9 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 panel = panel.picker_enabled(craft::imaging::ui::adjust::TonePicker::Gray, false);
             }
             let out = panel.show(ui);
-            let options = out.auto_options;
+            // Options… is the column's second footer button, read like Auto (the first); Properties shows none.
+            let in_dialog = context.is_dialog();
+            let options = in_dialog && cx.pressed == Some(1);
             // The panel reports `Some` only while Alt-dragging an input end and `None` as
             // soon as that gesture ends. Keep the previous report in shared setup state:
             // setup is cloned for each pass, and a per-clone Cell loses the release edge.

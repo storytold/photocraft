@@ -918,8 +918,9 @@ fn shared_editor(
     }
 }
 
-/// The Levels dialog's button column (#25727, measured): OK, Cancel, Auto, the three point pickers in one row, then
-/// Preview. Auto is the first footer button, whose press the Levels editor reads as `AdjustDialogCx::pressed == Some(0)`.
+/// The Levels dialog's button column (#25727, measured): OK, Cancel, Auto, Options… (#25743), the three point pickers in
+/// one row, then Preview. Auto is the first footer button, whose press the Levels editor reads as
+/// `AdjustDialogCx::pressed == Some(0)`, and Options… the second (`Some(1)`).
 /// The pickers follow the setup of the pass, as the editor does, so a retarget or a mode change reaches them too.
 fn levels_column(dialog: FrameworkDialog<DialogValue, AdjustAsk>, setup: Arc<Mutex<EditorSetup>>) -> FrameworkDialog<DialogValue, AdjustAsk> {
     let pickers = setup.clone();
@@ -931,6 +932,8 @@ fn levels_column(dialog: FrameworkDialog<DialogValue, AdjustAsk>, setup: Arc<Mut
             // The panel clamps the stored channel to the ones it lists; Auto follows the channel it shows.
             LevelsPanel::auto_button(ui, &histograms, channel.min(histograms.len().saturating_sub(1)))
         })
+        // Options… follows Auto (#25743): its press is the second footer button's, `AdjustDialogCx::pressed == Some(1)`.
+        .footer_button(|ui, _, _| LevelsPanel::auto_options_button(ui))
         .side_controls(move |ui, cx| {
             let Ok(setup) = pickers.lock().map(|setup| (setup.stale, setup.pickers_unavailable, setup.gray_picker_unavailable, setup.channels.is_gray()))
             else {
