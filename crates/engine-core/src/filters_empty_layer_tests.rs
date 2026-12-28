@@ -26,6 +26,7 @@ const FILTERS: [&str; 19] = [
     "filter.pixelate.pointillize",
     "filter.render.differenceClouds",
     "filter.render.lensFlare",
+    "filter.sharpen.smartSharpen",
     "filter.sharpen.unsharpMask",
     "filter.stylize.tiles",
     "filter.stylize.wind",
