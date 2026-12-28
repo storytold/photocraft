@@ -11,7 +11,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use photocraft_doc::{Document, LayerId};
@@ -153,6 +153,9 @@ pub struct History {
     current_id: u64,
     /// The id the next state gets: never reused, so a discarded state's id names no other.
     next_id: u64,
+    /// The state each recorded step was made from, by the id of the state the step made. Kept for states that have
+    /// left the list too, so [`History::is_made_from`] still follows the line of steps through them.
+    parents: HashMap<u64, u64>,
     /// The History Brush's source state, set in the History panel (`None`: the default).
     brush_source: Option<u64>,
     /// A snapshot-backed alias of a folded row. Clear History moves this with its row source;
@@ -324,6 +327,7 @@ impl History {
             cleared: None,
             current_id: 0,
             next_id: 1,
+            parents: HashMap::new(),
             brush_source: None,
             brush_source_snapshot: None,
             kept_source: None,
@@ -400,6 +404,7 @@ impl History {
         let prev_visibility = std::mem::take(&mut self.current_visibility);
         let prev_id = std::mem::replace(&mut self.current_id, self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
+        self.parents.insert(self.current_id, prev_id);
         self.undo.push_back(HistoryState {
             label: prev_label,
             doc: before.clone(),
@@ -938,6 +943,26 @@ impl History {
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()));
         let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|held| &held.state));
         self.row_ids().chain(cleared.chain(evicted).chain(self.held_undone.iter()).map(|state| state.id))
+    }
+
+    /// Whether the current document is that of the state with id `id` or was made from it by the steps recorded since,
+    /// whichever rows have been deleted, left the list or come after the current state in it: in non-linear history a
+    /// step made after an Undo is listed behind the states Undo took back, though it was made from the state before them.
+    /// `None` when the line of steps back from the current state ends anywhere but at the first state, as for a state
+    /// put in from elsewhere: then it is not known.
+    pub fn is_made_from(&self, id: u64) -> Option<bool> {
+        let mut at = self.current_id;
+        // A line is never longer than the steps recorded; the bound only keeps a wrapped id from looping.
+        for _ in 0..=self.parents.len() {
+            if at == id {
+                return Some(true);
+            }
+            match self.parents.get(&at) {
+                Some(parent) => at = *parent,
+                None => return (at == 0).then_some(false),
+            }
+        }
+        None
     }
 
     /// The History panel row of the state with id `id`, if it is still held.
@@ -1516,6 +1541,8 @@ impl History {
         }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
+        // It shows the current document, so it counts as made from the current state.
+        self.parents.insert(id, self.current_id);
         // The state keeps what the step left on the current one, which now stands for no step of its own.
         self.undo.push_back(HistoryState {
             label,

@@ -59,11 +59,13 @@ pub struct Cleared {
 }
 
 /// Whether the step `cleared` of the active document is undone: the state before it is still in the history, and the
-/// state it made is a later one or gone.
+/// current document was not made from the state the step made. That is the history's account of the steps taken, not
+/// the order of its rows, which in non-linear history lists a step made after an Undo behind the states Undo took back,
+/// and keeps a row deleted in the History panel from reading as an Undo. When the history can't say, the guide is not
+/// selected.
 fn undone(app: &PhotocraftApp, cleared: Cleared) -> bool {
     app.session.active().is_some_and(|st| {
-        let row = |id| st.history.row_of(id);
-        st.doc.id.0 == cleared.document && row(cleared.before).is_some() && row(cleared.after).is_none_or(|after| after > st.history.past_len())
+        st.doc.id.0 == cleared.document && st.history.row_of(cleared.before).is_some() && st.history.is_made_from(cleared.after) == Some(false)
     })
 }
 

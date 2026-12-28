@@ -317,6 +317,33 @@ fn non_linear_history_keeps_later_states_and_appends_the_new_step() {
     assert_eq!(h.entries(), ["Open", "A", "D"]);
 }
 
+/// The current state is made from the states its steps were taken from, whatever the list order, and the deletion of rows.
+#[test]
+fn is_made_from_follows_the_steps_taken_not_the_order_of_the_list() {
+    for non_linear in [true, false] {
+        let (mut h, mut cur) = stepped_back(non_linear);
+        // The rows are Open, A (current), B, C.
+        let [open, a, b, c] = [0, 1, 2, 3].map(|row| h.row_id(row).unwrap());
+        assert_eq!(h.is_made_from(a), Some(true), "the current state itself");
+        assert_eq!(h.is_made_from(b), Some(false), "a state Undo took back");
+        edit(&mut h, &mut cur, "D", |d| d.name = "d".into());
+        assert_eq!(h.is_made_from(a), Some(true));
+        // D was made from A: listed behind B and C (non-linear) or after discarding them, it is made from neither.
+        assert_eq!((h.is_made_from(b), h.is_made_from(c)), (Some(false), Some(false)));
+        assert_eq!(h.is_made_from(open), Some(true), "the first state");
+    }
+    // A row deleted from the list still counts for the steps made from it.
+    let (mut h, mut cur) = stepped_back(true);
+    cur = h.redo(cur).unwrap().0;
+    let b = h.current_id();
+    edit(&mut h, &mut cur, "E", |d| d.name = "e".into());
+    let row = h.row_of(b).unwrap();
+    assert!(h.remove(row));
+    assert!(h.row_of(b).is_none());
+    assert_eq!(h.is_made_from(b), Some(true));
+    assert_eq!(h.is_made_from(u64::MAX), Some(false), "a state that never was");
+}
+
 #[test]
 fn non_linear_steps_respect_the_state_limit_and_the_tile_counter() {
     let mut h = History::new(3);
