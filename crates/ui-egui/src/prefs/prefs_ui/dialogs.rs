@@ -8,13 +8,14 @@
 
 use std::sync::Arc;
 
+use craft::behavior::IconId;
 use craft::host::Host;
 use craft::i18n::matcher::Matcher;
 use craft::i18n::{Collator, Folder, Lang};
 use craft::theme::variant::Tone;
 use craft::theme::{Rgba, Srgba};
 use craft::ui::contract::Bind;
-use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, PromptChoice, StackDialog, StandardPrompt, dialog_id};
 use craft::ui::patterns::preferences::{
     Closed, PageArrangement, PageInfo, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow,
     RowKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage, Suggestion, results,
@@ -22,7 +23,7 @@ use craft::ui::patterns::preferences::{
 use craft::ui::runtime::env::{Label, Word, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::{AppearanceMode, GuidesGridAndSlices, Interface, SECTIONS, TransparencyAndGamut, Workspace};
+use photocraft_engine::prefs::{AppearanceMode, GuidesGridAndSlices, HighlightColor, Interface, SECTIONS, TransparencyAndGamut, Workspace};
 use serde_json::{Value, json};
 
 use super::custom_rows::{COLUMN_WIDTH, PRINT_RESOLUTION, PrefsCustom, RangeNotice};
@@ -186,9 +187,21 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
         // Photoshop has no dialog: the menu opens the scale box (with params: the engine).
         crate::cas_transform::COMMAND => Some(crate::cas_transform::begin(app, ctx)),
         "edit.presets.presetManager" => Some(Ok(json!({"dialog": super::presets::open_manager(app).value().to_string()}))),
+        "edit.presets.migratePresets" => dialog(open_nothing_to_migrate(app)),
         "edit.presets.exportImportPresets" => Some(Ok(json!({"dialog": super::presets::open_io(app).value().to_string()}))),
         _ => None,
     }
+}
+
+/// Migrate Presets without a file: installed versions share one settings folder, so an upgrade leaves nothing to bring
+/// over, and an information box says so (#30854); no other folder is searched. No `PROMPTS` row takes
+/// its answer: OK and Escape only close it.
+fn open_nothing_to_migrate(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    let prompt = StandardPrompt::custom(tl!("There are no presets to migrate from an earlier version."))
+        .title(tl!("PhotoCraft"))
+        .icon(IconId::new("info"))
+        .button(PromptChoice::Proceed, tl!("OK"));
+    crate::dialogs::alerts::open_prompt(app, prompt).map_err(|_| tl!("Another question is open.").to_owned())
 }
 
 // ------------------------------------------------------------------ the window
@@ -202,6 +215,8 @@ pub(crate) struct PrefsAnswer(Vec<Edits>, Option<RangeNotice>);
 
 /// The open Preferences window, a dialog on the framework's host under the key `preferences`.
 pub(crate) struct PrefsDialog {
+    // Reopening Preferences reuses its dialog ID. An outstanding picker belongs to this instance only.
+    instance: Arc<()>,
     /// The saved values, the draft and the rows' rules. Taken out while a pass runs, because the custom rows attach to
     /// it by value.
     doc: Option<Doc>,
@@ -372,6 +387,9 @@ impl StackDialog for PrefsDialog {
         if let Some(general) = values.get_mut("general").and_then(Value::as_object_mut) {
             general.remove("resetWarningDialogs");
         }
+        if let Some(workspace) = values.get_mut("workspace").and_then(Value::as_object_mut) {
+            workspace.remove("restoreDefaultWorkspaces");
+        }
         // The Notifications page's two lines have no setting behind them (#17388); keep them out of what
         // a control client reads and might write back.
         if let Some(notifications) = values.get_mut("notifications").and_then(Value::as_object_mut) {
@@ -390,6 +408,9 @@ impl StackDialog for PrefsDialog {
                 }
                 if let Some(general) = value.get_mut("general").and_then(Value::as_object_mut) {
                     general.insert("resetWarningDialogs".into(), json!(false));
+                }
+                if let Some(workspace) = value.get_mut("workspace").and_then(Value::as_object_mut) {
+                    workspace.insert("restoreDefaultWorkspaces".into(), json!(false));
                 }
                 self.doc.as_mut().ok_or("Preferences is not open")?.draft_mut().replace(&value).map_err(|e| format!("`values` is not valid: {e}"))?;
                 ctx.request_repaint();
@@ -448,12 +469,13 @@ pub(crate) fn transparency_grid_preview(app: &PhotocraftApp) -> Option<Transpare
     app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("transparencyAndGamut")
 }
 
-/// The appearance mode and themes picked in the open Preferences window and not saved yet; `None` for one not edited.
+/// The appearance mode, themes and Highlight Color picked in the open Preferences window and not saved yet; `None` for one not edited.
 #[derive(PartialEq)]
 pub(super) struct ThemePreview {
     mode: Option<AppearanceMode>,
     light: Option<String>,
     dark: Option<String>,
+    highlight: Option<HighlightColor>,
 }
 
 impl ThemePreview {
@@ -470,6 +492,9 @@ impl ThemePreview {
         if let Some(dark) = self.dark {
             shown.dark_theme = dark;
         }
+        if let Some(highlight) = self.highlight {
+            shown.highlight_color = highlight;
+        }
         shown
     }
 }
@@ -483,14 +508,20 @@ pub(super) fn theme_preview(app: &PhotocraftApp) -> Option<ThemePreview> {
         mode: picks.mode.filter(|mode| *mode != saved.appearance_mode),
         light: picks.light.filter(|light| *light != saved.light_theme),
         dark: picks.dark.filter(|dark| *dark != saved.dark_theme),
+        highlight: picks.highlight.filter(|highlight| *highlight != saved.highlight_color),
     })
 }
 
-/// The draft's appearance mode and themes. Read key by key, so a draft value another row holds and the settings can't
+/// The draft's appearance mode, themes and Highlight Color. Read key by key, so a draft value another row holds and the settings can't
 /// take does not stop the preview. A control client may set a name from before theme ids, which saving reads as its id.
 fn theme_picks(draft: &SettingsDraft) -> ThemePreview {
     let theme = |key: &str| draft.get::<String>(key).map(|name| photocraft_engine::prefs::theme_ids::id_of(&name));
-    ThemePreview { mode: draft.get("interface.appearanceMode"), light: theme("interface.lightTheme"), dark: theme("interface.darkTheme") }
+    ThemePreview {
+        mode: draft.get("interface.appearanceMode"),
+        light: theme("interface.lightTheme"),
+        dark: theme("interface.darkTheme"),
+        highlight: draft.get("interface.highlightColor"),
+    }
 }
 
 /// The grid, slice, transparency and Large Tabs values a memoized document area shows while Preferences is open.
@@ -524,8 +555,10 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         return;
     }
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
+    super::fields::raw_opening_defaults::forget_controls(app.ctx());
     super::custom_rows::forget_scratch_disk_selection(app.ctx());
     super::custom_rows::forget_advanced_gpu(app.ctx());
+    super::custom_rows::forget_memory_amount(app.ctx());
     // A save dialog a closed window left out is not this window's to answer: its answer would land on a draft that
     // never asked for the file.
     super::custom_rows::drop_stray_log_file_pick(app.ctx(), app.framework.host().files(), false);
@@ -549,6 +582,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
     let dialog = PrefsDialog {
+        instance: Arc::new(()),
         doc: Some(doc),
         state,
         shown_page: None,
@@ -598,8 +632,8 @@ pub(crate) fn preference_pages(lang: craft::i18n::Lang) -> Vec<PageInfo> {
             StandardPage::Cursors => {
                 page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()).settings(super::custom_rows::cursors_settings())
             }
-            // History Log is one group the app draws, in place of its generated rows (#25940).
-            StandardPage::HistoryLog => page.info().search_words(super::custom_rows::HISTORY_LOG_SEARCH_WORDS.iter().copied()),
+            // History Log is one group the app draws, in place of its generated rows (#25940); its title names Content Credentials too (#16838).
+            StandardPage::HistoryLog => page_info(page).search_words(super::custom_rows::HISTORY_LOG_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
         })
         .collect();
@@ -714,6 +748,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(request) = picked {
         crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
     }
+    if super::fields::raw_opening_defaults::take_import_request(ctx) && window_open(app) {
+        import_raw_develop_preset(app);
+    }
     // The messages below show over the window while it is open; one that closed in this pass leaves them to the main window.
     let window = app.framework.dialogs.get::<PrefsDialog>().map(StackDialog::id);
     if let Some(notice) = range_alert {
@@ -736,11 +773,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_preferences_on_quit_id())).unwrap_or(false) {
         crate::dialogs::alerts::ask_reset_preferences_on_quit(app, window);
     }
+    if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::restore_default_workspaces_id())).unwrap_or(false) {
+        crate::workspace_ui::restore_defaults_clicked(app, ctx, window);
+    }
     if let Some((key, color)) = crate::color_picker_ui::answer_for_window(app, PickWindow::Preferences)
         && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
         && let Some(doc) = dialog.doc.as_mut()
     {
-        use super::custom_rows::{CANVAS_COLOR, CANVAS_CUSTOM, grid_color_picked, grid_pair_for};
+        use super::custom_rows::{grid_color_picked, grid_pair_for, screen_mode_canvas};
 
         let next = match grid_pair_for(doc.draft(), &key) {
             Some(shown) => {
@@ -752,9 +792,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 // Custom colour rows use the same `#rrggbb` text as the window's own colour rows.
                 let [r, g, b, _] = Rgba::from(color).0;
                 doc.draft_mut().set(&key, &Rgba::rgb(r, g, b).to_hex());
-                // Select Custom Color… (#25946): the picked colour is the one Custom applies, and Custom is chosen.
-                if key == CANVAS_CUSTOM {
-                    doc.draft_mut().set(CANVAS_COLOR, &"custom");
+                // Select Custom Color… (#25946): the picked colour is the one Custom applies, and that row chooses Custom.
+                if let Some(slot) = screen_mode_canvas::slot_of_custom(&key) {
+                    doc.draft_mut().set(slot.color_key(), &"custom");
                 }
                 None
             }
@@ -778,6 +818,42 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // next frame starts (#25942).
     if confirmed {
         super::appearance::sync_appearance(app, ctx);
+    }
+}
+
+fn import_raw_develop_preset(app: &mut PhotocraftApp) {
+    use super::fields::raw_opening_defaults::{PRESETS, parse_preset, upsert_preset};
+    use craft::host::{PickRequest, Picked};
+    let Some(owner) = app.framework.dialogs.get::<PrefsDialog>().map(|dialog| Arc::clone(&dialog.instance)) else { return };
+    let request = PickRequest::open("raw-develop-preset").filter(tl!("RAW Develop Settings").to_string(), &["xmp"]);
+    let result = app.ask_file(request, move |app, picked| {
+        let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>().filter(|dialog| Arc::ptr_eq(&dialog.instance, &owner)) else {
+            return Ok(Value::Null);
+        };
+        let (path, bytes) = match picked {
+            Picked::Paths(paths) => {
+                let path = paths.first().ok_or(crate::file_dialog::CANCELLED)?;
+                let bytes =
+                    photocraft_format::read_file_limited(path, photocraft_io::camera_raw_xmp::MAX_XMP_BYTES as u64).map_err(|error| error.to_string())?;
+                (path.to_string_lossy().into_owned(), bytes)
+            }
+            Picked::Contents(contents) => contents.into_iter().next().ok_or(crate::file_dialog::CANCELLED)?,
+            _ => return Err(crate::file_dialog::CANCELLED.into()),
+        };
+        let preset = parse_preset(&path, &bytes)?;
+        if let Some(doc) = dialog.doc.as_mut() {
+            let draft = doc.draft_mut();
+            let mut presets = draft.get(PRESETS).unwrap_or_default();
+            upsert_preset(&mut presets, preset);
+            draft.set(PRESETS, &presets);
+            app.ctx().request_repaint();
+        }
+        Ok(json!({}))
+    });
+    if let Err(error) = result
+        && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
+    {
+        dialog.state.error = Some(error);
     }
 }
 
@@ -902,6 +978,30 @@ mod find_replace_empty_tests {
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
 
+/// The framework's page, under the title PhotoCraft gives it: History Log is History & Content Credentials, as the
+/// page also holds the Content Credentials settings (#16838). Translated under the same `settingsPage.<id>` key.
+fn page_info(page: StandardPage) -> PageInfo {
+    let mut info = page.info();
+    if info.id == "historyLog" {
+        info.title = "History & Content Credentials".into();
+    }
+    info
+}
+
+#[cfg(test)]
+mod page_title_tests {
+    use super::{StandardPage, page_info};
+
+    #[test]
+    fn the_history_log_page_reads_history_and_content_credentials() {
+        let info = page_info(StandardPage::HistoryLog);
+        assert_eq!((info.id.as_str(), info.title.as_str()), ("historyLog", "History & Content Credentials"));
+        // The other pages keep the framework's titles.
+        for page in StandardPage::ALL.into_iter().filter(|p| *p != StandardPage::HistoryLog) {
+            assert_eq!(page_info(page), page.info());
+        }
+    }
+}
 #[cfg(test)]
 #[path = "transparency_live_preview_tests.rs"]
 mod transparency_live_preview_tests;
@@ -909,6 +1009,10 @@ mod transparency_live_preview_tests;
 #[cfg(test)]
 #[path = "theme_live_preview_tests.rs"]
 mod theme_live_preview_tests;
+
+#[cfg(test)]
+#[path = "highlight_color_tests.rs"]
+mod highlight_color_tests;
 
 /// The params Define Custom Shape runs with: the path targeted in the Paths panel, if any.
 fn custom_shape_params(app: &PhotocraftApp) -> Value {
@@ -1024,4 +1128,25 @@ mod language_preview_tests {
             assert_eq!(doc.draft().get::<bool>("general.autoShowHomeScreen"), Some(false));
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_late_raw_preset_answer_cannot_edit_reopened_preferences() {
+    use craft::host::{Picked, ScriptedFiles};
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files.clone()), ..Default::default() });
+    open_preferences(&mut app, "rawDefaults");
+    import_raw_develop_preset(&mut app);
+    assert!(app.file_dialog_open());
+    crate::dialogs::testing::cancel(&mut app, dialog_id("photocraft.preferences")).unwrap();
+    open_preferences(&mut app, "rawDefaults");
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    settings.exposure = 0.75;
+    let xmp = photocraft_io::camera_raw_xmp::save(&settings);
+    files.answer(Picked::Contents(vec![("late.xmp".into(), xmp.into_bytes())])).unwrap();
+    app.poll_file_dialog();
+    let dialog = app.framework.dialogs.get::<PrefsDialog>().unwrap();
+    let draft = dialog.doc.as_ref().unwrap().draft();
+    assert_eq!(draft.get::<Value>(super::fields::raw_opening_defaults::PRESETS), Some(json!([])));
 }

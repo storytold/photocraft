@@ -19,6 +19,8 @@ mod mixer_alt_click_empty_tests;
 
 const CMD: &str = "paint.mixerBrush";
 const MAX_TILES: usize = 256;
+/// The most dabs the live preview renders. Lower in this crate's unit tests, where 250,000 dabs take seconds.
+const MAX_PREVIEW_DABS: usize = if cfg!(test) { 20_000 } else { 250_000 };
 /// The largest tip the live preview renders; larger valid tips render on release.
 const PREVIEW_SIZE: f32 = 1024.0;
 const TILE: i32 = 256;
@@ -29,7 +31,7 @@ const MAX_FOOTPRINT: u64 = 4_194_304;
 /// Whether `dab` is over [`MAX_FOOTPRINT`]. It is measured upright: the box of a turned or soft tip
 /// grows by more than its stretch, and a tip that paints upright must still paint when the pen leans.
 fn over_footprint(ctx: &BrushContext, dab: &Dab) -> bool {
-    let rect = ctx.dab_rect(&Dab { height: 1.0, ..*dab }, false);
+    let rect = ctx.dab_rect(&Dab { height: 1.0, proj_scale: dab.proj_scale.min(1.0), ..*dab }, false);
     u64::from(rect.width()).saturating_mul(u64::from(rect.height())) > MAX_FOOTPRINT
 }
 
@@ -102,8 +104,8 @@ impl Core {
     /// Apply a batch against evolving working pixels and return its damage bounds.
     /// Dab, footprint and tile budgets apply only to live previews; the release replays without them.
     fn apply(&mut self, dabs: &[Dab]) -> Result<Rect> {
-        if self.preview_limits && self.count.saturating_add(dabs.len()) > 250_000 {
-            return Err(bad(CMD, "stroke exceeds 250000 dabs; start another stroke"));
+        if self.preview_limits && self.count.saturating_add(dabs.len()) > MAX_PREVIEW_DABS {
+            return Err(bad(CMD, format!("stroke exceeds {MAX_PREVIEW_DABS} dabs; start another stroke")));
         }
         let mut damage = Rect::EMPTY;
         for dab in dabs {
@@ -200,7 +202,7 @@ impl LiveMixer {
         live.core.generator.finish(&mut dabs, &mut dual);
         let rects = dabs.iter().map(|dab| live.core.ctx.dab_rect(dab, false)).filter(|r| !r.is_empty());
         let tiles: BTreeSet<_> = rects.flat_map(tiles_of).collect();
-        Ok(dabs.iter().any(|dab| dab.height_factor() > 1.0) && tiles.len() > MAX_TILES)
+        Ok(dabs.iter().any(|dab| dab.height_factor() > 1.0 || dab.proj_scale > 1.0) && tiles.len() > MAX_TILES)
     }
 
     /// Validate the params and capture the document and paint load, without rendering a dab.
@@ -500,7 +502,7 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
                     v = -v;
                 }
                 let (mut dx, mut up) = (u * cos + v * sin, u * sin - v * cos);
-                if dab.proj_scale < 0.999 {
+                if !(0.999..=1.0).contains(&dab.proj_scale) {
                     let (sin, cos) = dab.proj_angle.sin_cos();
                     let along = (dx * cos + up * sin) * (dab.proj_scale.max(0.05) - 1.0);
                     dx += along * cos;
