@@ -1,6 +1,7 @@
 //! A failed renderer-aware save must never replace the previous file, and closing a document
 //! must release its renderer caches.
 
+use photocraft_engine::color_cmds::ColorExt;
 use std::fs;
 use std::sync::{Arc, Mutex};
 
@@ -98,8 +99,8 @@ fn closing_a_document_through_a_command_forgets_its_renderer_caches() {
     assert_eq!(forgotten, vec![closed], "a command that closes a document must release its renderer caches");
 }
 
-struct DiagnosingRenderer {
-    diagnostics: Vec<String>,
+pub(crate) struct DiagnosingRenderer {
+    pub(crate) diagnostics: Vec<String>,
 }
 
 impl BandRenderer for DiagnosingRenderer {

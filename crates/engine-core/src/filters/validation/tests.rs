@@ -36,6 +36,33 @@ fn rejected(s: &mut Session, id: &str, key: &str, value: Value) {
 }
 
 #[test]
+fn hue_saturation_accepts_colorize_hues_and_keeps_shift_bounds() {
+    let id = "image.adjustments.hueSaturation";
+    let mut s = session(8);
+    let doc = s.active().unwrap().doc.clone();
+    for (colorize, accepted, rejected) in [(false, [-180.0, 180.0], [-180.01, 189.0]), (true, [0.0, 360.0], [-0.01, 360.01])] {
+        for hue in accepted {
+            s.precheck(id, &json!({"hue":hue,"colorize":colorize})).unwrap();
+        }
+        for hue in rejected {
+            let error = s.execute(id, json!({"hue":hue,"colorize":colorize})).unwrap_err();
+            assert!(matches!(error, EngineError::BadParams { .. }) && error.to_string().contains("`hue`"), "{error}");
+            assert!(Arc::ptr_eq(&s.active().unwrap().doc, &doc));
+        }
+    }
+    rejected(&mut s, id, "hue", json!(189.0));
+    let sample = |s: &Session| {
+        let state = s.active().unwrap();
+        state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().read_region(Rect::new(4, 4, 5, 5))
+    };
+    let before = sample(&s);
+    s.execute(id, json!({"hue":189.0,"saturation":64.0,"lightness":28.0,"colorize":true})).unwrap();
+    let after = sample(&s);
+    assert_ne!(after, before);
+    assert!(after[2] > after[1] && after[1] > after[0], "189 degrees yields a blue-leaning cyan: {after:?}");
+}
+
+#[test]
 fn every_core_filter_rejects_unknown_keys_without_editing() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
@@ -50,24 +77,17 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
     // Each numeric field in the core registry, independently of the validation table.
     let cases = [
         ("blur.gaussianBlur", "radius", 0.1, 1000.0),
-        ("blur.boxBlur", "radius", 1.0, 2000.0),
         ("blur.motionBlur", "angle", -360.0, 360.0),
         ("blur.motionBlur", "distance", 1.0, 2000.0),
         ("blur.radialBlur", "amount", 1.0, 100.0),
         ("blur.radialBlur", "centerX", 0.0, 1.0),
         ("blur.radialBlur", "centerY", 0.0, 1.0),
-        ("blur.surfaceBlur", "radius", 1.0, 100.0),
-        ("blur.surfaceBlur", "threshold", 2.0, 255.0),
         ("sharpen.unsharpMask", "amount", 1.0, 500.0),
         ("sharpen.unsharpMask", "radius", 0.1, 1000.0),
         ("sharpen.unsharpMask", "threshold", 0.0, 255.0),
         ("sharpen.smartSharpen", "amount", 1.0, 500.0),
         ("sharpen.smartSharpen", "radius", 0.1, 64.0),
         ("sharpen.smartSharpen", "reduceNoise", 0.0, 100.0),
-        ("noise.addNoise", "amount", 0.1, 400.0),
-        ("noise.median", "radius", 1.0, 500.0),
-        ("noise.dustAndScratches", "radius", 1.0, 500.0),
-        ("noise.dustAndScratches", "threshold", 0.0, 255.0),
         ("pixelate.mosaic", "cellSize", 2.0, 200.0),
         ("stylize.emboss", "angle", -180.0, 180.0),
         ("stylize.emboss", "height", 1.0, 100.0),
@@ -81,16 +101,19 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
         ("distort.wave", "amplitudeMin", 1.0, 998.0),
         ("distort.wave", "amplitudeMax", 1.0, 999.0),
         ("distort.ripple", "amount", -999.0, 999.0),
-        ("other.highPass", "radius", 0.1, 1000.0),
-        ("other.minimum", "radius", 0.2, 500.0),
-        ("other.maximum", "radius", 0.2, 500.0),
     ];
     for depth in [8, 16, 32] {
         let mut s = session(depth);
         for (suffix, key, min, max) in cases {
             let id = format!("filter.{suffix}");
-            for value in [json!("big"), json!(true), Value::Null, json!([]), json!({}), json!(min - 0.01), json!(max + 0.01)] {
+            for value in [json!("big"), json!(true), Value::Null, json!([]), json!({})] {
                 rejected(&mut s, &id, key, value);
+            }
+            // A Wave value past its range runs with the closest allowed one (#32483).
+            if suffix != "distort.wave" {
+                for value in [min - 0.01, max + 0.01] {
+                    rejected(&mut s, &id, key, json!(value));
+                }
             }
             // Large limits are validated without allocating a large blur kernel.
             for value in [min, max] {
@@ -101,6 +124,51 @@ fn core_filter_numbers_reject_wrong_types_and_documented_range_violations() {
             rejected(&mut s, "filter.other.offset", key, json!("4"));
         }
     }
+}
+
+#[test]
+fn median_limits_scripted_radii_and_keeps_type_errors_atomic() {
+    const ID: &str = "filter.noise.median";
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        for value in [json!("big"), json!(true), json!(false), Value::Null, json!([]), json!({})] {
+            rejected(&mut s, ID, "radius", value);
+        }
+        for radius in [0.99, 1.0, 500.0, 500.01] {
+            validate_params(ID, &json!({"radius": radius})).unwrap();
+            // Median is not offered in 32-bit documents, whatever the radius.
+            let checked = s.precheck(ID, &json!({"radius": radius}));
+            if depth == 32 {
+                assert!(matches!(checked, Err(EngineError::Disabled(..))), "{checked:?}");
+            } else {
+                checked.unwrap();
+            }
+        }
+    }
+
+    // A small red patch survives the minimum radius but disappears at the maximum.
+    let run = |params: Value| {
+        let mut s = session(8);
+        s.edit("patch", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(2, 4, 6, 8), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let reply = s.execute(ID, params).unwrap();
+        let d = s.active().unwrap();
+        let pixels = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(d.doc.bounds());
+        (reply["filter"]["radius"].as_f64().unwrap(), pixels)
+    };
+    let small = run(json!({"radius": 1}));
+    let large = run(json!({"radius": 500}));
+    assert_ne!(small.1, large.1);
+    assert_eq!((small.0, large.0), (1.0, 500.0));
+    assert_eq!(run(json!({})), small);
+    for radius in [-3.0, 0.0, 0.5] {
+        assert_eq!(run(json!({"radius": radius})), small);
+    }
+    assert_eq!(run(json!({"radius": 600})), large);
 }
 
 #[test]
@@ -165,8 +233,13 @@ fn extended_filter_choices_match_their_specs_and_reject_unlisted_values() {
     ];
     for id in ids {
         let doc = specs.iter().find(|spec| spec.id == id).unwrap().params;
-        for &(key, allowed) in choices(id).unwrap() {
-            // The table repeats the registry's params doc, so the two cannot drift apart.
+        let schema = crate::param_schema::of(crate::commands::find(id).unwrap()).unwrap();
+        let mut seen = 0;
+        for p in schema.params() {
+            let [crate::param_schema::Kind::Choice(allowed)] = p.kinds.as_slice() else { continue };
+            let (key, allowed) = (p.key(), allowed.join("|"));
+            seen += 1;
+            // The schema is read from the registry's params doc: there is no second copy.
             assert!(doc.contains(&format!("\"{key}\":\"{allowed}\"")), "{id}.{key}");
             for value in [json!("zzbogus"), json!(false), json!(1), Value::Null] {
                 rejected(&mut s, id, key, value);
@@ -175,13 +248,34 @@ fn extended_filter_choices_match_their_specs_and_reject_unlisted_values() {
                 validate_params(id, &json!({key:value})).unwrap();
             }
         }
+        assert!(seen > 0, "{id}: no choices");
     }
-    // Keys `prepare` injects, and undocumented ones, stay accepted as before.
+    // Keys `prepare` injects stay accepted.
     s.execute("filter.stylize.tiles", json!({"count":4,"foreground":[1,0,0,1]})).unwrap();
     s.execute("filter.stylize.wind", json!({"direction":"fromLeft"})).unwrap();
 }
 
 const STRICT_EXTENDED: [&str; 3] = ["filter.blur.smartBlur", "filter.blur.shapeBlur", "filter.noise.reduceNoise"];
+
+/// Sides of the dialog range that Reduce Noise accepts in scripts (#31758).
+fn clamped_in_script(id: &str, key: &str, v: f64) -> bool {
+    id == "filter.noise.reduceNoise" && (key == "strength" || (key == "preserveDetails" && v > 100.0) || (key == "reduceColorNoise" && v < 0.0))
+}
+
+#[test]
+fn reduce_noise_reports_and_renders_the_clamped_settings() {
+    let run = |key: &str, value: i32| {
+        let mut s = session(8);
+        let reply = s.execute("filter.noise.reduceNoise", json!({key:value})).unwrap();
+        let st = s.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        assert!(!reply["filter"].is_null());
+        (reply["filter"].clone(), surface.read_region(st.doc.bounds()))
+    };
+    for (key, given, used) in [("strength", 99, 10), ("strength", -5, 0), ("preserveDetails", 300, 100), ("reduceColorNoise", -20, 0)] {
+        assert_eq!(run(key, given), run(key, used), "{key}={given}");
+    }
+}
 
 #[test]
 fn strict_extended_filters_reject_bad_fields_without_editing() {
@@ -201,7 +295,11 @@ fn strict_extended_filters_reject_bad_fields_without_editing() {
             let doc = specs.iter().find(|spec| spec.id == id).unwrap().params;
             assert!(doc.contains(&format!("\"{key}\":{min}..{max}=")), "{id}.{key}");
             for value in [json!("3"), json!(true), Value::Null, json!([]), json!({}), json!(min - 0.01), json!(max + 0.01), json!(1e300)] {
-                rejected(&mut s, id, key, value);
+                if value.as_f64().is_some_and(|v| clamped_in_script(id, key, v)) {
+                    validate_params(id, &json!({key:value})).unwrap();
+                } else {
+                    rejected(&mut s, id, key, value);
+                }
             }
             // Validate large endpoints without allocating large blur kernels.
             for value in [min, max] {
@@ -224,7 +322,7 @@ fn strict_extended_filters_reject_bad_fields_without_editing() {
         validate_params("filter.noise.reduceNoise", &json!({"removeJpegArtifact":value})).unwrap();
     }
     for (id, key, allowed) in [
-        ("filter.blur.smartBlur", "quality", "high|medium|low"),
+        ("filter.blur.smartBlur", "quality", "low|medium|high"),
         ("filter.blur.smartBlur", "mode", "normal|edgeOnly|overlayEdge"),
         ("filter.blur.shapeBlur", "shape", "circle|ring|square|diamond|triangle|hexagon|star|heart|cross"),
     ] {
@@ -268,7 +366,13 @@ fn strict_extended_filters_keep_defaults_targets_history_and_last_filter() {
         for id in STRICT_EXTENDED {
             let mut s = session(depth);
             let layer = s.active().unwrap().active_layer.unwrap();
+            // Reduce Noise is refused on the pixels of an RGB 32-bit document (#31762); its alpha target below still runs.
+            let pixels_refused = depth == 32 && id == "filter.noise.reduceNoise";
             for params in [Value::Null, json!({}), json!({"layer":layer.0,"target":"pixels","coalesce":"extended"})] {
+                if pixels_refused {
+                    assert!(s.execute(id, params).unwrap_err().to_string().contains("32-bit"));
+                    continue;
+                }
                 let before = s.active().unwrap().doc.clone();
                 let history = s.active().unwrap().history.past_len();
                 s.execute(id, params).unwrap();
@@ -279,7 +383,9 @@ fn strict_extended_filters_keep_defaults_targets_history_and_last_filter() {
                 s.redo();
                 assert_eq!(*s.active().unwrap().doc, *after);
             }
-            s.execute("filter.lastFilter", json!({})).unwrap();
+            if !pixels_refused {
+                s.execute("filter.lastFilter", json!({})).unwrap();
+            }
             // The session injects this target when editing an alpha channel.
             s.execute("channel.new", json!({"fill":"white"})).unwrap();
             s.execute(id, json!({})).unwrap();
@@ -359,4 +465,108 @@ fn injected_channel_targets_and_extended_filter_colours_keep_working() {
     assert_eq!(params["foreground"], json!(s.tools.foreground));
     assert_eq!(params["background"], json!(s.tools.background));
     s.execute("filter.render.fibers", params).unwrap();
+}
+
+/// The finite single-range top-level params of every checked command's schema.
+fn documented_ranges() -> Vec<(&'static str, String, f64, f64)> {
+    crate::install().unwrap();
+    let mut out = Vec::new();
+    for spec in crate::commands::command_specs().iter().filter(|c| checked(c.id)) {
+        let Some(schema) = crate::param_schema::of(spec) else { continue };
+        for p in schema.params().filter(|p| p.keys.len() == 1) {
+            if let Some((min, max)) = p.range()
+                && max.is_finite()
+                && min < max
+                && !DIALOG_RANGES.contains(&(spec.id, p.key()))
+            {
+                out.push((spec.id, p.key().to_string(), min, max));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_documented_filter_and_adjustment_range_is_enforced_at_dispatch() {
+    // #7597: the bounds come from the params doc alone, for every filter and adjustment.
+    let ranges = documented_ranges();
+    assert!(ranges.iter().filter(|r| r.0.starts_with("image.adjustments.")).count() > 20);
+    assert!(ranges.iter().filter(|r| r.0.starts_with("filter.")).count() > 150);
+    for (id, key, min, max) in ranges {
+        let step = ((max - min) / 1000.0).max(1e-6);
+        for v in [min, max] {
+            validate_params(id, &json!({ key.clone(): v })).unwrap_or_else(|e| panic!("{id}.{key}={v}: {e}"));
+        }
+        for v in [min - step, max + step] {
+            let result = validate_params(id, &json!({ key.clone(): v }));
+            if clamped_in_script(id, &key, v) {
+                result.unwrap();
+            } else {
+                let err = result.expect_err(&format!("{id}.{key}={v}")).to_string();
+                assert!(err.contains(&key), "{err}");
+            }
+        }
+        assert!(validate_params(id, &json!({ key.clone(): "1" })).is_err(), "{id}.{key}");
+    }
+}
+
+#[test]
+fn the_run_path_never_clamps_inside_a_documented_range() {
+    // A clamp tighter than the doc silently ran a documented value as another (#7597). Records
+    // (smart filters, PSD imports) may still decode wider than the doc.
+    let mut narrower = Vec::new();
+    for (id, key, min, max) in documented_ranges() {
+        if crate::filters::params_for(id, &json!({})).is_none() {
+            continue;
+        }
+        let step = ((max - min) / 100.0).min(1.0);
+        let run = |v: f64| format!("{:?}", crate::filters::params_for(id, &json!({ key.clone(): v })));
+        if run(min) == run(min + step) || run(max) == run(max - step) {
+            narrower.push(format!("{id}.{key} {min}..{max}"));
+        }
+    }
+    assert!(narrower.is_empty(), "{narrower:#?}");
+}
+
+/// `layer` accepts the same selectors `explicit_layer` already reads, including a recorded
+/// Action's `{"name":...}` object (#15255). A boolean is still rejected.
+#[test]
+fn layer_params_accept_recorded_name_selectors() {
+    crate::install().unwrap();
+    for id in ["filter.blur.gaussianBlur", "image.adjustments.levels"] {
+        for layer in [json!("Receiver"), json!(1), json!({"name": "Receiver"}), json!({"background": true})] {
+            validate_params(id, &json!({"layer": layer})).unwrap_or_else(|e| panic!("{id} {layer}: {e}"));
+        }
+        let err = validate_params(id, &json!({"layer": false})).unwrap_err().to_string();
+        assert!(err.contains("layer"), "{err}");
+    }
+}
+
+#[test]
+fn high_pass_clamps_scripted_radii_but_still_rejects_non_numbers() {
+    const ID: &str = "filter.other.highPass";
+    for depth in [8, 16, 32] {
+        let mut s = session(depth);
+        for value in [json!("big"), json!(true), json!(false), Value::Null, json!([]), json!({})] {
+            rejected(&mut s, ID, "radius", value);
+        }
+        let run = |params: Value| {
+            let mut s = session(depth);
+            let result = s.execute(ID, params).unwrap();
+            let d = s.active().unwrap();
+            let pixels = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(d.doc.bounds());
+            (result["filter"]["radius"].as_f64().unwrap() as f32, pixels)
+        };
+        let low = run(json!({"radius": 0.1}));
+        let high = run(json!({"radius": 1000}));
+        assert_eq!((low.0, high.0), (0.1, 1000.0));
+        assert_ne!(low.1, high.1);
+        for radius in [-3.0, 0.0, 0.05, 0.09] {
+            assert_eq!(run(json!({"radius": radius})), low, "{depth}-bit, {radius}");
+        }
+        for radius in [1000.01, 1001.0, 5000.0] {
+            assert_eq!(run(json!({"radius": radius})), high, "{depth}-bit, {radius}");
+        }
+        assert_eq!(run(json!({})), run(json!({"radius": 10})));
+    }
 }

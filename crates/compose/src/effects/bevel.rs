@@ -86,9 +86,7 @@ fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, pattern
         h
     };
     // Contour element: the height profile through the contour.
-    if let Some(c) = &b.contour {
-        h = apply_lut(h, Some(bevel_contour_lut(c)));
-    }
+    h = apply_lut(h, bevel_contour_lut(b));
     // Texture element: the pattern's luminance as extra height, scaled so a full-contrast step
     // at 100 % depth slopes like the bevel at its depth.
     if let Some(t) = &b.texture
@@ -270,8 +268,12 @@ pub fn satin_distance(s: &photocraft_doc::effects::Satin) -> f32 {
 
 pub(super) fn satin_map(shape: &Map, s: &photocraft_doc::effects::Satin) -> Map {
     let (dx, dy) = offset(s.angle, satin_distance(s));
-    let mut a = shape.shifted(dx, dy, 0.0);
-    let mut b = shape.shifted(-dx, -dy, 0.0);
+    // #14984: an Anti-aliased Satin takes both copies from the shape a third of a pixel towards
+    // the top-left (`satin_aa_shift`): the pattern moves, its Distance does not. The final clip
+    // below stays on the layer's own shape.
+    let aa = super::paint::satin_aa_shift(s.anti_alias, &s.contour, s.size);
+    let mut a = shape.shifted(dx + aa, dy + aa, 0.0);
+    let mut b = shape.shifted(-dx + aa, -dy + aa, 0.0);
     if s.size == 1.0 {
         // #14983: the measured edge has one quarter-strength pixel on either side.
         super::blur::size_one_blur(&mut a);

@@ -17,6 +17,7 @@ const SQUARE: [[f64; 2]; 4] = [[100.0, 300.0], [300.0, 300.0], [300.0, 500.0], [
 fn setup() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    crate::canvas::testing::open_fitted(&mut app);
     let square = json!({"subpaths": [{"closed": true, "knots": SQUARE}]});
     app.run("path.set", json!({"name": SAVED, "path": square})).unwrap();
     app.ui.selected_path = Some(SAVED.into());

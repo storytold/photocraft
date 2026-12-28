@@ -21,7 +21,7 @@ const ALLOWED: &[&str] = &[
 ];
 // The only catalog rows that may say "Camera Raw": their English text names Photoshop's .xmp files.
 const ALLOWED_KEYS: &[&str] = &["Save these settings as a Camera Raw .xmp file", "Load settings from a Camera Raw .xmp file"];
-const ROOTS: &[&str] = &["src", "../engine/src", "../engine-core/src"];
+const ROOTS: &[&str] = &["src", "../engine/src", "../engine-core/src", "../engine-paint/src", "../engine-vector/src"];
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -162,7 +162,8 @@ fn check_tree(path: &Path, failures: &mut Vec<String>) {
 
 #[test]
 fn production_display_names_stay_neutral() {
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    let base = PathBuf::from(manifest_dir);
     let mut failures = Vec::new();
     for root in ROOTS {
         let root = base.join(root);

@@ -4,12 +4,15 @@
 //! Groups hold pattern **ids**. Library patterns that are in no group (newly defined or imported)
 //! are shown in a trailing "Patterns" group; ids whose pattern was deleted are dropped.
 
-use photocraft_doc::{Fill, LayerContent};
+use crate::presets::PresetsExt;
+use crate::presets::presets_changed;
+use photocraft_color::BlendMode;
+use photocraft_doc::{Document, Effect, Fill, FxCommon, LayerContent, LayerId, Pattern};
 use serde_json::{Value, json};
 
 use super::{Group, always, bad, edit_groups, group_index, req_str, str_param};
 use crate::commands::CommandSpec;
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 const UNGROUPED: &str = "Patterns";
 
@@ -26,15 +29,17 @@ pub fn builtin_groups() -> Vec<Group<String>> {
 pub fn sync(s: &mut Session) {
     let lib = &s.patterns.items;
     let in_lib = |id: &String| lib.iter().any(|p| &p.id == id);
-    let groups = &s.presets.pattern_groups;
+    let groups = &s.presets().pattern_groups;
     let stale = groups.iter().any(|g| !g.items.iter().all(in_lib));
     let loose: Vec<String> = lib.iter().map(|p| &p.id).filter(|id| !groups.iter().any(|g| g.items.contains(id))).cloned().collect();
     if !stale && loose.is_empty() {
         return;
     }
-    let groups = &mut s.presets.pattern_groups;
+    // The library's ids apart from the session, which the presets borrow while they change.
+    let ids: Vec<String> = lib.iter().map(|p| p.id.clone()).collect();
+    let groups = &mut s.presets_mut().pattern_groups;
     for g in groups.iter_mut() {
-        g.items.retain(in_lib);
+        g.items.retain(|id| ids.contains(id));
     }
     if !loose.is_empty() {
         let gi = group_index(groups, Some(UNGROUPED));
@@ -46,14 +51,14 @@ pub fn sync(s: &mut Session) {
 
 /// The selected pattern, if it is still in the library.
 pub fn current(s: &Session) -> Option<&photocraft_doc::Pattern> {
-    let id = s.presets.pattern.as_deref()?;
+    let id = s.presets().pattern.as_deref()?;
     s.patterns.items.iter().find(|p| p.id == id)
 }
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
     sync(s);
     let groups: Vec<Value> = s
-        .presets
+        .presets()
         .pattern_groups
         .iter()
         .map(|g| {
@@ -83,45 +88,191 @@ fn active_pattern_fill(s: &Session) -> Option<photocraft_doc::LayerId> {
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "pattern.presets.select";
     let pat = pattern_key(s, p, CMD)?;
-    s.presets.pattern = Some(pat.id.clone());
+    s.presets_mut().pattern = Some(pat.id.clone());
     let mut out = json!({"pattern": pat.id, "name": pat.display_name()});
     if p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true)
         && let Some(id) = active_pattern_fill(s)
     {
-        s.edit("Change Pattern Fill", |doc, _| {
-            crate::pattern_cmds::ensure_in_doc(doc, &pat);
-            if let Some(l) = doc.layer_mut(id)
-                && let LayerContent::Fill(Fill::Pattern { name, id: pid, .. }) = &mut l.content
-            {
-                *name = pat.name.clone();
-                *pid = pat.id.clone();
-            }
-            Ok(())
-        })?;
+        s.edit("Change Pattern Fill", |doc, _| replace_pattern(doc, id, &pat))?;
         out["layer"] = json!(id.0);
     }
     Ok(out)
 }
 
+/// Gives the Pattern Fill layer `id` the pattern `pat`, placed as the old one.
+fn replace_pattern(doc: &mut Document, id: LayerId, pat: &Pattern) -> Result<()> {
+    crate::pattern_cmds::ensure_in_doc(doc, pat);
+    if let Some(l) = doc.layer_mut(id)
+        && let LayerContent::Fill(Fill::Pattern { name, id: pid, .. }) = &mut l.content
+    {
+        *name = pat.name.clone();
+        *pid = pat.id.clone();
+    }
+    Ok(())
+}
+
+const APPLY: &str = "pattern.presets.apply";
+
+/// What a pattern dropped on the canvas does to the layer under the pointer (#31572, measured).
+enum Drop {
+    /// A new Pattern Fill layer directly above it, clipped to it or, above the Background and a fully locked layer, not.
+    NewFill { clipped: bool },
+    /// The Pattern Fill layer takes the pattern.
+    Replace,
+    /// The shape is filled with the pattern.
+    ShapeFill,
+    /// The type layer gets a Pattern Overlay.
+    Overlay,
+}
+
+/// What a drop on layer `id` does, `None` where that was not measured: any other kind of layer, and a locked shape, type
+/// or fill layer. The command then works on the active layer, as without a drop point.
+fn drop_effect(doc: &Document, id: LayerId) -> Option<Drop> {
+    let locks = doc.effective_locks(id);
+    let locked = locks.all || locks.pixels;
+    match &doc.layer(id)?.content {
+        LayerContent::Raster(_) => Some(Drop::NewFill { clipped: !doc.is_background(id) && !locks.all }),
+        LayerContent::Fill(Fill::Pattern { .. }) if !locked => Some(Drop::Replace),
+        LayerContent::Shape(_) if !locked => Some(Drop::ShapeFill),
+        LayerContent::Text(_) if !locked => Some(Drop::Overlay),
+        _ => None,
+    }
+}
+
+/// The document pixel `at` names.
+fn drop_point(at: &Value) -> Result<(i32, i32)> {
+    let pixel = |coord: &Value| coord.as_i64().and_then(|n| i32::try_from(n).ok());
+    match at.as_array().map(Vec::as_slice) {
+        Some([x, y]) => pixel(x).zip(pixel(y)),
+        _ => None,
+    }
+    .ok_or_else(|| bad(APPLY, "`at` must be [x, y] in whole document pixels"))
+}
+
+/// Whether `pattern.presets.apply` with `p` leaves the document alone: a drop outside the canvas, or a point it refuses.
+/// A floating selection then stays floating.
+pub(crate) fn drop_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
+    let Some(at) = p.get("at").filter(|at| id == APPLY && !at.is_null()) else { return false };
+    s.active().is_some_and(|st| drop_point(at).map_or(true, |(x, y)| !st.doc.bounds().contains(x, y)))
+}
+
+/// Applies `pat` to layer `id` as `effect` says, in one History step with the measured name.
+fn drop_on(s: &mut Session, id: LayerId, effect: &Drop, pat: &Pattern, p: &Value) -> Result<LayerId> {
+    let (scale, angle, link, phase) = crate::pattern_cmds::placement(APPLY, p)?;
+    match *effect {
+        Drop::NewFill { clipped } => {
+            let default_mask = crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
+            s.edit("New Pattern Fill Layer", |doc, active| {
+                let mut layer = crate::pattern_cmds::build_fill_layer(doc, pat, p, default_mask)?;
+                layer.clipped = clipped;
+                let anchor = if clipped { id } else { super::gradients::unclipped_drop_anchor(doc, id, &layer) };
+                let new = crate::layer_place::insert_new(doc, Some(anchor), layer, crate::layer_place::Place::Above);
+                if let Some(layer) = doc.layer_mut(new) {
+                    layer.clipped = clipped;
+                }
+                *active = Some(new);
+                Ok(new)
+            })
+        }
+        Drop::Replace => s.edit("Modify Pattern Fill Layer", |doc, _| replace_pattern(doc, id, pat)).map(|()| id),
+        Drop::ShapeFill => s.edit("Set Shape Layer Fill", |doc, _| {
+            crate::pattern_cmds::ensure_in_doc(doc, pat);
+            let Some(LayerContent::Shape(mut shape)) = doc.layer(id).map(|l| l.content.clone()) else { return Err(EngineError::NoLayer(id)) };
+            let mut fill = Fill::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale, angle, link, phase };
+            // A shape filled with a pattern keeps how that one is placed.
+            if let (Some(Fill::Pattern { scale, angle, link, phase, .. }), Fill::Pattern { scale: s, angle: a, link: l, phase: p, .. }) =
+                (&shape.fill, &mut fill)
+            {
+                (*s, *a, *l, *p) = (*scale, *angle, *link, *phase);
+            }
+            shape.fill = Some(fill);
+            crate::vector_cmds::refresh_shape(doc, &mut shape);
+            doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.content = LayerContent::Shape(shape);
+            Ok(id)
+        }),
+        Drop::Overlay => s.edit("Pattern Overlay", |doc, _| {
+            crate::pattern_cmds::ensure_in_doc(doc, pat);
+            let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let (name, pattern) = (pat.name.clone(), pat.id.clone());
+            let overlay = Effect::PatternOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), name, id: pattern, scale, angle, link, phase };
+            layer.effects.enabled = true;
+            layer.effects.psd_raw = None;
+            let items = &mut layer.effects.items;
+            match items.iter_mut().find(|effect| matches!(effect, Effect::PatternOverlay { .. })) {
+                Some(existing) => *existing = overlay,
+                None => items.push(overlay),
+            }
+            photocraft_doc::sort_effects_canonical(items);
+            Ok(id)
+        }),
+    }
+}
+
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
-    let pat = pattern_key(s, p, "pattern.presets.apply")?;
+    let pat = pattern_key(s, p, APPLY)?;
     let mut q = p.clone();
     q["pattern"] = json!(pat.id);
+    if let Some(at) = p.get("at").filter(|at| !at.is_null()) {
+        let (x, y) = drop_point(at)?;
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        if !doc.bounds().contains(x, y) {
+            return Ok(json!({"layer": null}));
+        }
+        if let Some((id, effect)) = super::gradients::drop_target(doc, x, y).and_then(|id| Some((id, drop_effect(doc, id)?))) {
+            let pat = crate::pattern_cmds::resolve_param(s, APPLY, &q)?;
+            // A new fill layer answers to the session's authorization hook like the command that makes one, as without `at`.
+            if let (Drop::NewFill { .. }, Some(gate)) = (&effect, s.authorize) {
+                gate(crate::pattern_fill_cmds::CREATE, &q)?;
+            }
+            return Ok(json!({"layer": drop_on(s, id, &effect, &pat, &q)?.0, "pattern": pat.id}));
+        }
+    }
     super::call(s, "layer.newFillLayer.pattern", q)
 }
 
+/// Put `id` right after `after` in `after`'s group (the Patterns panel's New with a pattern selected, #31578). False,
+/// changing nothing, when `id` is `after` or no group holds `after`.
+fn insert_after(groups: &mut [Group<String>], id: &str, after: &str) -> bool {
+    if id.is_empty() || id == after || !groups.iter().any(|g| g.items.iter().any(|x| x == after)) {
+        return false;
+    }
+    for g in groups.iter_mut() {
+        g.items.retain(|x| x != id);
+    }
+    for g in groups.iter_mut() {
+        if let Some(i) = g.items.iter().position(|x| x == after) {
+            g.items.insert(i + 1, id.to_string());
+            return true;
+        }
+    }
+    false
+}
+
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
+    // `after` is a row of the library (a document's own pattern is none), looked up before Define Pattern adds a
+    // pattern that could take its name.
+    let after = str_param(p, "after").and_then(|key| photocraft_doc::pattern::find(&s.patterns.items, key, key).map(|q| q.id.clone()));
+    // With the ids the library has now: Define Pattern gives back one of them for a capture it already holds.
+    let after = after.map(|after| {
+        // A library pattern not yet in a group shows in the trailing one: put it there, so it can be followed.
+        sync(s);
+        (after, s.patterns.items.iter().map(|q| q.id.clone()).collect::<Vec<_>>())
+    });
     let r = super::call(s, "edit.definePattern", p.clone())?;
     let id = r.get("pattern").and_then(Value::as_str).unwrap_or_default().to_string();
+    // Placed before the sync, which would otherwise make a trailing group for it. An `after` that names no library
+    // pattern places it as if it were left out. One that does wins over `group`: a new pattern goes after it, and one
+    // the library already had keeps its place.
+    let placed = after.is_some_and(|(after, had)| had.contains(&id) || insert_after(&mut s.presets_mut().pattern_groups, &id, &after));
     sync(s);
-    if let Some(g) = str_param(p, "group") {
-        for gr in &mut s.presets.pattern_groups {
+    if !placed && let Some(g) = str_param(p, "group") {
+        for gr in &mut s.presets_mut().pattern_groups {
             gr.items.retain(|x| *x != id);
         }
-        let gi = group_index(&mut s.presets.pattern_groups, Some(g));
-        s.presets.pattern_groups[gi].items.push(id.clone());
+        let gi = group_index(&mut s.presets_mut().pattern_groups, Some(g));
+        s.presets_mut().pattern_groups[gi].items.push(id.clone());
     }
-    s.presets_changed();
+    presets_changed(s);
     Ok(json!({"pattern": id}))
 }
 
@@ -164,8 +315,8 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         "deleteGroup" => {
             // Deleting a folder deletes its patterns, as in Photoshop.
             let g = req_str(p, "group", CMD)?;
-            let i = s.presets.pattern_groups.iter().position(|x| x.name == g).ok_or_else(|| bad(CMD, format!("no group \"{g}\"")))?;
-            let gone = s.presets.pattern_groups.remove(i);
+            let i = s.presets().pattern_groups.iter().position(|x| x.name == g).ok_or_else(|| bad(CMD, format!("no group \"{g}\"")))?;
+            let gone = s.presets_mut().pattern_groups.remove(i);
             s.patterns.items.retain(|q| !gone.items.contains(&q.id));
             json!({"group": g, "deleted": gone.items.len()})
         }
@@ -174,12 +325,12 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
             let id = crate::pattern_cmds::resolve_id(s, key).ok_or_else(|| bad(CMD, format!("no pattern \"{key}\"")))?;
             let mut q = p.clone();
             q["preset"] = json!(id);
-            edit_groups(&mut s.presets.pattern_groups, "move", &q, CMD)?
+            edit_groups(&mut s.presets_mut().pattern_groups, "move", &q, CMD)?
         }
-        a => edit_groups(&mut s.presets.pattern_groups, a, p, CMD)?,
+        a => edit_groups(&mut s.presets_mut().pattern_groups, a, p, CMD)?,
     };
     sync(s);
-    s.presets_changed();
+    presets_changed(s);
     Ok(r)
 }
 
@@ -210,8 +361,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Pattern Fill Layer from Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"pattern":id|name?=selected,"scale":1..1000=100,"angle":deg=0} → {layer}"##,
-            enabled: super::has_doc,
+            params: r##"{"pattern":id|name?=selected,"scale":1..1000=100,"angle":deg=0,"at":[x,y]? (a drop on the canvas, in document pixels: the topmost visible layer with content there takes the pattern: a pixel layer a new fill layer above it, a shape its fill, a Pattern Fill layer or a shape already filled with a pattern the pattern alone, a type layer a Pattern Overlay; outside the canvas nothing changes. A new fill layer above the active layer without `at`, and also with it where nothing visible or another kind of layer is there, or a locked shape, type or fill layer)} → {layer}"##,
+            // The gate of the command it runs, so a refusal comes before a floating selection drops.
+            enabled: crate::pattern_cmds::new_fill_layer_enabled,
             run: apply,
             journal: true,
         },
@@ -220,7 +372,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Pattern Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str?,"group":name?,"rect":[x0,y0,x1,y1]?} (Define Pattern from the selection/canvas into a group)"##,
+            params: r##"{"name":str?,"group":name?,"after":id|name?,"rect":[x0,y0,x1,y1]?} (Define Pattern from the selection/canvas into a group; after: a new pattern goes right after that library pattern in its group (the Patterns panel passes its selection) and one the library already has stays where it is, both whatever group says; one naming no library pattern is ignored)"##,
             enabled: super::has_doc,
             run: new_preset,
             journal: true,
@@ -237,3 +389,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "pattern_insert_position_tests.rs"]
+mod pattern_insert_position_tests;

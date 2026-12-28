@@ -1,13 +1,13 @@
 //! The Move tool's Align and Distribute controls (Photoshop shows them whenever the Move tool is
 //! active; they enable once enough layers are selected). The framework's `AlignBar` lays out the
-//! buttons and the More menu; each fired `AlignAction` runs the matching `layer.align.*` /
+//! buttons and the panel of icons More opens; each fired `AlignAction` runs the matching `layer.align.*` /
 //! `layer.distribute.*` command through the app's command sources ([`run_fired`]). The gear after
 //! the bar holds the Move tool's three hover and group toggles (#11381).
 
 use craft::behavior::IconId;
 use craft::ui::bars::{AlignAction, AlignBar};
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Entry, Props as _, Show as _, Trigger};
+use craft::ui::contract::{Entry, MemoProps, MemoView, Props as _, Show as _, Trigger};
 use craft::ui::menu::Menu;
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
@@ -65,8 +65,28 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
 
 /// The bar, then the gear.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    AlignBar::new().show(ui);
+    bar(app, ui);
     gear(app, ui);
+}
+
+/// The align bar's props: the enabled state of each of its actions, the language and the settings revision, which
+/// are all it shows (the open More panel is an overlay, and input on the bar runs it).
+#[derive(MemoProps)]
+struct BarKey {
+    enabled: Vec<bool>,
+    language: &'static str,
+    settings: u64,
+}
+
+/// The framework's align bar, as a memoized view keyed by what it shows ([`BarKey`]): a command that changes none of
+/// its actions' states (a layer's opacity) replays it while the options bar or the Properties panel around it runs.
+pub(crate) fn bar(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    let enabled = source_states(app, "align").iter().map(|(_, state)| state.is_enabled()).collect();
+    let key = BarKey { enabled, language: crate::i18n::current().code(), settings: app.session.prefs.settings_rev() };
+    let _ = MemoView::new("photocraft.alignBar", key, |_: &mut BarKey, ui: &mut egui::Ui| {
+        AlignBar::new().show(ui);
+    })
+    .show(ui);
 }
 
 /// A row of the gear menu.

@@ -32,8 +32,12 @@ fn background_commands_do_not_change_the_document_or_history() {
         assert_eq!(st.revision, revision, "{id} changed the revision");
         assert_eq!(st.history.entries(), history, "{id} changed history");
     }
-    assert!(s.is_enabled("layer.layerStyle.globalLight"));
+    // Main now refuses Global Light in Background-only documents (#14681).
+    assert!(!s.is_enabled("layer.layerStyle.globalLight"));
     assert!(s.is_enabled("layer.layerStyle.hideAllEffects"));
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": s.active().unwrap().doc.background().unwrap().id.0})).unwrap();
+    assert!(s.is_enabled("layer.layerStyle.globalLight"));
 }
 
 #[test]
@@ -119,7 +123,16 @@ fn refused_style_targets_preserve_a_pending_floating_selection() {
             s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
             let paint = s.active().unwrap().active_layer.unwrap().0;
             s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
-            s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+            // Fill is registered by the engine facade, not engine-core. Seed the same pixels here.
+            s.edit("Paint", |doc, _| {
+                doc.layer_mut(photocraft_doc::LayerId(paint))
+                    .unwrap()
+                    .surface_mut()
+                    .unwrap()
+                    .fill_rect(photocraft_geom::Rect::from_xywh(0, 0, 2, 2), &[1.0, 0.0, 0.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
             s.execute("select.float", json!({"dx": 3, "dy": 0})).unwrap();
             let st = s.active().unwrap();
             let before = Arc::clone(&st.doc);
@@ -208,7 +221,8 @@ fn background_refusal_defers_pending_history_budget_changes() {
             assert_eq!(st.history.entries(), history, "{id}: a refusal must not remove undo states");
             assert!(Arc::ptr_eq(&st.doc, &before));
         }
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        // A normal admitted dispatch still applies the pending budget.
+        s.execute("layer.new.layer", json!({})).unwrap();
         assert_ne!(s.scratch_epoch, pending_epoch);
         let cap = s.active().unwrap().history.max_bytes;
         assert_eq!(cap, s.prefs().performance.history_cap_bytes());

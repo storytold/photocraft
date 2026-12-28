@@ -6,7 +6,7 @@
 //! can verify them without screenshots.
 
 use photocraft_algo::render2::{self, FlameSpec, FrameSpec, Prim, TreeSpec};
-use photocraft_doc::{Layer, LayerContent};
+use photocraft_doc::{Document, Layer, LayerContent};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::{Map, Value, json};
@@ -81,7 +81,7 @@ fn flame_paths(s: &Session, p: &Value) -> Option<Vec<Vec<(f32, f32)>>> {
     let doc = &d.doc;
     let path = match p.get("path").and_then(Value::as_str) {
         Some(n) if !n.is_empty() && !n.eq_ignore_ascii_case("work") => doc.paths.iter().find(|sp| sp.name == n).map(|sp| &sp.path),
-        _ => doc.work_path.as_ref().or_else(|| doc.paths.first().map(|sp| &sp.path)),
+        _ => doc.work_path.as_ref().filter(|path| !path.is_empty()).or_else(|| doc.paths.first().map(|sp| &sp.path)),
     }?;
     let polys: Vec<Vec<(f32, f32)>> = photocraft_vector::flatten_path(path, 0.5)
         .into_iter()
@@ -141,10 +141,17 @@ fn canvas(s: &Session) -> Result<Rect> {
     Ok(s.active().ok_or(EngineError::NoDocument)?.doc.bounds())
 }
 
+/// The swatch Flame's custom colour starts from: RGB 255, 110, 28 (`#ff6e1c`).
+const FLAME_ORANGE: [f32; 4] = [1.0, 110.0 / 255.0, 28.0 / 255.0, 1.0];
+
 fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
     let mut m = normalized(p, &["color"]);
-    if !m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color")) {
+    let custom = m.get("useCustomColor").and_then(Value::as_bool).unwrap_or(m.contains_key("color"));
+    if !custom {
         m.remove("color");
+    } else if !p.as_object().is_some_and(|o| o.contains_key("color")) {
+        // Ticking the custom colour without picking one starts from the reference's orange (#30283).
+        m.insert("color".into(), json!(FLAME_ORANGE));
     }
     m.remove("useCustomColor");
     if let Some(Value::Number(q)) = m.get("quality").cloned() {
@@ -166,7 +173,12 @@ fn run_flame(s: &mut Session, p: &Value) -> Result<Value> {
         }
     });
     let prims = render2::flame(&spec, &paths);
-    draw(s, "Flame…", p, prims, json!({ "usedPath": used_path }))
+    draw(s, "Flame", p, prims, json!({ "usedPath": used_path }))
+}
+
+/// The part of the canvas inside the selection's bounds, all of it without a selection.
+fn selected_area(s: &Session) -> Result<Rect> {
+    Ok(picture_frame_area(&s.active().ok_or(EngineError::NoDocument)?.doc))
 }
 
 fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
@@ -180,19 +192,46 @@ fn run_tree(s: &mut Session, p: &Value) -> Result<Value> {
     }
     whole_numbers(&mut m, &["baseTreeType", "lightDirection", "seed"]);
     let spec: TreeSpec = spec_from(m)?;
-    let prims = render2::tree(&spec, canvas(s)?);
+    let prims = render2::tree(&spec, selected_area(s)?);
     let name = render2::tree_type_names()[(spec.base_tree_type.clamp(1, 34) - 1) as usize];
-    draw(s, "Tree…", p, prims, json!({ "treeType": name }))
+    // The History step drops the menu entry's ellipsis, as the reference names it (#32290).
+    draw(s, "Tree", p, prims, json!({ "treeType": name }))
+}
+
+/// The command id of Filter › Render › Picture Frame.
+pub const PICTURE_FRAME: &str = "filter.render.pictureFrame";
+/// The shortest side of the area Picture Frame draws in, in pixels (#31608, measured).
+pub const PICTURE_FRAME_MIN_SIDE: u32 = 32;
+/// Picture Frame's refusal of a smaller area.
+pub const PICTURE_FRAME_TOO_SMALL: &str = "Picture Frame needs a canvas or selection of at least 32 x 32 pixels.";
+
+/// The area whose size Picture Frame asks for: the part of the canvas inside the selection's bounds, all of it without
+/// a selection.
+pub fn picture_frame_area(doc: &Document) -> Rect {
+    doc.selection.as_ref().map_or(doc.bounds(), |sel| doc.bounds().intersect(&sel.content_bounds()))
+}
+
+/// Why Picture Frame can't draw in the active document: its area is too small. The menu shows it instead of the dialog.
+/// The area is the one once a floating piece has dropped ([`crate::float_cmds::selection_after_drop`]): a piece moved
+/// partly off the canvas leaves less of its selection inside, and the refusal must come before the drop.
+pub fn picture_frame_refusal(s: &Session) -> Option<&'static str> {
+    let st = s.active()?;
+    let bounds = st.doc.bounds();
+    let area = crate::float_cmds::selection_after_drop(st).map_or(bounds, |sel| bounds.intersect(&sel.content_bounds()));
+    (area.width().min(area.height()) < PICTURE_FRAME_MIN_SIDE).then_some(PICTURE_FRAME_TOO_SMALL)
 }
 
 fn run_frame(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(why) = picture_frame_refusal(s) {
+        return Err(EngineError::Other(why.into()));
+    }
     let mut m = normalized(p, &["vineColor", "flowerColor", "leafColor"]);
     index_param(&mut m, "frame", &render2::FRAME_STYLES);
     whole_numbers(&mut m, &["frame", "lines", "seed"]);
     let spec: FrameSpec = spec_from(m)?;
     let prims = render2::picture_frame(&spec, canvas(s)?);
     let name = render2::FRAME_STYLES[(spec.frame.clamp(1, render2::FRAME_STYLES.len() as u32) - 1) as usize];
-    draw(s, "Picture Frame…", p, prims, json!({ "frame": name }))
+    draw(s, "Picture Frame", p, prims, json!({ "frame": name }))
 }
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
@@ -207,17 +246,17 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Flame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight|multipleFlamesOneDirection","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
+            params: r##"{"flameType":"oneFlameAlongPath|multipleFlamesAlongPath|multipleFlamesOneDirection|multipleFlamesPathDirections|multipleFlamesVariousLength|candleLight","length":1..1000=150,"randomizeLength":bool,"width":1..1000=40,"angle":-180..180=0,"interval":1..1000=60,"adjustIntervalForLoops":bool=true,"useCustomColor":bool,"color":color=#ff6e1c,"turbulent":0..100=25,"jag":0..100=25,"opacity":0..100=75,"flameLines":1..100=20,"flameBottomAlignment":0..100=20,"flameStyle":"normal|violent|flat","flameShape":"parallel|toCenter|spread|oval|pointed","randomizeShapes":bool,"seed":u32=0,"quality":"draft|low|medium|high|fine","path":text,"newLayer":bool} → {layer,newLayer,bounds,primitives,usedPath}"##,
             enabled: has_doc,
             run: run_flame,
             journal: true,
         },
         CommandSpec {
-            id: "filter.render.pictureFrame",
+            id: PICTURE_FRAME,
             label: "Picture Frame…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts","margin":0..30=4,"size":1..100=50,"arrangement":1..100=50,"lines":1..5=1,"thickness":1..100=30,"fade":0..100=0,"vineColor":color,"flowerColor":color,"leafColor":color,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
+            params: r##"{"frame":"vineWithFlowers|vineWithLeaves|ivy|roses|daisies|berries|bamboo|waves|zigzag|dots|rope|scallops|doubleLine|snowflakes|stars|hearts"|1..16,"margin":0..30=4,"size":1..100=50,"arrangement":1..100=50,"lines":1..5=1,"thickness":1..100=30,"fade":0..100=0,"vineColor":color=#405423,"flowerColor":color=#0058dc,"leafColor":color=#80d748,"seed":u32=0,"newLayer":bool} → {layer,newLayer,bounds,primitives,frame}"##,
             enabled: has_doc,
             run: run_frame,
             journal: true,

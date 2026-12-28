@@ -47,6 +47,7 @@ fn fields_of(app: &PhotocraftApp, id: DialogId) -> DialogFields {
 }
 
 /// A document with one Smart Object holding Box Blur and Smart Sharpen, wrapped in an app that renders on the calling thread.
+/// The notice about the filters above the edited one has its "Don't show again" ticked: `stacked_preview_tests` covers it.
 pub(crate) fn app(depth: u32, mode: &str) -> (Box<PhotocraftApp>, LayerId) {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 64, "height": 48, "depth": depth, "mode": mode})).unwrap();
@@ -61,6 +62,7 @@ pub(crate) fn app(depth: u32, mode: &str) -> (Box<PhotocraftApp>, LayerId) {
     s.execute("filter.sharpen.smartSharpen", json!({"amount": 125, "radius": 2})).unwrap();
     let mut app = PhotocraftApp::new(s, Default::default());
     app.background_jobs = false;
+    crate::dialogs::alerts::remember_skip(&mut app, FILTERS_ABOVE_PREF);
     (app, layer)
 }
 
@@ -108,7 +110,24 @@ fn blending_edits_one_filter_with_percent_opacity_and_undo_redo() {
         let target = target(&app, layer, 0).unwrap();
         let (cmd, params) = blend_command(&app, &target, &fields_of(&app, id)).unwrap();
         let before = app.session.active().unwrap().doc.clone();
-        let expected = crate::filter_dialog::preview_document(&before, Some(layer), &cmd, &params, 1).unwrap();
+        // The command on a copy of the document: the preview no longer renders the filter above the edited one (#26617).
+        let mut copy = photocraft_engine::Session::new();
+        copy.add_document(before.as_ref().clone(), None);
+        copy.execute(&cmd, params.clone()).unwrap();
+        let expected = copy.active().unwrap().doc.clone();
+        // The preview is the same command with the filter above switched off.
+        let mut reduced = before.as_ref().clone();
+        let LayerContent::Smart(sm) = &mut reduced.layer_mut(layer).unwrap().content else { panic!("smart") };
+        sm.smart_filters[1].visible = false;
+        let mut copy = photocraft_engine::Session::new();
+        copy.add_document(reduced, None);
+        copy.execute(&cmd, params.clone()).unwrap();
+        let preview = crate::filter_dialog::preview_document(&before, Some(layer), &cmd, &params, 1).unwrap();
+        assert_eq!(
+            preview.layer(layer).unwrap().surface().unwrap().read_region(before.bounds()),
+            copy.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().read_region(before.bounds()),
+            "the preview shows what OK commits for the stack up to the edited filter"
+        );
         assert_eq!(app.session.active().unwrap().history.past_len(), steps);
         confirm(&mut app, id);
         let changed = filters(&app, layer);
@@ -161,6 +180,7 @@ fn stale_filter_dialogs_cannot_edit_a_switched_or_changed_target() {
         let id = open(&mut app, layer, 0).unwrap();
         let params = match command {
             "file.new" => json!({"width": 16,"height":16}),
+            "edit.undo" => json!({}),
             "layer.smartFilter.move" => json!({"layer":layer.0,"index":0,"to":1}),
             _ => json!({"layer":layer.0,"index":0}),
         };
