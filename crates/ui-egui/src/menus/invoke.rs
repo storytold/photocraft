@@ -128,8 +128,12 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
-    // Flatten Image's and Purge's questions come first, so that their Cancel leaves the box alone.
-    if !keeps_box_drag(id) && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params) && crate::dialogs::purge_prompt::asks(app, id, &params).is_none() {
+    // Flatten Image's, Purge's and Trap's questions come first, so that their Cancel leaves the box alone.
+    if !keeps_box_drag(id)
+        && !crate::dialogs::flatten_hidden_alert::asks(app, id, &params)
+        && crate::dialogs::purge_prompt::asks(app, id, &params).is_none()
+        && !crate::dialogs::trap_ui::asks(app, id, &params)
+    {
         crate::type_box_preview::end_drag(app);
     }
     // An item the menu greys for the layer selection opens nothing when invoked anyway (#18501).
@@ -801,6 +805,11 @@ fn no_document(message: &str) -> EngineError {
 
 fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
     match id {
+        crate::dialogs::trap_ui::COMMAND if params.is_null() || params.as_object().is_some_and(|o| o.is_empty()) => Some(
+            crate::dialogs::trap_ui::open(app)
+                .map(dialog_reply)
+                .map_err(|message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message }),
+        ),
         // The menu opens Rename Layers for a multi-selection and renames a single layer in place (#11828).
         "layer.renameLayer" if params.get("name").is_none() => Some((|| {
             if params.get("layer").is_none()

@@ -288,6 +288,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
     prompt!(crate::dialogs::convert_smart_filters_info::ConvertInfo, &[("ok", "proceed")]),
     prompt!(crate::dialogs::flatten_hidden_alert::FlattenHidden, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::trap_ui::FlattenLayers, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::purge_prompt::PurgeAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),

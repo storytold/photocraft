@@ -133,7 +133,7 @@ fn detach(sl: &mut Slice) {
 /// Turns the layer-based slices of shown layers into user slices, for an edit that is about to
 /// merge those layers away (Flatten Image). Call it inside that edit, before the layers go; the
 /// slice of a hidden or empty layer is left for [`refresh`] to drop with its layer.
-pub(crate) fn keep_layer_slices(doc: &mut Document) {
+pub fn keep_layer_slices(doc: &mut Document) {
     let kept: Vec<u32> = doc
         .slices
         .list

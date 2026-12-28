@@ -86,9 +86,10 @@ pub(super) fn trap_from(d: &Descriptor) -> Mapped {
 
 /// `Wdth` is always written: the command traps 1 px when the step leaves the width out. A
 /// width outside `MIN_TRAP..=MAX_TRAP` refuses the step rather than being clamped to another
-/// value.
+/// value. The event has no key for `flatten` (the answer to "Flatten layers?"): the step is
+/// written without it, and a loaded Trap step asks for that answer again.
 pub(super) fn trap_to(_: &str, p: &Value) -> Option<Descriptor> {
-    if !sets_only(p, &["width"]) {
+    if !sets_only(p, &["width", "flatten"]) {
         return None;
     }
     let width = match p.get("width") {
