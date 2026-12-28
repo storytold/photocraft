@@ -846,6 +846,24 @@ fn a_masked_desaturate_smart_filter_renders_like_the_command_with_that_selection
     assert!(max_diff(&inside(&whole), &inside(&masked)) > 0.0, "the unmasked filter rounds the midpoint down");
 }
 
+/// The pixels a dialog edits below a smart filter are what that filter gets when the stack renders: a
+/// Desaturate under a filter mask keeps its Hue/Saturation path there too.
+#[test]
+fn the_pixels_below_a_smart_filter_keep_a_masked_desaturate_on_its_path() {
+    let mut s = smart_session();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 48, "height": 32})).unwrap();
+    s.execute("image.adjustments.desaturate", json!({})).unwrap();
+    let smart_of = |s: &Session| match &doc(s).layer(s.active().unwrap().active_layer.unwrap()).unwrap().content {
+        LayerContent::Smart(sm) => sm.clone(),
+        other => panic!("not a smart object: {}", other.kind_name()),
+    };
+    let rendered = smart_of(&s).cache.clone().unwrap();
+    s.execute("image.adjustments.invert", json!({})).unwrap();
+    let below = crate::smart_cmds::render_below_filter(doc(&s), &smart_of(&s), 1).unwrap().unwrap();
+    let canvas = doc(&s).bounds();
+    assert_eq!(below.read_region(canvas), rendered.read_region(canvas), "the filter below sees the masked Desaturate result");
+}
+
 /// A selection becomes the smart filter's mask, and the adjustment with its own command
 /// (Shadows/Highlights) records a filter too.
 #[test]
