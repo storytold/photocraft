@@ -263,7 +263,10 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         variables: _,
         timeline: _,
         file_encoding: _,
+        content_credentials: _,
         from_artboard,
+        // Session bookkeeping; the canvas size is compared above.
+        canvas_state: _,
     } = a;
     *size == b.size
         && resolution_dpi.to_bits() == b.resolution_dpi.to_bits()
@@ -424,8 +427,11 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         variables,
         timeline,
         file_encoding,
+        content_credentials,
         // Compared with the pixels it changes.
         from_artboard: _,
+        // Session bookkeeping, not content.
+        canvas_state: _,
     } = a;
     // The ignored fields above are the pixel ones `pixels_equal_with` already compares.
     pixels_equal_with(a, b, video_frames_equal)
@@ -450,6 +456,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *variables == b.variables
         && *timeline == b.timeline
         && *file_encoding == b.file_encoding
+        && *content_credentials == b.content_credentials
 }
 
 /// Pixels a single history step can have changed between `a` and `b` (the documents on either
