@@ -52,13 +52,14 @@ fn saved_selection_becomes_a_spot_channel_with_its_ink_and_solidity() {
     assert_eq!(ink.to_rgb(), [1.0, 0.0, 0.0]);
     assert!((solidity - 0.4).abs() < 1e-6);
 
-    // Reopened, the dialog shows the spot settings; switching back makes it an alpha channel.
+    // Reopened, the dialog shows the spot settings; automation can still turn it back into an alpha channel (a spot
+    // channel's dialog has no Color Indicates since #32122).
     let id = open(&mut app, &json!(0)).unwrap();
     crate::dialogs::testing::show(&mut app);
     let f = values(&app, id);
     assert_eq!((f.text("indicates"), f.color("color"), f.number("opacity")), (Some("spot"), Some([1.0, 0.0, 0.0]), Some(40.0)));
-    set(&mut app, id, "indicates", json!("selected"));
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    crate::dialogs::cancel(&mut app, &ctx, id).unwrap();
+    app.run(COMMAND, json!({"channel": 0, "indicates": "selected"})).unwrap();
     let ch = channel(&app);
     assert!(ch.spot.is_none());
     assert_eq!(ch.indicates, ColorIndicates::SelectedAreas);

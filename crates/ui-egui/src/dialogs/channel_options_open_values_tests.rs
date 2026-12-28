@@ -118,7 +118,7 @@ fn a_spot_channels_options_show_its_ink_and_solidity() {
     let mut h = mine_and_ink();
     let (at, _) = channel(&h, "Ink");
     open_options(&mut h, &at);
-    assert_eq!(drawn(&h), shows(Some("Ink"), Some("Spot Color"), "Solidity", 40.0));
+    assert_eq!(drawn(&h), shows(Some("Ink"), None, "Solidity", 40.0));
     assert_eq!(swatch(&mut h), [0.0, 1.0, 0.0]);
 }
 
@@ -160,16 +160,13 @@ fn only_the_edited_value_changes() {
     }
 }
 
-/// The two kinds keep their colours apart, so the one the dialog shows has to go along.
+/// The two kinds keep their colours apart, so the colour the spot channel shows has to go along. A spot channel's
+/// options no longer offer Color Indicates (#32122), so this is the automation path: `channel.options` with `indicates`
+/// and the values the dialog used to send.
 #[test]
 fn a_spot_channel_turned_into_an_alpha_channel_takes_the_color_shown() {
     let mut h = mine_and_ink();
-    let (at, _) = channel(&h, "Ink");
-    open_options(&mut h, &at);
-    h.get_by_role_and_label(Role::RadioButton, "Masked Areas").click();
-    h.run_steps(4);
-    assert_eq!(drawn(&h), shows(Some("Ink"), Some("Masked Areas"), "Opacity", 40.0));
-    press_ok(&mut h);
+    h.state_mut().run("channel.options", json!({"channel": 1, "indicates": "masked", "color": "#00ff00", "opacity": 40})).unwrap();
     let (_, ink) = channel(&h, "Ink");
     assert_eq!((ink.spot, ink.indicates, ink.color.to_rgb()), (None, ColorIndicates::MaskedAreas, [0.0, 1.0, 0.0]));
     assert!((ink.opacity - 0.4).abs() < 1e-6);
@@ -314,9 +311,10 @@ fn quick_mask_options_that_fail_change_nothing() {
     assert_eq!(options(&h), before);
 }
 
-/// OK sends a name only when it was edited: the command would trim this one.
+/// OK sends a name only when it was edited: the command would trim this one. (A spot channel's options have no Color
+/// Indicates since #32122, so the channel stays a spot channel here.)
 #[test]
-fn a_channel_that_changes_its_kind_keeps_its_name_as_it_is() {
+fn a_channel_ok_without_a_name_edit_keeps_its_name_as_it_is() {
     let mut h = mine_and_ink();
     let (at, _) = channel(&h, "Ink");
     h.state_mut()
@@ -327,8 +325,6 @@ fn a_channel_that_changes_its_kind_keeps_its_name_as_it_is() {
         })
         .unwrap();
     open_options(&mut h, &at);
-    h.get_by_role_and_label(Role::RadioButton, "Masked Areas").click();
-    h.run_steps(4);
     press_ok(&mut h);
-    assert_eq!((channels(&h)[1].name.as_str(), channels(&h)[1].spot.is_none()), (" Ink ", true));
+    assert_eq!((channels(&h)[1].name.as_str(), channels(&h)[1].spot.is_some()), (" Ink ", true));
 }

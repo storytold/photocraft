@@ -111,11 +111,10 @@ fn a_name_typed_before_the_switch_is_kept() {
 }
 
 #[test]
-fn a_spot_channels_own_options_keep_its_name_when_the_choice_changes() {
-    let mut h = opened_on(1);
+fn a_spot_channels_own_options_keep_its_name_and_offer_no_choice() {
+    let h = opened_on(1);
     assert_eq!(name_shown(&h), "Ink");
-    choose(&mut h, "Masked Areas");
-    assert_eq!(name_shown(&h), "Ink");
+    assert_eq!(h.query_all_by_role(Role::RadioButton).count(), 0);
 }
 
 /// Automation names a channel only when it gets a name.
