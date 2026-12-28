@@ -1,6 +1,6 @@
 //! #31391: Density and Feather changes in a row on one vector mask in Properties › Masks are one
-//! history step, like the reference application. Another field, another layer, or any other edit in
-//! between starts a new step. The pixel mask and a shape layer's path keep one step per gesture.
+//! history step, like the reference application, arrow keys and track clicks included. Another field,
+//! another layer, a save, selecting another layer, or any other edit in between starts a new step. The pixel mask and a shape layer's path keep one step per gesture.
 
 use super::*;
 use egui::{pos2, vec2};
@@ -248,4 +248,94 @@ fn a_change_after_a_save_marks_the_document_modified() {
     }
     drag(&mut h, "Density", &[0.8, 0.6], false);
     assert!(h.state().session.active().unwrap().is_dirty());
+}
+
+/// The number field named `label` (Density or Feather), with or without its caption's colon.
+fn field_rect(h: &H, label: &str) -> egui::Rect {
+    h.query_all_by_role(egui::accesskit::Role::SpinButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label))
+        .unwrap_or_else(|| panic!("no {label} field"))
+        .rect()
+}
+
+fn click(h: &mut H, at: egui::Pos2) {
+    h.hover_at(at);
+    frames(h, 1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        frames(h, 1);
+    }
+    frames(h, 2);
+}
+
+/// Arrow keys in the number field are one-shot changes with no gesture; in a row they still share a step.
+#[test]
+fn arrow_keys_in_the_density_field_in_a_row_are_one_step() {
+    let mut h = harness(Kind::Vector);
+    let before = history(&h);
+    let at = field_rect(&h, "Density").center();
+    click(&mut h, at);
+    for _ in 0..3 {
+        h.key_press(egui::Key::ArrowDown);
+        frames(&mut h, 3);
+    }
+    assert!((values(&h, Kind::Vector).0 - 0.97).abs() < 0.001, "density {}", values(&h, Kind::Vector).0);
+    assert_eq!(history(&h), before + 1, "three arrow presses, one step");
+    undo(&mut h);
+    assert_eq!(values(&h, Kind::Vector).0, 1.0, "one Undo returns to 100 %");
+}
+
+/// A click on the track after a drag is a one-shot change; it joins the drag's step.
+#[test]
+fn a_track_click_after_a_drag_joins_its_step() {
+    let mut h = harness(Kind::Vector);
+    let before = history(&h);
+    drag(&mut h, "Density", &[1.0, 0.7], false);
+    let r = h.query_all_by_role(egui::accesskit::Role::Slider).find(|n| n.accesskit_node().label().as_deref() == Some("Density")).unwrap().rect();
+    click(&mut h, pos2(r.left() + 7.0 + (r.width() - 14.0) * 0.3, r.center().y));
+    assert!((values(&h, Kind::Vector).0 - 0.7).abs() > 0.05, "the click moved the value: {}", values(&h, Kind::Vector).0);
+    assert_eq!(history(&h), before + 1, "a drag and a track click, one step");
+    undo(&mut h);
+    assert_eq!(values(&h, Kind::Vector).0, 1.0);
+}
+
+/// A save ends the run: one Undo after a change made after the save returns to the saved value.
+#[test]
+fn a_save_ends_the_run() {
+    let mut h = harness(Kind::Vector);
+    drag(&mut h, "Density", &[1.0, 0.8], false);
+    {
+        let st = h.state_mut().session.active_mut().unwrap();
+        st.saved_revision = st.revision;
+    }
+    let saved = history(&h);
+    let value = values(&h, Kind::Vector).0;
+    drag(&mut h, "Density", &[0.8, 0.6], false);
+    assert_eq!(history(&h), saved + 1, "the change after the save is its own step");
+    undo(&mut h);
+    assert_eq!(values(&h, Kind::Vector).0, value, "one Undo returns to the saved value");
+}
+
+/// Selecting another layer and back ends the run, as in the other merging controls.
+#[test]
+fn selecting_another_layer_and_back_ends_the_run() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        session.execute("layer.new.layer", json!({})).unwrap();
+        session.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+        ids.push(session.active().unwrap().active_layer.unwrap().0);
+    }
+    let mut h = harness_of(session, Kind::Vector);
+    drag(&mut h, "Density", &[1.0, 0.7], false);
+    for id in [ids[0], ids[1]] {
+        h.state_mut().session.execute("layer.select", json!({"layer": id})).unwrap();
+        frames(&mut h, 3);
+    }
+    let back = history(&h);
+    drag(&mut h, "Density", &[0.7, 0.4], false);
+    assert_eq!(history(&h), back + 1, "the change after the layer switch is its own step");
+    undo(&mut h);
+    assert!((values(&h, Kind::Vector).0 - 0.7).abs() < 0.02, "one Undo returns to 0.7: {}", values(&h, Kind::Vector).0);
 }

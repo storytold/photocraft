@@ -98,10 +98,13 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Laye
     mask_section(app, ui, layer, &section, sh.density, sh.feather);
 }
 
-/// A section of Density (%) and Feather (px) fields writing one undoable edit per gesture: the value lives on
-/// the mask, not in its pixels. The gesture's id keys the coalescing, so two drags are two undo steps.
+/// A section of Density (%) and Feather (px) fields writing undoable edits: the value lives on the mask, not
+/// in its pixels. Each gesture is one undo step, keyed by its id; with `merge_changes`, changes in a row on one
+/// field (drags, arrow keys, track clicks, resets) share one step until a save or a change of the active layer
+/// or document.
 fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, section: &MaskSection, density: f32, feather: f32) {
-    let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
+    let Some((document, saved)) = app.session.active().map(|s| (s.doc.id.0, s.saved_revision)) else { return };
+    let layer_changes = app.session.active_layer_changes();
     let layer_id = layer.id.0;
     let mut edits: Vec<Value> = Vec::new();
     with_env(
@@ -138,14 +141,14 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
                         if section.command != "layer.vectorMask.edit" {
                             params["document"] = json!(document);
                         }
-                        if let Some(gesture) = event.id() {
-                            // A vector mask's changes in a row on one field are one step, like the
-                            // reference application's (#31391); the other sections take one step per gesture.
-                            params["coalesce"] = if section.merge_changes {
-                                json!(format!("{}:{document}:{layer_id}:{field}", section.key))
-                            } else {
-                                json!(format!("{}:{document}:{layer_id}:{field}:{}", section.key, gesture.0))
-                            };
+                        // A vector mask's changes in a row on one field are one step, like the reference
+                        // application's (#31391), one-shot changes without a gesture included; a save or
+                        // another active layer or document ends the run. The other sections take one step
+                        // per gesture.
+                        if section.merge_changes {
+                            params["coalesce"] = json!(format!("{}:{document}:{layer_id}:{field}:{layer_changes}:{saved}", section.key));
+                        } else if let Some(gesture) = event.id() {
+                            params["coalesce"] = json!(format!("{}:{document}:{layer_id}:{field}:{}", section.key, gesture.0));
                         }
                         params[field] = json!(value);
                         edits.push(params);
