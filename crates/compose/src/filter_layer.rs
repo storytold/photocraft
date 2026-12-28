@@ -23,6 +23,7 @@
 use std::cell::Cell;
 use std::sync::OnceLock;
 
+use photocraft_color::SampleType;
 use photocraft_doc::{Document, FilterLayer, Layer, LayerContent};
 
 use super::composite::{adjustment_quantum, blend_adjusted_with, composite_stack_at_with};
@@ -37,11 +38,12 @@ pub trait FilterLayerRenderer: Send + Sync {
     fn reach(&self, filter: &FilterLayer, canvas: photocraft_geom::Rect) -> Option<i32>;
 
     /// `filter` applied to `input` (straight-alpha RGBA in the compositor's blend space, over
-    /// `input.rect`), its neighbourhoods repeating the edge pixels of `canvas` as a filter on a
-    /// layer does. The result covers `input.rect`. `None` (a filter the renderer can't run, or one
-    /// that failed): the layer's result is its backdrop unchanged, which the layers clipped to it
-    /// are still composited onto, as onto an adjustment that changes nothing.
-    fn apply(&self, filter: &FilterLayer, input: &Buffer, canvas: photocraft_geom::Rect) -> Option<Buffer>;
+    /// `input.rect`) for a document of sample depth `depth`, its neighbourhoods repeating the edge
+    /// pixels of `canvas` as a filter on a layer does. The result covers `input.rect`. `None` (a
+    /// filter the renderer can't run, or one that failed): the layer's result is its backdrop
+    /// unchanged, which the layers clipped to it are still composited onto, as onto an adjustment
+    /// that changes nothing.
+    fn apply(&self, filter: &FilterLayer, input: &Buffer, canvas: photocraft_geom::Rect, depth: SampleType) -> Option<Buffer>;
 }
 
 static RENDERER: OnceLock<&'static dyn FilterLayerRenderer> = OnceLock::new();
@@ -219,7 +221,7 @@ fn filtered_with<A: BufferAlloc>(
     alloc: &A,
 ) -> Result<Option<Buffer>, A::Error> {
     let input = input_with(filter, renderer, stack, backdrop, cx, alloc)?;
-    let Some(mut out) = renderer.apply(filter, &input, cx.canvas) else { return Ok(None) };
+    let Some(mut out) = renderer.apply(filter, &input, cx.canvas, cx.depth) else { return Ok(None) };
     // An integer document clips a filter's result as storing it on a layer would, before it is
     // mixed in; sharpening and noise go past 0..1.
     if adjustment_quantum(cx.depth).is_some() {
