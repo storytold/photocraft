@@ -48,8 +48,24 @@ impl TimelineUi {
 /// the body (the panel closing, a question that is judged against the document's revision opening), where no frame
 /// time is at hand.
 pub(crate) fn stop(app: &mut PhotocraftApp) {
-    let at = app.session.active().and_then(|d| d.doc.timeline.as_ref()).map_or(Tick(0), |tl| FrameRate::from_f64(f64::from(tl.fps)).tick_of(tl.current as i64));
+    let at = playhead(app);
     app.ui.timeline.clock.halt(at);
+}
+
+/// Starts playback again from the frame the active document shows, as a press on Play does. For a question that
+/// [`stop`]ped it and was answered without a change. Nothing happens while playback runs or when the active document has
+/// no timeline.
+pub(crate) fn resume(app: &mut PhotocraftApp, now: f64) {
+    if app.ui.timeline.playing() || app.session.active().and_then(|d| d.doc.timeline.as_ref()).is_none() {
+        return;
+    }
+    let from = playhead(app);
+    app.ui.timeline.clock.play(now, from, 1.0, true);
+}
+
+/// The frame the active document's timeline shows, as a time; the start without a timeline.
+fn playhead(app: &PhotocraftApp) -> Tick {
+    app.session.active().and_then(|d| d.doc.timeline.as_ref()).map_or(Tick(0), |tl| FrameRate::from_f64(f64::from(tl.fps)).tick_of(tl.current as i64))
 }
 
 /// Ends the preroll a press on Play starts, so the clock runs from `now`.

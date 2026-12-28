@@ -17,19 +17,22 @@ pub const PREF: &str = "layerComp.delete.confirmation";
 const COMMAND: &str = "layerComp.delete";
 
 /// The comp the open question is about. The id counts only at `revision` of this opening of `document`: a deleted
-/// comp's id can go to a new one, and a closed document's id to another opening of it.
+/// comp's id can go to a new one, and a closed document's id to another opening of it. `playing`: the timeline played
+/// when the question opened, which stopped it; a No or Escape starts it again.
 pub(crate) struct DeleteComp {
     document: DocId,
     opening: Option<u64>,
     revision: u64,
     comp: u32,
+    playing: bool,
 }
 
 /// The trash button on `comp`: opens the question, or deletes at once after "Don't show again".
 pub(crate) fn delete(app: &mut PhotocraftApp, comp: u32) {
     let Some(st) = app.session.active() else { return };
     let Some(name) = st.doc.comp(comp).map(|comp| comp.name.clone()) else { return };
-    let asked = DeleteComp { document: st.doc.id, opening: app.session.document_serial(st.doc.id), revision: st.revision, comp };
+    let asked =
+        DeleteComp { document: st.doc.id, opening: app.session.document_serial(st.doc.id), revision: st.revision, comp, playing: app.ui.timeline.playing() };
     if alerts::dismissed(app, PREF) {
         let deleted = run(app, asked);
         return report(app, deleted);
@@ -44,15 +47,20 @@ pub(crate) fn delete(app: &mut PhotocraftApp, comp: u32) {
     // An `Err` is another question already open: this one waits for a new click.
     if alerts::open_prompt(app, prompt).is_ok() {
         // A playing timeline sets its frame all the time, which moves the revision the Yes is judged against. Stopping
-        // keeps the playhead at the frame shown and leaves the document as it is.
+        // keeps the playhead at the frame shown and leaves the document as it is; a No plays it again from there.
         timeline_ui::stop(app);
     }
 }
 
-/// The `PROMPTS` entry: Yes keeps a ticked "Don't show again" and deletes the comp. `false` for another family's answer.
-pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+/// The `PROMPTS` entry: Yes keeps a ticked "Don't show again" and deletes the comp; any other answer keeps it and
+/// plays the timeline again if the question stopped it. `false` for another family's answer.
+pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(asked) = answer.take_tag::<DeleteComp>() else { return false };
     if answer.choice != PromptChoice::Proceed {
+        // Only in the document the playback was stopped in, and as it was left: another one has its own playhead.
+        if asked.playing && stale(app, &asked).is_ok() {
+            timeline_ui::resume(app, ctx.input(|i| i.time));
+        }
         return true;
     }
     match run(app, asked) {

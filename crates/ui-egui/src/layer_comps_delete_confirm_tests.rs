@@ -339,3 +339,39 @@ fn yes_deletes_the_comp_although_a_timeline_was_playing() {
     assert_eq!(names(h.state()), ["Plain", "Warm"]);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
 }
+
+/// The question stops a playing timeline; No and Escape play it again from the frame it stopped at, Yes leaves it
+/// stopped, and a timeline that was stopped stays stopped.
+#[test]
+fn no_and_escape_play_the_timeline_again_that_the_question_stopped() {
+    let frame = |h: &H| h.state().session.active().unwrap().doc.timeline.as_ref().unwrap().current;
+    let playing = |h: &H| h.state().ui.timeline.playing();
+    for choice in ["no", "escape", "yes", "idle"] {
+        let mut h = harness();
+        h.state_mut().run("timeline.create", json!({"duration": 600, "fps": 30.0})).unwrap();
+        crate::panel_docking::show_panel(h.state_mut(), "timeline", Some(true)).unwrap();
+        h.run_steps(4);
+        if choice != "idle" {
+            h.get_by_label(craft::timeline::ui::TransportWords::default().play_stop.as_str()).click();
+            h.run_steps(2);
+            let now = h.ctx.input(|i| i.time);
+            crate::panels::timeline_ui::end_preroll(h.state_mut(), now);
+            h.run_steps(4);
+        }
+        assert_eq!(playing(&h), choice != "idle", "{choice}");
+        trash(&mut h, Modifiers::NONE);
+        assert!(asking(&h) && !playing(&h), "{choice}: the question stops the playback");
+        let stopped_at = frame(&h);
+        match choice {
+            "escape" => {
+                h.key_press(egui::Key::Escape);
+                h.run_steps(3);
+            }
+            "yes" => answer(&mut h, "proceed", false),
+            _ => answer(&mut h, "cancel", false),
+        }
+        assert!(!asking(&h), "{choice}");
+        assert_eq!(playing(&h), matches!(choice, "no" | "escape"), "{choice}");
+        assert_eq!(frame(&h), stopped_at, "{choice}: the playhead stays where it stopped");
+    }
+}
