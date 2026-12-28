@@ -120,6 +120,21 @@ pub(crate) fn widget_mark(ui: &egui::Ui) -> usize {
     ui.ctx().viewport(|vp| vp.this_pass.widgets.get_layer(layer).count())
 }
 
+/// The temp-memory slot of whether the dock asked for the Properties panel in this frame's passes.
+fn shown_id() -> egui::Id {
+    egui::Id::unique("photocraft.properties.autoSelectParameter.shown")
+}
+
+/// Records whether the dock asked for the Properties panel's body in this frame.
+pub(crate) fn set_shown(ctx: &egui::Context, shown: bool) {
+    ctx.data_mut(|d| d.insert_temp(shown_id(), shown));
+}
+
+/// Whether the dock asked for the Properties panel's body in this frame (a frame that recorded nothing: no).
+pub(crate) fn was_shown(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(shown_id())).unwrap_or(false)
+}
+
 /// Marks the session's current active-layer change as answered without moving the focus: the selection happened while
 /// the panel showed no Vibrance editor (a mask, the document, another kind, or no panel at all), so a later editor
 /// must not act on it.

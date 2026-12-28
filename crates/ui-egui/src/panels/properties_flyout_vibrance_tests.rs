@@ -140,3 +140,24 @@ fn auto_select_parameter_on_focuses_the_vibrance_field_on_selection_and_off_focu
     reselect(&mut h, ink, vibrance);
     assert!(!editor_field_focused(&h, "Vibrance") && !editor_field_focused(&h, "Saturation"), "off again: no field takes the focus");
 }
+
+#[test]
+fn a_selection_made_while_the_shell_hides_the_dock_does_not_move_the_focus_later() {
+    let (app, ink, vibrance) = vibrance_app();
+    let mut h = harness(app);
+    fire(h.state_mut(), &auto_select());
+    h.state_mut().run("layer.select", json!({"layer": ink})).unwrap();
+    h.run_steps(4);
+
+    // Full Screen is a body-only mode: the dock, and with it the Properties panel, is not asked for.
+    h.state_mut().ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
+    h.run_steps(4);
+    h.state_mut().run("layer.select", json!({"layer": vibrance})).unwrap();
+    h.run_steps(4);
+    h.state_mut().ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
+    h.run_steps(8);
+    assert!(!editor_field_focused(&h, "Vibrance"), "the panel coming back is not a selection");
+
+    reselect(&mut h, ink, vibrance);
+    assert!(editor_field_focused(&h, "Vibrance"), "a selection with the panel shown still focuses the field");
+}
