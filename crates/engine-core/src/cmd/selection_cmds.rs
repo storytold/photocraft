@@ -598,8 +598,8 @@ impl ColorRangeSamples {
         Ok(Self { to_lab, range, grid, fuzziness: fuzz(40.0), localized, plus_at })
     }
 
-    /// One colour with no document at hand: colour and pixels are taken as sRGB. Replace Color's
-    /// smart filter replay matches by it (#26045); Color Range itself always has a document.
+    /// One colour without a document's profile: colour and pixels are taken as sRGB. Replace Color's
+    /// smart filter replay matches by it (#26045); Color Range itself always reads the document's.
     pub(crate) fn srgb_color(color: [f32; 3], fuzziness: f32, grid: bool) -> Result<Self> {
         let to_lab = craft_cms::cached(craft_cms::Builtin::Srgb.profile(), craft_cms::Builtin::LabD50.profile(), craft_cms::TransformOptions::default())
             .map_err(|e| EngineError::Other(format!("colour management: {e}")))?;

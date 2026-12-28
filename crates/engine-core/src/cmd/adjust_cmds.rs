@@ -1258,9 +1258,10 @@ pub(crate) fn adjust_as_filter(
     let mut out = surf.clone();
     if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
-        // The replay has no document profile at hand: sample and pixels are taken as sRGB, through the
-        // matcher the direct edit uses (#26045). Both give the same result where the direct edit
-        // reads the document as sRGB; with another profile, or in Grayscale, they differ.
+        // The replay takes sample and pixels as sRGB, through the matcher the direct edit uses
+        // (#26045): it has no profile of an RGB document at hand, and `icc`, a tagged Grayscale
+        // document's, is not used here. Both give the same result where the direct edit reads the
+        // document as sRGB; with another profile, or in Grayscale, they differ.
         let grid8 = surf.format().sample == photocraft_doc::SampleType::U8;
         let sample = crate::selection_cmds::ColorRangeSamples::srgb_color([c[0], c[1], c[2]], fuzz, grid8)?;
         process_surface(&mut out, None, &mut |px, area| {
@@ -1499,11 +1500,19 @@ impl ReplaceColorMatch {
         if p.get("localized").and_then(Value::as_bool).unwrap_or(false) {
             return Ok(Self::Localized { color, fuzziness });
         }
+        // One sample on a smart object: OK records a smart filter, whose replay takes sample and
+        // pixels as sRGB ([`adjust_as_filter`]). The same match here, so the Selection thumbnail
+        // shows what OK changes.
+        if smart_pixel_target(s, p)?.is_some() {
+            let grid8 = s.active().is_some_and(|d| d.doc.depth == photocraft_doc::SampleType::U8);
+            return Ok(Self::Samples(crate::selection_cmds::ColorRangeSamples::srgb_color(color, fuzziness, grid8)?));
+        }
         // One sample (#26045): its Lab distance decides the weight, through the matcher and the
         // document's profile that several samples use, so one sample and the same colour clicked twice
         // give the same result. Only the colour is forwarded: a forwarded point would be sampled anew.
         let sample = json!({"color": color, "fuzziness": fuzziness});
-        Ok(Self::Samples(crate::selection_cmds::ColorRangeSamples::new(s, &sample)?))
+        let samples = crate::selection_cmds::ColorRangeSamples::new(s, &sample).map_err(|e| bad(CMD, e.to_string()))?;
+        Ok(Self::Samples(samples))
     }
 
     /// Coverage of a rectangle of straight RGBA pixels, `width` wide. `scale` is the document

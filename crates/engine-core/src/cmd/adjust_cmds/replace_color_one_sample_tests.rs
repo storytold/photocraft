@@ -59,3 +59,24 @@ fn a_second_click_on_the_same_colour_changes_nothing() {
         }
     }
 }
+
+/// On a smart object OK records a filter that reads the colours as sRGB, so the command's matcher,
+/// which the dialog's Selection thumbnail shows, gives those weights and not the document profile's.
+#[test]
+fn on_a_smart_object_the_match_is_the_one_ok_applies() {
+    let mut s = falloff(SampleType::U8, Some(craft_cms::Builtin::DisplayP3.profile().to_bytes()));
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let flat = |s: &Session| photocraft_compose::render(&s.active().unwrap().doc, Rect::new(0, 1, WIDTH, 2)).px.clone();
+    let before = flat(&s);
+    let p = json!({"color": &before[0][..3], "fuzziness": 60, "lightness": -100});
+    let shown = super::ReplaceColorMatch::new(&s, &p).unwrap().coverage(&before, WIDTH as usize, 1.0, [0.0, 1.0]);
+    s.execute(CMD, p).unwrap();
+    let after = flat(&s);
+
+    // Lightness -100 turns a pixel black as far as it matches: the weight is the share of red that went.
+    let applied: Vec<f32> = before.iter().zip(&after).map(|(b, a)| 1.0 - a[0] / b[0]).collect();
+    assert!(applied.iter().any(|k| *k > 0.1 && *k < 0.9), "some colours are partly replaced: {applied:?}");
+    for (x, (shown, applied)) in shown.iter().zip(&applied).enumerate() {
+        assert!((shown - applied).abs() < 0.03, "column {x}: shown {shown}, applied {applied}");
+    }
+}
