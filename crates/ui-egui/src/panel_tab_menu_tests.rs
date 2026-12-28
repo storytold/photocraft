@@ -132,6 +132,20 @@ fn a_docked_tab_right_click_shows_the_short_tab_menu_in_the_measured_order() {
     );
 }
 
+/// #28301: a panel row below the documents is in no dock column, so its tab menu has no Collapse to Icons.
+#[test]
+fn a_bottom_dock_tab_right_click_shows_the_short_tab_menu_without_collapse_to_icons() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let below = json!({"panel": "channels", "anchor": "canvas", "zone": "bottom"});
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.move", below).expect("dock Channels below the documents");
+    h.run_steps(6);
+    right_click_tab(&mut h, "Channels");
+    let rows = menu_rows(&h, INTERFACE_OPTIONS);
+    assert_eq!(labels(&rows), ["Close", "Close Tab Group", "Minimize", AUTO_COLLAPSE, AUTO_SHOW, INTERFACE_OPTIONS]);
+}
+
 #[test]
 fn a_collapsed_dock_icon_right_click_shows_the_icon_menu_in_the_measured_order() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -194,12 +208,12 @@ fn auto_collapse_iconic_panels_follows_and_sets_the_preference() {
 }
 
 #[test]
-fn interface_options_opens_preferences_at_interface() {
+fn interface_options_opens_preferences_at_workspace() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness();
     assert!(!crate::prefs_ui::window_open(h.state()), "Preferences starts closed");
     right_click_tab(&mut h, "Layers");
     pick(&mut h, INTERFACE_OPTIONS);
     assert!(crate::prefs_ui::window_open(h.state()), "Interface Options… opened Preferences");
-    assert_eq!(h.state().ui.palette.recents.first(), Some(&CommandRef::new(panel_docking::INTERFACE_OPTIONS)), "through Edit › Preferences › Interface…");
+    assert_eq!(h.state().ui.palette.recents.first(), Some(&CommandRef::new("edit.preferences.workspace")), "through Edit › Preferences › Workspace…");
 }

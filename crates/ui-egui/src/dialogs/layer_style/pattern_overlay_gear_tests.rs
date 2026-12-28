@@ -31,7 +31,7 @@ const GEAR_ROWS: [&str; 11] = [
 ];
 
 /// The library of `app_with_patterns` open in Layer Style on its Pattern Overlay page.
-fn opened() -> H {
+pub(super) fn opened() -> H {
     let mut h = harness(app_with_patterns());
     open(h.state_mut(), Some(EffectKind::PatternOverlay.key())).expect("the Layer Style dialog opens");
     h.run_steps(6);
@@ -82,7 +82,7 @@ fn open_gear(h: &mut H) {
 }
 
 /// Opens the gear and clicks its row named `label`.
-fn gear_row(h: &mut H, label: &str) {
+pub(super) fn gear_row(h: &mut H, label: &str) {
     open_gear(h);
     let rows = gear_rows(h);
     assert!(rows.iter().any(|(_, name, disabled)| name == label && !disabled), "the gear menu has an enabled {label:?} row: {rows:?}");
@@ -95,7 +95,7 @@ fn gear_row(h: &mut H, label: &str) {
 }
 
 /// The ids of the library's patterns.
-fn library(h: &H) -> Vec<String> {
+pub(super) fn library(h: &H) -> Vec<String> {
     h.state().session.patterns.items.iter().map(|pattern| pattern.id.clone()).collect()
 }
 
@@ -159,9 +159,11 @@ fn delete_pattern_removes_the_fields_pattern_from_the_library() {
     let before = library(&h);
     assert!(before.contains(&held), "the field's pattern is a library pattern");
     gear_row(&mut h, "Delete Pattern…");
+    super::pattern_delete_confirm_tests::confirm(&mut h);
     let after = library(&h);
     assert!(!after.contains(&held), "the field's pattern left the library: {after:?}");
     assert!(before.iter().filter(|id| **id != held).all(|id| after.contains(id)), "the other patterns stay");
+    assert_eq!(field(&h), held, "the document's copy keeps the field");
 }
 
 /// A view picked in the gear is the one the popup shows, and the next opening starts on it.
@@ -174,7 +176,7 @@ fn a_view_picked_in_the_gear_is_kept() {
 }
 
 /// Sets the Pattern value of the effect on the dialog's current page, as a pick in the field would.
-fn set_field(h: &mut H, pattern: &str) {
+pub(super) fn set_field(h: &mut H, pattern: &str) {
     let app = h.state_mut();
     let (id, _, _) = app.layer_style_target.expect("the dialog is open");
     let draft = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id).expect("the dialog").draft_mut();
@@ -183,7 +185,7 @@ fn set_field(h: &mut H, pattern: &str) {
 }
 
 /// The Pattern value of the effect on the dialog's current page.
-fn field(h: &H) -> String {
+pub(super) fn field(h: &H) -> String {
     let app = h.state();
     let (id, _, _) = app.layer_style_target.expect("the dialog is open");
     let draft = app.framework.dialogs.get_by_id::<HostedLayerStyle>(id).expect("the dialog").draft();
@@ -201,6 +203,7 @@ fn deleting_a_library_only_pattern_moves_the_field_off_it() {
     let mut h = opened();
     set_field(&mut h, "tile-1");
     gear_row(&mut h, "Delete Pattern…");
+    super::pattern_delete_confirm_tests::confirm(&mut h);
     let after = library(&h);
     assert!(!after.contains(&"tile-1".to_string()), "the field's pattern left the library: {after:?}");
     let now = field(&h);

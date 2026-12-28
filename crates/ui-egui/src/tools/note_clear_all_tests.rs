@@ -13,7 +13,7 @@ fn app() -> Box<PhotocraftApp> {
         app.run("notes.add", json!({"x": x, "y": 20, "author": author})).unwrap();
     }
     app.ui.tool = Tool::Note;
-    app.ui.analysis.note_selected = Some(1);
+    crate::analysis::select_note(&mut app, Some(1));
     app
 }
 
@@ -47,7 +47,7 @@ fn ok_deletes_every_note_in_one_step_that_undo_restores() {
     let fresh = self::app();
     let defaults = &fresh.ui.analysis;
     let a = &app.ui.analysis;
-    assert_eq!(a.note_selected, None, "nothing selected after OK");
+    assert!(a.note_selected.is_empty(), "nothing selected after OK");
     assert_eq!((a.note_author.as_str(), a.note_color), (defaults.note_author.as_str(), defaults.note_color), "the tool defaults after OK");
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(notes(&app), 3, "one undo brings every note back");

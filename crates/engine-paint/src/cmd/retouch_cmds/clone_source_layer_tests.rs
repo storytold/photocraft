@@ -752,7 +752,7 @@ fn clone_offsets_null_optional_coordinates_keep_the_picked_source_document() {
         s.execute("paint.cloneStamp", json!({"points": [[40,30]], "size": 8, "hardness": 100, "source": null, "offset": null, "anchor": null})).unwrap();
         assert_eq!(pixel(&s, target, 40, 30), want, "null optional coordinates must not silently switch sampling to the destination document");
         assert_eq!(s.execute("cloneSource.list", json!({})).unwrap()["sources"][0]["offset"], json!([-24.0, -14.0]));
-        s.execute("cloneSource.set", json!({"width": 200, "rotation": 90})).unwrap();
+        s.execute("cloneSource.set", json!({"width": 200, "height": 100, "rotation": 90})).unwrap();
         let (map, _) =
             crate::presets::clone_source::resolve(&s, &json!({"scale": null, "rotation": null, "flipH": null}), (40.0, 30.0), "paint.cloneStamp").unwrap();
         assert_eq!(map.m, crate::presets::clone_source::transform_matrix([200.0, 100.0], 90.0, false, false));
