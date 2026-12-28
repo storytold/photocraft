@@ -84,3 +84,39 @@ fn with_the_mode_off_the_entry_is_not_there_and_the_first_channel_is_chosen() {
     let id = open(&mut app);
     assert_eq!(channel(&app, id), json!("Alpha 1"));
 }
+
+/// `app(false)` plus an alpha channel saved under the Quick Mask's id, `quickMask`, and the mode turned on when asked.
+fn with_an_alpha_named_quick_mask(quick_mask: bool) -> Box<PhotocraftApp> {
+    let mut app = app(false);
+    app.run("select.rect", json!({"x": 40, "y": 0, "width": 10, "height": 10})).unwrap();
+    app.run("select.saveSelection", json!({"name": "quickMask"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap();
+    if quick_mask {
+        app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    } else {
+        app.run("select.deselect", json!({})).unwrap();
+    }
+    app
+}
+
+/// An alpha channel named `quickMask` does not add a second Quick Mask row: the list ends with one, and opens on it.
+#[test]
+fn an_alpha_channel_named_like_the_quick_mask_gives_one_row() {
+    let mut app = with_an_alpha_named_quick_mask(true);
+    let list = entries(&mut app);
+    assert_eq!(list.iter().filter(|(id, _)| id == "quickMask").count(), 1, "{list:?}");
+    assert_eq!(list.last().map(|(id, label)| (id.as_str(), label.as_str())), Some(("quickMask", "Quick Mask")), "{list:?}");
+}
+
+/// With the mode off, an alpha channel named `quickMask` keeps its own name in Load Selection and Save Selection.
+#[test]
+fn with_the_mode_off_an_alpha_channel_named_quick_mask_keeps_its_name() {
+    let mut app = with_an_alpha_named_quick_mask(false);
+    let list = entries(&mut app);
+    assert!(list.contains(&("quickMask".to_owned(), "quickMask".to_owned())), "{list:?}");
+    let rows = crate::i18n::with_language(crate::i18n::Lang::EN, || channel_form(&app, "select.saveSelection").expect("a form").0);
+    let row = rows.into_iter().find(|p| p.key == "channel").expect("a Channel row");
+    let ParamKind::Choice { options, .. } = row.kind else { panic!("Channel is a menu") };
+    let saved: Vec<(String, String)> = options.into_iter().map(|(id, label)| (id, label.as_str().to_owned())).collect();
+    assert!(saved.contains(&("quickMask".to_owned(), "quickMask".to_owned())), "{saved:?}");
+}

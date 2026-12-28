@@ -254,7 +254,6 @@ fn channels(list: &[String]) -> Vec<(String, Label)> {
             "transparency" => tl!("Transparency"),
             "mask" => tl!("Mask"),
             "selection" => tl!("Selection"),
-            "quickMask" => tl!("Quick Mask"),
             _ => return None,
         }))
     };
@@ -1697,10 +1696,18 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             } else {
                 first
             };
+            // Only the Quick Mask's own entry reads "Quick Mask": an alpha channel saved as `quickMask` keeps its name
+            // while the mode is off.
+            let mut load_options = channels(&load);
+            if d.quick_mask.is_some()
+                && let Some((_, label)) = load_options.last_mut()
+            {
+                *label = Label::from(tl!("Quick Mask"));
+            }
             vec![
                 // Nothing is remembered: every opening starts on the first channel with Invert off and New
                 // Selection, as in the reference application (#30739).
-                choice("channel", tl!("Channel"), channels(&load), &first).not_remembered(),
+                choice("channel", tl!("Channel"), load_options, &first).not_remembered(),
                 Param::new("invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
                 // Four radio buttons with the full names, as in the reference application (#30741); the values stay.
                 Param::new(
