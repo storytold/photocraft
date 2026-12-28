@@ -40,6 +40,29 @@ pub(crate) fn asks(app: &PhotocraftApp, params: &Value) -> bool {
     app.session.active().is_some_and(|st| st.doc.layers.iter().any(|layer| layer.visible && matches!(layer.content, LayerContent::Smart(_))))
 }
 
+/// Keeps the `rasterizePlaced` of a recorded step in the captured state of the open Convert to Profile editor `command`,
+/// as the dialog has no row to hold it. An ordinary open captures nothing, so it asks. Another command, or a step
+/// without a boolean `rasterizePlaced`, keeps nothing.
+pub(crate) fn keep_recorded(app: &mut PhotocraftApp, command: &str, recorded: &Value) {
+    if command != COMMAND {
+        return;
+    }
+    if let Some(rasterize) = recorded.get("rasterizePlaced").and_then(Value::as_bool) {
+        app.framework.captured.insert(command.to_owned(), json!({"rasterizePlaced": rasterize}));
+    }
+}
+
+/// The confirmed `params` of the dialog `command` with the recorded `rasterizePlaced` its editor kept, for OK of a
+/// paused step and for Record Again.
+pub(crate) fn with_recorded(app: &PhotocraftApp, command: &str, mut params: Value) -> Value {
+    if command == COMMAND
+        && let Some(rasterize) = crate::dialogs::params::captured(app, command).get("rasterizePlaced").cloned()
+    {
+        params["rasterizePlaced"] = rasterize;
+    }
+    params
+}
+
 /// Whether the destination profile `params` names is of another colour mode than the active document's.
 fn changes_mode(app: &PhotocraftApp, params: &Value) -> bool {
     let Some(st) = app.session.active() else { return false };

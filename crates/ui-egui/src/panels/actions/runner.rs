@@ -198,6 +198,7 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     let dialog = open_step_editor(app, id, &values)?;
     if !crate::sizing::is_sizing(id) {
         fill_editor(app, dialog, &values);
+        crate::dialogs::convert_profile_smart_alert::keep_recorded(app, id, &values);
     }
     Ok(dialog)
 }

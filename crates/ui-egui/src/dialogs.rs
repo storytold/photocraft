@@ -370,6 +370,7 @@ pub(crate) mod params {
                     // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
                     // values OK runs.
                     let params = crate::filter_dialog::command_params(&result.key, &result.fields);
+                    let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, &result.key, params);
                     // Refuse blank Define Pattern and Brush Preset names before checking the step.
                     let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
                     named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))

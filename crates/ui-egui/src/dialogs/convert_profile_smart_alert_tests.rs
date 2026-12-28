@@ -73,6 +73,49 @@ fn the_dialog_has_no_rasterize_placed_box() {
     assert!(app.framework.dialogs.get::<HostedParamDialog>().is_some());
 }
 
+/// A recorded `rasterizePlaced: true` has no row to sit in, but the editor keeps it: OK runs the step with it, without
+/// the question, and the smart object is rasterized.
+#[test]
+fn a_recorded_rasterize_placed_reaches_ok_and_never_asks() {
+    let mut app = app();
+    let before = steps(&app);
+    let id = crate::panels::actions::open_recorded_editor(&mut app, COMMAND, &json!({"profile": "adobe-rgb-compat", "rasterizePlaced": true})).unwrap();
+    let kept = crate::dialogs::params::captured(&app, COMMAND);
+    assert_eq!(kept.get("rasterizePlaced"), Some(&json!(true)), "the editor keeps the recorded value: {kept}");
+    ok(&mut app, id);
+    assert!(question(&app).is_none());
+    assert!(!placed_is_smart(&app));
+    assert_eq!(steps(&app), before + 1);
+}
+
+/// A recorded `false` is kept too: OK converts without the question and the smart object stays.
+#[test]
+fn a_recorded_false_reaches_ok_and_never_asks() {
+    let mut app = app();
+    let before = steps(&app);
+    let id = crate::panels::actions::open_recorded_editor(&mut app, COMMAND, &json!({"profile": "adobe-rgb-compat", "rasterizePlaced": false})).unwrap();
+    ok(&mut app, id);
+    assert!(question(&app).is_none());
+    assert!(placed_is_smart(&app));
+    assert_eq!(steps(&app), before + 1);
+}
+
+/// What a recorded step kept is gone with its editor: the next ordinary open captures nothing and asks.
+#[test]
+fn a_recorded_rasterize_placed_does_not_outlive_its_editor() {
+    let mut app = app();
+    let id = crate::panels::actions::open_recorded_editor(&mut app, COMMAND, &json!({"profile": "adobe-rgb-compat", "rasterizePlaced": true})).unwrap();
+    ok(&mut app, id);
+    assert!(crate::dialogs::params::captured(&app, COMMAND).get("rasterizePlaced").is_none());
+    let mut fresh = self::app();
+    let _ = dialog(&mut fresh);
+    assert!(crate::dialogs::params::captured(&fresh, COMMAND).get("rasterizePlaced").is_none(), "an ordinary open keeps nothing");
+    let id = dialog(&mut fresh);
+    set(&mut fresh, id, "profile", json!("adobe-rgb-compat"));
+    ok(&mut fresh, id);
+    assert!(question(&fresh).is_some(), "an ordinary open asks");
+}
+
 #[test]
 fn ok_with_a_smart_object_asks_before_converting() {
     let mut app = app();

@@ -433,7 +433,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list.insert(0, custom_shape_preview_row(app, None));
     }
     rows::custom_rows(app, command, &mut list);
-    // Rasterizing smart objects is asked after OK instead (#14265); the command keeps the parameter for callers.
+    // Rasterizing smart objects is asked after OK instead (#14265); the command keeps the parameter for callers. A
+    // recorded step's value travels in the dialog's captured state instead (`convert_profile_smart_alert::keep_recorded`).
     if command == CONVERT_PROFILE {
         list.retain(|param| param.key != "rasterizePlaced");
     }
@@ -1325,11 +1326,13 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     if crate::actions::record_again::owns_dialog(app, dialog) {
         let key = &result.key;
         let params = with_exr_parts_source(app, key, command_params(key, &result.fields));
+        let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, key, params);
         return crate::actions::record_again::confirm(app, dialog, key, params);
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
     let params = with_exr_parts_source(app, command, command_params(command, &result.fields));
+    let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, command, params);
     let captured = crate::dialogs::params::captured(app, command);
     if let Err(error) = crate::actions::authorize_panel_preview(app, dialog, command, &params) {
         app.filter_preview = None;
