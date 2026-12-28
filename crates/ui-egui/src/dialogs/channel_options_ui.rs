@@ -177,6 +177,9 @@ type NameSwap = Option<(String, String)>;
 
 fn build(key: &'static str, channel: Value, swap: NameSwap) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let was_spot = std::cell::Cell::new(false);
+    // Whether the Name field shows the spot name the swap put there: only that one goes back, not a typed name that
+    // happens to be the same.
+    let offered_shown = std::cell::Cell::new(false);
     move |f: &mut DialogFields| {
         let kind = kind_of(key, &channel);
         let spot = f.text("indicates") == Some("spot");
@@ -184,9 +187,14 @@ fn build(key: &'static str, channel: Value, swap: NameSwap) -> impl for<'b> Fn(&
             && let Some((own, offered)) = &swap
         {
             // Spot Color offers the spot name, and Masked or Selected Areas again the old one; a name typed in between stays.
-            let (from, to) = if spot { (own, offered) } else { (offered, own) };
-            if f.text("name") == Some(from.as_str()) {
-                f.set("name", FieldValue::Text(to.clone()));
+            if spot {
+                let untouched = f.text("name") == Some(own.as_str());
+                if untouched {
+                    f.set("name", FieldValue::Text(offered.clone()));
+                }
+                offered_shown.set(untouched);
+            } else if offered_shown.replace(false) && f.text("name") == Some(offered.as_str()) {
+                f.set("name", FieldValue::Text(own.clone()));
             }
         }
         // Bound to the opening values: on its own the form draws the rows' defaults, and OK sends those (#27469).
