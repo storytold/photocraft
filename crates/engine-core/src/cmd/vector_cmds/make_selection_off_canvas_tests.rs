@@ -111,10 +111,7 @@ fn a_path_outside_the_canvas_selects_nothing_by_itself() {
 /// What the command gave before: the path drawn and feathered over exactly the canvas.
 fn over_the_canvas(s: &Session, anti_alias: bool, feather: f32) -> Vec<f32> {
     let path = s.active().unwrap().doc.work_path.clone().unwrap();
-    let mut mask = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE).render(CANVAS);
-    if !anti_alias {
-        mask.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
-    }
+    let mask = if anti_alias { vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE).render(CANVAS) } else { super::paths::hard_edge_mask(&path, CANVAS) };
     let mask = if feather > 0.0 { sel::feather(&mask, 400, 300, feather) } else { mask };
     sel::combine(None, &mask, CANVAS, SelectionMode::Replace).expect("a selection").read_region(CANVAS)
 }

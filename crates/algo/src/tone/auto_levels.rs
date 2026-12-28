@@ -87,22 +87,45 @@ fn histograms(surface: &Surface, area: Rect, ctl: &Interrupt<'_>) -> Result<[[u6
 
 /// Find the native 0.1-percent histogram endpoints as bins; `None` for an empty or flat range.
 fn clip_bins(histogram: &[u64; 256]) -> Option<(usize, usize)> {
+    clip_bins_at(histogram, [0.001; 2])
+}
+
+/// The histogram endpoints as bins with the shares `clip` (0..=1 of the samples, at the dark and at the light end)
+/// left out; `None` for an empty or flat range.
+fn clip_bins_at(histogram: &[u64; 256], clip: [f64; 2]) -> Option<(usize, usize)> {
     let total: u64 = histogram.iter().sum();
     if total == 0 {
         return None;
     }
-    let limit = (total as f64 * 0.001) as u64;
+    let limit = clip.map(|share| (total as f64 * share.clamp(0., 1.)) as u64);
     let (mut accumulated, mut low) = (0u64, 0usize);
-    while low < 255 && accumulated + histogram.get(low).copied().unwrap_or(0) <= limit {
+    while low < 255 && accumulated + histogram.get(low).copied().unwrap_or(0) <= limit[0] {
         accumulated += histogram.get(low).copied().unwrap_or(0);
         low += 1;
     }
     let (mut accumulated, mut high) = (0u64, 255usize);
-    while high > 0 && accumulated + histogram.get(high).copied().unwrap_or(0) <= limit {
+    while high > 0 && accumulated + histogram.get(high).copied().unwrap_or(0) <= limit[1] {
         accumulated += histogram.get(high).copied().unwrap_or(0);
         high -= 1;
     }
     (low < high).then_some((low, high))
+}
+
+/// The Levels input black and white, in levels 0..=255, that stretch `histograms` counted together to their own ends
+/// with the shares `clip` (0..=1 of the samples, at the dark and at the light end) left out: Enhance Monochromatic
+/// Contrast over the red, green and blue histograms, Enhance Per Channel Contrast over one channel's (#25743). The
+/// white stays two levels above the black, as Levels needs. `None` when there is nothing to stretch: no sample, or
+/// what the clip leaves is a single level.
+pub fn contrast_ends(histograms: &[[u32; 256]], clip: [f64; 2]) -> Option<(f32, f32)> {
+    let mut pooled = [0u64; 256];
+    for histogram in histograms {
+        for (sum, &count) in pooled.iter_mut().zip(histogram) {
+            *sum += u64::from(count);
+        }
+    }
+    let (low, high) = clip_bins_at(&pooled, clip)?;
+    let (black, white) = at_least_two_levels((low as f32 / 255., high as f32 / 255.));
+    Some(((black * 255.).round(), (white * 255.).round()))
 }
 /// Find the native 0.1-percent histogram endpoints; empty or flat ranges use identity.
 fn clip_points(histogram: &[u64; 256]) -> (f32, f32) {
@@ -309,6 +332,28 @@ mod tests {
             let color = analyze(&surface, Rect::new(0, 0, 3, 1), Kind::Color, &Interrupt::NONE).unwrap();
             assert!(color[0][2] > 1. && color[2][2] < 1.);
         }
+    }
+    #[test]
+    /// The contrast ends leave out the asked share at each end, count the given histograms together, and keep
+    /// Levels' two-level gap; nothing to stretch is `None`.
+    fn contrast_ends_follow_the_clip_shares_and_the_pooled_histograms() {
+        let mut red = [0u32; 256];
+        (red[10], red[60], red[200], red[250]) = (10, 495, 495, 10);
+        let mut blue = [0u32; 256];
+        (blue[30], blue[220]) = (500, 500);
+        // 1 % of the red samples lies at each stray end: a 0.1 % clip keeps them, a 2 % clip leaves them out.
+        assert_eq!(contrast_ends(&[red], [0.001; 2]), Some((10., 250.)));
+        assert_eq!(contrast_ends(&[red], [0.02; 2]), Some((60., 200.)));
+        assert_eq!(contrast_ends(&[red], [0.02, 0.001]), Some((60., 250.)), "each end has its own share");
+        assert_eq!(contrast_ends(&[red, blue], [0.02; 2]), Some((30., 220.)), "together the strays are under 2 %, blue's ends are not");
+        let mut narrow = [0u32; 256];
+        (narrow[100], narrow[101]) = (5, 5);
+        let (black, white) = contrast_ends(&[narrow], [0.001; 2]).unwrap();
+        assert!(white - black >= 2., "{black}..{white}");
+        let mut flat = [0u32; 256];
+        flat[100] = 10;
+        assert_eq!(contrast_ends(&[flat], [0.001; 2]), None);
+        assert_eq!(contrast_ends(&[[0; 256]], [0.001; 2]), None);
     }
     #[test]
     /// Verify transparent/empty inputs and hostile geometry remain bounded and cancellation returns a controlled

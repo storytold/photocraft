@@ -212,6 +212,17 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                "selectiveColor" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 "invert" => invert_layer_enabled,
                 "threshold" => threshold_layer_enabled,
                 // Posterize is refused in 32-bit Grayscale (#28271).
@@ -616,3 +627,7 @@ mod adjustment_layers_gray32_tests;
 #[cfg(test)]
 #[path = "../../adjust_cmds/vibrance_smart_filter_name_tests.rs"]
 mod vibrance_smart_filter_name_tests;
+
+#[cfg(test)]
+#[path = "../../selective_color_layer_enabled_modes_tests.rs"]
+mod selective_color_layer_enabled_modes_tests;

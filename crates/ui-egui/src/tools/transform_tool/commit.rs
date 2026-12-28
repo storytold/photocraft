@@ -1118,7 +1118,9 @@ pub(crate) fn greys_layer_menu(app: &PhotocraftApp, id: &str) -> bool {
         let shell = crate::menus::UI_COMMANDS.iter().map(|&(id, _, path, _)| (path, id));
         let engine = photocraft_engine::command_specs().iter().map(|c| (c.menu, c.id));
         let rows = catalog.chain(shell).chain(engine).filter(|(path, _)| path.first() == Some(&"Layer")).map(|(_, id)| id);
-        rows.flat_map(|id| std::iter::once(id).chain(photocraft_engine::stamp_cmds::alt_variant(id))).collect()
+        // Show All Effects has no row of its own: `menu_rows` swaps it in for Hide All Effects.
+        let swapped = std::iter::once("layer.layerStyle.showAllEffects");
+        rows.flat_map(|id| std::iter::once(id).chain(photocraft_engine::stamp_cmds::alt_variant(id))).chain(swapped).collect()
     });
     app.ui.transform.is_some() && LAYER_MENU.contains(id)
 }
