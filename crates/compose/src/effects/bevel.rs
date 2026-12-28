@@ -29,6 +29,10 @@ pub struct BevelGeom {
     pub pillow: bool,
     /// Chisel Soft: extra tent width over the chiselled height map.
     pub chisel_soft: f32,
+    /// A pixel takes the shading one step past the last raised height (a raised 4-neighbour: it
+    /// still slopes). Emboss styles and outer Chisel bevels; an outer Smooth bevel only where
+    /// its blur falls short of `size` pixels (odd sizes, and not once softened).
+    pub reach_past: bool,
 }
 
 pub fn bevel_geom(b: &Bevel) -> BevelGeom {
@@ -45,6 +49,14 @@ pub fn bevel_geom(b: &Bevel) -> BevelGeom {
     let width = if emboss { (size / 2.0).ceil() } else { size };
     let smooth = b.technique == BevelTechnique::Smooth;
     let sign = if b.up { 1.0 } else { -1.0 };
+    let reach_past = match paint {
+        BevelPaint::Both => true,
+        BevelPaint::Inner => false,
+        // The tent blur raises `2 × ceil(width / 2 - ½)` pixels: one short of an odd size, the
+        // whole of an even one. Soften widens the band by its own blur, not measured.
+        BevelPaint::Outer if smooth => b.soften < 1.0 && (super::blur::tent_kernel(width).0 as f32) < size.ceil(),
+        BevelPaint::Outer => true,
+    };
     BevelGeom {
         paint,
         width,
@@ -53,6 +65,7 @@ pub fn bevel_geom(b: &Bevel) -> BevelGeom {
         depth: b.depth * if smooth { width } else { size / 2.0 } * sign,
         pillow: b.style == BevelStyle::PillowEmboss,
         chisel_soft: if b.technique == BevelTechnique::ChiselSoft { (size / 4.0).max(1.0) } else { 0.0 },
+        reach_past,
     }
 }
 
@@ -176,6 +189,20 @@ pub fn bevel_chisel_h(paint: BevelPaint, size: f32, din: f32, dout: f32, soft: b
 /// Bevel highlight and shadow maps: `[hi, sh]` (inner or outer) or `[hi, sh, hi_out, sh_out]`
 /// (emboss styles).
 pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &TextureCtx, patterns: &PreparedPatterns<'_>) -> (Vec<Map>, BevelPaint) {
+    bevel_maps_for(shape, b, light, tex, patterns, false)
+}
+
+/// [`bevel_maps`]; `stroke_band` is set for the Outer Bevel that Stroke Emboss builds over an
+/// outside stroke, whose Smooth band keeps its earlier reach (no pixel past the blur) until
+/// measured.
+pub(super) fn bevel_maps_for(
+    shape: &Map,
+    b: &Bevel,
+    light: &GlobalLight,
+    tex: &TextureCtx,
+    patterns: &PreparedPatterns<'_>,
+    stroke_band: bool,
+) -> (Vec<Map>, BevelPaint) {
     let g = bevel_geom(b);
     let hmap = bevel_height(shape, b, &g, tex, patterns);
     let (angle, altitude) = if b.use_global_light { (light.angle, light.altitude) } else { (b.angle, b.altitude) };
@@ -186,10 +213,11 @@ pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &Text
     // A pixel is on the bevel where its height is raised. Emboss styles also shade the last pixel
     // past the blur's reach (a raised 4-neighbour: it still slopes; psd-tools layer_effects'
     // emboss shadow runs one row past it).
-    // Outer bevels too: the pixel where the ramp or the blur reaches zero still slopes, so an
-    // outer Smooth bevel shades `size` pixels outside the shape, and an outer chisel bevel shades
-    // it at half strength, at `size + 1½` px out (Photoshop 27.11).
-    let reach_past = g.paint != BevelPaint::Inner;
+    // Outer bevels too: the pixel where the ramp reaches zero still slopes, so an outer chisel
+    // bevel shades it at half strength, at `size + 1½` px out (Photoshop 27.11); an outer Smooth
+    // bevel whose blur raises fewer than `size` pixels shades `size` pixels outside the shape
+    // (see `BevelGeom::reach_past`).
+    let reach_past = g.reach_past && !(stroke_band && b.technique == BevelTechnique::Smooth);
     let on_bevel = |x: i64, y: i64| {
         hmap.get(x, y) > BEVEL_H_EPS || (reach_past && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| hmap.get(x + dx, y + dy) > BEVEL_H_EPS))
     };

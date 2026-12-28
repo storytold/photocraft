@@ -194,7 +194,7 @@ impl B {
             BevelPaint::Both if g.pillow => 3.0,
             BevelPaint::Both => 2.0,
         };
-        let outer_reach = g.paint == BevelPaint::Outer;
+        let outer_reach = g.paint == BevelPaint::Outer && g.reach_past;
         for (out, which) in [0.0, 1.0].into_iter().enumerate() {
             let mut s = stage(Kernel::MBevelShade, Some(h), None, [ca * ce, -sa * ce, se, se], 1);
             s.p1 = [g.depth, region, which, flag(lut.is_some())];
