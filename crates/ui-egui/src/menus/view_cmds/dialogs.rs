@@ -1690,6 +1690,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
             // While Quick Mask mode is on, its mask ends the list and is the one the dialog opens on (#30738).
             let first = if d.quick_mask.is_some() {
+                // A saved alpha channel named like it already put that id in the list: list it once, last.
+                load.retain(|c| c != "quickMask");
                 load.push("quickMask".into());
                 "quickMask".to_owned()
             } else {
