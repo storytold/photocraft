@@ -129,8 +129,7 @@ impl RenderCmykShapes {
             let generation = photocraft_raster::spill::read_error_generation();
             let clip = cached_clip(sh, canvas);
             let compiled = crate::par::nested(|| CompiledSplit::new_over(sh, clip, canvas, patterns));
-            let transient = matches!(sh.stroke.as_ref().map(|s| &s.paint), Some(Fill::Pattern { id, name, .. }) if !patterns.retains(id, name));
-            if transient || !stroke_readable(sh, patterns.source(), generation) {
+            if compiled.transient_pattern || !stroke_readable(sh, patterns.source(), generation) {
                 // Current bands may share the conversion. Later bands must reacquire
                 // uncached pixels or retry a failed scratch read.
                 self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
@@ -241,10 +240,7 @@ impl RenderProjectedShapes {
         if clip.is_empty() {
             return Ok((alloc.filled(rect, [0.0; 4])?, alloc.filled(rect, [0.0; 4])?));
         }
-        let pattern_stroke = match converted.1.map(|stroke| &stroke.paint) {
-            Some(Fill::Pattern { id, name, .. }) => Some((id, name)),
-            _ => None,
-        };
+        let pattern_stroke = matches!(converted.1.map(|stroke| &stroke.paint), Some(Fill::Pattern { .. }));
         let (slot, area) = self.slot(id, sh, clip, cx);
         let compiled = slot.get_or_init(|| {
             let generation = photocraft_raster::spill::read_error_generation();
@@ -261,7 +257,7 @@ impl RenderProjectedShapes {
             };
             let compiled = crate::par::nested(|| CompiledSplit::new_over(&projected, area, cx.canvas, cx.patterns));
             // As in `RenderCmykShapes::split`: an uncached or unreadable pattern is not retained.
-            if pattern_stroke.is_some_and(|(id, name)| !cx.patterns.retains(id, name)) || !stroke_readable(sh, cx.patterns.source(), generation) {
+            if compiled.transient_pattern || !stroke_readable(sh, cx.patterns.source(), generation) {
                 self.shapes.lock().unwrap_or_else(|e| e.into_inner()).forget(&slot);
             }
             compiled
@@ -270,7 +266,7 @@ impl RenderProjectedShapes {
         let mut fill = alloc.filled(clip, [0.0; 4])?;
         let mut stroke = alloc.filled(clip, [0.0; 4])?;
         crate::par::nested(|| compiled.fill.render(fmt, clip)).read_rgba_into(clip, &mut fill.px);
-        if pattern_stroke.is_some() {
+        if pattern_stroke {
             // The pattern is sampled in the document's own mode and converted per pixel, as
             // pattern fills are; the conversion does the depth rounding.
             crate::par::nested(|| compiled.stroke.render(fmt.with_sample(SampleType::F32), clip)).read_rgba_into(clip, &mut stroke.px);
@@ -344,12 +340,18 @@ struct CompiledSplit {
     canvas_fill: Option<(Rect, CompiledShape)>,
     stroke: CompiledShape,
     cached_pattern: bool,
+    /// True when `stroke` holds a live pattern tile that `PreparedPatterns` did not retain, or
+    /// lacks one only because its conversion failed and may succeed later, so the compiled split
+    /// must not be kept across bands.
+    transient_pattern: bool,
 }
 
 impl CompiledSplit {
     /// Compile both parts with a feather's coverage built over `coverage`; gradients and patterns
     /// still lay out in `canvas`.
     fn new_over(sh: &ShapeLayer, coverage: Rect, canvas: Rect, patterns: &PreparedPatterns) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         // Fit the whole shape (the stroke's outer edge) to pixels once, never each part
         // to its own bounds. Compiling also builds any feather plane before tiling.
         let aligned = photocraft_vector::align_edges::aligned_shape(sh, DEFAULT_TOLERANCE);
@@ -357,16 +359,30 @@ impl CompiledSplit {
         let base = aligned.as_ref().unwrap_or(sh);
         let fill = ShapeLayer { stroke: None, cache: None, use_aligned_rendering: false, ..base.clone() };
         let stroke = ShapeLayer { fill: None, cache: None, use_aligned_rendering: false, ..base.clone() };
+        let transient_pattern = AtomicBool::new(false);
+        // A combined cache cannot tell us the stroke colour or alpha over an opaque fill.
+        let compiled_stroke = CompiledShape::with_paints(&stroke, DEFAULT_TOLERANCE, coverage, canvas, &|paint, bounds| {
+            let Fill::Pattern { id, name, .. } = paint else { return None };
+            let Some(tile) = patterns.get(id, name) else {
+                // A failed conversion of an uncached pattern (memory) may succeed on a later band.
+                if patterns.failed_get_may_retry(id, name) {
+                    transient_pattern.store(true, Ordering::Relaxed);
+                }
+                return None;
+            };
+            let placed = crate::shape_paint::place_pattern(tile, paint, bounds, canvas)?;
+            if !patterns.retains(id, name) {
+                transient_pattern.store(true, Ordering::Relaxed);
+            }
+            Some(placed)
+        });
         Self {
             fill: CompiledShape::with_frames(&fill, DEFAULT_TOLERANCE, coverage, canvas),
             canvas_fill: (fill.fill.is_some() && fill.feather > 0.0 && !canvas.contains_rect(&coverage))
                 .then(|| (canvas, CompiledShape::new(&fill, DEFAULT_TOLERANCE, canvas))),
-            // A combined cache cannot tell us the stroke colour or alpha over an opaque fill.
-            stroke: CompiledShape::with_paints(&stroke, DEFAULT_TOLERANCE, coverage, canvas, &|paint, bounds| {
-                let Fill::Pattern { id, name, .. } = paint else { return None };
-                crate::shape_paint::place_pattern(patterns.get(id, name)?, paint, bounds, canvas)
-            }),
+            stroke: compiled_stroke,
             cached_pattern: matches!(&sh.fill, Some(Fill::Pattern { .. })),
+            transient_pattern: transient_pattern.into_inner(),
         }
     }
 
@@ -844,4 +860,118 @@ fn a_forgotten_projected_shape_gives_its_feather_budget_back() {
     state.forget(&gone);
     state.forget(&gone);
     assert_eq!((state.slots.len(), state.feather_bytes), (1, 20));
+}
+
+#[cfg(test)]
+mod pattern_retention_tests {
+    use super::*;
+    use crate::InfallibleBufferAlloc;
+    use photocraft_color::Color;
+    use photocraft_doc::vector::{Path, ShapeStroke, Subpath};
+    use photocraft_doc::{Document, Pattern};
+    use photocraft_geom::Size;
+
+    fn pattern_stroked_shape(id: &str, name: &str) -> ShapeLayer {
+        ShapeLayer {
+            path: Path::new(vec![Subpath::polygon(&[(4.0, 4.0), (36.0, 4.0), (36.0, 36.0), (4.0, 36.0)])]),
+            fill: Some(Fill::Solid(Color::rgb(0.2, 0.4, 0.6))),
+            stroke: Some(ShapeStroke {
+                width: 6.0,
+                paint: Fill::Pattern { id: id.into(), name: name.into(), scale: 100.0, angle: 0.0, link: true, phase: (0.0, 0.0) },
+                ..ShapeStroke::default()
+            }),
+            ..ShapeLayer::default()
+        }
+    }
+
+    fn paintable_pattern(id: &str) -> Pattern {
+        let mut surface = Surface::new(PixelFormat::RGBA8);
+        surface.fill_rect(Rect::new(0, 0, 8, 8), &[0.9, 0.2, 0.1, 1.0]);
+        Pattern { id: id.into(), name: id.into(), width: 8, height: 8, surface, source_mode: None, source_table: None }
+    }
+
+    fn unpaintable_pattern(id: &str) -> Pattern {
+        Pattern { id: id.into(), name: id.into(), width: 0, height: 0, surface: Surface::new(PixelFormat::RGBA8), source_mode: None, source_table: None }
+    }
+
+    fn over_uncached_cap_pattern(id: &str) -> Pattern {
+        // 10_000 x 10_000 RGBA f32 = 1.6 GB > MAX_UNCACHED_PATTERN_BYTES; sparse surface allocates nothing.
+        Pattern {
+            id: id.into(),
+            name: id.into(),
+            width: 10_000,
+            height: 10_000,
+            surface: Surface::new(PixelFormat::RGBA8),
+            source_mode: None,
+            source_table: None,
+        }
+    }
+
+    /// #34374: a missing, unpaintable, or over-uncached-cap stroke pattern holds no pattern pixels,
+    /// so CMYK and projected renders must retain the compiled shape slot across tiles instead of recompiling.
+    #[test]
+    fn missing_and_unpaintable_stroke_patterns_retain_compiled_split_slots() {
+        let canvas = Rect::new(0, 0, 40, 40);
+        let tile_a = Rect::new(0, 0, 20, 40);
+        let tile_b = Rect::new(20, 0, 40, 40);
+        let cases = [
+            ("missing", Vec::new(), pattern_stroked_shape("no-such-pattern", "Missing")),
+            ("unpaintable", vec![unpaintable_pattern("empty-pat")], pattern_stroked_shape("empty-pat", "Empty")),
+            ("over_uncached_cap", vec![over_uncached_cap_pattern("huge-pat")], pattern_stroked_shape("huge-pat", "Huge")),
+        ];
+        for (label, doc_patterns, sh) in cases {
+            let mut doc = Document::new(label, Size::new(40, 40), ColorMode::Cmyk, SampleType::U8);
+            doc.patterns = doc_patterns;
+            let patterns = PreparedPatterns::new(&doc.patterns, PREPARED_PATTERN_BYTES).in_doc(&doc);
+
+            let cmyk = RenderCmykShapes::default();
+            let key = std::ptr::from_ref(&sh) as usize;
+            let _ = cmyk.split(&sh, canvas, tile_a, SampleType::U8, &patterns);
+            let first = cmyk.0.lock().unwrap().get(&key).cloned().expect("CMYK slot should be retained");
+            let _ = cmyk.split(&sh, canvas, tile_b, SampleType::U8, &patterns);
+            let second = cmyk.0.lock().unwrap().get(&key).cloned().expect("CMYK slot should stay retained");
+            assert!(Arc::ptr_eq(&first, &second), "{label}: CMYK split must reuse the compiled slot");
+
+            let cx = Ctx::for_doc(&doc, &patterns);
+            let id = LayerId(7);
+            let _ = cx.projected_shapes.split_with(id, &sh, tile_a, None, &cx, &InfallibleBufferAlloc).unwrap();
+            let first = cx.projected_shapes.shapes.lock().unwrap().slots.get(&(id, None)).map(|(s, _)| s.clone()).expect("projected slot should be retained");
+            let _ = cx.projected_shapes.split_with(id, &sh, tile_b, None, &cx, &InfallibleBufferAlloc).unwrap();
+            let second =
+                cx.projected_shapes.shapes.lock().unwrap().slots.get(&(id, None)).map(|(s, _)| s.clone()).expect("projected slot should stay retained");
+            assert!(Arc::ptr_eq(&first, &second), "{label}: projected split must reuse the compiled slot");
+        }
+    }
+
+    /// Over-budget live patterns returned by `PreparedPatterns::get` must still be evicted so
+    /// uncached pattern pixels are released after rendering the tile; in-budget patterns stay kept.
+    #[test]
+    fn live_uncached_stroke_patterns_still_evict_compiled_split_slots() {
+        let canvas = Rect::new(0, 0, 40, 40);
+        let sh = pattern_stroked_shape("live-pat", "Live");
+        let mut doc = Document::new("budget", Size::new(40, 40), ColorMode::Cmyk, SampleType::U8);
+        doc.patterns = vec![paintable_pattern("live-pat")];
+
+        // Over budget (0 bytes): `get` builds an uncached tile -> slot must be evicted.
+        let uncached = PreparedPatterns::new(&doc.patterns, 0).in_doc(&doc);
+        let cmyk = RenderCmykShapes::default();
+        let key = std::ptr::from_ref(&sh) as usize;
+        let _ = cmyk.split(&sh, canvas, canvas, SampleType::U8, &uncached);
+        assert!(!cmyk.0.lock().unwrap().contains_key(&key), "CMYK slot must evict over-budget live pattern");
+
+        let cx = Ctx::for_doc(&doc, &uncached);
+        let id = LayerId(9);
+        let _ = cx.projected_shapes.split_with(id, &sh, canvas, None, &cx, &InfallibleBufferAlloc).unwrap();
+        assert!(!cx.projected_shapes.shapes.lock().unwrap().slots.contains_key(&(id, None)), "projected slot must evict over-budget live pattern");
+
+        // Within budget: `get` caches the tile -> slot stays retained.
+        let cached = PreparedPatterns::new(&doc.patterns, PREPARED_PATTERN_BYTES).in_doc(&doc);
+        let cmyk = RenderCmykShapes::default();
+        let _ = cmyk.split(&sh, canvas, canvas, SampleType::U8, &cached);
+        assert!(cmyk.0.lock().unwrap().contains_key(&key), "CMYK slot must retain in-budget pattern");
+
+        let cx = Ctx::for_doc(&doc, &cached);
+        let _ = cx.projected_shapes.split_with(id, &sh, canvas, None, &cx, &InfallibleBufferAlloc).unwrap();
+        assert!(cx.projected_shapes.shapes.lock().unwrap().slots.contains_key(&(id, None)), "projected slot must retain in-budget pattern");
+    }
 }

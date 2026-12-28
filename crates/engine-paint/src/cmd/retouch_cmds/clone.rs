@@ -726,7 +726,7 @@ impl LiveRetouch {
             apply_clone_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
         } else if history && !behind {
             // As the commit paints it (`heal::history_brush`): the source state replaces the pixels,
-            // scattered whole in Dissolve mode for Indexed Color and Bitmap documents.
+            // scattered whole where `history_brush_scatters` says so.
             if super::heal::history_brush_scatters(self.mode, &self.params, self.pre.mode) {
                 let mix =
                     photocraft_paint::retouch::CoverageMix { rect: r, cov, opacity: self.opacity, selection: self.sel.as_ref(), lock_transparency: self.lock };

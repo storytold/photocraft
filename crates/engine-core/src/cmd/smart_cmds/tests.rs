@@ -4,6 +4,8 @@ mod edge_coverage;
 mod filter_mask_paint;
 mod raster_profile;
 mod replace_fit;
+#[path = "replace_selection_tests.rs"]
+mod replace_selection_tests;
 mod selection;
 mod source_flatten;
 mod stack_cache;
@@ -220,6 +222,87 @@ fn mockup_recalibration_preserves_legacy_maps_and_updates_inactive_depth_maps() 
     ctx.cancel_at_check(3);
     assert!(matches!(mockup::refresh_changed_calibration(&before, &mut doc, &ctx), Err(EngineError::Cancelled)));
     assert_eq!(pending, params(&doc, live_id));
+}
+
+/// The map has 129 by 96 samples, so pixels lie on the edge of two samples.
+#[test]
+fn mockup_map_of_a_mirrored_depth_picture_is_mirrored_and_fits_the_map() {
+    let rect = Rect::new(0, 0, 385, 286);
+    let picture = |alpha: f32| {
+        let px = (0..385 * 286)
+            .map(|i| {
+                let v = if (i % 385_i32 - 192).abs() <= 40 { 1.0 } else { 0.0 };
+                [v, v, v, alpha]
+            })
+            .collect();
+        photocraft_compose::Buffer { rect, px }
+    };
+    let ctx = crate::jobs::JobCtx::new();
+    let map = mockup::surface_map(&picture(1.0), true, &ctx).unwrap().unwrap();
+    // The steep sides of the ridge move artwork as far as the map can say, to the left and right.
+    let ends = map.data.iter().step_by(3).fold([1.0_f32, 0.0], |[low, high], v| [low.min(*v), high.max(*v)]);
+    assert_eq!(ends, [0.0, 1.0]);
+    let width = map.rect.width() as usize;
+    for row in map.data.chunks_exact(width * 3) {
+        for x in 0..width {
+            let moved = |x: usize| row[x * 3] * 255.0 - 128.0;
+            assert!((moved(x) + moved(width - 1 - x)).abs() < 1.01, "column {x}");
+        }
+    }
+
+    assert!(mockup::surface_map(&picture(0.0), true, &ctx).unwrap().is_none());
+    let mut short = picture(1.0);
+    short.px.pop();
+    assert!(matches!(mockup::surface_map(&short, true, &ctx), Err(error) if !matches!(error, EngineError::Cancelled)));
+    // A cancel at the first pixel ends the reading: one check there and one after it.
+    let before = ctx.checks();
+    ctx.cancel_at_check(1);
+    assert!(matches!(mockup::surface_map(&picture(1.0), true, &ctx), Err(EngineError::Cancelled)));
+    assert_eq!(ctx.checks() - before, 2);
+}
+
+#[test]
+fn mockup_with_an_empty_depth_layer_is_refused_and_an_existing_one_keeps_its_map() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48, "mode": "rgb", "depth": 8})).unwrap();
+    let base = s.active().unwrap().active_layer.unwrap();
+    let (depth, art) = s
+        .edit("Mockup fixture", |doc, _| {
+            let fmt = doc.pixel_format();
+            let base = doc.layer_mut(base).unwrap();
+            base.locks = Default::default();
+            base.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 64, 48), &[0.5, 0.5, 0.5, 1.0]);
+            let mut depth = Layer::raster("Depth", fmt);
+            depth.visible = false;
+            let mut art = Layer::raster("Artwork", fmt);
+            art.surface_mut().unwrap().fill_rect(Rect::new(8, 12, 24, 28), &[1., 1., 1., 1.]);
+            let ids = (depth.id, art.id);
+            doc.layers.push(depth);
+            doc.layers.push(art);
+            Ok(ids)
+        })
+        .unwrap();
+    s.execute("layer.select", json!({"layers": [base.0, depth.0, art.0]})).unwrap();
+    let error = s.execute("layer.convertToMockup", json!({})).unwrap_err();
+    assert!(error.to_string().contains("depth map has no pixels"), "{error}");
+    assert!(s.active().unwrap().doc.layer(art).is_some());
+
+    s.edit("Fill depth", |doc, _| {
+        doc.layer_mut(depth).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 48), &[1., 1., 1., 1.]);
+        doc.layer_mut(depth).unwrap().surface_mut().unwrap().fill_rect(Rect::new(32, 0, 64, 48), &[0., 0., 0., 1.]);
+        Ok(())
+    })
+    .unwrap();
+    let converted = s.execute("layer.convertToMockup", json!({})).unwrap();
+    assert_eq!(converted["depthSource"], "layer");
+    let mockup = LayerId(converted["layer"].as_u64().unwrap());
+    let before = s.active().unwrap().doc.clone();
+    let mut doc = before.as_ref().clone();
+    let fmt = doc.pixel_format();
+    *doc.layer_mut(depth).unwrap().surface_mut().unwrap() = Surface::new(fmt);
+    mockup::refresh_changed_calibration(&before, &mut doc, &crate::jobs::JobCtx::new()).unwrap();
+    let params = |doc: &Document| super::filters::smart(doc, mockup).unwrap().smart_filters[0].params.clone();
+    assert_eq!(params(&before), params(&doc));
 }
 
 #[test]
@@ -1558,6 +1641,26 @@ fn resized_contents_keep_each_parent_frame() {
     assert_eq!(frames(&s), before, "saving again must not compound the fit");
     s.execute("layer.smartObjects.editContents", json!({"layer": copy})).unwrap();
     assert_eq!(s.active().unwrap().doc.size, resized);
+}
+
+#[test]
+fn save_contents_leaves_a_separate_contents_file_unsaved() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    let parent = s.active_mut().unwrap();
+    parent.saved_revision = parent.revision;
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    // Without a file of their own, the parent is the only place to save to.
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert!(!s.active().unwrap().is_dirty());
+    s.active_mut().unwrap().path = Some("contents.psd".into());
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert!(s.active().unwrap().is_dirty(), "the contents' own file was not written");
+    s.set_active(0);
+    assert!(s.active().unwrap().is_dirty(), "the parent holds the edits");
 }
 
 #[test]

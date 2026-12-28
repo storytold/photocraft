@@ -378,16 +378,18 @@ mod tests {
 
     #[test]
     fn plates_and_simulations_build_luts() {
-        for depth in [8, 16, 32] {
+        let ids = [
+            "view.proofSetup.workingCyanPlate",
+            "view.proofSetup.legacyMacintoshRgb",
+            "view.proofSetup.workingBlackPlate",
+            "view.proofSetup.colorBlindnessProtanopia",
+            "view.proofSetup.workingCmyPlate",
+            "view.proofSetup.colorBlindnessDeuteranopia",
+        ];
+        // Without a 32-bit preview option the LUTs don't depend on the depth; each id runs at least once, all of them at 32 bit.
+        for (depth, ids) in [(8, &ids[..3]), (16, &ids[3..]), (32, &ids[..])] {
             let mut s = session("rgb", depth);
-            for id in [
-                "view.proofSetup.workingCyanPlate",
-                "view.proofSetup.workingBlackPlate",
-                "view.proofSetup.workingCmyPlate",
-                "view.proofSetup.legacyMacintoshRgb",
-                "view.proofSetup.colorBlindnessProtanopia",
-                "view.proofSetup.colorBlindnessDeuteranopia",
-            ] {
+            for id in ids {
                 let r = s.execute(id, json!({})).unwrap();
                 assert_eq!(r["proofColors"], true);
                 let d = s.active().unwrap().doc.clone();

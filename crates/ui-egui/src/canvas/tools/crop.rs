@@ -14,8 +14,13 @@ pub(crate) fn pass<'a>(tool: &'a mut CropTool, run: &'a CropRun, ctx: &'a egui::
 }
 
 /// Shows the Crop tool's frame in the canvas body at `rect`. What it reported goes to the host's pass of this canvas
-/// (`tools::run`), which hands its snap lines and autoscroll to the host and its events to [`finish`].
+/// (`tools::run`), which hands its snap lines and autoscroll to the host and its events to [`finish`]. While a Blur Gallery
+/// dialog is open the canvas's presses are its pins': the frame, which covers the whole canvas above them, is not shown
+/// (#26778).
 pub(crate) fn show_frame(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) -> Option<CropShown> {
+    if crate::blur_pins::gallery_open(app) {
+        return None;
+    }
     let run = CropRun::of(app)?;
     let ctx = ui.ctx().clone();
     Some(app.canvas_tools.crop.tool.show_frame(ui, rect, &run.input(&ctx)))
