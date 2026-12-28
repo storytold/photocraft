@@ -7,10 +7,23 @@ use egui::Id;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use photocraft_engine::jobs::{JobEvent, JobOutcome};
 use photocraft_engine::lut_library::LutLibraryExt;
 
+/// Reports a finished `lut.installPack` job, and says whether `e` was one. A failed or cancelled install is left to the
+/// messages every job has.
+pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
+    match &e.outcome {
+        JobOutcome::Done(v) if e.command == "lut.installPack" => {
+            report(app, v);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The status line after `lut.installPack` finished (`v` is its result).
-pub fn report(app: &mut PhotocraftApp, v: &Value) {
+fn report(app: &mut PhotocraftApp, v: &Value) {
     let n = v.get("count").and_then(Value::as_u64).unwrap_or(0);
     let pack = v.get("pack").and_then(Value::as_str).unwrap_or_default();
     let skipped = v.get("skipped").and_then(Value::as_array).map_or(0, Vec::len);

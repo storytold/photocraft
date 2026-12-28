@@ -29,7 +29,7 @@ mod steps;
 
 use self::draw::{chevron, star};
 use self::install::install_dialog;
-pub use self::install::{end_stale_preview, install_path, is_pack_drop, report};
+pub use self::install::{end_stale_preview, install_path, is_pack_drop, on_job_event};
 pub use self::section::{applied, section};
 
 use std::collections::HashMap;
