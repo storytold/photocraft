@@ -116,6 +116,22 @@ git("remote", "add", "origin", "git@github.com:someone/photocraft.git")
 git("remote", "add", "upstream", "https://github.com/storytold/photocraft.git")
 del rv.remote.name
 check("main comes from the upstream remote, not from the fork", rv.main_ref() == "upstream/main")
+lb = tempfile.mkdtemp(prefix="rp-libs-")
+lib_git = ["git", "-C", lb, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+revs = []
+for n in (1, 2):
+    put(os.path.join(lb, "crates", "x.rs"), f"pub fn lib_fn() -> u32 {{\n    {n}\n}}\n")
+    if n == 1:
+        subprocess.run(["git", "init", "-q", "-b", "main", lb], check=True, capture_output=True)
+        subprocess.run([*lib_git, "config", "color.ui", "always"], check=True)
+        subprocess.run([*lib_git, "config", "diff.noprefix", "true"], check=True)
+    subprocess.run([*lib_git, "add", "-A"], check=True)
+    subprocess.run([*lib_git, "commit", "-qm", f"c{n}"], check=True, capture_output=True)
+    revs.append(subprocess.run([*lib_git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip())
+libs = object.__new__(rp.Libs)
+libs.repo, libs.ok, libs.old_ok, libs.old, libs.new = lb, True, True, revs[0], revs[1]
+check("a craft-libs diff and search are read, whatever the git settings", len(libs.diff()) == 1 and libs.grep("lib_fn") == [("crates/x.rs", 1, "pub fn lib_fn() -> u32 {")])
 os.chdir(os.path.dirname(d))
+shutil.rmtree(lb, ignore_errors=True)
 shutil.rmtree(d, ignore_errors=True)
 sys.exit(1 if check.bad else 0)

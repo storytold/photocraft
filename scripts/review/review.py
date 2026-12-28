@@ -202,7 +202,13 @@ def prep(out, target, head_override, base_override=None, body=None, title=None):
         pr = json.loads(run("gh", "api", f"repos/{REPO}/pulls/{n}"))
         head = head_override or pr["head"]["sha"]
         for last in (False, True):  # once more when another agent's fetch was in the way
-            run("git", "fetch", "-q", remote(), f"+pull/{n}/head:refs/reviewpr/{n}", check=last)
+            p = subprocess.run(["git", "fetch", "-q", remote(), f"+pull/{n}/head:refs/reviewpr/{n}"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
+            if p.returncode == 0:
+                break
+            if last:
+                sys.stderr.write(f"failed: git fetch -q {remote()} +pull/{n}/head:refs/reviewpr/{n}\n{p.stderr}\n")
+                sys.exit(2)
         if head_override:
             run("git", "cat-file", "-e", head_override)
         base_ref = main_ref()
@@ -362,7 +368,7 @@ def grep(out, args):
         opts, paths = args[:k], args[k + 1:]
     else:
         opts, paths = args, []
-    cmd = ["git", "grep", "-n", "-I", *opts]
+    cmd = ["git", "-c", "color.ui=false", "-c", "core.quotePath=false", "grep", "-n", "-I", *opts]
     cmd.append(meta["head"])
     cmd += ["--", *paths] if paths else []
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")

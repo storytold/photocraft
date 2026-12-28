@@ -227,7 +227,9 @@ class Libs:
 
     def git(self, *a):
         try:
-            p = subprocess.run(["git", "-C", self.repo, *a], capture_output=True, text=True, encoding="utf-8", errors="replace")
+            # the output is parsed: no colour, quoting, prefix change, external diff or text conversion from the user's git settings
+            p = subprocess.run(["git", "-c", "color.ui=false", "-c", "core.quotePath=false", "-c", "diff.noprefix=false",
+                                "-c", "diff.mnemonicPrefix=false", "-C", self.repo, *a], capture_output=True, text=True, encoding="utf-8", errors="replace")
         except OSError:
             return None
         return p.stdout if p.returncode == 0 else None
@@ -237,7 +239,7 @@ class Libs:
         if not self.ok or not self.old or self.old == self.new:
             return []
         # from the old pin itself: against the merge base a rollback to an ancestor would show nothing
-        d = self.git("diff", "-U12", self.old, self.new, "--", "*.rs") if self.old_ok else None
+        d = self.git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U12", self.old, self.new, "--", "*.rs") if self.old_ok else None
         if d is None:
             return [f"\n## The craft-libs diff of the moved pin is not available\n{self.old} to {self.new} could not be read in this clone"]
         parts = re.split(r"(?m)^(?=diff --git )", d)[1:]
@@ -466,7 +468,7 @@ def new_ids(ch):
     if not out:
         return {}
     known = set()
-    r = subprocess.run(["git", "grep", "-h", "-o", "-F", *sum((["-e", f'"{i}"'] for i in out), []),
+    r = subprocess.run(["git", "-c", "color.ui=false", "grep", "-h", "-o", "-F", *sum((["-e", f'"{i}"'] for i in out), []),
                         ch.src.meta["merge_base"], "--", "crates", "apps"], capture_output=True, text=True)
     known = {x.strip().strip('"') for x in r.stdout.splitlines()}
     return {i: v for i, v in out.items() if i not in known}
