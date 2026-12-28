@@ -25,7 +25,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
 
 #[test]
 fn dialog_titles_drop_the_menu_ellipsis() {
-    let cases: [(&str, Open); 4] = [
+    let cases: [(&str, Open); 8] = [
         ("Stroke", |app| {
             crate::stroke_ui::open(app);
         }),
@@ -35,8 +35,26 @@ fn dialog_titles_drop_the_menu_ellipsis() {
         ("New Group from Layers", |app| {
             crate::new_group_ui::open(app, crate::new_group_ui::FROM_LAYERS);
         }),
-        ("New Brush Preset", |app| {
+        ("New Brush", |app| {
             crate::brush_preset_dialog::open(app, None);
+        }),
+        // Layer › Duplicate Layer… names its window after what is selected (#16349).
+        ("Duplicate Layer", |app| {
+            crate::duplicate_layer_ui::open(app).unwrap();
+        }),
+        ("Duplicate Layers", |app| {
+            app.run("layer.new.layer", json!({})).unwrap();
+            app.run("select.allLayers", json!({})).unwrap();
+            crate::duplicate_layer_ui::open(app).unwrap();
+        }),
+        ("Duplicate Group", |app| {
+            app.run("layer.groupLayers", json!({})).unwrap();
+            crate::duplicate_layer_ui::open(app).unwrap();
+        }),
+        // An artboard is a group in the document, but not in the title.
+        ("Duplicate Artboard", |app| {
+            app.run("layer.new.artboard", json!({"rect": [0, 0, 100, 100]})).unwrap();
+            crate::duplicate_layer_ui::open(app).unwrap();
         }),
     ];
     for (title, open) in cases {

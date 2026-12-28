@@ -13,11 +13,39 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-/// The comp footer and row actions act on: the panel selection if still valid, else the last
-/// applied comp.
+/// The comp footer and row actions act on, and Layer Comps to Files exports as the selected one: the panel selection if it was made on this document and is still
+/// valid, else the marked comp. Comp ids are numbered per document, so a selection made on another one
+/// is not this document's.
 pub fn target(app: &PhotocraftApp) -> Option<u32> {
     let doc = &app.session.active()?.doc;
-    app.ui.layer_comp_selected.filter(|id| doc.comp(*id).is_some()).or(doc.last_applied_comp.filter(|id| doc.comp(*id).is_some()))
+    let selected = app.ui.layer_comp_selected.filter(|_| app.ui.layer_comp_selected_doc == Some(doc.id));
+    selected.filter(|id| doc.comp(*id).is_some()).or(doc.last_applied_comp.filter(|id| doc.comp(*id).is_some()))
+}
+
+/// The comp the panel highlights: the [`target`], but none after a Delete until one is selected or applied (#30484).
+pub(crate) fn highlighted(app: &PhotocraftApp) -> Option<u32> {
+    let cleared = app.session.active()?.no_comp_selected;
+    target(app).filter(|_| !cleared)
+}
+
+/// Selects `comp` (or nothing) in the Layer Comps panel, for the active document.
+pub fn select(app: &mut PhotocraftApp, comp: Option<u32>) {
+    app.ui.layer_comp_selected_doc = app.session.active().map(|st| st.doc.id);
+    app.ui.layer_comp_selected = comp;
+    set_cleared(app, false);
+}
+
+/// Leaves no comp highlighted in the active document.
+pub(crate) fn clear_selection(app: &mut PhotocraftApp) {
+    select(app, None);
+    set_cleared(app, true);
+}
+
+fn set_cleared(app: &mut PhotocraftApp, cleared: bool) {
+    let changes = app.session.active().is_some_and(|st| st.no_comp_selected != cleared);
+    if let Some(st) = app.session.active_mut().filter(|_| changes) {
+        st.no_comp_selected = cleared;
+    }
 }
 
 fn run(app: &mut PhotocraftApp, id: &str, p: Value) {
@@ -92,7 +120,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => (Vec::new(), None, false),
     };
     // The panel highlights the fallback target, but only a change the user made is stored as the selection.
-    let shown = target(app).map(u64::from);
+    let shown = highlighted(app).map(u64::from);
     let mut selected = shown;
     let mut panel = LayerCompsPanel::new(tl!("Layer Comps"), &rows, Bind::bound(&mut selected)).last_state_applied(last_state_applied);
     panel = match document {
@@ -101,7 +129,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     };
     let events = panel.show(ui).events;
     if selected != shown {
-        app.ui.layer_comp_selected = selected.map(|id| id as u32);
+        select(app, selected.map(|id| id as u32));
     }
 
     for event in events {
@@ -112,11 +140,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     run(app, "layerComp.restoreLastDocumentState", json!({}));
                 }
             }
-            LayerCompsEvent::Select(id) => app.ui.layer_comp_selected = Some(id as u32),
+            LayerCompsEvent::Select(id) => select(app, Some(id as u32)),
             LayerCompsEvent::Apply(comp) => run(app, "layerComp.apply", json!({ "comp": comp })),
             LayerCompsEvent::Rename { comp, name, .. } => run(app, "layerComp.rename", json!({ "comp": comp, "name": name })),
             LayerCompsEvent::Reorder { comp, index, .. } => {
-                app.ui.layer_comp_selected = Some(comp as u32);
+                select(app, Some(comp as u32));
                 run(app, "layerComp.reorder", json!({ "comp": comp, "index": index }));
             }
             LayerCompsEvent::SetOption { comps, option, edit, .. } => {
@@ -130,10 +158,15 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             LayerCompsEvent::Update(comp) => run(app, "layerComp.update", json!({ "comp": comp })),
             LayerCompsEvent::New => {
                 run(app, "layerComp.new", json!({}));
-                app.ui.layer_comp_selected = app.session.active().and_then(|d| d.doc.last_applied_comp);
+                let last = app.session.active().and_then(|d| d.doc.last_applied_comp);
+                select(app, last);
             }
-            LayerCompsEvent::Delete(comp) => run(app, "layerComp.delete", json!({ "comp": comp })),
+            LayerCompsEvent::Delete(comp) => crate::dialogs::delete_layer_comp_prompt::delete(app, comp as u32),
             _ => {}
         }
     }
 }
+
+#[cfg(test)]
+#[path = "comps_panel_height_tests.rs"]
+mod comps_panel_height_tests;

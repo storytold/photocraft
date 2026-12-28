@@ -2,110 +2,144 @@
 //! `tools.select.<tool>` (saved shortcuts, `.kys` files, protocol calls), and the rail's slots built from them.
 
 use craft::ui::contract::CommandSet;
-use craft::ui::rails::{RailTool, SlotId, ToolSlot};
+use craft::ui::contract::Tracked;
+use craft::ui::rails::{LastUsed, RailTool, SlotId, ToolSlot};
 use photocraft_engine::prefs::ToolbarCustomization;
 
 use super::toolbar::layout_sections;
 use crate::state::Tool;
 
-/// Selecting a tool, as a command: the rail's buttons and the Edit Toolbar drawer's rows run it, and the application
-/// routes a fired one to `tool_memory::select`. A tool's letter is the command's default key and its group, so the rail's tooltips and the menus show it; the
-/// tools of one letter cycle through `shortcut_dispatch::run_fired`, and the Shift+letter step is `tool_shortcuts`'s.
+/// Selecting a tool, as a command: the rail's buttons run it, and the application
+/// routes a fired one to `tool_memory::select`. All tools share the `"tools"` runtime group, so any tools bound to the same
+/// letter cycle together and each still shows the key in tooltips (#21295); the tools of one letter cycle through
+/// `shortcut_dispatch::run_fired`, and the Shift+letter step is `tool_shortcuts`'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
 #[command(prefix = "toolSelect")]
 pub(crate) enum ToolCommand {
-    #[command(label = "Move Tool", icon = "move", kind = "tool", group = "V", default = "V", alias = "tools.select.move")]
+    #[command(label = "Move Tool", icon = "move", kind = "tool", group = "tools", default = "V", alias = "tools.select.move")]
     Move,
-    #[command(label = "Artboard Tool", icon = "artboard", kind = "tool", group = "V", default = "V", alias = "tools.select.artboard")]
+    #[command(label = "Artboard Tool", icon = "artboard", kind = "tool", group = "tools", default = "V", alias = "tools.select.artboard")]
     Artboard,
-    #[command(label = "Rectangular Marquee Tool", icon = "square-dashed", kind = "tool", group = "M", default = "M", alias = "tools.select.rectMarquee")]
+    #[command(label = "Rectangular Marquee Tool", icon = "square-dashed", kind = "tool", group = "tools", default = "M", alias = "tools.select.rectMarquee")]
     RectMarquee,
-    #[command(label = "Elliptical Marquee Tool", icon = "ellipse_dashed", kind = "tool", group = "M", default = "M", alias = "tools.select.ellipseMarquee")]
+    #[command(label = "Elliptical Marquee Tool", icon = "ellipse_dashed", kind = "tool", group = "tools", default = "M", alias = "tools.select.ellipseMarquee")]
     EllipseMarquee,
     #[command(label = "Single Row Marquee Tool", icon = "marquee_row", kind = "tool", group = "tools", alias = "tools.select.singleRowMarquee")]
     SingleRowMarquee,
     #[command(label = "Single Column Marquee Tool", icon = "marquee_column", kind = "tool", group = "tools", alias = "tools.select.singleColumnMarquee")]
     SingleColumnMarquee,
-    #[command(label = "Lasso Tool", icon = "lasso", kind = "tool", group = "L", default = "L", alias = "tools.select.lasso")]
+    #[command(label = "Selection Brush Tool", icon = "selection-brush", kind = "tool", group = "tools", default = "L", alias = "tools.select.selectionBrush")]
+    SelectionBrush,
+    #[command(label = "Lasso Tool", icon = "lasso", kind = "tool", group = "tools", default = "L", alias = "tools.select.lasso")]
     Lasso,
-    #[command(label = "Polygonal Lasso Tool", icon = "pentagon", kind = "tool", group = "L", default = "L", alias = "tools.select.polygonLasso")]
+    #[command(label = "Polygonal Lasso Tool", icon = "lasso-polygon", kind = "tool", group = "tools", default = "L", alias = "tools.select.polygonLasso")]
     PolygonLasso,
-    #[command(label = "Magnetic Lasso Tool", icon = "lasso_magnetic", kind = "tool", group = "L", default = "L", alias = "tools.select.magneticLasso")]
+    #[command(label = "Magnetic Lasso Tool", icon = "lasso_magnetic", kind = "tool", group = "tools", default = "L", alias = "tools.select.magneticLasso")]
     MagneticLasso,
-    #[command(label = "Magic Wand Tool", icon = "wand_sparkles", kind = "tool", group = "W", default = "W", alias = "tools.select.magicWand")]
+    #[command(label = "Magic Wand Tool", icon = "wand_sparkles", kind = "tool", group = "tools", default = "W", alias = "tools.select.magicWand")]
     MagicWand,
-    #[command(label = "Crop Tool", icon = "crop", kind = "tool", group = "C", default = "C", alias = "tools.select.crop")]
+    #[command(label = "Crop Tool", icon = "crop", kind = "tool", group = "tools", default = "C", alias = "tools.select.crop")]
     Crop,
-    #[command(label = "Perspective Crop Tool", icon = "perspective_crop", kind = "tool", group = "C", default = "C", alias = "tools.select.perspectiveCrop")]
+    #[command(
+        label = "Perspective Crop Tool",
+        icon = "perspective_crop",
+        kind = "tool",
+        group = "tools",
+        default = "C",
+        alias = "tools.select.perspectiveCrop"
+    )]
     PerspectiveCrop,
-    #[command(label = "Eyedropper Tool", icon = "pipette", kind = "tool", group = "I", default = "I", alias = "tools.select.eyedropper")]
+    #[command(label = "Eyedropper Tool", icon = "pipette", kind = "tool", group = "tools", default = "I", alias = "tools.select.eyedropper")]
     Eyedropper,
-    #[command(label = "Color Sampler Tool", icon = "sampler", kind = "tool", group = "I", default = "I", alias = "tools.select.colorSampler")]
+    #[command(label = "Color Sampler Tool", icon = "sampler", kind = "tool", group = "tools", default = "I", alias = "tools.select.colorSampler")]
     ColorSampler,
-    #[command(label = "Ruler Tool", icon = "ruler", kind = "tool", group = "I", default = "I", alias = "tools.select.ruler")]
+    #[command(label = "Ruler Tool", icon = "ruler", kind = "tool", group = "tools", default = "I", alias = "tools.select.ruler")]
     Ruler,
-    #[command(label = "Note Tool", icon = "message-square", kind = "tool", group = "I", default = "I", alias = "tools.select.note")]
+    #[command(label = "Note Tool", icon = "message-square", kind = "tool", group = "tools", default = "I", alias = "tools.select.note")]
     Note,
-    #[command(label = "Count Tool", icon = "target", kind = "tool", group = "I", default = "I", alias = "tools.select.count")]
+    #[command(label = "Count Tool", icon = "target", kind = "tool", group = "tools", default = "I", alias = "tools.select.count")]
     Count,
-    #[command(label = "Brush Tool", icon = "brush", kind = "tool", group = "B", default = "B", alias = "tools.select.brush")]
+    #[command(label = "Brush Tool", icon = "brush", kind = "tool", group = "tools", default = "B", alias = "tools.select.brush")]
     Brush,
-    #[command(label = "Pencil Tool", icon = "pencil", kind = "tool", group = "B", default = "B", alias = "tools.select.pencil")]
+    #[command(label = "Pencil Tool", icon = "pencil", kind = "tool", group = "tools", default = "B", alias = "tools.select.pencil")]
     Pencil,
-    #[command(label = "Mixer Brush Tool", icon = "palette", kind = "tool", group = "B", default = "B", alias = "tools.select.mixerBrush")]
+    #[command(label = "Mixer Brush Tool", icon = "palette", kind = "tool", group = "tools", default = "B", alias = "tools.select.mixerBrush")]
     MixerBrush,
-    #[command(label = "Color Replacement Tool", icon = "brush_replace", kind = "tool", group = "B", default = "B", alias = "tools.select.colorReplacement")]
+    #[command(label = "Color Replacement Tool", icon = "brush_replace", kind = "tool", group = "tools", default = "B", alias = "tools.select.colorReplacement")]
     ColorReplacement,
-    #[command(label = "Eraser Tool", icon = "eraser", kind = "tool", group = "E", default = "E", alias = "tools.select.eraser")]
+    #[command(label = "Eraser Tool", icon = "eraser", kind = "tool", group = "tools", default = "E", alias = "tools.select.eraser")]
     Eraser,
-    #[command(label = "Background Eraser Tool", icon = "eraser_background", kind = "tool", group = "E", default = "E", alias = "tools.select.backgroundEraser")]
+    #[command(
+        label = "Background Eraser Tool",
+        icon = "eraser_background",
+        kind = "tool",
+        group = "tools",
+        default = "E",
+        alias = "tools.select.backgroundEraser"
+    )]
     BackgroundEraser,
-    #[command(label = "Magic Eraser Tool", icon = "eraser_magic", kind = "tool", group = "E", default = "E", alias = "tools.select.magicEraser")]
+    #[command(label = "Magic Eraser Tool", icon = "eraser_magic", kind = "tool", group = "tools", default = "E", alias = "tools.select.magicEraser")]
     MagicEraser,
-    #[command(label = "Gradient Tool", icon = "gradient", kind = "tool", group = "G", default = "G", alias = "tools.select.gradient")]
+    #[command(label = "Gradient Tool", icon = "gradient-tool", kind = "tool", group = "tools", default = "G", alias = "tools.select.gradient")]
     Gradient,
-    #[command(label = "Paint Bucket Tool", icon = "paint_bucket", kind = "tool", group = "G", default = "G", alias = "tools.select.paintBucket")]
+    #[command(label = "Paint Bucket Tool", icon = "paint_bucket", kind = "tool", group = "tools", default = "G", alias = "tools.select.paintBucket")]
     PaintBucket,
-    #[command(label = "Horizontal Type Tool", icon = "type", kind = "tool", group = "T", default = "T", alias = "tools.select.type")]
+    #[command(label = "Outline Fill Tool", icon = "outline-fill", kind = "tool", group = "tools", default = "G", alias = "tools.select.outlineFill")]
+    OutlineFill,
+    #[command(label = "Horizontal Type Tool", icon = "type", kind = "tool", group = "tools", default = "T", alias = "tools.select.type")]
     Type,
-    #[command(label = "Vertical Type Tool", icon = "type", kind = "tool", group = "T", default = "T", alias = "tools.select.verticalType")]
+    #[command(label = "Vertical Type Tool", icon = "type-vertical", kind = "tool", group = "tools", default = "T", alias = "tools.select.verticalType")]
     VerticalType,
-    #[command(label = "Horizontal Type Mask Tool", icon = "type_mask", kind = "tool", group = "T", default = "T", alias = "tools.select.horizontalTypeMask")]
+    #[command(
+        label = "Horizontal Type Mask Tool",
+        icon = "type_mask",
+        kind = "tool",
+        group = "tools",
+        default = "T",
+        alias = "tools.select.horizontalTypeMask"
+    )]
     HorizontalTypeMask,
     #[command(
         label = "Vertical Type Mask Tool",
         icon = "type_mask_vertical",
         kind = "tool",
-        group = "T",
+        group = "tools",
         default = "T",
         alias = "tools.select.verticalTypeMask"
     )]
     VerticalTypeMask,
-    #[command(label = "Hand Tool", icon = "hand", kind = "tool", group = "H", default = "H", alias = "tools.select.hand")]
+    #[command(label = "Hand Tool", icon = "hand", kind = "tool", group = "tools", default = "H", alias = "tools.select.hand")]
     Hand,
-    #[command(label = "Rotate View Tool", icon = "compass", kind = "tool", group = "R", default = "R", alias = "tools.select.rotateView")]
+    #[command(label = "Rotate View Tool", icon = "compass", kind = "tool", group = "tools", default = "R", alias = "tools.select.rotateView")]
     RotateView,
-    #[command(label = "Zoom Tool", icon = "zoom_in", kind = "tool", group = "Z", default = "Z", alias = "tools.select.zoom")]
+    #[command(label = "Zoom Tool", icon = "zoom_in", kind = "tool", group = "tools", default = "Z", alias = "tools.select.zoom")]
     Zoom,
-    #[command(label = "Remove Tool", icon = "bandage_sparkle", kind = "tool", group = "J", default = "J", alias = "tools.select.remove")]
+    #[command(label = "Remove Tool", icon = "bandage_sparkle", kind = "tool", group = "tools", default = "J", alias = "tools.select.remove")]
     Remove,
-    #[command(label = "Spot Healing Brush Tool", icon = "bandage", kind = "tool", group = "J", default = "J", alias = "tools.select.spotHealing")]
+    #[command(label = "Spot Healing Brush Tool", icon = "bandage", kind = "tool", group = "tools", default = "J", alias = "tools.select.spotHealing")]
     SpotHealing,
-    #[command(label = "Healing Brush Tool", icon = "bandage", kind = "tool", group = "J", default = "J", alias = "tools.select.healing")]
+    #[command(label = "Healing Brush Tool", icon = "bandage", kind = "tool", group = "tools", default = "J", alias = "tools.select.healing")]
     Healing,
-    #[command(label = "Patch Tool", icon = "lasso_select", kind = "tool", group = "J", default = "J", alias = "tools.select.patch")]
+    #[command(label = "Patch Tool", icon = "lasso_select", kind = "tool", group = "tools", default = "J", alias = "tools.select.patch")]
     Patch,
-    #[command(label = "Content-Aware Move Tool", icon = "arrow-left-right", kind = "tool", group = "J", default = "J", alias = "tools.select.contentAwareMove")]
+    #[command(
+        label = "Content-Aware Move Tool",
+        icon = "arrow-left-right",
+        kind = "tool",
+        group = "tools",
+        default = "J",
+        alias = "tools.select.contentAwareMove"
+    )]
     ContentAwareMove,
-    #[command(label = "Red Eye Tool", icon = "eye", kind = "tool", group = "J", default = "J", alias = "tools.select.redEye")]
+    #[command(label = "Red Eye Tool", icon = "red-eye", kind = "tool", group = "tools", default = "J", alias = "tools.select.redEye")]
     RedEye,
-    #[command(label = "Clone Stamp Tool", icon = "stamp", kind = "tool", group = "S", default = "S", alias = "tools.select.cloneStamp")]
+    #[command(label = "Clone Stamp Tool", icon = "stamp", kind = "tool", group = "tools", default = "S", alias = "tools.select.cloneStamp")]
     CloneStamp,
-    #[command(label = "Pattern Stamp Tool", icon = "grid", kind = "tool", group = "S", default = "S", alias = "tools.select.patternStamp")]
+    #[command(label = "Pattern Stamp Tool", icon = "grid", kind = "tool", group = "tools", default = "S", alias = "tools.select.patternStamp")]
     PatternStamp,
-    #[command(label = "History Brush Tool", icon = "history-brush", kind = "tool", group = "Y", default = "Y", alias = "tools.select.historyBrush")]
+    #[command(label = "History Brush Tool", icon = "history-brush", kind = "tool", group = "tools", default = "Y", alias = "tools.select.historyBrush")]
     HistoryBrush,
-    #[command(label = "Art History Brush Tool", icon = "sparkles", kind = "tool", group = "Y", default = "Y", alias = "tools.select.artHistoryBrush")]
+    #[command(label = "Art History Brush Tool", icon = "sparkles", kind = "tool", group = "tools", default = "Y", alias = "tools.select.artHistoryBrush")]
     ArtHistoryBrush,
     #[command(label = "Blur Tool", icon = "droplet", kind = "tool", group = "tools", alias = "tools.select.blur")]
     Blur,
@@ -113,28 +147,30 @@ pub(crate) enum ToolCommand {
     Sharpen,
     #[command(label = "Smudge Tool", icon = "pointer", kind = "tool", group = "tools", alias = "tools.select.smudge")]
     Smudge,
-    #[command(label = "Dodge Tool", icon = "lollipop", kind = "tool", group = "O", default = "O", alias = "tools.select.dodge")]
+    #[command(label = "Adjustment Brush Tool", icon = "adjustment_layer", kind = "tool", group = "tools", alias = "tools.select.adjustmentBrush")]
+    AdjustmentBrush,
+    #[command(label = "Dodge Tool", icon = "lollipop", kind = "tool", group = "tools", default = "O", alias = "tools.select.dodge")]
     Dodge,
-    #[command(label = "Burn Tool", icon = "flame", kind = "tool", group = "O", default = "O", alias = "tools.select.burn")]
+    #[command(label = "Burn Tool", icon = "flame", kind = "tool", group = "tools", default = "O", alias = "tools.select.burn")]
     Burn,
-    #[command(label = "Sponge Tool", icon = "cloud", kind = "tool", group = "O", default = "O", alias = "tools.select.sponge")]
+    #[command(label = "Sponge Tool", icon = "cloud", kind = "tool", group = "tools", default = "O", alias = "tools.select.sponge")]
     Sponge,
-    #[command(label = "Quick Selection Tool", icon = "quick_selection", kind = "tool", group = "W", default = "W", alias = "tools.select.quickSelection")]
+    #[command(label = "Quick Selection Tool", icon = "quick_selection", kind = "tool", group = "tools", default = "W", alias = "tools.select.quickSelection")]
     QuickSelection,
     #[command(
         label = "Object Selection Tool",
         icon = "square-dashed-mouse-pointer",
         kind = "tool",
-        group = "W",
+        group = "tools",
         default = "W",
         alias = "tools.select.objectSelection"
     )]
     ObjectSelection,
-    #[command(label = "Pen Tool", icon = "pen_tool", kind = "tool", group = "P", default = "P", alias = "tools.select.pen")]
+    #[command(label = "Pen Tool", icon = "pen_tool", kind = "tool", group = "tools", default = "P", alias = "tools.select.pen")]
     Pen,
-    #[command(label = "Freeform Pen Tool", icon = "pen_freeform", kind = "tool", group = "P", default = "P", alias = "tools.select.freeformPen")]
+    #[command(label = "Freeform Pen Tool", icon = "pen_freeform", kind = "tool", group = "tools", default = "P", alias = "tools.select.freeformPen")]
     FreeformPen,
-    #[command(label = "Curvature Pen Tool", icon = "pen_curvature", kind = "tool", group = "P", default = "P", alias = "tools.select.curvaturePen")]
+    #[command(label = "Curvature Pen Tool", icon = "pen_curvature", kind = "tool", group = "tools", default = "P", alias = "tools.select.curvaturePen")]
     CurvaturePen,
     #[command(label = "Add Anchor Point Tool", icon = "pen_add_anchor", kind = "tool", group = "tools", alias = "tools.select.addAnchorPoint")]
     AddAnchorPoint,
@@ -142,30 +178,33 @@ pub(crate) enum ToolCommand {
     DeleteAnchorPoint,
     #[command(label = "Convert Point Tool", icon = "convert_point", kind = "tool", group = "tools", alias = "tools.select.convertPoint")]
     ConvertPoint,
-    #[command(label = "Path Selection Tool", icon = "mouse_pointer_2", kind = "tool", group = "A", default = "A", alias = "tools.select.pathSelection")]
+    #[command(label = "Path Selection Tool", icon = "mouse_pointer_2", kind = "tool", group = "tools", default = "A", alias = "tools.select.pathSelection")]
     PathSelection,
-    #[command(label = "Direct Selection Tool", icon = "direct_select", kind = "tool", group = "A", default = "A", alias = "tools.select.directSelection")]
+    #[command(label = "Direct Selection Tool", icon = "direct_select", kind = "tool", group = "tools", default = "A", alias = "tools.select.directSelection")]
     DirectSelection,
-    #[command(label = "Rectangle Tool", icon = "rectangle-horizontal", kind = "tool", group = "U", default = "U", alias = "tools.select.rectangle")]
+    #[command(label = "Rectangle Tool", icon = "rectangle-horizontal", kind = "tool", group = "tools", default = "U", alias = "tools.select.rectangle")]
     Rectangle,
-    #[command(label = "Ellipse Tool", icon = "circle", kind = "tool", group = "U", default = "U", alias = "tools.select.ellipseShape")]
+    #[command(label = "Ellipse Tool", icon = "circle", kind = "tool", group = "tools", default = "U", alias = "tools.select.ellipseShape")]
     EllipseShape,
-    #[command(label = "Triangle Tool", icon = "triangle", kind = "tool", group = "U", default = "U", alias = "tools.select.triangle")]
+    #[command(label = "Triangle Tool", icon = "triangle", kind = "tool", group = "tools", default = "U", alias = "tools.select.triangle")]
     Triangle,
-    #[command(label = "Polygon Tool", icon = "pentagon", kind = "tool", group = "U", default = "U", alias = "tools.select.polygon")]
+    #[command(label = "Polygon Tool", icon = "pentagon", kind = "tool", group = "tools", default = "U", alias = "tools.select.polygon")]
     Polygon,
-    #[command(label = "Star Tool", icon = "star", kind = "tool", group = "U", default = "U", alias = "tools.select.star")]
+    #[command(label = "Star Tool", icon = "star", kind = "tool", group = "tools", default = "U", alias = "tools.select.star")]
     Star,
-    #[command(label = "Line Tool", icon = "slash", kind = "tool", group = "U", default = "U", alias = "tools.select.line")]
+    #[command(label = "Line Tool", icon = "slash", kind = "tool", group = "tools", default = "U", alias = "tools.select.line")]
     Line,
-    #[command(label = "Custom Shape Tool", icon = "cloud", kind = "tool", group = "U", default = "U", alias = "tools.select.customShape")]
+    #[command(label = "Custom Shape Tool", icon = "cloud", kind = "tool", group = "tools", default = "U", alias = "tools.select.customShape")]
     CustomShape,
-    #[command(label = "Slice Tool", icon = "slice_knife", kind = "tool", group = "C", default = "C", alias = "tools.select.slice")]
+    #[command(label = "Slice Tool", icon = "slice_knife", kind = "tool", group = "tools", default = "C", alias = "tools.select.slice")]
     Slice,
-    #[command(label = "Slice Select Tool", icon = "slice_select", kind = "tool", group = "C", default = "C", alias = "tools.select.sliceSelect")]
+    #[command(label = "Slice Select Tool", icon = "slice_select", kind = "tool", group = "tools", default = "C", alias = "tools.select.sliceSelect")]
     SliceSelect,
-    #[command(label = "Frame Tool", icon = "frame_placeholder", kind = "tool", group = "K", default = "K", alias = "tools.select.frame")]
+    #[command(label = "Frame Tool", icon = "frame_placeholder", kind = "tool", group = "tools", default = "K", alias = "tools.select.frame")]
     Frame,
+    /// The Edit Toolbar pseudo-tool (#17833): no letter, no slot of its own.
+    #[command(label = "Edit Toolbar", icon = "more", kind = "tool", group = "tools", alias = "tools.select.editToolbar")]
+    EditToolbar,
 }
 
 /// The command that selects `tool`.
@@ -177,6 +216,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::EllipseMarquee => ToolCommand::EllipseMarquee,
         Tool::SingleRowMarquee => ToolCommand::SingleRowMarquee,
         Tool::SingleColumnMarquee => ToolCommand::SingleColumnMarquee,
+        Tool::SelectionBrush => ToolCommand::SelectionBrush,
         Tool::Lasso => ToolCommand::Lasso,
         Tool::PolygonLasso => ToolCommand::PolygonLasso,
         Tool::MagneticLasso => ToolCommand::MagneticLasso,
@@ -197,6 +237,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::MagicEraser => ToolCommand::MagicEraser,
         Tool::Gradient => ToolCommand::Gradient,
         Tool::PaintBucket => ToolCommand::PaintBucket,
+        Tool::OutlineFill => ToolCommand::OutlineFill,
         Tool::Type => ToolCommand::Type,
         Tool::VerticalType => ToolCommand::VerticalType,
         Tool::HorizontalTypeMask => ToolCommand::HorizontalTypeMask,
@@ -217,6 +258,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::Blur => ToolCommand::Blur,
         Tool::Sharpen => ToolCommand::Sharpen,
         Tool::Smudge => ToolCommand::Smudge,
+        Tool::AdjustmentBrush => ToolCommand::AdjustmentBrush,
         Tool::Dodge => ToolCommand::Dodge,
         Tool::Burn => ToolCommand::Burn,
         Tool::Sponge => ToolCommand::Sponge,
@@ -240,6 +282,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::Slice => ToolCommand::Slice,
         Tool::SliceSelect => ToolCommand::SliceSelect,
         Tool::Frame => ToolCommand::Frame,
+        Tool::EditToolbar => ToolCommand::EditToolbar,
     }
 }
 
@@ -252,6 +295,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::EllipseMarquee => Tool::EllipseMarquee,
         ToolCommand::SingleRowMarquee => Tool::SingleRowMarquee,
         ToolCommand::SingleColumnMarquee => Tool::SingleColumnMarquee,
+        ToolCommand::SelectionBrush => Tool::SelectionBrush,
         ToolCommand::Lasso => Tool::Lasso,
         ToolCommand::PolygonLasso => Tool::PolygonLasso,
         ToolCommand::MagneticLasso => Tool::MagneticLasso,
@@ -272,6 +316,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::MagicEraser => Tool::MagicEraser,
         ToolCommand::Gradient => Tool::Gradient,
         ToolCommand::PaintBucket => Tool::PaintBucket,
+        ToolCommand::OutlineFill => Tool::OutlineFill,
         ToolCommand::Type => Tool::Type,
         ToolCommand::VerticalType => Tool::VerticalType,
         ToolCommand::HorizontalTypeMask => Tool::HorizontalTypeMask,
@@ -292,6 +337,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::Blur => Tool::Blur,
         ToolCommand::Sharpen => Tool::Sharpen,
         ToolCommand::Smudge => Tool::Smudge,
+        ToolCommand::AdjustmentBrush => Tool::AdjustmentBrush,
         ToolCommand::Dodge => Tool::Dodge,
         ToolCommand::Burn => Tool::Burn,
         ToolCommand::Sponge => Tool::Sponge,
@@ -315,6 +361,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::Slice => Tool::Slice,
         ToolCommand::SliceSelect => Tool::SliceSelect,
         ToolCommand::Frame => Tool::Frame,
+        ToolCommand::EditToolbar => Tool::EditToolbar,
     }
 }
 
@@ -342,11 +389,27 @@ pub(crate) fn slots(toolbar: &ToolbarCustomization) -> Vec<ToolSlot<Tool>> {
 /// with the toolbar layout): the toolbar, its measure and the dock's grid read them several times a frame.
 ///
 /// [`PrefsStore::catalog_rev`]: photocraft_engine::prefs::PrefsStore::catalog_rev
+///
+/// It also holds the rail's remembered tools, written only when they change, so the rail's key stays while they do, and
+/// the Extra Tools slot of the same revision.
 #[derive(Default)]
-pub(crate) struct ToolbarSlots(std::cell::RefCell<Option<(u64, RailSlots)>>);
+pub(crate) struct ToolbarSlots(
+    std::cell::RefCell<Option<(u64, RailSlots)>>,
+    std::cell::RefCell<Option<Remembered>>,
+    std::cell::RefCell<Option<(u64, RailExtras)>>,
+);
 
 /// The rail's slots, shared by the readers of one catalog revision.
-type RailSlots = std::sync::Arc<[ToolSlot<Tool>]>;
+pub(crate) type RailSlots = std::sync::Arc<Tracked<Vec<ToolSlot<Tool>>>>;
+
+/// The Extra Tools slot, shared by the readers of one catalog revision.
+pub(crate) type RailExtras = std::sync::Arc<Tracked<ToolSlot<Tool>>>;
+
+/// The id of the Extra Tools slot, which keys its last-used tool: past every id [`slots`] gives.
+pub(crate) const EXTRAS_SLOT: SlotId = SlotId::MAX - 1;
+
+/// The tool each slot showed last, as the rail reads it.
+pub(crate) type Remembered = std::sync::Arc<Tracked<LastUsed<Tool>>>;
 
 impl ToolbarSlots {
     /// The slots of `prefs`' toolbar layout.
@@ -355,17 +418,37 @@ impl ToolbarSlots {
         match &*held {
             Some((rev, slots)) if *rev == prefs.catalog_rev() => slots.clone(),
             _ => {
-                let built: RailSlots = slots(&prefs.get().toolbar).into();
+                let built: RailSlots = std::sync::Arc::new(Tracked::new(slots(&prefs.get().toolbar)));
                 *held = Some((prefs.catalog_rev(), built.clone()));
                 built
             }
         }
     }
-}
 
-/// `slots` as the group layout `edit.toolbar {"toolbar": ..}` stores: one list of `Tool` names per slot.
-pub(crate) fn saved_groups(slots: &[ToolSlot<Tool>]) -> serde_json::Value {
-    slots.iter().map(|slot| slot.tools.iter().map(|tool| format!("{:?}", tool.id)).collect::<Vec<String>>()).collect()
+    /// The Extra Tools slot of `prefs`' toolbar layout: its extra tools in order ([`extra_tools`]).
+    ///
+    /// [`extra_tools`]: super::toolbar::extra_tools
+    pub(crate) fn extras(&self, prefs: &photocraft_engine::prefs::PrefsStore) -> RailExtras {
+        let mut held = self.2.borrow_mut();
+        match &*held {
+            Some((rev, extras)) if *rev == prefs.catalog_rev() => extras.clone(),
+            _ => {
+                let tools = super::toolbar::extra_tools(&prefs.get().toolbar).into_iter().map(rail_tool).collect();
+                let built: RailExtras = std::sync::Arc::new(Tracked::new(ToolSlot::new(EXTRAS_SLOT, tools)));
+                *held = Some((prefs.catalog_rev(), built.clone()));
+                built
+            }
+        }
+    }
+
+    /// `now` as the rail reads it: the held value while it is equal, a new one when it changed.
+    pub(crate) fn remembered(&self, now: LastUsed<Tool>) -> Remembered {
+        let mut held = self.1.borrow_mut();
+        match &*held {
+            Some(kept) if ***kept == now => kept.clone(),
+            _ => held.insert(std::sync::Arc::new(Tracked::new(now))).clone(),
+        }
+    }
 }
 
 #[cfg(test)]

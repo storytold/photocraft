@@ -1,6 +1,7 @@
 //! #13249: in Shape mode a right-click on the canvas with the Line tool opens the shape and path
 //! menu, as measured in the reference application over a pixel layer and over a line shape layer.
-//! Path and Pixels mode, and other layer kinds, keep opening nothing.
+//! Path mode opens it over a pixel layer too (#33967); Pixels mode, and other layer kinds, keep
+//! opening nothing.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -50,17 +51,17 @@ fn right_click_entries(h: &mut Harness<'static, Box<PhotocraftApp>>) -> Vec<Valu
 }
 
 /// The entries' labels, a separator as `None`.
-fn shown(entries: &[Value]) -> Vec<Option<String>> {
+pub(super) fn shown(entries: &[Value]) -> Vec<Option<String>> {
     entries.iter().map(|e| if e["separator"] == json!(true) { None } else { e["label"].as_str().map(String::from) }).collect()
 }
 
 /// The labels of the greyed entries.
-fn greyed(entries: &[Value]) -> Vec<String> {
+pub(super) fn greyed(entries: &[Value]) -> Vec<String> {
     entries.iter().filter(|e| e["enabled"] == json!(false)).filter_map(|e| e["label"].as_str().map(String::from)).collect()
 }
 
 /// The issue's notation: rows joined by " · ", separators written " ― ".
-fn menu(spec: &str) -> Vec<Option<String>> {
+pub(super) fn menu(spec: &str) -> Vec<Option<String>> {
     spec.split(" ― ")
         .enumerate()
         .flat_map(|(i, group)| (i > 0).then_some(None).into_iter().chain(group.split(" · ").map(|label| Some(label.to_owned()))))
@@ -89,7 +90,7 @@ fn over_a_pixel_layer_the_menu_lists_the_reference_rows() {
         list(
             "Define Custom Shape… · Make Selection… · Fill Path… · Stroke Path… · Rasterize Layer · Rasterize Layer Style · \
              Rasterize Vector Mask · Unite Shapes · Subtract Front Shape · Unite Shapes at Overlap · Subtract Shapes at Overlap · \
-             Copy Fill · Copy Complete Stroke · Paste Fill · Paste Complete Stroke"
+             Copy Complete Stroke · Paste Complete Stroke"
         )
     );
 }
@@ -117,20 +118,23 @@ fn over_a_line_shape_layer_the_menu_lists_the_reference_rows() {
 }
 
 #[test]
-fn path_and_pixels_mode_open_no_menu() {
-    for mode in [VectorMode::Path, VectorMode::Pixels] {
-        // One app at a time: an array of built apps keeps them all on the test thread's stack.
-        for make in [pixel_layer as fn() -> Box<PhotocraftApp>, line_layer] {
-            let mut app = make();
-            app.ui.tool_options.shape_mode = mode;
-            let mut h = harness(app);
-            let center = h.state().last_canvas_rect.center();
-            right_click(&mut h, center, Modifiers::NONE);
-            let inspected = crate::control::inspect(h.state(), &h.ctx);
-            assert_eq!(inspected["canvasToolMenu"], Value::Null, "{mode:?} mode");
-            assert_eq!(inspected["layerMenu"], Value::Null, "{mode:?} mode");
-        }
+fn pixels_mode_and_path_mode_on_a_shape_layer_open_no_menu() {
+    // One app at a time: an array of built apps keeps them all on the test thread's stack.
+    type Make = fn() -> Box<PhotocraftApp>;
+    let cases: [(VectorMode, Make); 3] = [(VectorMode::Pixels, pixel_layer), (VectorMode::Pixels, line_layer), (VectorMode::Path, line_layer)];
+    for (mode, make) in cases {
+        let mut app = make();
+        app.ui.tool_options.shape_mode = mode;
+        let mut h = harness(app);
+        let center = h.state().last_canvas_rect.center();
+        right_click(&mut h, center, Modifiers::NONE);
+        let inspected = crate::control::inspect(h.state(), &h.ctx);
+        assert_eq!(inspected["canvasToolMenu"], Value::Null, "{mode:?} mode");
+        assert_eq!(inspected["layerMenu"], Value::Null, "{mode:?} mode");
     }
+    let mut app = pixel_layer();
+    app.ui.tool_options.shape_mode = VectorMode::Path;
+    assert!(open_here(&mut app, Tool::Line, [10.0, 10.0]), "Path mode over a pixel layer (#33967)");
 }
 
 #[test]
@@ -189,7 +193,7 @@ fn greyed_rows_run_nothing() {
     let mut app = pixel_layer();
     assert!(open_here(&mut app, Tool::Line, [10.0, 10.0]));
     let before = app.session.journal.len();
-    for command in ["path.toSelection", "layer.rasterize.layer", "path.style.pasteFill", "path.transform"] {
+    for command in ["path.toSelection", "layer.rasterize.layer", "path.style.pasteStroke", "path.transform"] {
         pick(&mut app, command);
         assert!(open_here(&mut app, Tool::Line, [10.0, 10.0]));
     }

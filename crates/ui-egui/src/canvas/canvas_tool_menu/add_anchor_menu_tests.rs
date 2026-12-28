@@ -3,8 +3,7 @@
 //! A right-click on an anchor selects it, and with anchors selected the Fill, Stroke and transform
 //! rows name what they act on: Fill / Stroke Subpath… (one subpath), Subpaths… (several), Free
 //! Transform Points. The shared steps live in `delete_anchor_menu_tests`. The rows are read on a
-//! menu opened on the square's right edge (300,400): a right-click on empty canvas under the anchor
-//! tools is the path overlay's background part and opens no menu, as for Delete Anchor Point.
+//! menu opened on the square's right edge (300,400).
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -12,7 +11,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::delete_anchor_menu_tests::{assert_top_entry, right_clicked, saved, setup, steps};
-use super::tests::{harness, right_click, screen_of};
+use super::tests::{confirm_hosted, harness, menu_row, right_click, screen_of};
 use super::{PEN_MENU, rows};
 use crate::PhotocraftApp;
 use crate::canvas::testing;
@@ -23,7 +22,11 @@ const TOOL: Tool = Tool::AddAnchorPoint;
 /// The Add Anchor Point tool with ⌘ held (its temporary Direct Selection) clicks `anchors`: the
 /// first with ⌘, the rest with ⌘⇧.
 fn with_selected(anchors: &[[f64; 2]]) -> Box<PhotocraftApp> {
-    let mut app = setup(TOOL);
+    select(setup(TOOL), anchors)
+}
+
+/// [`with_selected`] on an app already set up: a document change after the clicks would drop the selection.
+fn select(mut app: Box<PhotocraftApp>, anchors: &[[f64; 2]]) -> Box<PhotocraftApp> {
     for (i, at) in anchors.iter().copied().enumerate() {
         let mods = if i == 0 { Modifiers::COMMAND } else { Modifiers::COMMAND | Modifiers::SHIFT };
         testing::click(&mut app, at, mods);
@@ -54,7 +57,7 @@ fn assert_rows(h: &Harness<'static, Box<PhotocraftApp>>, labels: [&str; 3]) {
         "Free Transform",
     ];
     for label in ALL {
-        assert_eq!(h.query_by_label(label).is_some(), labels.contains(&label), "{label}: expected only {labels:?}");
+        assert_eq!(menu_row(h, label).is_some(), labels.contains(&label), "{label}: expected only {labels:?}");
     }
 }
 
@@ -120,11 +123,67 @@ fn with_anchors_of_one_subpath_selected_the_rows_name_the_subpath() {
     assert_rows(&h, ["Fill Subpath…", "Stroke Subpath…", "Free Transform Points"]);
 }
 
+/// #33087: Free Transform Points opens the box on the canvas, not the whole path's number dialog, and
+/// moves only the selected corner.
+#[test]
+fn free_transform_points_opens_the_box_and_moves_only_the_selected_anchor() {
+    let mut h = right_clicked(TOOL, [300.0, 300.0]);
+    let (mut expected, before) = (saved(h.state()), steps(h.state()));
+    h.get_by_label("Free Transform Points").click();
+    h.run_steps(2);
+    let rect = h.state().ui.transform.as_ref().expect("the box opened").rect_array();
+    assert_eq!(rect, [100.0, 300.0, 300.0, 500.0], "the box frames the corner's square");
+    for _ in 0..5 {
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(1);
+    }
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none(), "Enter commits the box");
+    let corner = &mut expected.subpaths[0].knots[1];
+    for p in [&mut corner.anchor, &mut corner.in_ctrl, &mut corner.out_ctrl] {
+        p.x += 5.0;
+    }
+    assert_eq!(saved(h.state()), expected, "only the corner moved");
+    assert_eq!(steps(h.state()), before + 1);
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Transform Points"));
+}
+
 /// Anchors in two subpaths selected: the plural labels.
 #[test]
 fn with_anchors_of_two_subpaths_selected_the_rows_name_the_subpaths() {
     let h = right_click_at(with_selected(&[[100.0, 300.0], [400.0, 300.0]]), [300.0, 400.0]);
     assert_rows(&h, ["Fill Subpaths…", "Stroke Subpaths…", "Free Transform Points"]);
+}
+
+/// #33081: Fill and Stroke Subpath(s)… paint the subpaths with selected anchors and leave the others alone. The
+/// right-click is on the square's edge, which selects nothing: the rows act on the selection made before it.
+#[test]
+fn fill_and_stroke_subpath_act_on_the_selected_subpath_only() {
+    // The selected anchors, the row, points it paints, and points of the other subpaths the whole path would paint.
+    type Case = (&'static [[f64; 2]], &'static str, &'static [(i32, i32)], &'static [(i32, i32)]);
+    let cases: [Case; 3] = [
+        (&[[300.0, 300.0]], "Fill Subpath…", &[(200, 400)], &[(465, 435), (630, 465)]),
+        (&[[300.0, 300.0]], "Stroke Subpath…", &[(100, 400)], &[(550, 300), (401, 450)]),
+        (&[[300.0, 300.0], [400.0, 300.0]], "Stroke Subpaths…", &[(100, 400), (550, 300)], &[(401, 450)]),
+    ];
+    for (selected, row, painted, untouched) in cases {
+        let mut app = setup(TOOL);
+        app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
+        let mut h = right_click_at(select(app, selected), [300.0, 400.0]);
+        menu_row(&h, row).unwrap().click();
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        confirm_hosted(h.state_mut(), &ctx);
+        let st = h.state().session.active().unwrap();
+        let paint = st.doc.layers.iter().find(|l| l.name == "Paint").unwrap().surface().unwrap();
+        for &(x, y) in painted {
+            assert!(paint.rgba(x, y)[3] > 0.5, "{row}: ({x},{y}) is on a selected subpath");
+        }
+        for &(x, y) in untouched {
+            assert_eq!(paint.rgba(x, y)[3], 0.0, "{row}: ({x},{y}) is on another subpath");
+        }
+    }
 }
 
 /// The anchor a right-click selects counts too: the menu on (100,300) reads Subpath…

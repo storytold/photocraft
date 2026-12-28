@@ -39,6 +39,39 @@ pub fn session_from_env(var: impl Fn(&str) -> Option<String>) -> DisplaySession 
     }
 }
 
+/// What Preferences › Performance › Linux display server = X11 does with this launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum X11Choice {
+    /// Open on the session's own display server: X11 wasn't chosen, the session isn't Wayland, or
+    /// the X11 libraries are missing.
+    Session,
+    /// Open on Wayland's X server, Xwayland, where native file drops work (winit 0.30 has none on
+    /// Wayland, #386).
+    Xwayland,
+    /// X11 was chosen on Wayland, but there is no X server to open on (`DISPLAY` unset), so the
+    /// window opens on Wayland (#17998). A Flatpak is always like this while Wayland runs: its
+    /// `--socket=fallback-x11` gives it X11 only without Wayland. `flatpak_override` is the
+    /// command that makes every launch of that Flatpak use X11 instead.
+    NoXServer { flatpak_override: Option<String> },
+}
+
+/// Decide [`X11Choice`] from the preference (`x11_chosen`), the session winit would pick and the
+/// environment (`DISPLAY`, `FLATPAK_ID`). `x11_libs` is asked only when Xwayland could run the window.
+pub fn x11_choice(x11_chosen: bool, session: DisplaySession, var: impl Fn(&str) -> Option<String>, x11_libs: impl FnOnce() -> bool) -> X11Choice {
+    if !x11_chosen || session != DisplaySession::Wayland {
+        return X11Choice::Session;
+    }
+    if var("DISPLAY").is_none_or(|d| d.is_empty()) {
+        // Flatpak application ids are letters, digits, `.`, `_` and `-`; anything else would need
+        // quoting, so it gets no command rather than one that could be pasted wrong.
+        let flatpak_override = var("FLATPAK_ID")
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+            .map(|id| format!("flatpak override --user --nosocket=wayland --socket=x11 {id}"));
+        return X11Choice::NoXServer { flatpak_override };
+    }
+    if x11_libs() { X11Choice::Xwayland } else { X11Choice::Session }
+}
+
 /// A runtime-loaded library and the package that provides it on each distro family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lib {
@@ -227,7 +260,14 @@ pub fn missing_message(session: DisplaySession, missing: &[AnyOf], distro: Distr
 
 /// Library directories to search: `LD_LIBRARY_PATH`, then the usual system and Flatpak paths.
 fn search_dirs(ld_library_path: Option<&str>) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = ld_library_path.unwrap_or("").split(':').filter(|d| !d.is_empty()).map(PathBuf::from).collect();
+    // ld.so accepts either separator; an empty entry in a nonempty list means the current directory.
+    // An unset or entirely empty variable adds no directories.
+    let mut dirs: Vec<PathBuf> = ld_library_path
+        .filter(|value| !value.is_empty())
+        .into_iter()
+        .flat_map(|value| value.split([':', ';']))
+        .map(|dir| PathBuf::from(if dir.is_empty() { "." } else { dir }))
+        .collect();
     let triplet = if cfg!(target_arch = "aarch64") {
         "aarch64-linux-gnu"
     } else if cfg!(target_arch = "riscv64") {
@@ -311,6 +351,42 @@ mod tests {
         assert_eq!(session_from_env(env(&[("WAYLAND_DISPLAY", ""), ("DISPLAY", ":99")])), DisplaySession::X11);
         assert_eq!(session_from_env(env(&[("DISPLAY", "")])), DisplaySession::None);
         assert_eq!(session_from_env(env(&[])), DisplaySession::None);
+    }
+
+    #[test]
+    fn x11_preference_opens_on_xwayland_only_with_an_x_server() {
+        let wayland = [("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")];
+        assert_eq!(x11_choice(true, DisplaySession::Wayland, env(&wayland), || true), X11Choice::Xwayland);
+        // Missing X11 libraries: the session's own, as before.
+        assert_eq!(x11_choice(true, DisplaySession::Wayland, env(&wayland), || false), X11Choice::Session);
+        // Auto, or a session that isn't Wayland: nothing to decide, and no library probe.
+        assert_eq!(x11_choice(false, DisplaySession::Wayland, env(&wayland), || panic!("probed")), X11Choice::Session);
+        assert_eq!(x11_choice(true, DisplaySession::X11, env(&[("DISPLAY", ":0")]), || panic!("probed")), X11Choice::Session);
+        assert_eq!(x11_choice(true, DisplaySession::None, env(&[]), || panic!("probed")), X11Choice::Session);
+        assert_eq!(x11_choice(false, DisplaySession::Wayland, env(&[("WAYLAND_DISPLAY", "wayland-0")]), || panic!("probed")), X11Choice::Session);
+    }
+
+    #[test]
+    fn x11_preference_without_an_x_server_says_so() {
+        // A Flatpak with `--socket=fallback-x11` on a Wayland session: no DISPLAY (#17998).
+        let flatpak = [("WAYLAND_DISPLAY", "wayland-0"), ("FLATPAK_ID", "ai.storyteller.photocraft")];
+        assert_eq!(
+            x11_choice(true, DisplaySession::Wayland, env(&flatpak), || panic!("probed")),
+            X11Choice::NoXServer { flatpak_override: Some("flatpak override --user --nosocket=wayland --socket=x11 ai.storyteller.photocraft".into()) }
+        );
+        let empty_display = [("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ""), ("FLATPAK_ID", "ai.storyteller.photocraft")];
+        assert!(matches!(x11_choice(true, DisplaySession::Wayland, env(&empty_display), || true), X11Choice::NoXServer { flatpak_override: Some(_) }));
+        // Outside Flatpak (a Wayland session without Xwayland): the notice has no command.
+        assert_eq!(
+            x11_choice(true, DisplaySession::Wayland, env(&[("WAYLAND_DISPLAY", "wayland-0")]), || true),
+            X11Choice::NoXServer { flatpak_override: None }
+        );
+        for id in ["", "id; rm -rf ~", "a b"] {
+            let vars = [("WAYLAND_DISPLAY", "wayland-0"), ("FLATPAK_ID", id)];
+            assert_eq!(x11_choice(true, DisplaySession::Wayland, env(&vars), || true), X11Choice::NoXServer { flatpak_override: None }, "{id:?}");
+        }
+        // Auto in the same sandbox: no notice.
+        assert_eq!(x11_choice(false, DisplaySession::Wayland, env(&flatpak), || true), X11Choice::Session);
     }
 
     const CACHE: &str = "1234 libs found in cache `/etc/ld.so.cache'\n\
@@ -398,7 +474,8 @@ mod tests {
     fn library_dirs_count_and_unread_cache_is_inconclusive() {
         let dirs = search_dirs(Some("/opt/x/lib::/nix/store/abc/lib"));
         assert_eq!(dirs[0], PathBuf::from("/opt/x/lib"));
-        assert_eq!(dirs[1], PathBuf::from("/nix/store/abc/lib"));
+        assert_eq!(dirs[1], PathBuf::from("."));
+        assert_eq!(dirs[2], PathBuf::from("/nix/store/abc/lib"));
         // Found by file in a directory (no ldconfig, as on NixOS).
         let probe = Probe { ldconfig: None, dirs: vec![PathBuf::from("/nix/lib")] };
         let present = ["/nix/lib/libwayland-client.so.0", "/nix/lib/libxkbcommon.so.0", "/nix/lib/libEGL.so.1"];
@@ -410,6 +487,44 @@ mod tests {
         let msg = missing_message(DisplaySession::Wayland, &missing, Distro::Unknown);
         assert!(msg.contains("apt install libwayland-client0 libxkbcommon0 libvulkan1"), "{msg}");
         assert!(msg.contains("dnf install libwayland-client libxkbcommon vulkan-loader"), "{msg}");
+    }
+
+    #[test]
+    fn library_path_separators_and_empty_entries_follow_the_loader() {
+        let defaults = search_dirs(None);
+        assert_eq!(search_dirs(Some("")), defaults, "an entirely empty variable adds no directories");
+        for (value, entries) in [
+            ("/opt/a:/opt/b", &["/opt/a", "/opt/b"][..]),
+            ("/opt/a;/opt/b", &["/opt/a", "/opt/b"][..]),
+            ("/opt/a;/opt/b:/opt/c", &["/opt/a", "/opt/b", "/opt/c"][..]),
+            (":/opt/b", &[".", "/opt/b"][..]),
+            ("/opt/a:", &["/opt/a", "."][..]),
+            ("/opt/a::/opt/b", &["/opt/a", ".", "/opt/b"][..]),
+            ("/opt/a;;/opt/b", &["/opt/a", ".", "/opt/b"][..]),
+            (":", &[".", "."][..]),
+            (";", &[".", "."][..]),
+            (" /opt/a ;relative/lib", &[" /opt/a ", "relative/lib"][..]),
+            (" ", &[" "][..]),
+        ] {
+            let mut expected: Vec<PathBuf> = entries.iter().map(PathBuf::from).collect();
+            expected.extend(defaults.iter().cloned());
+            assert_eq!(search_dirs(Some(value)), expected, "LD_LIBRARY_PATH={value:?}");
+        }
+    }
+
+    #[test]
+    fn loader_search_paths_prevent_false_startup_errors() {
+        let soname = "libxkbcommon-x11.so.0";
+        let names: Vec<&str> = ALL_X11.iter().copied().filter(|name| *name != soname).collect();
+        let probe = Probe { ldconfig: Some(cache_for_this_arch(&names)), dirs: search_dirs(None) };
+        let missing = check(DisplaySession::X11, &probe, |_| false);
+        assert!(decide(DisplaySession::X11, missing, || Distro::Debian).is_err(), "a genuinely missing library still blocks startup");
+        for (value, directory) in [("/opt/a;/opt/b", "/opt/b"), (":/opt/a", "."), ("/opt/a:", ".")] {
+            let probe = Probe { ldconfig: Some(cache_for_this_arch(&names)), dirs: search_dirs(Some(value)) };
+            let present = Path::new(directory).join(soname);
+            let verdict = check(DisplaySession::X11, &probe, |path| path == present);
+            assert_eq!(decide(DisplaySession::X11, verdict, || Distro::Debian), Ok(()), "LD_LIBRARY_PATH={value:?}, library at {}", present.display());
+        }
     }
 
     #[test]
