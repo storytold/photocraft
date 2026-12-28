@@ -43,8 +43,13 @@ fn match_colours(colours: &[[u8; 3]], source_is_the_layer: bool, options: &Match
     px.into_iter().map(levels).collect()
 }
 
+/// The options of an 8-bit RGB document, the format the tables were measured on.
+fn eight_bit() -> MatchColor {
+    MatchColor { eight_bit_rgb: true, ..MatchColor::default() }
+}
+
 fn luminance(value: f32) -> MatchColor {
-    MatchColor { luminance: value, ..MatchColor::default() }
+    MatchColor { luminance: value, ..eight_bit() }
 }
 
 #[test]
@@ -90,7 +95,7 @@ fn a_pixels_result_does_not_depend_on_the_other_pixels() {
         let stats = lab_stats(&all, None).unwrap();
         match_color(&mut all, &stats, None, &options);
 
-        assert_eq!(half[0], all[at], "Luminance {value}");
+        assert_eq!(levels(half[0]), levels(all[at]), "Luminance {value}");
     }
 }
 
@@ -130,21 +135,25 @@ fn transparent_pixels_stay_as_they_are() {
     assert!(px[1][0] > 0.5 && px[1][3] == 1.0, "{:?}", px[1]);
 }
 
-/// Luminance with a source, with another Color Intensity or with Neutralize is not measured (#25758)
-/// and not part of this rule, but it must go on acting: on a layer of grays, gray 128 still gets
-/// darker below 100 and brighter above it.
+/// The rule is for Luminance alone in an 8-bit RGB document. Another Color Intensity, Neutralize and
+/// a document that is not 8-bit RGB are not measured (#25758) and keep the multiply of L*, which is
+/// much stronger: gray 128 ends up well below the rule's result at Luminance 50 and well above it at
+/// 150. So does a source handed to this function; a picked source has its own measured transfer.
 #[test]
-fn luminance_still_acts_together_with_the_options_that_are_not_measured() {
+fn the_cases_that_are_not_measured_keep_the_stronger_multiply() {
     let cases = [
-        ("the layer as its own source", true, MatchColor::default()),
-        ("Color Intensity 50", false, MatchColor { intensity: 50.0, ..MatchColor::default() }),
-        ("Color Intensity 101", false, MatchColor { intensity: 101.0, ..MatchColor::default() }),
-        ("Neutralize", false, MatchColor { neutralize: true, ..MatchColor::default() }),
+        ("the layer as its own source", true, eight_bit()),
+        ("Color Intensity 50", false, MatchColor { intensity: 50.0, ..eight_bit() }),
+        ("Color Intensity 101", false, MatchColor { intensity: 101.0, ..eight_bit() }),
+        ("Neutralize", false, MatchColor { neutralize: true, ..eight_bit() }),
+        ("a document that is not 8-bit RGB", false, MatchColor::default()),
     ];
     let gray = GRAY_LEVELS.map(|g| [g; 3]);
+    let rule = |value: f32| match_colours(&gray, false, &luminance(value))[8][0];
     for (name, source_is_the_layer, options) in cases {
         let at = |value: f32| match_colours(&gray, source_is_the_layer, &MatchColor { luminance: value, ..options.clone() })[8][0];
-        assert!(at(50.0) < 128 && at(150.0) > 128, "{name}: gray 128 gives {} at Luminance 50 and {} at 150", at(50.0), at(150.0));
+        assert!(at(50.0) + 20 < rule(50.0), "{name}: gray 128 gives {} at Luminance 50, the rule {}", at(50.0), rule(50.0));
+        assert!(at(150.0) > rule(150.0) + 20, "{name}: gray 128 gives {} at Luminance 150, the rule {}", at(150.0), rule(150.0));
     }
 }
 

@@ -248,9 +248,9 @@ pub struct MatchColor {
     /// lighter a pixel is, and white keeps its colour; otherwise the Lab a* and b* means are set to 0
     /// ([`match_color`]).
     pub neutralize: bool,
-    /// The pixels, and those of a picked source, come from 8-bit RGB documents, the only format
-    /// Neutralize's measured path applies to. Not an option of the dialog: the caller sets it from
-    /// the documents.
+    /// The pixels, and those of a picked source, come from 8-bit RGB documents, the only format the
+    /// measured paths of Neutralize and of Luminance alone apply to. Not an option of the dialog: the
+    /// caller sets it from the documents.
     #[serde(default)]
     pub eight_bit_rgb: bool,
 }
@@ -323,22 +323,6 @@ fn match_color_intensity(px: &mut [[f32; 4]], intensity: f32) {
     }
 }
 
-/// The exponent of Match Color's Luminance gain in linear light: a colour is multiplied by
-/// `(Luminance / 100)^LUMINANCE_EXPONENT`. Fitted to the reference application's results at
-/// Luminance 1, 50, 150 and 200 (#25758), not derived: every measured value is within one 8-bit level
-/// for an exponent from 0.574 to 0.5795, and this is the middle of that range, rounded.
-const LUMINANCE_EXPONENT: f32 = 0.577;
-
-/// Match Color's Luminance on one encoded sRGB colour (#25758): the colour times `gain` in linear
-/// light, so the hue stays. A colour that gets brighter than the gamut holds is cut off at the white
-/// point in XYZ (D50) and then at the sRGB range, which is what tints very saturated colours at a
-/// high Luminance: (0,0,255) turns to (55,0,255) at Luminance 150, and (255,0,0) stays as it is.
-fn match_color_luminance(rgb: [f32; 3], gain: f32) -> [f32; 3] {
-    let xyz = mat3_mul(&SRGB_TO_XYZ_D50, rgb.map(|v| srgb_to_linear(v) * gain));
-    let xyz = [xyz[0].min(D50[0]), xyz[1].min(D50[1]), xyz[2].min(D50[2])];
-    mat3_mul(&XYZ_D50_TO_SRGB, xyz).map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
-}
-
 /// Reinhard-style colour transfer in Lab: shift and scale each channel of `px` (statistics
 /// `target`) toward `source`'s statistics; with no source only Neutralize / intensity / luminance
 /// act on the image's own statistics.
@@ -354,17 +338,20 @@ fn match_color_luminance(rgb: [f32; 3], gain: f32) -> [f32; 3] {
 /// Color Intensity follows the reference application's measured results (#25759); use
 /// [`match_color_unmeasured`] for the cases those results do not cover.
 ///
-/// Luminance alone (no source, Color Intensity 100, Neutralize off) follows the reference
-/// application's results, measured at Fade 0 ([`match_color_luminance`]), and reads no statistics, so
-/// a pixel's result does not depend on the other pixels. Luminance together with a source, another
-/// Color Intensity or Neutralize is not measured yet and still multiplies L*.
+/// Luminance alone in an 8-bit RGB document (no source, Color Intensity 100, Neutralize off) follows
+/// the reference application's results (#25758): the colour times `(Luminance / 100)^(1/√3)` in
+/// linear light, the gain [`match_color_to_source`] gives it, cut off at the white point like there.
+/// This case reads no statistics, so a pixel's result does not depend on the other pixels. Luminance
+/// together with another Color Intensity or Neutralize, in another bit depth or colour mode, or
+/// with a source given to this function, still multiplies L*.
 pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabStats>, o: &MatchColor) {
     match_color_with(px, target, source, o, true);
 }
 
 /// [`match_color`] with Color Intensity as a plain multiply of Lab a* and b*, for what the
 /// reference application was not measured in (#25759): a selection in the target or the source,
-/// and anything but the composite pixels of an 8-bit RGB document. Neutralize goes by [`MatchColor::eight_bit_rgb`] in both.
+/// and anything but the composite pixels of an 8-bit RGB document. Neutralize and Luminance alone go
+/// by [`MatchColor::eight_bit_rgb`] in both.
 pub fn match_color_unmeasured(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabStats>, o: &MatchColor) {
     match_color_with(px, target, source, o, false);
 }
@@ -374,6 +361,17 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
     let lum = o.luminance / 100.0;
     let fade = if source.is_some() { (o.fade / 100.0).clamp(0.0, 1.0) } else { 0.0 };
     if fade == 1.0 {
+        return;
+    }
+    // Luminance alone, as measured on the reference application (#25758): the lift the source
+    // transfer adds to `l`, on the pixel's own colour.
+    if o.eight_bit_rgb && source.is_none() && o.intensity == 100.0 && !o.neutralize && o.luminance != 100.0 {
+        let lift = lum.max(0.01).ln();
+        for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+            let mut v = to_opponent([q[0], q[1], q[2]]);
+            v[0] += lift;
+            q[..3].copy_from_slice(&from_opponent(v));
+        }
         return;
     }
     // Color Intensity as measured on the reference application (#25759): Luminance 100, Fade 0,
@@ -426,20 +424,13 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
         dst_mean[1] = 0.0;
         dst_mean[2] = 0.0;
     }
-    // Luminance alone (#25758). With a source, another Color Intensity or Neutralize it is not measured.
-    let luminance_alone = source.is_none() && o.intensity == 100.0 && !o.neutralize && o.luminance != 100.0;
-    let gain = lum.powf(LUMINANCE_EXPONENT);
     for q in px.iter_mut().filter(|q| q[3] > 0.0) {
         let c = [q[0], q[1], q[2]];
-        let o = if luminance_alone {
-            match_color_luminance(c, gain)
-        } else {
-            let lab = srgb_to_lab(c);
-            let l = ((lab[0] - target.mean[0]) * scale(0) + dst_mean[0]) * lum;
-            let a = ((lab[1] - target.mean[1]) * chroma(1) + dst_mean[1]) * inten;
-            let b = ((lab[2] - target.mean[2]) * chroma(2) + dst_mean[2]) * inten;
-            lab_to_srgb([l.clamp(0.0, 100.0), a, b])
-        };
+        let lab = srgb_to_lab(c);
+        let l = ((lab[0] - target.mean[0]) * scale(0) + dst_mean[0]) * lum;
+        let a = ((lab[1] - target.mean[1]) * chroma(1) + dst_mean[1]) * inten;
+        let b = ((lab[2] - target.mean[2]) * chroma(2) + dst_mean[2]) * inten;
+        let o = lab_to_srgb([l.clamp(0.0, 100.0), a, b]);
         for i in 0..3 {
             q[i] = (o[i] + (c[i] - o[i]) * fade).clamp(0.0, 1.0);
         }
