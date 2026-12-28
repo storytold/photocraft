@@ -171,43 +171,49 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, label);
         }
+        self.report_reply(id, &result);
+        result
+    }
+
+    /// Reports what a successful reply to `id` says: the warnings of an export or a Smart Object command, and the
+    /// result of a batch.
+    fn report_reply(&mut self, id: &str, result: &EngineResult<Value>) {
         if id == "file.export.colorLookupTables"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Exported the lookup table"));
         }
         if id == "layer.smartObjects.embedAllLinked"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
         }
         if matches!(id, "layer.smartObjects.updateModifiedContent" | "layer.smartObjects.updateAllModifiedContent")
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Updated the Smart Object contents"));
         }
         // SVG contents become layers here, and some of their shapes only pixels.
         if id == "layer.smartObjects.editContents"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Edit Contents"));
         }
         if id == "layer.smartObjects.convertToLayers"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Convert to Layers"));
         }
         if id == "layer.smartObjects.saveContents"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
         }
         if id == "file.automate.batch"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             crate::dialogs::batch_result(self, reply);
         }
-        result
     }
 
     /// What a warning in the reply to `id` is about: the adjustment the command makes, or the kind of the layer
@@ -1309,6 +1315,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
+    use photocraft_engine::filters::DIFFUSE_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
@@ -1329,6 +1336,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
+        DIFFUSE_EMPTY,
         BOX_BLUR_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,

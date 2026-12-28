@@ -29,6 +29,8 @@ pub mod parity;
 #[cfg(test)]
 mod plugin_manage_tests;
 pub mod plugin_ui;
+#[cfg(test)]
+mod show_all_effects_tests;
 mod state;
 #[cfg(test)]
 mod type_anti_alias_locked_alert_tests;
@@ -564,3 +566,6 @@ mod new_video_layer_error_tests;
 
 #[cfg(test)]
 mod file_menu_close_save_block_tests;
+
+#[cfg(test)]
+mod new_video_layer_panel_tests;

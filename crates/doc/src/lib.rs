@@ -1043,6 +1043,19 @@ pub enum ColorIndicates {
     SelectedAreas,
 }
 
+/// Which channel an [`AlphaChannel`] is, whatever becomes of its name, place, kind and pixels: a clone, such as the channel in
+/// a history state, is the same one, and a channel made or loaded is another. Not part of what a channel holds: channels
+/// compare equal whatever it is, and no file keeps it.
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
+pub struct ChannelId(Arc<()>);
+
+impl ChannelId {
+    /// Whether both are one channel's; `==` can't tell, as it compares what channels hold.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// The most channels a document can have: colour, alpha and spot channels and the Quick Mask
 /// together. Transparency does not count (#29077).
 pub const MAX_CHANNELS: usize = 56;
@@ -1063,6 +1076,8 @@ pub struct AlphaChannel {
     /// Overlay opacity (0..1).
     pub opacity: f32,
     pub indicates: ColorIndicates,
+    /// A copy made to be a channel of its own takes a new one.
+    pub id: ChannelId,
 }
 
 impl AlphaChannel {
@@ -1070,7 +1085,15 @@ impl AlphaChannel {
     pub const DEFAULT_COLOR: Color = Color::rgb(1.0, 0.0, 0.0);
 
     pub fn new(name: impl Into<String>, surface: Surface) -> Self {
-        Self { name: name.into(), surface, spot: None, color: Self::DEFAULT_COLOR, opacity: 0.5, indicates: ColorIndicates::MaskedAreas }
+        Self {
+            name: name.into(),
+            surface,
+            spot: None,
+            color: Self::DEFAULT_COLOR,
+            opacity: 0.5,
+            indicates: ColorIndicates::MaskedAreas,
+            id: ChannelId::default(),
+        }
     }
 
     /// Overlay coverage (0..1, before opacity) of the Quick Mask, which stores selection strength:
@@ -1203,8 +1226,16 @@ pub struct Document {
     pub duotone: Option<Duotone>,
     /// Window › Layer Comps, top to bottom as listed in the panel.
     pub layer_comps: Vec<LayerComp>,
-    /// Id of the comp applied last (PSD `lastAppliedComp`); None = the document's own state.
+    /// Id of the comp with the apply marker: the one applied, created or duplicated last (PSD
+    /// `lastAppliedComp`); None = the document's own state.
     pub last_applied_comp: Option<u32>,
+    /// Id of the comp the layers were last laid out from, where that is not `last_applied_comp`: a
+    /// duplicated comp takes the apply marker without being applied (#30506). None = the marked
+    /// comp; 0 = the document's own state. Applying a comp reads it to tell an edited layout, which
+    /// becomes the Last Document State, from an unedited one. `.pcraft` keeps it, and names this comp as
+    /// `last_applied_comp` too so that older builds compare the layers with it; PSD has no field for
+    /// it, so a PSD marks this comp instead where the marked one records something else.
+    pub layout_comp: Option<u32>,
     /// "Last Document State": layer state saved when a comp is applied over the document's own
     /// state, restored by `layerComp.restoreLastDocumentState`. Its id is 0.
     pub last_document_state: Option<LayerComp>,
@@ -1229,6 +1260,10 @@ pub struct Document {
     /// Top-level layers taken out of artboards, in temporary documents and native Smart Object
     /// contents. Their effects retain their artboard frame (see [`Document::in_artboard`]).
     pub from_artboard: Vec<LayerId>,
+    /// Layer › Layer Style › Hide All Effects ran last (Show All Effects clears it), so the menu entry reads
+    /// Show All Effects. Part of the document, so undo and redo move it with the effects. Not saved: a reopened
+    /// file's entry reads Hide All Effects.
+    pub effects_hidden: bool,
     /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
     pub canvas_state: CanvasState,
 }
@@ -1312,6 +1347,7 @@ impl Document {
             duotone: None,
             layer_comps: Vec::new(),
             last_applied_comp: None,
+            layout_comp: None,
             last_document_state: None,
             measurement: Measurement::default(),
             notes: Vec::new(),
@@ -1322,6 +1358,7 @@ impl Document {
             file_encoding: FileEncoding::default(),
             content_credentials: false,
             from_artboard: Vec::new(),
+            effects_hidden: false,
             canvas_state: CanvasState::default(),
         }
     }
@@ -1523,6 +1560,17 @@ impl Document {
             }),
             _ => false,
         }
+    }
+
+    /// The identities of the saved and spot channels, in their order.
+    pub fn channel_ids(&self) -> Vec<ChannelId> {
+        self.channels.iter().map(|channel| channel.id.clone()).collect()
+    }
+
+    /// Where the saved or spot channel at `index` is in `other`, another state of this document, if it is there.
+    pub fn channel_in(&self, index: usize, other: &Document) -> Option<usize> {
+        let id = &self.channels.get(index)?.id;
+        other.channels.iter().position(|channel| channel.id.is(id))
     }
 
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {

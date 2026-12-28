@@ -70,6 +70,8 @@ mod lens_flare_data;
 pub mod liquify;
 pub mod magnetic;
 pub mod matting;
+#[cfg(test)]
+mod median_square_window_tests;
 mod noise;
 pub mod nonlocal;
 #[cfg(test)]
@@ -1286,6 +1288,27 @@ pub fn try_apply_in_with(
     }
     apply_tiled_with(surface, params, area, bounds, selection, auto_tile(params, bounds), Some(extent), ctl)
         .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
+}
+
+/// [`try_apply_in_with`] for a filter run on a layer's own pixels: Average takes the mean of a CMYK or Lab layer's own
+/// channels (#30049). A Smart Object's render keeps [`try_apply_in_with`], whose Average is the mean of the RGB conversion.
+/// Every other filter runs as in [`try_apply_in_with`].
+pub fn try_apply_native_in_with(
+    surface: &Surface,
+    params: &FilterParams,
+    area: Rect,
+    bounds: Rect,
+    selection: Option<&Surface>,
+    extent: Rect,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Surface, ApplyError> {
+    if !matches!(params, FilterParams::Average) {
+        return try_apply_in_with(surface, params, area, bounds, selection, extent, ctl);
+    }
+    if ctl.cancelled() {
+        return Err(ApplyError::Cancelled);
+    }
+    average::apply_native_preserving_alpha_with(surface, area.intersect(&extent), extent, selection, ctl).map_err(ApplyError::Native)
 }
 
 /// A temporary interactive frame, at full output resolution. Filters without a
