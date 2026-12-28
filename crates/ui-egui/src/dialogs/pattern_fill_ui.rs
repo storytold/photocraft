@@ -394,9 +394,11 @@ fn library_key(app: &PhotocraftApp) -> u64 {
 
 /// What the Layers and Properties panels show of the kept listing, for their versions (`region_versions::panel`): the
 /// listing is built, replaced and dropped with no command and no input to the panels. `None` once Cancel or OK ends
-/// the dialog. The document and its revision are in every panel version already.
+/// the dialog. The document and its revision are in every panel version already. The key is of the listing the panels
+/// draw ([`listed`]): while the kept one is stale the panels show the document as it is and the key is `None`, so a
+/// rebuilt listing with the same values changes it and the panels draw it.
 pub(crate) fn panel_key(app: &PhotocraftApp) -> Option<(u64, String, u64, u64)> {
-    let l = app.pattern_fill.session.as_ref()?.listed.as_ref()?;
+    let l = listed(app)?;
     Some((l.serial, l.params.to_string(), l.layer.0, l.library))
 }
 
