@@ -262,14 +262,33 @@ fn note_missing_links(s: &mut Session, doc: u64, now: &[(String, Vec<u64>, Optio
     }
 }
 
+/// Re-enter an earlier request without mutating the desktop session. An edit
+/// inherits this thread-local scope, including when it unwinds. Distinct gates
+/// cannot safely substitute for each other.
+pub(crate) fn opening_scope(s: &Session, gate: Option<crate::Gate>) -> Result<crate::jobs::AuthorizationScope> {
+    if let Some(gate) = gate
+        && [s.authorize, crate::jobs::current_authorization()].into_iter().flatten().any(|other| !std::ptr::fn_addr_eq(gate, other))
+    {
+        return Err(EngineError::Other("the document was opened under a different file policy".into()));
+    }
+    Ok(crate::jobs::render_authorization_scope(gate.or(s.authorize)))
+}
+
+pub(crate) fn active_link_scope(s: &Session) -> Result<crate::jobs::AuthorizationScope> {
+    opening_scope(s, s.active_index().and_then(|index| s.document_link_gate(index)))
+}
+
 /// Compare the stamps of document `doc`'s linked files with the ones last seen and update the
 /// layers of the changed ones. Returns `{updated: [layer ids]}`, plus `warnings` for copies drawn
-/// without a PSD warp that could not be read.
+/// without a PSD warp that could not be read or files refused by policy.
 fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Option<Stamp>)>) -> Result<Value> {
     // The document went to the back meanwhile: it's looked at when it's in front again.
     if s.active().map(|d| d.doc.id.0) != Some(doc) {
         return Ok(json!({"updated": []}));
     }
+    // A refresh runs outside the request that opened the document: under that request's gate, or
+    // the files its links name would be read with the desktop's own access.
+    let _gate = active_link_scope(s)?;
     note_missing_links(s, doc, &now);
     // A background job holds the document: refreshing now would replace the snapshot it works
     // on and its result would be discarded. The stamps stay as they were, so the change is
@@ -306,12 +325,6 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
     }
     let mut updated = Vec::new();
     let mut warnings = Vec::new();
-    // A refresh runs outside the request that opened the document: under that request's gate, or
-    // the files its links name would be read with the desktop's own access.
-    let saved_gate = s.authorize;
-    if let Some(gate) = s.link_gates.get(&doc).copied() {
-        s.authorize = Some(gate);
-    }
     for (path, ids) in changed {
         // A preserved id can repeat in a file: only a layer the changed file is the source
         // of follows it, never another layer that borrowed the id.
@@ -324,6 +337,10 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
             })
             .collect();
         if ids.is_empty() {
+            continue;
+        }
+        if let Err(error) = crate::jobs::authorize_render_command("layer.smartObjects.updateModifiedContent", &json!({"path": path})) {
+            warnings.push(format!("{path}: refresh refused by the document's file policy ({error})"));
             continue;
         }
         let r = s.edit(UPDATE_SMART_OBJECTS, |d, _| {
@@ -345,11 +362,10 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
             warnings.extend(notes);
         }
     }
-    s.authorize = saved_gate;
     if let Some(index) = s.active_index() {
         note_out_of_date(s, index);
     }
-    // `warnings` is only there when a copy was drawn without its warp.
+    // Report refused links as well as copies drawn without a warp.
     if warnings.is_empty() { Ok(json!({"updated": updated})) } else { Ok(json!({"updated": updated, "warnings": warnings})) }
 }
 
@@ -450,9 +466,36 @@ mod tests {
         s.authorize = None;
         s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
         save(&path, &png(10, 10, "#0000ff"));
-        assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": []}));
+        let changed = s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
+        assert_eq!(changed["updated"], json!([]));
+        assert!(changed["warnings"][0].as_str().is_some_and(|text| text.contains("outside the allowed folders")));
+        assert!(s.execute("layer.smartObjects.updateModifiedContent", json!({})).is_err());
+        assert_eq!(s.execute("layer.smartObjects.updateAllModifiedContent", json!({})).unwrap()["updated"], json!([]));
         assert!(is(centre(&s), RED), "the document's own gate still guards its links");
         assert!(s.authorize.is_none(), "the session's gate is put back");
+    }
+
+    #[test]
+    fn a_background_open_keeps_the_gate_after_the_request_ends() {
+        use crate::jobs::{OpenSource, Started};
+        let mut s = crate::session();
+        s.authorize = Some(refuse_link_reads);
+        let started = s.start_open("gated.png", OpenSource::Bytes(std::sync::Arc::new(png(40, 40, "#ffffff")))).unwrap();
+        s.authorize = None;
+        let result = match started {
+            Started::Job(id) => s.wait_job(id).unwrap(),
+            Started::Done(result) => result,
+        };
+        if let Some(held) = result["held"].as_u64() {
+            let (doc, _, gate) = s.take_held_open_with_gate(held).unwrap();
+            let index = s.add_document(doc, None);
+            s.restore_open_link_gate(index, gate);
+        }
+        assert!(s.document_link_gate(s.active_index().unwrap()).is_some());
+        let scope = super::active_link_scope(&s).unwrap();
+        assert!(crate::jobs::authorize_render_command("layer.smartObjects.updateModifiedContent", &json!({})).is_err());
+        drop(scope);
+        assert!(crate::jobs::current_authorization().is_none());
     }
 
     #[test]

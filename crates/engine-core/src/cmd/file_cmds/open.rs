@@ -426,8 +426,8 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
     // Taking the preflight releases the source bytes it held: approval, refusal and a later
     // failure all end the wait. The one-shot authorization is bound to this source and estimate;
     // the import re-checks both against the handle it actually decodes.
-    let preflight = s
-        .take_pending_preflight(id)
+    let (preflight, gate) = s
+        .take_preflight_with_gate(id)
         .ok_or_else(|| EngineError::BadParams { cmd: "file.approveMemory".into(), msg: format!("no pending high-memory preflight for id {id}") })?;
     // The resolved policy is the platform's: desktop uses its measured adaptive budget, the web
     // its 1 GiB automatic / 2 GiB hard product cap. Explicit consent is available on both; the
@@ -439,6 +439,7 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
         let free_memory = budget.refusal_free_memory(preflight.required);
         return Err(EngineError::PsdHardBudget { name: preflight.name, required: preflight.required, limit: budget.hard_limit, free_memory });
     }
+    let _gate = crate::link_watch::opening_scope(s, gate)?;
     // A file asked for by Open as Smart Object opens as one once approved (#12262).
     let started = if preflight.smart_object {
         super::open_as_smart_object::start_approved(s, preflight, background)?

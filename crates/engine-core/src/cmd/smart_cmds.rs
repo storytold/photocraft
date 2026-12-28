@@ -609,6 +609,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if photocraft_io::linked::is_library_linked(&doc.metadata, &smart(doc, id)?.source) {
                     return Err(other(LIBRARY_UPDATE_UNSUPPORTED));
                 }
+                let _gate = crate::link_watch::active_link_scope(s)?;
                 let warnings = s.edit("Update Modified Smart Object", |doc, _| {
                     let note = contents::unreadable_warp_note(doc, id)?;
                     refresh_link_or_fail(doc, id, true)?;
@@ -621,7 +622,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.updateChanged",
             "Update Changed Linked Content",
             &[],
-            "{} — re-render the active document's linked smart objects whose files changed on disk since they were last seen (size or modification time); the desktop app does this by itself every two seconds, as Photoshop does while a document is open. Files seen for the first time are only remembered. One Update Smart Objects undo step per file → {updated: [layer ids], warnings?: [str]}; warnings is only there when an updated layer's warp from the PSD couldn't be read, so it is drawn without that warp",
+            "{} — re-render the active document's linked smart objects whose files changed on disk since they were last seen (size or modification time); the desktop app does this by itself every two seconds, as Photoshop does while a document is open. Files seen for the first time are only remembered. One Update Smart Objects undo step per file → {updated: [layer ids], warnings?: [str]}; warnings report links refused by policy and unreadable PSD warps",
             |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             crate::link_watch::update_changed
         ),
@@ -631,7 +632,10 @@ pub fn specs() -> Vec<CommandSpec> {
             SO,
             "{} -> {updated: [layer ids], warnings: [str]} (warnings report each updated layer whose warp from the PSD couldn't be read, so it is drawn without that warp)",
             has_any_smart,
-            |s, _| update_all(s)
+            |s, _| {
+                let _gate = crate::link_watch::active_link_scope(s)?;
+                update_all(s)
+            }
         ),
         spec!(
             "layer.smartObjects.convertToLayers",

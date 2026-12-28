@@ -1295,12 +1295,12 @@ impl Session {
         }
         loop {
             self.next_pending_preflight = self.next_pending_preflight.checked_add(1).unwrap_or(1);
-            if self.next_pending_preflight != 0 && !self.pending_preflights.iter().any(|p| p.id == self.next_pending_preflight) {
+            if self.next_pending_preflight != 0 && !self.pending_preflights.iter().any(|(p, _)| p.id == self.next_pending_preflight) {
                 break;
             }
         }
         preflight.id = self.next_pending_preflight;
-        self.pending_preflights.push(preflight);
+        self.pending_preflights.push((preflight, current_authorization().or(self.authorize)));
         Ok(self.next_pending_preflight)
     }
 
@@ -1308,13 +1308,13 @@ impl Session {
     /// them once. Computed from the queue, so approving, cancelling, refusing or clearing always
     /// releases the charge; a rejected preflight never adds one.
     pub fn pending_preflight_bytes(&self) -> Result<u64> {
-        Self::retained_source_bytes(self.pending_preflights.iter().map(|p| &p.source))
+        Self::retained_source_bytes(self.pending_preflights.iter().map(|(p, _)| &p.source))
     }
 
     /// [`Self::pending_preflight_bytes`] as if `incoming` were queued too, so accepting it can be
     /// checked before the list is changed.
     fn pending_preflight_bytes_with(&self, incoming: &OpenSource) -> Result<u64> {
-        let mut sources: Vec<&OpenSource> = self.pending_preflights.iter().map(|p| &p.source).collect();
+        let mut sources: Vec<&OpenSource> = self.pending_preflights.iter().map(|(p, _)| &p.source).collect();
         sources.push(incoming);
         Self::retained_source_bytes(sources)
     }
@@ -1346,7 +1346,11 @@ impl Session {
 
     /// Removes and returns the pending preflight with `id`, releasing the source it held.
     pub fn take_pending_preflight(&mut self, id: u64) -> Option<PendingPsdPreflight> {
-        let i = self.pending_preflights.iter().position(|p| p.id == id)?;
+        self.take_preflight_with_gate(id).map(|(preflight, _)| preflight)
+    }
+
+    pub(crate) fn take_preflight_with_gate(&mut self, id: u64) -> Option<(PendingPsdPreflight, Option<crate::Gate>)> {
+        let i = self.pending_preflights.iter().position(|(p, _)| p.id == id)?;
         Some(self.pending_preflights.remove(i))
     }
 
