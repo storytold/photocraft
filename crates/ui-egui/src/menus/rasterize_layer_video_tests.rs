@@ -58,3 +58,21 @@ fn layer_stays_enabled_for_a_video_layer_with_a_vector_mask_and_a_pixel_layer_se
         assert!(enabled(&mut app, "layer.rasterize.layer"));
     }
 }
+
+/// Before the clip starts Rasterize › Video is greyed, and so is Layer: the command leaves the layer alone there.
+#[test]
+fn layer_is_greyed_on_a_video_layer_before_its_clip_starts() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("move clip", |doc, _| {
+            doc.layer_mut(id).unwrap().video.as_mut().unwrap().start = 3;
+            photocraft_engine::video_cmds::sync(doc);
+            Ok(())
+        })
+        .unwrap();
+    assert!(!enabled(&mut app, "layer.rasterize.video"));
+    assert!(!enabled(&mut app, "layer.rasterize.layer"));
+}

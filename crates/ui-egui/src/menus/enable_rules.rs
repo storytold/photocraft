@@ -225,7 +225,7 @@ fn holds_type_layer(l: &Layer) -> bool {
 }
 
 /// Commands that only apply to some layer kinds.
-fn kind_blocks(id: &str, l: &Layer) -> bool {
+fn kind_blocks(doc: &Document, id: &str, l: &Layer) -> bool {
     if id.starts_with("layer.vectorMask.") && shape_to_vector_mask_menu(l) {
         return true;
     }
@@ -242,7 +242,8 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         "layer.rasterize.layer" => {
             l.vector_mask.is_none()
                 && l.generative.is_none()
-                && l.video.is_none()
+                // Before its clip starts there is no frame to keep, so the command leaves it (Rasterize › Video is greyed).
+                && l.video.as_ref().is_none_or(|v| v.frame_at(doc.timeline.as_ref()).is_none())
                 && !holds_type_layer(l)
                 && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
         }
@@ -331,7 +332,7 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if crate::doc_props_ui::is_background(doc, l) && background_blocks(doc, l, id) {
         return true;
     }
-    kind_blocks(id, l)
+    kind_blocks(doc, id, l)
 }
 
 /// How a command that acts on the whole layer selection decides it is available.
