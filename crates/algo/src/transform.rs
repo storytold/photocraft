@@ -1032,6 +1032,7 @@ fn warp(
         // The crop sampler can visit the sparse surface directly when a highly reduced tile would
         // need more than 64 MB of dense source samples. Other interpolation paths keep their reads.
         let dense = crop_keys.is_none() && dense_window(foot, n, crop_bilinear);
+        let sparse_generation = (!dense).then(photocraft_raster::spill::read_error_generation);
         let mut px = if dense { src_ref.try_read_region(foot)? } else { Vec::new() };
         for p in px.chunks_exact_mut(n) {
             let al = p[a];
@@ -1173,6 +1174,12 @@ fn warp(
             }
         }
         photocraft_raster::scratch::give(px);
+        if let Some(generation) = sparse_generation {
+            // read_pixel substitutes zeros on a failed scratch read. Reject those samples
+            // even if the source recovered again while the tile was being rendered.
+            photocraft_raster::spill::check_since(generation).map_err(photocraft_raster::AllocationError::ScratchRead)?;
+            src_ref.region_health(foot).map_err(photocraft_raster::AllocationError::ScratchRead)?;
+        }
         Ok(any.then_some((*t, outp)))
     };
     // Each tile is written as soon as it is warped, so only the tiles in flight hold their `f32`
