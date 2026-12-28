@@ -1454,8 +1454,8 @@ fn pattern_tap(u0: f32, v0: f32) -> vec4<f32> {
     let y0 = floor(v);
     let fx = u - x0;
     let fy = v - y0;
-    let tw = i32(op.p4.y);
-    let th = i32(op.p4.z);
+    let tw = abs(i32(op.p4.y));
+    let th = abs(i32(op.p4.z));
     let ix = i32(x0);
     let iy = i32(y0);
     var acc = vec4(0.0);
@@ -1472,9 +1472,18 @@ fn pattern_tap(u0: f32, v0: f32) -> vec4<f32> {
     return acc;
 }
 
+// compose::pattern::lowered_axis: tile coordinate `t` on an axis of `n` texels that a
+// quarter-turned Pattern Fill reads one texel lower. Every texel but the first reads its lower
+// neighbour, so a period shows the first texel twice and never the last one.
+fn pattern_lowered_axis(t: f32, n: i32) -> f32 {
+    if (wrap(i32(floor(t)), n) > 0) { return t - 1.0; }
+    return t;
+}
+
 // compose::pattern::Tile::sample_area through Placement::map. p3 = (origin, cos, sin),
 // p4 = (1 / scale, tile w, tile h); `pat_tex` holds premultiplied RGBA. Below 100 % a pixel
 // averages n x n taps over its footprint (n = ceil(1 / scale), at most 8), like the CPU.
+// A negative tile w or h marks the axis a quarter-turned Pattern Fill reads one texel lower.
 fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
     var n = 1;
     if (op.p4.x > 1.0) { n = i32(min(ceil(op.p4.x), 8.0)); }
@@ -1487,7 +1496,11 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
             let oy = (f32(j) + 0.5) / f32(n) - 0.5;
             let dx = f32(d.x) + 0.5 + ox - op.p3.x;
             let dy = f32(d.y) + 0.5 + oy - op.p3.y;
-            acc += pattern_tap((dx * c - dy * s) * op.p4.x, (dx * s + dy * c) * op.p4.x);
+            var u = (dx * c - dy * s) * op.p4.x;
+            var v = (dx * s + dy * c) * op.p4.x;
+            if (op.p4.y < 0.0) { u = pattern_lowered_axis(u, i32(-op.p4.y)); }
+            if (op.p4.z < 0.0) { v = pattern_lowered_axis(v, i32(-op.p4.z)); }
+            acc += pattern_tap(u, v);
         }
     }
     acc = acc / f32(n * n);
@@ -2071,8 +2084,16 @@ fn fs_mbevelshade(in: VOut) -> @location(0) vec4<f32> {
 // One bevel shading value (`bevel_maps`' shade_into): highlight (p1.z = 0) or shadow amount for
 // height-gradient scale `depth`, times `region`, with the shading through the gloss contour.
 fn bevel_part(p: vec2<i32>, depth: f32, region: f32) -> f32 {
-    let gx = (ra(p + vec2(1, 0)) - ra(p - vec2(1, 0))) * 0.5 * depth;
-    let gy = (ra(p + vec2(0, 1)) - ra(p - vec2(0, 1))) * 0.5 * depth;
+    var gx = (ra(p + vec2(1, 0)) - ra(p - vec2(1, 0))) * 0.5 * depth;
+    var gy = (ra(p + vec2(0, 1)) - ra(p - vec2(0, 1))) * 0.5 * depth;
+    // p3.y: a measured textured bevel (#14841) takes each difference of the height averaged over
+    // the three pixels across it (`bevel_maps`' smooth_gradient).
+    if (op.p3.y > 0.5) {
+        let up = vec2(0, 1);
+        let rt = vec2(1, 0);
+        gx = (ra(p + rt - up) + ra(p + rt) + ra(p + rt + up) - ra(p - rt - up) - ra(p - rt) - ra(p - rt + up)) * (0.5 / 3.0) * depth;
+        gy = (ra(p + up - rt) + ra(p + up) + ra(p + up + rt) - ra(p - up - rt) - ra(p - up) - ra(p - up + rt)) * (0.5 / 3.0) * depth;
+    }
     let n = vec3(-gx, -gy, 1.0);
     let len = sqrt(n.x * n.x + n.y * n.y + 1.0);
     let shade = (n.x * op.p0.x + n.y * op.p0.y + n.z * op.p0.z) / len;
@@ -2083,7 +2104,8 @@ fn bevel_part(p: vec2<i32>, depth: f32, region: f32) -> f32 {
     if (op.p1.w > 0.5) { k = lut(0, shade) - se; }
     var v = 0.0;
     if (op.p1.z > 0.5) {
-        if (k <= 0.0) { v = clamp(-k / max(se, 1e-3), 0.0, 1.0) * region; }
+        // effects::bevel_maps: an inner bevel lit from the horizon (p3.z) casts no shadow.
+        if (k <= 0.0 && op.p3.z < 0.5) { v = clamp(-k / max(se, 1e-3), 0.0, 1.0) * region; }
     } else if (k > 0.0) {
         v = clamp(k / max(1.0 - se, 1e-3), 0.0, 1.0) * region;
     }

@@ -47,6 +47,8 @@ pub mod color_hud;
 pub mod color_panel_ui;
 pub mod comps_ui;
 pub mod doc_props_ui;
+#[cfg(test)]
+mod histogram_menu_shortcut_tests;
 pub mod histogram_panel;
 pub(crate) mod history;
 pub mod history_menu_ui;
@@ -93,6 +95,9 @@ mod narrow_options_bar_icons_tests;
 mod navigator;
 pub(crate) mod options_bar;
 pub(super) mod panel_docking;
+pub(crate) mod plugins_panel;
+#[cfg(test)]
+mod plugins_panel_tests;
 pub(crate) mod preset_browser;
 pub mod preset_panels;
 mod properties;
@@ -102,6 +107,10 @@ pub mod smart_ui;
 pub(crate) mod status_bar;
 #[cfg(test)]
 mod status_bar_profile_lab_bitmap_tests;
+#[cfg(test)]
+mod styles_panel_none_thumbnail_tests;
+#[cfg(test)]
+mod swatches_menu_shortcut_tests;
 pub mod swatches_ui;
 pub(super) mod timeline_ui;
 pub(crate) mod title_bar;
@@ -117,6 +126,7 @@ pub(crate) use info::{SamplerReadouts, sampler_readouts};
 pub(crate) use layers::blend_options;
 pub(crate) use layers_tree::listed_filter;
 pub use options_bar::options_bar;
+pub(crate) use properties::{frame_end as properties_frame_end, frame_start as properties_frame_start, shown as properties_shown};
 pub(crate) use status_bar::document_window_status;
 pub use status_bar::status_bar;
 pub use title_bar::{title_bar, window_title};
@@ -305,6 +315,10 @@ mod clipping_indicator_tests;
 mod curves_points_mode_tests;
 
 #[cfg(test)]
+mod mask_entry_alert_tests;
+#[cfg(test)]
+mod mask_field_tooltip_tests;
+#[cfg(test)]
 mod mask_properties_tests;
 
 #[cfg(test)]
@@ -322,7 +336,14 @@ mod properties_transform_session_edit_tests;
 mod history_panel_select_tests;
 
 #[cfg(test)]
+mod history_buttons_disabled_tests;
+
+#[cfg(test)]
+mod histogram_compact_source_tests;
+#[cfg(test)]
 mod histogram_readout_clear_tests;
+#[cfg(test)]
+mod histogram_source_fallback_tests;
 
 #[cfg(test)]
 mod layers_alt_drag_only_layer_tests;

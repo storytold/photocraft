@@ -59,6 +59,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
     ("redo-2", include_bytes!("../../../assets/icons/redo-2.svg")),
     ("selection-brush", include_bytes!("../../../assets/icons/selection-brush.svg")),
     ("share", include_bytes!("../../../assets/icons/share.svg")),
+    ("slice-knife-cursor", include_bytes!("../../../assets/icons/slice-knife-cursor.svg")),
     ("spirit-level", include_bytes!("../../../assets/icons/spirit-level.svg")),
     ("square-dashed", include_bytes!("../../../assets/icons/square-dashed.svg")),
     ("square-dashed-mouse-pointer", include_bytes!("../../../assets/icons/square-dashed-mouse-pointer.svg")),

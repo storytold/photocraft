@@ -148,6 +148,107 @@ fn a_corner_radius_widget_wins_over_the_box() {
 }
 
 #[test]
+fn the_box_goes_round_the_component_a_drag_added_and_scales_it_alone() {
+    // #34018: the measured drags. A 200 x 100 ellipse, then a circle Shift-dragged into the same layer.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.ui.panels.context_task_bar = false;
+    app.ui.tool = Tool::EllipseShape;
+    app.run("view.actualPixels", json!({})).unwrap();
+    testing::frame(&mut app);
+    drag(&mut app, [400.0, 300.0], [600.0, 400.0]);
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    testing::press(&mut app, [450.0, 480.0], Modifiers::SHIFT);
+    testing::move_to(&mut app, [500.0, 530.0], Modifiers::SHIFT);
+    testing::move_to(&mut app, [550.0, 580.0], Modifiers::SHIFT);
+    testing::release(&mut app, [550.0, 580.0], Modifiers::SHIFT);
+    let component = |app: &PhotocraftApp, i: usize| {
+        let st = app.session.active().unwrap();
+        let LayerContent::Shape(sh) = &st.doc.layer(id).unwrap().content else { panic!("a shape layer") };
+        assert_eq!(sh.path.subpaths.len(), 2);
+        photocraft_doc::Path { subpaths: vec![sh.path.subpaths[i].clone()], ..Default::default() }.control_bounds().unwrap()
+    };
+    near(component(&app, 1), [450.0, 480.0, 550.0, 580.0]);
+    // The circle's top right corner handle: inside the box round both, where a press would draw a new shape.
+    drag(&mut app, [550.0, 480.0], [580.0, 500.0]);
+    near(component(&app, 0), [400.0, 300.0, 600.0, 400.0]);
+    near(component(&app, 1), [450.0, 500.0, 580.0, 580.0]);
+    assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
+    // Another layer selected and this one again: the box is round both, and its bottom edge scales both.
+    app.run("layer.new.layer", json!({})).unwrap();
+    testing::frame(&mut app);
+    app.run("layer.select", json!({"layer": id.0})).unwrap();
+    testing::frame(&mut app);
+    drag(&mut app, [500.0, 580.0], [500.0, 440.0]);
+    near(component(&app, 0), [400.0, 300.0, 600.0, 350.0]);
+}
+
+#[test]
+fn a_level_line_without_weight_leaves_the_box_round_the_whole_shape() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("shape.create", json!({"kind": "ellipse", "rect": [400, 300, 200, 100]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("shape.create", json!({"kind": "line", "from": [100, 500], "to": [300, 500], "weight": 0, "addTo": id, "op": "combine"})).unwrap();
+    app.ui.added_component = super::AddedComponent::last_in(&app, id, 1);
+    assert!(app.ui.added_component.is_some());
+    app.ui.panels.context_task_bar = false;
+    app.ui.tool = Tool::Line;
+    app.run("view.actualPixels", json!({})).unwrap();
+    testing::frame(&mut app);
+    // It has no height to scale, so the bottom edge is the whole layer's.
+    drag(&mut app, [350.0, 500.0], [350.0, 450.0]);
+    assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
+    near(bounds(&app, id), [100.0, 300.0, 600.0, 450.0]);
+}
+
+/// An ellipse at 400,300 to 600,400 and a rectangle at 450,440 to 550,540 the Ellipse tool's drag is taken to have added.
+fn app_with_added_component() -> (Box<PhotocraftApp>, u64) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.run("shape.create", json!({"kind": "ellipse", "rect": [400, 300, 200, 100]})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("shape.create", json!({"kind": "rect", "rect": [450, 440, 100, 100], "addTo": id, "op": "combine"})).unwrap();
+    app.ui.added_component = super::AddedComponent::last_in(&app, id, 1);
+    assert!(app.ui.added_component.is_some());
+    app.ui.panels.context_task_bar = false;
+    app.ui.tool = Tool::EllipseShape;
+    app.run("view.actualPixels", json!({})).unwrap();
+    testing::frame(&mut app);
+    (app, id)
+}
+
+#[test]
+fn a_lock_does_to_the_added_components_box_what_it_does_to_the_layers() {
+    // Lock Position refuses the drag; Lock Image Pixels lets the box round the whole layer scale, not one component.
+    for (lock, bottom, step) in [("position", 540.0, false), ("pixels", 420.0, true)] {
+        let (mut app, id) = app_with_added_component();
+        app.run("layer.setProps", json!({"layer": id, "locks": {lock: true}})).unwrap();
+        testing::frame(&mut app);
+        let steps = past(&app);
+        // The bottom edge handle of both boxes.
+        drag(&mut app, [500.0, 540.0], [500.0, 420.0]);
+        near(bounds(&app, id), [400.0, 300.0, 600.0, bottom]);
+        assert_eq!(past(&app), steps + usize::from(step), "{lock}");
+    }
+}
+
+#[test]
+fn a_component_that_takes_an_undone_ones_place_does_not_get_its_box() {
+    let (mut app, id) = app_with_added_component();
+    app.run("edit.undo", json!({})).unwrap();
+    testing::frame(&mut app);
+    app.run("shape.create", json!({"kind": "rect", "rect": [450, 440, 100, 100], "addTo": id, "op": "combine"})).unwrap();
+    testing::frame(&mut app);
+    // The box is round both, so its bottom edge moves the ellipse's bottom as well.
+    drag(&mut app, [500.0, 540.0], [500.0, 420.0]);
+    let st = app.session.active().unwrap();
+    let LayerContent::Shape(sh) = &st.doc.layer(photocraft_doc::LayerId(id)).unwrap().content else { panic!("a shape layer") };
+    let ellipse = photocraft_doc::Path { subpaths: vec![sh.path.subpaths[0].clone()], ..Default::default() };
+    near(ellipse.control_bounds().unwrap(), [400.0, 300.0, 600.0, 350.0]);
+}
+
+#[test]
 fn hidden_paths_hide_the_box_and_its_handles_take_no_press() {
     // View › Extras off, or View › Show › Target Path off. The Rectangle tool draws where the box would scale.
     for (extras, target_path) in [(false, true), (true, false)] {
@@ -159,6 +260,39 @@ fn hidden_paths_hide_the_box_and_its_handles_take_no_press() {
         assert!(!app.session.active().unwrap().history.entries().iter().any(|e| e == "Transform Path"), "extras {extras}: no scale ran");
         near(bounds(&app, a), [100.0, 98.0, 403.0, 301.0]);
         near(bounds(&app, b), [420.0, 318.0, 723.0, 451.0]);
+    }
+}
+
+#[test]
+fn a_shape_tool_draws_over_the_handles_of_a_hidden_or_locked_shape() {
+    // The box's bottom-right corner, a line's end, and the bottom-right radius widget of a rectangle with radii 20.
+    for (tool, kind, from, command, params) in [
+        (Tool::EllipseShape, "ellipse", [600.0, 400.0], "layer.hideLayers", json!({})),
+        (Tool::EllipseShape, "ellipse", [600.0, 400.0], "layer.lockLayers", json!({"all": true})),
+        (Tool::Line, "line", [600.0, 400.0], "layer.hideLayers", json!({})),
+        (Tool::Line, "line", [600.0, 400.0], "layer.lockLayers", json!({"all": true})),
+        (Tool::Rectangle, "roundedRect", [580.0, 380.0], "layer.hideLayers", json!({})),
+    ] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+        let shape = match tool {
+            Tool::Line => json!({"kind": kind, "from": [400, 300], "to": [600, 400], "weight": 4}),
+            _ => json!({"kind": kind, "rect": [400, 300, 200, 100], "radii": 20}),
+        };
+        app.run("shape.create", shape).unwrap();
+        let old = app.session.active().unwrap().active_layer.unwrap();
+        app.run(command, params).unwrap();
+        app.ui.tool = tool;
+        app.run("view.actualPixels", json!({})).unwrap();
+        testing::frame(&mut app);
+        let before = app.session.active().unwrap().doc.layer(old).unwrap().content.clone();
+        drag(&mut app, from, [from[0] + 100.0, from[1] + 50.0]);
+        let st = app.session.active().unwrap();
+        let new = st.active_layer.unwrap();
+        assert_ne!(new, old, "{kind}, {command}: a new layer");
+        near(bounds(&app, new.0), [from[0], from[1], from[0] + 100.0, from[1] + 50.0]);
+        assert!(st.doc.layer(old).unwrap().content == before, "{kind}, {command}: the old shape stays");
+        assert!(!app.ui.status_error, "{kind}, {command}: {}", app.ui.status);
     }
 }
 
@@ -307,4 +441,73 @@ fn a_line_end_drag_keeps_the_line_live_and_its_weight() {
     let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
     let Some(LiveShape::Line { from, to, .. }) = sh.live else { panic!("a live line, not {:?}", sh.live) };
     assert!(from == [100.0, 100.0] && to[0] == 100.0 && to[1] > 200.0, "{from:?} {to:?}");
+}
+
+/// #34025: the rounding a file leaves is allowed per axis, so a long thin ellipse with one anchor moved along its
+/// short side by less than the long side's allowance (1 px at 10000 px) has no box, and the same ellipse as it was does.
+#[test]
+fn the_work_path_ellipse_tolerance_follows_each_axis() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.ui.tool = Tool::EllipseShape;
+    app.ui.tool_options.shape_mode = craft::draw::ui::VectorMode::Path;
+    let ellipse = super::shapes::ellipse(0.0, 0.0, 10000.0, 100.0);
+    let knots = &ellipse.subpaths[0].knots;
+    let right = (0..knots.len()).max_by(|a, b| knots[*a].anchor.x.total_cmp(&knots[*b].anchor.x)).unwrap();
+    // The work path with the right-most anchor moved `dy` along the short side, its handles where they were.
+    let set = |app: &mut PhotocraftApp, dy: f64| {
+        let knots: Vec<_> = knots
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let lift = if i == right { dy } else { 0.0 };
+                json!({"anchor": [k.anchor.x, k.anchor.y + lift], "in": [k.in_ctrl.x, k.in_ctrl.y], "out": [k.out_ctrl.x, k.out_ctrl.y]})
+            })
+            .collect();
+        app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+    };
+    set(&mut app, 0.0);
+    assert!(super::work_ellipse(&app).is_some(), "the ellipse as drawn has a box");
+    set(&mut app, 0.9);
+    assert!(super::work_ellipse(&app).is_none(), "an anchor moved 0.9 along the short side is an edited ellipse");
+}
+
+/// #34025: the measured drags with the Ellipse tool in Path mode. The box goes round the ellipse drawn last.
+#[test]
+fn the_ellipse_just_drawn_on_the_work_path_has_a_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.ui.panels.context_task_bar = false;
+    app.ui.tool = Tool::EllipseShape;
+    app.ui.tool_options.shape_mode = craft::draw::ui::VectorMode::Path;
+    app.run("view.actualPixels", json!({})).unwrap();
+    testing::frame(&mut app);
+    let components = |app: &PhotocraftApp| -> Vec<(f64, f64, f64, f64)> {
+        let path = app.session.active().unwrap().doc.work_path.clone().unwrap();
+        path.subpaths.iter().map(|sub| photocraft_doc::Path::new(vec![sub.clone()]).control_bounds().unwrap()).collect()
+    };
+    drag(&mut app, [400.0, 300.0], [600.0, 400.0]);
+    testing::frame(&mut app);
+    let steps = past(&app);
+    drag(&mut app, [600.0, 400.0], [700.0, 420.0]);
+    let got = components(&app);
+    assert_eq!(got.len(), 1, "the corner resized the ellipse");
+    near(got[0], [400.0, 300.0, 700.0, 420.0]);
+    assert_eq!((past(&app), last_step(&app).as_deref()), (steps + 1, Some("Transform Path")));
+    // The box is there again after an Undo and after a resize.
+    app.run("edit.undo", json!({})).unwrap();
+    testing::frame(&mut app);
+    drag(&mut app, [600.0, 400.0], [650.0, 440.0]);
+    testing::frame(&mut app);
+    drag(&mut app, [650.0, 440.0], [700.0, 420.0]);
+    assert_eq!(components(&app).len(), 1);
+    near(components(&app)[0], [400.0, 300.0, 700.0, 420.0]);
+    // Off the handles a drag still adds a component, and the box goes to that one.
+    drag(&mut app, [100.0, 100.0], [200.0, 200.0]);
+    testing::frame(&mut app);
+    drag(&mut app, [200.0, 200.0], [250.0, 220.0]);
+    let got = components(&app);
+    assert_eq!(got.len(), 2);
+    near(got[0], [400.0, 300.0, 700.0, 420.0]);
+    near(got[1], [100.0, 100.0, 250.0, 220.0]);
 }
