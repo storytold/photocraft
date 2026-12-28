@@ -492,9 +492,7 @@ impl ClipSource<'_> {
         let mut group = Document::new("", size, ColorMode::Rgb, self.doc.depth);
         group.global_light = self.doc.global_light;
         group.patterns = self.doc.patterns.clone();
-        let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
         group.layers = layers.into();
-        group.mark_from_artboard(self.doc, ids);
         // The base and clipped members are raster proxies. Plain groups still lay their gradient
         // strokes over the original canvas, not the scratch document's visible rectangle.
         let gradient_groups: Vec<_> = std::iter::once(self.layer)
