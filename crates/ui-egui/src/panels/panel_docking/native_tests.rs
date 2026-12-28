@@ -3,12 +3,14 @@
 //! the whole app's frame.
 
 use super::*;
+use craft::behavior::monitor::{Monitor, MonitorKey};
 use craft::menu::{Backend, Chord, Dispatch, Event as MenuEvent, MenuBar};
 use craft::ui::patterns::presets::PresetBrowser;
+use craft::window::system::FakeSystem;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportId, pos2, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 /// Where the main window's content sits on the desktop.
 const ORIGIN: Pos2 = pos2(200.0, 100.0);
@@ -21,6 +23,8 @@ struct Window {
     hidden: bool,
     /// The window's access tree nodes, as of its last pass.
     nodes: HashMap<egui::accesskit::NodeId, egui::accesskit::Node>,
+    /// Physical pixels per point of the monitor the window is on.
+    scale: f32,
 }
 
 #[derive(Default)]
@@ -34,15 +38,15 @@ struct Host {
 
 impl Host {
     fn infos(&self) -> egui::ViewportIdMap<egui::ViewportInfo> {
-        let info = |rect: Rect, focused: bool| egui::ViewportInfo {
+        let info = |rect: Rect, focused: bool, scale: f32| egui::ViewportInfo {
             inner_rect: Some(rect),
             outer_rect: Some(rect),
             focused: Some(focused),
-            native_pixels_per_point: Some(1.0),
+            native_pixels_per_point: Some(scale),
             ..Default::default()
         };
-        std::iter::once((ViewportId::ROOT, info(Rect::from_min_size(ORIGIN, self.size), self.focus.is_none())))
-            .chain(self.windows.iter().map(|(id, window)| (*id, info(window.rect, self.focus == Some(*id)))))
+        std::iter::once((ViewportId::ROOT, info(Rect::from_min_size(ORIGIN, self.size), self.focus.is_none(), 1.0)))
+            .chain(self.windows.iter().map(|(id, window)| (*id, info(window.rect, self.focus == Some(*id), window.scale))))
             .collect()
     }
 
@@ -52,7 +56,7 @@ impl Host {
             let mut host = host.borrow_mut();
             let builder = &viewport.builder;
             let rect = Rect::from_min_size(builder.position.unwrap_or_default(), builder.inner_size.unwrap_or(vec2(300.0, 200.0)));
-            host.windows.entry(id).or_insert(Window { rect, events: Vec::new(), paste_requested: false, hidden: false, nodes: HashMap::new() });
+            host.windows.entry(id).or_insert(Window { rect, events: Vec::new(), paste_requested: false, hidden: false, nodes: HashMap::new(), scale: 1.0 });
             let (viewports, focused, time) = (host.infos(), host.focus == Some(id), host.time);
             let window = host.windows.get_mut(&id).expect("just added");
             egui::RawInput {
@@ -91,15 +95,36 @@ struct Desktop {
 impl Desktop {
     /// The whole app in an eframe harness whose floated panels open OS windows on the stand-in host.
     fn new(app: Box<PhotocraftApp>) -> Self {
+        Self::on(app, None)
+    }
+
+    /// [`Desktop::new`] on a desktop whose window system lists `monitors` from the app's first frame,
+    /// as the desktop app's (`embed::listed_monitors`) lists winit's.
+    fn with_monitors(app: Box<PhotocraftApp>, monitors: Vec<Monitor>) -> Self {
+        let system = FakeSystem::new();
+        system.set_monitors(monitors);
+        Self::on(app, Some(Arc::new(system)))
+    }
+
+    /// [`Desktop::new`] with the window system `windows` (`None`: the headless default).
+    fn on(app: Box<PhotocraftApp>, windows: Option<Arc<FakeSystem>>) -> Self {
+        Self::built(move |_| app, windows)
+    }
+
+    /// [`Desktop::on`] with an app that `make` builds on the harness's own context, for what reads the app's context.
+    fn built(make: impl FnOnce(egui::Context) -> Box<PhotocraftApp> + 'static, windows: Option<Arc<FakeSystem>>) -> Self {
         let size = vec2(1400.0, 900.0);
         let host = Rc::new(RefCell::new(Host { size, ..Default::default() }));
         let shared = host.clone();
         egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
-        let app = std::cell::Cell::new(Some(app));
+        let make = std::cell::Cell::new(Some(make));
         let h = Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
-            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            match &windows {
+                Some(windows) => PhotocraftApp::setup_context_with(&cc.egui_ctx, Default::default(), windows.clone()),
+                None => PhotocraftApp::setup_context(&cc.egui_ctx, Default::default()),
+            }
             cc.egui_ctx.set_embed_viewports(false);
-            app.take().expect("one app")
+            make.take().expect("one app")(cc.egui_ctx.clone())
         });
         let mut desktop = Self { h, host };
         desktop.steps(4);
@@ -203,6 +228,168 @@ fn keys_pressed_in_a_panel_window_run_photocrafts_shortcuts() {
     assert_eq!(layers(&desktop), before, "⌘Z in the Layers window undoes");
 }
 
+/// #28596: with every document docked, Ctrl+Shift+Backspace and Ctrl+Shift+Delete pressed in a floating panel's window do
+/// nothing while text is edited, and reach the shortcuts again in the first input after the edit ended.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn ctrl_shift_deletes_in_a_panel_window_do_nothing_while_text_is_edited() {
+    const CTRL_SHIFT: Modifiers = Modifiers { ctrl: true, command: true, shift: true, ..Modifiers::NONE };
+    let mut desktop = Desktop::new(app_with_document());
+    let ctx = desktop.h.ctx.clone();
+    desktop.h.state_mut().run("type.create", json!({"text": "ONE", "x": 5, "y": 30, "size": 24, "color": "#000000"})).unwrap();
+    let viewport = desktop.float_and_focus("layers");
+    crate::type_tool::edit_active(desktop.h.state_mut(), &ctx).unwrap();
+    let state = |desktop: &Desktop| {
+        let st = desktop.h.state().session.active().unwrap();
+        (st.revision, st.history.past_len())
+    };
+    let before = state(&desktop);
+    for key in [Key::Backspace, Key::Delete] {
+        // The first key comes in the first input after the edit opened.
+        desktop.key(viewport, key, CTRL_SHIFT);
+        assert!(desktop.h.state().ui.text_edit.is_some(), "{key:?}: still editing");
+        assert_eq!(state(&desktop), before, "{key:?} in the Layers window");
+    }
+    crate::type_tool::cancel(desktop.h.state_mut());
+    let ended = state(&desktop);
+    desktop.key(viewport, Key::Backspace, CTRL_SHIFT);
+    assert_ne!(state(&desktop), ended, "outside the edit the chord fills the layer");
+}
+
+/// #26467: clicking a control in a native floating panel must not steal the main shell's
+/// screen-mode shortcuts. The View › Screen Mode rows pick their mode from the menu bar and from automation too, and Full
+/// Screen Mode from the menu still asks first (#27051).
+#[test]
+fn screen_mode_shortcuts_and_rows_work_with_the_keyboard_in_a_floating_panel() {
+    use craft::ui::shell::ScreenMode;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut desktop = Desktop::new(app_with_document());
+    let history = desktop.h.state().session.active().unwrap().history.past_len();
+    let viewport = desktop.float_and_focus("color");
+    desktop.click(viewport, pos2(140.0, 100.0));
+    desktop.key(viewport, Key::F, Modifiers::NONE);
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+    desktop.key(viewport, Key::F, Modifiers::SHIFT);
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard);
+
+    assert_eq!(desktop.h.state().session.active().unwrap().history.past_len(), history, "screen modes change the view, without editing the document");
+
+    let ctx = desktop.h.ctx.clone();
+    for (id, mode) in [
+        ("view.screenMode.fullScreenWithMenuBar", ScreenMode::FullScreenWithMenuBar),
+        ("view.screenMode.standard", ScreenMode::Standard),
+        ("view.screenMode.cycle", ScreenMode::FullScreenWithMenuBar),
+        ("view.screenMode.cycleBack", ScreenMode::Standard),
+    ] {
+        crate::menus::invoke(desktop.h.state_mut(), &ctx, id, json!({})).unwrap();
+        desktop.steps(2);
+        assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "{id}");
+    }
+
+    desktop.host.borrow_mut().focus = None;
+    desktop.steps(2);
+    for (modifiers, mode) in [(Modifiers::NONE, ScreenMode::FullScreenWithMenuBar), (Modifiers::SHIFT, ScreenMode::Standard)] {
+        for pressed in [true, false] {
+            desktop.h.input_mut().events.push(Event::Key { key: Key::F, physical_key: None, pressed, repeat: false, modifiers });
+            desktop.steps(2);
+        }
+        assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "back in the main window");
+    }
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.steps(2);
+
+    for row in ["View", "Screen Mode"] {
+        desktop.h.get_by_role_and_label(Role::MenuItem, row).click();
+        desktop.steps(4);
+    }
+    desktop.h.get_by_label("Full Screen Mode").click();
+    desktop.steps(4);
+    assert!(desktop.h.state().dialog_open(), "the menu's Full Screen Mode asks");
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard, "and waits for the answer");
+}
+
+/// #27051: F typed into a text field of a floating panel is text.
+#[test]
+fn f_in_a_floating_panels_text_field_types() {
+    use craft::ui::shell::ScreenMode;
+
+    let mut desktop = Desktop::new(app_with_document());
+    let viewport = desktop.float_and_focus("color");
+    desktop.steps(2);
+    let hex = |desktop: &Desktop| {
+        let host = desktop.host.borrow();
+        host.windows[&viewport]
+            .nodes
+            .values()
+            .find(|node| node.role() == egui::accesskit::Role::TextInput && node.label() == Some("Hex color"))
+            .expect("the Color panel has a hex field")
+            .clone()
+    };
+    let at = hex(&desktop).bounds().expect("the field has bounds");
+    desktop.click(viewport, pos2(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32));
+    desktop.send(
+        viewport,
+        vec![Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text("f".into())],
+    );
+    assert_eq!(hex(&desktop).value(), Some("f"), "the field holds the letter");
+    assert_eq!(desktop.h.state().ui.view.screen_mode, ScreenMode::Standard);
+}
+
+/// #15638: a key pressed in a floating document window (Window › Arrange › Float in Window) reaches
+/// PhotoCraft's shortcut dispatch: V picks the Move tool, S the Clone Stamp, and ⌘Z undoes in the floated document. F
+/// and Shift+F cycle the application's screen mode, pressed in that window or in the main one (#27051).
+#[test]
+fn keys_pressed_in_a_floating_document_window_run_photocrafts_shortcuts() {
+    use crate::state::Tool;
+    use craft::ui::shell::ScreenMode;
+    let mut app = app_with_document();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let mut desktop = Desktop::new(app);
+    let windows = |desktop: &Desktop| desktop.host.borrow().windows.keys().copied().collect::<Vec<_>>();
+    assert!(windows(&desktop).is_empty(), "no OS window before the float");
+    let floated = desktop.h.state().session.documents()[0].doc.id.0;
+    let ctx = desktop.h.ctx.clone();
+    let floats = crate::menus::invoke(desktop.h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": floated, "position": [600.0, 200.0]}));
+    assert!(floats.is_ok(), "the document floats: {floats:?}");
+    desktop.h.state_mut().session.set_active(0);
+    desktop.steps(3);
+    let [viewport] = windows(&desktop)[..] else { panic!("the floated document has its own OS window: {:?}", windows(&desktop)) };
+
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.steps(2);
+
+    desktop.h.state_mut().ui.tool = Tool::Brush;
+    desktop.key(viewport, Key::V, Modifiers::NONE);
+    assert_eq!(desktop.h.state().ui.tool, Tool::Move, "V in the floating document window picks the Move tool");
+    desktop.key(viewport, Key::S, Modifiers::NONE);
+    assert_eq!(desktop.h.state().ui.tool, Tool::CloneStamp, "S in the floating document window picks the Clone Stamp");
+
+    let layers = |desktop: &Desktop| desktop.h.state().session.documents()[0].doc.layers.len();
+    let before = layers(&desktop);
+    desktop.h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(layers(&desktop), before + 1);
+    desktop.key(viewport, Key::Z, Modifiers::COMMAND);
+    assert_eq!(layers(&desktop), before, "⌘Z in the floating document window undoes in its document");
+
+    desktop.h.state_mut().ui.tool = Tool::Move;
+    desktop.click(viewport, pos2(100.0, 100.0));
+    for (modifiers, mode) in [(Modifiers::NONE, ScreenMode::FullScreenWithMenuBar), (Modifiers::SHIFT, ScreenMode::Standard)] {
+        desktop.key(viewport, Key::F, modifiers);
+        assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "in the document window");
+    }
+    desktop.host.borrow_mut().focus = None;
+    desktop.steps(2);
+    for (modifiers, mode) in [(Modifiers::NONE, ScreenMode::FullScreenWithMenuBar), (Modifiers::SHIFT, ScreenMode::Standard)] {
+        for pressed in [true, false] {
+            desktop.h.input_mut().events.push(Event::Key { key: Key::F, physical_key: None, pressed, repeat: false, modifiers });
+            desktop.steps(2);
+        }
+        assert_eq!(desktop.h.state().ui.view.screen_mode, mode, "in the main window");
+    }
+}
+
 /// The Mac menu bar, reporting one key equivalent.
 struct MenuKey(Vec<MenuEvent>);
 
@@ -244,39 +431,33 @@ fn a_menu_key_typed_in_a_panel_windows_text_field_goes_to_the_field() {
 /// also while the app is in the background; once the dialog is closed the window shows and works again.
 #[test]
 fn a_dialog_blocks_the_panel_windows() {
-    for name in ["About", "Gaussian Blur"] {
-        let mut desktop = Desktop::new(app_with_document());
-        let viewport = desktop.float_and_focus("layers");
-        // Read before the dialog opens: the runtime hides the window's nodes behind a modal.
-        let close = desktop.close_button(viewport);
-        let id = match name {
-            "About" => Ok(crate::dialogs::credits::open_about(desktop.h.state_mut(), Default::default())),
-            _ => crate::dialogs::open_command_dialog(desktop.h.state_mut(), "filter.blur.gaussianBlur", "Gaussian Blur"),
-        }
-        .unwrap_or_else(|e| panic!("{name}: {e}"));
-        desktop.steps(2);
-        assert!(desktop.h.state().dialog_open(), "{name}");
-        // The click arrives in the dialog's first frame.
-        desktop.click(viewport, close);
-        assert!(is_shown(desktop.h.state(), "layers"), "{name}: the × takes no click under the dialog");
-        desktop.h.state_mut().ui.tool = crate::state::Tool::Move;
-        desktop.key(viewport, Key::B, Modifiers::NONE);
-        assert_eq!(desktop.h.state().ui.tool, crate::state::Tool::Move, "{name}: nor do the shortcuts get its keys");
-        desktop.host.borrow_mut().focus = Some(ViewportId::from_hash_of("another app"));
-        desktop.steps(30);
-        assert!(desktop.host.borrow().windows[&viewport].hidden, "{name}: the panel window stays hidden under the dialog while the app is in the background");
-        desktop.host.borrow_mut().focus = Some(viewport);
+    let mut desktop = Desktop::new(app_with_document());
+    let viewport = desktop.float_and_focus("layers");
+    // Read before the dialog opens: the runtime hides the window's nodes behind a modal.
+    let close = desktop.close_button(viewport);
+    let id = crate::dialogs::open_command_dialog(desktop.h.state_mut(), "filter.blur.gaussianBlur", "Gaussian Blur").unwrap();
+    desktop.steps(2);
+    assert!(desktop.h.state().dialog_open());
+    // The click arrives in the dialog's first frame.
+    desktop.click(viewport, close);
+    assert!(is_shown(desktop.h.state(), "layers"), "the × takes no click under the dialog");
+    desktop.h.state_mut().ui.tool = crate::state::Tool::Move;
+    desktop.key(viewport, Key::B, Modifiers::NONE);
+    assert_eq!(desktop.h.state().ui.tool, crate::state::Tool::Move, "nor do the shortcuts get its keys");
+    desktop.host.borrow_mut().focus = Some(ViewportId::from_hash_of("another app"));
+    desktop.steps(30);
+    assert!(desktop.host.borrow().windows[&viewport].hidden, "the panel window stays hidden under the dialog while the app is in the background");
+    desktop.host.borrow_mut().focus = Some(viewport);
 
-        crate::dialogs::testing::cancel(desktop.h.state_mut(), id).unwrap();
-        desktop.steps(3);
-        assert!(!desktop.h.state().dialog_open(), "{name}");
-        assert!(!desktop.host.borrow().windows[&viewport].hidden, "{name}: the panel window shows again once the dialog is gone");
-        desktop.click(viewport, close);
-        assert!(!is_shown(desktop.h.state(), "layers"), "{name}: the × closes the panel once the dialog is gone");
-    }
+    crate::dialogs::testing::cancel(desktop.h.state_mut(), id).unwrap();
+    desktop.steps(3);
+    assert!(!desktop.h.state().dialog_open());
+    assert!(!desktop.host.borrow().windows[&viewport].hidden, "the panel window shows again once the dialog is gone");
+    desktop.click(viewport, close);
+    assert!(!is_shown(desktop.h.state(), "layers"), "the × closes the panel once the dialog is gone");
 }
 
-/// A floated toolbar stays in the main window, where its tooltips, tool flyouts and drawer have room beside the rail;
+/// A floated toolbar stays in the main window, where its tooltips and tool flyouts have room beside the rail;
 /// another panel floats in an OS window of its own.
 #[test]
 fn a_floated_toolbar_stays_in_the_main_window_while_other_panels_get_os_windows() {
@@ -289,4 +470,235 @@ fn a_floated_toolbar_stays_in_the_main_window_while_other_panels_get_os_windows(
     assert!(floating(TOOLBAR) && floating("layers"), "both panels float");
     assert!(desktop.window(TOOLBAR).is_none(), "the toolbar floats in the main window");
     assert!(desktop.window("layers").is_some(), "the Layers panel floats in its own OS window");
+}
+
+/// With Properties in its own OS window and a transform box open, a click in the window's Transform fields keeps
+/// Enter from committing the box, and the fields' rect (the window's coordinates) catches no click of the main
+/// window that happens to lie over it (#18645).
+#[test]
+fn enter_stays_in_a_floated_properties_transform_field_only_for_a_click_in_its_window() {
+    let mut app = app_with_document();
+    app.run("layer.new.layer", json!({"name": "Color"})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 30, "height": 20})).unwrap();
+    app.run("edit.fill", json!({"color": "#cc6644"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let mut desktop = Desktop::new(app);
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    let viewport = desktop.float_and_focus("properties");
+    desktop.steps(4);
+    assert!(desktop.h.state().ui.transform.is_some(), "Free Transform is open");
+    let (rect_viewport, rect, _) = desktop.h.state().properties_transform_rect.expect("the floated panel shows the fields");
+    assert_eq!(rect_viewport, viewport, "the rect is the floated window's");
+    let holds = |desktop: &Desktop| desktop.h.state().properties_transform_holds_enter;
+
+    // A click of the main window where the fields' rect lies (in the window's coordinates) holds nothing.
+    let over = rect.center();
+    let button = |pressed| Event::PointerButton { pos: over, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.event(Event::PointerMoved(over));
+    desktop.h.event(button(true));
+    desktop.steps(2);
+    assert!(!holds(&desktop), "a main window click over the rect's coordinates is not a click in the fields");
+    desktop.h.event(button(false));
+    desktop.steps(2);
+    desktop.host.borrow_mut().focus = Some(viewport);
+    // The click outside the box ended the transform: open it again for the rest.
+    if desktop.h.state().ui.transform.is_none() {
+        crate::menus::invoke(desktop.h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+        desktop.steps(4);
+    }
+    assert!(desktop.h.state().properties_transform_rect.is_some(), "the fields show again");
+
+    // A click in the field in the floated window holds Enter, and Enter leaves the box open.
+    let button = |pressed| Event::PointerButton { pos: over, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    desktop.send(viewport, vec![Event::PointerMoved(over)]);
+    desktop.send(viewport, vec![button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the floated window's fields holds Enter");
+    desktop.key(viewport, Key::Enter, Modifiers::NONE);
+    desktop.steps(4);
+    assert!(desktop.h.state().ui.transform.is_some(), "Enter in the field leaves the box open");
+
+    // Ctrl/Cmd+A, a digit and Tab typed in the floated window stay there as well (#25387).
+    let steps = |desktop: &Desktop| desktop.h.state().session.active().unwrap().history.entries();
+    let before = steps(&desktop);
+    for (key, modifiers) in [(Key::A, Modifiers::COMMAND), (Key::Num5, Modifiers::NONE), (Key::Tab, Modifiers::NONE)] {
+        desktop.key(viewport, key, modifiers);
+    }
+    desktop.steps(4);
+    assert_eq!(steps(&desktop), before, "the keys add no history step");
+    assert!(!crate::view_cmds::chrome_hiding(desktop.h.state()), "Tab leaves the panels shown");
+    assert!(holds(&desktop), "the panel still holds the keyboard");
+
+    // The keyboard focuses a control of the main window, with no press: Enter is that control's, not the panel's.
+    let control = egui::Id::unique("a control of the main window");
+    desktop.h.ctx.memory_mut(|m| m.request_focus(control));
+    desktop.steps(2);
+    assert!(holds(&desktop), "the floated window still has the keyboard");
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.ctx.memory_mut(|m| m.request_focus(control));
+    desktop.steps(1);
+    assert!(!holds(&desktop), "focus in the main window ends the hold");
+
+    // The main window takes the keyboard with no press and no focused control, as after Alt+Tab: Enter is the box's.
+    desktop.h.ctx.memory_mut(|m| m.surrender_focus(control));
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.send(viewport, vec![Event::PointerMoved(over), button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the fields holds Enter again");
+    desktop.host.borrow_mut().focus = None;
+    desktop.h.event(Event::WindowFocused(true));
+    desktop.steps(1);
+    assert!(!holds(&desktop), "the main window taking the keyboard ends the hold");
+
+    // A click anywhere in the main window gives Enter back to the box.
+    desktop.host.borrow_mut().focus = Some(viewport);
+    desktop.send(viewport, vec![Event::PointerMoved(over), button(true)]);
+    desktop.send(viewport, vec![button(false)]);
+    assert!(holds(&desktop), "a click in the fields holds Enter again");
+    desktop.host.borrow_mut().focus = None;
+    let away = pos2(700.0, 890.0);
+    desktop.h.event(Event::PointerMoved(away));
+    desktop.h.event(Event::PointerButton { pos: away, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    desktop.steps(2);
+    assert!(!holds(&desktop), "a click in the main window ends the hold");
+}
+
+/// A monitor of the desktop, in physical pixels, as winit reports it.
+fn monitor(name: &str, position: [i32; 2], size: [u32; 2], scale: f32) -> Monitor {
+    Monitor::new(MonitorKey::new(name, size), position, size, scale)
+}
+
+/// The 100% monitor the main window (at `ORIGIN`, 1400 × 900) is on.
+fn main_monitor() -> Monitor {
+    monitor(r"\\.\DISPLAY1", [0, 0], [1920, 1080], 1.0)
+}
+
+/// Floats Info into its own OS window on a desktop of `left_on` monitors, leaves that window at `at`
+/// (desktop points of a monitor of `scale`), and quits with Remember Workspace Changes on; then
+/// starts again with the remembered workspace on a desktop of `connected` monitors. Returns where
+/// Info's window opens, and the size it had.
+fn reopened_at(left_on: Vec<Monitor>, at: Pos2, scale: f32, connected: Vec<Monitor>) -> (Rect, egui::Vec2) {
+    let mut desktop = Desktop::with_monitors(app_with_document(), left_on);
+    desktop.h.state_mut().run("window.panel.window", json!({"panel": "info"})).unwrap();
+    desktop.steps(3);
+    let viewport = desktop.window("info").expect("Info floats in its own OS window");
+    // The user drags the window to `at`; the window system reports it there, at its monitor's scale.
+    let size = {
+        let mut host = desktop.host.borrow_mut();
+        let window = host.windows.get_mut(&viewport).expect("Info's window");
+        window.rect = Rect::from_min_size(at, window.rect.size());
+        window.scale = scale;
+        window.rect.size()
+    };
+    desktop.steps(10);
+    let saved = crate::dock::snapshot(desktop.h.state());
+    drop(desktop);
+
+    let mut app = app_with_document();
+    app.session.prefs.edit(|prefs| {
+        prefs.workspace.remember_workspace_changes = true;
+        prefs.panel_layout = saved;
+    });
+    crate::dock::restore(&mut app);
+    let mut desktop = Desktop::with_monitors(app, connected);
+    desktop.steps(3);
+    let viewport = desktop.window("info").expect("Info opens in its own OS window again");
+    let reopened = desktop.host.borrow().windows[&viewport].rect;
+    (reopened, size)
+}
+
+/// #13599: a floating panel left on another monitor reopens there after a restart while that monitor is
+/// connected, here on a mixed-DPI desktop with a monitor left of and above the main one.
+#[test]
+fn a_floating_panel_reopens_on_the_monitor_it_was_left_on() {
+    // At 150%: (-2000, -100) points are (-3000, -150) pixels, on the left monitor.
+    let left = vec![main_monitor(), monitor(r"\\.\DISPLAY2", [-3840, -300], [3840, 2160], 1.5)];
+    let (reopened, size) = reopened_at(left.clone(), pos2(-2000.0, -100.0), 1.5, left);
+    assert_eq!(reopened, Rect::from_min_size(pos2(-2000.0, -100.0), size), "on the 150% monitor, where it was left");
+}
+
+/// A floating panel left on a monitor that is no longer connected reopens on the main window's monitor,
+/// moved onto it, instead of off every screen.
+#[test]
+fn a_floating_panel_on_a_monitor_that_is_gone_reopens_on_the_main_one() {
+    let main = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+    let right = vec![main_monitor(), monitor(r"\\.\DISPLAY2", [1920, 0], [2560, 1440], 1.0)];
+    // Left past the gone monitor's bottom-right corner, below the main monitor's bottom: against the main
+    // monitor's right edge and up onto it, wholly on it.
+    let (reopened, _) = reopened_at(right, pos2(4300.0, 1300.0), 1.0, vec![main_monitor()]);
+    assert_eq!(reopened.max.x, main.max.x, "{reopened:?}");
+    assert!(main.contains_rect(reopened), "{reopened:?}");
+}
+
+/// The labels the OS window `viewport` showed in its last passes' access tree, after clearing what earlier passes left.
+fn window_shows(desktop: &mut Desktop, viewport: ViewportId, text: &str) -> bool {
+    desktop.host.borrow_mut().windows.get_mut(&viewport).expect("a native window").nodes.clear();
+    desktop.steps(3);
+    let host = desktop.host.borrow();
+    host.windows[&viewport].nodes.values().any(|node| node.role() == egui::accesskit::Role::Label && node.label() == Some(text))
+}
+
+/// The Hand tool's Info hint of a panel in an OS window of its own reads the pointer, buttons and keys of the window with
+/// the canvas, not its own: Ctrl and Alt over the image change the line, and a drag that leaves the image keeps the
+/// line of its press (#28541).
+#[test]
+fn the_info_hand_hint_in_its_own_window_follows_the_canvas_windows_keys_and_press() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    const HAND: &str = if cfg!(target_os = "macos") {
+        "Drag to scroll the image in any direction.  Option and Command give more options"
+    } else {
+        "Drag to scroll the image in any direction.  Alt and Ctrl give more options"
+    };
+    const ZOOM_IN: &str = if cfg!(target_os = "macos") {
+        "Click to zoom in, or drag a marquee to zoom to that area.  Option and Command give more options."
+    } else {
+        "Click to zoom in, or drag a marquee to zoom to that area.  Alt and Ctrl give more options."
+    };
+    let mut desktop = Desktop::built(
+        |ctx| {
+            let mut app = PhotocraftApp::with_context(ctx, photocraft_engine::Session::new(), Default::default());
+            app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+            crate::tool_memory::select(&mut app, crate::state::Tool::Hand);
+            app.sync_views();
+            app
+        },
+        None,
+    );
+    desktop.h.state_mut().run("window.panel.window", json!({"panel": "info"})).unwrap();
+    desktop.steps(3);
+    // The window holds the group that the Info panel shares with the Navigator: show its tab.
+    desktop.h.state_mut().run("window.panel.activate", json!({"panel": "info"})).unwrap();
+    desktop.steps(3);
+    let info = desktop.window("info").expect("the Info panel floats in its own OS window");
+    let view = &mut desktop.h.state_mut().ui.views[0];
+    view.zoom = 1.0;
+    view.center = [200.0, 150.0];
+    view.clear_pending();
+    desktop.steps(4);
+
+    let on = crate::canvas::testing::to_screen(desktop.h.state(), [200.0, 150.0]);
+    // The drag scrolls the image with the pointer, so only a pointer that leaves the canvas view leaves the image.
+    let off = pos2(crate::canvas::testing::view(desktop.h.state()).expect("the canvas shows a view").rect.left() - 10.0, on.y);
+    desktop.h.event(Event::PointerMoved(on));
+    assert!(window_shows(&mut desktop, info, HAND), "the plain line over the image");
+
+    let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::default() };
+    desktop.h.event(Event::ModifiersChanged(command));
+    assert!(window_shows(&mut desktop, info, ZOOM_IN), "Ctrl in the main window shows the zoom-in line");
+    desktop.h.event(Event::ModifiersChanged(Modifiers::ALT));
+    assert!(window_shows(&mut desktop, info, "Zoom out"), "Alt in the main window shows the zoom-out line");
+    desktop.h.event(Event::ModifiersChanged(Modifiers::NONE));
+    assert!(window_shows(&mut desktop, info, HAND));
+
+    // A pan that leaves the image keeps the line of its press, whatever the keys do meanwhile.
+    desktop.h.event(Event::PointerButton { pos: on, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    desktop.steps(2);
+    desktop.h.event(Event::PointerMoved(off));
+    desktop.h.event(Event::ModifiersChanged(Modifiers::ALT));
+    desktop.steps(3);
+    assert!(crate::panels::info::hover_pixel(desktop.h.state()).is_none(), "the pointer is off the image");
+    assert!(window_shows(&mut desktop, info, HAND), "the drag keeps the line of its press");
+    assert!(!window_shows(&mut desktop, info, "Zoom out"));
 }

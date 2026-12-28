@@ -28,7 +28,7 @@ fn package_uses_the_saved_pcraft_format_by_default() {
     let (_root, dir) = temp_dir("pcraft");
     let mut s = session_saved_as(&format!("{dir}/Artwork.pcraft"));
     let result = package(&mut s, &format!("{dir}/out"), json!({}));
-    assert!(result["document"].as_str().unwrap().ends_with("Artwork/Artwork.pcraft"));
+    assert!(result["document"].as_str().unwrap().ends_with("Artwork Folder/Artwork.pcraft"));
     assert!(result["warnings"].as_array().unwrap().is_empty());
     assert!(std::path::Path::new(result["document"].as_str().unwrap()).is_file());
 }
@@ -38,8 +38,11 @@ fn package_preserves_a_saved_tiff_extension_by_default() {
     let (_root, dir) = temp_dir("tiff");
     let mut s = session_saved_as(&format!("{dir}/Artwork.tif"));
     let result = package(&mut s, &format!("{dir}/out"), json!({}));
-    assert!(result["document"].as_str().unwrap().ends_with("Artwork/Artwork.tif"));
-    assert!(std::path::Path::new(result["document"].as_str().unwrap()).is_file());
+    let document = result["document"].as_str().unwrap();
+    assert!(document.ends_with("Artwork Folder/Artwork.tif"));
+    assert!(std::path::Path::new(document).is_file());
+    let replaced = package(&mut s, &format!("{dir}/out"), json!({"overwrite": true}));
+    assert_eq!(replaced["document"], document);
 }
 
 #[test]
@@ -47,7 +50,7 @@ fn inferred_psd_package_falls_back_to_pcraft_with_a_warning() {
     let (_root, dir) = temp_dir("psd");
     let mut s = session_saved_as(&format!("{dir}/Artwork.psd"));
     let result = package(&mut s, &format!("{dir}/out"), json!({}));
-    assert!(result["document"].as_str().unwrap().ends_with("Artwork/Artwork.pcraft"));
+    assert!(result["document"].as_str().unwrap().ends_with("Artwork Folder/Artwork.pcraft"));
     let warnings = result["warnings"].as_array().unwrap();
     assert!(warnings.iter().any(|warning| warning.as_str().unwrap().contains("cannot preserve external links")), "{warnings:?}");
 }
@@ -57,7 +60,7 @@ fn explicit_package_format_overrides_the_saved_format() {
     let (_root, dir) = temp_dir("override");
     let mut s = session_saved_as(&format!("{dir}/Artwork.pcraft"));
     let result = package(&mut s, &format!("{dir}/out"), json!({"format": "psd"}));
-    assert!(result["document"].as_str().unwrap().ends_with("Artwork/Artwork.psd"));
+    assert!(result["document"].as_str().unwrap().ends_with("Artwork Folder/Artwork.psd"));
     assert!(std::path::Path::new(result["document"].as_str().unwrap()).is_file());
     assert!(result["warnings"].as_array().unwrap().iter().all(|warning| !warning.as_str().unwrap().contains("cannot preserve external links")));
 }

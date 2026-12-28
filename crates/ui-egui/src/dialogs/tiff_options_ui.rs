@@ -93,8 +93,9 @@ pub struct Remembered {
 }
 
 /// What a parked TIFF save knows of its document: which rows the dialog offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Parked {
+    package: Option<Package>,
     /// The TIFF would carry the document's layers: "Discard Layers and Save a Copy" is offered.
     layered: bool,
     /// The document has no Background layer, so its composite can be transparent: Save
@@ -128,6 +129,18 @@ pub fn is_tiff_path(path: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && (ext.eq_ignore_ascii_case("tif") || ext.eq_ignore_ascii_case("tiff")))
 }
 
+#[derive(Clone, Debug)]
+struct Package {
+    params: Value,
+    token: Option<u64>,
+}
+
+impl Parked {
+    pub(super) fn package_token(&self) -> Option<u64> {
+        self.package.as_ref().and_then(|package| package.token)
+    }
+}
+
 /// Whether saving the active document to `path` asks for TIFF Options: any TIFF.
 pub fn wants_prompt(app: &PhotocraftApp, path: &str) -> bool {
     is_tiff_path(path) && app.session.active().is_some()
@@ -139,19 +152,23 @@ pub fn park(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static 
     park_dialog(app, path, copy, record).map(drop)
 }
 
-/// Parks File › Package's TIFF output behind the same TIFF Options dialog used by Save As. The
-/// package directory is carried in the parked path; the answered options are applied to the
-/// packaged document by [`finish`].
-pub(crate) fn park_package(app: &mut PhotocraftApp, dir: String, action_token: Option<u64>) -> Result<DialogId, String> {
-    park_dialog_with_token(app, dir, false, "file.package", action_token)
+/// Opens TIFF Options before Package writes anything. Explicit TIFF options bypass the prompt.
+pub(crate) fn prompt_package(app: &mut PhotocraftApp, params: &Value, token: Option<u64>) -> Result<Option<DialogId>, String> {
+    let format = params.get("format").and_then(Value::as_str);
+    let inferred = || app.session.active().and_then(|st| st.path.as_deref()).is_some_and(is_tiff_path);
+    if !format.map_or_else(inferred, |ext| matches!(ext, "tif" | "tiff")) || choice_param(params, "file.package")?.is_some() {
+        return Ok(None);
+    }
+    let dir = params.get("dir").and_then(Value::as_str).filter(|dir| !dir.is_empty()).ok_or_else(|| "file.package: missing `dir`".to_owned())?;
+    park_dialog_with_package(app, dir.to_owned(), false, "file.package", Some(Package { params: params.clone(), token })).map(Some)
 }
 
 /// [`park`], returning the id of the dialog it opened.
 pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static str) -> Result<DialogId, String> {
-    park_dialog_with_token(app, path, copy, record, None)
+    park_dialog_with_package(app, path, copy, record, None)
 }
 
-fn park_dialog_with_token(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static str, action_token: Option<u64>) -> Result<DialogId, String> {
+fn park_dialog_with_package(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static str, package: Option<Package>) -> Result<DialogId, String> {
     let doc = app.active_doc_id()?;
     let st = app.session.active().ok_or("no document")?;
     let layered = photocraft_engine::file_cmds::tiff_would_write_layers(&st.doc);
@@ -166,13 +183,13 @@ fn park_dialog_with_token(app: &mut PhotocraftApp, path: String, copy: bool, rec
     options.transparency = transparency;
     let dialog =
         HostedFormatOptions::new(app.ctx(), ExportOptionsKind::Tiff).initial(FormatOptions::Tiff(options)).tiff_document(layered, has_transparency, layer_note);
-    let parked = Parked { layered, has_transparency, layer_note };
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, action_token, format: ParkedFormat::Tiff(parked) }, dialog)
+    let parked = Parked { layered, has_transparency, layer_note, package };
+    format_prompts::park(app, ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Tiff(parked) }, dialog)
 }
 
 /// OK: writes the parked save with the dialog's answer, and journals it.
-pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, options: TiffOptions) {
-    let ParkedFormat::Tiff(Parked { layered, has_transparency, layer_note }) = save.format else { return };
+pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, mut save: ParkedSave, options: TiffOptions) {
+    let ParkedFormat::Tiff(Parked { layered, has_transparency, layer_note, ref mut package }) = save.format else { return };
     if layer_note && options.dont_show_again && !options.discard_layers {
         app.session.edit_prefs(|prefs| prefs.file_handling.ask_before_saving_layered_tiff = false);
     }
@@ -187,25 +204,18 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
     // Package has already chosen its output directory. It uses this prompt only to collect the
     // TIFF encoder settings, then runs the engine command against the requesting document so a
     // canceled prompt leaves no package folder behind.
-    if save.record == "file.package" {
-        let crate::format_prompts::ParkedSave { doc, path: dir, action_token, .. } = save;
-        let mut params = serde_json::json!({
-            "dir": dir,
-            "tiffCompression": compression_name(compression),
-            "tiffPyramid": options.pyramid,
-        });
-        if let Some(transparency) = choice.transparency {
-            params["tiffTransparency"] = transparency.into();
-        }
+    if let Some(Package { mut params, token: action_token }) = package.take() {
+        choice.record(&mut params);
         if let Some(layers) = choice.layers {
             params["tiffLayers"] = layers.into();
         }
-        // The final params go through the paused action's captured gate, as every other step
-        // dialog's OK does ([`crate::actions::run_step_token`]).
-        let result = app.with_document(doc, |app| crate::actions::run_step_token(app, action_token, "file.package", params));
+        let result = app.with_document(save.doc, |app| match action_token {
+            Some(token) => crate::actions::run_paused(app, token, "file.package", params),
+            None => app.run("file.package", params),
+        });
         match result {
             Ok(result) => {
-                crate::notices::io_result_warnings(app, &result, "Package");
+                crate::notices::io_result_warnings(app, &result, tl!("Package"));
                 if let Some(token) = action_token
                     && let Err(error) = crate::actions::resume(app, token)
                 {
@@ -228,8 +238,10 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
     }
     choice.record(&mut step);
     let settings = choice.apply(save.settings(app));
-    let ParkedSave { doc, path, copy, record, .. } = save;
-    app.write_answered_save(ctx, doc, path, &settings, copy || options.discard_layers, (record, step));
+    // Saving the layers away is a copy by choice; the rest is decided again now.
+    let copy = save.copy_now(app) || options.discard_layers;
+    let ParkedSave { doc, path, record, .. } = save;
+    app.write_answered_save(ctx, doc, path, &settings, copy, (record, step));
 }
 
 #[cfg(test)]
@@ -282,7 +294,7 @@ mod tests {
         app.run("file.new", json!({"width": 8, "height": 8, "background": "#336699"})).unwrap();
         app.session.saved_to(root.path().join("Artwork.tif").to_string_lossy().into_owned());
         let package_dir = root.path().join("Artwork Folder");
-        let dialog = park_package(&mut app, package_dir.to_string_lossy().into_owned(), None).unwrap();
+        let dialog = prompt_package(&mut app, &json!({"dir": package_dir.to_string_lossy()}), None).unwrap().unwrap();
         assert!(app.parked_save.is_some());
         crate::dialogs::testing::cancel(&mut app, dialog).unwrap();
         assert!(app.parked_save.is_none());

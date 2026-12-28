@@ -4,8 +4,10 @@
 //!
 //! Tone curves are our own design, chosen to match the observed behaviour of Photoshop's tools:
 //! the selected range is affected most, pure black and white stay put for Midtones, and
-//! "Protect Tones" works on luminance (scaling RGB so hue and saturation are kept, with gamut
-//! compression instead of per-channel clipping).
+//! Protect Tones works on luminance (scaling RGB so hue and saturation are kept, with gamut
+//! compression instead of per-channel clipping) where the reference wasn't measured. Dodge's and
+//! Burn's follow results measured in the reference ([`dodge_protected`], [`burn_protected`]); callers
+//! keep moving luminance ([`dodge_burn_by_luma`]) where those results weren't measured.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +27,8 @@ pub fn luma(c: [f32; 3]) -> f32 {
     0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
 }
 
-/// The dodge/burn transfer for one value `v` (0..1) with strength `e` (0..1).
+/// The dodge/burn transfer for one value `v` (0..1) with strength `e` (0..1). Burn uses it with Protect
+/// Tones on only; with it off, each channel takes `burn_curve`.
 #[inline]
 pub fn tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> f32 {
     let v = v.max(0.0);
@@ -49,6 +52,32 @@ pub fn tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> f32 {
     }
 }
 
+/// How strongly one Burn dab with Protect Tones off tones at 100 % Exposure, as a share of the full
+/// curve; it grows linearly with Exposure.
+const BURN_DAB_STRENGTH: f32 = 0.392;
+
+/// The per-channel curve of one Burn dab with Protect Tones off, for one value `v` (0..1) at exposure
+/// `e` (0..1). With `b = 0.392·e` these are our own fits to the reference's 8-bit RGB results at 50 %
+/// and 100 % (#12659), each within 1 level of the measured greys:
+///
+/// - Shadows: `1 − (1 − v) / (1 − b/2)`, clipped at black;
+/// - Midtones: `v − b·v·(1 − v)`;
+/// - Highlights: `v·(1 − b/2)`.
+///
+/// Black stays black and tones stay in order at every exposure. Light above white (32-bit) is kept by
+/// Shadows and Midtones, as white is, and scaled by Highlights.
+#[inline]
+fn burn_curve(v: f32, e: f32, range: ToneRange) -> f32 {
+    let v = v.max(0.0);
+    let b = BURN_DAB_STRENGTH * e.clamp(0.0, 1.0);
+    let below_white = 1.0 - v.min(1.0);
+    match range {
+        ToneRange::Shadows => (v - below_white * b / (2.0 - b)).max(0.0),
+        ToneRange::Midtones => v - b * v * below_white,
+        ToneRange::Highlights => v * (1.0 - b / 2.0),
+    }
+}
+
 /// Bring an RGB triple back into 0..1 while keeping its luma (mix toward grey), instead of clipping
 /// each channel (which would shift hue).
 #[inline]
@@ -67,20 +96,170 @@ fn compress_gamut(c: [f32; 3], l: f32) -> [f32; 3] {
 
 /// Dodge (`burn = false`) or Burn one straight-RGB colour with strength `e` (0..1).
 ///
-/// With `protect_tones`, the curve is applied to luma and the colour scaled to the new luma
-/// (hue and saturation preserved, gamut-compressed); otherwise each channel goes through the curve.
+/// With `protect_tones`, Dodge takes its measured curves ([`dodge_protected`]) and Burn its own
+/// ([`burn_protected`]); callers use [`dodge_burn_by_luma`] where those weren't measured. Without
+/// it, each channel goes through the curve, which for Burn is its own measured one.
 pub fn dodge_burn(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect_tones: bool) -> [f32; 3] {
     if e <= 0.0 {
         return c;
     }
-    if protect_tones {
-        let l = luma(c);
-        let nl = tone_curve(l, e, range, burn);
-        let out = if l > 1e-6 { [c[0] * nl / l, c[1] * nl / l, c[2] * nl / l] } else { [nl; 3] };
-        compress_gamut(out, nl)
-    } else {
-        [tone_curve(c[0], e, range, burn), tone_curve(c[1], e, range, burn), tone_curve(c[2], e, range, burn)]
+    match (protect_tones, burn) {
+        (true, true) => burn_protected(c, e, range),
+        (true, false) => dodge_protected(c, e, range),
+        (false, true) => c.map(|v| burn_curve(v, e, range)),
+        (false, false) => c.map(|v| tone_curve(v, e, range, false)),
     }
+}
+
+/// Protect Tones through luma: the curve is applied to luma and the colour scaled to the new luma
+/// (hue and saturation preserved, gamut-compressed). Used wherever no measured Protect Tones curve of
+/// [`dodge_protected`] or [`burn_protected`] applies: 32-bit documents, other colour modes than RGB,
+/// masks, channels and single colour channels.
+pub fn dodge_burn_by_luma(c: [f32; 3], e: f32, range: ToneRange, burn: bool) -> [f32; 3] {
+    if e <= 0.0 {
+        return c;
+    }
+    let l = luma(c);
+    let nl = tone_curve(l, e, range, burn);
+    let out = if l > 1e-6 { [c[0] * nl / l, c[1] * nl / l, c[2] * nl / l] } else { [nl; 3] };
+    compress_gamut(out, nl)
+}
+
+/// Dodge's Protect Tones curve for one value `v`: what a dab at exposure `e` (0..1) makes of it,
+/// which Highlights can take above white. The change grows linearly with Exposure. The constants
+/// are our own fits to single 8-bit RGB dabs measured in the reference at 50 % and 100 % (#12680),
+/// each within 1 level of every grey. Black stays black, white moves only with Highlights, and
+/// tones stay in order at every exposure.
+fn dodge_protected_curve(v: f32, e: f32, range: ToneRange) -> f32 {
+    if v <= 0.0 {
+        return v;
+    }
+    let u = v.min(1.0);
+    let share = match range {
+        ToneRange::Shadows => 0.459 * (1.0 - u.powf(1.747)).powf(4.8),
+        ToneRange::Midtones => {
+            let t = ((u + 0.065) / 0.684).clamp(0.0, 1.0);
+            0.709 * (1.0 - u).powf(1.249) * t * t * (3.0 - 2.0 * t)
+        }
+        ToneRange::Highlights => {
+            let k = u.powf(4.916);
+            0.511 * k / (k + 0.402f32.powf(4.916))
+        }
+    };
+    v + e.clamp(0.0, 1.0) * v * share
+}
+
+/// Dodge one straight-RGB colour with Protect Tones. The largest and the smallest channel go through
+/// [`dodge_protected_curve`] and the middle one keeps its place between them, so the hue stays. A
+/// colour pushed above white is scaled back as a whole until its largest channel is white, which
+/// darkens the other two: the rule that gives the reference's measured colours (#12680).
+fn dodge_protected(c: [f32; 3], e: f32, range: ToneRange) -> [f32; 3] {
+    let (lo, hi) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+    let (new_lo, new_hi) = (dodge_protected_curve(lo, e, range), dodge_protected_curve(hi, e, range));
+    let scale = if hi > lo { (new_hi - new_lo) / (hi - lo) } else { 0.0 };
+    let white = new_hi.max(1.0);
+    c.map(|v| (new_lo + (v - lo) * scale) / white)
+}
+
+/// Burn's Protect Tones curve for one value `v`: what a dab at exposure `e` (0..1) leaves of it.
+/// The change grows linearly with Exposure. The constants are our own fits to single 8-bit RGB dabs
+/// measured in the reference at 50 % and 100 % (#12663), each within 1 level of every grey. Black
+/// stays black, white moves only with Highlights, and tones stay in order at every exposure.
+fn burn_protected_curve(v: f32, e: f32, range: ToneRange) -> f32 {
+    if v <= 0.0 {
+        return v;
+    }
+    let u = v.min(1.0);
+    let smoothstep = |lo: f32, hi: f32| {
+        let t = ((u - lo) / (hi - lo)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let share = match range {
+        ToneRange::Shadows => 0.926 * (1.0 - u.powf(1.709)).powf(4.684),
+        ToneRange::Midtones => 0.73 * (1.0 - u).powf(1.276) * smoothstep(-0.075, 0.637),
+        ToneRange::Highlights => 0.196 * smoothstep(0.09, 0.7),
+    };
+    v - e.clamp(0.0, 1.0) * v * share
+}
+
+/// Burn one straight-RGB colour with Protect Tones. The largest and the smallest channel go through
+/// [`burn_protected_curve`], and the middle one keeps its place between them, so the hue stays: the
+/// rule that gives the reference's measured colours (#12663).
+fn burn_protected(c: [f32; 3], e: f32, range: ToneRange) -> [f32; 3] {
+    let (lo, hi) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+    let (new_lo, new_hi) = (burn_protected_curve(lo, e, range), burn_protected_curve(hi, e, range));
+    let scale = if hi > lo { (new_hi - new_lo) / (hi - lo) } else { 0.0 };
+    c.map(|v| new_lo + (v - lo) * scale)
+}
+
+/// The per-channel curve of a Dodge (`burn = false`) or Burn stroke that ⌥ swapped from the other tool,
+/// with Protect Tones off, for one value `v` (0..1) at exposure `e` (0..1). The reference tones such a
+/// stroke much more strongly than the tool's own click (#12676); these curves are our own fits to its
+/// 8-bit RGB results, each within 1 level of the measured greys and colour channels:
+///
+/// - Dodge Shadows: `v + e/2·(1 − v)` (measured at 50 % and 100 %);
+/// - Dodge Midtones: `v + 0.298·v^0.4·(1 − v)^1.09` (50 %);
+/// - Dodge Highlights: `v / (1 − e/2)`, clipped at white (50 %);
+/// - Burn Midtones: `v − e·v·(1 − v)`;
+/// - Burn Shadows: `1 − (1 − v) / (1 − e/2)`, clipped at black.
+///
+/// The last two are measured at 50 % and used at every exposure: the tool's own curves are so much
+/// weaker that a higher exposure would burn less.
+///
+/// `None` for the ranges and exposures that weren't measured, which keep the tool's own curve.
+pub fn alt_swap_tone_curve(v: f32, e: f32, range: ToneRange, burn: bool) -> Option<f32> {
+    let at = |m: f32| (e - m).abs() < 1e-4;
+    let v = v.clamp(0.0, 1.0);
+    let out = match (range, burn) {
+        (ToneRange::Shadows, false) if at(0.5) || at(1.0) => v + e / 2.0 * (1.0 - v),
+        (ToneRange::Midtones, false) if at(0.5) => v + 0.298 * v.powf(0.4) * (1.0 - v).powf(1.09),
+        (ToneRange::Highlights, false) if at(0.5) => v / (1.0 - e / 2.0),
+        (ToneRange::Midtones, true) => v - e * v * (1.0 - v),
+        (ToneRange::Shadows, true) => 1.0 - (1.0 - v) / (1.0 - e / 2.0),
+        _ => return None,
+    };
+    Some(out.clamp(0.0, 1.0))
+}
+
+/// The default Midtones Dodge (`burn = false`) or Burn of one grey value `v` (0..1) in a Grayscale
+/// document or on a layer mask, at Exposure 50 % with Protect Tones on: `v + 0.094·v^0.2·(1 − v)`
+/// for Dodge and `v − 0.236·v·(1 − v)^1.15` for Burn. Both are fitted to the reference's 8-bit
+/// single-channel results (#12689, #12675), which differ from what an RGB grey gets; each lands
+/// within 1 level of the six measured greys. Black and white stay put, tones stay in order, and
+/// values outside 0..1 are returned as they are. Both are also within 2 levels of
+/// the greys measured on an alpha channel, the Quick Mask, one RGB channel and in 16-bit Grayscale
+/// (#33247, #33508).
+#[inline]
+pub fn single_channel_midtones(v: f32, burn: bool) -> f32 {
+    if !(v > 0.0 && v < 1.0) {
+        return v;
+    }
+    if burn { v - 0.236 * v * (1.0 - v).powf(1.15) } else { v + 0.094 * v.powf(0.2) * (1.0 - v) }
+}
+
+/// One Dodge dab with Protect Tones on of one grey value `v` (0..1) in a Grayscale document or on a
+/// layer mask, at exposure `e` (0..1). The change grows with Exposure; these are our own fits to the
+/// reference's 8-bit Grayscale results at 50 % and 100 % (#33510), each within 2 levels of the nine
+/// measured greys once rounded to 8 bits. Other exposures, and a mask with other than the default
+/// options, weren't measured and follow the same fit:
+///
+/// - Shadows: `v + 0.268·e·(1 − v)^1.28`, the only one that lifts black;
+/// - Midtones: [`single_channel_midtones`], its change scaled from 50 % to `e`;
+/// - Highlights: `v / (1 − 0.155·e)`, clipped at white.
+///
+/// White stays put, tones stay in order, and values outside 0..1 are returned as they are.
+#[inline]
+pub fn single_channel_dodge(v: f32, e: f32, range: ToneRange) -> f32 {
+    if !(0.0..1.0).contains(&v) {
+        return v;
+    }
+    let e = e.clamp(0.0, 1.0);
+    let out = match range {
+        ToneRange::Shadows => v + 0.268 * e * (1.0 - v).powf(1.28),
+        ToneRange::Midtones => v + (single_channel_midtones(v, false) - v) * (e / 0.5),
+        ToneRange::Highlights => v / (1.0 - 0.155 * e),
+    };
+    out.min(1.0)
 }
 
 /// HSV-style saturation (chroma / max) of an RGB triple.
@@ -107,6 +286,102 @@ pub fn sponge(c: [f32; 3], amount: f32, saturate: bool, vibrance: bool) -> [f32;
     let l = luma(c);
     let k = if saturate { 1.0 + a } else { 1.0 - a };
     compress_gamut([l + (c[0] - l) * k, l + (c[1] - l) * k, l + (c[2] - l) * k], l)
+}
+
+/// The flow the Sponge's single-channel response was measured at (#13034).
+pub const SPONGE_SINGLE_CHANNEL_FLOW: f32 = 0.5;
+
+/// The reference's Saturate response on one grey channel at [`SPONGE_SINGLE_CHANNEL_FLOW`]: the
+/// change, in 8-bit levels, of each measured grey (#13034). Greys move away from 128, most in
+/// the lower and upper quarters, and black and white stay put.
+const SPONGE_SATURATE_GREY: [(f32, f32); 12] = [
+    (0.0, 0.0),
+    (32.0, -6.0),
+    (66.0, -7.0),
+    (96.0, -5.0),
+    (105.0, -4.0),
+    (128.0, 0.0),
+    (159.0, 5.0),
+    (180.0, 6.0),
+    (193.0, 6.0),
+    (197.0, 6.0),
+    (224.0, 5.0),
+    (255.0, 0.0),
+];
+
+/// Sponge of one grey channel (an 8-bit Grayscale document or a layer mask) by a dab of `coverage`
+/// (Flow times the tip's falloff), measured at Flow 50 % with Vibrance on (#13034). A grey has no
+/// saturation, so the reference changes its contrast around mid-grey instead: Desaturate moves
+/// it toward 128 by `1 − 0.2·coverage` of its distance, Saturate moves it away by the measured
+/// amounts, scaled by `coverage` (`SPONGE_SATURATE_GREY`, between the measured greys in a straight line).
+/// The result stays inside 0..1 and tones keep their order.
+///
+/// ```
+/// use photocraft_algo::retouch::sponge_single_channel;
+/// // Mid-grey stays, darker greys rise and lighter ones fall when desaturating.
+/// assert_eq!(sponge_single_channel(128.0 / 255.0, 0.5, false), 128.0 / 255.0);
+/// assert!(sponge_single_channel(0.2, 0.5, false) > 0.2);
+/// assert!(sponge_single_channel(0.8, 0.5, false) < 0.8);
+/// ```
+#[inline]
+pub fn sponge_single_channel(v: f32, coverage: f32, saturate: bool) -> f32 {
+    const MID: f32 = 128.0 / 255.0;
+    let k = coverage.clamp(0.0, 1.0);
+    if !(0.0..=1.0).contains(&v) || k <= 0.0 {
+        return v;
+    }
+    if !saturate {
+        return MID + (v - MID) * (1.0 - 0.2 * k);
+    }
+    let x = v * 255.0;
+    let i = SPONGE_SATURATE_GREY.partition_point(|&(g, _)| g <= x).clamp(1, SPONGE_SATURATE_GREY.len() - 1);
+    let ((x0, d0), (x1, d1)) = (SPONGE_SATURATE_GREY[i - 1], SPONGE_SATURATE_GREY[i]);
+    let delta = d0 + (d1 - d0) * ((x - x0) / (x1 - x0));
+    (v + delta / 255.0 * (k / SPONGE_SINGLE_CHANNEL_FLOW)).clamp(0.0, 1.0)
+}
+
+/// The gain on a colour's chroma for a Desaturate dab of `coverage` in a 32-bit or Lab document
+/// (#13036), measured at Flow 50 % with Vibrance on: `1 − 0.2·coverage`, the 0.9 that fits every
+/// measured colour within about one level in both models.
+#[inline]
+pub fn sponge_chroma_gain(coverage: f32) -> f32 {
+    1.0 - 0.2 * coverage.clamp(0.0, 1.0)
+}
+
+/// Desaturate of a linear RGB colour from a 32-bit document (#13036): the chroma of its Oklab
+/// colour is scaled by [`sponge_chroma_gain`] and lightness is kept, which fits the reference's
+/// six measured colours within one level (read as 8-bit RGB). The weak channels of a colour rise
+/// more than in the 8-bit response. Light above white and negative channels are kept, not
+/// clipped; a grey is returned as it is.
+///
+/// ```
+/// use photocraft_algo::retouch::sponge_oklab_chroma;
+/// assert_eq!(sponge_oklab_chroma([0.5; 3], 0.5), [0.5; 3]);
+/// let out = sponge_oklab_chroma([0.6, 0.02, 0.02], 0.5);
+/// assert!(out[0] < 0.6 && out[1] > 0.02);
+/// ```
+pub fn sponge_oklab_chroma(c: [f32; 3], coverage: f32) -> [f32; 3] {
+    let [r, g, b] = c;
+    let lms = [
+        0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b,
+        0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b,
+        0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b,
+    ]
+    .map(f32::cbrt);
+    let l = 0.210_454_26 * lms[0] + 0.793_617_8 * lms[1] - 0.004_072_047 * lms[2];
+    let a = 1.977_998_5 * lms[0] - 2.428_592_2 * lms[1] + 0.450_593_7 * lms[2];
+    let bb = 0.025_904_037 * lms[0] + 0.782_771_77 * lms[1] - 0.808_675_77 * lms[2];
+    let chroma = a.hypot(bb);
+    if chroma.is_nan() || chroma <= 1e-6 {
+        return c;
+    }
+    let (a, bb) = (a * sponge_chroma_gain(coverage), bb * sponge_chroma_gain(coverage));
+    let lms = [l + 0.396_337_78 * a + 0.215_803_76 * bb, l - 0.105_561_346 * a - 0.063_854_17 * bb, l - 0.089_484_18 * a - 1.291_485_5 * bb].map(|v| v * v * v);
+    [
+        4.076_741_7 * lms[0] - 3.307_711_6 * lms[1] + 0.230_969_93 * lms[2],
+        -1.268_438 * lms[0] + 2.609_757_4 * lms[1] - 0.341_319_4 * lms[2],
+        -0.004_196_086_3 * lms[0] - 0.703_418_6 * lms[1] + 1.707_614_7 * lms[2],
+    ]
 }
 
 /// Compound a reference dab's gain, with closed forms for common spacings.
@@ -286,6 +561,188 @@ pub fn local_blur(data: &[f32], w: usize, h: usize, ch: usize, alpha: Option<usi
     out
 }
 
+/// The 3x3 binomial blur (`[1 2 1] × [1 2 1] / 16`) of the window `[x0, x1) × [y0, y1)` of an
+/// interleaved `w × h × ch` buffer: one Blur tool dab (#12640). Neighbours are read from
+/// `bounds` (`[bx0, bx1) × [by0, by1)`, clipped to the buffer), and a neighbour outside it repeats
+/// the nearest pixel inside, so the canvas edge repeats its edge pixel. With an alpha channel
+/// (`alpha = Some(index)`) colour is blurred premultiplied, as in [`local_blur`]: a pixel whose
+/// neighbourhood is fully transparent keeps its colour. Returns the window's blurred pixels
+/// (`(x1−x0) × (y1−y0) × ch`), or the window as it is when `bounds` is empty. The window must lie
+/// inside the buffer.
+///
+/// It costs 9 multiply-adds per channel per pixel: about 58,000 for a 40 px RGBA dab.
+#[allow(clippy::too_many_arguments)]
+pub fn local_blur3x3(
+    data: &[f32],
+    w: usize,
+    h: usize,
+    ch: usize,
+    alpha: Option<usize>,
+    win: (usize, usize, usize, usize),
+    bounds: (usize, usize, usize, usize),
+) -> Vec<f32> {
+    let (x0, y0, x1, y1) = win;
+    let (ow, oh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if ow == 0 || oh == 0 || ch == 0 || x1 > w || y1 > h || data.len() < w * h * ch {
+        return Vec::new();
+    }
+    let stride = ow * ch;
+    let (bx0, by0, bx1, by1) = (bounds.0, bounds.1, bounds.2.min(w), bounds.3.min(h));
+    if bx0 >= bx1 || by0 >= by1 {
+        let mut out = Vec::with_capacity(stride * oh);
+        for y in y0..y1 {
+            out.extend_from_slice(&data[(y * w + x0) * ch..(y * w + x1) * ch]);
+        }
+        return out;
+    }
+    const WEIGHTS: [f32; 3] = [0.25, 0.5, 0.25];
+    let mut out = vec![0.0f32; stride * oh];
+    let row = |(oy, dst): (usize, &mut [f32])| {
+        let y = y0 + oy;
+        // Colour with alpha last, all neighbours inside `bounds`: the loop below in the same order
+        // of operations, without its clamps and checks per sample.
+        if ch == 4 && alpha == Some(3) && y > by0 && y + 1 < by1 && x0 > bx0 && x1 < bx1 {
+            let line = |y: usize| data[(y * w + x0 - 1) * 4..(y * w + x1 + 1) * 4].as_chunks::<4>().0;
+            let rows = [line(y - 1), line(y), line(y + 1)];
+            for (ox, px) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let mut sum = [0.0f32; 4];
+                for (src, wy) in rows.iter().zip(WEIGHTS) {
+                    for (s, wx) in src[ox..ox + 3].iter().zip(WEIGHTS) {
+                        let k = wy * wx * s[3];
+                        for (d, v) in sum.iter_mut().zip([k * s[0], k * s[1], k * s[2], k]) {
+                            *d += v;
+                        }
+                    }
+                }
+                let [r, g, b, a] = sum;
+                let own = rows[1][ox + 1];
+                *px = if a > 1e-6 { [r / a, g / a, b / a, a] } else { [own[0], own[1], own[2], a] };
+            }
+            return;
+        }
+        for (ox, px) in dst.chunks_exact_mut(ch).enumerate() {
+            let x = x0 + ox;
+            for (dy, wy) in WEIGHTS.iter().enumerate() {
+                let sy = (y + dy).saturating_sub(1).clamp(by0, by1 - 1);
+                for (dx, wx) in WEIGHTS.iter().enumerate() {
+                    let sx = (x + dx).saturating_sub(1).clamp(bx0, bx1 - 1);
+                    let i = (sy * w + sx) * ch;
+                    let src = &data[i..i + ch];
+                    let k = wy * wx;
+                    let k = alpha.map_or(k, |a| k * src[a]);
+                    for (c, (d, s)) in px.iter_mut().zip(src).enumerate() {
+                        // Alpha itself is weighted by the kernel only.
+                        *d += if Some(c) == alpha { wy * wx * s } else { k * s };
+                    }
+                }
+            }
+            if let Some(a) = alpha {
+                let av = px[a];
+                let i = (y * w + x) * ch;
+                for (c, v) in px.iter_mut().enumerate() {
+                    if c != a {
+                        *v = if av > 1e-6 { *v / av } else { data[i + c] };
+                    }
+                }
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        out.par_chunks_mut(stride).enumerate().for_each(row);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        out.chunks_mut(stride).enumerate().for_each(row);
+    }
+    out
+}
+
+/// One Sharpen tool dab with Protect Detail off (#12939), at full strength: each pixel of the
+/// window `[x0, x1) × [y0, y1)` moves away from the mean of its 8 neighbours by half the
+/// difference, `v + ½ × (v − mean8)`, which is the 3x3 kernel `[-1 -1 -1; -1 24 -1; -1 -1 -1] / 16`.
+/// The buffer layout, `bounds` and the edge rule are those of [`local_blur3x3`]. With an alpha
+/// channel (`alpha = Some(index)`) the colour mean is taken premultiplied, so transparent
+/// neighbours don't pull the colour, and a pixel whose neighbours are all transparent keeps its
+/// colour; alpha follows the same rule (#12940). Neither colour nor alpha is clamped: the caller
+/// mixes by strength first and clamps after, so an opaque pixel next to a transparent one stays as
+/// it is and a partial strength keeps the full step's reach. Returns the window's sharpened
+/// pixels, the window as it is when `bounds` is empty, or nothing when the window doesn't lie
+/// inside the buffer.
+///
+/// It costs 9 multiply-adds per channel per pixel, like [`local_blur3x3`].
+#[allow(clippy::too_many_arguments)]
+pub fn local_sharpen3x3(
+    data: &[f32],
+    w: usize,
+    h: usize,
+    ch: usize,
+    alpha: Option<usize>,
+    win: (usize, usize, usize, usize),
+    bounds: (usize, usize, usize, usize),
+) -> Vec<f32> {
+    let (x0, y0, x1, y1) = win;
+    let (ow, oh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if ow == 0 || oh == 0 || ch == 0 || x1 > w || y1 > h || data.len() < w * h * ch {
+        return Vec::new();
+    }
+    let stride = ow * ch;
+    let (bx0, by0, bx1, by1) = (bounds.0, bounds.1, bounds.2.min(w), bounds.3.min(h));
+    if bx0 >= bx1 || by0 >= by1 {
+        let mut out = Vec::with_capacity(stride * oh);
+        for y in y0..y1 {
+            out.extend_from_slice(&data[(y * w + x0) * ch..(y * w + x1) * ch]);
+        }
+        return out;
+    }
+    let mut out = vec![0.0f32; stride * oh];
+    let row = |(oy, dst): (usize, &mut [f32])| {
+        let y = y0 + oy;
+        for (ox, px) in dst.chunks_exact_mut(ch).enumerate() {
+            let x = x0 + ox;
+            // `px` sums the 8 neighbours first (colour premultiplied by their alpha).
+            for dy in 0..3 {
+                let sy = (y + dy).saturating_sub(1).clamp(by0, by1 - 1);
+                for dx in 0..3 {
+                    if (dx, dy) == (1, 1) {
+                        continue;
+                    }
+                    let sx = (x + dx).saturating_sub(1).clamp(bx0, bx1 - 1);
+                    let i = (sy * w + sx) * ch;
+                    let src = &data[i..i + ch];
+                    let k = alpha.map_or(1.0, |a| src[a]);
+                    for (c, (d, s)) in px.iter_mut().zip(src).enumerate() {
+                        *d += if Some(c) == alpha { *s } else { k * s };
+                    }
+                }
+            }
+            let i = (y * w + x) * ch;
+            let own = &data[i..i + ch];
+            let weight = alpha.map_or(8.0, |a| px[a]);
+            for (c, (v, &o)) in px.iter_mut().zip(own).enumerate() {
+                if Some(c) == alpha {
+                    *v = o + 0.5 * (o - *v / 8.0);
+                } else if weight > 1e-6 {
+                    *v = o + 0.5 * (o - *v / weight);
+                } else {
+                    *v = o;
+                }
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        out.par_chunks_mut(stride).enumerate().for_each(row);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        out.chunks_mut(stride).enumerate().for_each(row);
+    }
+    out
+}
+
 /// Gaussian sigma of the Protect Detail sharpen in [`local_sharpen`], in pixels. It reads
 /// `ceil(3·sigma)` pixels around each output pixel.
 pub const PROTECT_DETAIL_SIGMA: f32 = 2.5;
@@ -301,7 +758,12 @@ const PROTECT_DETAIL_LIMIT: f32 = 6.0 / 255.0;
 /// low halo a few pixels wide, and each difference is soft-limited to `L` = 6 levels:
 /// `v + amount·d·L/(L + |d|)`. Fine detail is sharpened about as much as without it, while a
 /// strong edge or a lone bright pixel moves by less than `L` per pass instead of overshooting.
-/// Uniform areas stay exactly as they are. Alpha is left unchanged.
+/// Uniform areas stay exactly as they are.
+///
+/// Without `protect_detail`, alpha is sharpened by the same rule as colour and clamped to 0..1
+/// (#12940): a semi-transparent edge gets crisper while the colour stays, since the colour is
+/// blurred premultiplied. An opaque pixel next to a transparent one stays as it is, because the
+/// clamp holds both at their limits. With `protect_detail`, alpha is left unchanged (not measured).
 #[allow(clippy::too_many_arguments)]
 pub fn local_sharpen(
     data: &[f32],
@@ -332,7 +794,7 @@ pub fn local_sharpen(
             for c in 0..ch {
                 let v = data[i + c];
                 if Some(c) == alpha {
-                    dst[o + c] = v;
+                    dst[o + c] = if protect_detail { v } else { (v + amount * (v - blur_row[o + c])).clamp(0.0, 1.0) };
                     continue;
                 }
                 let d = v - blur_row[o + c];
@@ -357,6 +819,10 @@ pub fn local_sharpen(
 }
 
 #[cfg(test)]
+#[path = "retouch_burn_curves_tests.rs"]
+mod burn_curves_tests;
+
+#[cfg(test)]
 #[path = "retouch_sharpen_protect_detail_tests.rs"]
 mod sharpen_protect_detail_tests;
 
@@ -367,7 +833,7 @@ mod tests {
     #[test]
     fn dodge_midtones_affects_midtones_most() {
         let g = |v: f32| dodge_burn([v; 3], 0.5, ToneRange::Midtones, false, true)[0] - v;
-        assert!(g(0.5) > 0.1, "{}", g(0.5));
+        assert!(g(0.5) > 0.05, "{}", g(0.5));
         assert!(g(0.5) > 2.0 * g(0.1));
         assert!(g(0.5) > 2.0 * g(0.95));
         assert_eq!(dodge_burn([0.0; 3], 0.5, ToneRange::Midtones, false, true), [0.0; 3]);
@@ -390,8 +856,9 @@ mod tests {
         let c = [0.6, 0.3, 0.2];
         let p = dodge_burn(c, 0.8, ToneRange::Midtones, false, true);
         assert!(p.iter().all(|v| (0.0..=1.0).contains(v)));
-        // Ratios (hue) preserved when nothing clips.
-        assert!((p[0] / p[1] - c[0] / c[1]).abs() < 0.05, "{p:?}");
+        // The hue: the middle channel keeps its place between the smallest and the largest.
+        let place = |c: [f32; 3]| (c[1] - c[2]) / (c[0] - c[2]);
+        assert!((place(p) - place(c)).abs() < 1e-3, "{p:?}");
     }
 
     #[test]
@@ -446,6 +913,12 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "retouch_burn_protect_tones_tests.rs"]
+mod burn_protect_tones_tests;
+#[cfg(test)]
+#[path = "retouch_dodge_protect_tones_tests.rs"]
+mod dodge_protect_tones_tests;
 #[cfg(test)]
 #[path = "retouch_sponge_desaturate_tests.rs"]
 mod sponge_desaturate_tests;

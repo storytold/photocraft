@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Activate Document",
             menu: &[],
             shortcut: None,
-            params: r##"{"document":index|{"index":uint}} or {"offset":int} (numeric document: zero-based tab index; typed index: one-based opening order; offset: places after the active document in opening order, before it when negative) → {document}"##,
+            params: r##"{"document":index|{"index":uint}?,"offset":int?} (give exactly one non-null selector; numeric document: zero-based tab index; typed index: one-based opening order; offset: places after the active document in opening order, before it when negative) → {document}"##,
             enabled: has_doc,
             run: |s, p| {
                 // A null key counts as omitted.
@@ -98,7 +98,16 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: "{}",
             enabled: always,
-            run: |s, _| Ok(Value::Array(command_specs().iter().map(|c| list_entry(s, c, (c.enabled)(s).err())).collect())),
+            run: |s, _| {
+                // A mask or channel can enable an edit on a layer without pixels, or veto a pixel-only command.
+                // A single targeted colour channel vetoes NTSC Colors (#30256) though the target stays the layer's pixels.
+                let targeted = crate::channel_cmds::filters_target_a_channel(s) || crate::color_channels::selected(s).is_some_and(|c| c.len() == 1);
+                let rows = command_specs().iter().map(|c| {
+                    let reason = if targeted { s.spec_disabled_reason(c, c.id, &Value::Null) } else { (c.enabled)(s).err() };
+                    list_entry(s, c, reason)
+                });
+                Ok(Value::Array(rows.collect()))
+            },
             journal: false,
         },
         CommandSpec {
@@ -109,7 +118,10 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{"x":i32,"y":i32}"##,
             enabled: has_doc,
             run: |s, p| {
-                let coord = |k: &str| i32::try_from(int(p, k).unwrap_or(0)).map_err(|_| bad("document.pixel", format!("{k} must fit in 32 bits")));
+                let coord = |key: &str| {
+                    let value = int(p, key).ok_or_else(|| bad("document.pixel", format!("{key} must be a number")))?;
+                    i32::try_from(value).map_err(|_| bad("document.pixel", format!("{key} must fit in 32 bits")))
+                };
                 let (x, y) = (coord("x")?, coord("y")?);
                 let d = s.active().ok_or(EngineError::NoDocument)?;
                 // At i32::MAX the 1x1 rect saturates to empty: a pixel that far out is transparent.
@@ -119,4 +131,42 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: false,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_list_follows_the_mask_or_channel_used_by_execution() {
+        let blur = "filter.blur.gaussianBlur";
+        let lens = "filter.lensCorrection";
+        for target in ["composite", "mask", "alpha", "quickMask"] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+            match target {
+                "mask" => {
+                    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+                    s.execute("channel.target", json!({"channel":"mask"})).unwrap();
+                }
+                "alpha" => {
+                    s.execute("channel.new", json!({})).unwrap();
+                }
+                "quickMask" => {
+                    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+                }
+                _ => {}
+            }
+            let list = s.execute("command.list", json!({})).unwrap();
+            for id in [blur, lens] {
+                let row = list.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+                let reason = s.disabled_reason(id);
+                assert_eq!(row["enabled"], reason.is_none(), "{target}: {id}");
+                assert_eq!(row["disabledReason"], json!(reason), "{target}: {id}");
+            }
+            assert_eq!(s.execute(blur, json!({})).is_ok(), target != "composite", "{target}");
+            assert!(matches!(s.execute(lens, json!({})), Err(EngineError::Disabled(..))), "{target}");
+        }
+    }
 }

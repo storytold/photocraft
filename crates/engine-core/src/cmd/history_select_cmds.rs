@@ -38,6 +38,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({ "state": target, "changed": false }));
     }
     st.coalesce = None;
+    let target_before = st.channel_view.target;
     // Step the history itself (pointer moves, no pixels touched), then make the reached state
     // current once: one revision, one damage rect for the canvas.
     let start = st.doc.clone();
@@ -50,6 +51,9 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         // passed over changed.
         let undoing = target < at;
         let mut changed = if undoing { st.history.current_visibility().to_vec() } else { Vec::new() };
+        let left_samplers = if undoing { st.history.current_color_sampler_change().cloned() } else { None };
+        let left = st.history.row_id(st.history.past_len());
+        let quick_mask_before = doc.quick_mask.is_some();
         let step = if undoing { st.history.undo(doc.clone()) } else { st.history.redo(doc.clone()) };
         let Some((mut d, l)) = step else { break };
         if keep_visibility {
@@ -59,24 +63,41 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
             crate::carry_visibility(&doc, &mut d, &changed);
         }
         doc = d;
+        let active = l.active;
         layers = Some(l);
+        // Each step passed takes its Color Sampler edit back or makes it again, as Undo / Redo do.
+        if let Some(change) = left_samplers {
+            st.step_samplers(&change, false);
+        } else if !undoing && let Some(change) = st.history.current_color_sampler_change().cloned() {
+            st.step_samplers(&change, true);
+        }
+        // Each state passed brings back the painting symmetry it keeps, as Undo / Redo do.
+        crate::symmetry_cmds::restore_state_symmetry(st);
+        crate::channel_cmds::pass_quick_mask_row(st, &doc, left, undoing, quick_mask_before != doc.quick_mask.is_some());
+        // A layer mask targeted by a change made above is dropped where the state passed has none on its active layer,
+        // as `fix_view` does at each Redo: the jump installs only its last document.
+        crate::channel_cmds::drop_missing_mask_target(st, &doc, active);
         at = if target < at { at - 1 } else { at + 1 };
     }
     let Some(layers) = layers else {
         return Err(EngineError::Other("the history can't step right now".into()));
     };
     // Save As changes file identity outside history, as Edit › Undo keeps it.
-    if doc.name != start.name {
-        std::sync::Arc::make_mut(&mut doc).name.clone_from(&start.name);
-    }
+    st.keep_file_identity(&mut doc);
     let damage = crate::layer_multi_cmds::step_damage(&start, &doc);
+    let view_only = std::sync::Arc::ptr_eq(&start, &doc);
     *st.doc_mut() = doc;
     // Stepping only over selection changes keeps a clean document clean (#6865).
     let keep_clean = st.keeps_clean(&start);
     crate::restore_target(st, layers);
-    st.bump_revision(keep_clean);
-    st.last_damage = damage;
-    st.record_damage();
+    st.finish_history_move(view_only, keep_clean, damage);
+    // A target the jump changed moves the tools' mask flag and swatches with it, as in `history_move` (Quick Mask
+    // leaves the flag alone there).
+    let retargeted = st.channel_view.target != target_before && st.doc.quick_mask.is_none();
+    if retargeted {
+        s.sync_tools_mask_target();
+    }
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     if at != target {
         // Not reached (the bounds were checked): the document is consistent at the state reached.
         return Err(EngineError::Other(format!("the history stopped at state {at}")));

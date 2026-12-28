@@ -1,5 +1,5 @@
 use super::history::fix_selection;
-use super::{Arc, EngineError, LayerId, Result, Session, channel_cmds, type_cmds};
+use super::{Arc, DocState, EngineError, LayerId, Result, Session, channel_cmds, type_cmds};
 use crate::TypeLayerRef;
 
 impl Session {
@@ -26,19 +26,24 @@ impl Session {
     pub fn restore_layer_selection(&mut self, active: Option<LayerId>, selected: &[LayerId], anchor: Option<LayerId>) -> Result<()> {
         let before = self.active_layer_stamp();
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
-        if let Some(id) = active
-            && st.doc.layer(id).is_none()
-        {
-            return Err(EngineError::NoLayer(id));
-        }
-        st.set_active_layer(active);
-        *st.selection_mut() = selected.to_vec();
-        st.layer_anchor = anchor.filter(|_| active.is_some());
-        fix_selection(st);
-        channel_cmds::fix_view(st);
-        st.bump_selection_revision();
+        restore_selection(st, active, selected, anchor)?;
         self.note_layer_change(before);
         Ok(())
+    }
+
+    /// End Find and Replace's round and restore a selection it narrowed, if nothing else changed it.
+    pub(crate) fn end_find_round(&mut self) {
+        self.edit_state.find_cursor = None;
+        self.edit_state.find_start = None;
+        let Some(saved) = self.edit_state.find_selection.take() else { return };
+        if !self.tracked(saved.doc).is_some_and(|st| st.revision == saved.revision) {
+            return;
+        }
+        let before = self.active_layer_stamp();
+        if let Some(st) = self.document_mut(saved.doc) {
+            let _ = restore_selection(st, saved.active, &saved.selected, saved.anchor);
+        }
+        self.note_layer_change(before);
     }
 
     /// Re-renders the pixels of type layers whose font arrived after they were drawn (the web
@@ -61,6 +66,17 @@ impl Session {
             }
             let ids = |first: bool| -> Vec<LayerId> { layers.iter().filter(|l| l.doc == doc_id && l.first_snapshot == first).map(|l| l.layer).collect() };
             let Some(st) = self.docs.iter_mut().find(|st| st.doc.id == doc_id) else { continue };
+            // The kept opened document gets the same refresh ([`DocState::before_image`]): it shares the snapshot's or
+            // the open document's while it still is one of them.
+            // Once the history released it, there is nothing to refresh.
+            let opened = st.before.opened().cloned();
+            if let Some(opened) = &opened
+                && !Arc::ptr_eq(opened, &st.doc)
+                && !st.snapshots().iter().any(|s| s.id == 0 && Arc::ptr_eq(&s.doc, opened))
+                && let Some(doc) = refresh_text_layers(opened, &ids(true))
+            {
+                st.before.redrawn(Arc::new(doc));
+            }
             // The first snapshot is the document as opened (#2966, #6087): it was taken before the
             // font arrived, so its type layers get the same refresh, or returning to it brings the
             // fallback-font pixels back. While it still is the open document, it shares the
@@ -70,12 +86,17 @@ impl Session {
                 && let Some(first) = st.snapshots_mut().iter_mut().find(|s| s.id == 0)
                 && let Some(doc) = refresh_text_layers(&first.doc, &ids(true))
             {
-                first.doc = Arc::new(doc);
+                let doc = Arc::new(doc);
+                let was = std::mem::replace(&mut first.doc, doc.clone());
+                if opened.as_ref().is_some_and(|opened| Arc::ptr_eq(&was, opened)) {
+                    st.before.redrawn(doc);
+                }
             }
-            // While shared, a layer picked in the snapshot is a layer of the open document too
-            // (a document busy when its font arrived can be back at the snapshot by the retry).
+            // While shared, a layer picked in the snapshot or the kept opened document is a layer of the
+            // open document too (a document busy when its font arrived can be back at it by the retry).
             let mut open = ids(false);
-            if first_is_doc {
+            let opened_is_doc = opened.as_ref().is_some_and(|opened| Arc::ptr_eq(opened, &st.doc));
+            if first_is_doc || opened_is_doc {
                 for id in ids(true) {
                     if !open.contains(&id) {
                         open.push(id);
@@ -88,6 +109,9 @@ impl Session {
                 first.doc = doc.clone();
             }
             let clean = st.saved_revision == st.revision;
+            if opened_is_doc {
+                st.before.redrawn(doc.clone());
+            }
             let before = std::mem::replace(st.doc_mut(), doc);
             st.revision += 1;
             st.record_unknown_damage();
@@ -100,6 +124,21 @@ impl Session {
         }
         busy
     }
+}
+
+fn restore_selection(st: &mut DocState, active: Option<LayerId>, selected: &[LayerId], anchor: Option<LayerId>) -> Result<()> {
+    if let Some(id) = active
+        && st.doc.layer(id).is_none()
+    {
+        return Err(EngineError::NoLayer(id));
+    }
+    st.set_active_layer(active);
+    *st.selection_mut() = selected.to_vec();
+    st.layer_anchor = anchor.filter(|_| active.is_some());
+    fix_selection(st);
+    channel_cmds::fix_view(st);
+    st.bump_selection_revision();
+    Ok(())
 }
 
 /// `doc` with its type layers among `ids` re-rendered (`Session::refresh_type_layers`), or `None`

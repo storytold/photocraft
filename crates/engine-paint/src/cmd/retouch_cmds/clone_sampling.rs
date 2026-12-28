@@ -20,6 +20,14 @@ pub(super) struct CloneFrom {
 }
 
 impl CloneFrom {
+    /// The source a stroke that samples nothing still needs: the working pixel format - a coverage
+    /// channel over a pixel layer, the target's own channels over a mask or channel. Deliberately
+    /// no document, no source layer and no colour transform, and none of the Clone Source slot's
+    /// refusals, which belong to a stroke that takes its texture from a sampled point (#12104).
+    pub(super) fn for_paint_target(p: &Value) -> Self {
+        Self { pixels: targets_pixels(p), ..Default::default() }
+    }
+
     /// Whether cached live pixels still refer to the same source snapshot and color transform.
     pub(super) fn unchanged(&self, other: &Self) -> bool {
         let document = match (&self.other, &other.other) {
@@ -176,6 +184,8 @@ fn convert_region(mut region: Region, from: PixelFormat, to: PixelFormat, transf
     Ok(out)
 }
 
+const CLOSED_SOURCE_DOCUMENT: &str = "the clone source document was closed; pick a new source";
+
 /// Resolve a picked slot or explicit local coordinates without anchoring or modifying a document.
 pub(super) fn resolve(s: &Session, p: &Value, cmd: &str) -> Result<CloneFrom> {
     resolve_source(s, p, cmd, None)
@@ -192,6 +202,10 @@ fn resolve_source(s: &Session, p: &Value, cmd: &str, source: Option<crate::prese
     if picked && slot.document_closed && source.is_none_or(|d| Some(d.id) == slot.document) {
         return Err(bad(cmd, crate::presets::clone_source::SOURCE_CLOSED));
     }
+    // A mapping kept past its source's close names a document by an ID a later document can hold.
+    if picked && source.is_some_and(|d| s.document_serial(d.id) != Some(d.serial)) {
+        return Err(bad(cmd, CLOSED_SOURCE_DOCUMENT));
+    }
     let picked_document = source.map(|d| d.id).or(slot.document);
     if !targets_pixels(p) {
         // A local mask/channel has no corresponding surface in another document. Refuse this
@@ -205,7 +219,7 @@ fn resolve_source(s: &Session, p: &Value, cmd: &str, source: Option<crate::prese
     let active = s.active().ok_or(EngineError::NoDocument)?;
     // Explicit coordinates are in the destination document. A picked slot carries its document.
     let doc_id = picked.then_some(picked_document).flatten().unwrap_or(active.doc.id);
-    let st = s.documents().iter().find(|st| st.doc.id == doc_id).ok_or_else(|| bad(cmd, "the clone source document was closed; pick a new source"))?;
+    let st = s.documents().iter().find(|st| st.doc.id == doc_id).ok_or_else(|| bad(cmd, CLOSED_SOURCE_DOCUMENT))?;
     let external = st.doc.id != active.doc.id;
     // Adobe documents matching document modes for Clone Stamp; Healing Brush additionally
     // permits Grayscale on either side. Profile conversion still applies to compatible pairs.
@@ -214,7 +228,7 @@ fn resolve_source(s: &Session, p: &Value, cmd: &str, source: Option<crate::prese
         return Err(bad(cmd, "the source and destination color modes are incompatible with this tool; convert a document before sampling"));
     }
     let mut layer = None;
-    if which == SampleLayers::Current || (external && which == SampleLayers::CurrentAndBelow) {
+    if which == SampleLayers::Current || (external && matches!(which, SampleLayers::CurrentAndBelow | SampleLayers::CurrentAndBelowNoAdjustments)) {
         let id = match p.get("sourceLayer").filter(|v| !v.is_null()) {
             Some(value) => Some(LayerId(value.as_u64().ok_or_else(|| bad(cmd, "sourceLayer must be a layer id"))?)),
             None if picked => source.map_or(slot.layer.map(LayerId), |d| d.layer),
@@ -238,9 +252,11 @@ fn resolve_source(s: &Session, p: &Value, cmd: &str, source: Option<crate::prese
 
 /// Choose the sampled pixel/composite profile and cache its conversion to the destination profile.
 fn color_transform(s: &Session, doc: &Document, which: SampleLayers, cmd: &str) -> Result<Option<Arc<Transform>>> {
-    let source = if which == SampleLayers::Current { crate::color_cmds::document_profile(doc) } else { crate::color_cmds::composite_profile(doc) };
+    // Both documents are read as the session reads them: an untagged one is taken in its working
+    // space (#14224), so a stamp cloned across documents keeps the look it has on its own canvas.
+    let source = if which == SampleLayers::Current { s.color().document_profile(doc) } else { s.color().composite_profile(doc) };
     let target = s.active().ok_or(EngineError::NoDocument)?;
-    let destination = crate::color_cmds::document_profile(&target.doc);
+    let destination = s.color().document_profile(&target.doc);
     let inputs = if which == SampleLayers::Current { doc.mode.color_channels() } else { 3 };
     if source.channels() != inputs || destination.channels() != target.doc.mode.color_channels() {
         return Err(bad(cmd, "cross-document cloning does not support this color model"));

@@ -2,7 +2,7 @@ use super::manage::{fix_view_now, gray_document};
 use super::planes::{channel_format, edit_mode, plane_surface, read_plane, tone};
 use super::refs::{ChanRef, alpha_index, bad, gray_plane, native_pixels};
 use super::view::{ChannelTarget, ChannelView, color_names};
-use super::{AlphaChannel, ColorMode, DocState, Document, EngineError, Layer, Result, Session, Value, from_rgba, json};
+use super::{AlphaChannel, ColorMode, DocState, Document, EngineError, LAST_CHANNEL, Layer, Result, Session, Value, from_rgba, is_last_channel, json};
 
 /// Merge Spot Channel: flattens the image and prints the spot ink into the colour channels.
 pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
@@ -10,12 +10,22 @@ pub(super) fn merge_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let i = match p.get("channel") {
         Some(_) => alpha_index(doc, p, "channel", cmd)?,
-        None => match s.active().ok_or(EngineError::NoDocument)?.channel_view.target {
-            ChannelTarget::Alpha(i) => i,
-            _ => doc.channels.iter().position(|c| c.spot.is_some()).ok_or_else(|| bad(cmd, "no spot channel"))?,
-        },
+        None => {
+            let view = &s.active().ok_or(EngineError::NoDocument)?.channel_view;
+            // With one channel left, every ink is that channel: the last-channel refusal below is the reason.
+            if !is_last_channel(doc) {
+                view.refuse_all_inks(cmd)?;
+            }
+            match view.target {
+                ChannelTarget::Alpha(i) => i,
+                _ => doc.channels.iter().position(|c| c.spot.is_some()).ok_or_else(|| bad(cmd, "no spot channel"))?,
+            }
+        }
     };
     let (ink, solidity) = doc.channels[i].spot.ok_or_else(|| bad(cmd, "not a spot channel"))?;
+    if is_last_channel(doc) {
+        return Err(bad(cmd, LAST_CHANNEL));
+    }
     s.edit("Merge Spot Channel", |doc, active| {
         let area = doc.bounds();
         let fmt = doc.pixel_format();
@@ -88,11 +98,13 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
         None => native_pixels(&doc, None)?,
     };
     let names = color_names(mode);
-    let short = |name: &str| name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
+    // Duotone was not measured (#27575): it keeps the first letter of its channel and the state "Open".
+    let duotone = doc.mode == ColorMode::Duotone;
     let mut docs: Vec<Document> = Vec::new();
     for (c, name) in names.iter().enumerate() {
         let plane: Vec<f32> = px.chunks_exact(n).map(|p| tone(mode, p[c])).collect();
-        docs.push(gray_document(&format!("{}_{}", doc.name, short(name)), &doc, &plane));
+        let name = if duotone { "G" } else { name };
+        docs.push(gray_document(&format!("{}_{name}", doc.name), &doc, &plane));
     }
     for ch in &doc.channels {
         docs.push(gray_document(&format!("{}_{}", doc.name, ch.name), &doc, &read_plane(&ch.surface, area)));
@@ -100,20 +112,55 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("closeOriginal").and_then(Value::as_bool).unwrap_or(true) {
         s.close(idx);
     }
-    let made: Vec<usize> = docs.into_iter().map(|d| s.add_document(d, None)).collect();
+    let mut made: Vec<usize> = Vec::with_capacity(docs.len());
+    for d in docs {
+        made.push(s.add_document(d, None));
+        if !duotone && let Some(st) = s.active_mut() {
+            st.history.set_current_label("Split Channels");
+        }
+    }
     Ok(json!({ "documents": made }))
 }
 
-/// Open grayscale documents with the active document's size, active first.
-pub(super) fn mergeable(s: &Session) -> Vec<usize> {
-    let Some(a) = s.active() else { return Vec::new() };
-    let ok = |d: &DocState| d.doc.mode == ColorMode::Grayscale && d.doc.size == a.doc.size;
-    let mut v: Vec<usize> = s.active_index().into_iter().filter(|_| ok(a)).collect();
-    v.extend(s.documents().iter().enumerate().filter(|(i, d)| Some(*i) != s.active_index() && ok(d)).map(|(i, _)| i));
-    v
+/// Why `doc` can't be a channel of a merge with documents like `like`, or `None` when it can
+/// (#32099). As in the reference application a source is a grayscale document of the same size and
+/// bit depth holding a Background alone: the merge closes it, so a layered one would lose its
+/// layers. Resolution and alpha channels don't matter (only the gray channel is used). A document
+/// without layers, which the reference was not measured with, is still taken as before.
+pub fn merge_misfit(doc: &Document, like: &Document) -> Option<&'static str> {
+    let flat = match doc.layers.as_slice() {
+        [] => true,
+        [l] => doc.is_background(l.id),
+        _ => false,
+    };
+    if doc.mode != ColorMode::Grayscale || doc.size != like.size {
+        Some("is not a grayscale document of the same size")
+    } else if doc.depth != like.depth {
+        Some("has another bit depth")
+    } else if !flat {
+        Some("has more than a Background layer: flatten it first")
+    } else {
+        None
+    }
 }
 
-/// Merge Channels: grayscale documents of one size become the channels of an RGB, CMYK or Lab
+/// The documents Merge Channels takes ([`merge_misfit`] against the active one), in the order they were
+/// opened, as the reference fills Merge Channels (#32095): after Split Channels that is the channel order,
+/// whichever document is active. None when the active document itself does not qualify.
+pub fn mergeable(s: &Session) -> Vec<usize> {
+    let Some(a) = s.active() else { return Vec::new() };
+    if merge_misfit(&a.doc, &a.doc).is_some() {
+        return Vec::new();
+    }
+    let ok = |d: &DocState| merge_misfit(&d.doc, &a.doc).is_none();
+    let docs = s.documents();
+    let opened = s.document_opening_order().iter().filter_map(|id| docs.iter().position(|d| d.doc.id == *id));
+    // Every open document is in the opening order; one that is not would follow in tab order.
+    let rest = (0..docs.len()).filter(|i| !s.document_opening_order().contains(&docs[*i].doc.id));
+    opened.chain(rest).filter(|i| ok(&docs[*i])).collect()
+}
+
+/// Merge Channels: flat grayscale documents of one size and depth become the channels of an RGB, CMYK or Lab
 /// document (extra documents become alpha channels); the sources close.
 pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "channel.merge";
@@ -139,18 +186,24 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(dup) = srcs.iter().find(|i| !seen.insert(**i)) {
         return Err(bad(cmd, format!("document {dup} is listed more than once")));
     }
+    super::limit::admit_merge(srcs.len())?;
     let Some(first) = srcs.first().and_then(|&i| s.documents().get(i)).map(|d| d.doc.clone()) else {
         return Err(bad(cmd, "bad document index"));
     };
     let mut planes = Vec::new();
     for &i in &srcs {
         let d = &s.documents()[i].doc;
-        if d.size != first.size || d.mode != ColorMode::Grayscale {
-            return Err(bad(cmd, format!("\"{}\" is not a grayscale document of the same size", d.name)));
+        if let Some(why) = merge_misfit(d, &first) {
+            return Err(bad(cmd, format!("\"{}\" {why}", d.name)));
         }
         planes.push(gray_plane(d, None, None, ChanRef::Composite)?);
     }
-    let mut out = Document::new(p.get("name").and_then(Value::as_str).unwrap_or("Untitled"), first.size, mode, first.depth);
+    let name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n)));
+    let mut out = Document::new(name, first.size, mode, first.depth);
     out.resolution_dpi = first.resolution_dpi;
     let fmt = out.pixel_format();
     let cc = mode.color_channels();
@@ -180,6 +233,17 @@ pub(super) fn merge(s: &mut Session, p: &Value) -> Result<Value> {
     for i in close.into_iter().rev() {
         s.close(i);
     }
-    let i = s.add_document(out, None);
+    let i = s.add_unsaved_document(out);
+    if let Some(result) = s.active_mut() {
+        result.history.set_current_label("Merge Channels");
+    }
     Ok(json!({ "document": i }))
 }
+
+#[cfg(test)]
+#[path = "merge_name_history_tests.rs"]
+mod merge_name_history_tests;
+
+#[cfg(test)]
+#[path = "merge_candidates_tests.rs"]
+mod merge_candidates_tests;
