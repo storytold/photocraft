@@ -107,9 +107,9 @@ pub mod smart_ui;
 pub(crate) mod status_bar;
 #[cfg(test)]
 mod status_bar_profile_lab_bitmap_tests;
-pub mod swatches_ui;
 #[cfg(test)]
 mod swatches_menu_shortcut_tests;
+pub mod swatches_ui;
 pub(super) mod timeline_ui;
 pub(crate) mod title_bar;
 pub(crate) mod tool_commands;
