@@ -28,3 +28,16 @@ fn new_follows_adding_and_removing_the_last_effect() {
     h.run_steps(4);
     assert!(h.get_by_role_and_label(Role::Button, "New").accesskit_node().is_disabled());
 }
+
+#[test]
+fn styles_version_follows_whether_the_active_layer_has_a_style() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 32, "height": 32, "background": "transparent"})).unwrap();
+    let version = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "styles");
+    let bare = version(&app);
+    app.run("layer.layerStyle.stroke", json!({"size": 3})).unwrap();
+    let styled = version(&app);
+    assert_ne!(styled, bare, "the Styles body runs again once New can save the layer");
+    app.run("layer.layerStyle.clear", json!({})).unwrap();
+    assert_eq!(version(&app), bare);
+}

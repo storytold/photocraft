@@ -250,7 +250,7 @@ fn held_patterns(app: &mut PhotocraftApp) -> HeldPatterns {
 
 /// What preset panel `panel` (Gradients, Patterns, Styles, Shapes or Tool Presets) shows of the app besides the
 /// preferences and the colours: the presets, the library's patterns that Patterns and Styles draw, the custom shapes,
-/// the tool whose presets Tool Presets lists, and the panel's own selection, folder order and browser state, which the
+/// the tool whose presets Tool Presets lists, whether the active layer has a style for Styles' New to save, and the panel's own selection, folder order and browser state, which the
 /// options bar's pickers, the panel menu and the control channel change without running the panel.
 pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
     let presets = &app.ui.presets_ui;
@@ -259,7 +259,8 @@ pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
     (app.session.presets().revision(), own).hash(&mut hasher);
     match panel {
         "patterns" => (patterns_stamp(&app.session.patterns), app.services.preset_store.is_some()).hash(&mut hasher),
-        "styles" => patterns_stamp(&app.session.patterns).hash(&mut hasher),
+        // New follows the active layer's style, which a layer click or a command changes without running the panel.
+        "styles" => (patterns_stamp(&app.session.patterns), styles_new_disabled(app)).hash(&mut hasher),
         "shapes" => {
             let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
             let keys = shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session));
@@ -863,6 +864,22 @@ fn style_thumb(inputs: &PanelInputs<Arc<Tracked<StyleLibrary>>>, cx: &ContentPai
     }
 }
 
+/// Whether the active layer has no style to save, so the Styles footer's New is off. Hidden effects and non-default
+/// blending options can still be saved as a style.
+fn styles_new_disabled(app: &PhotocraftApp) -> bool {
+    let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
+    layer.is_none_or(|layer| {
+        let default_blend = if layer.is_group() { photocraft_doc::BlendMode::PassThrough } else { photocraft_doc::BlendMode::Normal };
+        layer.effects.items.is_empty()
+            && layer.blend == default_blend
+            && layer.opacity == 1.0
+            && layer.fill_opacity == 1.0
+            && layer.excluded_channels == 0
+            && layer.advanced == Default::default()
+            && layer.blend_if.is_default()
+    })
+}
+
 /// Window › Styles: a click applies the style to the selected layers (Shift adds its effects), a drop on the canvas
 /// applies it to the active layer.
 pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -872,18 +889,7 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let library = StyleLibrary::held(app);
     let source = panel_source(PanelInputs::new(&app.ui.presets_ui, STYLES, folders, library).top(outside.clone()), style_thumb);
     let zone = canvas_zone(app);
-    let layer = app.session.active().and_then(|st| st.doc.layer(st.active_layer?));
-    let disable_new = layer.is_none_or(|layer| {
-        // Hidden effects and non-default blending options can still be saved as a style.
-        let default_blend = if layer.is_group() { photocraft_doc::BlendMode::PassThrough } else { photocraft_doc::BlendMode::Normal };
-        layer.effects.items.is_empty()
-            && layer.blend == default_blend
-            && layer.opacity == 1.0
-            && layer.fill_opacity == 1.0
-            && layer.excluded_channels == 0
-            && layer.advanced == Default::default()
-            && layer.blend_if.is_default()
-    });
+    let disable_new = styles_new_disabled(app);
     let look = Look { room_height: Some(STYLES_HEIGHT), disable_new, ..Look::default() };
     let (mut events, keys) = show(&mut app.ui.presets_ui, zone, ui, STYLES, &source, look);
     events.retain(|event| !drops_outside(event, &keys, &outside));
