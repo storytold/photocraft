@@ -481,7 +481,7 @@ impl ActionRunner for ShellRunner<'_> {
     fn is_noop(&self, step: &ActionStep) -> bool {
         // A skip that drops a floating selection needs the session: `run_step` does it.
         actions_cmds::noop_step(&self.app.session, &step.command, &step.params)
-            && !actions_cmds::skipping_changes_the_document(&self.app.session, &step.command)
+            && !actions_cmds::skipping_changes_the_document(&self.app.session, &step.command, &step.params)
     }
 
     fn run_step(&mut self, action: &Action, i: usize, step: &ActionStep, show_dialog: bool, budget: &mut PlaybackBudget) -> StepOutcome {
@@ -489,7 +489,7 @@ impl ActionRunner for ShellRunner<'_> {
         let p = self.resolved.take().unwrap_or_else(|| step.params.clone());
         let interactive = self.interactive;
         if actions_cmds::noop_step(&self.app.session, id, &step.params) {
-            return match actions_cmds::skip_noop_step(&mut self.app.session, id) {
+            return match actions_cmds::skip_noop_step(&mut self.app.session, id, &step.params) {
                 Ok(()) => StepOutcome::Done(Value::Null),
                 Err(error) => StepOutcome::Failed(error.to_string()),
             };

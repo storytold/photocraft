@@ -669,13 +669,22 @@ pub fn noop_step(s: &Session, id: &str, params: &Value) -> bool {
 }
 
 /// Skipping a [`noop_step`]: a Stack Mode ▸ None step still drops a floating selection first, as running it did
-/// before #18291 greyed it (`float_cmds::before_command` runs before every command but the floating ones).
-pub fn skip_noop_step(s: &mut Session, id: &str) -> Result<()> {
-    if skipping_changes_the_document(s, id) {
+/// before #18291 greyed it (`float_cmds::before_command` runs before every command but the floating ones), and on a
+/// linked smart object it still re-renders the object from its file, with the History state the step added.
+pub fn skip_noop_step(s: &mut Session, id: &str, params: &Value) -> Result<()> {
+    if id != STACK_MODE_NONE {
+        return Ok(());
+    }
+    if crate::float_cmds::drops_for(s, id) {
         crate::float_cmds::before_command(s, id)?;
+    }
+    if crate::layer_menu_cmds::skipped_none_rereads_source(s, params) {
+        crate::layer_menu_cmds::run_skipped_none(s, params)?;
     }
     Ok(())
 }
+
+const STACK_MODE_NONE: &str = "layer.smartObjects.stackMode.none";
 
 /// A step of a player that runs its steps through `Session::execute` (Batch, a droplet opened in the app): when it is
 /// a [`noop_step`], the session's authorization gate judges it first, as `execute` would for a step that runs, and
@@ -688,14 +697,14 @@ pub fn skip_authorized_noop_step(s: &mut Session, id: &str, params: &Value) -> R
     if let Some(gate) = s.authorize {
         gate(id, params)?;
     }
-    skip_noop_step(s, id)?;
+    skip_noop_step(s, id, params)?;
     Ok(true)
 }
 
 /// Whether [`skip_noop_step`] has something to do for `id`: a player that can only skip a step without touching the
 /// session runs it through `skip_noop_step` instead.
-pub fn skipping_changes_the_document(s: &Session, id: &str) -> bool {
-    id == "layer.smartObjects.stackMode.none" && crate::float_cmds::drops_for(s, id)
+pub fn skipping_changes_the_document(s: &Session, id: &str, params: &Value) -> bool {
+    id == STACK_MODE_NONE && (crate::float_cmds::drops_for(s, id) || crate::layer_menu_cmds::skipped_none_rereads_source(s, params))
 }
 
 pub const SAVE_CONTENTS: &str = "layer.smartObjects.saveContents";
@@ -721,7 +730,7 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             break;
         }
         if noop_step(s, id, params) {
-            if let Err(e) = skip_noop_step(s, id) {
+            if let Err(e) = skip_noop_step(s, id, params) {
                 failed = Some(json!({"step": i, "id": id, "error": e.to_string()}));
                 break;
             }

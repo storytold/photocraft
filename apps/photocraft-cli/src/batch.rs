@@ -146,7 +146,8 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
                     continue;
                 }
                 if photocraft_engine::actions_cmds::noop_step(&h.session, id, p) {
-                    photocraft_engine::actions_cmds::skip_noop_step(&mut h.session, id).map_err(|e| CliError::Command { id: id.clone(), source: e.into() })?;
+                    photocraft_engine::actions_cmds::skip_noop_step(&mut h.session, id, p)
+                        .map_err(|e| CliError::Command { id: id.clone(), source: e.into() })?;
                     continue;
                 }
                 let r = h.command_run(id, p.clone()).map_err(|source| CliError::Command { id: id.clone(), source })?;

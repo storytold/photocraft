@@ -202,3 +202,37 @@ fn a_batch_none_step_the_gate_refuses_is_not_skipped() {
     assert!(!s.active().unwrap().doc.walk().iter().any(|(_, _, l)| l.name == "After"), "the step after it did not run: {r}");
     assert_eq!(stack_mode_of(&s, id), None);
 }
+
+/// A skipped None step on a linked smart object still re-renders it from its file, as running the step did before it was
+/// greyed: the object picks up what changed on disk, with the step's History state.
+#[test]
+fn a_skipped_none_step_rereads_a_linked_smart_objects_file() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    fn write_picture(path: &str, color: &str) {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "background": color})).unwrap();
+        crate::file_cmds::save_doc(&s.active().unwrap().doc, path, None).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("linked.png").to_string_lossy().into_owned();
+    write_picture(&path, "#ff0000");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let id = LayerId(s.execute("file.placeLinked", json!({"path": path})).unwrap()["layer"].as_u64().unwrap());
+    assert_eq!(stack_mode_of(&s, id), None);
+    let before = match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Smart(sm) => sm.cache.as_ref().unwrap().rgba(4, 4),
+        other => panic!("expected smart object, got {}", other.kind_name()),
+    };
+    write_picture(&path, "#0000ff");
+    s.actions_mut().list.push(Action::new("None", vec![ActionStep::new(NONE, json!({"layer": id.0}))])).unwrap();
+    let played = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(played["ran"], 1, "{played}");
+    let after = match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Smart(sm) => sm.cache.as_ref().unwrap().rgba(4, 4),
+        other => panic!("expected smart object, got {}", other.kind_name()),
+    };
+    assert!(before[0] > 0.9 && after[2] > 0.9 && after[0] < 0.1, "the object shows the changed file: {before:?} -> {after:?}");
+    assert_eq!(stack_mode_of(&s, id), None);
+}

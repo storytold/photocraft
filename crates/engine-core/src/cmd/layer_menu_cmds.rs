@@ -437,6 +437,22 @@ fn stack_mode(s: &mut Session, p: &Value, cmd: &str, mode: Option<StackMode>) ->
     Ok(json!({"stackMode": mode.map(StackMode::id)}))
 }
 
+/// Whether a Stack Mode ▸ None step skipped by playback (the targeted smart object has no stack mode) still has to
+/// re-render its object: a linked source is read from its file again, as running the step did before #18291 greyed it.
+pub(crate) fn skipped_none_rereads_source(s: &Session, p: &Value) -> bool {
+    let Some(st) = s.active() else { return false };
+    layer_param(s, p)
+        .ok()
+        .and_then(|id| st.doc.layer(id))
+        .is_some_and(|l| matches!(&l.content, LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Linked { .. })))
+}
+
+/// The re-render of a skipped Stack Mode ▸ None step on a linked smart object: the command's own body, which the
+/// greyed menu rule would refuse.
+pub(crate) fn run_skipped_none(s: &mut Session, p: &Value) -> Result<()> {
+    stack_mode(s, p, "layer.smartObjects.stackMode.none", None).map(|_| ())
+}
+
 /// Stack Mode ▸ None needs a smart object that currently has a stack mode (#18291).
 fn has_stack_mode(s: &Session) -> Enabled {
     has_smart(s)?;
