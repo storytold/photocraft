@@ -1514,6 +1514,12 @@ fn proxy_previews_scale_only_lengths() {
     assert_eq!(preview_factor("filter.pixelate.mosaic", &json!({"cellSize": "x"}), 4), 4);
     let (k, diff) = error("filter.pixelate.mosaic", json!({"cellSize": 10.0}));
     assert!(k == 2 && diff < 0.01, "Mosaic: {diff}");
+    // Offset's shifts divide evenly too, up and left as well (#34682).
+    for (horizontal, vertical, k, expected) in [(5, 0, 2, 1), (40, -24, 4, 4), (-6, 4, 4, 2), (0, 0, 4, 4)] {
+        assert_eq!(preview_factor("filter.other.offset", &json!({"horizontal": horizontal, "vertical": vertical}), k), expected, "{horizontal}, {vertical}");
+    }
+    let (_, diff) = error("filter.other.offset", json!({"horizontal": 10, "vertical": -5, "undefinedAreas": "wrap"}));
+    assert!(diff < 0.01, "Offset by an odd distance: {diff}");
     // Roundness at a fractional radius: at 6.5 px, k = 3 reaches floor(2.17) = 2 proxy px along an
     // axis (6 px), where k = 4 reached floor(1.63) = 1 (4 px), so the chosen factor previews closer
     // to what OK applies than k = 4 did (#10474).

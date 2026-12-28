@@ -387,6 +387,13 @@ fn planned_factor(command: &str, params: &Value, k: u32, exact_cells: bool) -> u
         let exact = if r.fract().abs() == 0.5 { 1 } else { (1..=k).rev().find(|d| radius.is_multiple_of(*d) && radius / d >= 4).unwrap_or(1) };
         return if exact > 1 || exact_cells { exact } else { k };
     }
+    // Offset shifts by whole pixels: 5 px at k = 2 became 3 proxy px = 6 px. Take the largest factor that divides both
+    // shifts evenly, as for Mosaic's cells (#34682).
+    if command == "filter.other.offset" {
+        let shift = |key: &str| params.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()).map_or(0, |v| v.round().abs() as u32);
+        let (horizontal, vertical) = (shift("horizontal"), shift("vertical"));
+        return (1..=k).rev().find(|d| horizontal.is_multiple_of(*d) && vertical.is_multiple_of(*d)).unwrap_or(1);
+    }
     // Mosaic and Crystallize (#27718) round their cells to whole pixels: 10 px cells at k = 4 became
     // 3 proxy px = 12 px. Divide the cell size evenly instead.
     // Crystallize runs a stored size out of 3 to 300 as the closest one: divide that size, not the stored one.
