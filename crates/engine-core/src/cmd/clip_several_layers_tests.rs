@@ -129,3 +129,15 @@ fn a_named_layer_or_a_single_selected_layer_is_unchanged() {
     run(&mut s, "layer.createClippingMask", json!({"layer": b.0}));
     assert_eq!(clipped(&s), ["B"], "an explicit layer clips just that layer");
 }
+
+#[test]
+fn a_filter_layer_as_the_lowest_stays_the_base_as_before() {
+    // A filter layer can't be clipped (#11408): the layers above it still clip to it, as before #30559.
+    let mut s = stack(&["Base"], false);
+    let filter = LayerId(run(&mut s, "layer.newFilterLayer.blur.gaussianBlur", json!({"radius": 2.0}))["layer"].as_u64().unwrap());
+    run(&mut s, "layer.new.layer", json!({"name": "R"}));
+    let r = id(&s, "R");
+    crate::layer_multi_cmds::set_selection(&mut s, vec![filter, r], Some(r), None).unwrap();
+    create(&mut s);
+    assert_eq!(clipped(&s), ["R"]);
+}

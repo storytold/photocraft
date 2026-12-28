@@ -170,11 +170,13 @@ pub fn clipping_mask_targets(doc: &Document, selected: &[LayerId]) -> Vec<LayerI
 }
 
 /// Whether `selected` are adjacent siblings from `lowest` up, with a layer below `lowest` in its
-/// group, and `lowest` is not the Background.
+/// group, and `lowest` is not the Background. A filter layer can't be clipped
+/// ([`refuse_clipping_filter_layers`]), so as the lowest one it stays the base, as before.
 fn adjacent_above_a_layer(doc: &Document, lowest: LayerId, selected: &[LayerId]) -> bool {
     let Some(path) = doc.path_of(lowest) else { return false };
     let Some((&first, parent)) = path.split_last() else { return false };
-    if first == 0 || doc.is_background(lowest) {
+    let filter = doc.layer(lowest).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Filter(_)));
+    if first == 0 || filter || doc.is_background(lowest) {
         return false;
     }
     selected
