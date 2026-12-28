@@ -72,6 +72,19 @@ fn with_a_document_each_item_needs_something_to_show() {
     assert!(!on(&app, "artboardGuides"), "a canvas guide is no artboard guide");
 }
 
+/// #26787: only a guide inside a board is an artboard guide; one on the board's edge or beside it is not.
+#[test]
+fn artboard_guides_is_enabled_only_with_a_guide_on_an_artboard() {
+    let mut app = with_document();
+    app.run("layer.new.artboard", json!({"rect": [50, 50, 100, 50]})).unwrap();
+    for (position, enabled) in [(20, false), (50, false), (80, true)] {
+        app.run("view.newGuide", json!({"orientation": "vertical", "position": position})).unwrap();
+        assert_eq!(on(&app, "artboardGuides"), enabled, "with a guide at {position}");
+    }
+    app.run("view.clearSelectedArtboardGuides", json!({})).unwrap();
+    assert!(!on(&app, "artboardGuides") && on(&app, "canvasGuides"), "only canvas guides are left");
+}
+
 #[test]
 fn target_path_needs_a_targeted_path_not_just_one() {
     let mut app = with_document();
@@ -230,6 +243,22 @@ fn all_is_enabled_again_after_artboard_names_is_unchecked() {
         assert!(!all_refused(&mut app, method), "{method} runs All");
         assert!(!app.session.prefs().artboard_names_hidden, "{method} shows the names again");
     }
+}
+
+#[test]
+fn none_is_enabled_again_when_preview_shows_only_tile_bounds() {
+    let mut app = with_document();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "view.show.none", json!({})).unwrap();
+    assert!(!row_enabled(&mut app, "none"));
+
+    crate::menus::invoke(&mut app, &ctx, "view.patternPreview", json!({})).unwrap();
+    assert_eq!(checked(&app, crate::view_cmds::TILE_BOUNDS), Some(true));
+    assert!(row_enabled(&mut app, "none"));
+
+    control(&mut app, "ui.menu.invoke", json!({"id": "view.show.none"}));
+    assert_eq!(checked(&app, crate::view_cmds::TILE_BOUNDS), Some(false));
+    assert!(!row_enabled(&mut app, "none"));
 }
 
 #[test]

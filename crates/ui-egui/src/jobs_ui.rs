@@ -129,6 +129,9 @@ pub const SAVE_JOB: &str = "file.save";
 #[derive(Debug, Default)]
 pub struct SaveState {
     finished: AtomicBool,
+    /// The version of the file right after it was written.
+    #[cfg(not(target_arch = "wasm32"))]
+    version: std::sync::OnceLock<craft::platform::watch::FileStamp>,
 }
 
 impl SaveState {
@@ -202,8 +205,9 @@ pub struct SaveJob {
     /// Started with Save in Background off: the app waits for it under the blocking progress overlay
     /// (see [`foreground_save`]).
     pub foreground: bool,
-    /// A Close requested while this save was running. Only a successful write resumes it.
-    close_when_saved: bool,
+    /// A Close requested while this save was running, with the active document and tool it found. Only a successful
+    /// write resumes it.
+    close_when_saved: Option<crate::discard_ui::CloseOrigin>,
 }
 
 /// The shell's job bookkeeping.
@@ -211,7 +215,7 @@ pub struct SaveJob {
 pub struct JobsUi {
     /// Background opens, in tab order.
     pub opens: Vec<OpenTab>,
-    /// Source bytes of a pathless raw background open, kept until its job ends (#12415).
+    /// Supplied RAW buffers kept until their background open jobs finish (#12415).
     pub(crate) open_bytes: std::collections::HashMap<JobId, Arc<Vec<u8>>>,
     /// Sets of files opened together that still have members opening (see [`OpenOrder`]).
     pub(crate) batches: Vec<OpenBatch>,
@@ -235,9 +239,24 @@ pub struct JobsUi {
     pub place: Option<PlaceJob>,
     /// Content-Aware Fill settings waiting for their background fill: remembered when it is applied (#14254).
     pub(crate) caf_settings: Vec<(JobId, Value)>,
+    /// The Preview box of a confirmed Diffuse dialog waiting for its background run: stored when the run is applied (#29475).
+    /// Each carries the number of its confirmation (see `diffuse_confirmed`).
+    pub(crate) diffuse_previews: Vec<(JobId, bool, u64)>,
+    /// How many Diffuse dialogs were confirmed, which numbers each confirmation in the order of the OKs.
+    pub(crate) diffuse_confirmed: u64,
+    /// The number of the confirmation whose box is stored: an earlier one that ends later does not replace it.
+    pub(crate) diffuse_stored: u64,
+    /// Ticked "Don't show again" boxes waiting for their background command: the preference is kept when the job is
+    /// done, and forgotten when it fails or is cancelled.
+    pub(crate) skip_when_done: Vec<(JobId, &'static str)>,
+    /// The background copies picked in the app: an empty selected area opens an alert when they end (#29664).
+    pub(crate) alerting_copies: Vec<JobId>,
     /// The Data Sets as Files runs waiting for their background exports (#13768), one per job: each asks about a
     /// missing image when its own job ends.
     pub(crate) data_sets: Vec<(JobId, crate::view_cmds::dialogs::DataSetsRun)>,
+    /// Channel loads started in the Channels panel: they warn when nothing ends up more than half selected (#29168),
+    /// if their document is still the one shown.
+    pub(crate) panel_channel_loads: Vec<JobId>,
     /// Interactive Batch output folders awaiting the jobs that were given those destinations.
     pub(crate) batch_folder_jobs: Vec<(JobId, craft::ui::patterns::form_dialogs::FieldValue)>,
     /// Opened Files can pause for an error decision without creating a worker job.
@@ -325,6 +344,9 @@ pub fn run(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, St
 }
 
 pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> photocraft_engine::Result<Value> {
+    if app.session.job_conflict_reason(id).is_some() {
+        settle_healing(app);
+    }
     // Only the person's desktop Batch may park on a failed input and wait for the question:
     // this frame loop answers it. The run's origin disarms it: `engine.execute` and action
     // playback set `programmatic_playback`, a control-channel menu click `control_invoked`,
@@ -454,10 +476,10 @@ pub fn start_open(
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
     app.sync_document_snap();
     app.sync_document_show();
-    // A pathless open (drop, paste) of a raw has nothing to read again: keep its bytes until the job
-    // ends so Camera Raw can re-develop it (#12415). Any other file holds no second copy.
-    let kept = match (&source, &path) {
-        (OpenSource::Bytes(b), None) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
+    // Keep the admitted RAW bytes even if the preset changes while the job runs.
+    // A supplied path may already name a different photo when the job finishes.
+    let kept = match &source {
+        OpenSource::Bytes(b) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
         _ => None,
     };
     match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
@@ -690,9 +712,7 @@ fn start_save_typed(
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
     // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
-    if let Some(index) = app.session.active_index() {
-        app.session.own_mask_overlay(index);
-    }
+    app.own_mask_overlay();
     let st = app.session.active().ok_or_else(|| EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() })?;
     let (snapshot, doc, revision, previous) = (Arc::clone(&st.doc), st.doc.id, st.revision, st.saved_revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
@@ -700,15 +720,23 @@ fn start_save_typed(
     let result_path = path.clone();
     let state = Arc::new(SaveState::default());
     let worker = Arc::clone(&state);
+    #[cfg(not(target_arch = "wasm32"))]
+    let file = location.clone().unwrap_or_else(|| path.clone());
     let started = app.session.start_job(
         SAVE_JOB,
         json!({"path": path}),
         &label,
         true,
         move |ctx| {
-            let _done = WorkerDone(worker);
+            let done = WorkerDone(worker);
             let ctl = SaveCtl { job: ctx.clone() };
-            save(&snapshot, &target, &settings, &ctl).map_err(|e| if ctl.check().is_err() { EngineError::Cancelled } else { e })
+            let written = save(&snapshot, &target, &settings, &ctl).map_err(|e| if ctl.check().is_err() { EngineError::Cancelled } else { e })?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(version) = crate::doc_watch::version_at(&file) {
+                let _ = done.0.version.set(version);
+            }
+            drop(done);
+            Ok(written)
         },
         move |_, warnings: Vec<String>| Ok(json!({"path": result_path, "warnings": warnings})),
     );
@@ -738,7 +766,7 @@ fn start_save_typed(
                 state,
                 ended: false,
                 foreground,
-                close_when_saved: false,
+                close_when_saved: None,
             });
             // Control and MCP requests wait on it, as for other jobs.
             app.jobs.last_started = Some(job);
@@ -754,10 +782,11 @@ fn warnings_of(v: &Value) -> Vec<String> {
     v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
 
-/// Hold a tab's Close until its in-flight save succeeds.
-pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId) -> bool {
+/// Hold a tab's Close until its in-flight save succeeds. `origin` is what the request found; a Close already held keeps
+/// its own.
+pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId, origin: crate::discard_ui::CloseOrigin) -> bool {
     let Some(save) = app.jobs.saves.iter_mut().find(|s| s.doc == doc && !s.ended) else { return false };
-    save.close_when_saved = true;
+    save.close_when_saved.get_or_insert(origin);
     true
 }
 
@@ -766,6 +795,8 @@ pub(crate) fn close_when_saved(app: &mut PhotocraftApp, doc: DocId) -> bool {
 fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, label: &str, outcome: JobOutcome) {
     match outcome {
         JobOutcome::Done(v) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.wrote(save.state.version.get().copied());
             if save.automation {
                 // The control session's write root stores the bytes, as for an inline automation save.
                 app.saved_automation(save.doc, save.revision, &save.path, save.location.as_deref(), &warnings_of(&v), save.copy);
@@ -776,11 +807,13 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
                 let revision = crate::services::saved_revision_after_write(!app.services.write_unconfirmed, save.revision, previous);
                 app.saved(save.doc, revision, &save.path, &warnings_of(&v), save.copy);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            app.doc_watch.wrote(None);
             if !save.copy {
                 crate::discard_ui::saved_document(app, ctx, save.doc);
             }
-            if save.close_when_saved {
-                crate::discard_ui::close_saved_document(app, ctx, save.doc);
+            if let Some(origin) = save.close_when_saved {
+                crate::discard_ui::close_saved_document(app, ctx, save.doc, origin);
             }
         }
         JobOutcome::Failed(err) => {
@@ -807,23 +840,29 @@ fn close_after_saves(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Per frame: apply finished jobs and react to them; keep frames coming while jobs run; Esc
-/// cancels the job in view.
+/// Per frame: apply finished jobs and react to them, the History and Layers panels scrolling to what they changed;
+/// keep frames coming while jobs run; Esc cancels the job in view.
 pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // The active document can have changed since the frame began. Finished
     // opens inherit its Snap state at the point they attach.
     app.sync_document_snap();
     app.sync_document_show();
-    // A background job is journaled as it ends, after `run` returned: remember its values here (#29517).
-    let journal_from = app.session.journal.len();
     let revealed = crate::layer_reveal::mark(app);
     let history = crate::panels::history::mark(app);
+    // A background job is journaled as it ends, after `run` returned: remember its values here (#29517, #27720).
+    let journal_from = app.session.journal.len();
     let layers_before = crate::layer_reveal::marks_all(app);
     let rows_before = crate::panels::history::marks_all(app);
-    let events = app.session.poll_jobs();
-    let any_ended = !events.is_empty();
+    if pressed(ctx) {
+        settle_healing(app);
+    }
+    let ended = app.session.poll_jobs();
+    // A finishing step's script event (Print) may have picked a preset: it applies to the tool active now, before
+    // handling the events changes anything.
+    app.apply_picked_preset_captures();
     crate::filter_dialog::remember_runs(app, journal_from);
-    on_events(app, ctx, events);
+    let any_ended = !ended.is_empty();
+    on_events(app, ctx, ended);
     // Only then: filing a layer reveal also uses up a pending Move tool pick.
     if any_ended {
         crate::layer_reveal::file(app, revealed);
@@ -944,7 +983,77 @@ pub fn try_cancel(app: &mut PhotocraftApp, id: JobId) -> Result<(), CancelRefuse
 
 /// Commands that run as jobs only to keep the window drawing on a large document; they ran on
 /// the UI thread before and stayed silent, so Beep When Done doesn't beep for them.
-const QUIET_JOBS: &[&str] = &["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"];
+const QUIET_JOBS: &[&str] = &[
+    "edit.copy",
+    "edit.copyMerged",
+    "select.loadSelection",
+    "select.loadLuminosity",
+    "image.imageSize",
+    "image.mode.bits8",
+    "image.mode.bits16",
+    "image.mode.bits32",
+    "image.mode.rgb",
+    "image.mode.grayscale",
+    "image.mode.cmyk",
+    "image.mode.lab",
+    "image.mode.indexedColor",
+    "image.rotation.arbitrary",
+    "image.adjustments.matchColor",
+    "image.adjustments.replaceColor",
+    "image.adjustments.shadowsHighlights",
+    "image.adjustments.hdrToning",
+    "image.applyImage",
+    "image.calculations",
+    "layer.layerStyle.createLayer",
+    "paint.healingBrush",
+    "paint.spotHealing",
+];
+
+/// The healing stroke still being computed for the active document. The stroke stays drawn on the
+/// canvas and no window covers it; the next thing the user does waits for it ([`settle_healing`]).
+pub(crate) fn healing_job(app: &PhotocraftApp) -> Option<JobId> {
+    app.session.active_job().filter(|job| is_healing(&job.command)).map(|job| job.id)
+}
+
+fn is_healing(command: &str) -> bool {
+    matches!(command, "paint.healingBrush" | "paint.spotHealing")
+}
+
+/// Waits for the healing stroke still being computed. People heal many spots in quick succession:
+/// a job that refused the next stroke, as other jobs do, would lose it.
+pub(crate) fn settle_healing(app: &mut PhotocraftApp) {
+    if let Some(job) = healing_job(app) {
+        // Its end, also a failure, reaches `on_event` with the next poll.
+        let _ = app.session.wait_job(job);
+    }
+}
+
+/// The healed pixels replace the stroke drawn while they were computed.
+fn healing_ended(app: &mut PhotocraftApp, e: &JobEvent) {
+    if !is_healing(&e.command) {
+        return;
+    }
+    app.trail = None;
+    app.live_stroke = None;
+    if let JobOutcome::Done(result) = &e.outcome
+        && e.command == "paint.healingBrush"
+    {
+        crate::retouch_ui::remember_clone_offset(app, result);
+    }
+}
+
+/// Whether the user pressed something this frame that may act on the document. Escape cancels the job instead.
+fn pressed(ctx: &egui::Context) -> bool {
+    use egui::Event;
+    ctx.input(|i| {
+        i.events.iter().any(|e| match e {
+            Event::PointerButton { pressed, .. } => *pressed,
+            Event::Key { key, pressed, .. } => *pressed && *key != egui::Key::Escape,
+            Event::Copy | Event::Cut | Event::Paste(_) => true,
+            _ => false,
+        })
+    })
+}
 
 /// The same for the commands on every pixel of a layer or the picture: Image › Adjustments, Flatten Image, Merge
 /// Visible and Stamp Visible.
@@ -957,6 +1066,14 @@ fn quiet_layer_or_adjustment(command: &str) -> bool {
 fn stopped_with_report(e: &JobEvent) -> bool {
     matches!(e.command.as_str(), "file.automate.batch" | photocraft_engine::file_cmds::RAW_SAVE_IMAGES)
         && matches!(&e.outcome, JobOutcome::Done(result) if result.get("cancelled").and_then(Value::as_bool) == Some(true))
+}
+
+/// The weak-selection warning of a channel load that ran as a job, started by key or in the Channels panel.
+fn warn_weak_landed_load(app: &mut PhotocraftApp, command: &str, result: &Value, from_panel: bool) {
+    crate::shortcut_dispatch::warn_weak_channel_load(app, command, result);
+    if from_panel {
+        crate::shortcut_dispatch::warn_weak_load(app, result);
+    }
 }
 
 /// Handles the job events of one poll. The session has applied all their results already, so a raw replaced by its
@@ -975,21 +1092,21 @@ pub(crate) fn on_events(app: &mut PhotocraftApp, ctx: &egui::Context, events: Ve
     }
 }
 
-/// Handles one finished job: optional completion beep, waiting control replies, and the
-/// command-specific open, save, transform and recovery paths.
-fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
-    crate::adjust_preview::job_ended(app, e.id);
-    let cancelled_batch = stopped_with_report(&e);
+/// Ends a Batch folder job: the output folder of a completed one goes back into the dialog.
+fn end_batch_folder_job(app: &mut PhotocraftApp, ctx: &egui::Context, e: &JobEvent) {
     if let Some(index) = app.jobs.batch_folder_jobs.iter().position(|(id, _)| *id == e.id) {
         let (_, output) = app.jobs.batch_folder_jobs.remove(index);
-        if let JobOutcome::Done(ref reply) = e.outcome
+        if let JobOutcome::Done(reply) = &e.outcome
             && crate::filter_dialog::batch_output_completed(reply)
         {
             crate::filter_dialog::restore_batch_output(ctx, Some(output));
         }
     }
-    // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
-    // the reference application's cue. Cancelling is the user's own action and stays silent.
+}
+
+/// Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
+/// the reference application's cue. Cancelling is the user's own action and stays silent.
+fn beep_when_done(app: &PhotocraftApp, e: &JobEvent, cancelled_batch: bool) {
     if matches!(e.outcome, JobOutcome::Done(_))
         && !cancelled_batch
         && !QUIET_JOBS.contains(&e.command.as_str())
@@ -1000,6 +1117,31 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     {
         beep();
     }
+}
+
+/// The inline run's warning, which a job's immediate reply doesn't carry (`run_command`).
+fn job_warnings(app: &mut PhotocraftApp, command: &str, result: &Value) {
+    if command == "image.adjustments.gradientMap" {
+        crate::notices::io_result_warnings(app, result, tl!("Gradient Map"));
+    }
+}
+
+/// Handles one finished job: optional completion beep, waiting control replies, and the
+/// command-specific open, save, transform and recovery paths.
+fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
+    crate::adjust_preview::job_ended(app, e.id);
+    let cancelled_batch = stopped_with_report(&e);
+    end_batch_folder_job(app, ctx, &e);
+    let loads = app.jobs.panel_channel_loads.len();
+    app.jobs.panel_channel_loads.retain(|id| *id != e.id);
+    let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;
+    let copies = app.jobs.alerting_copies.len();
+    app.jobs.alerting_copies.retain(|id| *id != e.id);
+    let alerting_copy = app.jobs.alerting_copies.len() < copies;
+    // Taken however the job ended; kept below only when it is done.
+    let skip = app.jobs.skip_when_done.iter().position(|(id, _)| *id == e.id).map(|index| app.jobs.skip_when_done.remove(index).1);
+    let skip = skip.filter(|_| matches!(e.outcome, JobOutcome::Done(_)));
+    beep_when_done(app, &e, cancelled_batch);
     // Control requests waiting on this job; a cancelled batch reports the files it finished.
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1016,12 +1158,21 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         app.reply_job(e.id, &reply);
     }
+    if let JobOutcome::Done(reply) = &e.outcome
+        && e.document == app.session.active().map(|st| st.doc.id)
+    {
+        app.target_added_filter_mask(&e.command, reply);
+    }
+    // A paced action playback waits for the job that applies the Remove strokes, and goes on after it.
+    crate::actions::playback::removal_ended(app, e.id, matches!(e.outcome, JobOutcome::Done(_)));
     // A Free Transform commit's session ends with its job (then reported like any job).
     crate::transform_tool::on_job_event(app, &e);
     // A Vanishing Point commit's session comes back when its job fails or is cancelled.
     crate::vp_ui::on_job_event(app, &e);
     crate::caf_ui::on_job_event(app, &e);
+    crate::filter_dialog::on_diffuse_job_event(app, &e);
     crate::liquify_ui::on_job_event(app, &e);
+    healing_ended(app, &e);
     if ended_elsewhere(app, &e) {
         return;
     }
@@ -1105,18 +1256,24 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         JobOutcome::Done(ref result) if e.command == "select.loadSelection" || crate::shortcut_dispatch::loads_channel_by_key(&e.command) => {
             app.sync_views();
-            // As for an inline selection command (#5597): a new selection shows its outline
-            // even after View > Extras was hidden, if its document is still the one shown.
+            // As for an inline selection command (#5597, #21684): a new selection shows its outline
+            // even while View > Extras is off, if its document is still the one shown.
             // Not while an opening tab's progress is shown instead of the documents.
             let shown = e.document.is_some() && e.document == app.session.active().map(|st| st.doc.id) && app.jobs.focus.is_none();
             if shown && result.get("selected") == Some(&Value::Bool(true)) {
-                app.ui.view.extras = true;
+                app.reveal_selection_edges();
             }
             app.ui.status = e.label;
             app.ui.status_error = false;
-            crate::shortcut_dispatch::warn_weak_channel_load(app, &e.command, result);
+            // The warning names no document, so it is only for the one still shown.
+            if shown {
+                warn_weak_landed_load(app, &e.command, result, panel_channel_load);
+            }
         }
-        JobOutcome::Done(_) if cancelled_batch => {
+        JobOutcome::Done(ref result) if cancelled_batch => {
+            if e.command == "file.automate.batch" {
+                crate::dialogs::batch_result(app, result);
+            }
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
             app.ui.status_error = false;
         }
@@ -1131,17 +1288,15 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             crate::view_cmds::dialogs::photomerge_landed(app, &e.command, result);
             app.ui.status = e.label;
             app.ui.status_error = false;
-            // The inline run's warning, which a job's immediate reply doesn't carry (`run_command`).
-            if e.command == "image.adjustments.gradientMap" {
-                crate::notices::io_result_warnings(app, result, tl!("Gradient Map"));
-            }
+            job_warnings(app, &e.command, result);
+            app.tell_side_results(&e.command, result);
         }
         JobOutcome::Failed(err) => {
             if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") {
                 app.jobs.close_after_saves = false;
             }
             app.sync_views();
-            notices::error(app, format!("{}: {err}", e.label));
+            tell_failure(app, &e.label, &err, alerting_copy);
         }
         JobOutcome::Cancelled => {
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
@@ -1153,6 +1308,25 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     // (#12555). A cancelled or failed removal carries no such result and stays quiet.
     if smart_object_edits {
         crate::retouch_ui::notice_edits_layer(app);
+    }
+    // Last, so a preference that can't be saved says so over the job's own status.
+    if let Some(pref) = skip {
+        crate::dialogs::alerts::remember_skip(app, pref);
+    }
+}
+
+/// Tells that the job `label` failed: a Copy of an empty area that was picked in the app with an alert (#29664), any
+/// other job with a notice.
+fn tell_failure(app: &mut PhotocraftApp, label: &str, err: &str, alerting_copy: bool) {
+    match crate::app::empty_area_refusal(err) {
+        Some(message) if alerting_copy => {
+            app.ui.status = message.clone();
+            app.ui.status_error = true;
+            crate::dialogs::alerts::alert(app, message);
+        }
+        // It names the command itself.
+        Some(message) => notices::error(app, message),
+        None => notices::error(app, format!("{label}: {err}")),
     }
 }
 
@@ -1219,7 +1393,7 @@ fn finish_open_bytes(
     }
     let warnings: Vec<String> =
         v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect()).unwrap_or_default();
-    let held = |doc, read_only, question, policy_applied| crate::open_prompt::Held {
+    let held = |doc, read_only, question, policy_applied, smart_origins| crate::open_prompt::Held {
         doc,
         read_only,
         damage_pending: v.get("damaged").and_then(Value::as_bool).unwrap_or(false),
@@ -1232,11 +1406,16 @@ fn finish_open_bytes(
         question,
         policy_applied,
         smart_object: v.get("smartObject").and_then(Value::as_bool).unwrap_or(false),
+        smart_origins,
     };
     // Held back for the profile prompt (Ask When Opening).
     if let Some(id) = v.get("held").and_then(Value::as_u64) {
         let (doc, read_only) = app.session.take_held_open(id).ok_or("the open job's document is gone")?;
-        crate::open_prompt::arrive(app, held(doc, read_only, v.get("color").filter(|q| !q.is_null()).cloned(), false));
+        // Only Open as Smart Object records origins before its document is admitted, under a fresh id. Another
+        // file can still carry the id of an open document, whose origins stay where they are.
+        let smart = v.get("smartObject").and_then(Value::as_bool).unwrap_or(false);
+        let origins = if smart { app.session.take_smart_origins(doc.id) } else { Vec::new() };
+        crate::open_prompt::arrive(app, held(doc, read_only, v.get("color").filter(|q| !q.is_null()).cloned(), false, origins));
         return Ok(());
     }
     // poll_jobs applies all ready jobs before the shell handles their events. An earlier
@@ -1244,12 +1423,16 @@ fn finish_open_bytes(
     let document = v.get("docId").and_then(Value::as_u64).map(DocId).ok_or("the open job returned no document identity")?;
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the open job's document is missing")?;
     // An earlier file is waiting on its prompt: this document waits after it, in order.
-    if crate::open_prompt::waiting(app)
-        && let Some(st) = app.session.close(index)
-    {
+    if crate::open_prompt::waiting(app) {
+        // Closing the document ends its origins, so they wait with it.
+        let origins = app.session.take_smart_origins(document);
+        let st = app.session.close(index).ok_or("the open job's document is missing")?;
         let read_only = st.source_read_only;
+        let source = st.opening_raw_source.clone();
         let doc = Arc::try_unwrap(st.into_document()).unwrap_or_else(|d| (*d).clone());
-        crate::open_prompt::arrive(app, held(doc, read_only, None, true));
+        let mut waiting = held(doc, read_only, None, true, origins);
+        waiting.bytes = source.or(waiting.bytes);
+        crate::open_prompt::arrive(app, waiting);
         return Ok(());
     }
     if let Some(slot) = tab_slot(app, document, slot, order) {
@@ -1289,6 +1472,8 @@ pub(crate) fn after_open(
         app.opened_from(p);
     }
     app.sync_views();
+    let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
+    let bytes = native_raw.as_ref().or(bytes);
     // Fonts the document's type uses that aren't installed join the import warnings (#4559).
     let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
     let warnings = warnings.as_slice();
@@ -1303,11 +1488,13 @@ pub(crate) fn after_open(
         notices::io_warnings(app, &opened, warnings);
         // A raw that opened without the dialog is developed by its sidecar / Camera Raw Defaults.
         if let Some(index) = app.session.active_index() {
-            crate::camera_raw_ui::opened_without_dialog(app, index, name, path, warnings);
+            crate::camera_raw_ui::opened_without_dialog(app, index, name, path, bytes, warnings);
         }
     }
     // Script events bound to "Open Document".
-    photocraft_engine::automate_cmds::document_opened(&mut app.session);
+    if let Some(document) = app.session.active().map(|st| st.doc.id) {
+        crate::camera_raw_ui::document_ready(app, document);
+    }
     app.sync_views();
     Ok(())
 }
@@ -1343,10 +1530,10 @@ pub fn save_progress(app: &PhotocraftApp, doc: DocId) -> Option<String> {
 
 /// The job the status bar's trailing group shows, and its progress: the job's label, the fraction and a cancel
 /// button, "Saving" for a save. A print's cancel is shown refused: the system print queue owns it. `None` when no job
-/// runs.
+/// runs, and for a healing stroke: a press waits for it ([`settle_healing`]), so a Cancel button could not stop it. Escape does.
 pub(crate) fn status_job(app: &PhotocraftApp) -> Option<(JobId, crate::panels::status_bar::Progress)> {
     let j = job_in_view(app)?;
-    if j.command == "file.automate.batch" {
+    if j.command == "file.automate.batch" || is_healing(&j.command) {
         return None;
     }
     let saving = app.jobs.saves.iter().any(|s| s.job == j.id);
@@ -1441,12 +1628,13 @@ pub fn dialog(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             };
             // A save shows its progress in the tab and the status bar; so does a place, which
             // leaves the view free to zoom and pan while the file is decoded.
-            // PLAN: the screen-mode and status-bar visibility readers panels-w19 gives are not in the tree; the base reads stay.
-            let place = place_uses_status_bar(
-                &j.command,
-                !app.ui.view.hides_chrome() && app.ui.panels.status_bar && job_in_view(app).is_some_and(|shown| shown.id == j.id),
-            );
-            if j.command == "file.automate.batch" || j.elapsed_ms < DIALOG_DELAY_MS || place || app.jobs.saves.iter().any(|s| s.job == j.id) {
+            let place = place_uses_status_bar(&j.command, crate::panels::status_bar::shown(app) && job_in_view(app).is_some_and(|shown| shown.id == j.id));
+            if j.command == "file.automate.batch"
+                || j.elapsed_ms < DIALOG_DELAY_MS
+                || place
+                || is_healing(&j.command)
+                || app.jobs.saves.iter().any(|s| s.job == j.id)
+            {
                 return;
             }
             j
@@ -1665,17 +1853,4 @@ mod tests;
 /// and leaves every tab free, and the modal over the source blocked going back to its tab.
 fn place_uses_status_bar(command: &str, status_bar_visible: bool) -> bool {
     status_bar_visible && matches!(command, "file.placeEmbedded" | "file.placeLinked" | "layer.copyToDocument")
-}
-
-#[cfg(test)]
-mod place_progress_tests {
-    #[test]
-    fn placement_modal_depends_on_command_and_visible_progress() {
-        for command in ["file.placeEmbedded", "file.placeLinked"] {
-            assert!(super::place_uses_status_bar(command, true));
-            assert!(!super::place_uses_status_bar(command, false));
-        }
-        assert!(!super::place_uses_status_bar("filter.blur", true));
-        assert!(super::place_uses_status_bar("layer.copyToDocument", true), "a copy into another tab leaves the tabs free");
-    }
 }

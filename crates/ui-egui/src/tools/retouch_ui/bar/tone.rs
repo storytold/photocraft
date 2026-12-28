@@ -21,21 +21,16 @@ use crate::PhotocraftApp;
 use crate::option_cells::number;
 use crate::state::Tool;
 
-/// The Blur, Sharpen and Smudge tools' Painting Modes in the reference application's order
-/// (#12642, #12943, #12959), a separator between its groups.
+/// The Blur, Sharpen and Smudge tools' Mode list, a separator before Darken and before Hue.
 fn painting_modes() -> Vec<Entry<BlendMode>> {
-    let mode = |m: BlendMode| Entry::new(m, m.label());
-    vec![
-        mode(BlendMode::Normal),
-        Entry::separator(),
-        mode(BlendMode::Darken),
-        mode(BlendMode::Lighten),
-        Entry::separator(),
-        mode(BlendMode::Hue),
-        mode(BlendMode::Saturation),
-        mode(BlendMode::Color),
-        mode(BlendMode::Luminosity),
-    ]
+    let mut entries = Vec::new();
+    for m in crate::blend_keys::FOCUS_MODES {
+        if matches!(m, BlendMode::Darken | BlendMode::Hue) {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::new(m, m.label()));
+    }
+    entries
 }
 
 /// The options of Dodge and Burn.
@@ -130,11 +125,7 @@ fn truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, invalid_alert: bo
 pub(super) fn edit_truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, value: &mut f32, invalid_alert: bool) -> (Option<String>, Option<RangeAlert>) {
     let mut angle = TruncatedAngle(*value);
     let shown = Field::new(tl!("Angle"))
-        .side(if app.ui.tool == Tool::ColorReplacement {
-            SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside)
-        } else {
-            SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside)
-        })
+        .side(SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside))
         .sizing(Sizing::Content)
         .show(ui, |ui, _| {
             NumberField::named(tl!("Angle"), Bind::bound(&mut angle))
@@ -213,8 +204,13 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     if tool == Tool::Smudge {
         choose(ui, tl!("Mode"), bind_tracked!(app.ui.tool_options => smudge_mode), &painting_modes(), true, Some(tl!("Painting Mode")));
     }
-    // The cell writes only on a commit, so a shared fraction is not rounded (#12650).
-    let strength = number(tl!("Strength"), bind_tracked!(app.ui.tool_options => strength), 1.0..=100.0).whole().unit("%").show(ui).out_of_range;
+    // Each tool's own (#33405). The cell writes only on a commit, so a stored fraction is not rounded (#12650).
+    let strength = match tool {
+        Tool::Sharpen => bind_tracked!(app.ui.tool_options => sharpen_strength),
+        Tool::Smudge => bind_tracked!(app.ui.tool_options => smudge_strength),
+        _ => bind_tracked!(app.ui.tool_options => strength),
+    };
+    let strength = number(tl!("Strength"), strength, 1.0..=100.0).whole().unit("%").show(ui).out_of_range;
     let angle = match tool {
         Tool::Blur => {
             let _ = app.framework.dialogs.take::<BlurAngleAlert>();

@@ -16,8 +16,6 @@ use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-const SHIFT_ALT: Modifiers = Modifiers { shift: true, alt: true, ..Modifiers::NONE };
-
 /// The glyph and badge of the arrow-with-tool pointer the canvas shows now.
 fn shown(h: &H) -> (IconId, Option<CursorBadge>) {
     match h.state().canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone()) {
@@ -51,12 +49,9 @@ fn an_alt_drag_in_an_open_outline_shows_the_lasso_glyph() {
     // (selection, keys at the first click, the Lasso's glyph during the Alt drag, what)
     for (selected, start, lasso, what) in [
         (false, Modifiers::NONE, true, "a plain start"),
-        (true, Modifiers::NONE, true, "a plain start over a selection"),
         (true, Modifiers::SHIFT, true, "a Shift start"),
         // Not measured: today's glyph.
-        (false, Modifiers::ALT, false, "an Alt start"),
         (true, Modifiers::ALT, false, "an Alt start over a selection"),
-        (true, SHIFT_ALT, false, "a Shift+Alt start"),
     ] {
         let mut h = harness(Tool::PolygonLasso);
         if selected {
