@@ -756,11 +756,21 @@ pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
 /// The values Color Halftone keeps between runs: Max. Radius and the four screen angles.
 const HALFTONE_VALUES: [&str; 5] = ["maxRadius", "channel1", "channel2", "channel3", "channel4"];
 
-/// `params` of a Color Halftone call with the values it leaves out taken from the session's last Color Halftone run in
-/// `journal`, as the reference application's scripted run takes them; before any run they keep their defaults (radius
+/// What Color Halftone uses for a value nobody gave and no earlier run left: radius 8, angles 108, 162, 90 and 45
+/// (the defaults the filter is built with in `filters_ext`).
+const HALFTONE_DEFAULTS: [f64; 5] = [8.0, 108.0, 162.0, 90.0, 45.0];
+
+/// The values of the session's last successful Color Halftone run, whether a scripted call, a step of a played action
+/// or a droplet made it; none before the first run. The session keeps them here, not in the journal, which a played
+/// action's step leaves out (`actions.play` stands for the steps it ran).
+#[derive(Default)]
+pub(crate) struct LastHalftoneValues(Option<serde_json::Map<String, Value>>);
+
+/// `params` of a Color Halftone call with the values it leaves out taken from the session's last Color Halftone run
+/// (`last`), as the reference application's scripted run takes them; before any run they keep their defaults (radius
 /// 8, angles 108, 162, 90 and 45). A filter run in between doesn't change them (#27341).
-pub(crate) fn supply_last_halftone_values(journal: &[(String, Value)], params: &mut Value) {
-    let Some(last) = journal.iter().rev().find(|(id, _)| id == COLOR_HALFTONE).map(|(_, p)| p) else { return };
+pub(crate) fn supply_last_halftone_values(last: &LastHalftoneValues, params: &mut Value) {
+    let Some(last) = &last.0 else { return };
     if params.is_null() {
         *params = json!({});
     }
@@ -772,6 +782,32 @@ pub(crate) fn supply_last_halftone_values(journal: &[(String, Value)], params: &
             object.insert(key.to_owned(), value.clone());
         }
     }
+}
+
+/// `params` of a saved Color Halftone step with the values it leaves out set to the defaults, which is what such a step
+/// plays with whatever the session ran last (an older step, or one a Record Again keeps as it was given).
+pub(crate) fn supply_halftone_defaults(params: &mut Value) {
+    if params.is_null() {
+        *params = json!({});
+    }
+    let Some(object) = params.as_object_mut() else { return };
+    for (key, default) in HALFTONE_VALUES.into_iter().zip(HALFTONE_DEFAULTS) {
+        if !object.contains_key(key) {
+            object.insert(key.to_owned(), json!(default));
+        }
+    }
+}
+
+/// Keep the values a Color Halftone run used as the session's last ones: `params` as the run had them, a value it
+/// left out (a played step's) as the default it used. A value that isn't a number is read as the filter reads it,
+/// as the default.
+pub(crate) fn remember_halftone_values(s: &mut Session, params: &Value) {
+    let mut used = serde_json::Map::new();
+    for (key, default) in HALFTONE_VALUES.into_iter().zip(HALFTONE_DEFAULTS) {
+        let value = params.get(key).filter(|v| v.is_number()).cloned().unwrap_or_else(|| json!(default));
+        used.insert(key.to_owned(), value);
+    }
+    s.slot_or_default_mut::<LastHalftoneValues>().0 = Some(used);
 }
 
 /// The most recent filter command in the session journal, retargeted at the active layer: dialogs

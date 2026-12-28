@@ -152,6 +152,11 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         // new steps already store the source used at dispatch.
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
     }
+    if id == crate::filters::COLOR_HALFTONE {
+        // A step that leaves values out plays with the defaults, not with the session's last run; make them explicit so
+        // Record Again runs the step as its playback will (#27341).
+        crate::filters::supply_halftone_defaults(&mut p);
+    }
     if id == "type.create" && (p.get("xPercent").is_some() || p.get("yPercent").is_some()) {
         if p.get("box").is_some() || p.get("x").is_some() || p.get("y").is_some() {
             return Err(bad(id, "recorded type position cannot mix percentages with pixel coordinates or a box"));

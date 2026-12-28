@@ -115,6 +115,38 @@ fn a_played_action_step_keeps_the_defaults() {
     assert_eq!(pixels(&s), expected, "the same pixels as the defaults");
 }
 
+/// A Color Halftone run inside a played action is the session's last run, though the journal keeps only the
+/// `actions.play` entry: a scripted call after it repeats its radius.
+#[test]
+fn a_run_inside_a_played_action_becomes_the_last_run() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let mut s = doc();
+    s.actions_mut().list.push(Action::new("Radius 20", vec![ActionStep::new(COMMAND, json!({"maxRadius": 20, "channel1": 33}))])).unwrap();
+    s.execute("actions.play", json!({"action": "Radius 20"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let reply = s.execute(COMMAND, json!({})).unwrap();
+    assert_eq!(used(&reply), json!([20.0, 33.0, 162.0, 90.0, 45.0]), "{reply}");
+}
+
+/// Record Again runs a step that leaves values out as playback will: with the defaults, not with the session's last
+/// run, so the document and the saved step agree.
+#[test]
+fn record_again_runs_the_step_as_it_will_play() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let mut s = doc();
+    s.execute(COMMAND, json!({"maxRadius": 12, "channel1": 50})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.actions_mut().list.push(Action::new("Again", vec![ActionStep::new(COMMAND, json!({"maxRadius": 6}))])).unwrap();
+    s.execute("actions.recordAgain", json!({"action": "Again", "step": 0, "params": {"maxRadius": 9}})).unwrap();
+    let recorded = pixels(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Again"})).unwrap();
+    assert!(played.get("failed").is_none_or(Value::is_null), "{played}");
+    assert_eq!(pixels(&s), recorded, "the saved step plays as the run Record Again made");
+}
+
 /// autocraft-bot on #27741: a droplet with Destination None plays its saved Color Halftone step in the live session,
 /// and that step, like a played one, keeps the defaults for the values it leaves out.
 #[test]
