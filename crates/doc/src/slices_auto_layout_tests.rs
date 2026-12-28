@@ -23,9 +23,9 @@ fn only_the_width_of_the_user_slice_is_left_below_it() {
             (None, Rect::new(11, 23, 26, 49)),
         ]
     );
-    // Layer slices keep their full-width bottom band.
+    // Layer slices get the same layout (#30834).
     doc.slices.list[0].origin = SliceOrigin::Layer;
-    assert_eq!(resolve(&doc).last().unwrap().rect, Rect::new(0, 23, 67, 49));
+    assert_eq!(resolve(&doc).last().unwrap().rect, Rect::new(11, 23, 26, 49));
 }
 
 #[test]

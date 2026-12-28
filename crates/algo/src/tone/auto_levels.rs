@@ -11,6 +11,8 @@ pub enum Kind {
     Tone,
     Contrast,
     Color,
+    /// Find Dark & Light Colors (#28043): see [`dark_light`].
+    DarkLight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,16 +37,15 @@ impl std::error::Error for Error {}
 
 /// Sample native display bins on a bounded grid, skipping transparent pixels and checking cancellation per
 /// row/block.
-fn histograms(surface: &Surface, area: Rect, ctl: &Interrupt<'_>) -> Result<[[u64; 256]; 3], Error> {
+fn each_sample(surface: &Surface, area: Rect, ctl: &Interrupt<'_>, mut visit: impl FnMut([u8; 3])) -> Result<(), Error> {
     ctl.check().map_err(|_| Error::Cancelled)?;
     let width = usize::try_from(i64::from(area.x1) - i64::from(area.x0)).map_err(|_| Error::InvalidGeometry)?;
     let height = usize::try_from(i64::from(area.y1) - i64::from(area.y0)).map_err(|_| Error::InvalidGeometry)?;
     if [area.x0, area.y0].iter().any(|n| n.checked_sub(TILE_SIZE).is_none()) || [area.x1, area.y1].iter().any(|n| n.checked_add(TILE_SIZE).is_none()) {
         return Err(Error::InvalidGeometry);
     }
-    let mut histograms = [[0; 256]; 3];
     if width == 0 || height == 0 {
-        return Ok(histograms);
+        return Ok(());
     }
     let pixels = (width as u64).checked_mul(height as u64).ok_or(Error::WorkspaceLimit)?;
     let step = usize::try_from((pixels / 4_000_000).max(1)).map_err(|_| Error::WorkspaceLimit)?.isqrt().max(1);
@@ -62,37 +63,69 @@ fn histograms(surface: &Surface, area: Rect, ctl: &Interrupt<'_>) -> Result<[[u6
             if index.is_multiple_of(4096) {
                 ctl.check().map_err(|_| Error::Cancelled)?;
             }
-            if pixel.get(3) == Some(&0) {
-                continue;
-            }
-            for (channel, &sample) in histograms.iter_mut().zip(pixel) {
-                let count = channel.get_mut(usize::from(sample)).ok_or(Error::InvalidGeometry)?;
-                *count = count.saturating_add(1);
+            let [red, green, blue, alpha] = *pixel;
+            if alpha != 0 {
+                visit([red, green, blue]);
             }
         }
     }
-    ctl.check().map_err(|_| Error::Cancelled)?;
+    ctl.check().map_err(|_| Error::Cancelled)
+}
+
+/// The red, green and blue histograms of [`each_sample`]'s pixels.
+fn histograms(surface: &Surface, area: Rect, ctl: &Interrupt<'_>) -> Result<[[u64; 256]; 3], Error> {
+    let mut histograms = [[0; 256]; 3];
+    each_sample(surface, area, ctl, |pixel| {
+        for (channel, sample) in histograms.iter_mut().zip(pixel) {
+            if let Some(count) = channel.get_mut(usize::from(sample)) {
+                *count += 1;
+            }
+        }
+    })?;
     Ok(histograms)
 }
 
 /// Find the native 0.1-percent histogram endpoints as bins; `None` for an empty or flat range.
 fn clip_bins(histogram: &[u64; 256]) -> Option<(usize, usize)> {
+    clip_bins_at(histogram, [0.001; 2])
+}
+
+/// The histogram endpoints as bins with the shares `clip` (0..=1 of the samples, at the dark and at the light end)
+/// left out; `None` for an empty or flat range.
+fn clip_bins_at(histogram: &[u64; 256], clip: [f64; 2]) -> Option<(usize, usize)> {
     let total: u64 = histogram.iter().sum();
     if total == 0 {
         return None;
     }
-    let limit = (total as f64 * 0.001) as u64;
+    let limit = clip.map(|share| (total as f64 * share.clamp(0., 1.)) as u64);
     let (mut accumulated, mut low) = (0u64, 0usize);
-    while low < 255 && accumulated + histogram.get(low).copied().unwrap_or(0) <= limit {
+    while low < 255 && accumulated + histogram.get(low).copied().unwrap_or(0) <= limit[0] {
         accumulated += histogram.get(low).copied().unwrap_or(0);
         low += 1;
     }
     let (mut accumulated, mut high) = (0u64, 255usize);
-    while high > 0 && accumulated + histogram.get(high).copied().unwrap_or(0) <= limit {
+    while high > 0 && accumulated + histogram.get(high).copied().unwrap_or(0) <= limit[1] {
         accumulated += histogram.get(high).copied().unwrap_or(0);
         high -= 1;
     }
     (low < high).then_some((low, high))
+}
+
+/// The Levels input black and white, in levels 0..=255, that stretch `histograms` counted together to their own ends
+/// with the shares `clip` (0..=1 of the samples, at the dark and at the light end) left out: Enhance Monochromatic
+/// Contrast over the red, green and blue histograms, Enhance Per Channel Contrast over one channel's (#25743). The
+/// white stays two levels above the black, as Levels needs. `None` when there is nothing to stretch: no sample, or
+/// what the clip leaves is a single level.
+pub fn contrast_ends(histograms: &[[u32; 256]], clip: [f64; 2]) -> Option<(f32, f32)> {
+    let mut pooled = [0u64; 256];
+    for histogram in histograms {
+        for (sum, &count) in pooled.iter_mut().zip(histogram) {
+            *sum += u64::from(count);
+        }
+    }
+    let (low, high) = clip_bins_at(&pooled, clip)?;
+    let (black, white) = at_least_two_levels((low as f32 / 255., high as f32 / 255.));
+    Some(((black * 255.).round(), (white * 255.).round()))
 }
 /// Find the native 0.1-percent histogram endpoints; empty or flat ranges use identity.
 fn clip_points(histogram: &[u64; 256]) -> (f32, f32) {
@@ -175,6 +208,72 @@ fn median(histogram: &[u64; 256]) -> f32 {
     0.5
 }
 
+/// The input black and white of each channel (0..=1) for Find Dark & Light Colors.
+///
+/// The image's darkest and lightest colours (the mean colours of the darkest and the lightest luma level, after the clip
+/// share every algorithm leaves out) become neutral: each channel's ends lie on the straight line between the two. That
+/// line is lengthened at each end until it holds the clipped ends of every channel, by one factor for all three, so no
+/// channel is cut and both colours stay neutral. They keep a cast where an end would lie outside 0..=255 and stops
+/// there, and where a channel has no such line: the lighter colour isn't the brighter one in it, or only barely, or the
+/// clip leaves it a single level. Such a channel keeps its own ends, as the factor that fits it would leave the other
+/// channels hardly stretched.
+///
+/// Derived from the one document measured in the reference application, within 2 levels there.
+fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: &Interrupt<'_>) -> Result<[(f32, f32); 3], Error> {
+    // Per luma level: how many samples it has, and the sum of their colours.
+    let mut lumas = [(0u64, [0u64; 3]); 256];
+    each_sample(surface, area, ctl, |pixel| {
+        let [red, green, blue] = pixel.map(u32::from);
+        let luma = (299 * red + 587 * green + 114 * blue + 500) / 1000;
+        if let Some((count, sums)) = lumas.get_mut(luma as usize) {
+            *count += 1;
+            for (sum, sample) in sums.iter_mut().zip(pixel) {
+                *sum += u64::from(sample);
+            }
+        }
+    })?;
+    let own = histograms.map(|channel| clip_points(&channel));
+    // The mean colour of the samples at a luma level, in levels.
+    let colour = |luma: usize| {
+        let (count, sums) = lumas.get(luma).copied().unwrap_or_default();
+        (count > 0).then(|| sums.map(|sum| sum as f32 / count as f32))
+    };
+    // Colours of one brightness, or none: nothing to stretch, or only what the channels show by themselves.
+    let ends = clip_bins(&lumas.map(|(count, _)| count)).and_then(|(low, high)| Some((colour(low)?, colour(high)?)));
+    let Some((dark, light)) = ends else { return Ok(own.map(at_least_two_levels)) };
+    // Whether a channel follows the line: neither factor that fits its range is above `MAX_FACTOR`.
+    const MAX_FACTOR: f32 = 4.;
+    let mut follows = [false; 3];
+    let (mut below, mut above) = (1f32, 1f32);
+    for (((follows, channel), dark), light) in follows.iter_mut().zip(histograms).zip(dark).zip(light) {
+        let Some((black, white)) = clip_bins(channel).map(|(low, high)| (low as f32, high as f32)) else { continue };
+        let gap = light - dark;
+        if gap <= 0. {
+            continue;
+        }
+        let (down, up) = ((light - black) / gap, (white - dark) / gap);
+        *follows = down.max(up) <= MAX_FACTOR;
+        if *follows {
+            below = below.max(down);
+            above = above.max(up);
+        }
+    }
+    let mut ends = own;
+    for (((end, follows), dark), light) in ends.iter_mut().zip(follows).zip(dark).zip(light) {
+        if follows {
+            let level = |v: f32| v.round().clamp(0., 255.) / 255.;
+            *end = (level(light - below * (light - dark)), level(dark + above * (light - dark)));
+        }
+    }
+    Ok(ends.map(at_least_two_levels))
+}
+
+/// Levels keeps the input white two levels above the input black; a narrower range is widened, inside 0..=1.
+fn at_least_two_levels((black, white): (f32, f32)) -> (f32, f32) {
+    let white = white.max(black + 2. / 255.).min(1.);
+    (black.min(white - 2. / 255.), white)
+}
+
 /// Returns three native Levels rows `[in_black, in_white, gamma]` in RGB order.
 /// Uses the existing 256 display bins, ordinary alpha exclusion, sampled-grid
 /// policy, 0.1% end clipping, and Auto Color median neutralization unchanged.
@@ -190,6 +289,8 @@ pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -
         }
         let (black, white) = clip_points(&combined);
         rows.fill([black, white, 1.]);
+    } else if kind == Kind::DarkLight {
+        rows = dark_light(surface, area, &histogram, ctl)?.map(|(black, white)| [black, white, 1.]);
     } else {
         for (row, channel) in rows.iter_mut().zip(&histogram) {
             let (black, white) = clip_points(channel);
@@ -233,6 +334,28 @@ mod tests {
         }
     }
     #[test]
+    /// The contrast ends leave out the asked share at each end, count the given histograms together, and keep
+    /// Levels' two-level gap; nothing to stretch is `None`.
+    fn contrast_ends_follow_the_clip_shares_and_the_pooled_histograms() {
+        let mut red = [0u32; 256];
+        (red[10], red[60], red[200], red[250]) = (10, 495, 495, 10);
+        let mut blue = [0u32; 256];
+        (blue[30], blue[220]) = (500, 500);
+        // 1 % of the red samples lies at each stray end: a 0.1 % clip keeps them, a 2 % clip leaves them out.
+        assert_eq!(contrast_ends(&[red], [0.001; 2]), Some((10., 250.)));
+        assert_eq!(contrast_ends(&[red], [0.02; 2]), Some((60., 200.)));
+        assert_eq!(contrast_ends(&[red], [0.02, 0.001]), Some((60., 250.)), "each end has its own share");
+        assert_eq!(contrast_ends(&[red, blue], [0.02; 2]), Some((30., 220.)), "together the strays are under 2 %, blue's ends are not");
+        let mut narrow = [0u32; 256];
+        (narrow[100], narrow[101]) = (5, 5);
+        let (black, white) = contrast_ends(&[narrow], [0.001; 2]).unwrap();
+        assert!(white - black >= 2., "{black}..{white}");
+        let mut flat = [0u32; 256];
+        flat[100] = 10;
+        assert_eq!(contrast_ends(&[flat], [0.001; 2]), None);
+        assert_eq!(contrast_ends(&[[0; 256]], [0.001; 2]), None);
+    }
+    #[test]
     /// Verify transparent/empty inputs and hostile geometry remain bounded and cancellation returns a controlled
     /// error.
     fn transparent_empty_hostile_and_cancelled_analysis_are_bounded() {
@@ -247,3 +370,7 @@ mod tests {
         assert!(matches!(analyze(&surface, Rect::new(0, 0, 1, 1), Kind::Tone, &Interrupt::cancel_only(&|| true)), Err(Error::Cancelled)));
     }
 }
+
+#[cfg(test)]
+#[path = "auto_dark_light_tests.rs"]
+mod auto_dark_light_tests;
