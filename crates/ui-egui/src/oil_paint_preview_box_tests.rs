@@ -104,7 +104,8 @@ fn a_background_run_stores_the_box_only_when_it_is_applied() {
         close(&mut app, id, true, true);
         let (job, ..) = *app.jobs.oil_paint_previews.first().expect("the box waits for the job");
         let event = JobEvent { id: job, command: OIL_PAINT.into(), label: String::new(), document: None, outcome, error: None };
-        crate::filter_dialog::on_oil_paint_job_event(&mut app, &event);
+        let ctx = app.ctx().clone();
+        crate::jobs_ui::on_events(&mut app, &ctx, vec![event]);
         assert!(app.jobs.oil_paint_previews.is_empty());
         assert_eq!(next(&mut app, OIL_PAINT), stored);
     }
