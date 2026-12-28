@@ -159,7 +159,7 @@ fn attach_decode(raw: &mut RawOpen) {
         (Some(b), _) => Some(std::borrow::Cow::Borrowed(b.as_slice())),
         #[cfg(not(target_arch = "wasm32"))]
         // A regular file only, opened without blocking: the path may have become a pipe since the open.
-        (None, Some(p)) => photocraft_format::read_file(std::path::Path::new(p)).ok().map(std::borrow::Cow::Owned),
+        (None, Some(p)) => read_raw_file(p).ok().map(std::borrow::Cow::Owned),
         _ => None,
     };
     if let Some(b) = file {
@@ -641,15 +641,11 @@ const MAX_RAW_REREAD_BYTES: u64 = 2 << 30;
 #[cfg(not(target_arch = "wasm32"))]
 fn read_raw_file(path: &str) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, ErrorKind, Read};
-    let file = std::fs::File::open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
-    }
-    if metadata.len() > MAX_RAW_REREAD_BYTES {
+    let (file, len) = photocraft_format::read::open_regular_file(std::path::Path::new(path))?;
+    if len > MAX_RAW_REREAD_BYTES {
         return Err(Error::new(ErrorKind::InvalidData, "file is too large"));
     }
-    let expected = usize::try_from(metadata.len()).map_err(|_| Error::new(ErrorKind::InvalidData, "file is too large"))?;
+    let expected = usize::try_from(len).map_err(|_| Error::new(ErrorKind::InvalidData, "file is too large"))?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(expected).map_err(|_| Error::new(ErrorKind::OutOfMemory, "cannot reserve RAW read buffer"))?;
     file.take(MAX_RAW_REREAD_BYTES + 1).read_to_end(&mut bytes)?;
