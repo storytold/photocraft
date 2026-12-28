@@ -365,7 +365,9 @@ fn open_with(app: &mut PhotocraftApp, needs_selection: bool, on_mask: bool) -> R
     let source = Arc::new(PcSelectMaskSource::of_active(app, Some(layer), target_mask).ok_or("no document")?);
     // The stored settings replace these only when their Remember Settings flag is on.
     let mut settings = SelectMaskSettings::default();
-    if mask_only || mask_targeted {
+    // Output To follows the start: a mask that is refined is written back to the mask, while a selection that is refined
+    // (a selection over a targeted mask from the Select menu) keeps the default, so a plain OK never replaces the mask.
+    if mask_only || target_mask {
         settings.refine.output = OutputTo::LayerMask;
     }
     let limits = SelectMaskLimits::new(MAX_EDITS, MAX_EDIT_POINTS, MAX_STROKES, MAX_STROKE_POINTS);

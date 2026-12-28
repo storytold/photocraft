@@ -122,6 +122,28 @@ fn a_layer_mask_opens_on_the_mask() {
     assert_eq!(selected(&mut app), 400, "the mask is what is shown");
 }
 
+/// With a selection and a targeted layer mask, the Select menu route starts from the selection and outputs to the
+/// selection, so a plain OK never replaces the mask (#31862); the mask entries start from the mask and output to it.
+#[test]
+fn a_selection_over_a_targeted_mask_outputs_to_the_selection() {
+    for (on_mask, output) in [(false, OutputTo::Selection), (true, OutputTo::LayerMask)] {
+        let mut app = app_with_selection();
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        app.session.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+        app.session.execute("select.rect", json!({"x": 50, "y": 10, "width": 30, "height": 30})).unwrap();
+        app.ui.mask_target = true;
+        app.sync_views();
+        assert!(app.layer_mask_targeted());
+        if on_mask {
+            open_on_mask(&mut app).unwrap();
+        } else {
+            open(&mut app).unwrap();
+        }
+        assert_eq!(workspace(&app).settings().refine.output, output, "on_mask: {on_mask}");
+        assert_eq!(src(&app).target_mask, on_mask, "on_mask: {on_mask}");
+    }
+}
+
 /// OK runs `select.refineEdge` with the edits, strokes and settings: one history step, the same
 /// result as the command with those params, and the workspace closes.
 #[test]
