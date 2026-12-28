@@ -445,6 +445,10 @@ fn an_edit_that_grows_the_descriptor_past_the_import_limit_is_not_written_as_fla
     assert!(export_item("filter.render.flame", &p, "S").is_some_and(|item| item.event == AtnEvent::name("decoRenderFlame")));
     p["color"] = json!("#010101");
     assert!(export_item("filter.render.flame", &p, "S").is_none_or(|item| item.event != AtnEvent::name("decoRenderFlame")));
+    // A descriptor stored directly (an inserted step) that is already over the limit, with no edit, is not written either.
+    let mut stored = loaded.actions[0].steps[0].params.clone();
+    stored[super::steps_flame::SOURCE] = json!(photocraft_paint::tile::b64_encode(&descriptor(pad + 1).to_bytes()));
+    assert!(export_item("filter.render.flame", &stored, "S").is_none_or(|item| item.event != AtnEvent::name("decoRenderFlame")));
 }
 
 /// Not measured: another script path and another key order (text and descriptor) are kept from the import.

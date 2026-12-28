@@ -425,19 +425,21 @@ pub(super) fn to(_: &str, p: &Value) -> Option<Descriptor> {
             edits.push((i, value_text(*kind, now)?));
         }
     }
-    if edits.is_empty() {
-        return Some(d);
-    }
-    let text = script.replaced(&edits)?;
-    let written = flame_params(&parse(&text)?)?;
-    let exact = FIELDS.iter().filter(|f| !f.1.is_empty()).all(|(_, param, kind)| match (written.get(*param), o.get(*param)) {
-        (Some(a), Some(b)) => same(*kind, a, b),
-        _ => false,
-    });
-    if !exact {
-        return None;
-    }
-    // The import refuses a descriptor past the limit, so a longer rewrite is not written as Flame.
-    let rewritten = with_script(&d, &text);
-    (rewritten.to_bytes().len() <= MAX_DESCRIPTOR_BYTES).then_some(rewritten)
+    let out = if edits.is_empty() {
+        d
+    } else {
+        let text = script.replaced(&edits)?;
+        let written = flame_params(&parse(&text)?)?;
+        let exact = FIELDS.iter().filter(|f| !f.1.is_empty()).all(|(_, param, kind)| match (written.get(*param), o.get(*param)) {
+            (Some(a), Some(b)) => same(*kind, a, b),
+            _ => false,
+        });
+        if !exact {
+            return None;
+        }
+        with_script(&d, &text)
+    };
+    // The import refuses a descriptor past the limit, so one over it (a rewrite that grew, or a
+    // descriptor a caller stored that the import never admitted) is not written as Flame.
+    (out.to_bytes().len() <= MAX_DESCRIPTOR_BYTES).then_some(out)
 }
