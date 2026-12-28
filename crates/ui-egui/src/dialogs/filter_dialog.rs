@@ -530,6 +530,33 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    fn reduce_color_noise_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
+        if command == "filter.noise.reduceNoise"
+            && p.key == "reduceColorNoise"
+            && app.session.active().is_some_and(|s| s.doc.mode == photocraft_doc::ColorMode::Grayscale)
+            && let ParamKind::Range { min, max, default, .. } = p.kind
+        {
+            use craft::ui::contract::Props as _;
+            use craft::ui::form::{SliderField, SliderFieldLayout};
+
+            // Leave the remembered colour setting in the form. Only its disabled presentation is blank.
+            let label = p.label;
+            return Param::custom(p.key, label.clone(), move |ui, fields, _| {
+                let value = fields.number("reduceColorNoise").unwrap_or(default);
+                SliderField::new(label.clone(), Bind::given(value), min..=max)
+                    .layout(SliderFieldLayout::Inline)
+                    .enabled(false)
+                    .blank_when_disabled()
+                    .show(ui)
+                    .edit
+                    .response
+            })
+            .opens_with(default)
+            .disabled();
+        }
+        p
+    }
+
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
@@ -614,29 +641,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
             }
-            if command == "filter.noise.reduceNoise"
-                && p.key == "reduceColorNoise"
-                && app.session.active().is_some_and(|s| s.doc.mode == photocraft_doc::ColorMode::Grayscale)
-                && let ParamKind::Range { min, max, default, .. } = p.kind
-            {
-                use craft::ui::contract::Props as _;
-                use craft::ui::form::{SliderField, SliderFieldLayout};
-
-                // Leave the remembered colour setting in the form. Only its disabled presentation is blank.
-                let label = p.label;
-                return Param::custom(p.key, label.clone(), move |ui, fields, _| {
-                    let value = fields.number("reduceColorNoise").unwrap_or(default);
-                    SliderField::new(label.clone(), Bind::given(value), min..=max)
-                        .layout(SliderFieldLayout::Inline)
-                        .enabled(false)
-                        .blank_when_disabled()
-                        .show(ui)
-                        .edit
-                        .response
-                })
-                .opens_with(default)
-                .disabled();
-            }
+            p = reduce_color_noise_row(app, command, p);
             p = range_unit(command, p);
             round_corners_default(command, &mut p);
             dust_and_scratches_scale(command, &mut p);
