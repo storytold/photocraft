@@ -502,6 +502,12 @@ pub(super) fn hdr_preview(app: &PhotocraftApp, doc: &photocraft_doc::Document) -
     app.session.color().hdr_preview(doc).map(|h| [h.exposure, h.gamma])
 }
 
+/// The 32-bit preview (exposure, gamma) as the factor for linear light and the exponent after it, as the canvas shader
+/// takes them: the exponent is Gamma itself, so a larger Gamma darkens (#27360).
+fn hdr_factors([exposure, gamma]: [f32; 2]) -> [f32; 2] {
+    [exposure.exp2(), gamma]
+}
+
 /// What the GPU canvas's shader does to a document's texels beyond their plain conversion to the monitor: the 32-bit
 /// preview, Proof Colors and Gamut Warning. A picture read on the CPU beside the GPU canvas (the opened image in a
 /// comparison) goes through it, so both show the same view of their pixels.
@@ -509,7 +515,7 @@ pub(super) struct ShaderLook {
     /// Changes with everything below.
     pub(super) key: u64,
     encode_srgb: bool,
-    /// The 32-bit preview's factor for linear light and the exponent after it.
+    /// The 32-bit preview's factor for linear light and the exponent after it ([`hdr_factors`]).
     hdr: Option<[f32; 2]>,
     table: LookTable,
     /// Where the colours are outside the proof gamut (red above one half), and the warning's colour and opacity.
@@ -540,7 +546,7 @@ impl ShaderLook {
             return Some(kept);
         }
         let encode_srgb = color.canvas_display_for(doc, display).is_ok_and(|shown| shown.encode_srgb);
-        let hdr = hdr.map(|[exposure, gamma]| [exposure.exp2(), 1.0 / gamma]);
+        let hdr = hdr.map(hdr_factors);
         let (mut table, mut warning) = (LookTable::None, None);
         // The order `sync_display_lut` asks in.
         if let Ok(Some(_)) = color.gpu_canvas_matrix_shaper_for(doc, display) {
@@ -571,7 +577,11 @@ impl ShaderLook {
             c = c.map(linear_to_srgb);
         }
         if let Some([factor, exponent]) = self.hdr {
-            c = c.map(|v| linear_to_srgb((srgb_to_linear(v.max(0.0)) * factor).max(1e-12).powf(exponent).min(1.0)));
+            c = c.map(|v| {
+                let lin = srgb_to_linear(v.max(0.0)) * factor;
+                // Black stays black at every Gamma (#27360).
+                if lin > 0.0 { linear_to_srgb(lin.powf(exponent).min(1.0)) } else { 0.0 }
+            });
         }
         c = c.map(|v| v.clamp(0.0, 1.0));
         let mut shown = if let LookTable::Lut(lut) = &self.table { lut.sample(c) } else { c };
@@ -608,6 +618,41 @@ impl ShaderLook {
 #[cfg(test)]
 mod tests {
     use super::BakedChecker;
+
+    /// #27360: a picture shown beside the GPU canvas (the comparison view) gets the 32-bit preview the canvas shows:
+    /// Gamma is the exponent, and black stays black.
+    #[test]
+    fn the_comparison_view_takes_gamma_as_the_exponent_and_keeps_black() {
+        use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+        let look = |exposure: f32, gamma: f32| super::ShaderLook {
+            key: 0,
+            encode_srgb: false,
+            hdr: Some(super::hdr_factors([exposure, gamma])),
+            table: super::LookTable::None,
+            warning: None,
+        };
+        let shown = |look: &super::ShaderLook, level: u8| {
+            let v = f32::from(level) / 255.0;
+            let mut px = [v, v, v, 1.0];
+            look.pixel(&mut px);
+            px[0] * 255.0
+        };
+        // The measured stripes at Exposure +1, Gamma 2 and at Exposure +2, Gamma 0.5.
+        for (level, want) in [(36, 4.0), (73, 36.0), (146, 156.0)] {
+            assert!((shown(&look(1.0, 2.0), level) - want).abs() <= 3.0, "+1/2 stripe {level}");
+        }
+        for (level, want) in [(36, 141.0), (73, 190.0)] {
+            assert!((shown(&look(2.0, 0.5), level) - want).abs() <= 3.0, "+2/0.5 stripe {level}");
+        }
+        for gamma in [0.01, 0.1, 9.99] {
+            assert_eq!(shown(&look(0.0, gamma), 0), 0.0, "black at Gamma {gamma}");
+        }
+        // The same formula as the display table, also for tiny values.
+        let v = linear_to_srgb(1e-14);
+        let mut px = [v, v, v, 1.0];
+        look(0.0, 0.1).pixel(&mut px);
+        assert!((px[0] - linear_to_srgb(srgb_to_linear(v).powf(0.1))).abs() < 1e-4, "{}", px[0]);
+    }
 
     /// The baked cells never drift from the screen's checkerboard: only quarter turns and whole scales have them.
     #[test]
