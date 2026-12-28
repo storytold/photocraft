@@ -4094,6 +4094,10 @@ mod feather_selection_decimals_tests;
 mod match_color_use_selection_state_tests;
 
 #[cfg(test)]
+#[path = "trace_contour_edge_tests.rs"]
+mod trace_contour_edge_tests;
+
+#[cfg(test)]
 #[test]
 fn batch_folder_completion_distinguishes_clean_no_output_from_logged_failures() {
     use serde_json::json;
