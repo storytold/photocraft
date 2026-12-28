@@ -39,8 +39,10 @@ fn photos_of_one_camera_share_one_filter_entry() {
     for (name, make) in [("one.dng", "Canon"), ("two.dng", "CANON")] {
         app.open_bytes(name, &dng).unwrap();
         let exif = build(&CameraInfo { make: Some(make.into()), model: Some("Canon EOS 5D Mark II".into()), ..Default::default() });
-        Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).metadata.exif = Some(Arc::new(exif));
+        let developed = app.raw_shelf.last_mut().unwrap().raw.developed.as_mut().unwrap();
+        Arc::make_mut(developed).metadata.exif = Some(Arc::new(exif));
     }
+    assert_eq!(crate::camera_raw_ui::reviewed_exif(&app).count(), 2, "Preferences offers the cameras of the raws under review");
     // The filter compares these names, so equal names are one entry.
     let cameras: Vec<_> = app.raw_shelf.iter().map(|held| film_item(&app, &held.raw).meta.camera).collect();
     assert_eq!(cameras, vec![Some("Canon EOS 5D Mark II".to_string()); 2]);

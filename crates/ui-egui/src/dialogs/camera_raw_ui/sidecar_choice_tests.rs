@@ -288,7 +288,7 @@ fn ignore_sidecar_done_closes_an_untouched_filmstrip() {
         assert_eq!(shown(&app).is_identity(), !auto_tone, "the second raw starts with the chosen defaults");
         filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
         assert_eq!(app.raw_shelf.len(), 2);
-        assert_eq!(app.session.documents().len(), docs + 2);
+        assert_eq!(app.session.documents().len(), docs, "no raw is a document");
 
         let reply = done(&mut app, &ctx).unwrap();
 

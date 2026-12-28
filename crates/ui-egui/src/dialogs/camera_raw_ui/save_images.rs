@@ -12,7 +12,7 @@ use photocraft_engine::file_cmds::{RAW_SAVE_IMAGES, RawSaveInput, raw_save_forma
 use photocraft_engine::jobs::{JobCtx, JobEvent, JobId, JobOutcome, Started};
 
 use super::filmstrip::{first_settings, resume_settings, tile_sidecar_start};
-use super::open::document_index;
+use super::open::raw_document;
 use super::sidecar::read_configured_sidecar;
 use super::{PhotocraftApp, RawOpen, Value, from_framework, hosted, hosted_mut, json, workspace_demosaic};
 
@@ -35,7 +35,7 @@ fn name_input(app: &PhotocraftApp, raw: &RawOpen) -> NameInput {
         let parent = std::path::Path::new(path).parent().and_then(|dir| dir.file_name()).map(|name| name.to_string_lossy().into_owned());
         input.folder = parent.unwrap_or_default();
     }
-    let exif = document_index(app, raw.document).and_then(|i| app.session.documents().get(i)).and_then(|st| st.doc.metadata.exif.clone());
+    let exif = raw_document(app, raw).and_then(|doc| doc.metadata.exif.clone());
     if let Some(taken) = exif.and_then(|exif| photocraft_algo::exif::read(&exif).date_taken) {
         // EXIF writes `YYYY:MM:DD HH:MM:SS`; the names read ISO 8601.
         let (date, time) = taken.split_once(' ').unwrap_or((taken.as_str(), ""));

@@ -410,7 +410,8 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
         }
         photocraft_engine::fx_view_cmds::collapse_all(st);
     }
-    let slot = crate::jobs_ui::tab_slot(app, document, slot, order);
+    // A raw RAW Develop shows first is in no tab until the dialog opens it.
+    let slot = if crate::camera_raw_ui::wants_open_dialog(app, &warnings) { None } else { crate::jobs_ui::tab_slot(app, document, slot, order) };
     let index = match slot {
         Some(slot) => app
             .run("document.move", json!({"document": index, "to": slot}))
@@ -421,6 +422,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     };
     app.session.set_active(index);
     crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref())?;
+    let index = app.session.documents().iter().position(|st| st.doc.id == document);
     Ok(json!({"document": index, "action": action}))
 }
 
