@@ -540,3 +540,40 @@ fn image_crop_stays_enabled_while_a_frame_is_pending() {
     crop_ui::discard(&mut app);
     assert!(!crop_ui::pending(&app));
 }
+
+/// Review of #33734: a pending frame does not skip the job check. Image > Crop greys while a background job holds the
+/// document, and is enabled again once it is done.
+#[test]
+fn image_crop_with_a_pending_frame_greys_while_a_job_holds_the_document() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut app = app(SampleType::U8);
+    crop_ui::each_pass(&mut app);
+    drag(&mut app, &[[20.0, 20.0], [60.0, 40.0]], NONE);
+    assert!(crop_ui::pending(&app), "the drag left a pending frame");
+    let gate = Arc::new(AtomicBool::new(false));
+    let open = gate.clone();
+    let job = app
+        .session
+        .start_job(
+            "test.slow",
+            json!({}),
+            "Slow Filter",
+            true,
+            move |ctx| {
+                while !open.load(Ordering::Relaxed) {
+                    ctx.check()?;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(())
+            },
+            |_, ()| Ok(json!(null)),
+        )
+        .unwrap();
+    let photocraft_engine::jobs::Started::Job(job) = job else { panic!("ran inline") };
+    assert!(!crate::menus::is_enabled(&app, "image.crop"), "the job would refuse the commit");
+    gate.store(true, Ordering::Relaxed);
+    app.session.wait_job(job).unwrap();
+    assert!(crate::menus::is_enabled(&app, "image.crop"), "enabled again once the job is done");
+    crop_ui::discard(&mut app);
+}
