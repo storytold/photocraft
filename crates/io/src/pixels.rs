@@ -280,7 +280,7 @@ pub fn par_map_sized<T: Send, R: Send>(items: Vec<T>, bytes: usize, f: impl Fn(T
     if bytes <= INLINE_PIXEL_BYTES { items.into_iter().map(f).collect() } else { par_map(items, f) }
 }
 
-/// [`bands`] for `n` rows or pixels that hold `bytes` in all: one band, which [`par_map`] runs on
+/// [`bands`] for `n` rows or pixels of an image of `bytes`: one band, which [`par_map`] runs on
 /// the calling thread, up to [`INLINE_PIXEL_BYTES`].
 pub fn bands_sized(n: usize, bytes: usize) -> Vec<std::ops::Range<usize>> {
     if n > 0 && bytes <= INLINE_PIXEL_BYTES { std::iter::once(0..n).collect() } else { bands(n) }

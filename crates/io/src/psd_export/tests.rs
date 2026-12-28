@@ -1311,3 +1311,16 @@ fn small_exports_start_no_workers() {
         assert_eq!(crate::pixels::WORKERS_STARTED.get(), before, "{mode:?} {sample:?}");
     }
 }
+
+/// The merged image is rendered a band at a time, and a band of 8-bit grayscale can be small on
+/// its own: the size of the whole image decides whether workers convert it.
+#[test]
+fn a_large_merged_image_uses_workers_in_every_band() {
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+        return;
+    }
+    let doc = Document::new("large", photocraft_geom::Size::new(1024, 2100), ColorMode::Grayscale, SampleType::U8);
+    let before = crate::pixels::WORKERS_STARTED.get();
+    written_psd(&doc);
+    assert!(crate::pixels::WORKERS_STARTED.get() > before);
+}
