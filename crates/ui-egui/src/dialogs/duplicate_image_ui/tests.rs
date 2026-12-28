@@ -112,6 +112,21 @@ fn a_changed_document_refuses_ok_and_keeps_the_dialog() {
     assert!(app.framework.dialogs.stack().contains(dialog));
 }
 
+/// The held OK is accepted in one pass and the dialog closes in the next: a document that became active in between is
+/// not copied.
+#[test]
+fn a_document_that_became_active_after_the_ok_was_accepted_is_not_copied() {
+    let mut app = app_with(2);
+    let dialog = open(&mut app);
+    let ctx = app.ctx().clone();
+    assert!(!app.framework.dialogs.confirm_by_id(&ctx, dialog), "the OK is held");
+    crate::dialogs::take_results(&mut app, &ctx);
+    app.session.execute("file.new", json!({"width": 8, "height": 8, "name": "other"})).unwrap();
+    app.framework.dialogs.confirm_by_id(&ctx, dialog);
+    crate::dialogs::take_results(&mut app, &ctx);
+    assert_eq!(names(&app), ["oracle", "other"], "nothing was copied");
+}
+
 /// An action step's `image.duplicate` dialog is the generic schema dialog under the same key, which captured no
 /// document: its OK must not be refused as "the active document changed" but go the generic way (#14588).
 #[test]

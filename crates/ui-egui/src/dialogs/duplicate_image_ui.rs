@@ -80,10 +80,14 @@ pub(crate) fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, dialog: Dialo
     }
 }
 
-/// OK: duplicates the document.
+/// OK: duplicates the document. The dialog closes a pass after `check` accepted its OK, so the document is judged again
+/// here: one that became active in between (a background open) is not copied under the typed name.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     if !from_menu(app) {
         return crate::dialogs::filter_dialog::run(app, ctx, result);
+    }
+    if let Err(reason) = check(app, &result) {
+        return crate::notices::error(app, reason.as_str().to_owned());
     }
     let outcome = app.run_command(KEY, params(&result.fields));
     super::alerts::report(app, outcome);
