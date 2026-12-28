@@ -43,6 +43,9 @@ fn define_rename_delete_and_pat_round_trip() {
     assert!(inline.get("path").is_none());
     assert_eq!(photocraft_paint::tile::b64_decode(inline["data"].as_str().unwrap()).unwrap(), std::fs::read(path).unwrap());
     assert!(s.execute("pattern.export", json!({"path": " "})).is_err());
+    // An export is not a recorded step: without its path a replay would write nothing, and with it a replay would
+    // overwrite a file, as the brush and gradient exports are not recorded either.
+    assert!(!s.journal.iter().any(|(id, _)| id == "pattern.export"), "{:?}", s.journal);
     s.execute("pattern.delete", json!({"pattern": "Crimson"})).unwrap();
     assert!(resolve(&s, "Crimson").is_none());
     assert!(s.execute("pattern.delete", json!({"pattern": "Crimson"})).is_err());

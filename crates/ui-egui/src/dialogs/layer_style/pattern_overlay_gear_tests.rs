@@ -258,7 +258,7 @@ fn export_selected_patterns_writes_the_pattern_through_the_writer() {
     let [(path, bytes)] = written.as_slice() else { panic!("{} files", written.len()) };
     assert_eq!(path, "/patterns/chosen.pat");
     let patterns = photocraft_io::pattern_map::read_pat(bytes).expect("a .pat file");
-    assert_eq!(patterns.len(), 1, "the field's pattern alone");
+    assert_eq!(patterns.iter().map(|pattern| pattern.id.as_str()).collect::<Vec<_>>(), ["tile-5"], "the field's pattern alone");
     let doc = h.state().session.active().expect("a document").doc.id;
     assert_eq!(h.state().save_dirs.get(&doc).map(std::path::PathBuf::as_path), Some(std::path::Path::new("/patterns")));
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
