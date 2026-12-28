@@ -6,7 +6,7 @@
 use craft::cms::Transform;
 use craft::imaging::scopes::{ChannelMask, ClippingMask};
 use craft::imaging::ui::histogram::ChannelColor;
-use craft::imaging::ui::scopes::{ClippingFrame, HistogramSet, ScopeChannel, ScopeFrame, ScopeReadout, VectorscopeFrame};
+use craft::imaging::ui::scopes::{ChannelOverlay, ClippingFrame, HistogramSet, ScopeChannel, ScopeFrame, ScopeReadout, VectorscopeFrame};
 use craft::ui::primitives::Revision;
 use craft::ui::style::DataChannel;
 use photocraft_algo::histogram::RgbHistogram;
@@ -126,7 +126,7 @@ impl ScopeData {
             ScopeChannel::new("blue", tl!("Blue"), ChannelColor::Channel(DataChannel::Blue), blue, true),
         ];
         let vectorscope = &self.vectorscopes[picture][region_index(region)];
-        let frame = ScopeFrame::histogram(HistogramSet::new(&channels))
+        let frame = ScopeFrame::histogram(HistogramSet::new(&channels).colors(ChannelOverlay::Light))
             .vectorscope(VectorscopeFrame::new(&vectorscope.counts, HUES, SATURATIONS, hover))
             .clipping(self.clipped[picture]);
         show(Some(frame));
