@@ -62,9 +62,17 @@ const TILE: i32 = 256;
 /// and the width of the transition. σ between points is interpolated linearly.
 const FEATHER_SIGMAS: [(f32, f32); 5] = [(0.0, 0.0), (0.5, 0.7), (1.0, 1.07), (2.0, 1.79), (4.0, 4.07)];
 
+/// Largest guided-filter box radius (full-size pixels).
+const MAX_GF_RADIUS: f32 = 64.0;
+
 impl RefineParams {
-    fn gf_radius(&self) -> usize {
-        self.radius.ceil().clamp(1.0, 64.0) as usize
+    fn gf_radius_at(&self, proxy_scale: u32) -> usize {
+        let cap = (MAX_GF_RADIUS / proxy_scale.max(1) as f32).max(1.0);
+        if self.radius.is_nan() || self.radius <= 0.0 {
+            return 1;
+        }
+        let r = if self.radius.is_finite() { self.radius } else { cap };
+        r.ceil().clamp(1.0, cap) as usize
     }
     fn smooth_sigma(&self) -> f32 {
         self.smooth.clamp(0.0, 100.0) / 100.0 * 4.0
@@ -91,8 +99,12 @@ impl RefineParams {
     }
     /// Pixels read around an output pixel.
     pub fn halo(&self) -> i32 {
+        self.halo_for(1)
+    }
+    /// Pixels read around an output pixel when refining on a `proxy_scale`-reduced document.
+    pub fn halo_for(&self, proxy_scale: u32) -> i32 {
         let edge = if self.uses_image() {
-            let g = self.gf_radius() as i32;
+            let g = self.gf_radius_at(proxy_scale) as i32;
             (self.radius.ceil() as i32).max(2 * g + if self.smart_radius { g + 1 } else { 0 })
         } else {
             0
@@ -342,7 +354,7 @@ pub fn edge_width(img: &RgbImage, r: usize) -> Vec<f32> {
 
 /// Refines a soft mask buffer `m` (`w × h`) with `img` as guide (required when `radius > 0`).
 pub fn refine_buffer(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: &RefineParams) -> Vec<f32> {
-    refine_buffer_with(img, m, w, h, p, None, (0..w, 0..h))
+    refine_buffer_with(img, m, w, h, (p, 1), None, (0..w, 0..h))
 }
 
 /// The Refine Edge Brush over one buffer: signed coverage (`w × h`, see [`EdgeBrush`]) and the
@@ -358,7 +370,7 @@ fn refine_buffer_with(
     m: &[f32],
     w: usize,
     h: usize,
-    p: &RefineParams,
+    (p, proxy_scale): (&RefineParams, u32),
     brush: Option<BrushBuf>,
     output: (Range<usize>, Range<usize>),
 ) -> Vec<f32> {
@@ -378,7 +390,7 @@ fn refine_buffer_with(
         }
         if any {
             let dist = edt(&boundary, w, h);
-            let r = p.gf_radius();
+            let r = p.gf_radius_at(proxy_scale);
             let q = guided_filter_color(img, m, r, EPS);
             let widths = p.smart_radius.then(|| edge_width(img, r));
             for i in 0..w * h {
@@ -533,7 +545,7 @@ fn refine_mask_with(
             (Some(v), Some(b)) => Some(BrushBuf { v, window: b.window() }),
             _ => None,
         };
-        let out = refine_buffer_with(img.as_ref(), &m, rw, rh, p, bb, (0..rw, 0..rh));
+        let out = refine_buffer_with(img.as_ref(), &m, rw, rh, (p, 1), bb, (0..rw, 0..rh));
         (*t, core(&out))
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -564,7 +576,20 @@ pub fn refine_surface(
     p: &RefineParams,
     brush: Option<&EdgeBrush>,
 ) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
-    refine_surface_with_interrupt(sampler, mask, canvas, p, brush, &photocraft_raster::Interrupt::NONE)
+    refine_surface_proxy_with_interrupt(sampler, mask, canvas, p, 1, brush, &photocraft_raster::Interrupt::NONE)
+}
+
+/// Refines sparse coverage on a `proxy_scale`-reduced document, keeping the 64 px guided-filter
+/// cap in full-size pixels (#34851).
+pub fn refine_surface_proxy(
+    sampler: &dyn Sampler,
+    mask: &Surface,
+    canvas: Rect,
+    p: &RefineParams,
+    proxy_scale: u32,
+    brush: Option<&EdgeBrush>,
+) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
+    refine_surface_proxy_with_interrupt(sampler, mask, canvas, p, proxy_scale, brush, &photocraft_raster::Interrupt::NONE)
 }
 
 /// Interruptible refinement. Cancellation discards the partial result and returns `Ok(None)`.
@@ -574,6 +599,20 @@ pub fn refine_surface_with_interrupt(
     mask: &Surface,
     canvas: Rect,
     p: &RefineParams,
+    brush: Option<&EdgeBrush>,
+    interrupt: &photocraft_raster::Interrupt<'_>,
+) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
+    refine_surface_proxy_with_interrupt(sampler, mask, canvas, p, 1, brush, interrupt)
+}
+
+/// Interruptible refinement on a `proxy_scale`-reduced document, keeping the 64 px guided-filter
+/// cap in full-size pixels (#34851).
+pub fn refine_surface_proxy_with_interrupt(
+    sampler: &dyn Sampler,
+    mask: &Surface,
+    canvas: Rect,
+    p: &RefineParams,
+    proxy_scale: u32,
     brush: Option<&EdgeBrush>,
     interrupt: &photocraft_raster::Interrupt<'_>,
 ) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
@@ -588,7 +627,7 @@ pub fn refine_surface_with_interrupt(
     if bbox.is_empty() {
         return Ok(None);
     }
-    let halo = p.halo().saturating_add(brush.map_or(0, |b| (b.window() as i32).saturating_mul(4)));
+    let halo = p.halo_for(proxy_scale).saturating_add(brush.map_or(0, |b| (b.window() as i32).saturating_mul(4)));
     // Preserve the dense implementation's block origin, including non-aligned selections.
     let mut blocks = BTreeSet::new();
     let mut include = |area: Rect| -> Result<(), photocraft_raster::AllocationError> {
@@ -665,7 +704,7 @@ pub fn refine_surface_with_interrupt(
         };
         let cols = (t.x0 - r.x0) as usize..(t.x1 - r.x0) as usize;
         let rows = (t.y0 - r.y0) as usize..(t.y1 - r.y0) as usize;
-        let refined = refine_buffer_with(img.as_ref(), &m, rw, rh, p, bb, (cols, rows));
+        let refined = refine_buffer_with(img.as_ref(), &m, rw, rh, (p, proxy_scale), bb, (cols, rows));
         let data = refined.into_iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
         (t, data)
     };
@@ -1755,6 +1794,16 @@ mod tests {
         let p = RefineParams { radius: 0.0, smooth: 0.0, feather: f32::NAN, ..RefineParams::default() };
         let out = refine_mask(&sampler, &mask, content, canvas, &p).expect("refined mask");
         assert!(out.at(32, 32) > 0.99, "centre coverage {}", out.at(32, 32));
+    }
+
+    #[test]
+    fn proxy_scale_caps_guided_filter_radius_in_full_size_pixels() {
+        let full = RefineParams { radius: 100.0, ..RefineParams::default() };
+        let proxy = RefineParams { radius: 25.0, ..RefineParams::default() };
+        assert_eq!(full.gf_radius_at(1), 64);
+        assert_eq!(proxy.gf_radius_at(4), 16);
+        assert_eq!(RefineParams { radius: 10.0, ..RefineParams::default() }.gf_radius_at(4), 10);
+        assert_eq!(RefineParams { radius: 100.0, ..RefineParams::default() }.gf_radius_at(128), 1);
     }
 }
 

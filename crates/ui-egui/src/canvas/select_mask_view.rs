@@ -189,6 +189,7 @@ pub fn preview_proxy(
 fn refine(proxy: &Document, active: Option<LayerId>, params: &Value, k: u32, cancel: Option<&photocraft_engine::jobs::JobCtx>) -> Option<Option<Surface>> {
     let mut s = photocraft_engine::Session::new();
     s.set_inline_job_ctx(cancel.cloned());
+    s.set_preview_proxy_scale(k);
     s.add_document(proxy.clone(), None);
     if let Some(id) = active {
         s.select_layer(id).ok()?;
@@ -405,6 +406,57 @@ mod tests {
         let original = json!({"radius": 3, "shiftEdge": 100});
         let shown = preview_proxy(doc, active, &original, &state.recipe(), 1, None).expect("a preview");
         assert!(pixel(&shown, 19, 10)[0] > 0.99 && pixel(&shown, 21, 10)[0] < 0.01, "the selection as it was");
+    }
+
+    /// #34851: above Radius 64, the proxy preview keeps the guided filter's 64 px cap in full-size
+    /// pixels, so the refined edge in a `k = 4` proxy matches the full-size refinement.
+    #[test]
+    fn radius_above_64_matches_between_full_size_and_proxy() {
+        let (w, h) = (600u32, 40u32);
+        let mut doc = Document::with_background("d", Size::new(w, h), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        if let Some(bg) = doc.layers.first_mut().and_then(|l| l.surface_mut()) {
+            let n = bg.channels();
+            // Linear brightness ramp across x = 120..360 so the guided filter pulls the edge outward,
+            // with different behaviour once the window radius crosses 64 full-size px.
+            let data: Vec<f32> = (0..h)
+                .flat_map(|_| {
+                    (0..w).flat_map(move |x| {
+                        let t = ((x as f32 - 120.0) / 240.0).clamp(0.0, 1.0);
+                        let v = 0.95 - 0.9 * t;
+                        [v, v, v, 1.0].into_iter().take(n)
+                    })
+                })
+                .collect();
+            bg.write_region(Rect::new(0, 0, w as i32, h as i32), &data);
+        }
+        let mut sel = Surface::new(PixelFormat::GRAY8);
+        sel.fill_rect(Rect::new(0, 0, 200, h as i32), &[1.0]);
+        doc.selection = Some(sel);
+        let active = doc.layers.first().map(|l| l.id);
+        let params = json!({"radius": 100});
+        let view = recipe(MaskViewMode::BlackAndWhite);
+
+        let full = preview_proxy(doc.clone(), active, &params, &view, 1, None).expect("full-size preview");
+        let proxy = preview_proxy(crate::proxy::proxy_document(&doc, 4), active, &params, &view, 4, None).expect("proxy preview");
+
+        let edge_x = |d: &Document, scale: i32| -> f64 {
+            let sel = d.selection.as_ref().expect("selection");
+            let width = i32::try_from(d.size.width).unwrap();
+            let y = i32::try_from(d.size.height / 2).unwrap();
+            for x in 0..width {
+                if sel.pixel(x, y)[0] < 0.5 {
+                    let prev = if x > 0 { sel.pixel(x - 1, y)[0] } else { 1.0 };
+                    let cur = sel.pixel(x, y)[0];
+                    let frac = if (prev - cur).abs() > 1e-6 { (prev - 0.5) / (prev - cur) } else { 0.0 };
+                    return (f64::from(x - 1) + f64::from(frac) + 0.5) * f64::from(scale);
+                }
+            }
+            f64::from(width * scale)
+        };
+
+        let full_edge = edge_x(&full, 1);
+        let proxy_edge = edge_x(&proxy, 4);
+        assert!((full_edge - proxy_edge).abs() <= 2.5, "full edge at x={full_edge}, proxy edge at x={proxy_edge}");
     }
 }
 
