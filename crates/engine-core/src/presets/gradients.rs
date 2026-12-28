@@ -741,6 +741,25 @@ pub fn tool_fill_stops(s: &Session, p: &Value) -> Result<Option<FillStops>> {
     Ok(tool_preset(s, p)?.map(|g| g.fill_stops(s.tools.foreground, s.tools.background)))
 }
 
+/// Which of [`tool_fill_stops`]' colour stops, in their order, are the live foreground (`Some(0)`) or
+/// background (`Some(1)`), whose picked inks a CMYK document keeps (#28532); `None` for a fixed colour.
+pub fn tool_stop_roles(s: &Session, p: &Value) -> Result<Vec<Option<usize>>> {
+    if let Some(colors) = p.get("colors").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        return Ok(vec![None; colors.len()]);
+    }
+    let mut stops = tool_preset(s, p)?.map(|g| g.stops).unwrap_or_default();
+    if stops.is_empty() {
+        return Ok(vec![Some(0), Some(1)]);
+    }
+    stops.sort_by(|a, b| a.0.clamp(0.0, 1.0).total_cmp(&b.0.clamp(0.0, 1.0)));
+    let role = |c: StopColor| match c {
+        StopColor::Foreground => Some(0),
+        StopColor::Background => Some(1),
+        StopColor::Rgb(_) => None,
+    };
+    Ok(stops.into_iter().map(|(_, c)| role(c)).collect())
+}
+
 fn tool_preset(s: &Session, p: &Value) -> Result<Option<GradientPreset>> {
     const CMD: &str = "paint.gradient";
     if p.get("colors").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
@@ -865,6 +884,7 @@ fn select_unmeasured(s: &mut Session, g: GradientPreset, row: Option<Row>, apply
     }
     if apply && let Some(id) = gradient_fill {
         let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
+        let stops_new = crate::gradient_fill_cmds::DocTones::of(s).stops(stops_new);
         s.edit("Change Gradient Fill", |doc, _| {
             let mode = doc.mode;
             if let Some(l) = doc.layer_mut(id)
@@ -898,6 +918,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     presets_changed(s);
     let mut out = json!({"current": g.to_json()});
     let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
+    let stops_new = crate::gradient_fill_cmds::DocTones::of(s).stops(stops_new);
     match click {
         Click::ToolOnly => {}
         // A click with a pixel layer or group active adds a clipped Gradient Fill layer above it.
@@ -918,7 +939,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
                     align: false,
                     interpolation: None,
                 };
-                let fill = crate::gradient_fill_cmds::default_method_in_mode(fill, doc.mode);
+                let fill = crate::gradient_fill_cmds::default_method_in_mode(fill, doc);
                 let mut layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
                 layer.clipped = true;
                 crate::commands::mask_new_layer(doc, &mut layer, &json!({}), CMD_SELECT, default_mask)?;
@@ -970,6 +991,7 @@ fn apply_shape_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, his
 
 fn replace_gradient_fill_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, history: &str, row: Option<Row>) -> Result<()> {
     let (stops_new, opacity_new) = preset.fill_stops(s.tools.foreground, s.tools.background);
+    let stops_new = crate::gradient_fill_cmds::DocTones::of(s).stops(stops_new);
     s.edit(history, |doc, _| {
         let mode = doc.mode;
         if let Some(layer) = doc.layer_mut(id)
@@ -1265,13 +1287,15 @@ fn plan_next_preset(s: &Session, p: &Value) -> Result<Option<NextStep>> {
     let Some(held) = held_stops(doc, id) else { return Ok(None) };
     let (fg, bg) = (s.tools.foreground, s.tools.background);
     let in_mode = |stops: Vec<(f32, Color)>| -> Vec<(f32, Color)> { stops.into_iter().map(|(t, c)| (t, c.in_mode(doc.mode))).collect() };
-    // A layer holds the stops its preset gave it in one of three forms: as given (a drawn Smooth gradient keeps its
-    // source stops in RGB), converted to the document's mode (a click or a step), or with the transparency merged into
-    // the colours' alpha (a drop on the canvas).
+    // A layer holds the stops its preset gave it in the document's tones ([`DocTones`](crate::gradient_fill_cmds::DocTones))
+    // in one of three forms: as they are (a drawn Smooth gradient keeps its source stops in RGB), converted to the
+    // document's mode (a click or a step), or with the transparency merged into the colours' alpha (a drop on the canvas).
+    let tones = crate::gradient_fill_cmds::DocTones::of(s);
     let looks_held = |g: &GradientPreset| {
         let (stops, opacity) = g.fill_stops(fg, bg);
+        let stops = tones.stops(stops);
         let converted = (in_mode(stops.clone()), opacity.clone());
-        let merged = (in_mode(g.doc_stops(fg, bg)), Vec::new());
+        let merged = (in_mode(merged_stops(stops.clone(), &opacity)), Vec::new());
         same_ramp(&(stops, opacity), &held) || same_ramp(&converted, &held) || same_ramp(&merged, &held)
     };
     let presets = s.presets();
@@ -1479,6 +1503,18 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"current": s.presets().gradient.to_json()}))
 }
 
+/// Colour stops with the transparency stops merged into their alpha, as a drop on the canvas gives a layer.
+fn merged_stops(colors: Vec<(f32, Color)>, opacity: &[(f32, f32)]) -> Vec<(f32, Color)> {
+    let rgba: Stops = colors
+        .into_iter()
+        .map(|(t, c)| {
+            let [r, g, b] = c.to_rgb();
+            (t, [r, g, b, c.alpha])
+        })
+        .collect();
+    apply_opacity(rgba, opacity).into_iter().map(|(t, c)| (t, Color::rgba(c[0], c[1], c[2], c[3]))).collect()
+}
+
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "gradient.presets.apply";
     let g = preset_param(s, p, CMD)?;
@@ -1495,7 +1531,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             if !doc.bounds().contains(x, y) {
                 return Ok(json!({"layer": null}));
             }
-            gradient_drop_target(doc, x, y)
+            drop_target(doc, x, y)
         }
         (None, None) => None,
     };
@@ -1520,6 +1556,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
                     replace_gradient_fill_preset(s, id, &g, "Change gradient preset", row)?;
                 } else {
                     let (stops, opacity) = g.fill_stops(s.tools.foreground, s.tools.background);
+                    let stops = crate::gradient_fill_cmds::DocTones::of(s).stops(stops);
                     s.edit("Change gradient preset", |doc, _| {
                         let mut fill = Fill::gradient(stops, 90.0, 1.0, photocraft_doc::GradientStyle::Linear, false).in_mode(doc.mode);
                         if let Fill::Gradient { opacity_stops, .. } = &mut fill {
@@ -1544,7 +1581,11 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             _ => {}
         }
     }
-    let stops = g.doc_stops(s.tools.foreground, s.tools.background);
+    // The colours take the document's tones before the transparency stops are merged in, so a fade changes the
+    // opacity only, not the colour ramp.
+    let (colors, opacity) = g.fill_stops(s.tools.foreground, s.tools.background);
+    let colors = crate::gradient_fill_cmds::DocTones::of(s).stops(colors);
+    let stops = merged_stops(colors, &opacity);
     let angle = crate::gradient_fill_cmds::angle_param(CMD, p, 90.0)?;
     let scale = crate::gradient_fill_cmds::clamp_scale(p.get("scale").and_then(Value::as_f64).unwrap_or(100.0) as f32 / 100.0);
     let style = crate::layer_style::gradient_style(p.get("style").and_then(Value::as_str).unwrap_or("linear"));
@@ -1572,14 +1613,14 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// An unclipped insert must go past the clipped rows above its slot to preserve their base.
-fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
+pub(super) fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
     let (parent, slot) = crate::layer_place::insertion_point(doc, Some(target), layer, crate::layer_place::Place::Above);
     let siblings = if parent.is_empty() { doc.layers.as_slice() } else { doc.layer_at(&parent).and_then(Layer::children).unwrap_or_default() };
     siblings.iter().skip(slot).take_while(|above| above.clipped).last().map_or(target, |above| above.id)
 }
 
 /// Find the uppermost visible content at the drop point, including the interior of type bounds.
-fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
+pub(super) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
     let canvas = doc.bounds();
     let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
     let rendered_alpha = |layer: &Layer| photocraft_compose::render_layer_in(doc, layer, at).get(x, y)[3];
@@ -1610,7 +1651,8 @@ fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Optio
                 let frame = photocraft_compose::fill_frame(layer, canvas);
                 photocraft_compose::gradient_fill::render(fill, at, frame).first().is_some_and(|rgba| rgba[3] > 0.0)
             }
-            LayerContent::Fill(_) => rendered_alpha(layer) > 0.0,
+            // A shape with Fill 0 % shows only through its effects, so its drawing alone does not tell.
+            LayerContent::Fill(_) | LayerContent::Shape(_) => rendered_alpha(layer) > 0.0,
             // Effects can still paint at the drop point when Normal raster pixels have zero Fill.
             LayerContent::Raster(_) if layer.fill_opacity <= 0.0 && layer.blend == BlendMode::Normal && layer.advanced.knockout == Knockout::None => {
                 photocraft_compose::effects::has_effects(layer) && rendered_alpha(layer) > 0.0

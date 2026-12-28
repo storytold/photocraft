@@ -8,6 +8,7 @@ fn normal_paste_preserves_newer_internal_copy_for_later_paste_as() {
     const SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="#ff0000"/></svg>"##;
     let services =
         Services { clipboard_get_svg: Some(Box::new(|| Ok(Some(SVG.to_vec())))), clipboard_get_image: Some(Box::new(|| Ok(None))), ..Default::default() };
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(Session::new(), services);
     app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
     app.run("edit.paste", json!({"as": "pixels"})).unwrap();

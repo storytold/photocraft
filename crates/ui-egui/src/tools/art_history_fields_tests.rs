@@ -100,6 +100,25 @@ fn tolerance_in_range_is_a_whole_number_without_an_alert() {
     }
 }
 
+/// #32244: text that is no number is undone, and one alert names the field's range and says so.
+#[test]
+fn text_that_is_no_number_alerts_and_restores_the_last_valid_value() {
+    let mut h = bar();
+    for (label, kept, typed, range) in [("Area", "120", "abc", "between 0 pixel and 500 Pixels"), ("Tolerance", "40", "12.5x", "between 0% and 100%")] {
+        type_into(&mut h, label, kept);
+        assert!(alerts(&h).is_empty(), "{label} {kept}: {:?}", alerts(&h));
+        type_into(&mut h, label, typed);
+        let shown = alerts(&h);
+        assert_eq!(shown.len(), 1, "{label} {typed}: {shown:?}");
+        assert!(shown[0].starts_with("Invalid numeric entry.") && shown[0].contains(range), "{label}: {shown:?}");
+        assert!(shown[0].ends_with("Restored last valid value."), "{label}: {shown:?}");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(alerts(&h).is_empty(), "{label}: OK closes the alert for good");
+        assert_eq!(field(&h, label).and_then(|f| f.accesskit_node().numeric_value()), kept.parse().ok(), "{label} after OK");
+    }
+}
+
 #[test]
 fn opacity_area_and_tolerance_have_the_reference_tooltips() {
     let h = bar();
