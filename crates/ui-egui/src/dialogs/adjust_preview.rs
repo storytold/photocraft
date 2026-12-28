@@ -320,6 +320,19 @@ pub(crate) struct MeanPivotKey {
 /// [`MeanPivotKey`] and reused while only Brightness and Contrast change, so a preview on the
 /// document's proxy pivots where OK will without a full-size pass for every value.
 pub(crate) fn mean_pivot_at_full_size(app: &mut PhotocraftApp, idx: usize, layer: LayerId, params: &Value) -> Option<f32> {
+    let (key, routed) = mean_pivot_key(app, idx, layer, params)?;
+    if let Some(pivot) = cached_mean_pivot(app, &key) {
+        return pivot;
+    }
+    let pivot = photocraft_engine::adjust_cmds::legacy_contrast_pivot_at_full_size(&app.session, &routed);
+    app.mean_pivot = Some((key, pivot));
+    pivot
+}
+
+/// The key of [`mean_pivot_at_full_size`]'s measurement for `layer` and `params` on document `idx`
+/// (the active one), with the routed parameters it measures. `None` when that document is not the
+/// active one or has no instance: no pivot.
+pub(crate) fn mean_pivot_key(app: &PhotocraftApp, idx: usize, layer: LayerId, params: &Value) -> Option<(MeanPivotKey, Value)> {
     if app.session.active_index() != Some(idx) {
         return None;
     }
@@ -338,14 +351,12 @@ pub(crate) fn mean_pivot_at_full_size(app: &mut PhotocraftApp, idx: usize, layer
         colors: st.channel_view.selected_colors.clone(),
         params: routed.to_string(),
     };
-    if let Some((cached, pivot)) = &app.mean_pivot
-        && *cached == key
-    {
-        return *pivot;
-    }
-    let pivot = photocraft_engine::adjust_cmds::legacy_contrast_pivot_at_full_size(&app.session, &routed);
-    app.mean_pivot = Some((key, pivot));
-    pivot
+    Some((key, routed))
+}
+
+/// The pivot cached for `key`, if the last measurement was for it (`Some(None)`: a measured fixed pivot).
+pub(crate) fn cached_mean_pivot(app: &PhotocraftApp, key: &MeanPivotKey) -> Option<Option<f32>> {
+    app.mean_pivot.as_ref().filter(|(cached, _)| cached == key).map(|(_, pivot)| *pivot)
 }
 
 /// Whether the layer path can draw `doc` cheaply on this app's canvas.

@@ -15,6 +15,10 @@ pub(crate) struct Computed {
     pub result: Option<(std::sync::Arc<photocraft_doc::Document>, photocraft_compose::Buffer)>,
     pub ms: f64,
     pub fast: bool,
+    /// The legacy Brightness/Contrast pivot this preview measured on the full-size pixels, with the key
+    /// it was measured under (`None`: the request had a pivot already, or measured none). The UI thread
+    /// caches it and keys the frame by it, so the next request finds it cached.
+    pub pivot: Option<(crate::dialogs::adjust_preview::MeanPivotKey, Option<f32>)>,
 }
 
 /// How long the dialog's values must stay unchanged before a stale preview (other than a
@@ -51,11 +55,20 @@ pub(crate) struct Worker {
     /// The latest request and when it was first seen (ms).
     latest: Option<(FilterPreviewKey, f64)>,
     first_frame: Option<(egui::ViewportId, u64)>,
+    /// Full-size legacy pivot measurements the preview jobs have started, for the tests that count them.
+    #[cfg(test)]
+    pub(crate) reductions: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Worker {
     pub fn busy(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// How many full-size pivot measurements this worker's jobs have started.
+    #[cfg(test)]
+    pub(crate) fn reduction_count(&self) -> usize {
+        self.reductions.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Wait for the channel handoff before the test starts the slider's settle timer.
@@ -212,7 +225,7 @@ mod tests {
         ctx.run_ui(Default::default(), |ui| {
             assert!(!worker.published_in(ui.ctx()));
             assert!(!worker.waits_to_refine(ui.ctx(), true));
-            assert!(worker.start(key(1, 0, 8), ui.ctx().clone(), true, |_| Computed { result: None, ms: 0.0, fast: false }).unwrap());
+            assert!(worker.start(key(1, 0, 8), ui.ctx().clone(), true, |_| Computed { result: None, ms: 0.0, fast: false, pivot: None }).unwrap());
             assert!(worker.busy(), "the refinement is running");
         })
         .textures_delta
@@ -230,7 +243,7 @@ mod tests {
         worker
             .start(old.clone(), ctx, true, move |_| {
                 let _ = held.recv();
-                Computed { result: None, ms: 0.0, fast: false }
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
             })
             .unwrap();
         let control = worker.running.as_ref().unwrap().job.clone();
@@ -294,7 +307,7 @@ mod tests {
             worker
                 .start(key(1, 0, 8), ctx.clone(), false, move |_| {
                     wait.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-                    Computed { result: None, ms: 0.0, fast: false }
+                    Computed { result: None, ms: 0.0, fast: false, pivot: None }
                 })
                 .unwrap()
         );
@@ -312,7 +325,7 @@ mod tests {
         assert!(result.is_ok());
         let latest = key(1, 0, 256);
         assert_ne!(old, latest); // The canvas paints this as the drag's frame; the newest one is computed next.
-        assert!(worker.start(latest.clone(), ctx, false, |_| Computed { result: None, ms: 1.0, fast: false }).unwrap());
+        assert!(worker.start(latest.clone(), ctx, false, |_| Computed { result: None, ms: 1.0, fast: false, pivot: None }).unwrap());
         assert_eq!(finish(&mut worker).0, latest);
     }
 
@@ -330,7 +343,7 @@ mod tests {
             .start(request.clone(), ctx.clone(), false, move |control| {
                 send_job.send(control.clone()).unwrap();
                 let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
-                Computed { result: None, ms: 0.0, fast: false }
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
             })
             .unwrap();
         let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -345,7 +358,7 @@ mod tests {
         finish_cancelled(worker);
 
         // Turning Preview back on can reuse the same request without a stale result.
-        assert!(worker.start(request.clone(), ctx, false, |_| Computed { result: None, ms: 1.0, fast: false }).unwrap());
+        assert!(worker.start(request.clone(), ctx, false, |_| Computed { result: None, ms: 1.0, fast: false, pivot: None }).unwrap());
         assert_eq!(finish(worker).0, request);
     }
 
@@ -366,7 +379,7 @@ mod tests {
         worker.start(key(1, 0, 64), Default::default(), false, |_| panic!("synthetic preview failure")).unwrap();
         assert!(finish(&mut worker).1.is_err());
         assert!(!worker.busy());
-        worker.start(key(1, 0, 128), Default::default(), false, |_| Computed { result: None, ms: 0.0, fast: false }).unwrap();
+        worker.start(key(1, 0, 128), Default::default(), false, |_| Computed { result: None, ms: 0.0, fast: false, pivot: None }).unwrap();
         assert!(finish(&mut worker).1.is_ok());
     }
 
@@ -380,7 +393,7 @@ mod tests {
             .start(key(1, 0, 8), Default::default(), false, move |ctx| {
                 send_job.send(ctx.clone()).unwrap();
                 let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
-                Computed { result: None, ms: 0.0, fast: false }
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
             })
             .unwrap();
         let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -402,7 +415,7 @@ mod tests {
         worker
             .start(key(1, 0, 128), Default::default(), false, move |ctx| {
                 send_job.send(ctx.clone()).unwrap();
-                Computed { result: None, ms: 0.0, fast: false }
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
             })
             .unwrap();
         let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -424,7 +437,7 @@ mod tests {
                 send_job.send(ctx.clone()).unwrap();
                 let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
                 // As the canvas's job does: a cancelled run reports no result.
-                Computed { result: None, ms: 0.0, fast: false }
+                Computed { result: None, ms: 0.0, fast: false, pivot: None }
             })
             .unwrap();
         let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -437,7 +450,7 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the cancelled preview did not stop");
             std::thread::yield_now();
         }
-        assert!(worker.start(key(1, 0, 8), Default::default(), false, |_| Computed { result: None, ms: 0.0, fast: false }).unwrap());
+        assert!(worker.start(key(1, 0, 8), Default::default(), false, |_| Computed { result: None, ms: 0.0, fast: false, pivot: None }).unwrap());
         assert_eq!(finish(&mut worker).0, key(1, 0, 8), "the same request computes again");
     }
 }

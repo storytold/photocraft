@@ -751,6 +751,18 @@ pub const BRIGHTNESS_CONTRAST_UNAVAILABLE: &str = "The command \"Brightness/Cont
 /// The reference application's alert for Brightness/Contrast on an empty pixel layer.
 pub const BRIGHTNESS_CONTRAST_EMPTY: &str = "Could not complete the Brightness/Contrast command because the active layer is empty.";
 
+/// The pivot legacy Brightness/Contrast scales contrast about on `layer` of `doc` (`legacy`: Use
+/// Legacy), measured as [`legacy_contrast_pivot_at_full_size`] measures it on a pixel target, for a
+/// desktop preview's worker, which has a copy of the document and no session. The caller has
+/// routed the command to the layer's pixels (a colour channel, mask or alpha target keeps the fixed
+/// pivot and is not sent here). `cancelled` is checked per tile; a cancelled measurement gives `None`
+/// and the caller drops it.
+pub fn legacy_contrast_pivot_of_layer(doc: &Document, layer: photocraft_doc::LayerId, legacy: bool, cancelled: &(impl Fn() -> bool + Sync)) -> Option<f32> {
+    let LayerContent::Raster(surf) = &doc.layer(layer)?.content else { return None };
+    let adj = Adjustment::BrightnessContrast { brightness: 0.0, contrast: 0.0, legacy };
+    crate::pixels::legacy_contrast_pivot_cancellable(surf, &adj, doc.selection.as_ref(), doc.mode, cancelled)
+}
+
 /// The pivot (0..1) Brightness/Contrast called with `p` scales contrast about, measured on the
 /// active document's full-size pixels as the command measures it, its target filled in from the
 /// Channels panel as `execute` does: `None` where the command keeps the fixed pivot. A live preview
