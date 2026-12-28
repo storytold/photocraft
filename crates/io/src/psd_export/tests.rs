@@ -1290,3 +1290,24 @@ fn embed_icc_off_writes_no_profile_resource_for_an_indexed_document() {
         assert!(!off.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: off");
     }
 }
+
+/// Every small layer used to start a thread per row band and per channel, and the merged image
+/// a thread per core: an export of milliseconds took seconds while other jobs kept the cores busy.
+#[test]
+fn small_exports_start_no_workers() {
+    for (mode, sample) in
+        [(ColorMode::Rgb, SampleType::U8), (ColorMode::Rgb, SampleType::U16), (ColorMode::Rgb, SampleType::F32), (ColorMode::Cmyk, SampleType::U8)]
+    {
+        let mut doc = Document::new("small", photocraft_geom::Size::new(200, 120), mode, sample);
+        for i in 0..3 {
+            let mut layer = Layer::raster(format!("L{i}"), doc.pixel_format());
+            let ink = if mode == ColorMode::Cmyk { vec![0.2, 0.4, 0.6, 0.1, 1.0] } else { vec![0.2, 0.4, 0.6, 1.0] };
+            layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(i * 10, 5, 150, 110), &ink);
+            doc.layers.push(layer);
+        }
+        let before = crate::pixels::WORKERS_STARTED.get();
+        let file = written_psd(&doc);
+        assert_eq!(file.layers().len(), 3);
+        assert_eq!(crate::pixels::WORKERS_STARTED.get(), before, "{mode:?} {sample:?}");
+    }
+}

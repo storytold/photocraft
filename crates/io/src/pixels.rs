@@ -125,7 +125,7 @@ pub fn deinterleave(bytes: &[u8], ch: usize, s: SampleType, invert: &[bool]) -> 
     if s == SampleType::U8 {
         // Fast path: one band of pixels per core, written straight into every plane.
         let mut planes = vec![vec![0u8; n]; ch];
-        let bs = bands(n);
+        let bs = bands_sized(n, bytes.len());
         let mut slots: Vec<Vec<&mut [u8]>> = bs.iter().map(|_| Vec::with_capacity(ch)).collect();
         for plane in &mut planes {
             let mut rest = plane.as_mut_slice();
@@ -150,7 +150,7 @@ pub fn deinterleave(bytes: &[u8], ch: usize, s: SampleType, invert: &[bool]) -> 
     }
     // One band of rows per core, appended in band order into pre-grown planes.
     let row = ch * bps;
-    let bs = bands(n);
+    let bs = bands_sized(n, bytes.len());
     let parts: Vec<Vec<Vec<u8>>> = par_map(bs.clone(), |band| {
         let mut planes = vec![Vec::with_capacity(band.len() * bps); ch];
         let mut tmp = [0u8; 4];
@@ -249,12 +249,20 @@ pub fn unmatte(m: f32, a: f32, white: f32) -> f32 {
     if a <= 0.0 { white } else { (m - white * (1.0 - a)) / a }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Workers [`par_map`] started from this thread.
+    pub(crate) static WORKERS_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `items.map(f)` on scoped threads (one per item; callers pass a handful of channels or
 /// bands), in order; sequential on wasm or for a single item.
 pub fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
     if cfg!(target_arch = "wasm32") || items.len() < 2 {
         return items.into_iter().map(f).collect();
     }
+    #[cfg(test)]
+    WORKERS_STARTED.set(WORKERS_STARTED.get() + items.len());
     std::thread::scope(|sc| {
         let f = &f;
         let hs: Vec<_> = items.into_iter().map(|t| sc.spawn(move || f(t))).collect();
@@ -264,6 +272,18 @@ pub fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Ve
         let joined: Vec<_> = hs.into_iter().map(|h| h.join()).collect();
         joined.into_iter().map(|r| r.unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
     })
+}
+
+/// [`par_map`] for work on `bytes` of pixel data: up to [`INLINE_PIXEL_BYTES`] it runs on the
+/// calling thread, where starting workers would cost more than the work.
+pub fn par_map_sized<T: Send, R: Send>(items: Vec<T>, bytes: usize, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+    if bytes <= INLINE_PIXEL_BYTES { items.into_iter().map(f).collect() } else { par_map(items, f) }
+}
+
+/// [`bands`] for `n` rows or pixels that hold `bytes` in all: one band, which [`par_map`] runs on
+/// the calling thread, up to [`INLINE_PIXEL_BYTES`].
+pub fn bands_sized(n: usize, bytes: usize) -> Vec<std::ops::Range<usize>> {
+    if n > 0 && bytes <= INLINE_PIXEL_BYTES { std::iter::once(0..n).collect() } else { bands(n) }
 }
 
 /// `0..n` split into about one band per core.

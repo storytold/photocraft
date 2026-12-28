@@ -361,12 +361,15 @@ impl Ex<'_> {
             return (to_psd_rect(r), self.banded_channels(&s, r), warnings);
         }
         // The interleaved gather is the sequential pass for full-canvas layers, so it runs
-        // in row bands on all cores and the band results concatenate in order.
+        // in row bands on all cores and the band results concatenate in order. A small layer is
+        // gathered and compressed on this thread: a document has many, and on busy cores each
+        // round of workers waits its turn.
         let row_len = r.width() as usize;
-        let bands = crate::pixels::bands(h_of(r));
+        let dense = row_len * h_of(r) * s.format().bytes_per_pixel();
+        let bands = crate::pixels::bands_sized(h_of(r), dense);
         let parts =
             crate::pixels::par_map(bands, |rows| s.to_interleaved(photocraft_geom::Rect::new(r.x0, r.y0 + rows.start as i32, r.x1, r.y0 + rows.end as i32)));
-        let mut bytes = Vec::with_capacity(row_len * h_of(r) * s.format().bytes_per_pixel());
+        let mut bytes = Vec::with_capacity(dense);
         for part in parts {
             bytes.extend_from_slice(&part);
             // Free gathered bands before allocating channel planes below; pooling them here
@@ -380,10 +383,10 @@ impl Ex<'_> {
         let planes = deinterleave(&bytes, self.cc + 1, self.fmt.sample, &invert);
         drop(bytes);
         let (w, h) = (r.width() as usize, r.height() as usize);
-        // Alpha (-1) first, then the colour channels; each compressed on its own thread.
+        // Alpha (-1) first, then the colour channels; each compressed on its own thread when large.
         let order: Vec<(i16, &Vec<u8>)> =
             std::iter::once((-1, &planes[self.cc])).chain(planes.iter().take(self.cc).enumerate().map(|(c, p)| (c as i16, p))).collect();
-        let ch = crate::pixels::par_map(order, |(id, plane)| self.encode(id, plane, w, h));
+        let ch = crate::pixels::par_map_sized(order, dense, |(id, plane)| self.encode(id, plane, w, h));
         match ch.into_iter().collect::<Result<Vec<_>, _>>() {
             Ok(ch) => (to_psd_rect(r), ch, warnings),
             Err(e) => {
