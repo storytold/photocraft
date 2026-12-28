@@ -28,7 +28,12 @@ fn document(text: TextLayer) -> Document {
 fn styled_document(base: CharStyle, styles: &[(&str, Value)]) -> Document {
     let mut doc = document(TextLayer { text: "plain styled".into(), ..Default::default() });
     for (i, (name, attrs)) in styles.iter().enumerate() {
-        doc.text_styles.character.push(CharacterStyleDef { id: i as u32 + 1, name: (*name).into(), attrs: attrs.as_object().unwrap().clone() });
+        doc.text_styles.character.push(CharacterStyleDef {
+            id: i as u32 + 1,
+            name: (*name).into(),
+            attrs: attrs.as_object().unwrap().clone(),
+            ..Default::default()
+        });
     }
     let styled = photocraft_doc::text_styles::apply_attrs(&base, &doc.text_styles.character[0].attrs).unwrap();
     let Some(LayerContent::Text(t)) = doc.layers.first_mut().map(|l| &mut l.content) else { panic!("a type layer") };

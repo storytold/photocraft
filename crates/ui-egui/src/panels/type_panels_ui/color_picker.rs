@@ -193,7 +193,7 @@ fn shown(app: &PhotocraftApp) -> Option<(DocId, bool, Value)> {
         (!same).then(|| (t, t.color_params(color)))
     });
     let pending = options_dialog::current(app)
-        .filter(|open| options_dialog::holds(app, open.document(), open.style()))
+        .filter(|open| options_dialog::holds(app, open.document(), open.style(), open.uid()))
         .and_then(|open| Some((open.document(), false, open.shown_params()?)));
     match (pending, picked) {
         (Some((document, paragraph, mut params)), Some((_, picked))) => {

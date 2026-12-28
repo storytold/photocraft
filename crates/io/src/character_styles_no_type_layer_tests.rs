@@ -13,7 +13,7 @@ fn document(mode: ColorMode) -> Document {
 
 fn add_character_style(doc: &mut Document) {
     let attrs = json!({"size_pt": 20.0}).as_object().unwrap().clone();
-    doc.text_styles.character.push(CharacterStyleDef { id: 1, name: "Emphasis".into(), attrs });
+    doc.text_styles.character.push(CharacterStyleDef { id: 1, name: "Emphasis".into(), attrs, ..Default::default() });
 }
 
 fn add_paragraph_style(doc: &mut Document) {

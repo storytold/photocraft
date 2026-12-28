@@ -28,7 +28,7 @@ pub type StyleAttrs = Map<String, Value>;
 const REF_KEY: &str = "style_sheet";
 
 /// A named character style.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default)]
 pub struct CharacterStyleDef {
     /// Stable id (≥ 1), referenced by [`CharStyle::style_sheet`].
@@ -37,7 +37,30 @@ pub struct CharacterStyleDef {
     /// Character attributes this style sets (others come from the paragraph style).
     #[plain_data(assume = "JSON values: plain data")]
     pub attrs: StyleAttrs,
+    /// Identity of this one style, so a dialog can tell it from another style that later got the
+    /// same id (#34351). Fresh on every new or duplicated style; not a document attribute.
+    #[serde(skip)]
+    pub uid: u64,
 }
+
+impl PartialEq for CharacterStyleDef {
+    /// The persisted attributes only: `uid` is not part of the document.
+    fn eq(&self, other: &Self) -> bool {
+        (self.id, &self.name, &self.attrs) == (other.id, &other.name, &other.attrs)
+    }
+}
+
+/// A fresh identity for a new or duplicated character style: never 0, which marks one read from
+/// storage or built without asking for a fresh one.
+pub fn fresh_char_uid() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed).max(1)
+}
+
+/// The `uid` a style read from storage (and one built without asking for a fresh one) has. It is
+/// never the identity of a style made in this session, so a dialog never mistakes one for another.
+pub const UNSET_CHAR_UID: u64 = 0;
 
 /// A named paragraph style (or Basic Paragraph).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
@@ -294,7 +317,7 @@ mod tests {
 
     fn styles() -> TextStyles {
         let mut s = TextStyles::default();
-        s.character.push(CharacterStyleDef { id: 1, name: "Big".into(), attrs: attrs(json!({"size_pt": 40.0, "underline": true})) });
+        s.character.push(CharacterStyleDef { id: 1, name: "Big".into(), attrs: attrs(json!({"size_pt": 40.0, "underline": true})), ..Default::default() });
         s.paragraph.push(ParagraphStyleDef {
             id: 1,
             name: "Head".into(),

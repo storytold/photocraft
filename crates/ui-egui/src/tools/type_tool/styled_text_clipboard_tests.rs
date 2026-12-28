@@ -254,7 +254,7 @@ fn styled_paste_replaces_caret_features_and_resolves_the_copied_named_style() {
 
     let mut app = app();
     let source = LayerId(app.run("type.create", json!({"text": "AB", "x": 20, "y": 80})).unwrap()["layer"].as_u64().unwrap());
-    let sheet = CharacterStyleDef { id: 7, name: "Copy style".into(), attrs: json!({"tracking": 55.0}).as_object().unwrap().clone() };
+    let sheet = CharacterStyleDef { id: 7, name: "Copy style".into(), attrs: json!({"tracking": 55.0}).as_object().unwrap().clone(), ..Default::default() };
     let plain = {
         let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
         doc.text_styles.character.push(sheet.clone());
@@ -280,7 +280,7 @@ fn styled_paste_replaces_caret_features_and_resolves_the_copied_named_style() {
         let target = LayerId(app.run("type.create", json!({"text": "Z", "x": 20, "y": 80})).unwrap()["layer"].as_u64().unwrap());
         {
             let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
-            doc.text_styles.character.push(CharacterStyleDef { id: 7, name: sheet.name.clone(), attrs: Default::default() });
+            doc.text_styles.character.push(CharacterStyleDef { id: 7, name: sheet.name.clone(), attrs: Default::default(), ..Default::default() });
             if let Some(id) = matched {
                 doc.text_styles.character.push(CharacterStyleDef { id, ..sheet.clone() });
             }

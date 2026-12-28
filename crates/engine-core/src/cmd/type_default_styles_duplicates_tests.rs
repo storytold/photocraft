@@ -10,7 +10,7 @@ use crate::Session;
 const LOAD: &str = "type.loadDefaultTypeStyles";
 
 fn char_def(id: u32, name: &str, size: f32) -> CharacterStyleDef {
-    CharacterStyleDef { id, name: name.into(), attrs: json!({"size_pt": size}).as_object().unwrap().clone() }
+    CharacterStyleDef { id, name: name.into(), attrs: json!({"size_pt": size}).as_object().unwrap().clone(), ..Default::default() }
 }
 
 fn para_def(id: u32, name: &str, indent: f32) -> ParagraphStyleDef {

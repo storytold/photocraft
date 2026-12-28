@@ -20,7 +20,7 @@ fn add_type(s: &mut Session, params: Value) -> LayerId {
 }
 
 fn char_def(id: u32, name: &str, size: f32) -> CharacterStyleDef {
-    CharacterStyleDef { id, name: name.into(), attrs: json!({"size_pt": size, "underline": true}).as_object().unwrap().clone() }
+    CharacterStyleDef { id, name: name.into(), attrs: json!({"size_pt": size, "underline": true}).as_object().unwrap().clone(), ..Default::default() }
 }
 
 fn para_def(id: u32, name: &str) -> ParagraphStyleDef {
