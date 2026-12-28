@@ -62,9 +62,9 @@ pub(crate) fn layer_thumb_frame(layer: &photocraft_doc::Layer, area: photocraft_
 }
 
 /// The shape of a thumbnail picture of document area `frame`, which the Layers panel fits into its
-/// thumbnail box (#20343, #20344).
-pub(crate) fn thumb_aspect_of(frame: photocraft_geom::Rect) -> craft::ui::list::ThumbAspect {
-    craft::ui::list::ThumbAspect::of_size(frame.width().max(1) as f32, frame.height().max(1) as f32)
+/// thumbnail box (#20343, #20344). `stretch` scales its width (the view's pixel aspect, #27931).
+pub(crate) fn thumb_aspect_of(frame: photocraft_geom::Rect, stretch: f32) -> craft::ui::list::ThumbAspect {
+    craft::ui::list::ThumbAspect::of_size(frame.width().max(1) as f32 * stretch, frame.height().max(1) as f32)
 }
 
 impl PhotocraftApp {
@@ -91,15 +91,6 @@ impl PhotocraftApp {
         match self.bounds_cache.get(&key) {
             Some((r, b)) if *r == bounds_revision(surface) => *b,
             _ => surface.content_bounds(),
-        }
-    }
-
-    /// [`Self::layer_frame_bounds`] of a pixel layer where only a shared borrow is at hand: the cached box if
-    /// `surface` hasn't changed since, else a scan (not cached).
-    pub fn known_painted_bounds(&self, layer: &photocraft_doc::Layer, surface: &photocraft_raster::Surface) -> photocraft_geom::Rect {
-        match self.bounds_cache.get(&(layer.id.0 | 1 << 62)) {
-            Some((r, b)) if *r == bounds_revision(surface) => *b,
-            _ => photocraft_compose::bounds::painted_bounds(surface),
         }
     }
 

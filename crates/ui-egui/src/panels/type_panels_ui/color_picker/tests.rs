@@ -23,6 +23,14 @@ fn confirm_picker(app: &mut PhotocraftApp, id: DialogId) {
     crate::dialogs::testing::confirm(app, id).expect("OK is enabled");
 }
 
+/// OK in the picker, then in the options dialog a character style's picker stands on.
+fn confirm_style(app: &mut PhotocraftApp, id: DialogId) {
+    confirm_picker(app, id);
+    if let Some(options) = app.framework.dialogs.stack().top() {
+        crate::dialogs::testing::confirm(app, options).expect("OK is enabled");
+    }
+}
+
 fn cancel_picker(app: &mut PhotocraftApp, id: DialogId) {
     crate::dialogs::testing::cancel(app, id).expect("Cancel is enabled");
 }
@@ -55,7 +63,7 @@ fn preview_is_cached_cancel_is_clean_and_ok_is_one_undo_step_at_all_depths() {
             let picker = open(&mut app, kind, id).unwrap();
             set(&mut app, picker, "#00ff00");
             let shown = canvas::display_doc(&mut app, 0).0;
-            confirm_picker(&mut app, picker);
+            confirm_style(&mut app, picker);
             let st = app.session.active().unwrap();
             assert_eq!(st.history.past_len(), history + 1);
             assert_eq!(serde_json::to_value(&st.doc.text_styles).unwrap(), serde_json::to_value(&shown.text_styles).unwrap());
@@ -93,7 +101,7 @@ fn hdr_style_preview_and_commit_keep_exact_channels_and_cancel_keeps_the_documen
     let (mut app, id) = fixture(kind, 32);
     let original = Color::rgba(1.2, -0.2, 0.33333, 0.45678);
     let changed = Color::rgba(1.25, -0.25, 0.33334, original.alpha);
-    app.run(kind.command(), json!({"id": id, "attrs": {"color": original}})).unwrap();
+    app.run("type.characterStyle.set", json!({"id": id, "attrs": {"color": original}})).unwrap();
     let before = app.session.active().unwrap().doc.clone();
     let history = app.session.active().unwrap().history.past_len();
     assert_eq!(color_picker_ui::hex(original.to_rgb()), color_picker_ui::hex(changed.to_rgb()));
@@ -110,7 +118,7 @@ fn hdr_style_preview_and_commit_keep_exact_channels_and_cancel_keeps_the_documen
 
     let picker = open(&mut app, kind, id).unwrap();
     app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(picker).unwrap().set_color(PickedColor::rgb(edited));
-    confirm_picker(&mut app, picker);
+    confirm_style(&mut app, picker);
     let st = app.session.active().unwrap();
     assert_eq!(color(&st.doc, kind, id).unwrap(), changed);
     assert_eq!(st.history.past_len(), history + 1);
@@ -120,8 +128,8 @@ fn hdr_style_preview_and_commit_keep_exact_channels_and_cancel_keeps_the_documen
 fn invalidated_targets_never_redirect() {
     let ctx = egui::Context::default();
     for change in 0..6 {
-        let (mut app, id) = fixture(Kind::Character, 8);
-        let picker = open(&mut app, Kind::Character, id).unwrap();
+        let (mut app, id) = fixture(Kind::Paragraph, 8);
+        let picker = open(&mut app, Kind::Paragraph, id).unwrap();
         set(&mut app, picker, "#00ff00");
         canvas::display_doc(&mut app, 0);
         match change {
@@ -129,22 +137,53 @@ fn invalidated_targets_never_redirect() {
                 app.run("file.new", json!({"width":10,"height":10})).unwrap();
             }
             1 => {
-                app.run("type.characterStyle.set", json!({"id":id,"attrs":{"size":42}})).unwrap();
+                app.run("type.paragraphStyle.set", json!({"id":id,"attrs":{"size":42}})).unwrap();
             }
             2 => {
-                app.run("type.characterStyle.delete", json!({"id":id})).unwrap();
+                app.run("type.paragraphStyle.delete", json!({"id":id})).unwrap();
             }
             3 => app.ui.type_panels.options = None,
             4 => {
-                panel_docking::show_panel(&mut app, "characterStyles", Some(false)).unwrap();
+                panel_docking::show_panel(&mut app, "paragraphStyles", Some(false)).unwrap();
             }
             // Another style open in Style Options: each styles panel is its own window, so showing the other one
             // leaves this one in front.
-            _ => app.ui.type_panels.options = Some((false, id + 1)),
+            _ => app.ui.type_panels.options = Some((true, id + 1)),
         }
         let doc = app.session.active().unwrap().doc.clone();
         check(&mut app, &ctx);
         assert!(app.framework.dialogs.stack().is_empty(), "change {change}");
+        assert!(app.ui.type_panels.color_target.is_none());
+        assert!(app.text_style_preview.is_none());
+        assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &doc));
+    }
+}
+
+/// A character style's picker goes with the document and the style, as its options dialog does; an edit from outside
+/// takes only the picker.
+#[test]
+fn an_invalidated_character_style_picker_never_redirects() {
+    let ctx = egui::Context::default();
+    for (command, params, options_stay) in [
+        ("file.new", json!({"width":10,"height":10}), false),
+        ("type.characterStyle.delete", json!({}), false),
+        ("type.characterStyle.set", json!({"attrs":{"size":42}}), true),
+    ] {
+        let (mut app, id) = fixture(Kind::Character, 8);
+        let picker = open(&mut app, Kind::Character, id).unwrap();
+        set(&mut app, picker, "#00ff00");
+        canvas::display_doc(&mut app, 0);
+        let mut params = params;
+        if command != "file.new" {
+            params["id"] = json!(id);
+        }
+        app.run(command, params).unwrap();
+        let doc = app.session.active().unwrap().doc.clone();
+        options_dialog::check(&mut app, &ctx);
+        check(&mut app, &ctx);
+        crate::dialogs::take_results(&mut app, &ctx);
+        assert!(!app.framework.dialogs.stack().contains(picker), "{command}: the picker is gone");
+        assert_eq!(options_dialog::current(&app).is_some(), options_stay, "{command}: the options dialog");
         assert!(app.ui.type_panels.color_target.is_none());
         assert!(app.text_style_preview.is_none());
         assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &doc));

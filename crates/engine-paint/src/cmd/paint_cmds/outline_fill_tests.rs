@@ -22,6 +22,18 @@ fn fills_inside_the_outline_only_as_one_step() {
     assert!(white_px(&px(&s, 4, 4)), "undo restores the pixels");
 }
 
+/// As the Lasso selects it (#33243): sharp and feathered fills are rasterised apart.
+#[test]
+fn an_outline_twice_round_leaves_no_hole() {
+    let twice = [[1, 1], [19, 1], [19, 19], [1, 19], [1, 1], [5, 5], [15, 5], [15, 15], [5, 15], [5, 5]];
+    for feather in [0.0, 0.5] {
+        let mut s = white();
+        s.execute("paint.outlineFill", fill(json!({"points": twice, "feather": feather}))).unwrap();
+        assert!(red(&px(&s, 10, 10)), "feather {feather}: the twice-wound middle: {:?}", px(&s, 10, 10));
+        assert!(red(&px(&s, 3, 3)), "feather {feather}: the once-wound ring: {:?}", px(&s, 3, 3));
+    }
+}
+
 #[test]
 fn the_selection_clips_the_fill_and_stays_as_it_was() {
     let mut s = white();
@@ -549,6 +561,56 @@ fn clear_is_refused_on_a_channel_without_a_state() {
     let r = s.execute("paint.outlineFill", fill(json!({"mode": "clear", "target": "quickMask"})));
     assert!(r.is_err(), "nor does the Quick Mask");
     assert_eq!(past(&s), before);
+}
+
+/// The `path` form (#33437) takes only what it uses, and an empty result adds no state.
+#[test]
+fn a_path_refuses_what_it_does_not_take_and_adds_no_state_for_nothing() {
+    let mut s = white();
+    let before = past(&s);
+    let path = json!({"subpaths": [{"knots": TRIANGLE}]});
+    for extra in [json!({"points": TRIANGLE}), json!({"erase": true}), json!({"historyName": "Brush Tool"})] {
+        let mut p = extra.clone();
+        p["path"] = path.clone();
+        assert!(s.execute("paint.outlineFill", p).is_err(), "{extra}");
+    }
+    let off = json!({"subpaths": [{"knots": [[30, 30], [40, 30], [30, 40]]}]});
+    assert_eq!(s.execute("paint.outlineFill", json!({"path": off})).unwrap()["filled"], false);
+    assert_eq!(past(&s), before);
+    assert_eq!(s.execute("paint.outlineFill", json!({"path": path, "color": "#ff0000"})).unwrap()["filled"], true);
+    assert!(red(&px(&s, 4, 4)) && white_px(&px(&s, 16, 16)));
+}
+
+/// A `path` the fill refuses is refused as the command is admitted, before a moved floating selection drops: the piece
+/// still floats and no Move step is added.
+#[test]
+fn a_refused_path_fill_leaves_a_floating_selection_floating() {
+    let mut s = white();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 4, "dy": 0})).unwrap();
+    let steps = past(&s);
+    let path = json!({"subpaths": [{"knots": TRIANGLE}]});
+    let refused = [
+        json!({"path": path, "historyName": "Brush Tool"}),
+        json!({"path": path, "erase": true}),
+        json!({"path": {"subpaths": [{"knots": [[1e9, 0], [5, 5], [0, 5]]}]}}),
+        // A target that does not exist: no Quick Mask is made, and the document has no alpha channel.
+        json!({"path": path, "target": "quickMask"}),
+        json!({"path": path, "target": {"channel": 3}}),
+        // A layer mask the layer does not have, and a filter mask a pixel layer cannot have.
+        json!({"path": path, "target": "mask"}),
+        json!({"path": path, "target": "filterMask"}),
+        // The points form takes no `historyName`, with `path` absent or null.
+        json!({"points": TRIANGLE, "historyName": "Ellipse Tool"}),
+        json!({"points": TRIANGLE, "historyName": "Ellipse Tool", "path": null}),
+    ];
+    for p in refused {
+        assert!(s.execute("paint.outlineFill", p.clone()).is_err(), "{p}");
+        assert!(s.active().unwrap().floating.is_some(), "the piece still floats: {p}");
+        assert_eq!(past(&s), steps, "no Move step: {p}");
+    }
+    s.execute("paint.outlineFill", json!({"path": path, "color": "#ff0000"})).unwrap();
+    assert_eq!(past(&s), steps + 2, "the Move, then the fill");
 }
 
 fn white() -> Session {
