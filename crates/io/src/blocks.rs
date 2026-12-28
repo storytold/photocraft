@@ -424,16 +424,18 @@ pub(crate) fn gradient_desc_with(stops: &[(f32, Color)], opacity: &[(f32, f32)],
 /// opacity stops likewise, and Smoothness (`Intr`, 0..=4096).
 fn gradient_desc_parts(stops: &[(f32, Color)], mids: &[f32], op: &[(f32, f32)], op_mids: &[f32], intr: f64) -> Descriptor {
     let mid_of = |mids: &[f32], i: usize| i.checked_sub(1).and_then(|k| mids.get(k)).copied().filter(|m| m.is_finite()).unwrap_or(0.5);
+    let clr_at = crate::gradient_bake::psd_locations(&stops.iter().map(|(t, _)| *t).collect::<Vec<_>>());
+    let trn_at = crate::gradient_bake::psd_locations(&op.iter().map(|(t, _)| *t).collect::<Vec<_>>());
     let clrs = stops
         .iter()
         .enumerate()
-        .map(|(i, (t, c))| {
+        .map(|(i, (_, c))| {
             let mid = mid_of(mids, i);
             Value::Descriptor(
                 Descriptor::new("Clrt")
                     .with("Clr ", Value::Descriptor(color_to_desc(c)))
                     .with("Type", Value::Enumerated { type_id: Id::new("Clry"), value: Id::new("UsrS") })
-                    .with("Lctn", Value::Integer((t * 4096.0).round() as i32))
+                    .with("Lctn", Value::Integer(clr_at[i]))
                     .with("Mdpn", Value::Integer((mid.clamp(0.05, 0.95) * 100.0).round() as i32)),
             )
         })
@@ -441,11 +443,11 @@ fn gradient_desc_parts(stops: &[(f32, Color)], mids: &[f32], op: &[(f32, f32)], 
     let trns = op
         .iter()
         .enumerate()
-        .map(|(i, (t, a))| {
+        .map(|(i, (_, a))| {
             Value::Descriptor(
                 Descriptor::new("TrnS")
                     .with("Opct", Value::UnitFloat { unit: *b"#Prc", value: f64::from(a * 100.0) })
-                    .with("Lctn", Value::Integer((t * 4096.0).round() as i32))
+                    .with("Lctn", Value::Integer(trn_at[i]))
                     .with("Mdpn", Value::Integer((mid_of(op_mids, i).clamp(0.05, 0.95) * 100.0).round() as i32)),
             )
         })
@@ -651,8 +653,8 @@ fn fill_desc(f: &Fill, keeps_record: KeepsRecord) -> ([u8; 4], Descriptor) {
             if ratio != 1.0 {
                 d = d.with("gradientAspectRatio", Value::Double(f64::from(ratio)));
             }
-            // Photoshop's own gradient while the render stops are still it baked (#13557).
-            match interpolation.as_ref().filter(|src| keeps_record(src, stops, opacity_stops)) {
+            // Photoshop's own gradient while the render stops are still it baked (#13557), except Stripes.
+            match crate::gradient_bake::psd_source(interpolation.as_deref(), stops, opacity_stops, keeps_record) {
                 Some(src) => {
                     d = d
                         .with("Grad", Value::Descriptor(gradient_desc_source(src, opacity_stops)))
