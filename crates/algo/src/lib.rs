@@ -36,7 +36,6 @@ pub mod color_to_alpha;
 pub mod content_aware;
 pub mod convolution;
 pub mod coverage;
-mod cutout;
 mod denoise;
 pub mod dff;
 pub mod direct;
@@ -288,6 +287,10 @@ pub enum FilterParams {
     Median {
         radius: f32,
     },
+    /// The kernel `Median` runs on a layer whose transparency is locked. Command results still say `Median`.
+    MedianLocked {
+        radius: f32,
+    },
     DustAndScratches {
         radius: f32,
         threshold: f32,
@@ -439,7 +442,7 @@ pub enum FilterParams {
         #[serde(skip)]
         map_8bit: bool,
     },
-    /// Curve points `[t, offset]`: t 0–1 top→bottom, offset −1…1 of half the width.
+    /// Curve points `[t, offset]`: t 0–1 top→bottom, offset −1…1 of half the height.
     Shear {
         points: Vec<[f32; 2]>,
         undefined: UndefinedAreas,
@@ -667,6 +670,7 @@ impl FilterParams {
             FilterParams::BoxBlur { radius }
             | FilterParams::SurfaceBlur { radius, .. }
             | FilterParams::Median { radius }
+            | FilterParams::MedianLocked { radius }
             | FilterParams::DustAndScratches { radius, .. }
             | FilterParams::Minimum { radius, .. }
             | FilterParams::Maximum { radius, .. } => Halo::Radius((radius.max(0.0).ceil() as i32).saturating_add(1)),
@@ -784,7 +788,7 @@ impl FilterParams {
             FilterParams::SmartSharpen { .. } => "Smart Sharpen",
             FilterParams::HighPass { .. } => "High Pass",
             FilterParams::AddNoise { .. } => "Add Noise",
-            FilterParams::Median { .. } => "Median",
+            FilterParams::Median { .. } | FilterParams::MedianLocked { .. } => "Median",
             FilterParams::DustAndScratches { .. } => "Dust & Scratches",
             FilterParams::Minimum { .. } => "Minimum",
             FilterParams::Maximum { .. } => "Maximum",
@@ -943,6 +947,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::HighPass { radius } => sharpen::high_pass(src, out, ctx, *radius),
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
+        FilterParams::MedianLocked { radius } => noise::median_locked(src, out, *radius, ctx.alpha),
         FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some((*threshold, ctx))),
         FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, *preserve),
         FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve),
@@ -2161,7 +2166,15 @@ mod reduce_noise_sharpen_tests;
 #[cfg(test)]
 mod ripple_pattern_tests;
 #[cfg(test)]
+mod shear_curve_interpolation_tests;
+#[cfg(test)]
+mod shear_height_scale_tests;
+#[cfg(test)]
 mod spherize_edge_tests;
+#[cfg(test)]
+mod tiles_grid_tests;
 
 #[cfg(test)]
 mod clouds_cmyk_tests;
+#[cfg(test)]
+mod twirl_mapping_tests;

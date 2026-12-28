@@ -789,10 +789,12 @@ opened). Unknown `ui` or settings properties, non-boolean `before` / `auto` / `c
 least one level apart. Commit dispatches one `filter.cameraRaw` engine command; a failed commit
 keeps the dialog open for correction. Nothing else writes document history.
 
-A raw file opened from a path reads its sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`, Camera
-Raw's `crs:` settings) into the open-time dialog, and Open writes changed settings back
-(Preferences › Camera Raw Defaults › Write xmp sidecars). It never writes beside a DNG, over a
-sidecar another application wrote (a notice says it was kept), or for a control or MCP request.
+With **Always use sidecar XMP files** in Preferences › RAW Defaults › Sidecars, a raw file opened
+from a path reads its sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`) and Open or Done writes changed
+settings back. **Ignore sidecar XMP files** skips those reads and writes. Older settings with
+`rawDefaults.writeXmpSidecars` off select Ignore. PhotoCraft cannot write embedded DNG XMP, and
+does not write a sidecar beside a DNG, over another application's sidecar, or for a control or
+MCP request.
 Open also applies the other Camera Raw Defaults (Sharpen For as part of the Camera Raw step, then
 colour space, bit depth and Open as Smart Object, so the step works on the pixels the dialog
 previewed; Apply auto tone fills the dialog), reported as `defaults` in the commit's reply; the
@@ -958,6 +960,9 @@ by ID or label, and `onto` is accepted for `anchor`.
 - `window.panel.move {panel, anchor, zone?, before?, group?, placement?}` moves a panel into the
   target group. `zone` is `tab` (default), `center`, `left`, `right`, `top`, `bottom`, `above`
   or `below`; `before` reorders tabs by panel ID; `group: true` moves the panel's whole group.
+  `placement: {"Edge":"Start"}` or `"End"` puts a panel in a dock column at that side of the documents. While a split
+  stands between that edge and the dock beside it, the same placement makes another split there, not a column. A split
+  stands there when an earlier version saved one, and after `zone: "left"` or `"right"` with the documents as `anchor`.
 - `window.panel.float {panel, x?, y?, width?, height?, group?, column?}` detaches a panel (at
   400, 140 and 300x400 by default) or its group.
 - `window.panel.dock {panel, anchor?, zone?, before?, group?, side?}` returns a floating panel to
@@ -967,7 +972,8 @@ by ID or label, and `onto` is accepted for `anchor`.
   `window.panel.closeOthers` close its group or the group's other panels.
 - `window.panel.minimize {panel, minimized?}` minimizes the panel's group to its tab strip, or restores it.
 - `window.panel.iconic {panel, iconic?}` collapses the column holding the panel, docked or floating, to icons,
-  or expands it; without `iconic` it toggles. The Toolbar never collapses. `window.panel.<id>` on a panel in a
+  or expands it; without `iconic` it toggles. The Toolbar never collapses. A hidden panel is an error, and so is a
+  panel in a split of the docked tree (not in a dock column or a floating window). `window.panel.<id>` on a panel in a
   collapsed column opens or closes its flyout and leaves the layout as it is. Brush Settings, Paragraph Styles and
   Character Styles are the exception: without `show`, the command hides the one that is in front, as choosing its
   Window menu entry does. `{show:false}` closes only its flyout.
@@ -1003,7 +1009,8 @@ by ID or label, and `onto` is accepted for `anchor`.
 Panel IDs are stable across themes. Invalid IDs, non-finite or invalid geometry, and
 invalid destinations return an error without changing the arrangement.
 
-Lock Workspace prevents moving, detaching, and closing panels; activating a panel remains available.
+Lock Workspace prevents moving, detaching, and closing panels (`window.panel.close`); activating a panel and
+hiding or showing it with its toggle (`window.panel.<panel>`, `window.toggle.<panel>`) remain available.
 
 `window.panel.layout {action}` also accepts the shared, externally tagged action schema.
 For example, `{"action":{"MoveFloating":{"panel":"properties","rect":[44,66,360,450]}}}`

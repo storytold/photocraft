@@ -9,6 +9,7 @@
 //! parameters scaled by the proxy factor), so what you preview is what you get.
 
 use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::render_cmds::PICTURE_FRAME;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::{IconId, NumberCodec};
@@ -194,6 +195,11 @@ fn is_pixel_param(key: &str) -> bool {
     )
 }
 
+/// Defringe's Width names its range on hover, without a unit, as the reference application does (#30577).
+fn defringe_width_tooltip(command: &str, p: Param) -> Param {
+    if command == "layer.matting.defringe" && p.key == "width" { p.tooltip(tl!("Minimum: 1, Maximum: 200")) } else { p }
+}
+
 /// A range field's unit, with the precision and step of the rows that set them with it. Unsharp Mask uses tenths of a
 /// pixel, including the 0.1 px minimum. A plain "px" label instead of the pixel unit kind keeps the field at the default
 /// precision, so it shows what the preview and Apply use: the pixel kind would show whole pixels.
@@ -281,6 +287,8 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     "filter.distort.ripple",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
+    // The lines between the tiles are 2 px wide at every size (#32164).
+    "filter.stylize.tiles",
     "filter.render.flame",
     "filter.render.fibers",
     "filter.pixelate.mezzotint",
@@ -829,6 +837,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     _ => p,
                 };
             }
+            p = defringe_width_tooltip(command, p);
             name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
@@ -1548,6 +1557,8 @@ fn builder(
     let listed = Mutex::new((photocraft_engine::installed_profiles::changes(), params));
     let fade_opened = (command == super::fade_modes::COMMAND).then(|| fade_opening(app, command, &reset));
     let fade_state = Arc::new(Mutex::new(FadeResetState::default()));
+    // Displace's Reset goes back to the values it opened with alone, so no defaults are laid over them (#29516).
+    let reset = if command == "filter.distort.displace" { DialogFields::new() } else { reset };
     // Bitmap's Custom Pattern row picks from the pattern library, as Edit > Fill's does (#29013).
     let patterns = (command == crate::bitmap_dialog::COMMAND).then(|| crate::panels::preset_browser::pattern_swatches(app));
     move |fields: &mut DialogFields| {
@@ -1592,6 +1603,11 @@ fn builder(
         }
         if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
+        }
+        // Diffuse opens where it was last closed (#29478). Its own key: `memory_scope` holds the values. The open state
+        // is given, since an unbound one would be saved under the same key and keep the dialog closed.
+        if key == "filter.stylize.diffuse" && !smart_edit {
+            dialog = dialog.shaped(|dialog| dialog.opened(Bind::given(true)).remember(SaveKey::new("photocraft.filter.stylize.diffuse.placement")));
         }
         if let Some(canvas) = canvas {
             dialog = dialog.canvas(canvas);
@@ -1836,6 +1852,7 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
+    small_area_alert(app, command)?;
     if command == "type.warpText"
         && let Some(targets) = crate::type_tool::formatting_params(app)
     {
@@ -1890,7 +1907,17 @@ pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Opti
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
+    small_area_alert(app, command)?;
     open_as(app, command, previews(command), layer, None)
+}
+
+/// Picture Frame in an area it is too large for: an alert says so instead of opening the dialog (#31608). The error
+/// stays English for automation.
+fn small_area_alert(app: &mut PhotocraftApp, command: &str) -> Result<(), String> {
+    use photocraft_engine::render_cmds::picture_frame_refusal;
+    let Some(why) = (command == PICTURE_FRAME).then(|| picture_frame_refusal(&app.session)).flatten() else { return Ok(()) };
+    crate::dialogs::alerts::alert(app, tl!(why));
+    Err(why.into())
 }
 
 /// Edit-menu Define Brush Preset reports an empty source before asking for a name.
@@ -2201,6 +2228,10 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     } else {
         recorded
     };
+    // A Smart Blur filter recorded without a quality renders as High, not the dialog's Low (#31994); `reset` stays Low.
+    if command == "filter.blur.smartBlur" && !recorded.contains_key("quality") {
+        opening.set("quality", FieldValue::Text("high".into()));
+    }
     overlay(&params, recorded, &mut opening);
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
@@ -3284,6 +3315,16 @@ pub(crate) fn ask_displace_map(app: &mut PhotocraftApp, command: String, result:
     })
 }
 
+/// Whether the area Picture Frame draws in is too small for it on a copy of `doc` reduced by `k`. The selection is
+/// reduced the way [`crate::proxy::proxy_document`] reduces it (nearest neighbour keeps fewer pixels than its bounds
+/// divided by `k`), so the check and the run on the copy see one area.
+fn too_small_reduced(doc: &Document, k: u32) -> bool {
+    let k = k.max(1);
+    let canvas = photocraft_geom::Rect::from_size(photocraft_doc::Size::new(doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)));
+    let area = doc.selection.as_ref().map_or(canvas, |sel| canvas.intersect(&crate::proxy::downsample(sel, k).content_bounds()));
+    area.width().min(area.height()) < photocraft_engine::render_cmds::PICTURE_FRAME_MIN_SIDE
+}
+
 /// Compute a preview document: run `command` with `params` on the proxy (scaled) copy of `doc`.
 pub fn preview_document(doc: &Document, active: Option<photocraft_doc::LayerId>, command: &str, params: &Value, k: u32) -> Option<Document> {
     preview_document_with(doc, active, command, params, k, None)
@@ -3335,7 +3376,9 @@ pub(crate) fn preview_document_for_target(
     // Warp Text renders the type again from the layer model (font size, position), which a
     // reduced proxy doesn't scale: it runs at full size and the result is reduced (#218).
     // Round Corners' radius is in document pixels of a path the proxy does not scale, so it runs at full size too.
-    let (run_k, reduce_k) = if command == "type.warpText" || command == "shape.roundCorners" { (1, k) } else { (k, 1) };
+    // Picture Frame refuses an area under its smallest side, which the reduced copy of a larger one can be (#31608).
+    let full_size = command == "type.warpText" || command == "shape.roundCorners" || (command == PICTURE_FRAME && too_small_reduced(doc, k));
+    let (run_k, reduce_k) = if full_size { (1, k) } else { (k, 1) };
     let mut proxy = crate::proxy::proxy_document(doc, run_k);
     // Color Settings is not run on the copy: it changes no pixels, and its run sets process-wide state (the text
     // gamma, the spot dot gain) that a preview must not touch (#14230).
@@ -3356,6 +3399,19 @@ pub(crate) fn preview_document_for_target(
         };
         let index = usize::try_from(params.get("index")?.as_u64()?).ok()?;
         let photocraft_doc::LayerContent::Smart(sm) = &mut proxy.layer_mut(layer)?.content else { return None };
+        // Blending Options shows the stack up to the edited filter: the filters above it are off while its dialog
+        // is open and render again once it closes (#26617).
+        if command == "layer.smartFilter.blendingOptions" {
+            let enabled = sm.filters_enabled;
+            for above in sm.smart_filters.iter_mut().skip(index.saturating_add(1)) {
+                // OK refuses the edit over a visible filter this build cannot render: no preview of an edit OK
+                // will not make, as before the filters above were left out.
+                if enabled && above.visible && photocraft_engine::commands::find(&above.command).is_none() {
+                    return None;
+                }
+                above.visible = false;
+            }
+        }
         // Proxy_document scales the cache, placement and shared mask (#5766). Editing a filter
         // re-renders its source: scale every filter's lengths and the mask's feather as well.
         if run_k > 1 {
@@ -3700,6 +3756,10 @@ mod duotone_reopen_tests;
 
 #[cfg(test)]
 mod hdr_toning_reopen_tests;
+
+#[cfg(test)]
+#[path = "defringe_width_tooltip_tests.rs"]
+mod defringe_width_tooltip_tests;
 
 #[cfg(test)]
 #[path = "defringe_width_memory_tests.rs"]
