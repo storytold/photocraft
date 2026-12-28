@@ -22,7 +22,13 @@ pub(crate) struct Preview {
     shown: Option<Shown>,
     /// The new layer of a creation picker, while one is open (#26629).
     creation: Option<Creation>,
+    /// The creation picker's copy the command refused, by [`CreationKey`]: not built again until the document, its
+    /// revision or the picker's open changes.
+    failed: Option<CreationKey>,
 }
+
+/// Which copy a creation picker needs: its document, the document's revision, the picker and its open.
+type CreationKey = (DocId, u64, DialogId, u64);
 
 /// The canvas copy of one picked colour.
 struct Shown {
@@ -221,18 +227,37 @@ pub(crate) fn prepare_creation(app: &mut PhotocraftApp) {
     let Some((dialog, document, domain)) = creation_picker(app) else {
         if let Some(p) = app.solid_fill_preview.as_mut() {
             p.creation = None;
+            p.failed = None;
         }
         return;
     };
     if creation(app).is_some() {
         return;
     }
+    let key = app
+        .session
+        .active()
+        .filter(|st| st.doc.id == document)
+        .and_then(|st| Some((document, st.revision, dialog, app.framework.dialogs.open_serial(dialog)?)));
+    if key.is_some() && app.solid_fill_preview.as_ref().and_then(|p| p.failed) == key {
+        return;
+    }
     let made = build_creation(app, dialog, document, domain);
+    let failed = if made.is_none() { key } else { None };
     match app.solid_fill_preview.as_mut() {
-        Some(p) => p.creation = made,
-        None if made.is_some() => app.solid_fill_preview = Some(Preview { shown: None, creation: made }),
+        Some(p) => {
+            p.creation = made;
+            p.failed = failed;
+        }
+        None if made.is_some() || failed.is_some() => app.solid_fill_preview = Some(Preview { shown: None, creation: made, failed }),
         None => {}
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread built a creation copy.
+    pub(crate) static BUILDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The copy with the new layer, when it belongs to the open creation picker and the active document as it is now.
@@ -253,6 +278,8 @@ pub(crate) fn listed(app: &PhotocraftApp) -> Option<&Tracked<DocState>> {
 /// The new layer as OK would add it with the picker's opening colour: the real command, run on a copy of the active
 /// document in a throwaway session, with the panel options it reads (the default mask on fill layers).
 fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain: PickerDomain) -> Option<Creation> {
+    #[cfg(test)]
+    BUILDS.with(|b| b.set(b.get() + 1));
     let st = app.session.active_tracked()?;
     if st.doc.id != document {
         return None;
@@ -262,7 +289,9 @@ fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain
     let opening = picker.opening().or_else(|| picker.current())?;
     let mut s = photocraft_engine::Session::new();
     if let Some(options) = app.session.prefs().dialogs.get(LAYERS_PANEL_OPTIONS).cloned() {
-        s.edit_prefs(|p| p.dialogs.insert(LAYERS_PANEL_OPTIONS.into(), options));
+        // Stored without `edit_prefs`, which would apply this session's default preferences to the whole process
+        // (scratch disk, effect cache, multithreading, missing glyphs) over the user's.
+        s.prefs.edit(|p| p.dialogs.insert(LAYERS_PANEL_OPTIONS.into(), options));
     }
     s.add_document((*st.doc).clone(), None);
     s.set_active_layer(st.active_layer);
@@ -275,6 +304,10 @@ fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain
     *listed.doc_mut() = made.doc.clone();
     listed.set_active_layer(made.active_layer);
     *listed.selection_mut() = made.selection().to_vec();
+    // A real creation adds the new layer to the isolated set while Isolate Layers is on (`isolate_new_layers`).
+    if !listed.isolated_layers.is_empty() {
+        listed.isolated_layers.push(layer);
+    }
     Some(Creation { document, revision: st.revision, dialog, open, layer, start, listed: Tracked::new(listed) })
 }
 
@@ -344,7 +377,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let preview = Shown { document, revision, dialog, open, layer, color, shown: shown.clone(), key };
     match app.solid_fill_preview.as_mut() {
         Some(p) => p.shown = Some(preview),
-        None => app.solid_fill_preview = Some(Preview { shown: Some(preview), creation: None }),
+        None => app.solid_fill_preview = Some(Preview { shown: Some(preview), creation: None, failed: None }),
     }
     Some((shown, key))
 }

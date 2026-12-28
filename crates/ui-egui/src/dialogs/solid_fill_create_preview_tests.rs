@@ -271,3 +271,77 @@ fn fill_behind_keeps_todays_behaviour() {
     assert!(Arc::ptr_eq(&listed(app).unwrap().doc, &doc));
     assert_eq!(before(app).1, state);
 }
+
+/// Building the copy doesn't apply the throwaway session's default preferences to the process: a setting the user
+/// changed (multithreaded compositing off) stays as it was while the picker is open. The Layers panel option the copy
+/// needs (no default mask on fill layers) still reaches it.
+#[test]
+fn the_copy_leaves_the_process_settings_alone() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.session.edit_prefs(|p| {
+        p.performance.multithreaded_compositing = false;
+        p.dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": false}));
+    });
+    assert!(!photocraft_compose::multithreaded(), "the user's setting applies");
+    let (doc, _) = before(app);
+    open_new(app).unwrap();
+    prepare_creation(app);
+    let masked = listed(app).and_then(|l| Some(l.doc.layer(added(&l.doc, &doc)?)?.mask.is_some()));
+    let kept = !photocraft_compose::multithreaded();
+    app.session.edit_prefs(|p| p.performance.multithreaded_compositing = true);
+    assert_eq!(masked, Some(false), "the copy with the new layer is built, without a mask as the option says");
+    assert!(kept, "opening the picker leaves multithreaded compositing off");
+}
+
+/// With Select › Isolate Layers on, the Layers panel lists the new layer, as a real creation adds it to the isolated
+/// set; the session's set stays as it was for Cancel.
+#[test]
+fn isolated_layers_list_the_new_layer() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("select.isolateLayers", json!({"on": true})).unwrap();
+    let (doc, state) = before(app);
+    let isolated = app.session.active().unwrap().isolated_layers.clone();
+    assert!(!isolated.is_empty(), "isolation is on");
+    open_new(app).unwrap();
+    prepare_creation(app);
+    let listed = listed(app).unwrap();
+    let layer = added(&listed.doc, &doc).unwrap();
+    assert!(
+        photocraft_engine::select_extra_cmds::isolation_shows(&listed.doc, &listed.isolated_layers, layer),
+        "the new layer is listed under isolation: {:?}",
+        listed.isolated_layers
+    );
+    assert_eq!(app.session.active().unwrap().isolated_layers, isolated, "the session's isolation is unchanged");
+    assert_eq!(before(app).1, state);
+    h.run_steps(4);
+    assert!(h.query_all_by_label("Color Fill 1").next().is_some(), "the row is drawn in the Layers panel");
+}
+
+/// A copy the command refuses (the document went to Indexed Color under the open picker) is not built again on every
+/// canvas and Layers pass, until the document or the picker changes.
+#[test]
+fn a_refused_copy_is_not_rebuilt_on_every_pass() {
+    let mut h = harness();
+    let app = h.state_mut();
+    let dialog = open_new(app).unwrap();
+    {
+        let st = app.session.active_mut().unwrap();
+        let mut doc = (*st.doc).clone();
+        doc.mode = photocraft_doc::ColorMode::Indexed;
+        *st.doc_mut() = Arc::new(doc);
+    }
+    let builds = || BUILDS.with(std::cell::Cell::get);
+    let first = builds();
+    prepare_creation(app);
+    assert_eq!(builds(), first + 1, "the first pass tries once");
+    assert!(listed(app).is_some_and(|l| Arc::ptr_eq(&l.doc, &app.session.active().unwrap().doc)), "nothing to list but the document");
+    prepare_creation(app);
+    let _ = display_doc(app, 0);
+    assert_eq!(builds(), first + 1, "later passes don't try again");
+    crate::dialogs::testing::cancel(app, dialog).unwrap();
+    prepare_creation(app);
+    let _ = display_doc(app, 0);
+    assert!(app.solid_fill_preview.is_none(), "closing the picker forgets the refusal");
+}
