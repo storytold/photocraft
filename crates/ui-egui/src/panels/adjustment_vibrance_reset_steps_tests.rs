@@ -21,6 +21,11 @@ fn properties(opening: serde_json::Value) -> (Harness<'static, Box<PhotocraftApp
     let mut params = opening;
     params["layer"] = json!(id.0);
     session.execute("layer.setAdjustment", params).unwrap();
+    show(session, id)
+}
+
+/// The Properties panel showing the active layer `id` of `session`.
+fn show(session: photocraft_engine::Session, id: LayerId) -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
     let app = PhotocraftApp::new(session, Default::default());
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(320.0, 900.0)).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
@@ -108,6 +113,23 @@ fn reset_of_a_replaced_adjustment_goes_to_its_own_defaults() {
     assert!(matches!(adjustment(&h, id), Adjustment::BrightnessContrast { brightness, .. } if brightness == 40.0));
     reset(&mut h);
     assert!(matches!(adjustment(&h, id), Adjustment::BrightnessContrast { brightness, .. } if brightness == 0.0), "not the Vibrance the panel found");
+}
+
+#[test]
+fn reset_of_a_layer_opened_with_a_nan_value_goes_to_the_defaults() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 16, "height": 8})).unwrap();
+    session.execute("layer.newAdjustmentLayer.vibrance", json!({})).unwrap();
+    let id = session.active().unwrap().active_layer.unwrap();
+    // A damaged file can hold NaN; the command cannot be given one, so it is put in the document.
+    let doc = std::sync::Arc::make_mut(session.active_mut().unwrap().doc_mut());
+    doc.layer_mut(id).unwrap().content =
+        LayerContent::Adjustment(Adjustment::Vibrance { vibrance: f32::NAN, saturation: 20.0, temperature: 0.0, tint: 0.0, use_legacy: false });
+    let (mut h, id) = show(session, id);
+    assert!(!disabled(&h), "a value that is not 0 enables Reset");
+    assert!(h.query_by_role_and_label(Role::Button, RESET_OPENED).is_none(), "there are no finite opened settings to return to");
+    reset(&mut h);
+    assert_eq!(adjustment(&h, id), DEFAULTS, "one click clears the bad value");
 }
 
 #[test]

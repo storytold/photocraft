@@ -74,7 +74,7 @@ fn vibrance_set(adj: &Adjustment) -> bool {
 }
 
 /// The settings the first Reset of a Vibrance layer returns to (#28971): those the panel found, while the layer
-/// differs from them and one of their values is set, while the layer still is a Vibrance (a layer replaced by another
+/// differs from them and one of their values is set and all four are finite, while the layer still is a Vibrance (a layer replaced by another
 /// kind keeps its id and the record) with one of its own values set, so that Reset is enabled. `None` for every other
 /// Reset, which goes to the defaults.
 pub(crate) fn vibrance_found<'a>(app: &'a PhotocraftApp, id: LayerId, adj: &Adjustment) -> Option<&'a Adjustment> {
@@ -83,7 +83,14 @@ pub(crate) fn vibrance_found<'a>(app: &'a PhotocraftApp, id: LayerId, adj: &Adju
     }
     let doc = app.session.active()?.doc.id;
     let p = app.adjust_previous.as_ref().filter(|p| p.doc == doc && p.layer == id && p.hidden == app.properties_hidden)?;
-    (p.found != *adj && vibrance_set(&p.found)).then_some(&p.found)
+    (p.found != *adj && vibrance_set(&p.found) && vibrance_finite(&p.found)).then_some(&p.found)
+}
+
+/// Whether `adj` is a Vibrance whose four values are all finite. A damaged file can hold NaN, which `to_params` sends
+/// as `null`, so the command would keep the layer's value instead of setting it.
+fn vibrance_finite(adj: &Adjustment) -> bool {
+    matches!(adj, Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. }
+        if [vibrance, saturation, temperature, tint].into_iter().all(|v| v.is_finite()))
 }
 
 /// The row under the layer's controls.
