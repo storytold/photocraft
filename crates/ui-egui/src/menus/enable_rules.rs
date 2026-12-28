@@ -581,13 +581,6 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     if matches!(id, "select.allLayers" | "select.deselectLayers" | "select.findLayers" | "select.isolateLayers") && disabled_for(&st.doc, None, id) {
         return Some(tl!("Add a layer above the Background to use this command.").into());
     }
-    if matches!(id, "select.subject" | "select.sky" | "select.loadSelection")
-        && let Some(layer) = st.active_layer.and_then(|key| st.doc.layer(key))
-        && layer.is_group()
-        && disabled_for(&st.doc, Some(layer), id)
-    {
-        return Some(tl!("Select a layer inside the group to use this command.").into());
-    }
     // Quick Mask refuses what `disabled_for` greys in it.
     if quick_mask_blocks(&st.doc, id) {
         return Some(if id.starts_with("select.") {
@@ -595,6 +588,13 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         } else {
             tl!("This command isn't available in Quick Mask mode. Leave Quick Mask first.").into()
         });
+    }
+    if matches!(id, "select.subject" | "select.sky" | "select.loadSelection")
+        && let Some(layer) = st.active_layer.and_then(|key| st.doc.layer(key))
+        && layer.is_group()
+        && disabled_for(&st.doc, Some(layer), id)
+    {
+        return Some(tl!("Select a layer inside the group to use this command.").into());
     }
     several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
         let name = match id {
