@@ -62,3 +62,17 @@ fn an_angle_past_a_whole_turn_is_refused() {
         assert!(Arc::ptr_eq(&s.active().unwrap().doc, &doc), "{angle}");
     }
 }
+
+/// A whole-turn rule applies to the angle as sent, not to its f32 rounding: near 360 an f32 can't tell 359.99999 from 360.
+#[test]
+fn an_angle_within_f32_rounding_of_a_whole_turn_is_not_a_whole_turn() {
+    let run = |angle: f64| {
+        let mut s = session();
+        s.execute(ID, json!({"angle": angle, "height": 20, "amount": 100})).unwrap();
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(Rect::new(0, 0, SIZE, SIZE))
+    };
+    assert!(run(359.99999) == run(-0.00001), "359.99999 is about 0");
+    assert!(run(-359.99999) == run(0.00001), "-359.99999 is about 0");
+    assert!(run(359.99999) != run(180.0), "not 180");
+}

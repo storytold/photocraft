@@ -23,13 +23,14 @@ fn f(p: &Value, k: &str, d: f32) -> f32 {
 }
 /// Emboss's angle within half a turn: past it, the same direction one turn away. Exactly 360 and -360 are 180, not 0,
 /// as the reference application draws them (#29756).
-fn emboss_angle(angle: f32) -> f32 {
-    match angle.clamp(-360.0, 360.0) {
+/// Worked in f64: near 360 an f32 rounds a value such as 359.99999 to exactly 360.
+fn emboss_angle(angle: f64) -> f32 {
+    (match angle.clamp(-360.0, 360.0) {
         a if a.abs() == 360.0 => 180.0,
         a if a > 180.0 => a - 360.0,
         a if a < -180.0 => a + 360.0,
         a => a,
-    }
+    }) as f32
 }
 fn i(p: &Value, k: &str, d: i32) -> i32 {
     // Clamped like the neighbouring filter params: an out-of-range value saturates instead of
@@ -159,7 +160,7 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.other.offset" => FilterParams::Offset { horizontal: i(p, "horizontal", 0), vertical: i(p, "vertical", 0), undefined: undefined(p) },
         "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0) },
         "filter.stylize.emboss" => FilterParams::Emboss {
-            angle: emboss_angle(f(p, "angle", 135.0)),
+            angle: emboss_angle(p.get("angle").and_then(Value::as_f64).unwrap_or(135.0)),
             height: f(p, "height", 3.0).clamp(1.0, 100.0),
             amount: f(p, "amount", 100.0).clamp(1.0, 500.0),
         },

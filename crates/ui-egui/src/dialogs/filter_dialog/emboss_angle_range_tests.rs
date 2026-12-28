@@ -126,6 +126,29 @@ fn the_dialog_opens_with_the_last_confirmed_angle() {
     assert_ne!(first, 200.0);
 }
 
+/// Emboss as a New Filter Layer keeps its Angle apart from Emboss's own.
+#[test]
+fn the_filter_layer_dialog_opens_with_its_last_confirmed_angle() {
+    const LAYER: &str = "layer.newFilterLayer.stylize.emboss";
+    let (mut h, id) = open(LAYER);
+    let first = angle(&h, id);
+    type_angle(&mut h, "200");
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    let id = super::open(h.state_mut(), LAYER).unwrap();
+    h.run_steps(4);
+    assert_eq!(angle(&h, id), 200.0);
+    assert_ne!(first, 200.0);
+
+    // Emboss itself still opens with its default.
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    let id = super::open(h.state_mut(), CMD).unwrap();
+    h.run_steps(4);
+    assert_eq!(angle(&h, id), first);
+}
+
 /// Undo in the Angle field after the dialog took another row's change back is the dialog's next step, not one through
 /// the text typed into the field before.
 #[test]

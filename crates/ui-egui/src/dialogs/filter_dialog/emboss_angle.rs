@@ -96,17 +96,17 @@ fn set(fields: &mut DialogFields, key: &str, value: serde_json::Value) -> Result
     Ok(())
 }
 
-/// The Angle of the last confirmed Emboss, which its dialog opens with.
-pub(super) fn remembered(ctx: &egui::Context) -> Option<f64> {
-    let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+/// The Angle of the last confirmed Emboss dialog `command` (Emboss or its New Filter Layer), which that dialog opens with.
+pub(super) fn remembered(ctx: &egui::Context, command: &str) -> Option<f64> {
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(command));
     MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key)?.number(KEY).filter(|v| (-360.0..=360.0).contains(v))
 }
 
-/// Keeps the Angle of a confirmed Emboss beside the dialog's other saved values: the framework's memory leaves out the
+/// Keeps the Angle of a confirmed Emboss dialog `command` beside the dialog's other saved values: the framework's memory leaves out the
 /// rows an app draws.
-pub(super) fn remember(ctx: &egui::Context, fields: &DialogFields) {
+pub(super) fn remember(ctx: &egui::Context, command: &str, fields: &DialogFields) {
     let Some(angle) = fields.number(KEY) else { return };
-    let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(command));
     let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
     saved.set(KEY, angle);
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));

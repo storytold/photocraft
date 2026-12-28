@@ -937,8 +937,8 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
-    if command == emboss_angle::COMMAND {
-        emboss_angle::remember(ctx, &result.fields);
+    if filter_of(command) == emboss_angle::COMMAND {
+        emboss_angle::remember(ctx, command, &result.fields);
     }
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_format_confirmed(ctx, &result.fields);
@@ -1306,8 +1306,8 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<
         fields.set("opacity", opacity);
     }
     // Emboss opens with the last confirmed Angle; Reset gives the default, as for its other rows.
-    if command == emboss_angle::COMMAND
-        && let Some(angle) = emboss_angle::remembered(app.ctx())
+    if filter_of(command) == emboss_angle::COMMAND
+        && let Some(angle) = emboss_angle::remembered(app.ctx(), command)
     {
         fields.set("angle", angle);
     }
