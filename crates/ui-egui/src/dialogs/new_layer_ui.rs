@@ -206,7 +206,24 @@ fn open_pattern_fill(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<D
     if pattern_insertion(app).as_ref() != Some(&params::captured(app, PATTERN_LAYER)) {
         return Err(tl!("The active document or insertion layer changed. Reopen the dialog.").into());
     }
-    crate::pattern_fill_ui::open_new_with_props(app, properties_params(fields, "labelColor", "clipped"))
+    let default_name = app.session.active().map(|st| st.doc.next_numbered_layer_name("Pattern Fill"));
+    crate::pattern_fill_ui::open_new_with_props(app, pattern_properties(fields, default_name.as_deref()))
+}
+
+/// The properties the user changed on the Pattern Fill form. A value equal to the form's default is left out, so the
+/// creation command keeps its own naming, reuse policy and ATN export for an unchanged form.
+fn pattern_properties(fields: &DialogFields, default_name: Option<&str>) -> Value {
+    let mut all = properties_params(fields, "labelColor", "clipped");
+    let Some(props) = all.as_object_mut() else { return all };
+    props.retain(|key, value| match key.as_str() {
+        "name" => value.as_str() != default_name,
+        "labelColor" => *value != json!(LabelColor::default().id()),
+        "mode" => *value != json!(BlendMode::Normal.label()),
+        "opacity" => *value != json!(1.0),
+        "clipped" => *value != json!(false),
+        _ => true,
+    });
+    all
 }
 
 fn mode(f: &DialogFields) -> BlendMode {

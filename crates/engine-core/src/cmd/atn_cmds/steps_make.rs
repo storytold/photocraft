@@ -881,8 +881,16 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
         }
         "layer.newFillLayer.pattern" => {
             // The currently supported pattern descriptor carries only pattern placement.
-            // A recorded creation with layer properties must not silently lose them on export.
-            if p.get("path").is_some() || ["name", "labelColor", "mode", "opacity", "clipped"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null())) {
+            // A recorded creation with layer properties must not silently lose them on export;
+            // a property at its default (what an unchanged form means) loses nothing.
+            let set = |key: &str, default: Value| p.get(key).is_some_and(|v| !v.is_null() && *v != default);
+            if p.get("path").is_some()
+                || p.get("name").is_some_and(|v| !v.is_null())
+                || set("labelColor", json!("none"))
+                || p.get("mode").is_some_and(|v| !v.is_null() && v.as_str().and_then(crate::commands::parse_blend) != Some(photocraft_doc::BlendMode::Normal))
+                || set("opacity", json!(1.0))
+                || set("clipped", Value::Bool(false))
+            {
                 return None;
             }
             let t = pattern_desc(p)?;

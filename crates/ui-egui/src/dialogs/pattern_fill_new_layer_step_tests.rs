@@ -144,3 +144,35 @@ fn footer_opens_pattern_fill_directly_and_stale_first_step_cannot_redirect() {
     assert!(app.framework.dialogs.open_dialogs().is_empty());
     assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
 }
+
+fn custom_empty_layer(app: &mut PhotocraftApp) -> photocraft_doc::LayerId {
+    let layer = app.run("layer.new.layer", json!({"name": "Sky", "color": "red", "mode": "Multiply", "opacity": 0.75})).unwrap()["layer"].as_u64().unwrap();
+    photocraft_doc::LayerId(layer)
+}
+
+#[test]
+fn untouched_form_keeps_the_reused_layers_own_properties() {
+    let mut app = app();
+    let sky = custom_empty_layer(&mut app);
+    menu(&mut app);
+    confirm(&mut app);
+    confirm(&mut app);
+    let layer = app.session.active().unwrap().doc.layer(sky).unwrap();
+    assert_eq!((layer.name.as_str(), layer.label, layer.blend, layer.opacity), ("Sky", LabelColor::Red, BlendMode::Multiply, 0.75));
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Pattern { .. })));
+}
+
+#[test]
+fn edited_form_values_replace_the_reused_layers_properties() {
+    let mut app = app();
+    let sky = custom_empty_layer(&mut app);
+    menu(&mut app);
+    let id = top(&app);
+    for (field, value) in [("name", json!("Pat X")), ("color", json!("blue")), ("mode", json!(BlendMode::Screen.key())), ("opacity", json!(50))] {
+        set(&mut app, id, field, value).unwrap();
+    }
+    confirm(&mut app);
+    confirm(&mut app);
+    let layer = app.session.active().unwrap().doc.layer(sky).unwrap();
+    assert_eq!((layer.name.as_str(), layer.label, layer.blend, layer.opacity), ("Pat X", LabelColor::Blue, BlendMode::Screen, 0.5));
+}
