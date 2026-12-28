@@ -235,12 +235,31 @@ fn export_supported_document(
     // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets / other
     // Txt2-only features (#10308).
     // A restyle that would lose a style's fill colour is refused: the file's own block stays as it
-    // was, and the export says so.
+    // was, with the hyphenation settings brought up to date, and the export says so.
+    // A layer whose hyphenation settings the block cannot take (its paragraph runs are too large or
+    // too many to split) is written without them; the other layers' objects are written as usual.
+    let hyphenation_warning = |refused: usize| {
+        format!(
+            "the hyphenation settings of {refused} type layer(s) were not written to the file's text block (no object for the layer, or its paragraph runs are too large or too many to split): capitalized words may hyphenate again on reopen"
+        )
+    };
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
-        photocraft_text::psd::build_txt2_at(&text_layers, previous.as_deref(), ex.dpi).unwrap_or_else(|e| {
-            ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
-            previous.clone().unwrap_or_default()
-        })
+        match photocraft_text::psd::build_txt2_counting(&text_layers, previous.as_deref(), ex.dpi) {
+            Ok((block, refused)) => {
+                if refused > 0 {
+                    ex.warnings.push(hyphenation_warning(refused));
+                }
+                block
+            }
+            Err(e) => {
+                ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
+                let (block, refused) = photocraft_text::psd::keep_txt2_counting(&text_layers, previous.as_deref());
+                if refused > 0 {
+                    ex.warnings.push(hyphenation_warning(refused));
+                }
+                block
+            }
+        }
     });
     // Only add a names-only block to layered PSD/PSB saves with Maximize Compatibility on.
     // Layered TIFF embeds this model with size-based PSB promotion turned off.

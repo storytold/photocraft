@@ -61,7 +61,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
     LayoutRow::new().show(ui, |ui, _| {
-        if Button::new(Label::from(tl!("Record Measurements"))).show(ui).clicked() {
+        let can_record = crate::menus::is_enabled(app, "image.analysis.recordMeasurements");
+        if Button::new(Label::from(tl!("Record Measurements"))).enabled(can_record).show(ui).clicked() {
             let ctx = ui.ctx().clone();
             let _ = crate::menus::invoke(app, &ctx, "image.analysis.recordMeasurements", json!({}));
         }
@@ -90,10 +91,11 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
     let specs: Vec<ColumnSpec> = columns.iter().map(|(key, name)| ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable()).collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
-    Table::<u64>::new("Measurement Log", specs).striped(true).selection(Bind::bound(&mut app.ui.analysis.log_selected)).show_items(
-        ui,
-        &Rows(&rows),
-        &mut |key, icx| {
+    Table::<u64>::new("Measurement Log", specs)
+        .striped(true)
+        .selection(Bind::bound(&mut app.ui.analysis.log_selected))
+        .column_layout(Bind::bound(&mut app.ui.analysis.log_columns))
+        .show_items(ui, &Rows(&rows), &mut |key, icx| {
             let mut row = ListRow::new(String::new()).cells(icx.cells()).striped(icx.row.striped);
             if let Some(r) = rows.iter().find(|r| r.id == *key) {
                 for (column, text) in &r.cells {
@@ -101,6 +103,5 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             row
-        },
-    );
+        });
 }
