@@ -94,8 +94,8 @@ impl RefineParams {
         let edge = if self.uses_image() {
             let g = self.gf_radius() as i32;
             // Smart Radius reads the edge width around each pixel. Otherwise the colour matte
-            // (#31854) reads the known pixels within 2g + 1, each known by its distance (g to
-            // g + 1.5) from the edge.
+            // (#31854) reads the sampled pixels within 2g + 1, each known by its distance (g - 1
+            // to g) from the edge; 3g + 4 keeps the margin of the earlier, wider sampling.
             (self.radius.ceil() as i32).max(2 * g + if self.smart_radius { g + 1 } else { 3 * g + 4 })
         } else {
             0
@@ -454,8 +454,8 @@ const COLOUR_EDGE: (f32, f32) = (0.05, 0.15);
 
 /// A coarse matte for Radius (#31854): pixels within `r` of the selection edge (the unknown band
 /// of a trimap whose known parts are the pixels farther inside and outside) get the coverage
-/// their colour implies between the mean colour of the known foreground and the known background
-/// just past the band, within `2r + 1` (sampling-based matting: `α = (I − B)·(F − B) / |F − B|²`, as in Chuang et
+/// their colour implies between the mean colour of the foreground and the background at the band's
+/// outer edge, within `2r + 1` (sampling-based matting: `α = (I − B)·(F − B) / |F − B|²`, as in Chuang et
 /// al., "A Bayesian Approach to Digital Matting", CVPR 2001, with mean samples). So when the
 /// picture has a colour edge within the radius, the guided filter is fed a mask whose edge sits
 /// on that colour edge, and keeps it there, instead of blurring the old edge. The matte only
@@ -470,10 +470,11 @@ fn colour_edge_matte(img: &RgbImage, m: &[f32], bin: &[bool], dist: &[f32], r: u
     if img.px.len() != n || bin.len() != n || dist.len() != n || m.len() != n {
         return out;
     }
-    // Only the known pixels next to the band are sampled, so a colour edge beyond the radius
-    // never moves the edge.
-    let ring = band + 1.5;
-    let known = |fg: bool| -> Vec<f32> { (0..n).map(|i| if bin[i] == fg && dist[i] > band && dist[i] <= ring { 1.0 } else { 0.0 }).collect() };
+    // The colours are sampled from the band's own outermost pixels on each side (distance r - 1 to
+    // r from the edge), so the two sides differ only when the colour edge lies within the radius:
+    // one just past it never moves the edge.
+    let inner = band - 1.0;
+    let known = |fg: bool| -> Vec<f32> { (0..n).map(|i| if bin[i] == fg && dist[i] > inner && dist[i] <= band { 1.0 } else { 0.0 }).collect() };
     let (kf, kb) = (known(true), known(false));
     if !kf.iter().any(|v| *v > 0.0) || !kb.iter().any(|v| *v > 0.0) {
         return out;
