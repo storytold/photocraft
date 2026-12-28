@@ -22,8 +22,8 @@ pub(crate) const LOAD: &str = "Load Default Type Styles";
 pub(crate) const SAVE: &str = "Save Default Type Styles";
 const LOAD_FILE: &str = "Load Character Styles…";
 /// The panel's own entries, in order.
-const ENTRIES: [&str; 9] =
-    ["New Character Style", "Style Options…", "Duplicate Style", "Delete Style", "Redefine Style", LOAD_FILE, "Clear Override", LOAD, SAVE];
+const ENTRIES: [&str; 10] =
+    ["New Character Style", "Style Options…", "Duplicate Style", "Delete Style", "Rename Style", "Redefine Style", LOAD_FILE, "Clear Override", LOAD, SAVE];
 
 /// The app with `panel` in a window of its own. With `document`, it holds a type layer in the style "Loud" with a size
 /// of its own.
@@ -84,7 +84,7 @@ fn the_entries_come_in_order_before_the_docks_own() {
     let mut h = harness("characterStyles", true);
     let rows = crate::panels::panel_docking::customized_rows(h.state(), "characterStyles");
     let groups: Vec<usize> = rows.split(|row| matches!(row, PanelRow::Separator)).map(<[_]>::len).collect();
-    assert_eq!(groups, [2, 4, 1, 2], "a separator between the groups");
+    assert_eq!(groups, [2, 5, 1, 2], "a separator between the groups");
     open_menu(&mut h);
     let shown: Vec<String> = entries(&h, ENTRIES[0]).into_iter().map(|(label, _)| label).collect();
     assert_eq!(shown[..ENTRIES.len()], ENTRIES);
@@ -102,7 +102,7 @@ fn without_a_document_the_panels_own_entries_are_greyed() {
 }
 
 #[test]
-fn with_several_styles_selected_the_load_and_save_entries_are_greyed() {
+fn with_several_styles_selected_rename_load_and_save_are_greyed() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness("characterStyles", true);
     h.state_mut().run("type.characterStyle.new", json!({"name": "Quiet", "attrs": {"size": 8}, "fromSelection": false})).unwrap();
@@ -111,7 +111,7 @@ fn with_several_styles_selected_the_load_and_save_entries_are_greyed() {
     h.run_steps(4);
     open_menu(&mut h);
     let greyed: Vec<String> = entries(&h, ENTRIES[0]).into_iter().filter(|(_, enabled)| !enabled).map(|(label, _)| label).collect();
-    for entry in [LOAD_FILE, LOAD, SAVE] {
+    for entry in ["Rename Style", LOAD_FILE, LOAD, SAVE] {
         assert!(greyed.iter().any(|label| label == entry), "{entry}: {greyed:?}");
     }
 }

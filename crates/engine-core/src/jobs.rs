@@ -2090,10 +2090,10 @@ impl Session {
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
         self.sync_mask_overlays();
-        // A refused Exact conversion, Fill, Fill Path or Replace Color must also undo its automatic
-        // floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large
-        // to render, an empty target layer, memory) say the document was not changed. The fill keys
-        // run Fill, so its refusals are theirs too (#27910).
+        // A refused Exact conversion, Fill, Fill Path, Replace Color, Warp or Content-Aware Scale must also undo
+        // its automatic floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large
+        // to render, an empty target layer, memory, a generative layer) say the document was not changed. The
+        // fill keys run Fill, so its refusals are theirs too (#27910).
         // The filters that need pixels too, for their empty-layer refusal (#27719, #30223, #31760): `admit`
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
@@ -2106,6 +2106,8 @@ impl Session {
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || id == "edit.transform.warp"
+            || id == "edit.contentAwareScale"
             // Make Selection refuses a mask that does not fit in memory (#29268).
             || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
@@ -2910,6 +2912,30 @@ mod tests;
 #[cfg(test)]
 #[path = "box_blur_multichannel_tests.rs"]
 mod box_blur_multichannel_tests;
+
+#[cfg(test)]
+#[path = "twirl_multichannel_tests.rs"]
+mod twirl_multichannel_tests;
+
+#[cfg(test)]
+#[path = "ripple_multichannel_tests.rs"]
+mod ripple_multichannel_tests;
+
+#[cfg(test)]
+#[path = "shear_multichannel_tests.rs"]
+mod shear_multichannel_tests;
+
+#[cfg(test)]
+#[path = "spherize_multichannel_tests.rs"]
+mod spherize_multichannel_tests;
+
+#[cfg(test)]
+#[path = "wave_multichannel_tests.rs"]
+mod wave_multichannel_tests;
+
+#[cfg(test)]
+#[path = "zigzag_multichannel_tests.rs"]
+mod zigzag_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]

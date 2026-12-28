@@ -3349,6 +3349,23 @@ fn duplicate_in_place_is_not_exported_as_plain_duplicate() {
     }
 }
 
+/// A Paste step in the file has no field for where the copy lands: a paste that keeps its origin (recorded by Edit >
+/// Paste in a view of a part of the canvas) must not export as a plain Paste, which replays centred on the canvas.
+#[test]
+fn paste_that_keeps_its_position_is_not_exported_as_plain_paste() {
+    let kept = Action { name: "Probe".into(), steps: vec![ActionStep::new("edit.paste", json!({"keepPosition": true}))], ..Default::default() };
+    assert!(export("Audit6", &[&kept], &[], false).is_err());
+    let (_, skipped) = export("Audit6", &[&kept], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "edit.paste".into() }]);
+    for params in [json!({}), json!({"keepPosition": false})] {
+        let plain = Action { name: "Plain".into(), steps: vec![ActionStep::new("edit.paste", params)], ..Default::default() };
+        let (bytes, skipped) = export("Audit6", &[&plain], &[], false).unwrap();
+        assert!(skipped.is_empty());
+        let imported = import(&bytes).unwrap();
+        assert_eq!(imported.actions[0].steps, vec![ActionStep::new("edit.paste", json!({}))]);
+    }
+}
+
 /// A Play Action that starts the called action at a later step must not export as a call of the
 /// whole action: that would replay the steps the recording deliberately skipped.
 #[test]
@@ -5990,8 +6007,9 @@ fn video_other_and_matting_steps_load_play_and_save_back() {
     // Missing keys are Photoshop's defaults.
     let Mapped::Steps(steps) = other_step("Dntr", desc("null")) else { panic!("kept") };
     assert_eq!(steps[0].1, json!({"eliminate": "oddFields", "createBy": "interpolation"}));
+    // HSB/HSL without settings changes no pixel (#30245): see `hsb_hsl_empty_step_tests`.
     let Mapped::Steps(steps) = other_step("HsbP", desc("null")) else { panic!("kept") };
-    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "hsb"}));
+    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "rgb"}));
 }
 
 /// A step the commands cannot play keeps the Photoshop step: a Custom matrix that is not 5 × 5,

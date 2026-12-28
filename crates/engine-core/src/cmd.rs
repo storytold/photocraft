@@ -74,6 +74,10 @@ pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;
 #[cfg(test)]
+mod fill_path_empty_tests;
+#[cfg(test)]
+mod fill_path_several_layers_tests;
+#[cfg(test)]
 mod flame_history_tests;
 pub mod float_cmds;
 pub mod font_library_cmds;
@@ -167,6 +171,8 @@ mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
 #[cfg(test)]
 mod picture_frame_history_tests;
+#[cfg(test)]
+mod picture_frame_small_area_tests;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
@@ -206,6 +212,8 @@ pub mod smart_cmds;
 pub mod smartselect_cmds;
 pub mod solid_fill_cmds;
 pub mod style_asl_cmds;
+#[cfg(test)]
+mod style_import_again_tests;
 pub mod swatch_cmds;
 pub mod symmetry_cmds;
 #[cfg(test)]

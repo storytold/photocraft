@@ -143,6 +143,23 @@ fn cut_in_a_spot_channel_keeps_the_ink_between_two_selected_areas_exactly() {
 }
 
 #[test]
+fn cut_and_clear_leave_the_same_level_in_a_multichannel_ink_with_a_coloured_background() {
+    let level = |command: &str| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+        select(&mut s, 4, 8);
+        s.tools.background = [200.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0];
+        s.execute(command, json!({})).unwrap();
+        doc(&s).channels[0].surface.sample_channel(5, 5, 0)
+    };
+    let (cut, clear) = (level("edit.cut"), level("edit.clear"));
+    assert!(cut > 0.0 && cut < 1.0, "a coloured background leaves a middle level: {cut}");
+    assert_eq!(cut, clear, "Cut and Clear take the same working grey");
+}
+
+#[test]
 fn a_cut_that_runs_out_of_memory_keeps_the_clipboard_and_the_mask() {
     let mut s = session("rgb", 8);
     s.execute("edit.copy", json!({})).unwrap();

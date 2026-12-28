@@ -419,6 +419,9 @@ pub struct UiState {
     /// Exposed to automation, never restored from settings.
     #[serde(default, skip_deserializing)]
     pub spring: Option<crate::spring_tools::Spring>,
+    /// View › Compare with Original while it is on. Never saved.
+    #[serde(skip)]
+    pub compare_split: Option<crate::canvas::compare_split::CompareSplit>,
     /// Recently opened file paths, most-recent first (File › Open Recent). Capped; de-duplicated.
     #[serde(default)]
     pub recent_files: craft::ui::contract::Tracked<Vec<String>>,
@@ -548,6 +551,9 @@ pub struct UiState {
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip, default = "brush_picker_start")]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
+    /// The brush presets that share a name, by name and occurrence, and the library's revision they were listed at.
+    #[serde(skip)]
+    pub(crate) brush_namesakes: Option<(craft::tracked::Revision, Vec<(String, usize)>)>,
     /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
     #[serde(skip)]
     pub tool_preset_picker: bool,
@@ -623,6 +629,12 @@ pub struct UiState {
     /// Whether `selected_path` "layer" is a saved path called that and not the active layer's own path (#23869).
     #[serde(default)]
     pub selected_path_saved: bool,
+    /// Per open document (by its source, so a document closed and opened again under its id takes
+    /// nothing), its Work Path right after a shape tool drew into it, and the index of that shape's
+    /// first subpath (#33967): while the path is still that one, Fill Subpath… and Stroke Subpath… act
+    /// on that shape.
+    #[serde(skip)]
+    pub(crate) drawn_work_paths: HashMap<u64, (photocraft_doc::vector::Path, usize)>,
     /// The document and Work Path deselected by making a selection from it with the Pen or Path
     /// Selection tool (#6079): the canvas hides that path until a path is selected again or the
     /// Work Path changes.
@@ -632,10 +644,13 @@ pub struct UiState {
     /// added. ⌫ / Delete removes the drawn shape while the Work Path is still that one (#33236).
     #[serde(skip)]
     pub(crate) drawn_work_path: Option<(u64, photocraft_doc::Path, usize)>,
-    /// The document and shape layer whose path Escape put away with Add Anchor Point (#33102): see
-    /// [`crate::direct_select::escape_put_away_shape`].
+    /// The document, shape layer, tool and path of the shape that Escape put away with Add Anchor Point (#33102) or
+    /// Convert Point (#12745): see [`crate::direct_select::escape_put_away_shape`]. The shape's path changing ends it.
     #[serde(skip)]
-    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64)>,
+    pub(crate) put_away_shape: Option<(photocraft_doc::DocId, u64, Tool, photocraft_doc::Path)>,
+    /// The document and Work Path that Convert Point's Escape put away (#12745), for that tool only.
+    #[serde(skip)]
+    pub(crate) put_away_work: Option<(photocraft_doc::DocId, photocraft_doc::Path)>,
     /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
     /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
     /// (Undo, Redo, another edit), leaves it alone.
@@ -870,6 +885,7 @@ impl Default for UiState {
             import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
             spring: None,
+            compare_split: None,
             recent_files: Default::default(),
             recent_fonts: Vec::new(),
             text_edit: None,
@@ -900,6 +916,7 @@ impl Default for UiState {
             properties_layer: None,
             brush_picker: None,
             brush_picker_state: brush_picker_start(),
+            brush_namesakes: None,
             tool_preset_picker: false,
             gradient_picker: None,
             gradient_opacity_stops: false,
@@ -952,9 +969,11 @@ impl Default for UiState {
             type_path_geometry_cache: Default::default(),
             selected_path: None,
             selected_path_saved: false,
+            drawn_work_paths: HashMap::new(),
             hidden_work_path: None,
             drawn_work_path: None,
             put_away_shape: None,
+            put_away_work: None,
             freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),

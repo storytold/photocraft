@@ -36,7 +36,6 @@ pub mod color_to_alpha;
 pub mod content_aware;
 pub mod convolution;
 pub mod coverage;
-mod cutout;
 mod denoise;
 pub mod dff;
 pub mod direct;
@@ -439,7 +438,7 @@ pub enum FilterParams {
         #[serde(skip)]
         map_8bit: bool,
     },
-    /// Curve points `[t, offset]`: t 0–1 top→bottom, offset −1…1 of half the width.
+    /// Curve points `[t, offset]`: t 0–1 top→bottom, offset −1…1 of half the height.
     Shear {
         points: Vec<[f32; 2]>,
         undefined: UndefinedAreas,
@@ -870,6 +869,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::OilPaint { stylization, cleanliness, scale, .. } => r(oil::reach(*stylization, *cleanliness, *scale)),
         FilterParams::Tiles { .. } => Halo::Bounds,
         FilterParams::TraceContour { .. } => r(1.0),
+        FilterParams::Wind { method: WindMethod::Stagger, .. } => Halo::Bounds,
         FilterParams::Wind { method, .. } => r(stylize2::wind_reach(*method)),
         FilterParams::Displace { .. } | FilterParams::Shear { .. } | FilterParams::ZigZag { .. } | FilterParams::SpinBlur { .. } => Halo::Bounds,
         // Generators and per-pixel renders only need the bounds geometry (always in the context).
@@ -917,8 +917,16 @@ pub struct Ctx {
     pub alpha: bool,
 }
 
+/// Runs `f`, a filter applied to one of the document's colour channels alone, so that High Pass
+/// in a 16-bit Lab document keeps adding 0.5 to a and b (#30324).
+pub fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
+    sharpen::with_one_channel(f)
+}
+
 /// Runs the filter kernel for `out` from `src` (which covers `out` grown by
 /// the halo, or the bounds for global filters). Returns interleaved samples.
+/// `ctx` has no sample depth, so High Pass adds 0.5 to a and b here also in 16-bit Lab, which the
+/// `apply` functions correct except inside [`with_one_channel`].
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     match params {
         FilterParams::Average => average::kernel(src, out, ctx),
@@ -1391,8 +1399,17 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     };
     windows
         .saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads))
+        .saturating_add(stagger_bytes(params, bounds, threads))
         .saturating_add(lens_flare_bytes(params, area, tile, threads))
         .max(relight::prepared_bytes(params, area, bounds, channels as u64))
+}
+
+/// What Wind's Stagger holds beyond the float windows: each active worker's brightness and
+/// source-order buffers, one entry per column of the whole bounds (`stylize2::stagger::rows`).
+fn stagger_bytes(params: &FilterParams, bounds: Rect, threads: u64) -> u64 {
+    let FilterParams::Wind { method: WindMethod::Stagger, .. } = params else { return 0 };
+    let entry = (std::mem::size_of::<i64>() + std::mem::size_of::<usize>()) as u64;
+    u64::from(bounds.width()).saturating_mul(entry).saturating_mul(threads)
 }
 
 /// What Lens Flare holds beyond the float windows: per worker, four RGB light buffers of its output tile
@@ -1569,6 +1586,7 @@ fn apply_tiled_with_impl(
         if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
+    let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
     // Prepare the immutable sample transforms once for all output tiles. If the
@@ -1722,6 +1740,7 @@ fn apply_tiled_with_impl(
                 FilterParams::Blur { transparency_locked } if fmt.sample == photocraft_color::SampleType::U8 => {
                     Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
                 }
+                FilterParams::HighPass { radius } if ab_mid.is_some() => Some(sharpen::high_pass_with(src, *t, &ctx, radius, ab_mid)),
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
                 // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
                 // neither the depth nor the document's mode (Indexed and Multichannel layers are RGB too).
@@ -1834,6 +1853,7 @@ fn apply_box_blur(
     let mut out = surface.clone();
     let fmt = surface.format();
     let n = fmt.channels();
+    let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     let reach = i32::try_from(boxes.iter().map(|w| w / 2).sum::<usize>()).unwrap_or(i32::MAX);
     let grown = area.inflate(reach);
     let src = extent.map(|e| grown.intersect(&e)).filter(|r| !r.is_empty()).unwrap_or(grown);
@@ -1864,7 +1884,7 @@ fn apply_box_blur(
                 if high_pass || selection.is_some() {
                     let original = Image::read(surface, *t);
                     if high_pass {
-                        sharpen::high_pass_residual(data, &original.data, n, fmt.alpha);
+                        sharpen::high_pass_residual(data, &original.data, n, fmt.alpha, ab_mid);
                     }
                     if let Some(sel) = selection {
                         mix_selection(data, *t, sel, &original, fmt.alpha);
@@ -1995,6 +2015,9 @@ mod wave_triangle_square_tests;
 #[cfg(test)]
 mod wind_step_edge_tests;
 
+#[cfg(test)]
+mod wind_stagger_tests;
+
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
@@ -2075,6 +2098,8 @@ mod artistic_highlights_tests;
 #[cfg(test)]
 mod custom_rounding_tests;
 #[cfg(test)]
+mod custom_transparent_edge_tests;
+#[cfg(test)]
 mod custom_zero_matrix_tests;
 #[cfg(test)]
 mod deinterlace_duplication_tests;
@@ -2093,6 +2118,8 @@ mod extrude_level_height_tests;
 #[cfg(test)]
 mod extrude_side_shade_tests;
 #[cfg(test)]
+mod filter_gallery_glowing_edges_transparency_tests;
+#[cfg(test)]
 mod filter_gallery_grain_contrast_tests;
 #[cfg(test)]
 mod filter_gallery_grain_sprinkles_tests;
@@ -2106,6 +2133,8 @@ mod filter_gallery_graphic_pen_tests;
 mod filter_gallery_photocopy_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
 #[cfg(test)]
@@ -2121,6 +2150,8 @@ mod paint_bucket_transparent_seed_tests;
 #[cfg(test)]
 mod pinch_profile_tests;
 #[cfg(test)]
+mod polar_non_square_tests;
+#[cfg(test)]
 mod reduce_noise_feather_tests;
 #[cfg(test)]
 mod reduce_noise_jpeg_tests;
@@ -2129,4 +2160,15 @@ mod reduce_noise_sharpen_tests;
 #[cfg(test)]
 mod ripple_pattern_tests;
 #[cfg(test)]
+mod shear_curve_interpolation_tests;
+#[cfg(test)]
+mod shear_height_scale_tests;
+#[cfg(test)]
 mod spherize_edge_tests;
+#[cfg(test)]
+mod tiles_grid_tests;
+
+#[cfg(test)]
+mod clouds_cmyk_tests;
+#[cfg(test)]
+mod twirl_mapping_tests;
