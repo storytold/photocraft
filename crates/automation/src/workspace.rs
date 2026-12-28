@@ -869,6 +869,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "file.closeAll"
             | "file.closeOthers"
             | "file.fileInfo"
+            | "file.setContentCredentials"
             | "file.automate.fitImage"
             | "file.automate.conditionalModeChange"
             | "file.automate.cropAndStraightenPhotos"
@@ -906,12 +907,13 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             id,
             "pattern.import"
                 | "pattern.export"
-                | "edit.presets.migratePresets"
                 | "layer.videoLayers.newVideoLayerFromFile"
                 | "layer.videoLayers.replaceFootage"
                 | "layer.videoLayers.reloadFrame"
         )
         || (id == "measurementLog.export" && params.get("path").is_some())
+        // Without parameters the menu item opens a message box, and the engine command reads nothing (#30854).
+        || (id == "edit.presets.migratePresets" && !params.is_null() && !params.as_object().is_some_and(|object| object.is_empty()))
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)
@@ -1034,6 +1036,7 @@ fn preference_uses_ambient_filesystem(path: &str, value: Option<&Value>) -> bool
     // judge the first non-empty one; no segment at all is the whole-preferences update.
     let mut segments = path.split('.').filter(|segment| !segment.is_empty());
     let Some(section) = segments.next() else { return true };
+    // History Log names its log file; the Content Credentials group in that section (#16838) holds no path.
     // File Handling's LUT folder (#6558) is listed from disk; the rest of that section is not.
     // Integrations' automation roots are what this policy grants (applied at once): an agent must
     // not widen its own file access.
@@ -1045,7 +1048,8 @@ fn preference_uses_ambient_filesystem(path: &str, value: Option<&Value>) -> bool
     // refused rather than reasoned about.
     let key = segments.next();
     let general_section_leaves_it = value.and_then(Value::as_object).is_some_and(|section| !section.contains_key("autoUpdateOpenDocuments"));
-    matches!(section, "colorSettings" | "scriptEvents" | "historyLog" | "plugIns" | "scratchDisks")
+    matches!(section, "colorSettings" | "scriptEvents" | "plugIns" | "scratchDisks")
+        || (section == "historyLog" && key != Some("contentCredentials"))
         || (section == "fileHandling" && key.is_none_or(|key| key == "lutFolder"))
         || (section == "general" && key.map_or(!general_section_leaves_it, |key| key == "autoUpdateOpenDocuments"))
         || (section == "integrations" && key.is_none_or(|key| matches!(key, "readRoot" | "writeRoot")))
@@ -1065,7 +1069,8 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "curves.presets.load"
         | "shadowsHighlights.presets.load"
         | "tool.presets.load"
-        | "type.characterStyle.load" => {
+        | "type.characterStyle.load"
+        | "type.paragraphStyle.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }

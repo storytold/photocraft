@@ -19,7 +19,8 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
-/// The History step name of a shape-tool bounding box scale (`edit.transform` `stepName`).
+/// The History step name of a shape-tool bounding box scale (`edit.transform`, `path.transform` `stepName`), and of a
+/// drag of a live line's end (`shape.edit` `stepName`).
 pub const TRANSFORM_PATH: &str = "Transform Path";
 pub(crate) const TRANSFORM_AGAIN: &str = "Transform Again";
 
@@ -325,9 +326,7 @@ pub fn whole_layer_bounds(doc: &Document, layer: &Layer) -> Rect {
     }
     let content = match &layer.content {
         LayerContent::Group(g) => g.children.iter().map(|c| whole_layer_bounds(doc, c)).fold(Rect::EMPTY, |a, b| a.union(&b)),
-        // A soft shape (Density below 100 % or a Feather) renders past its path, over the whole
-        // canvas below 100 %: its frame follows the path and stroke, as in Photoshop (#5846).
-        LayerContent::Shape(sh) if sh.has_soft_mask() => photocraft_compose::soft_shape_frame(sh, doc.pixel_format(), doc.bounds()).unwrap_or(Rect::EMPTY),
+        LayerContent::Shape(sh) => photocraft_compose::shape_transform_frame(sh, doc),
         // The pixels it shows: the Eraser leaves its colour in pixels at alpha 0 (#15494).
         LayerContent::Raster(s) => painted_bounds::painted_bounds(s),
         _ => layer.surface().map_or(Rect::EMPTY, photocraft_compose::bounds::content_bounds),
@@ -369,7 +368,7 @@ fn warp_gray_in(s: &Surface, h: &Homography, interp: Interp, canvas: Option<Rect
     // Certify the actual bilinear output of an integral move of a proven rectangle.
     let preserve_proof = interp == Interp::Bilinear
         && matches!(h.0, [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] if dx.fract() == 0.0 && dy.fract() == 0.0)
-        && s.known_solid_selection().is_some()
+        && s.readable_solid_selection().is_some()
         && default == 0.0;
     // Clear the old content region, then composite the warped content over it. These are written as
     // two sparse regions rather than one dense `src ∪ warped` block: a transform that moves the
@@ -958,7 +957,13 @@ fn transform_layer_with(
     apply_transform(lift, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
-/// Free Transform uses bilinear for smooth sampling of 32-bit RGB pixels and masks.
+/// Whether Free Transform samples these pixels bilinearly for every smooth method: 32-bit RGB
+/// (#17880) and Grayscale.
+fn smooth_is_bilinear(mode: ColorMode, sample: SampleType) -> bool {
+    matches!(mode, ColorMode::Rgb | ColorMode::Grayscale) && sample == SampleType::F32
+}
+
+/// Free Transform uses bilinear for smooth sampling of 32-bit RGB and Grayscale pixels and masks.
 /// Other layer content and callers such as canvas rotation keep their chosen interpolation.
 #[derive(Clone, Copy)]
 struct LayerInterpolation {
@@ -981,7 +986,7 @@ impl LayerInterpolation {
     /// The `requested` method, or `default` when the request names none.
     fn free_transform(doc: &Document, requested: Option<Interp>, default: Interp) -> Self {
         let other = requested.unwrap_or(default);
-        let pixels = if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && other != Interp::Nearest { Interp::Bilinear } else { other };
+        let pixels = if smooth_is_bilinear(doc.mode, doc.depth) && other != Interp::Nearest { Interp::Bilinear } else { other };
         // The preference decides for a smart object, whatever the request names (#28338). It draws every bicubic alike.
         Self { pixels, other, smart_placement: Some(default.without_variants()), canvas: None, opaque: None }
     }
@@ -1080,7 +1085,7 @@ fn apply_transform(
             }
             if let Some(surf) = l.surface_mut() {
                 let format = surf.format();
-                let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
+                let pixel_interp = if smooth_is_bilinear(format.mode, format.sample) { interp.pixels } else { interp.other };
                 // `lift`: the selection, unless the layer moves whole (a generative layer).
                 *surf = match lift {
                     // Only the selected pixels move: lift them, clear them, warp and paste back. The
@@ -1128,7 +1133,7 @@ fn refuse_locked(l: &Layer, locks: Locks, selected: bool) -> Result<()> {
 /// A pixel surface warped whole by `h`, sampled as [`apply_transform`] samples a pixel layer.
 fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &Interrupt) -> Result<Surface> {
     let format = surf.format();
-    let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
+    let pixel_interp = if smooth_is_bilinear(format.mode, format.sample) { interp.pixels } else { interp.other };
     let filled;
     let (surf, src) = match interp.opaque.filter(|_| !surf.default_is_clear()) {
         Some(area) => {
@@ -1264,6 +1269,21 @@ pub(crate) fn lifting_selection(doc: &Document, sel: Option<Surface>) -> Result<
 /// Split a layer surface by a selection: (selected pixels, everything else), both with alpha.
 pub fn split_selected(surf: &Surface, sel: &Surface) -> Result<(Surface, Surface)> {
     split_area(surf, sel, surf.content_bounds())
+}
+
+/// [`split_selected`] for the pixels of a layer on `canvas`. Where the surface's default pixel is opaque (it has no
+/// alpha channel, or had none before an edit gave it one), black or CMYK paper white can equal it and is then not in
+/// the content bounds: there the whole canvas counts (#29674).
+pub fn split_layer_pixels(surf: &Surface, sel: &Surface, canvas: Rect) -> Result<(Surface, Surface)> {
+    let content = surf.content_bounds();
+    let opaque = !surf.format().alpha || surf.default_pixel().last().is_some_and(|a| *a > 0.0);
+    if !opaque {
+        return split_area(surf, sel, content);
+    }
+    let pixels = content.union(&canvas);
+    // Beyond its content a selection holds its default coverage: only where that is none do its bounds limit the lift.
+    let bounded = sel.default_pixel().first().is_none_or(|k| *k <= 0.0);
+    split_area(surf, sel, if bounded { pixels.intersect(&sel.content_bounds()) } else { pixels })
 }
 
 /// [`split_selected`] for the pixels of `src`; the others stay as they are.
@@ -1923,7 +1943,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB draws every smooth method as Bilinear; does not apply to smart objects: they are always drawn with the preference, every bicubic alike, unless layer.smartObjects.setInterpolation gave them a method of their own),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB and Grayscale draw every smooth method as Bilinear; does not apply to smart objects: they are always drawn with the preference, every bicubic alike, unless layer.smartObjects.setInterpolation gave them a method of their own),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
