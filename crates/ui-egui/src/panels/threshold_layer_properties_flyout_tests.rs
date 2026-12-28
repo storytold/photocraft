@@ -121,7 +121,8 @@ fn reset_threshold_is_in_the_shortcut_list_without_a_threshold_layer() {
 #[test]
 fn reset_threshold_is_greyed_at_the_default_and_sets_it_back_as_one_modify_state() {
     let (mut app, layer) = app();
-    let default = level(&app, layer);
+    let default = 128.0 / 255.0;
+    assert_eq!(level(&app, layer), default, "a new Threshold starts at 128");
     let label = |enabled: bool| CommandState::new().enabled(enabled).title(crate::i18n::t("Reset Threshold").to_string());
     assert_eq!(state(&app, &reset()), label(false), "untouched level: greyed");
 
