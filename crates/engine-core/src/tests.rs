@@ -471,7 +471,7 @@ fn marquee_steps_are_named_after_their_tool() {
 }
 
 #[test]
-fn selection_inverse_preserves_coverage_history_and_empty_selection() {
+fn selection_inverse_preserves_coverage_and_history_and_drops_an_empty_result() {
     for depth in [8, 16, 32] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 530, "height": 270, "depth": depth})).unwrap();
@@ -495,10 +495,9 @@ fn selection_inverse_preserves_coverage_history_and_empty_selection() {
 
         s.execute("select.all", json!({})).unwrap();
         s.execute("select.inverse", json!({})).unwrap();
-        let empty = s.active().unwrap().doc.selection.as_ref().unwrap();
-        assert_eq!(empty.tile_count(), 0);
-        // Keep Some(empty), as before: the next Inverse selects the whole canvas again.
-        s.execute("select.inverse", json!({})).unwrap();
+        // Nothing is left selected: no selection at all, not an empty one (#31842).
+        assert!(s.active().unwrap().doc.selection.is_none());
+        assert!(s.undo());
         assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), area);
     }
     let mut s = crate::session();
