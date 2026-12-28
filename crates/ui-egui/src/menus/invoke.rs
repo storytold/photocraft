@@ -1028,8 +1028,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
         // so Cancel leaves neither an orphan layer nor an undo/redo history entry. Fill Behind (the cut-out bar's
         // bucket, #19674) works the same way. Explicit parameters continue straight to the engine.
-        "layer.newFillLayer.solidColor" | photocraft_engine::solid_fill_cmds::FILL_BEHIND if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::solid_fill_ui::open_interactive(app, id).ok_or_else(|| no_document("no document is open"))?;
+        // Layer › New Fill Layer › Solid Color… asks with the New Layer step first, whose OK opens the picker; the
+        // Layers panel's fill button asks for the picker at once (#26628).
+        "layer.newFillLayer.solidColor" | photocraft_engine::solid_fill_cmds::FILL_BEHIND if crate::solid_fill_ui::is_interactive(id, &params) => {
+            let dialog = crate::solid_fill_ui::open_interactive(app, id, &params).ok_or_else(|| no_document("no document is open"))?;
             Ok(dialog_reply(dialog))
         }
         // Solid Color fills and solid-colour shapes use the Color Picker, Pattern fills the Pattern
