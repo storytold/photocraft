@@ -1201,11 +1201,12 @@ pub(super) fn print_params(f: &DialogFields) -> Value {
 }
 
 /// The label's text with Labels on: the title of the document being printed (the active one), as its tab shows it at
-/// its view's zoom (#14142). `None` with Labels off or without a view; `file.print` then names the document itself.
+/// its view's zoom (#14142), but without "[scaled]" (#27921). `None` with Labels off or without a view; `file.print`
+/// then names the document itself.
 pub(super) fn label_title(app: &PhotocraftApp, labels: bool) -> Option<String> {
     let i = app.session.active_index().filter(|_| labels)?;
     let view = app.ui.views.get(i)?;
-    Some(crate::canvas::tabs::tab_title_at(app, i, view.zoom * 100.0))
+    Some(crate::canvas::tabs::unscaled_title_at(app, i, view.zoom * 100.0))
 }
 
 /// Submits the dialog parameters to `file.print`, propagating command errors unchanged.

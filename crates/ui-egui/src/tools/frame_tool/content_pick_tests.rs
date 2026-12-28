@@ -49,7 +49,7 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
 
 #[test]
 fn hidden_locked_and_nonimage_candidates_are_skipped_but_lower_eligible_content_is_found() {
-    for kind in ["hidden", "all", "position", "text", "shape", "hidden group", "locked group"] {
+    for kind in ["hidden", "all", "text", "shape", "hidden group", "locked group", "position-locked group"] {
         let (mut app, red, _, _) = scene();
         app.session
             .edit("Top candidate", |doc, _| {
@@ -57,7 +57,6 @@ fn hidden_locked_and_nonimage_candidates_are_skipped_but_lower_eligible_content_
                 match kind {
                     "hidden" => top.visible = false,
                     "all" => top.locks.all = true,
-                    "position" => top.locks.position = true,
                     "text" => {
                         top.content = LayerContent::Text(photocraft_doc::TextLayer { cache: top.surface().cloned(), ..Default::default() });
                     }
@@ -68,6 +67,7 @@ fn hidden_locked_and_nonimage_candidates_are_skipped_but_lower_eligible_content_
                         top = Layer::group("Parent", vec![top]);
                         top.visible = kind != "hidden group";
                         top.locks.all = kind == "locked group";
+                        top.locks.position = kind == "position-locked group";
                     }
                 }
                 doc.layers.push(top);
@@ -85,6 +85,25 @@ fn hidden_locked_and_nonimage_candidates_are_skipped_but_lower_eligible_content_
     }
     let (app, _, _, _) = scene();
     assert_eq!(content_layer(&app, [0, 0, 40, 40]).unwrap(), None, "Background alone is ineligible");
+}
+
+#[test]
+fn a_position_locked_layer_goes_into_the_frame() {
+    // #33938: the position lock is gone from a framed pixel layer and stays on a smart object.
+    for smart in [false, true] {
+        let (mut app, red, _, _) = scene();
+        if smart {
+            app.run("layer.smartObjects.convertToSmartObject", json!({"layer":red.0})).unwrap();
+        }
+        let red = app.session.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.name == "Red").unwrap().2.id;
+        app.run("layer.setProps", json!({"layer":red.0,"locks":{"position":true}})).unwrap();
+        drag(&mut app, [40., 40.], [160., 140.]);
+        let doc = &app.session.active().unwrap().doc;
+        let content = doc.layer(red).unwrap();
+        assert!(photocraft_engine::frame_cmds::frame_of(doc, red).is_some(), "smart {smart}: {}", app.ui.status);
+        assert!(matches!(content.content, LayerContent::Smart(_)));
+        assert_eq!(content.locks.position, smart);
+    }
 }
 
 #[test]

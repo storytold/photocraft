@@ -42,7 +42,7 @@ fn creation() -> Vec<CommandSpec> {
                 let opts = crate::group_options::GroupOptions::parse("layer.new.group", p)?;
                 let below = crate::group_options::below("layer.new.group", p)?;
                 let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::NewGroup };
-                let top = if below { None } else { s.active().and_then(|st| crate::layer_place::new_group_selection_anchor(&st.doc, st.selected_layers())) };
+                let top = if below { None } else { s.active().and_then(|st| crate::layer_place::selected_siblings_top(&st.doc, st.selected_layers())) };
                 let id = s.edit("New Group", |doc, active| {
                     let name = opts.name.clone().unwrap_or_else(|| doc.next_numbered_layer_name("Group"));
                     let mut group = Layer::group(name, vec![]);
@@ -166,7 +166,9 @@ fn duplication() -> Vec<CommandSpec> {
     )]
 }
 
-/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
+/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361),
+/// an artboard's that goes with its contents Delete Artboard (#30866), and a group's with `deleteKey`
+/// Delete Layer, as the Delete key on the canvas asks (#30498).
 /// With `groupOnly` the group goes and its children take its place in the stack, the topmost
 /// one active; without it the group goes with its contents and the row below becomes active.
 /// A layer that was alone in its group leaves that group active (#32055).
@@ -192,11 +194,19 @@ fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
         return crate::layer_multi_cmds::delete_selected(s);
     }
     let id = layer_param(s, p)?;
-    let is_group = s.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Group(_)));
+    let layer = s.active().and_then(|st| st.doc.layer(id));
+    let is_group = layer.is_some_and(|l| matches!(l.content, LayerContent::Group(_)));
+    let is_artboard = layer.is_some_and(|l| l.artboard().is_some());
     if group_only && !is_group {
         return Err(EngineError::Other("groupOnly needs a group; this layer is not one".into()));
     }
-    s.edit(if is_group { "Delete Group" } else { "Delete Layer" }, |doc, active| {
+    let by_key = !group_only && p.get("deleteKey").and_then(Value::as_bool).unwrap_or(false);
+    let name = match (is_group && !by_key, is_artboard && !group_only) {
+        (_, true) => "Delete Artboard",
+        (true, false) => "Delete Group",
+        (false, false) => "Delete Layer",
+    };
+    s.edit(name, |doc, active| {
         let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
         let before = crate::clip_group::Before::read(doc, &[id]);
         let bound = crate::variables_cmds::bound_layers(doc);
@@ -236,6 +246,42 @@ fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The enabled side of `layer.delete` for the menu, which passes no params.
+fn can_delete(s: &Session) -> std::result::Result<(), String> {
+    delete_refusal(s, &Value::Null)
+}
+
+/// Why `layer.delete` with `p` can't run: a target with Lock All, its own or a group's (#30489). A call that names its
+/// layer is judged on that layer alone. Without one it needs an active layer, and every selected layer counts, so one of
+/// them keeps the others too. Partial locks, the Background's among them, don't stop it. What was not measured is
+/// deleted as before: the Lock All of an artboard, an unlocked group that holds a locked layer, and a document in Quick
+/// Mask. No Lock All, its own or a group's, stops the Type tool deleting a new layer it keeps nothing of
+/// ([`Session::type_tool_dropping_layer`]); the same call from anywhere else is refused.
+pub fn delete_refusal(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let named = p.get("layer").is_some();
+    if p.get("layer").is_none_or(Value::is_null) {
+        has_layer(s)?;
+    }
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.quick_mask.is_some() {
+        return Ok(());
+    }
+    // A named target that doesn't resolve is the command's own error.
+    let target = if named { layer_param(s, p).ok() } else { None };
+    let targets = if named { target.as_slice() } else { d.selected_layers() };
+    for &id in targets {
+        let Some(path) = d.doc.path_of(id) else { continue };
+        if s.type_tool_dropping_layer == Some(id) {
+            continue;
+        }
+        let locked = (1..=path.len()).filter_map(|n| d.doc.layer_at(path.get(..n)?)).any(|l| l.locks.all && l.artboard().is_none());
+        if locked {
+            crate::commands::check_all_unlocked(&d.doc, id).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Deleting and selecting layers, and setting their properties.
 fn deletion_and_selection() -> Vec<CommandSpec> {
     vec![
@@ -244,8 +290,8 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Delete Layer",
             ["Layer", "Delete"],
             None,
-            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does)"##,
-            has_layer,
+            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false,"deleteKey":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does; deleteKey: delete one group with its contents without asking and name the step Delete Layer, as the Delete key on the canvas does; no effect on several layers or with groupOnly; refused while a target has Lock All, its own or its group's, but not in Quick Mask; an artboard's lock does not count)"##,
+            can_delete,
             delete_layer
         ),
         cmd!(
@@ -399,6 +445,7 @@ fn merging() -> Vec<CommandSpec> {
                 }
                 *crate::pixels_mut(&mut bg)? = photocraft_compose::flatten_to_surface(doc, fmt, Some([1.0, 1.0, 1.0]));
                 *active = Some(bg.id);
+                crate::cmd::slice_cmds::keep_layer_slices(doc);
                 doc.layers = vec![bg].into();
                 Ok(())
             })?;
@@ -566,6 +613,15 @@ fn placement() -> Vec<CommandSpec> {
     ]
 }
 
+/// Refuses a layer.setProps that would clip a filter layer, as Create Clipping Mask does (#32524).
+/// Dispatch also asks this before a floating selection drops, so a refusal changes nothing.
+pub(crate) fn clipping_refusal(s: &Session, p: &Value) -> Result<()> {
+    if p.get("clipped").and_then(Value::as_bool) == Some(true) {
+        crate::cmd::params::refuse_clipping_filter_layers(s, &prop_targets(s, p)?)?;
+    }
+    Ok(())
+}
+
 /// Applies layer.setProps to its target layers as one history step.
 fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_locks_in_indexed(s, p)?;
@@ -577,6 +633,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
     }
     let (opacity, fill) = (unit_prop(p, "opacity")?, unit_prop(p, "fill")?);
+    clipping_refusal(s, p)?;
     let label = props_label(p);
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.
@@ -754,6 +811,10 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
 #[cfg(test)]
 #[path = "delete_group_only_clip_tests.rs"]
 mod delete_group_only_clip_tests;
+
+#[cfg(test)]
+#[path = "../../../layer_delete_lock_all_tests.rs"]
+mod layer_delete_lock_all_tests;
 
 #[cfg(test)]
 #[path = "../../layer_indexed_lock_tests.rs"]
