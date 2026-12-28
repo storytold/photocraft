@@ -54,6 +54,9 @@ pub struct OpenTab {
     pub slot: Option<usize>,
     /// Its place in a set of files opened together, when it is one of several (see [`OpenOrder`]).
     pub order: Option<OpenOrder>,
+    /// Whether the file could be a camera raw ([`may_be_raw`]): RAW Develop waits for such opens before showing
+    /// its filmstrip, so a raw that is still opening still gets its tile.
+    pub may_be_raw: bool,
 }
 
 /// A file's place in a set opened together (File › Open with several files, paths on the command
@@ -87,6 +90,51 @@ pub(crate) struct OpenBatch {
 pub(crate) struct PendingOpen {
     pub(crate) path: String,
     pub(crate) order: Option<OpenOrder>,
+    /// Whether the file could be a camera raw ([`path_may_be_raw`]), read when it was queued.
+    pub(crate) may_be_raw: bool,
+}
+
+/// How many bytes of a file's start [`path_may_be_raw`] reads.
+const RAW_SNIFF_LEN: usize = 16;
+
+/// Whether a file starting with `head` could be a camera raw. Raws are identified by their contents, not their
+/// filename, and a TIFF-based raw (DNG, NEF, ARW, …) can only be told from a TIFF by its tags, which the open reads
+/// on its worker. So only a header of another format rules a file out; anything else may still queue a raw.
+pub(crate) fn header_may_be_raw(head: &[u8]) -> bool {
+    let other_format = head.starts_with(&[0xFF, 0xD8, 0xFF])
+        || head.starts_with(b"\x89PNG")
+        || head.starts_with(b"GIF8")
+        || head.starts_with(b"8BPS")
+        || head.starts_with(b"BM")
+        || (head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP")
+        || (head.len() >= 12 && &head[4..8] == b"ftyp" && &head[8..12] != b"crx ");
+    !other_format
+}
+
+/// [`header_may_be_raw`] for the file at `path`, from its first bytes. A file that can't be read counts as a
+/// possible raw: its open decides.
+pub(crate) fn path_may_be_raw(path: &str) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; RAW_SNIFF_LEN];
+    let read = std::fs::File::open(path).and_then(|f| {
+        let mut n = 0;
+        let mut f = f.take(RAW_SNIFF_LEN as u64);
+        loop {
+            match f.read(&mut head[n..])? {
+                0 => return Ok(n),
+                m => n += m,
+            }
+        }
+    });
+    read.map(|n| header_may_be_raw(&head[..n])).unwrap_or(true)
+}
+
+/// Whether an open of `source` could queue a raw for RAW Develop.
+fn may_be_raw(source: &OpenSource) -> bool {
+    match source {
+        OpenSource::Bytes(b) => photocraft_io::raw::is_raw(b),
+        OpenSource::Path(p) => path_may_be_raw(p),
+    }
 }
 
 /// The engine's refusal when every background job slot is taken (`engine-core` jobs): the marker
@@ -365,6 +413,7 @@ pub fn start_open(
     app.sync_document_show();
     // A pathless open (drop, paste) of a raw has nothing to read again: keep its bytes until the job
     // ends so Camera Raw can re-develop it (#12415). Any other file holds no second copy.
+    let may_be_raw = may_be_raw(&source);
     let kept = match (&source, &path) {
         (OpenSource::Bytes(b), None) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
         _ => None,
@@ -377,7 +426,7 @@ pub fn start_open(
             if let Some(kept) = kept {
                 app.jobs.open_bytes.insert(job, kept);
             }
-            track_open(app, OpenTab { job, name: name.to_string(), path, error_source, slot, order });
+            track_open(app, OpenTab { job, name: name.to_string(), path, error_source, slot, order, may_be_raw });
             Ok(())
         }
     }
@@ -408,7 +457,7 @@ pub(crate) fn start_open_as_smart_object(app: &mut PhotocraftApp, path: &str, or
     match started {
         Started::Done(v) => finish_open(app, &name, None, Some(path), &v, None, order),
         Started::Job(job) => {
-            track_open(app, OpenTab { job, name, path: None, error_source: Some(path.to_string()), slot: None, order });
+            track_open(app, OpenTab { job, name, path: None, error_source: Some(path.to_string()), slot: None, order, may_be_raw: false });
             Ok(())
         }
     }

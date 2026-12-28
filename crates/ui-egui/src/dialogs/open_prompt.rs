@@ -89,6 +89,12 @@ pub fn waiting(app: &PhotocraftApp) -> bool {
     !app.held_opens.is_empty() || !app.held_memory_prompts.is_empty()
 }
 
+/// Whether a file held for a prompt will queue a raw for RAW Develop once it is admitted: a pathless raw
+/// whose bytes were kept, or one developed from its sensor data.
+pub fn raw_waiting(app: &PhotocraftApp) -> bool {
+    app.held_opens.iter().any(|h| h.bytes.is_some() || h.warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)))
+}
+
 /// Opens `held` now, or queues it behind the file whose prompt is up.
 pub fn arrive(app: &mut PhotocraftApp, held: Held) {
     app.held_opens.push_back(held);
@@ -517,6 +523,8 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
                         error_source: error_source.clone(),
                         slot,
                         order,
+                        // A memory prompt asks about an un-decoded PSD.
+                        may_be_raw: false,
                     });
                     app.jobs.focus = Some(photocraft_engine::jobs::JobId(job));
                     app.ui.chrome.home = None;
@@ -530,6 +538,8 @@ pub(crate) fn answer_memory(app: &mut PhotocraftApp, accept: bool) -> Result<Val
                         error_source: error_source.clone(),
                         slot,
                         order,
+                        // A memory prompt asks about an un-decoded PSD.
+                        may_be_raw: false,
                     };
                     if let Err(e) = crate::jobs_ui::finish_open_tab(app, &tab, result) {
                         app.ui.status = e;

@@ -1523,7 +1523,7 @@ fn open_identity_keeps_same_poll_results_in_the_profile_queue() {
 fn cancelling_the_open_prompt_drops_files_queued_past_the_job_limit() {
     let mut app = identity_app();
     for name in ["late1.png", "late2.png"] {
-        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None });
+        app.jobs.pending_opens.push_back(super::PendingOpen { path: name.into(), order: None, may_be_raw: false });
     }
     assert_eq!(crate::open_prompt::answer(&mut app, None).unwrap()["cancelled"], 2);
     assert!(app.jobs.pending_opens.is_empty(), "nothing is left to start once slots free");
@@ -1539,4 +1539,21 @@ fn asynchronous_place_completion_displays_result_warnings() {
     // A frame placement bypasses transform startup but must still display its warnings.
     super::finish_place(&mut app, &egui::Context::default(), place, photocraft_engine::jobs::JobOutcome::Done(json!({"frame":1,"warnings":[warning]})));
     assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line == warning)));
+}
+
+/// Only a header of another format rules a file out of RAW Develop's filmstrip: a TIFF-based raw looks like a TIFF.
+#[test]
+fn only_other_formats_rule_a_file_out_of_the_raw_filmstrip() {
+    use super::header_may_be_raw;
+    assert!(!header_may_be_raw(b"\x89PNG\r\n\x1a\n"));
+    assert!(!header_may_be_raw(&[0xFF, 0xD8, 0xFF, 0xE0]));
+    assert!(!header_may_be_raw(b"8BPS\0\x02"));
+    assert!(!header_may_be_raw(b"RIFF\0\0\0\0WEBPVP8 "));
+    assert!(!header_may_be_raw(b"\0\0\0\x18ftypheic"));
+    assert!(header_may_be_raw(b"II*\0\x08\0\0\0"));
+    assert!(header_may_be_raw(b"MM\0*\0\0\0\x08"));
+    assert!(header_may_be_raw(b"\0\0\0\x18ftypcrx "));
+    assert!(header_may_be_raw(b"FUJIFILMCCD-RAW"));
+    assert!(header_may_be_raw(b""));
+    assert!(header_may_be_raw(b"unknown"));
 }

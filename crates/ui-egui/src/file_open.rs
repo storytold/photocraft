@@ -425,7 +425,11 @@ impl PhotocraftApp {
                 // At the background job limit the file waits its turn instead of failing: queued
                 // batch opens start as running jobs end (#23908).
                 Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
-                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), order: Some(order) });
+                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen {
+                        path: abs.clone(),
+                        order: Some(order),
+                        may_be_raw: crate::jobs_ui::path_may_be_raw(abs),
+                    });
                 }
                 Err(e) => self.open_failed_in_batch(abs, &e, Some(order)),
             }

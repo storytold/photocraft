@@ -730,8 +730,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// [`take`], with the reply of a finish that landed in this call: the command's result, an error, or `{"cancelled": true}`.
 pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
-    // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for open
-    // requests to finish: raws opened together share one filmstrip (#23540), whatever their filenames.
+    // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for opens
+    // that may be raws to finish: raws opened together share one filmstrip (#23540), whatever their filenames.
     if app.raw.is_none()
         && !app.raw_shelf.is_empty()
         && !files_still_opening(app)
@@ -794,10 +794,11 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     reply
 }
 
-/// Open requests that can still contribute another raw to the filmstrip. Path opens are classified
-/// by their contents on the worker, so their extensions cannot tell us whether they will queue RAW Develop.
+/// Whether an open that can still contribute another raw to the filmstrip is pending: a background open, or one
+/// queued behind the job limit, whose file could be a raw by its first bytes (`jobs_ui::path_may_be_raw`; the
+/// filename says nothing), or a raw held for an open prompt. Opens of other formats don't hold the dialog back.
 fn files_still_opening(app: &PhotocraftApp) -> bool {
-    !app.jobs.opens.is_empty() || !app.jobs.pending_opens.is_empty() || crate::open_prompt::waiting(app)
+    app.jobs.opens.iter().any(|o| o.may_be_raw) || app.jobs.pending_opens.iter().any(|p| p.may_be_raw) || crate::open_prompt::raw_waiting(app)
 }
 
 /// Closes RAW Develop without acting on it: a request that opened it and was then refused.

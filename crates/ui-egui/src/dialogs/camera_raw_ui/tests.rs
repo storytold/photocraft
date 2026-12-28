@@ -811,6 +811,36 @@ fn raw_paths_with_other_extensions_join_the_same_filmstrip() {
     assert_eq!(tiles, 4, "all four opened RAWs join the filmstrip");
 }
 
+/// An open of another format, still running, doesn't hold the dialog back: only opens that may be raws do.
+#[test]
+fn an_unrelated_open_in_the_background_does_not_delay_the_filmstrip() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("one.dng");
+    std::fs::write(&first, &dng).unwrap();
+    app.open_path(first.to_str().unwrap()).unwrap();
+    for id in app.session.jobs().iter().map(|j| j.id).collect::<Vec<_>>() {
+        app.session.wait_job(id).unwrap();
+    }
+    crate::jobs_ui::tick(&mut app, &ctx);
+    assert_eq!(app.raw_shelf.len(), 1);
+
+    let png = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        photocraft_io::export(&doc, "a.png", &Default::default()).unwrap().bytes
+    };
+    let other = dir.path().join("other.png");
+    std::fs::write(&other, &png).unwrap();
+    app.open_path(other.to_str().unwrap()).unwrap();
+    assert!(!app.jobs.opens.is_empty(), "the PNG is still opening");
+    take(&mut app, &ctx);
+    assert!(app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().is_some(), "the dialog doesn't wait for a PNG");
+}
+
 /// A raw whose Open fails stays in the filmstrip with its settings, and the dialog comes back
 /// for it; the raws that opened leave it.
 #[test]
