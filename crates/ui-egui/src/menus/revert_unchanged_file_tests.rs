@@ -101,6 +101,28 @@ fn a_file_that_is_gone_is_named() {
     assert!(status.contains("saved.png") && !status.contains("no changes"), "{status}");
 }
 
+/// The path of a file that is gone is for the person at the desktop and for a client the policy lets revert.
+#[test]
+fn automation_that_may_not_revert_is_not_told_the_path() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = app(&folder);
+    std::fs::remove_file(folder.path().join("saved.png")).unwrap();
+    let ctx = app.ctx().clone();
+    for allowed in [true, false] {
+        app.services.automation_command =
+            Some(Box::new(move |id, _| if allowed || id != "file.revert" { Ok(()) } else { Err(photocraft_engine::EngineError::Other("denied".into())) }));
+        for injected in [true, false] {
+            app.automation_input = injected;
+            let status = press(&mut app).1;
+            assert_eq!(status.contains("saved.png"), allowed || !injected, "allowed {allowed}, injected {injected}: {status}");
+        }
+        app.automation_input = false;
+        let (request, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "file.revert"}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else { panic!("expected an immediate reply") };
+        assert_eq!(reply["reason"].as_str().unwrap().contains("saved.png"), allowed, "allowed {allowed}: {reply}");
+    }
+}
+
 #[test]
 fn a_document_that_was_never_saved_stays_greyed_and_says_why() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());

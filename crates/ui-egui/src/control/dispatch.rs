@@ -253,10 +253,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
         && !available(app, id)
     {
-        // The path of a missing file is for a client the policy lets revert.
-        let allowed = || app.services.automation_command.as_ref().is_none_or(|authorize| authorize(id, &params).is_ok());
+        // The path of a missing file is for a client the policy lets revert, and so is the look at the disk.
+        let allowed = || id == "file.revert" && app.services.automation_command.as_ref().is_none_or(|authorize| authorize(id, &params).is_ok());
         let reason = crate::enable_rules::refusal(app, id, &Value::Null)
-            .or_else(|| crate::menus::missing_file_refusal(app, id).filter(|_| allowed()))
+            .or_else(|| allowed().then(|| crate::menus::missing_file_refusal(app, id)).flatten())
             .unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: reason });
     }

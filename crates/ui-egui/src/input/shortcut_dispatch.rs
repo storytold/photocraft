@@ -1714,8 +1714,11 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
             disabled_reason(app, command_id)
         };
         // Revert greyed for want of a change is quiet only while its file is there: a file that is gone is named, as the
-        // refusal of an enabled Revert names it (#30124). The disk is read only for this key press.
-        let file_gone = (command_id == "file.revert" && why == REVERT_NOTHING).then(|| photocraft_engine::file_cmds::revert_refusal(&app.session)).flatten();
+        // refusal of an enabled Revert names it (#30124). The disk is read only for this key press, and for one that
+        // automation injects only when its policy lets it revert.
+        let may_look = || !app.automation_input || app.services.automation_command.as_ref().is_none_or(|authorize| authorize(command_id, &json!({})).is_ok());
+        let look = command_id == "file.revert" && why == REVERT_NOTHING && may_look();
+        let file_gone = look.then(|| photocraft_engine::file_cmds::revert_refusal(&app.session)).flatten();
         let names_file = file_gone.is_some();
         let why = file_gone.unwrap_or(why);
         // With no document, Paste is quiet. A focused text editor handles its own Paste. With one document, Close
