@@ -6,6 +6,7 @@ use super::*;
 fn stroke_commands_truncate_size_but_round_opacity() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
     for (size, expected) in [(-5.0, 1.0), (0.0, 1.0), (2.6, 2.0), (3.5, 3.0), (251.0, 250.0)] {
         s.execute("layer.layerStyle.stroke", json!({"size": size, "opacity": 33.6})).unwrap();
         let d = s.active().unwrap();

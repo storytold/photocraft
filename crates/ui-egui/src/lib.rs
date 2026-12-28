@@ -2029,6 +2029,8 @@ mod shape_stroke_width_alert_title_tests;
 #[cfg(test)]
 mod adjustment_brush_mode_discard_tests;
 #[cfg(test)]
+mod extrude_scripted_values_tests;
+#[cfg(test)]
 mod view_menu_no_document_tests;
 
 #[cfg(test)]
@@ -2056,7 +2058,13 @@ mod clone_source_temporary_overlay_tests;
 mod view_compare_split_mode_tests;
 
 #[cfg(test)]
+mod view_compare_task_bar_tests;
+
+#[cfg(test)]
 mod view_compare_views_tests;
+
+#[cfg(test)]
+mod view_compare_color_mode_tests;
 
 #[cfg(test)]
 mod character_style_options_dialog_tests;
@@ -2078,6 +2086,10 @@ mod view_pixel_aspect_check_tests;
 
 #[cfg(test)]
 mod guide_layout_preset_memory_tests;
+#[cfg(test)]
+mod pointillize_dialog_last_size_tests;
+#[cfg(test)]
+mod tiles_scripted_values_tests;
 
 #[cfg(test)]
 mod warp_session_undo_tests;

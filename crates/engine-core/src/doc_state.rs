@@ -46,6 +46,8 @@ pub struct DocState {
     /// Original filename supplied when this document was admitted from bytes, when it has no path.
     /// Transient session metadata, not part of the document or its history.
     pub source_filename: Option<String>,
+    /// Original native RAW file buffer, taken once by interactive open completion before development.
+    pub opening_raw_source: Option<Arc<Vec<u8>>>,
     /// The file an Edit Contents document's contents were embedded from, when it has no `path` of
     /// its own: relative links inside resolve against it (#12239). It is not a Save path.
     pub link_base: Option<String>,
@@ -366,6 +368,7 @@ impl DocState {
             layer_anchor: active_layer,
             path,
             source_filename: None,
+            opening_raw_source: None,
             link_base: None,
             source_read_only: false,
             revision: 1,
