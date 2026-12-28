@@ -6,11 +6,11 @@ use serde_json::{Value, json};
 use super::LiveStroke;
 use crate::Session;
 
-/// A 24x24 document of `mode` whose spot channel (one ink of a Multichannel document) is the target, at tone `level`.
-fn session(mode: &str, depth: u32, level: u8) -> Session {
+/// A 24x24 document of `mode` (made at 16 bits for 32, then converted) whose spot channel (one ink of a Multichannel document) is the target, at tone `level`.
+pub(super) fn session(mode: &str, depth: u32, level: u8) -> Session {
     let mut s = crate::session();
     let made = if matches!(mode, "multichannel" | "indexed") { "rgb" } else { mode };
-    s.execute("file.new", json!({"width": 24, "height": 24, "mode": made, "depth": depth, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": 24, "height": 24, "mode": made, "depth": depth.min(16), "background": "white"})).unwrap();
     let target = match mode {
         "multichannel" => {
             s.execute("image.mode.multichannel", json!({})).unwrap();
@@ -23,6 +23,10 @@ fn session(mode: &str, depth: u32, level: u8) -> Session {
             s.execute("channel.newSpot", json!({"name": "Ink", "color": "#ff0000", "solidity": 50})).unwrap()["channel"].as_u64().unwrap()
         }
     };
+    if depth == 32 {
+        // New Spot Channel is not available in 32-bit documents (#32128), but a document can hold the channel.
+        s.execute("image.mode.bits32", json!({})).unwrap();
+    }
     s.execute("channel.target", json!({"channel": {"alpha": target}})).unwrap();
     let ink = 1.0 - f32::from(level) / 255.0;
     let st = s.active_mut().unwrap();
@@ -33,17 +37,17 @@ fn session(mode: &str, depth: u32, level: u8) -> Session {
 }
 
 /// The tone of channel `k` in the middle, in 8-bit levels.
-fn tone_of(doc: &photocraft_doc::Document, k: usize) -> f32 {
+pub(super) fn tone_of(doc: &photocraft_doc::Document, k: usize) -> f32 {
     (1.0 - doc.channels[k].surface.rgba(12, 12)[0]) * 255.0
 }
 
-fn tone(s: &Session) -> f32 {
+pub(super) fn tone(s: &Session) -> f32 {
     let crate::channel_cmds::ChannelTarget::Alpha(k) = s.active().unwrap().channel_view.target else { panic!("a channel is the target") };
     tone_of(&s.active().unwrap().doc, k)
 }
 
 /// A hard click of the Brush, opaque unless `extra` says otherwise.
-fn click(color: &str, extra: Value) -> Value {
+pub(super) fn click(color: &str, extra: Value) -> Value {
     let mut p = json!({"points": [[12, 12]], "size": 13, "hardness": 1.0, "opacity": 1.0, "flow": 1.0, "color": color, "seed": 5});
     p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     p
