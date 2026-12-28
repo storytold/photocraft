@@ -106,6 +106,36 @@ fn the_entry_is_enabled_without_effects_on_the_background_and_on_a_locked_layer(
     assert!(entry(&app).2);
 }
 
+/// Whether the fx menu's Hide / Show All Effects entry is live, as the Layers panel builds it.
+fn panel_enabled(app: &crate::PhotocraftApp) -> bool {
+    let st = app.session.active().unwrap();
+    let tree = PhotoLayers::new(app, st, &Default::default(), false, None);
+    let target = MenuTarget::new(Some(LayerRowKey::Effects(st.active_layer.unwrap(), None)));
+    let menu = row_menu(app, &tree, &target);
+    menu.iter().find(|e| e.value().is_some_and(|v| v == HIDE || v == SHOW)).expect("the fx menu entry").is_enabled()
+}
+
+#[test]
+fn an_open_transform_box_greys_show_all_effects_in_the_menu_bar_and_the_fx_menu() {
+    let mut app = app();
+    // Free Transform needs pixels to move.
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 30, "height": 20})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#00ff00"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run(HIDE, json!({})).unwrap();
+    assert_eq!(entry(&app), (SHOW.into(), "Show All Effects".into(), true), "live before the box");
+    assert!(panel_enabled(&app), "live in the fx menu before the box");
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(app.ui.transform.is_some(), "Free Transform opens a box");
+    assert_eq!(entry(&app), (SHOW.into(), "Show All Effects".into(), false), "greyed in the menu bar under the box");
+    assert!(!panel_enabled(&app), "greyed in the fx menu under the box");
+    assert!(!crate::menus::is_enabled(&app, SHOW));
+    let steps = app.session.active().unwrap().history.entries().len();
+    assert!(crate::transform_tool::greys_layer_menu(&app, SHOW), "the control channel and shortcuts refuse it too");
+    assert_eq!(app.session.active().unwrap().history.entries().len(), steps);
+}
+
 #[test]
 fn the_layers_panel_menu_follows_the_document() {
     let mut app = app();
