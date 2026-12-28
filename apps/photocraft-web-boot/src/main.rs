@@ -309,8 +309,14 @@ mod boot {
     fn say(text: &str, reload: bool) {
         let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
         let Some(loading) = document.get_element_by_id("photocraft_loading") else { return };
+        let line = match document.create_element("p") {
+            Ok(line) => line,
+            Err(e) => {
+                web_sys::console::error_2(&JsValue::from_str("photocraft-web-boot: could not create the status line:"), &e);
+                return;
+            }
+        };
         loading.set_text_content(None);
-        let Ok(line) = document.create_element("p") else { return };
         line.set_text_content(Some(text));
         if reload && let Ok(link) = document.create_element("a") {
             link.set_text_content(Some("Reload"));

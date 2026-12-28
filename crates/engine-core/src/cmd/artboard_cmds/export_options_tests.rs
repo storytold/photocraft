@@ -3,10 +3,12 @@
 //! written.
 
 use super::*;
+use crate::color_cmds::ColorExt;
 use photocraft_geom::Rect;
 
-/// 64 x 48, transparent, with two boards: "Clear" (transparent, a red square inside, half the
-/// board left empty) and "White" (white background, empty).
+/// 64 x 48, transparent, with two boards: "Clear" (transparent, 32 wide, centred on a 16 wide
+/// red square, so its left and right quarters are empty, #14568) and "White" (white background,
+/// empty).
 fn session() -> (Session, u64, u64) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 48, "background": "transparent"})).unwrap();
@@ -98,9 +100,9 @@ fn bmp_depth_reaches_the_file() {
     assert_eq!(bits(&b24), 24);
     let img = photocraft_io::import("x.bmp", &b24).unwrap().document;
     let px = photocraft_compose::flatten(&img).px.clone();
-    // The empty right half of the board is white, the square red.
+    // The empty right quarter of the board is white, the square in the middle red.
     assert_eq!(px[(10 * 32 + 28) as usize], [1.0, 1.0, 1.0, 1.0]);
-    assert_eq!(px[(10 * 32 + 4) as usize], [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(px[(10 * 32 + 12) as usize], [1.0, 0.0, 0.0, 1.0]);
 }
 
 #[test]
@@ -126,7 +128,7 @@ fn png_interlace_and_transparency_reach_the_file() {
     let img = photocraft_io::import("x.png", &png).unwrap().document;
     let px = photocraft_compose::flatten(&img).px.clone();
     assert_eq!(px[(10 * 32 + 28) as usize], [1.0, 1.0, 1.0, 1.0], "the empty part is white");
-    assert_eq!(px[(10 * 32 + 4) as usize], [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(px[(10 * 32 + 12) as usize], [1.0, 0.0, 0.0, 1.0]);
     // Transparency is a PNG option: a PSD keeps its transparent board.
     let psd = export(&mut s, dir, clear, "psd", json!({"transparency": false}));
     let doc = photocraft_io::import("x.psd", &psd).unwrap().document;
@@ -147,6 +149,154 @@ fn include_icc_profile_reaches_the_file() {
     }
     // The source document is not given one.
     assert!(s.active().unwrap().doc.icc_profile.is_none());
+}
+
+#[test]
+fn layered_artboard_export_embeds_the_session_profile_only_for_untagged_documents() {
+    for (mode, key, working, tagged) in
+        [(ColorMode::Rgb, "workingRgb", "prophoto-compat", "display-p3"), (ColorMode::Grayscale, "workingGray", "gray-gamma-2.2", "sgray")]
+    {
+        let (mut s, clear, _) = session();
+        if mode == ColorMode::Grayscale {
+            s.execute("image.mode.grayscale", json!({})).unwrap();
+        }
+        s.execute("edit.assignProfile", json!({"profile": "none"})).unwrap();
+        let mut settings = json!({});
+        settings[key] = json!(working);
+        s.execute("edit.colorSettings", settings).unwrap();
+        let original = s.active().unwrap().doc.clone();
+        let expected = s.color().working(mode).to_bytes();
+        assert_eq!(original.mode, mode);
+        assert!(original.icc_profile.is_none());
+        assert_ne!(expected, crate::color_cmds::working_profile(mode).to_bytes());
+
+        let dir = &tmp("working-icc");
+        let embedded = |s: &mut Session, format, options| {
+            let bytes = export(s, dir, clear, format, options);
+            photocraft_io::import(&format!("board.{format}"), &bytes).unwrap().document.icc_profile
+        };
+        for format in ["psd", "psb"] {
+            assert_eq!(embedded(&mut s, format, json!({"iccProfile": true})), Some(expected.clone()));
+            assert_eq!(embedded(&mut s, format, json!({"iccProfile": false})), None);
+            assert_eq!(embedded(&mut s, format, json!({})), None);
+        }
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &original));
+
+        s.execute("edit.assignProfile", json!({"profile": tagged})).unwrap();
+        let tagged = s.active().unwrap().doc.icc_profile.clone().unwrap();
+        assert_ne!(tagged, expected);
+        assert_eq!(embedded(&mut s, "psd", json!({"iccProfile": true})), Some(tagged));
+    }
+}
+
+#[test]
+fn flat_artboard_export_embeds_the_session_profile_without_changing_samples() {
+    for (mode, key, working, tagged) in
+        [(ColorMode::Rgb, "workingRgb", "prophoto-compat", "display-p3"), (ColorMode::Grayscale, "workingGray", "gray-gamma-2.2", "sgray")]
+    {
+        let (mut s, clear, _) = session();
+        if mode == ColorMode::Grayscale {
+            s.execute("image.mode.grayscale", json!({})).unwrap();
+        }
+        s.execute("edit.assignProfile", json!({"profile": "none"})).unwrap();
+        let mut settings = json!({});
+        settings[key] = json!(working);
+        s.execute("edit.colorSettings", settings).unwrap();
+        let original = s.active().unwrap().doc.clone();
+        let expected = s.color().working(mode).to_bytes();
+        assert!(original.icc_profile.is_none());
+        let dir = &tmp("flat-working-icc");
+        let decode = |s: &mut Session, format, options| photocraft_codecs::decode(&export(s, dir, clear, format, options)).unwrap();
+        let formats: &[&str] = if mode == ColorMode::Rgb { &["png", "jpg", "tiff", "webp"] } else { &["png", "jpg", "tiff"] };
+        for &format in formats {
+            let tagged_file = decode(&mut s, format, json!({"iccProfile": true}));
+            let off = decode(&mut s, format, json!({"iccProfile": false}));
+            let unset = decode(&mut s, format, json!({}));
+            assert_eq!(tagged_file.icc.as_deref(), Some(expected.as_slice()), "{mode:?} {format}");
+            assert_eq!(off.icc, None, "{mode:?} {format}");
+            assert_ne!(unset.icc.as_deref(), Some(expected.as_slice()), "{mode:?} {format}: unset retains the legacy profile");
+            assert_eq!(tagged_file.layout(), off.layout());
+            assert_eq!(tagged_file.data(), off.data(), "{mode:?} {format}: embedding does not convert samples");
+        }
+        let png24 = decode(&mut s, "png24", json!({"iccProfile": true}));
+        assert!(png24.layout().is_rgb());
+        let target = if mode == ColorMode::Grayscale { Session::new().color().working(ColorMode::Rgb).to_bytes() } else { expected.clone() };
+        assert_eq!(png24.icc.as_deref(), Some(target.as_slice()), "{mode:?} PNG-24");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &original));
+
+        s.execute("edit.assignProfile", json!({"profile": working})).unwrap();
+        let reference = decode(&mut s, "png24", json!({"iccProfile": true}));
+        assert_eq!(png24.data(), reference.data(), "{mode:?} PNG-24 interprets the source in the working space before conversion");
+
+        s.execute("edit.assignProfile", json!({"profile": tagged})).unwrap();
+        let own = s.active().unwrap().doc.icc_profile.clone().unwrap();
+        for &format in formats {
+            assert_eq!(decode(&mut s, format, json!({"iccProfile": true})).icc.as_deref(), Some(own.as_slice()), "{mode:?} {format}: tag wins");
+        }
+    }
+}
+
+#[test]
+fn webp_artboard_export_converts_working_gray_before_expanding_to_rgb() {
+    let (mut s, clear, _) = session();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    s.execute("edit.assignProfile", json!({"profile": "none"})).unwrap();
+    let working = "dot-gain-20-compat";
+    s.execute("edit.colorSettings", json!({"workingGray": working})).unwrap();
+    let original = s.active().unwrap().doc.clone();
+    assert!(original.icc_profile.is_none());
+    let dir = &tmp("webp-working-gray");
+    let decode = |s: &mut Session, options| photocraft_codecs::decode(&export(s, dir, clear, "webp", options)).unwrap();
+    let legacy = decode(&mut s, json!({}));
+    let output = decode(&mut s, json!({"iccProfile": true}));
+    assert!(output.layout().is_rgb(), "WebP reads back RGB after expanding grayscale");
+    assert!(output.icc.is_none(), "the conversion discards the Gray tag before expanding");
+    assert_ne!(output.data(), legacy.data(), "the fixture distinguishes conversion from the legacy untagged assumption");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &original));
+
+    s.execute("edit.assignProfile", json!({"profile": working})).unwrap();
+    let reference = decode(&mut s, json!({"iccProfile": true}));
+    assert_eq!(output.data(), reference.data(), "untagged samples are interpreted in the same color space as explicitly tagged samples");
+    assert_eq!(output.icc, reference.icc);
+}
+
+#[test]
+fn denied_artboard_working_profile_leaves_the_selection_floating_and_writes_nothing() {
+    fn deny_profile_path(id: &str, p: &Value) -> crate::Result<()> {
+        if id == "edit.profileInfo" && p.get("profile").and_then(Value::as_str).is_some_and(|path| path.ends_with("blocked-artboard.icc")) {
+            return Err(EngineError::Other("denied Artboards to Files profile read".into()));
+        }
+        Ok(())
+    }
+
+    let (mut s, clear, _) = session();
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile.path().join("blocked-artboard.icc");
+    std::fs::write(&path, s.color().working(ColorMode::Rgb).to_bytes().as_slice()).unwrap();
+    s.execute("edit.colorSettings", json!({"workingRgb": path.to_string_lossy()})).unwrap();
+    let layer = s.active().unwrap().doc.layer(LayerId(clear)).unwrap().children().unwrap()[0].id.0;
+    s.execute("layer.select", json!({"layer": layer})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let original = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.entries();
+
+    let _authorization = crate::jobs::render_authorization_scope(Some(deny_profile_path));
+    let output = tempfile::tempdir().unwrap();
+    for format in [".PSB", ".PNG-24", ".JPEG", ".TIF", ".WEBP"] {
+        let options = json!({"dir": output.path().to_string_lossy(), "format": format, "iccProfile": true});
+        let error = s.execute("file.export.artboardsToFiles", options).unwrap_err();
+        assert!(error.to_string().contains("denied Artboards to Files profile read"), "{format}: {error}");
+    }
+    for format in ["bmp", "gif", "pdf", "png8", "png-8", "foo.webp", "tga"] {
+        let options = json!({"format": format, "iccProfile": true});
+        assert!(crate::color_cmds::check_export_working_profile(&s, "file.export.artboardsToFiles", &options).is_ok(), "{format}: no implicit ICC read");
+    }
+    assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 0);
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &original));
+    assert_eq!(s.active().unwrap().history.entries(), history);
 }
 
 #[test]

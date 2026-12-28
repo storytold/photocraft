@@ -14,6 +14,9 @@ pub struct Polyline {
     pub closed: bool,
 }
 
+/// One straight piece of a polyline: its start, its end and its length.
+type Piece = ((f64, f64), (f64, f64), f64);
+
 impl Polyline {
     fn push(&mut self, p: (f64, f64), knot: bool) {
         if let Some(&last) = self.pts.last()
@@ -27,6 +30,61 @@ impl Polyline {
         }
         self.pts.push(p);
         self.knot.push(knot);
+    }
+
+    /// The pieces with a length, in order (a closed polyline's closing piece last): (start, end, length).
+    fn pieces(&self) -> Vec<Piece> {
+        let closing = if self.closed && self.pts.len() > 1 { self.pts.last().zip(self.pts.first()).map(|(a, b)| (*a, *b)) } else { None };
+        self.pts
+            .windows(2)
+            .map(|w| (w[0], w[1]))
+            .chain(closing)
+            .map(|(a, b)| (a, b, (b.0 - a.0).hypot(b.1 - a.1)))
+            .filter(|(_, _, len)| len.is_finite() && *len > 0.0)
+            .collect()
+    }
+
+    /// The length along the polyline, its closing piece included; pieces too long to measure count as 0.
+    pub fn length(&self) -> f64 {
+        self.pieces().iter().map(|(_, _, len)| len).sum()
+    }
+
+    /// The point and unit direction at each arc length of `at` (best in increasing order), measured from the first
+    /// point and clamped to the polyline. A polyline without length points along +x from its first point; an empty one
+    /// has no points.
+    pub fn sample(&self, at: &[f64]) -> Vec<((f64, f64), (f64, f64))> {
+        let Some(&first) = self.pts.first() else { return Vec::new() };
+        let pieces = self.pieces();
+        if pieces.is_empty() {
+            return at.iter().map(|_| (first, (1.0, 0.0))).collect();
+        }
+        let (mut i, mut start) = (0, 0.0);
+        at.iter()
+            .map(|&s| {
+                let s = if s.is_finite() { s.max(0.0) } else { 0.0 };
+                // Back to the first piece for a request before the current piece, or at its start once the cursor
+                // moved: a point on a corner takes the piece that ends there, in any order of requests.
+                if s < start || (s == start && i > 0) {
+                    (i, start) = (0, 0.0);
+                }
+                while i + 1 < pieces.len() && s > start + pieces[i].2 {
+                    start += pieces[i].2;
+                    i += 1;
+                }
+                let (a, b, len) = pieces[i];
+                let t = ((s - start) / len).clamp(0.0, 1.0);
+                let dir = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+                // The ends exactly: far from the origin the blend loses the near end's digits.
+                let point = if t <= 0.0 {
+                    a
+                } else if t >= 1.0 {
+                    b
+                } else {
+                    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+                };
+                (point, dir)
+            })
+            .collect()
     }
 }
 
@@ -295,6 +353,24 @@ mod tests {
             assert!(line.pts.iter().all(|(x, y)| (*x as f32).is_finite() && (*y as f32).is_finite()));
             assert!(validate_shape(&path, None).is_err());
         }
+    }
+
+    #[test]
+    fn sampling_by_arc_length_gives_the_same_point_in_any_order() {
+        let line = Polyline { pts: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], knot: vec![true; 3], closed: false };
+        assert_eq!(line.length(), 20.0);
+        let alone = line.sample(&[10.0]);
+        assert_eq!(alone, [((10.0, 0.0), (1.0, 0.0))], "a corner takes the piece that ends there");
+        assert_eq!(line.sample(&[15.0, 10.0])[1], alone[0], "also after a later request");
+        assert_eq!(line.sample(&[15.0, 5.0, 25.0]), [((10.0, 5.0), (0.0, 1.0)), ((5.0, 0.0), (1.0, 0.0)), ((10.0, 10.0), (0.0, 1.0))]);
+        // Closed, the closing piece counts.
+        let closed = Polyline { closed: true, ..line };
+        assert_eq!(closed.length(), 20.0 + 200f64.sqrt());
+        // A piece from far away ends on its end point, not where the far start's precision rounds it to.
+        let far = Polyline { pts: vec![(1e16, 0.0), (1.0, 0.0)], knot: vec![true; 2], closed: false };
+        let [(end, dir)] = far.sample(&[far.length()])[..] else { panic!("one sample") };
+        assert_eq!(end, (1.0, 0.0));
+        assert!(dir.0 < 0.0, "still heading back towards the origin");
     }
 
     #[test]

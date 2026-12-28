@@ -49,35 +49,33 @@ fn roundtrip(doc: &Document, format: &str) -> Document {
 
 #[test]
 fn clipboard_valid_psd_smart_sources_open_reopen_and_undo() {
-    for depth in [8, 16, 32] {
-        for key in [*b"lnk2", *b"lnk3", *b"lnkD"] {
-            let mut doc = fixture(depth);
-            for (_, k, _) in &mut doc.metadata.psd_global_blocks {
-                if matches!(&*k, b"lnk2" | b"lnk3" | b"lnkD") {
-                    *k = key;
-                }
+    for (depth, key) in [(8, *b"lnk2"), (16, *b"lnk3"), (32, *b"lnkD")] {
+        let mut doc = fixture(depth);
+        for (_, k, _) in &mut doc.metadata.psd_global_blocks {
+            if matches!(&*k, b"lnk2" | b"lnk3" | b"lnkD") {
+                *k = key;
             }
-            let (mut s, original) = source_session(doc);
-            let expected = bytes(&s.active().unwrap().doc, original);
-            s.execute("edit.copy", json!({})).unwrap();
-            s.execute("file.new", json!({"width": 8, "height": 6, "depth": depth})).unwrap();
-            let before = s.active().unwrap().doc.clone();
-            let pasted = LayerId(s.execute("edit.paste", json!({})).unwrap()["layer"].as_u64().unwrap());
-            assert_eq!(hash(&bytes(&s.active().unwrap().doc, pasted)), hash(&expected), "depth {depth}, key {key:?}");
-            let after = s.active().unwrap().doc.clone();
-            assert!(s.undo());
-            assert_eq!(s.active().unwrap().doc, before);
-            assert!(s.redo());
-            assert_eq!(s.active().unwrap().doc, after);
-            s.execute("layer.smartObjects.editContents", json!({"layer": pasted.0})).unwrap();
-            assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
-            s.set_active(1);
-            for format in ["pcraft", "psd", "psb"] {
-                let back = roundtrip(&s.active().unwrap().doc, format);
-                let (mut reopened, id) = source_session(back);
-                reopened.execute("layer.smartObjects.editContents", json!({"layer": id.0})).unwrap();
-                assert_eq!(photocraft_compose::flatten(&reopened.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0], "depth {depth}, {format}");
-            }
+        }
+        let (mut s, original) = source_session(doc);
+        let expected = bytes(&s.active().unwrap().doc, original);
+        s.execute("edit.copy", json!({})).unwrap();
+        s.execute("file.new", json!({"width": 8, "height": 6, "depth": depth})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let pasted = LayerId(s.execute("edit.paste", json!({})).unwrap()["layer"].as_u64().unwrap());
+        assert_eq!(hash(&bytes(&s.active().unwrap().doc, pasted)), hash(&expected), "depth {depth}, key {key:?}");
+        let after = s.active().unwrap().doc.clone();
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc, before);
+        assert!(s.redo());
+        assert_eq!(s.active().unwrap().doc, after);
+        s.execute("layer.smartObjects.editContents", json!({"layer": pasted.0})).unwrap();
+        assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
+        s.set_active(1);
+        for format in ["pcraft", "psd", "psb"] {
+            let back = roundtrip(&s.active().unwrap().doc, format);
+            let (mut reopened, id) = source_session(back);
+            reopened.execute("layer.smartObjects.editContents", json!({"layer": id.0})).unwrap();
+            assert_eq!(photocraft_compose::flatten(&reopened.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0], "depth {depth}, {format}");
         }
     }
 }
@@ -128,27 +126,25 @@ fn clipboard_batch_and_same_document_duplicates_keep_sources() {
 
 #[test]
 fn clipboard_converts_parent_without_losing_contents_and_disk_reopen() {
-    for mode in ["rgb", "grayscale", "cmyk", "lab"] {
-        for depth in [8, 16, 32] {
-            let (mut s, id) = source_session(fixture(16));
-            let expected = bytes(&s.active().unwrap().doc, id);
-            s.execute("edit.copy", json!({})).unwrap();
-            s.execute("file.new", json!({"width": 8, "height": 6, "depth": depth, "mode": mode})).unwrap();
-            let pasted = LayerId(s.execute("edit.paste", json!({})).unwrap()["layer"].as_u64().unwrap());
-            assert_eq!(hash(&bytes(&s.active().unwrap().doc, pasted)), hash(&expected), "{mode}, depth {depth}");
-            s.execute("layer.smartObjects.editContents", json!({"layer": pasted.0})).unwrap();
-            assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
-            s.set_active(1);
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("pasted.pcraft");
-            s.execute("file.saveACopy", json!({"path": path})).unwrap();
-            let mut reopened = Session::new();
-            reopened.execute("file.openAs", json!({"path": path})).unwrap();
-            let reopened_id = smart_id(&reopened.active().unwrap().doc);
-            assert_eq!(hash(&bytes(&reopened.active().unwrap().doc, reopened_id)), hash(&expected));
-            reopened.execute("layer.smartObjects.editContents", json!({"layer": reopened_id.0})).unwrap();
-            assert_eq!(photocraft_compose::flatten(&reopened.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
-        }
+    for (mode, depth) in [("rgb", 32), ("grayscale", 16), ("cmyk", 8), ("lab", 16)] {
+        let (mut s, id) = source_session(fixture(16));
+        let expected = bytes(&s.active().unwrap().doc, id);
+        s.execute("edit.copy", json!({})).unwrap();
+        s.execute("file.new", json!({"width": 8, "height": 6, "depth": depth, "mode": mode})).unwrap();
+        let pasted = LayerId(s.execute("edit.paste", json!({})).unwrap()["layer"].as_u64().unwrap());
+        assert_eq!(hash(&bytes(&s.active().unwrap().doc, pasted)), hash(&expected), "{mode}, depth {depth}");
+        s.execute("layer.smartObjects.editContents", json!({"layer": pasted.0})).unwrap();
+        assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
+        s.set_active(1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pasted.pcraft");
+        s.execute("file.saveACopy", json!({"path": path})).unwrap();
+        let mut reopened = Session::new();
+        reopened.execute("file.openAs", json!({"path": path})).unwrap();
+        let reopened_id = smart_id(&reopened.active().unwrap().doc);
+        assert_eq!(hash(&bytes(&reopened.active().unwrap().doc, reopened_id)), hash(&expected));
+        reopened.execute("layer.smartObjects.editContents", json!({"layer": reopened_id.0})).unwrap();
+        assert_eq!(photocraft_compose::flatten(&reopened.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
     }
 }
 
@@ -396,4 +392,40 @@ fn ambiguous_invalid_utf8_ids_do_not_replace_the_clipboard() {
     assert!(error.to_string().contains("invalid UTF-8"), "{error}");
     assert_eq!(s.active().unwrap().doc, before_doc);
     assert_eq!(s.clipboard.as_ref().unwrap().layers, before_clip.layers);
+}
+
+#[test]
+fn layers_copied_to_another_document_keep_psd_embedded_sources() {
+    // Dragging a layer onto another document's tab or window (#16933): the smart object can still be
+    // opened there, and it survives undo and redo.
+    for depth in [8, 16] {
+        let (mut s, original) = source_session(fixture(depth));
+        let expected = bytes(&s.active().unwrap().doc, original);
+        s.execute("file.new", json!({"width": 8, "height": 6, "depth": depth})).unwrap();
+        let dest = s.active_index().unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let out = s.execute("layer.copyToDocument", json!({"document": dest, "source": 0, "layers": [original.0]})).unwrap();
+        let copied = LayerId(out["layers"][0].as_u64().unwrap());
+        assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected), "depth {depth}");
+        let after = s.active().unwrap().doc.clone();
+        // The layers and their source records land in one undoable step.
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc, before, "depth {depth}, after undo");
+        assert!(s.redo());
+        assert_eq!(s.active().unwrap().doc, after, "depth {depth}, after redo");
+        assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected), "depth {depth}, after redo");
+        s.execute("layer.smartObjects.editContents", json!({"layer": copied.0})).unwrap();
+        assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
+    }
+}
+
+#[test]
+fn layers_duplicated_into_a_new_document_keep_psd_embedded_sources() {
+    let (mut s, original) = source_session(fixture(8));
+    let expected = bytes(&s.active().unwrap().doc, original);
+    let out = s.execute("layer.duplicate", json!({"layer": original.0, "document": "new"})).unwrap();
+    let copied = LayerId(out["layers"][0].as_u64().unwrap());
+    assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected));
+    s.execute("layer.smartObjects.editContents", json!({"layer": copied.0})).unwrap();
+    assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
 }

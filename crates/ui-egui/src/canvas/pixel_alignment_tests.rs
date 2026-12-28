@@ -24,7 +24,7 @@ fn crop_image_movement_keeps_its_continuous_camera_mapping() {
     for ppp in [1.0, 1.5] {
         for classic in [false, true] {
             app.ui.tool_options.crop.shield.classic_mode = classic;
-            assert_eq!(super::document_display::view_follows_pointer(&app), !classic, "only Default Crop moves the view with the pointer");
+            assert_eq!(super::document_display::view_follows_pointer(&app, 0), !classic, "only Default Crop moves the view with the pointer");
             ctx.set_pixels_per_point(ppp);
             let screen = Rect::from_min_size(Pos2::ZERO, vec2(700.0, 600.0));
             let rect = Rect::from_min_size(pos2(40.0, 100.0), vec2(523.0, 471.0));

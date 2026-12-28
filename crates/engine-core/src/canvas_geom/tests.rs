@@ -324,6 +324,7 @@ fn canvas_size_and_crop_move_vector_geometry() {
 #[test]
 fn guide_colours_follow_their_guides() {
     const MAGENTA: [u8; 3] = [255, 0, 255];
+    const CYAN: [u8; 3] = [74, 255, 255];
     let mut s = crate::session();
     s.execute("file.new", json!({"width": W, "height": H})).unwrap();
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 20, "color": "#ff00ff"})).unwrap();
@@ -332,12 +333,13 @@ fn guide_colours_follow_their_guides() {
     s.execute("image.crop", json!({"x": 10, "y": 0, "width": W - 10, "height": H})).unwrap();
     let g = &doc(&s).guides;
     assert_eq!(g.vertical, vec![10.0, 20.0]);
-    assert_eq!((g.color(true, 10.0), g.color(true, 20.0)), (Some(MAGENTA), None));
+    assert_eq!((g.color(true, 10.0), g.color(true, 20.0)), (Some(MAGENTA), Some(CYAN)));
     // A quarter turn makes it a horizontal guide at y = 10, still magenta.
     s.execute("image.imageRotation.90cw", json!({})).unwrap();
     let g = &doc(&s).guides;
     assert_eq!(g.horizontal, vec![10.0, 20.0]);
-    assert_eq!((g.color(false, 10.0), g.color(true, 10.0)), (Some(MAGENTA), None));
+    assert_eq!((g.color(false, 10.0), g.color(false, 20.0)), (Some(MAGENTA), Some(CYAN)));
+    assert_eq!(g.color(true, 10.0), None);
     // An arbitrary angle drops the guides, so their colours go too.
     s.execute("image.rotation.arbitrary", json!({"angle": 33})).unwrap();
     assert!(doc(&s).guides.colors.is_empty());
@@ -413,7 +415,8 @@ fn turns_on_empty_and_tiny_documents_never_panic() {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": w, "height": h})).unwrap();
         for t in TURNS {
-            s.execute(command(t), json!({"junk": [1, 2]})).unwrap();
+            assert!(s.execute(command(t), json!({"junk": [1, 2]})).is_err(), "an undocumented key is refused (#7596)");
+            s.execute(command(t), json!({})).unwrap();
         }
         s.execute("image.rotation.arbitrary", json!({"angle": 33})).unwrap();
     }
