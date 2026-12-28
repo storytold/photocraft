@@ -14,6 +14,27 @@ fn the_layer_name_gets_the_extension_of_the_embedded_file() {
     assert_eq!(convert_to_linked_name("SO-PNG", "small-100x60-72.png", PNG), "SO-PNG.png");
     assert_eq!(convert_to_linked_name("SO-Pixel", "Layer 1.pcraft", b""), "SO-Pixel.pcraft");
     assert_eq!(convert_to_linked_name("Photo", "IMG_0001.JPG", b""), "Photo.JPG");
+    // A gzipped XCF is only recognised by `.xcf.gz`, so the pair is one extension.
+    assert_eq!(convert_to_linked_name("Art", "art.xcf.gz", b"\x1f\x8b"), "Art.xcf.gz");
+    assert_eq!(convert_to_linked_name("art.xcf", "art.xcf.gz", b"\x1f\x8b"), "art.xcf.gz");
+    assert_eq!(convert_to_linked_name("Art.XCF", "art.xcf.gz", b"\x1f\x8b"), "Art.xcf.gz");
+    assert_eq!(convert_to_linked_name("Art", "ART.XCF.GZ", b"\x1f\x8b"), "Art.XCF.GZ");
+}
+
+#[test]
+fn a_long_layer_name_gives_a_name_that_fits_in_a_file_name() {
+    let name = convert_to_linked_name(&"a".repeat(300), "small.png", PNG);
+    assert!(name.len() <= 200, "{}", name.len());
+    assert!(name.ends_with(".png"));
+    // Cut at a character boundary: 3-byte characters, with the cut inside one.
+    let name = convert_to_linked_name(&"字".repeat(100), "small.png", PNG);
+    assert!(name.len() <= 200, "{}", name.len());
+    assert!(name.ends_with(".png"));
+    let name = convert_to_linked_name(&"a".repeat(300), "art.xcf.gz", b"\x1f\x8b");
+    assert!(name.len() <= 200 && name.ends_with(".xcf.gz"), "{name}");
+    // A device name exposed by the cut still fits.
+    let name = convert_to_linked_name(&format!("nul{}", "a".repeat(300)), "small.png", PNG);
+    assert!(name.len() <= 200);
 }
 
 #[test]

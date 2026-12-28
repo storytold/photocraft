@@ -3055,13 +3055,26 @@ mod batch_sticky_settings_tests;
 #[path = "interpret_footage_opening_tests.rs"]
 mod interpret_footage_opening_tests;
 
+/// The longest name Convert to Linked suggests, leaving room in a 255-byte file name for the atomic writer's temporary suffix.
+const MAX_SUGGESTED_NAME_BYTES: usize = 200;
+
 /// The name Convert to Linked suggests (#26920): the layer's name plus the extension of the embedded file. Each character a
 /// file name can't hold becomes `_` (the other Save dialogs do the same; a `/` would otherwise count as a folder and keep the
 /// dialog out of its usual start folder), and a name that is empty or only spaces and dots becomes "layer". Contents that are a
 /// vector file, a camera raw or a PDF, a file without an extension, and a layer name that already ends in the extension were not
-/// measured in the reference application: they keep the embedded file's name.
+/// measured in the reference application: they keep the embedded file's name. A gzipped XCF (`.xcf.gz`) counts as one
+/// extension, and the suggestion stays within `MAX_SUGGESTED_NAME_BYTES`.
 pub(crate) fn convert_to_linked_name(layer_name: &str, embedded_name: &str, bytes: &[u8]) -> String {
-    let Some(ext) = std::path::Path::new(embedded_name).extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty()) else {
+    // A gzipped XCF is recognised only by `.xcf.gz` (or `.xcfgz`), so `.xcf.gz` is one extension: `.gz` alone would not open.
+    let tail = embedded_name.len().checked_sub(".xcf.gz".len());
+    let gz_xcf = tail.is_some_and(|at| embedded_name.as_bytes()[at..].eq_ignore_ascii_case(b".xcf.gz"));
+    let ext = if gz_xcf {
+        // The byte before the cut is the ASCII `.`, so the cut is on a character boundary.
+        Some(&embedded_name[embedded_name.len() - "xcf.gz".len()..])
+    } else {
+        std::path::Path::new(embedded_name).extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty())
+    };
+    let Some(ext) = ext else {
         return embedded_name.to_string();
     };
     let lower = ext.to_ascii_lowercase();
@@ -3073,6 +3086,15 @@ pub(crate) fn convert_to_linked_name(layer_name: &str, embedded_name: &str, byte
     if not_measured || layer_name.to_lowercase().ends_with(&format!(".{lower}")) {
         return embedded_name.to_string();
     }
+    // The default name after placing `art.xcf.gz` is `art.xcf`: keep it from becoming `art.xcf.xcf.gz`.
+    let layer_name = match layer_name.len().checked_sub(".xcf".len()) {
+        Some(at) if gz_xcf && layer_name.as_bytes()[at..].eq_ignore_ascii_case(b".xcf") => &layer_name[..at],
+        _ => layer_name,
+    };
+    // Room in a 255-byte file name component for the writer's temporary suffix, as the Export dialog leaves; the name is cut
+    // before cleaning (the replaced characters are one byte each) and `portable_device_name` adds at most one byte.
+    let limit = MAX_SUGGESTED_NAME_BYTES.saturating_sub(ext.len() + 1 + 1);
+    let layer_name = &layer_name[..layer_name.floor_char_boundary(limit)];
     let stem: String = layer_name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
     let stem = if stem.chars().all(|c| c.is_whitespace() || c == '.') { "layer".to_string() } else { photocraft_engine::file_cmds::portable_device_name(stem) };
     format!("{stem}.{ext}")
