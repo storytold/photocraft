@@ -217,3 +217,103 @@ fn quick_mask_alone_without_colour_channels_is_grayscale() {
     assert_eq!(shown_at(&s, 1, 6, 1), Color32::BLACK, "masked");
     assert_eq!(shown_at(&s, 1, 1, 1), Color32::WHITE, "selected");
 }
+
+/// The default Quick Mask mixed in linear light over the opaque composite value `p` (sRGB encoded), as 8-bit values.
+fn mixed_over(p: [f32; 4]) -> [u8; 3] {
+    use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+    let c = AlphaChannel::DEFAULT_COLOR.to_rgb();
+    std::array::from_fn(|j| q(linear_to_srgb(srgb_to_linear(c[j]) * 0.5 + srgb_to_linear(p[j].clamp(0.0, 1.0)) * 0.5)))
+}
+
+/// A 16x8 white document with black columns at every even x, the left half selected in Quick Mask.
+fn striped() -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 16, "height": 8, "background": "white"})).unwrap();
+    for x in (0..16).step_by(2) {
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 1, "height": 8})).unwrap();
+        s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
+    }
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+    s
+}
+
+/// Zoomed out, the canvas averages each cell of document pixels (Pixel Art Preview off). The masked pixels cover that
+/// picture, so they mix with the same average, not with one pixel of the cell.
+#[test]
+fn zoomed_out_masked_pixels_mix_with_the_averaged_picture() {
+    let s = striped();
+    let st = s.active().unwrap();
+    let r = st.doc.bounds();
+    for factor in [2, 4] {
+        let canvas = photocraft_compose::render_reduced_by(&st.doc, r, factor);
+        // Document pixel (12, 0) is black and masked; its cell is half black, half white.
+        let cell = (12 / factor) as usize;
+        let p = canvas.px[cell];
+        assert!((p[0] - 0.5).abs() < 0.05 && p[3] >= 1.0, "factor {factor}: the canvas shows the cell's average, {p:?}");
+        near(shown_at(&s, factor, 12, 0), mixed_over(p), &format!("factor {factor}"));
+    }
+}
+
+/// With View › Pixel Art Preview on, the canvas shows one pixel per cell, and so do the masked pixels.
+#[test]
+fn zoomed_out_masked_pixels_follow_pixel_art_preview() {
+    let s = striped();
+    let st = s.active().unwrap();
+    let r = st.doc.bounds();
+    for factor in [2, 4] {
+        let canvas = photocraft_compose::render_sampled_by(&st.doc, r, factor);
+        let cell = (12 / factor) as usize;
+        let source = CompositeSource { screen: &Screen::default(), sampled: true };
+        let px = render_with_source(&st.doc, &st.channel_view, r, factor, Look::default(), st.active_layer, source).unwrap();
+        near(px[cell], mixed_over(canvas.px[cell]), &format!("factor {factor}"));
+    }
+}
+
+/// The overlay is redrawn when Pixel Art Preview changes, as the canvas picture under it is.
+#[test]
+fn the_overlay_key_follows_pixel_art_preview() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 4, "background": "white"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({})).unwrap();
+    app.sync_views();
+    let key = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        Overlay::of(app, 0, &st.doc, None).expect("the Quick Mask shows an overlay").key
+    };
+    let off = key(&app);
+    app.ui.view.pixel_art_preview = true;
+    assert_ne!(key(&app), off);
+}
+
+/// Transparency and position locks give a clear bottom layer a Background's traits, but its clear pixels are not
+/// opaque: there the Quick Mask keeps the translucent tint, so the checkerboard still shows under it. Its opaque pixels
+/// mix as over any picture.
+#[test]
+fn clear_pixels_of_a_locked_bottom_layer_keep_the_translucent_tint() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 8, "height": 4, "background": "transparent"})).unwrap();
+    s.execute("select.rect", json!({"x": 7, "y": 0, "width": 1, "height": 4})).unwrap();
+    s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("layer.lockLayers", json!({"transparency": true, "position": true})).unwrap();
+    assert!(s.active().unwrap().doc.background().is_some(), "the locks give it a Background's traits");
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+    assert_eq!(shown_at(&s, 1, 6, 1), today(RED, 0.5), "masked and clear: today's tint");
+    near(shown_at(&s, 1, 7, 1), [255, 187, 187], "masked and opaque white");
+}
+
+/// With Color Settings › Desaturate Monitor Colors By on, the canvas desaturates its picture; the masked pixels keep
+/// the translucent tint over it rather than an opaque mix that would skip the desaturation.
+#[test]
+fn monitor_desaturation_keeps_the_translucent_tint() {
+    let s = small(|_| {});
+    let st = s.active().unwrap();
+    let screen = Screen { desaturate: 1.0, ..Screen::default() };
+    let source = CompositeSource { screen: &screen, sampled: false };
+    let r = st.doc.bounds();
+    let px = render_with_source(&st.doc, &st.channel_view, r, 1, Look::default(), st.active_layer, source).unwrap();
+    assert_eq!(px[r.width() as usize + 6], today(RED, 0.5), "masked");
+}

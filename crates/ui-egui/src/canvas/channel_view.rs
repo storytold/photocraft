@@ -27,6 +27,9 @@ use crate::PhotocraftApp;
 struct CompositeSource<'a> {
     /// What printed spot inks go through on their way to the screen.
     screen: &'a Screen,
+    /// View › Pixel Art Preview: the canvas shows one document pixel per screen pixel when zoomed out, not their
+    /// average, so pixels that cover the canvas picture read it the same way.
+    sampled: bool,
 }
 
 fn sample(s: &Surface, r: Rect, factor: u32) -> Vec<f32> {
@@ -78,6 +81,8 @@ impl Look {
 pub struct Screen {
     pub encode_srgb: bool,
     pub transform: Option<std::sync::Arc<craft::cms::Transform>>,
+    /// Color Settings › Desaturate Monitor Colors By (0 off, to 1), which the canvas applies after `transform`.
+    pub desaturate: f32,
 }
 
 impl Screen {
@@ -88,7 +93,7 @@ impl Screen {
         let Ok(d) = color.canvas_display_for(doc, display) else { return Screen::default() };
         let proof = color.proof_ref(doc.id).is_some_and(|p| p.enabled);
         let transform = if proof || d.transform.is_some() { color.display_transform_for(doc, display).ok() } else { None };
-        Screen { encode_srgb: d.encode_srgb, transform }
+        Screen { encode_srgb: d.encode_srgb, transform, desaturate: d.desaturate }
     }
 
     /// A key that changes with [`Screen::of`].
@@ -253,6 +258,26 @@ fn composite_at(doc: &Document, r: Rect, factor: u32, inked: &[usize]) -> Vec<[f
     inked.iter().filter_map(|&k| px.get(k).copied()).collect()
 }
 
+/// The composite of `r` as the canvas picture shows it at `factor`, at the grid indices `cells` (ascending), in that
+/// order, with straight alpha kept: each cell's average, or its first pixel under View › Pixel Art Preview (`sampled`),
+/// as `raster_source::PhotoComposite` reads its texture. Only the cells' bounding box is composited.
+fn canvas_composite_at(doc: &Document, r: Rect, factor: u32, cells: &[usize], sampled: bool) -> Vec<[f32; 4]> {
+    let w = r.width().div_ceil(factor.max(1)) as usize;
+    let (Some(&first), Some(&last)) = (cells.first(), cells.last()) else { return Vec::new() };
+    if w == 0 {
+        return Vec::new();
+    }
+    // The cells' bounding box, in cells, then in document pixels on the same grid (the last cell clipped to `r`).
+    let (bx0, bx1) = cells.iter().fold((usize::MAX, 0), |(lo, hi), &k| (lo.min(k % w), hi.max(k % w + 1)));
+    let (by0, by1) = (first / w, last / w + 1);
+    let f = factor.max(1) as usize;
+    let at = |o: i32, s: usize| o.saturating_add(i32::try_from(s.saturating_mul(f)).unwrap_or(i32::MAX));
+    let area = Rect::new(at(r.x0, bx0), at(r.y0, by0), at(r.x0, bx1).min(r.x1), at(r.y0, by1).min(r.y1));
+    let buf = if sampled { photocraft_compose::render_sampled_by(doc, area, factor) } else { photocraft_compose::render_reduced_by(doc, area, factor) };
+    let bw = bx1 - bx0;
+    cells.iter().filter_map(|&k| buf.px.get((k / w - by0) * bw + k % w - bx0).copied()).collect()
+}
+
 /// Whether `v` prints spot inks of `doc` over its composite, through the [`Screen`].
 fn prints_inks(doc: &Document, v: &ChannelView) -> bool {
     let colors = color_count(doc);
@@ -345,7 +370,7 @@ pub(crate) fn is_tint_over_composite(doc: &Document, v: &ChannelView) -> bool {
 /// The channel view of `r` (document pixels, sampled every `factor` px) as premultiplied pixels,
 /// or `None` when the plain composite is all there is to show.
 pub fn render(doc: &Document, v: &ChannelView, r: Rect, factor: u32, look: Look, active: Option<photocraft_doc::LayerId>) -> Option<Vec<Color32>> {
-    render_with_source(doc, v, r, factor, look, active, CompositeSource { screen: &Screen::default() })
+    render_with_source(doc, v, r, factor, look, active, CompositeSource { screen: &Screen::default(), sampled: false })
 }
 
 fn render_with_source(
@@ -543,18 +568,30 @@ fn render_with_source(
         let [cr, cg, cb] = mask_rgb;
         tint(sample(m, r, factor), photocraft_color::Color::rgb(cr, cg, cb), mask_opacity, &|x| 1.0 - x);
     }
-    // #31903: in the measured case the fully masked pixels show the Quick Mask colour mixed with the picture in
-    // linear light, opaque, through the canvas display transform as printed spot inks are. Partly masked pixels keep
-    // the tint above (not measured).
-    if let Some(quick) = doc.quick_mask.as_ref().filter(|_| mixes_quick_mask_in_linear_light(doc, v)) {
+    mix_quick_mask(doc, v, r, factor, &source, &mut out);
+    Some(out.into_iter().map(|p| Color32::from_rgba_premultiplied(q(p[0]), q(p[1]), q(p[2]), q(p[3]))).collect())
+}
+
+/// #31903: in the measured case the fully masked pixels of `out` (the view's samples of `r` at `factor`) become the
+/// Quick Mask colour mixed with the picture in linear light.
+fn mix_quick_mask(doc: &Document, v: &ChannelView, r: Rect, factor: u32, source: &CompositeSource<'_>, out: &mut [[f32; 4]]) {
+    // Opaque, through the canvas display transform as printed spot inks are. Partly masked pixels keep the tint
+    // already in `out` (not measured). The picture is read as the canvas shows it (averaged zoomed out, or sampled
+    // under Pixel Art Preview), and only where it is opaque: a clear or translucent pixel keeps the tint, so the
+    // checkerboard still shows. While the canvas desaturates its picture (Color Settings), so does the tint over it.
+    let mixes = source.screen.desaturate <= 0.0 && mixes_quick_mask_in_linear_light(doc, v);
+    if let Some(quick) = doc.quick_mask.as_ref().filter(|_| mixes) {
         let masked: Vec<usize> = sample(&quick.surface, r, factor)
             .into_iter()
             .enumerate()
             .filter(|(_, x)| quick.overlay_coverage(x.clamp(0.0, 1.0)) >= 1.0)
             .map(|(k, _)| k)
             .collect();
-        let mut mixed = composite_at(doc, r, factor, &masked);
-        if !masked.is_empty() && mixed.len() == masked.len() {
+        let picture = canvas_composite_at(doc, r, factor, &masked, source.sampled);
+        // An average of opaque pixels may round a hair below 1.
+        let (masked, mut mixed): (Vec<usize>, Vec<[f32; 4]>) =
+            if picture.len() == masked.len() { masked.into_iter().zip(picture).filter(|(_, p)| p[3] >= 1.0 - 1e-4).unzip() } else { Default::default() };
+        if !masked.is_empty() {
             // A linear composite is in linear light already; any other is sRGB encoded on its way to the screen.
             let linear = source.screen.encode_srgb;
             let decode = |x: f32| if linear { x } else { photocraft_color::convert::srgb_to_linear(x.clamp(0.0, 1.0)) };
@@ -574,7 +611,6 @@ fn render_with_source(
             }
         }
     }
-    Some(out.into_iter().map(|p| Color32::from_rgba_premultiplied(q(p[0]), q(p[1]), q(p[2]), q(p[3]))).collect())
 }
 
 /// What the view of a Multichannel document draws whose only channel is an alpha channel (#28416).
@@ -675,6 +711,8 @@ pub(crate) struct Overlay {
     look: Look,
     active: Option<photocraft_doc::LayerId>,
     screen: Screen,
+    /// View › Pixel Art Preview, as the canvas picture under the view reads it.
+    sampled: bool,
     /// Changes with the view, its look and, for printed spot inks, the display transform.
     pub(crate) key: u64,
 }
@@ -689,17 +727,23 @@ impl Overlay {
             return None;
         }
         let look = Look::of(&app.session, st);
-        let inks = prints_inks(doc, &view) || mixes_quick_mask_in_linear_light(doc, &view);
+        let mixes = mixes_quick_mask_in_linear_light(doc, &view);
+        let inks = prints_inks(doc, &view) || mixes;
         let (screen, screen_key) = if inks { (Screen::of(app, doc, display), Screen::key(app, doc, display)) } else { (Screen::default(), 0) };
         // The last ink left turns grayscale, whatever the view was before.
-        let key = view_key(&view, look) ^ screen_key.rotate_left(17) ^ u64::from(lone_ink(doc).is_some()).rotate_left(63);
-        Some(Overlay { view, look, active: st.active_layer, screen, key })
+        let sampled = app.ui.view.pixel_art_preview;
+        // The Quick Mask's linear mix reads the canvas picture sampled or averaged (Pixel Art Preview).
+        let key = view_key(&view, look)
+            ^ screen_key.rotate_left(17)
+            ^ u64::from(lone_ink(doc).is_some()).rotate_left(63)
+            ^ u64::from(mixes && sampled).rotate_left(41);
+        Some(Overlay { view, look, active: st.active_layer, screen, sampled, key })
     }
 
     /// The view's pixels over `r` of `doc`, one sample every `factor` pixels from `r`'s origin, row by row
     /// (`r`'s size divided by `factor`, rounded up); `None` where it draws nothing.
     pub(crate) fn render(&self, doc: &Document, r: Rect, factor: u32) -> Option<Vec<Color32>> {
-        render_with_source(doc, &self.view, r, factor, self.look, self.active, CompositeSource { screen: &self.screen })
+        render_with_source(doc, &self.view, r, factor, self.look, self.active, CompositeSource { screen: &self.screen, sampled: self.sampled })
     }
 }
 
