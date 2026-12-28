@@ -1662,7 +1662,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         chans.extend(photocraft_engine::channel_cmds::color_names(mode).iter().map(|n| n.to_string()));
     }
     chans.extend(d.channels.iter().map(|c| c.name.clone()));
-    let alphas: Vec<String> = std::iter::once("new".to_string()).chain(d.channels.iter().map(|c| c.name.clone())).collect();
+    // Save Selection's destinations: the alpha channels in panel order, then New, which stays preselected (#31821).
+    let alphas: Vec<String> = d.channels.iter().map(|c| c.name.clone()).chain(std::iter::once("new".to_string())).collect();
     // The active layer's transparency, and its mask only when it has one.
     let layer = st.active_layer.and_then(|l| d.layer(l));
     let mut load = chans.clone();

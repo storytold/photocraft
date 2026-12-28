@@ -1524,6 +1524,8 @@ mod content_credentials_save_tests;
 mod psd_open_tests;
 #[cfg(test)]
 mod save_identity_tests;
+#[cfg(test)]
+mod save_selection_channel_order_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;
