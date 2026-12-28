@@ -5232,6 +5232,53 @@ fn make_document_duplicate_stops_the_action() {
     assert_eq!(st.doc.layers.len(), 2, "Flatten Image never ran after the stopped step");
 }
 
+/// Content-aware transforms use the layer bounds at playback, including when the
+/// recorded reference is the centre (#30955).
+#[test]
+fn content_aware_transform_plays_about_its_reference_with_its_offset() {
+    use photocraft_geom::Rect;
+    for (anchor, height, dx, dy, expected) in [("Qcsa", 100.0, 0.0, 0.0, Rect::new(60, 20, 140, 80)), ("Qcs2", 50.0, -5.0, 7.0, Rect::new(95, 57, 175, 87))] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let layer = s
+            .edit("paint", |doc, active| {
+                let id = active.unwrap();
+                doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(20, 20, 180, 80), &[0.8, 0.6, 0.5, 1.0]);
+                Ok(id)
+            })
+            .unwrap();
+        let d = desc("null")
+            .with("null", target_ref("Lyr "))
+            .with("contentAware", D::Boolean(true))
+            .with("Wdth", pct(50.0))
+            .with("Hght", pct(height))
+            .with("FTcs", enm("QCSt", anchor))
+            .with("Ofst", D::Descriptor(desc("Ofst").with("Hrzn", px(dx)).with("Vrtc", px(dy))))
+            .with("Amnt", pct(75.0))
+            .with("skinTone", D::Boolean(true));
+        let action = mapped_recording("Trnf", d).actions.remove(0);
+        let step = &action.steps[0];
+        assert_eq!(step.command, "edit.contentAwareScale");
+        assert_eq!(step.params["amount"], 75.0);
+        assert_eq!(step.params["protectSkinTones"], true);
+        s.actions_mut().list.push(action).unwrap();
+        let r = s.execute("actions.play", json!({"action": "A"})).unwrap();
+        assert_eq!(r["ran"], 1, "{r}");
+        assert_eq!(s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().content_bounds(), expected);
+    }
+}
+
+#[test]
+fn content_aware_transform_never_falls_back_to_plain_transform() {
+    let d = desc("null").with("Wdth", pct(50.0)).with("Angl", ang(15.0));
+    let plain = mapped_recording("Trnf", d.clone().with("contentAware", D::Boolean(false)));
+    assert_eq!(plain.actions[0].steps[0].command, "edit.transform");
+    let kept = mapped_recording("Trnf", d.with("contentAware", D::Boolean(true)));
+    assert!(!kept.unsupported.is_empty());
+    assert_eq!(kept.actions[0].steps[0].command, PHOTOSHOP_STEP);
+}
+
 /// Every frame anchor survives import/export; unknown anchors stay available verbatim.
 #[test]
 fn mapped_transform_reference_points_round_trip() {

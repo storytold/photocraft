@@ -1,5 +1,5 @@
 use super::descriptors::{
-    PX, Target, ang, boolean, class, code, desc, enm, enumerated, get_bool, get_enum, get_list, get_num, get_obj, get_ref, jbool, jnum, jstr, layer_ref,
+    PCT, PX, Target, ang, boolean, class, code, desc, enm, enumerated, get_bool, get_enum, get_list, get_num, get_obj, get_ref, jbool, jnum, jstr, layer_ref,
     layer_target, long, num, pct, px, ref_class, target, trimmed,
 };
 use super::events::pixel_target;
@@ -62,6 +62,15 @@ pub(super) fn transform_from(d: &Descriptor) -> Mapped {
             p.insert("reference".into(), reference.into());
         }
     }
+    // A content-aware scale uses the same frame and offsets but a different operation.
+    // Keep a step with unknown geometry intact instead of replaying an ordinary transform.
+    match setting(d, "contentAware", boolean, false) {
+        Some(true) => {
+            return content_aware_scale_from(d, r, p).map_or(unsupported, |params| step("edit.contentAwareScale", params));
+        }
+        None => return unsupported,
+        Some(false) => {}
+    }
     // The resampling applies to a selection as much as to a layer (#7515).
     // Photoshop's bicubic variants are kept (the transforms render them as Bicubic, and they export
     // back unchanged); Automatic and Preserve Details become the nearest bicubic choice. Dropping
@@ -94,6 +103,38 @@ pub(super) fn transform_from(d: &Descriptor) -> Mapped {
         }
         _ => unsupported,
     }
+}
+
+fn content_aware_scale_from(d: &Descriptor, r: &[ReferenceItem], mut p: Map<String, Value>) -> Option<Value> {
+    if !only_keys(d, &["null", "contentAware", "Wdth", "Hght", "Ofst", "FTcs", "Amnt", "amount", "skinTone"])
+        || ref_class(r).as_deref() != Some("Lyr")
+        || (d.get("null").is_some() && get_ref(d, "null").is_none())
+        || (d.get("Wdth").is_none() && d.get("Hght").is_none())
+        || (d.get("Amnt").is_some() && d.get("amount").is_some())
+    {
+        return None;
+    }
+    if d.get("Ofst").is_some() && (!only_keys(get_obj(d, "Ofst")?, &["Hrzn", "Vrtc"]) || !p.contains_key("dx") || !p.contains_key("dy")) {
+        return None;
+    }
+    let percent = |v: &D| match v {
+        D::UnitFloat { unit: PCT, .. } | D::Double(_) | D::Integer(_) => num(v),
+        _ => None,
+    };
+    for key in ["Wdth", "Hght"] {
+        if setting(d, key, percent, 100.0)? <= 0.0 {
+            return None;
+        }
+    }
+    let amount = setting(d, if d.get("amount").is_some() { "amount" } else { "Amnt" }, percent, 100.0)?;
+    if !(0.0..=100.0).contains(&amount) {
+        return None;
+    }
+    p.extend(layer_target(r)?);
+    p.entry("reference").or_insert_with(|| "center".into());
+    p.insert("amount".into(), amount.into());
+    p.insert("protectSkinTones".into(), setting(d, "skinTone", boolean, false)?.into());
+    Some(Value::Object(p))
 }
 
 /// Export relative transforms with frame anchors, refusing unsupported geometry and targets.

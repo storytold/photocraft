@@ -60,16 +60,30 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
         Ok(v.round() as u32)
     };
     let (nw, nh) = (dim("width", "scaleX", w)?, dim("height", "scaleY", h)?);
-    let at = |k: &str, cur: i32| -> Result<i32> {
-        match p.get(k).filter(|v| !v.is_null()) {
-            None => Ok(cur),
-            Some(v) => match v.as_f64() {
-                Some(x) if (-CAS_POSITION_LIMIT..=CAS_POSITION_LIMIT).contains(&x) => Ok(x.round() as i32),
-                _ => Err(bad(cmd, format!("`{k}` must be a number of px within ±300000"))),
-            },
-        }
+    // Recorded transforms keep a point of the old box fixed, then translate it (#30955).
+    // The ordinary command keeps its top-left default and absolute placement.
+    let (ax, ay) = match p.get("reference") {
+        None | Some(Value::Null) => (0.0, 0.0),
+        Some(Value::String(name)) => crate::image_cmds::anchor_factors(cmd, name)?,
+        _ => return Err(bad(cmd, "`reference` must name a point on the box")),
     };
-    let dst = Rect::from_xywh(at("x", region.x0)?, at("y", region.y0)?, nw, nh);
+    let at = |key: &str, delta: &str, cur: i32, shift: f64| -> Result<i32> {
+        let absolute = p.get(key).filter(|v| !v.is_null());
+        let offset = p.get(delta).filter(|v| !v.is_null());
+        let pos = match (absolute, offset) {
+            (Some(_), Some(_)) => return Err(bad(cmd, format!("use either `{key}` or `{delta}`"))),
+            (Some(v), None) => v.as_f64(),
+            (None, Some(v)) => v.as_f64().map(|d| f64::from(cur) + shift + d),
+            (None, None) if shift == 0.0 => return Ok(cur),
+            (None, None) => Some(f64::from(cur) + shift),
+        };
+        pos.filter(|x| (-CAS_POSITION_LIMIT..=CAS_POSITION_LIMIT).contains(x))
+            .map(|x| x.round() as i32)
+            .ok_or_else(|| bad(cmd, format!("`{key}` must be a number of px within ±300000")))
+    };
+    let x = at("x", "dx", region.x0, (w as f64 - f64::from(nw)) * ax)?;
+    let y = at("y", "dy", region.y0, (h as f64 - f64::from(nh)) * ay)?;
+    let dst = Rect::from_xywh(x, y, nw, nh);
     let amount = f32_or(p, "amount", 100.0).clamp(0.0, 100.0) / 100.0;
     // Protection: an alpha channel and/or skin tones.
     let protect = match p.get("protect").filter(|v| !v.is_null() && v.as_str() != Some("none")) {

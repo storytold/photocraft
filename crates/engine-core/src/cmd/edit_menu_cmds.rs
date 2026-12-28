@@ -583,7 +583,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Content-Aware Scale",
             ["Edit"],
             Some("Cmd+Alt+Shift+C"),
-            r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false,"layer":id?}"##,
+            r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"="topLeft","dx":px?,"dy":px? (offset after scaling around reference, instead of absolute x,y),"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false,"layer":id?}"##,
             |s| {
                 crate::distort_cmds::one_layer_distort(s)?;
                 visible_pixel_layer(s).map(|_| ())
