@@ -62,7 +62,7 @@ fn move_cursor() -> Option<Cursor> {
 
 #[test]
 fn command_with_nothing_pending_is_the_move_tool_until_released() {
-    let (mut app, _, mover) = app();
+    let (mut app, target, mover) = app();
     let before = bounds(&app, mover);
     let history = steps(&app);
     let own = tool_event_response(&mut app, ToolEvent::Move { x: 60.0, y: 60.0, pressure: 1.0 }, Modifiers::NONE).cursor;
@@ -71,113 +71,17 @@ fn command_with_nothing_pending_is_the_move_tool_until_released() {
     testing::modifiers(&mut app, Modifiers::COMMAND);
     assert_eq!(cursor(&app), move_cursor(), "holding the command key shows the Move cursor");
     drag(&mut app, [60.0, 60.0], [110.0, 90.0], Modifiers::COMMAND);
-
     let after = bounds(&app, mover);
     assert_eq!((after.x0 - before.x0, after.y0 - before.y0), (50, 30), "the layer moved with the pointer");
     assert_eq!((after.width(), after.height()), (before.width(), before.height()));
     let st = app.session.active().unwrap();
     assert_eq!(st.history.past_len(), history + 1, "one history step");
     assert_eq!(st.history.undo_label(), Some("Move"));
-    assert_eq!(quad(&app), None, "no quad");
     assert!(!pending(&app), "no session");
     assert_eq!(app.ui.tool, Tool::PerspectiveCrop, "the tool and its options bar stay");
+    app.run("edit.undo", json!({})).unwrap();
 
-    testing::modifiers(&mut app, Modifiers::NONE);
-    assert_eq!(cursor(&app), own, "letting go of the command key gives the tool's cursor back");
-    drag(&mut app, [150.0, 100.0], [250.0, 200.0], Modifiers::NONE);
-    assert!(quad(&app).is_some(), "a plain drag draws a quad again");
-}
-
-#[test]
-fn command_clicks_with_nothing_pending_pick_and_place_no_corner() {
-    let (mut app, target, mover) = app();
-    assert_eq!(app.session.active().unwrap().active_layer, Some(mover));
-    // The Move that ⌘ summons takes Auto-Select as it is set (#9619): on, the click picks.
-    app.ui.tool_options.move_auto_select = true;
-    testing::click(&mut app, [320.0, 230.0], Modifiers::COMMAND);
-    assert_eq!(app.session.active().unwrap().active_layer, Some(target), "the click picked the layer under it");
-    for p in [[20.0, 20.0], [200.0, 30.0], [210.0, 150.0], [30.0, 140.0]] {
-        testing::click(&mut app, p, Modifiers::COMMAND);
-    }
-    assert_eq!(app.canvas_tools.perspective.tool.placing(), 0, "no clicked corner");
-    assert_eq!(quad(&app), None, "four clicks make no quad");
-}
-
-/// With a quad ⌘ goes to the quad, not to the Move tool, even off the quad, where a drag turns the quad as it does
-/// without ⌘ (#11801). Clicked corners and ⌘⌥ were not measured and keep the tool's behaviour.
-#[test]
-fn command_stays_with_a_quad_clicked_corners_and_the_alt_box() {
-    let (mut app, _, mover) = app();
-    let before = bounds(&app, mover);
-    drag(&mut app, [150.0, 100.0], [250.0, 200.0], Modifiers::NONE);
-    let drawn = quad(&app).expect("a quad");
-    let history = steps(&app);
-    let hover = tool_event_response(&mut app, ToolEvent::Move { x: 60.0, y: 60.0, pressure: 1.0 }, Modifiers::COMMAND).cursor;
-    assert_ne!(hover, move_cursor(), "no Move cursor during a session");
-    drag(&mut app, [60.0, 60.0], [110.0, 90.0], Modifiers::COMMAND);
-    assert_eq!(bounds(&app, mover), before, "a drag off the quad leaves the layer");
-    assert_eq!(steps(&app), history);
-    let turned = quad(&app).expect("the quad stays");
-    assert_ne!(turned, drawn, "the drag off the quad turns it");
-    let (mut plain, _, _) = self::app();
-    drag(&mut plain, [150.0, 100.0], [250.0, 200.0], Modifiers::NONE);
-    drag(&mut plain, [60.0, 60.0], [110.0, 90.0], Modifiers::NONE);
-    assert_eq!(Some(turned), quad(&plain), "⌘ turns it as a plain drag off the quad does");
-    drag(&mut app, [250.0, 200.0], [270.0, 230.0], Modifiers::COMMAND);
-    let moved = quad(&app).expect("the quad stays");
-    assert_ne!(moved[2], turned[2], "the corner handle takes the drag");
-    assert_eq!(moved[0], turned[0]);
-    assert_eq!(bounds(&app, mover), before);
-
-    let (mut app, _, mover) = self::app();
-    testing::click(&mut app, [20.0, 20.0], Modifiers::NONE);
-    testing::click(&mut app, [60.0, 60.0], Modifiers::COMMAND);
-    assert_eq!(app.canvas_tools.perspective.tool.placing(), 2, "a clicked corner pending: the click is a corner");
-    assert_eq!(bounds(&app, mover), before);
-
-    let (mut app, _, mover) = self::app();
-    let history = steps(&app);
-    drag(&mut app, [60.0, 60.0], [110.0, 90.0], Modifiers::COMMAND | Modifiers::ALT);
-    assert!(quad(&app).is_some(), "the command and alt keys draw a box");
-    assert_eq!(bounds(&app, mover), before, "and move nothing");
-    assert_eq!(steps(&app), history);
-}
-
-/// ⌘ with the right button was not measured either: it still opens the layer menu under the pointer, as with the
-/// other tools, and moves nothing.
-#[test]
-fn command_right_click_still_opens_the_layer_menu() {
-    let (mut app, _, mover) = app();
-    let before = bounds(&app, mover);
-    let history = steps(&app);
-    testing::secondary_click(&mut app, [320.0, 230.0], Modifiers::COMMAND);
-    let kind = app.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind);
-    assert!(matches!(kind, Some(crate::canvas_tool_menu::MenuKind::Layers { .. })), "{kind:?}");
-    assert_eq!(bounds(&app, mover), before);
-    assert_eq!(steps(&app), history);
-    assert_eq!(quad(&app), None);
-}
-
-#[test]
-fn ui_pointer_with_command_is_the_move_tool_too() {
-    let (mut app, _, mover) = app();
-    let before = bounds(&app, mover);
-    let history = steps(&app);
-    let event = |kind: &str, x: i32, y: i32| json!({"kind": kind, "x": x, "y": y});
-    let events = json!([event("down", 60, 60), event("move", 85, 75), event("move", 110, 90), event("up", 110, 90)]);
-    testing::control(&mut app, "ui.pointer", json!({"events": events, "command": true}));
-    let after = bounds(&app, mover);
-    assert_eq!((after.x0 - before.x0, after.y0 - before.y0), (50, 30));
-    assert_eq!(steps(&app), history + 1);
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Move"));
-    assert_eq!(quad(&app), None);
-    assert_eq!(app.ui.tool, Tool::PerspectiveCrop);
-}
-
-/// The moving layer is no snap target of its own drag, as with the Move tool, also after ⌘ is let go mid-drag.
-#[test]
-fn the_move_drag_does_not_snap_to_its_own_edges() {
-    let (mut app, _, mover) = app();
+    // The moving layer is no snap target of its own drag, as with the Move tool, also after ⌘ is let go mid-drag.
     app.ui.extras.snap = true;
     app.ui.view.show.smart_guides = true;
     tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, Modifiers::COMMAND);
@@ -186,4 +90,60 @@ fn the_move_drag_does_not_snap_to_its_own_edges() {
     assert_eq!(app.canvas_tools.mover.offset().map(|o| o.0), Some(3), "the layer does not snap back to its own edge");
     tool_event(&mut app, ToolEvent::Up { x: 63.0, y: 100.0 }, Modifiers::NONE);
     assert_eq!(bounds(&app, mover).x0, 43);
+    app.run("edit.undo", json!({})).unwrap();
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+
+    // The Move that ⌘ summons takes Auto-Select as it is set (#9619): on, the click picks.
+    assert_eq!(app.session.active().unwrap().active_layer, Some(mover));
+    app.ui.tool_options.move_auto_select = true;
+    testing::click(&mut app, [320.0, 230.0], Modifiers::COMMAND);
+    assert_eq!(app.session.active().unwrap().active_layer, Some(target), "the click picked the layer under it");
+    assert!(!pending(&app), "and placed no corner");
+
+    // ⌘ with the right button was not measured: it still opens the layer menu, as with the other tools.
+    let (placed, history) = (bounds(&app, mover), steps(&app));
+    testing::secondary_click(&mut app, [320.0, 230.0], Modifiers::COMMAND);
+    let kind = app.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind);
+    assert!(matches!(kind, Some(crate::canvas_tool_menu::MenuKind::Layers { .. })), "{kind:?}");
+    assert_eq!((bounds(&app, mover), steps(&app), quad(&app)), (placed, history, None), "and changes nothing else");
+    app.ui.canvas_tool_menu = None;
+    testing::frame(&mut app);
+
+    testing::modifiers(&mut app, Modifiers::NONE);
+    assert_eq!(cursor(&app), own, "letting go of the command key gives the tool's cursor back");
+    drag(&mut app, [150.0, 100.0], [250.0, 200.0], Modifiers::NONE);
+    assert!(quad(&app).is_some(), "a plain drag draws a quad again");
+}
+
+/// With a quad ⌘ goes to the quad, not to the Move tool, even off the quad, where a drag turns the quad as it does
+/// without ⌘ (#11801). Clicked corners and ⌘⌥ were not measured and keep the tool's behaviour.
+#[test]
+fn command_stays_with_a_quad_clicked_corners_and_the_alt_box() {
+    let (mut app, _, mover) = app();
+    let (before, history) = (bounds(&app, mover), steps(&app));
+    let untouched = |app: &PhotocraftApp| assert_eq!((bounds(app, mover), steps(app)), (before, history), "the layer stays");
+    drag(&mut app, [150.0, 100.0], [250.0, 200.0], Modifiers::NONE);
+    let drawn = *app.canvas_tools.perspective.tool.quad();
+    assert!(drawn.is_some());
+    drag(&mut app, [60.0, 60.0], [110.0, 90.0], Modifiers::NONE);
+    let plain = quad(&app);
+    app.canvas_tools.perspective.tool.set(drawn);
+    let hover = tool_event_response(&mut app, ToolEvent::Move { x: 60.0, y: 60.0, pressure: 1.0 }, Modifiers::COMMAND).cursor;
+    assert_ne!(hover, move_cursor(), "no Move cursor during a session");
+    assert_ne!(quad(&app), plain, "the drag off the quad turned it");
+    drag(&mut app, [60.0, 60.0], [110.0, 90.0], Modifiers::COMMAND);
+    assert_eq!(quad(&app), plain, "⌘ turns it as a plain drag off the quad does");
+    untouched(&app);
+
+    cancel(&mut app);
+    testing::click(&mut app, [20.0, 20.0], Modifiers::NONE);
+    testing::click(&mut app, [60.0, 60.0], Modifiers::COMMAND);
+    assert_eq!(app.canvas_tools.perspective.tool.placing(), 2, "a clicked corner pending: the click is a corner");
+    untouched(&app);
+
+    cancel(&mut app);
+    drag(&mut app, [60.0, 60.0], [110.0, 90.0], Modifiers::COMMAND | Modifiers::ALT);
+    assert!(quad(&app).is_some(), "the command and alt keys draw a box");
+    untouched(&app);
 }

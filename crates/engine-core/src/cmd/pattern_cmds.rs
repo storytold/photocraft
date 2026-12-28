@@ -586,8 +586,14 @@ fn library_index(s: &Session, cmd: &str, p: &Value) -> Result<usize> {
 }
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
+    const MAX_NAME_CHARS: usize = 240;
     let cmd = "pattern.rename";
-    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(cmd, "missing `name`"))?.to_string();
+    let name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|n| n.chars().take(MAX_NAME_CHARS).collect::<String>())
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| bad(cmd, "missing `name`"))?;
     let i = library_index(s, cmd, p)?;
     let id = s.patterns.items[i].id.clone();
     s.patterns.items[i].name = name.clone();
@@ -619,12 +625,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         (None, None) => return Err(bad(cmd, "missing `path` (.pat file) or `data`")),
     };
     let pats = photocraft_io::pattern_map::read_pat(&bytes).map_err(EngineError::Other)?;
-    let mut ids = Vec::new();
-    for pat in pats {
-        ids.push(pat.id.clone());
-        s.patterns.stored.remove(&pat.id);
-        s.patterns.upsert(pat);
-    }
+    let ids: Vec<String> = pats.iter().map(|pat| pat.id.clone()).collect();
+    s.patterns.upsert_all(pats);
     Ok(json!({"imported": ids, "count": ids.len()}))
 }
 
@@ -1121,3 +1123,7 @@ mod pattern_fill_indexed_bitmap_tests;
 #[cfg(test)]
 #[path = "../../../engine/src/cmd/pattern_cmds/define_empty_area_tests.rs"]
 mod define_empty_area_tests;
+
+#[cfg(test)]
+#[path = "pattern_name_length_tests.rs"]
+mod pattern_name_length_tests;

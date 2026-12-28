@@ -164,8 +164,12 @@ fn accessible_source_dropdowns_expose_the_options_and_accept_keyboard_selection(
 
     let app = documents();
     let ctx = app.ctx().clone();
-    let mut h = Harness::builder().with_context(ctx.clone()).with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |_| app);
-    h.run_steps(3);
+    let mut h = Harness::builder()
+        .with_context(ctx.clone())
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_max_steps(64)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
     crate::menus::invoke(h.state_mut(), &ctx, CALC, json!({})).unwrap();
     h.run_steps(4);
 
