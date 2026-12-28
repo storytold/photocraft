@@ -2394,7 +2394,13 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     // channels, guides and paths are copied.
     doc.selection = None;
     doc.id = photocraft_doc::DocId::fresh();
-    doc.name = p.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{} copy", d.doc.name));
+    let untitled = || crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+    // An empty name is named like a new document, as File > New does.
+    doc.name = match p.get("name").and_then(Value::as_str) {
+        Some("") => untitled(),
+        Some(name) => name.to_string(),
+        None => format!("{} copy", d.doc.name),
+    };
     if p.get("mergedOnly").and_then(Value::as_bool).unwrap_or(false) {
         let buf = flatten_whole(&doc, "image.duplicate")?;
         let fmt = doc.pixel_format();
@@ -2413,6 +2419,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         // Don't carry dangling comp state into a single-layer flattened document.
         doc.layer_comps.clear();
         doc.last_applied_comp = None;
+        doc.layout_comp = None;
         doc.last_document_state = None;
         // Likewise, variables drove template layers that no longer exist: drop the whole
         // binding set (defs, data sets and the active index) on the flattened copy.

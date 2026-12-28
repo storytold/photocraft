@@ -1621,9 +1621,9 @@ fn save_selection_opens_its_dialog_and_saves_on_confirm() {
     confirm(&mut app, &ctx, dialog).unwrap();
     let names: Vec<_> = app.session.active().unwrap().doc.channels.iter().map(|c| c.name.clone()).collect();
     assert_eq!(names, ["Keep"]);
-    // A second save lists the new channel as a destination.
+    // A second save lists the new channel as a destination, before New (#31821).
     open_form(&mut app, &ctx, "select.saveSelection");
-    assert_eq!(choice_ids(&mut app, "select.saveSelection", "channel"), ["new", "Keep"]);
+    assert_eq!(choice_ids(&mut app, "select.saveSelection", "channel"), ["Keep", "new"]);
 }
 
 #[test]

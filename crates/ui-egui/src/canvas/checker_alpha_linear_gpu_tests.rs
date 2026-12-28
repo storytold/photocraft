@@ -186,6 +186,9 @@ fn an_unedited_image_looks_the_same_on_both_sides_of_a_comparison() {
         // The copy opens with the squares in it.
         h.state_mut().run("image.duplicate", json!({})).unwrap();
         h.state_mut().run("view.actualPixels", json!({})).unwrap();
+        // Below 100 % the warning's mix differs between linear light and the encoded values.
+        let warning = json!({"path": "transparencyAndGamut", "value": {"gamutWarningColor": "#999999", "gamutWarningOpacity": 50}});
+        h.state_mut().run("prefs.set", warning).unwrap();
         h.run_steps(8);
         let shown = |h: &mut Harness| colors(h, &[[52.5, 84.5], [60.5, 84.5], [148.5, 84.5], [244.5, 84.5], [4.5, 4.5]]);
         let plain = shown(&mut h);
@@ -228,7 +231,7 @@ fn the_32_bit_preview_shows_on_both_sides_of_a_converted_image() {
     h.run_steps(8);
     let current = blue(&mut h);
     assert!(current[2] < plain[2], "the exposure darkens the current image: {plain:?}, {current:?}");
-    crate::canvas::compare_split::command(h.state_mut(), &json!({"position": 1.0})).unwrap();
+    crate::canvas::compare_split::command(h.state_mut(), &json!({"on": true, "view": "single"})).unwrap();
     h.run_steps(8);
     let opened = blue(&mut h);
     assert!(current.iter().zip(opened).all(|(a, b)| a.abs_diff(b) <= 2), "current {current:?}, opened {opened:?}");
