@@ -25,7 +25,7 @@ fn eight_bit_gray_density_sums_whole_levels() {
     let pieces = measure_features(&mask, &samples, samples.len(), 1, (0, 0), gray_range(SampleType::U8));
     assert_eq!(pieces.len(), 2);
     assert_eq!(pieces.iter().map(density).sum::<f64>(), expected);
-    assert_eq!(density(&summary(&pieces, 129.0)), expected);
+    assert_eq!(density(&summary(&pieces, Some(129.0))), expected);
 }
 
 #[test]
