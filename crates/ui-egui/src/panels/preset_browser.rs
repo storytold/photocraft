@@ -1159,29 +1159,70 @@ pub(crate) fn shape_ref(key: &str, with_position: bool) -> Value {
 /// group and position is that shape while it still has the key's name, and otherwise (the library changed since) the
 /// first shape of the name, as [`finish_custom_shape`] falls back to. `has_custom` as for [`shape_keys`].
 pub(crate) fn shape_at(groups: &[photocraft_engine::presets::Group<ShapePreset>], has_custom: bool, key: &str) -> Option<(usize, usize)> {
+    shape_at_as(groups, has_custom, key, None)
+}
+
+/// [`shape_at`] for a key chosen when the shape had the outline `path`: a shape of the key's name with another outline
+/// is not that shape. A position that now holds such a shape (shapes were deleted or defined since, also by an action or
+/// a script) is not taken for it, and of the shapes of the name the one with the outline comes first. Without `path`
+/// (`None`, or no shape of the name has it) the name decides, as in [`shape_at`].
+pub(crate) fn shape_at_as(
+    groups: &[photocraft_engine::presets::Group<ShapePreset>],
+    has_custom: bool,
+    key: &str,
+    path: Option<&photocraft_doc::vector::Path>,
+) -> Option<(usize, usize)> {
     let r = shape_ref(key, true);
     let name = r["preset"].as_str().unwrap_or(key);
+    let same = |s: &ShapePreset| path.is_none_or(|p| &s.path == p);
     let exact = || {
         let position = usize::try_from(r["position"].as_u64()?).ok()?;
         let (gi, ii) = photocraft_engine::presets::shapes::shape_at_position(groups, r["group"].as_str()?, position, has_custom)?;
-        groups.get(gi)?.items.get(ii).filter(|s| s.name == name).map(|_| (gi, ii))
+        groups.get(gi)?.items.get(ii).filter(|s| s.name == name && same(s)).map(|_| (gi, ii))
     };
-    exact().or_else(|| groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|s| s.name == name).map(|ii| (gi, ii))))
+    let named = |wanted: &dyn Fn(&ShapePreset) -> bool| {
+        groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|s| s.name == name && wanted(s)).map(|ii| (gi, ii)))
+    };
+    exact().or_else(|| named(&same)).or_else(|| named(&|_| true))
 }
 
-/// The Shape picker's row key of the Custom Shape tool's shape `key`: the [`shape_keys`] key of the shape [`shape_at`]
-/// finds, which is the one the tool draws. The tool keeps the key it was given, so a name keeps naming its first shape
+/// The outline of the shape the row `key` names, kept with a chosen key ([`shape_at_as`]).
+fn shape_path_of(groups: &[photocraft_engine::presets::Group<ShapePreset>], has_custom: bool, key: &str) -> Option<photocraft_doc::vector::Path> {
+    let (gi, ii) = shape_at(groups, has_custom, key)?;
+    Some(groups.get(gi)?.items.get(ii)?.path.clone())
+}
+
+/// The Shape picker's row key of the Custom Shape tool's shape `key` (chosen when the shape had the outline `path`, if
+/// known): the [`shape_keys`] key of the shape [`shape_at_as`] finds, which is the one the tool draws. The tool keeps the key it was given, so a name keeps naming its first shape
 /// once another shape has that name too (appending the default shapes, Define Custom Shape, #30929), and the field
 /// still shows it. `key` itself while no shape has its name.
-pub(crate) fn picker_shape_key(groups: &[photocraft_engine::presets::Group<ShapePreset>], has_custom: bool, key: &str) -> String {
-    shape_at(groups, has_custom, key).and_then(|(gi, ii)| shape_keys(groups, has_custom).get(gi)?.get(ii).cloned()).unwrap_or_else(|| key.to_string())
+pub(crate) fn picker_shape_key(
+    groups: &[photocraft_engine::presets::Group<ShapePreset>],
+    has_custom: bool,
+    key: &str,
+    path: Option<&photocraft_doc::vector::Path>,
+) -> String {
+    shape_at_as(groups, has_custom, key, path).and_then(|(gi, ii)| shape_keys(groups, has_custom).get(gi)?.get(ii).cloned()).unwrap_or_else(|| key.to_string())
+}
+
+/// The key of the chosen shape in the params of a command (`shape.presets.place`, the footer's delete). A key with no
+/// group and position stays as it is, so the command finds the shape by its name, as it did before another shape got
+/// the name; one with a group and position is the row key of its shape now ([`picker_shape_key`]): the name alone
+/// while no other shape has it, so an action recorded with it plays back on other libraries (#30929).
+fn command_shape_key(
+    groups: &[photocraft_engine::presets::Group<ShapePreset>],
+    has_custom: bool,
+    key: &str,
+    path: Option<&photocraft_doc::vector::Path>,
+) -> String {
+    if shape_ref(key, true).get("position").is_none() { key.to_string() } else { picker_shape_key(groups, has_custom, key, path) }
 }
 
 /// The shape the Custom Shape tool draws: the one the Shapes panel or the picker chose last ([`shape_at`]).
 pub(crate) fn chosen_shape(app: &PhotocraftApp) -> Option<ShapePreset> {
     let mut groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
-    let (gi, ii) = shape_at(&groups, has_custom, app.ui.presets_ui.shape())?;
+    let (gi, ii) = shape_at_as(&groups, has_custom, app.ui.presets_ui.shape(), app.ui.presets_ui.custom_shape_path.as_ref())?;
     let group = groups.get_mut(gi)?;
     (ii < group.items.len()).then(|| group.items.swap_remove(ii))
 }
@@ -1236,7 +1277,8 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The row of the selected shape, also when its stored key is a name another shape now shares (#30929).
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
-    let selected_row = app.ui.presets_ui.selected.get(SHAPES.id).map(|key| picker_shape_key(&groups, has_custom, key));
+    let selected_row =
+        app.ui.presets_ui.selected.get(SHAPES.id).map(|key| picker_shape_key(&groups, has_custom, key, app.ui.presets_ui.selected_shape_path.as_ref()));
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, SHAPES, &source, Look { selected_row, ..Look::default() });
     apply(app, ui.ctx(), SHAPES, &names, &keys, events);
 }
@@ -1332,7 +1374,7 @@ fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
     // The row of the shape the tool draws, also when its key is a name another shape now shares (#30929).
-    let mut value = Some(picker_shape_key(&groups, has_custom, app.ui.presets_ui.shape()));
+    let mut value = Some(picker_shape_key(&groups, has_custom, app.ui.presets_ui.shape(), app.ui.presets_ui.custom_shape_path.as_ref()));
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, SHAPE_PICKER);
     let mut open = true;
@@ -1351,7 +1393,9 @@ fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2
     };
     keep_picker_state(&mut app.ui.presets_ui, SHAPE_PICKER, state);
     if let Some(picked) = value.filter(|picked| before.as_ref() != Some(picked) && !picked.starts_with(SHAPE_GROUP)) {
-        app.ui.presets_ui.custom_shape = chosen_tool_key(&groups, has_custom, &picked);
+        let chosen = chosen_tool_key(&groups, has_custom, &picked);
+        app.ui.presets_ui.custom_shape_path = shape_path_of(&groups, has_custom, &chosen);
+        app.ui.presets_ui.custom_shape = chosen;
     }
     open && shown
 }
@@ -1432,11 +1476,13 @@ pub fn finish_custom_shape(
     stroke: Value,
     add_to: Option<(photocraft_doc::LayerId, &'static str)>,
 ) {
-    // The shape the tool draws by the key the commands take: its bare name while no other shape has it, so a recorded
-    // action finds it by name when it is played back on other shapes (#30929).
+    // The shape the tool draws by the key the commands take: the name alone unless the tool's key has a group and
+    // position and another shape has the name, so a recorded action finds it by name when it is played back on other
+    // shapes (#30929).
     let key = {
         let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
-        picker_shape_key(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), app.ui.presets_ui.shape())
+        let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+        command_shape_key(&groups, has_custom, app.ui.presets_ui.shape(), app.ui.presets_ui.custom_shape_path.as_ref())
     };
     let name = shape_name(&key);
     let mut params = json!({"rect": rect, "keepAspect": keep, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": "Custom Shape Tool"});
@@ -2459,10 +2505,10 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             }
         } else if panel.id == SHAPES.id {
             // The stored selection of a defined shape has its group and position also while its name is unique. The
-            // footer's Delete names the shape by its row key, so a recorded action finds a unique name by the name (#30929).
+            // footer's Delete names the shape as `finish_custom_shape` does ([`command_shape_key`], #30929).
             let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
             let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
-            app.ui.presets_ui.selected.get(panel.id).map(|key| picker_shape_key(&groups, has_custom, key))
+            app.ui.presets_ui.selected.get(panel.id).map(|key| command_shape_key(&groups, has_custom, key, app.ui.presets_ui.selected_shape_path.as_ref()))
         } else {
             app.ui.presets_ui.selected.get(panel.id).cloned()
         };
@@ -2491,8 +2537,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                 let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
                 let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
                 let chosen = chosen_tool_key(&groups, has_custom, key);
+                let path = shape_path_of(&groups, has_custom, &chosen);
                 app.ui.presets_ui.selected.insert(panel.id.into(), chosen.clone());
+                app.ui.presets_ui.selected_shape_path = path.clone();
                 app.ui.presets_ui.custom_shape = chosen;
+                app.ui.presets_ui.custom_shape_path = path;
             }
         }
         match act {
@@ -2618,7 +2667,10 @@ type ShapeAt = Option<(usize, usize)>;
 fn chosen_now(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<ShapePreset>]) -> (ShapeAt, ShapeAt) {
     let ui = &app.ui.presets_ui;
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
-    (ui.selected.get(SHAPES.id).and_then(|key| shape_at(groups, has_custom, key)), shape_at(groups, has_custom, &ui.custom_shape))
+    (
+        ui.selected.get(SHAPES.id).and_then(|key| shape_at_as(groups, has_custom, key, ui.selected_shape_path.as_ref())),
+        shape_at_as(groups, has_custom, &ui.custom_shape, ui.custom_shape_path.as_ref()),
+    )
 }
 
 /// [`ChosenShapes`] before Edit › Presets › Preset Manager renames a custom shape, or deletes the one at `deleted` (its
@@ -2680,22 +2732,29 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
     let tool_key = |(gi, ii): (usize, usize)| tool_shape_key(&groups, has_custom, &keys, gi, ii);
     let ui = &mut app.ui.presets_ui;
     let moved = |at| after_delete(after_move(after_new(at)));
+    let path_at = |(gi, ii): (usize, usize)| Some(groups.get(gi)?.items.get(ii)?.path.clone());
     match chosen.selected.map(moved) {
         Some(None) => {
             ui.selected.remove(SHAPES.id);
+            ui.selected_shape_path = None;
         }
         Some(Some(at)) => {
             if let Some(new) = tool_key(at) {
                 ui.selected.insert(SHAPES.id.into(), new);
+                ui.selected_shape_path = path_at(at);
             }
         }
         None => {}
     }
     match chosen.tool.map(moved) {
-        Some(None) => ui.custom_shape.clear(),
+        Some(None) => {
+            ui.custom_shape.clear();
+            ui.custom_shape_path = None;
+        }
         Some(Some(at)) => {
             if let Some(new) = tool_key(at) {
                 ui.custom_shape = new;
+                ui.custom_shape_path = path_at(at);
             }
         }
         None => {}
@@ -2838,6 +2897,10 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
             let name = new_shape.unwrap_or_else(|| reply.get("name").or(reply.get("pattern")).and_then(Value::as_str).unwrap_or_default().to_string());
             let name = if panel.id == GRADIENTS.id { gradient_component(&name) } else { name };
             ui.selected.insert(panel.id.into(), name.clone());
+            if panel.id == SHAPES.id {
+                // The new shape is not one the selection kept: it has no outline of its own to keep.
+                ui.selected_shape_path = None;
+            }
             if panel.id == GRADIENTS.id {
                 ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
             }

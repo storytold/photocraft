@@ -190,7 +190,12 @@ fn clicking_either_tile_of_two_shapes_of_one_name_stores_its_own_key() {
         assert_eq!(chosen_at(h.state()), Some(found[n]), "the tool draws the {SHAPE} at {:?}", found[n]);
         // The field's text is the same for both tiles: the row the picker is bound to tells them apart.
         let groups = all_groups(&h.state().session);
-        let bound = super::picker_shape_key(&groups, has_custom_shapes(&h.state().session), &h.state().ui.presets_ui.custom_shape);
+        let bound = super::picker_shape_key(
+            &groups,
+            has_custom_shapes(&h.state().session),
+            &h.state().ui.presets_ui.custom_shape,
+            h.state().ui.presets_ui.custom_shape_path.as_ref(),
+        );
         assert_eq!(bound, k, "the picker is bound to the row of tile {n}");
     }
 }
@@ -250,6 +255,52 @@ fn the_footer_delete_of_a_uniquely_named_defined_shape_journals_its_name_alone()
     assert_eq!((params["action"].as_str(), params["preset"].as_str()), (Some("delete"), Some("Tent")), "{params}");
     assert!(params.get("position").is_none() && params.get("group").is_none(), "the name alone names the shape: {params}");
     assert!(all_groups(&app.session).iter().all(|g| g.items.iter().all(|s| s.name != "Tent")), "the delete removed the shape");
+}
+
+/// A choice stored by its bare name keeps naming the shape by its name once another shape has it: the drag and the footer
+/// Delete send the name alone, as they did before, and not the group and position of the row the name resolves to.
+#[test]
+fn a_bare_name_choice_that_gains_a_duplicate_is_recorded_by_its_name() {
+    let mut h = harness();
+    h.state_mut().run("shape.presets.reset", json!({"append": true})).unwrap();
+    let app = h.state_mut();
+    assert_eq!(app.ui.presets_ui.custom_shape, SHAPE, "the choice is still the bare name");
+    draw(app);
+    let journaled = |app: &PhotocraftApp, id: &str| app.session.journal.iter().rev().find(|(i, _)| i == id).map(|(_, p)| p.clone()).expect("journaled");
+    let place = journaled(app, "shape.presets.place");
+    assert_eq!(place["preset"], SHAPE);
+    assert!(place.get("position").is_none() && place.get("group").is_none(), "the name alone names the shape: {place}");
+    let ctx = egui::Context::default();
+    app.ui.presets_ui.selected.insert(SHAPES.id.into(), SHAPE.into());
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(super::PresetFooterEvent::Delete)]);
+    let delete = journaled(app, "shape.presets.edit");
+    assert_eq!((delete["action"].as_str(), delete["preset"].as_str()), (Some("delete"), Some(SHAPE)), "{delete}");
+    assert!(delete.get("position").is_none() && delete.get("group").is_none(), "the name alone names the shape: {delete}");
+}
+
+/// A defined shape the tool and the panel have chosen stays the chosen one when an action deletes an earlier defined shape
+/// and defines another of its name: the stale position now holds the new shape, which is not taken for it.
+#[test]
+fn a_stale_position_that_holds_another_shape_of_the_name_is_not_the_chosen_shape() {
+    let mut h = harness();
+    let app = h.state_mut();
+    let square = json!({"subpaths": [{"closed": true, "knots": [[0, 0], [100, 0], [100, 100], [0, 100]]}]});
+    let triangle = json!({"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]});
+    app.run("path.set", json!({"name": "work", "path": square})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "A"})).unwrap();
+    app.run("path.set", json!({"name": "work", "path": triangle})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "Tent"})).unwrap();
+    let ctx = egui::Context::default();
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::select(PresetKey::Item("Tent".into()), craft::keymap::Mods::NONE)]);
+    // Engine-side edits no panel reconciles: the chosen Tent moves up a place, a square Tent takes its old place.
+    app.run("shape.presets.edit", json!({"action": "delete", "preset": "A"})).unwrap();
+    app.run("path.set", json!({"name": "work", "path": square})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "Tent"})).unwrap();
+    assert_eq!(knots(&chosen_shape(app).unwrap().path), 3, "the tool still draws the triangle");
+    assert_eq!(draw(app).0, 3);
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(super::PresetFooterEvent::Delete)]);
+    let left: Vec<usize> = all_groups(&app.session).iter().flat_map(|g| &g.items).filter(|s| s.name == "Tent").map(|s| knots(&s.path)).collect();
+    assert_eq!(left, [4], "the footer's Delete deleted the triangle, not the new square");
 }
 
 /// The Shapes panel's selection of a defined custom shape stays on it when a library shape gets its name.

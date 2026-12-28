@@ -200,7 +200,8 @@ const CUSTOM_SHAPE: &str = "customShape";
 fn stored_custom_shape(app: &PhotocraftApp) -> Option<Value> {
     use photocraft_engine::presets::shapes;
     let groups = shapes::all_groups(&app.session);
-    let (gi, ii) = preset_browser::shape_at(&groups, shapes::has_custom_shapes(&app.session), app.ui.presets_ui.shape())?;
+    let ui = &app.ui.presets_ui;
+    let (gi, ii) = preset_browser::shape_at_as(&groups, shapes::has_custom_shapes(&app.session), ui.shape(), ui.custom_shape_path.as_ref())?;
     let group = groups.get(gi)?;
     let shape = group.items.get(ii)?;
     Some(json!({"name": shape.name, "group": group.name, "path": shape.path}))
@@ -223,11 +224,15 @@ fn apply_custom_shape(app: &mut PhotocraftApp, stored: &Value) -> Result<(), Str
             .flat_map(|(group, keys)| group.items.iter().zip(keys).map(move |(shape, key)| (group, shape, key)))
             .filter(|(_, shape, _)| same_path(&shape.path, &path))
             .min_by_key(|(group, shape, _)| (shape.name != name, stored["group"] != group.name.as_str()))
-            .map(|(_, _, key)| key.clone())
+            .map(|(_, shape, key)| (key.clone(), shape.path.clone()))
     });
     match found {
-        Some(key) => {
-            app.ui.presets_ui.custom_shape = preset_browser::chosen_tool_key(&groups, shapes::has_custom_shapes(&app.session), &key);
+        Some((key, path)) => {
+            let has_custom = shapes::has_custom_shapes(&app.session);
+            let chosen = preset_browser::chosen_tool_key(&groups, has_custom, &key);
+            // The shape found by its path stays the chosen one however its key moves.
+            app.ui.presets_ui.custom_shape_path = Some(path);
+            app.ui.presets_ui.custom_shape = chosen;
             Ok(())
         }
         None => {
