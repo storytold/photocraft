@@ -87,5 +87,5 @@ In the PR, say which of the two ways you used.
 - `findings.tsv`: titles of past findings (PR, file, title), which the program shows for the files you change.
 - Shared code comes from a craft-libs checkout: `RP_CRAFT_LIBS`, else `craft-libs` beside this repository, else cargo's own clone. Only commits that
   are published are used: the repository on GitHub serves them (the program asks once, from an empty repository, and keeps the answer as `refs/rp-pinned/<sha>`
-  in the checkout, which needs network access the first time), or a remote branch of a checkout of it holds them. A pin of a commit that exists only on your machine,
+  in the checkout, which needs network access the first time), or a branch of the checkout's `origin` holds them, when `origin` is the GitHub repository (branches of other remotes prove nothing). A pin of a commit that exists only on your machine,
   also in cargo's own clone of a local source, counts as not found, so unpublished library code is never sent to the model.

@@ -44,9 +44,12 @@ os.environ["GIT_NO_LAZY_FETCH"] = "1"  # a partial clone must not fetch missing 
 CAP = {"changed": 200_000, "defs": 60_000, "callers": 45_000, "writers": 14_000, "tests": 130_000, "gone": 60_000, "docs": 24_000,
        "pr": 9_000, "rules": 24_000, "past": 5_000, "libs": 60_000, "siblings": 9_000, "last": 20_000}
 PUBLISHED = "https://github.com/storytold/craft-libs.git"  # where craft-libs commits are published
+# variables that point git at another repository than the one `-C` names
+GIT_REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
+                 "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES")
 PARTS = 3  # packs one review may take when the change does not fit into one
 UNREVIEWED = 12  # lines of code a fix may add or delete after the last review before it needs one of its own
-CODE = ("*.rs", "*.wgsl", "*.py", "*.sh", "*.toml", "*.yml", "*.yaml")  # what counts as code for that
+CODE = ("*.rs", "*.wgsl", "*.py", "*.sh", "*.ps1", "*.toml", "*.yml", "*.yaml")  # what counts as code for that
 CLAUDE = shutil.which("claude.exe" if os.name == "nt" else "claude")  # not the .cmd of an npm install: it would garble the arguments
 SKIP_CALLS = set("""if for while match loop return fn let Some None Ok Err Box Vec String format vec println assert assert_eq
 assert_ne matches unwrap expect clone into from iter map filter collect len is_empty push get insert contains new default
@@ -187,7 +190,7 @@ class Libs:
     """craft-libs at the revs the change pins: `old` and `new` (equal when the pin does not move). Read from the checkout
     $RP_CRAFT_LIBS names, else from one beside this repository, else from cargo's own clone; without any, the review goes on without it.
     A pin is used only when the commit is published: PUBLISHED serves it (shown once, then kept as refs/rp-pinned/<sha> in the checkout), or
-    a remote branch of a checkout whose origin is PUBLISHED holds it. A pin of a commit that exists only in the checkout, whatever the
+    a branch of `origin` holds it, when origin is the repository on GitHub (a branch of any other remote proves nothing). A pin of a commit that exists only in the checkout, whatever the
     checkout is (also cargo's own clone of a local source), is treated as not found, so unpublished code never reaches the model."""
 
     def __init__(self, src):
@@ -210,9 +213,15 @@ class Libs:
     def has(self, rev):
         return bool(rev) and self.git("cat-file", "-e", rev + "^{commit}") is not None
 
+    @staticmethod
+    def env(lazy=False):
+        """The environment for git in the craft-libs checkout: none of the variables that point git at PhotoCraft's own repository (`lazy`:
+        a partial clone may fetch missing objects)."""
+        return {k: v for k, v in os.environ.items() if k not in GIT_REPO_VARS and not (lazy and k == "GIT_NO_LAZY_FETCH")}
+
     def fetch(self, *what):
         """`git fetch` of the clone; False when it fails or stalls (the review goes on without it)."""
-        env = {k: v for k, v in os.environ.items() if k != "GIT_NO_LAZY_FETCH"}
+        env = self.env(lazy=True)
         try:
             return subprocess.run(["git", "-C", self.repo, "fetch", "-q", *what], env=env, capture_output=True, timeout=120).returncode == 0
         except (subprocess.TimeoutExpired, OSError):
@@ -239,7 +248,7 @@ class Libs:
         tmp = tempfile.mkdtemp(prefix="rp-proof-")
         try:
             for a in (["init", "-q", "--bare"], ["fetch", "-q", "--depth=1", "--no-tags", PUBLISHED, full]):
-                if subprocess.run(["git", "-C", tmp, *a], capture_output=True, timeout=120).returncode:
+                if subprocess.run(["git", "-C", tmp, *a], capture_output=True, timeout=120, env=self.env(lazy=True)).returncode:
                     return False
             return True
         except (subprocess.TimeoutExpired, OSError):
@@ -247,22 +256,26 @@ class Libs:
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def held(self, rev):
-        """A remote branch of a checkout whose origin is PUBLISHED holds `rev`."""
+    def origin_ok(self):
+        """The checkout's `origin` is the repository on GitHub: not a mirror, a local copy or a path that only ends in the same words."""
         url = (self.git("remote", "get-url", "origin") or "").strip()
-        if not re.search(r"[/:]storytold/craft-libs(\.git)?/?$", url, re.I):
+        return bool(re.fullmatch(r"(?:https?://(?:[^/@]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)storytold/craft-libs(?:\.git)?/?", url, re.I))
+
+    def held(self, rev):
+        """A branch of `origin`, when that is the published repository, holds `rev`. A branch of another remote proves nothing."""
+        if not self.origin_ok():
             return False
-        out = self.git("for-each-ref", "--count=1", "--format=%(refname)", "--contains", rev, "refs/remotes")
+        out = self.git("for-each-ref", "--count=1", "--format=%(refname)", "--contains", rev, "refs/remotes/origin")
         return bool(out and out.strip())
 
     def confirm(self, rev):
         """`rev` is in the clone: is it published? Whatever the clone is (cargo's own clone of a local source included), a commit counts
-        when PUBLISHED serves it, or when a remote branch of a clone of PUBLISHED holds it."""
+        when PUBLISHED serves it, or when a branch of `origin` holds it and origin is PUBLISHED on GitHub."""
         k = (self.repo, rev)
         if k not in self.proved:
             full = self.full(rev)
             ok = bool(full) and (self.git("rev-parse", "-q", "--verify", f"refs/rp-pinned/{full}") is not None or self.held(full)
-                                 or (self.fetch("origin") and self.held(full)) or self.served(full))
+                                 or (self.origin_ok() and self.fetch("origin") and self.held(full)) or self.served(full))
             if ok and self.git("rev-parse", "-q", "--verify", f"refs/rp-pinned/{full}") is None:
                 self.keep(full)
             self.proved[k] = ok
@@ -291,7 +304,8 @@ class Libs:
         try:
             # the output is parsed: no colour, quoting, prefix change, external diff or text conversion from the user's git settings
             p = subprocess.run(["git", "-c", "color.ui=false", "-c", "core.quotePath=false", "-c", "diff.noprefix=false",
-                                "-c", "diff.mnemonicPrefix=false", "-C", self.repo, *a], capture_output=True, text=True, encoding="utf-8", errors="replace")
+                                "-c", "diff.mnemonicPrefix=false", "-C", self.repo, *a], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               env=self.env())
         except OSError:
             return None
         return p.stdout if p.returncode == 0 else None
@@ -781,9 +795,10 @@ def pack(ch, rules, only=None):
         b.partly += [cuts[heading(x)] for x in got if heading(x) in cuts]
         return got
 
-    # from the merge base: a change must not write the rules it is judged by
+    # from main, not from the change or its base: a change must not write the rules it is judged by (a file that only points at AGENTS.md says nothing)
     b.add("rules", "The repository's rules, as main has them",
-          [f"\n## {p}\n{t}" for p in m.get("instructions", []) for t in [s.text(p, m["merge_base"])] if len(t) > 100])
+          [f"\n## {p}\n{t}" for p in m.get("instructions", []) for t in [s.text(p, m.get("main") or m["merge_base"])]
+           if t.strip() and not re.fullmatch(r"@\S*AGENTS\.md", t.strip())])
     b.add("pr", "The change in the author's words (claims to check)",
           [f"Title: {m['title']}\n\n{m['body'][:5000]}\n"] + [f"\nIssue #{i['number']}: {i['title']}\n{i['body'][:3500]}\n"
                                                              for i in m["issues"][:2]])

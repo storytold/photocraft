@@ -10,6 +10,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import review as rv  # noqa: E402
 import rp  # noqa: E402
 
+for k in rp.GIT_REPO_VARS:  # a repository named by the caller's environment must not take the place of the ones made here
+    os.environ.pop(k, None)
+
 d = tempfile.mkdtemp(prefix="rp-selftest-")
 os.chdir(d)
 
@@ -50,7 +53,7 @@ git("init", "-q", "-b", "main")
 put(A, "pub fn one() -> u32 {\n    1\n}\n\npub fn far() -> u32 {\n    2\n}\n")
 put(T, "#[test]\nfn gone_case() {\n    assert_eq!(1, 1);\n}\n")
 put(K, KEEP)
-put("AGENTS.md", "# Rules\n\n1. " + "Code SHOULD follow the rule main has. " * 4 + "\n")
+put("AGENTS.md", "# Rules\n\n1. Code SHOULD follow the rule main has.\n")
 git("add", "-A")
 git("commit", "-qm", "base")
 git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -135,8 +138,10 @@ rp.check(ch)
 check("no rule is named when all ran", ch.broken == [])
 git("checkout", "-qf", "-b", "onlydel", "main")
 os.unlink(A)
+os.unlink("AGENTS.md")
 ch, pack = prep(os.path.join(d, "o4"))
 check("a change that only deletes files is read", "from_main_1" in pack and not ch.partly and not ch.lost)
+check("the rules of main count when the change deletes the file, short as they are", "as main has them\n\n## AGENTS.md\n# Rules" in pack)
 git("checkout", "-qf", "fix")
 git("remote", "add", "origin", "git@github.com:someone/photocraft.git")
 git("remote", "add", "upstream", "https://github.com/storytold/photocraft.git")
@@ -183,9 +188,20 @@ check("a published commit the checkout lacks is fetched", rp.Libs(Pins(revs[1], 
 rp.PUBLISHED = os.path.join(lb, "gone")
 check("a commit proved once is accepted again, also when only a fetch put it there", rp.Libs(Pins(revs[1], revs[3])).ok and rp.Libs(Pins(revs[0], revs[1])).old_ok)
 check("and one that exists only in the checkout still is not", not rp.Libs(Pins(revs[0], revs[2])).ok)
+mx = lb + "-mirror"  # another remote of the checkout, which holds the commit that only the checkout had
+subprocess.run(["git", "clone", "-q", cl, mx], check=True, capture_output=True)
+subprocess.run(["git", "-C", cl, "remote", "add", "mirror", mx], check=True, capture_output=True)
+subprocess.run(["git", "-C", cl, "fetch", "-q", "mirror"], check=True, capture_output=True)
+probe = object.__new__(rp.Libs)
+probe.repo = cl
+subprocess.run(["git", "-C", cl, "remote", "set-url", "origin", "https://github.com/storytold/craft-libs.git"], check=True, capture_output=True)
+check("a branch of origin proves a commit published, a branch of another remote does not", probe.held(revs[1]) and not probe.held(revs[2]))
+subprocess.run(["git", "-C", cl, "remote", "set-url", "origin", "/home/me/storytold/craft-libs"], check=True, capture_output=True)
+check("a local origin that only ends in the same words proves nothing", not probe.held(revs[1]))
 del os.environ["RP_CRAFT_LIBS"]
 os.chdir(os.path.dirname(d))
 shutil.rmtree(lb, ignore_errors=True)
 shutil.rmtree(cl, ignore_errors=True)
+shutil.rmtree(mx, ignore_errors=True)
 shutil.rmtree(d, ignore_errors=True)
 sys.exit(1 if check.bad else 0)

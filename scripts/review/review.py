@@ -228,7 +228,8 @@ def prep(out, target, head_override, base_override=None, body=None, title=None):
                     hi = mid - 1
             base_ref = line[lo] + "^1"
             on_line = line[lo] == head
-        mb = base_override or merge_base(base_ref, head)
+        # an explicit base is stored as the commit it is now: a name such as origin/main moves, and the dossier must say what it read
+        mb = run("git", "rev-parse", "--verify", base_override + "^{commit}").strip() if base_override else merge_base(base_ref, head)
         if mb == head or (on_line and not base_override):
             # rebased or fast-forwarded onto main's first-parent line: the parent of the PR's first commit
             commits = json.loads(run("gh", "api", f"repos/{REPO}/pulls/{n}/commits?per_page=1"))
@@ -243,7 +244,7 @@ def prep(out, target, head_override, base_override=None, body=None, title=None):
     meta["title"] = title or meta["title"]
     meta["issues"] = [issue(i) for i in linked_issues(meta["body"])]
     meta["tree"] = run("git", "rev-parse", meta["head"] + "^{tree}").strip()
-    meta["main_base"] = merge_base(main_ref(), "HEAD") if meta.get("local") else meta["merge_base"]
+    meta["main_base"] = meta["merge_base"]  # the range that was read, so that `ready` and `--after` count the rest as not reviewed
     stat = run("git", "diff", "--numstat", *diff_ref)
     files = []
     for line in stat.splitlines():
@@ -282,7 +283,8 @@ def prep(out, target, head_override, base_override=None, body=None, title=None):
     for dname in sorted(dirs):
         for name in ("AGENTS.md", "CLAUDE.md"):
             path = f"{dname}/{name}" if dname else name
-            if subprocess.run(["git", "cat-file", "-e", f"{head_ref}:{path}"], capture_output=True).returncode == 0:
+            # at the head, and at main: a change that deletes a rules file must not take it out of the rules
+            if any(subprocess.run(["git", "cat-file", "-e", f"{ref}:{path}"], capture_output=True).returncode == 0 for ref in (head_ref, main)):
                 found.append(path)
     meta["instructions"] = found
     write(out, "meta.json", json.dumps(meta, indent=1, ensure_ascii=False))
