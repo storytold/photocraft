@@ -410,6 +410,12 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
     ONE_LAYER_DISTORTS.contains(&id) && photocraft_engine::distort_cmds::several_layers_selected(doc, selected)
 }
 
+/// Rename Layer… is greyed in Indexed and Bitmap documents, and while the Background is the one selected layer (#30552).
+/// The Background selected together with other layers isn't measured and keeps the entry.
+fn rename_blocks(doc: &Document, selected: &[LayerId]) -> bool {
+    matches!(doc.mode, photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap) || matches!(selected, [one] if doc.is_background(*one))
+}
+
 /// Whether `id`, Free Transform or a Transform submenu item, acts on the path selected in the Paths panel instead of the
 /// layer, whatever the tool: the items that open a box take a work or saved path (#29673), Rotate and Flip a work path
 /// (#29734), Again none. Like the box items, Rotate and Flip count it only while the path has points: an empty work
@@ -688,6 +694,9 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         return true;
     }
     if vector_mask_menu_blocks(st.selected_layers(), active, id) {
+        return true;
+    }
+    if id == "layer.renameLayer" && rename_blocks(&st.doc, st.selected_layers()) {
         return true;
     }
     // The split warps edit the open Warp box's grid: with none they are greyed, also on a smart
@@ -1295,3 +1304,7 @@ mod layer_mask_background_tests;
 #[cfg(test)]
 #[path = "layer_mask_locked_multi_tests.rs"]
 mod layer_mask_locked_multi_tests;
+
+#[cfg(test)]
+#[path = "rename_background_tests.rs"]
+mod rename_background_tests;
