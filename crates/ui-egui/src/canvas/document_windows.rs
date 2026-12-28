@@ -1299,14 +1299,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for (_, row) in tab_rows {
         let _ = super::tabs::apply(app, ui.ctx(), row);
     }
-    // A title bar menu's command runs as the menu bar's does, once every window drew: it may open a dialog or a document.
-    // Not for a document whose window closed it in this pass: the command would reach the document active after it.
-    if let Some((key, command)) = title_menu_pick
-        && super::tabs::document_index(app, key.doc).is_some()
-    {
-        activate_view(app, key);
-        crate::shortcut_dispatch::dispatch(app, ui.ctx(), command);
-    }
+    run_title_menu_pick(app, ui.ctx(), title_menu_pick);
     // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
     close_views(app, ui.ctx(), closed, activated_by);
     for (window, focused, closed) in closed_documents {
@@ -1356,6 +1349,18 @@ struct ClosedView {
     focused: bool,
     /// Closed by its tab's × (or a middle click) rather than the window's close button.
     tab: bool,
+}
+
+/// Runs the command picked in a window's title bar menu this pass, as the menu bar's runs, once every window drew: it
+/// may open a dialog or a document. Not for a document whose window closed it in this pass: the command would reach the
+/// document active after it.
+fn run_title_menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, pick: Option<(ViewKey, &'static str)>) {
+    if let Some((key, command)) = pick
+        && super::tabs::document_index(app, key.doc).is_some()
+    {
+        activate_view(app, key);
+        crate::shortcut_dispatch::dispatch(app, ctx, command);
+    }
 }
 
 /// Moves the view closes among a floating window's tab-row `events` to `closed`, as closes in `window`, which held the
