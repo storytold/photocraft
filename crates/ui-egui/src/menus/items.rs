@@ -644,6 +644,8 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
         item.command = CommandRef::new("layer.layerStyle.showAllEffects");
         item.label = "Show All Effects".into();
         item.enabled = is_enabled(app, "layer.layerStyle.showAllEffects");
+        // Hide All Effects' key still runs Hide All Effects, so the row shows Show All Effects' own key, if any.
+        item.shortcut = shortcut_of(app, "layer.layerStyle.showAllEffects", None);
     }
     // With anchors selected in Direct Selection, Add or Delete Anchor Point, ⌘T transforms only them: Edit › Free Transform reads
     // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902); with a path

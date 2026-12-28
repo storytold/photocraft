@@ -106,6 +106,26 @@ fn the_entry_is_enabled_without_effects_on_the_background_and_on_a_locked_layer(
     assert!(entry(&app).2);
 }
 
+#[test]
+fn the_entry_shows_the_key_of_the_command_it_runs() {
+    let key = |text: &str| Some(craft::keymap::Chord::parse(text).unwrap());
+    let shown = |app: &crate::PhotocraftApp| menu_rows(app).into_iter().find(|r| r.command.id == HIDE || r.command.id == SHOW).unwrap().shortcut;
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|p| {
+        p.shortcuts.insert(HIDE.into(), "Cmd+Alt+Shift+J".into());
+    });
+    let mut h = crate::shortcut_dispatch::tests::app_harness(crate::PhotocraftApp::new(session, Default::default()));
+    h.state_mut().run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(h.state()), key("Cmd+Alt+Shift+J"), "Hide All Effects shows its key");
+    h.state_mut().run(HIDE, json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(h.state()), None, "Show All Effects has no key of its own");
+    h.state_mut().run("prefs.set", json!({"path": format!("shortcuts.{SHOW}"), "value": "Cmd+Alt+Shift+K"})).unwrap();
+    h.run_steps(2);
+    assert_eq!(shown(h.state()), key("Cmd+Alt+Shift+K"), "Show All Effects shows its own key");
+}
+
 /// Whether the fx menu's Hide / Show All Effects entry is live, as the Layers panel builds it.
 fn panel_enabled(app: &crate::PhotocraftApp) -> bool {
     let st = app.session.active().unwrap();
