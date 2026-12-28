@@ -618,15 +618,27 @@ fn makes_selection(params: &Value) -> bool {
 fn smart_blur_depth_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     use photocraft_color::SampleType;
     const SMART: &str = "filter.blur.smartBlur";
-    if !matches!(id, SMART | "filter.lastFilter") || channel_cmds::target_of(params) != channel_cmds::Target::Pixels {
+    if !matches!(id, SMART | "filter.lastFilter") {
         return None;
     }
-    let reason = match s.active()?.doc.depth {
-        SampleType::U8 => return None,
-        SampleType::U16 => "not available in 16-bit documents",
-        SampleType::F32 => "not available in 32-bit documents",
+    // Last Filter runs as the filter it repeats, so judge the target that filter gets (a shown filter
+    // mask is the target of Smart Blur but not of Last Filter itself).
+    let (filter, run_params) = match crate::filters::repeat_last_filter(s, id, params) {
+        Some((filter, p)) => {
+            let p = channel_cmds::inject_target(s, &filter, p);
+            (filter, p)
+        }
+        None if id == SMART => (id.to_string(), channel_cmds::inject_target(s, id, params.clone())),
+        None => return None,
     };
-    (id == SMART || crate::filters::repeat_last_filter(s, id, params)?.0 == SMART).then_some(reason)
+    if filter != SMART || channel_cmds::target_of(&run_params) != channel_cmds::Target::Pixels {
+        return None;
+    }
+    match s.active()?.doc.depth {
+        SampleType::U8 => None,
+        SampleType::U16 => Some("not available in 16-bit documents"),
+        SampleType::F32 => Some("not available in 32-bit documents"),
+    }
 }
 
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its

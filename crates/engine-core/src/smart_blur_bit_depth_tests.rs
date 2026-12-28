@@ -35,5 +35,18 @@ fn smart_blur_checks_the_current_pixel_depth_even_on_repeat() {
         assert!(!s.is_enabled_with(SMART, &json!({"target":"pixels"})));
         s.execute("image.mode.bits8", json!({})).unwrap();
         assert!(s.is_enabled_with(SMART, &json!({"target":"pixels"})));
+
+        // A shown filter mask is Smart Blur's target, and so Last Filter's when it repeats Smart Blur.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth})).unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute(GAUSSIAN, json!({})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("setup", |doc, _| crate::smart_cmds::filter_mask_surface(doc, id).map(|_| ())).unwrap();
+        s.execute("view.layerMask", json!({"mode": "gray", "mask": "filter"})).unwrap();
+        s.execute(SMART, json!({})).unwrap();
+        assert_eq!(s.disabled_reason(LAST), None, "{depth}-bit, filter mask shown");
+        assert!(s.is_enabled(LAST));
+        s.execute(LAST, json!({})).unwrap();
     }
 }
