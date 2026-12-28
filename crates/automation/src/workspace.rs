@@ -905,7 +905,6 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
         || matches!(
             id,
             "pattern.import"
-                | "pattern.export"
                 | "edit.presets.migratePresets"
                 | "layer.videoLayers.newVideoLayerFromFile"
                 | "layer.videoLayers.replaceFootage"
@@ -1060,7 +1059,7 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
             params.get("path").is_some()
         }
         // ABR and GRD treat a null path as a request for data, just like an omitted path.
-        "brush.presets.exportAbr" | "gradient.presets.exportGrd" => params.get("path").is_some_and(|path| !path.is_null()),
+        "brush.presets.exportAbr" | "gradient.presets.exportGrd" | "pattern.export" => params.get("path").is_some_and(|path| !path.is_null()),
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())

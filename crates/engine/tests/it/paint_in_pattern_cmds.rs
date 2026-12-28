@@ -38,6 +38,11 @@ fn define_rename_delete_and_pat_round_trip() {
     let path = dir.join("lib.pat");
     let path = path.to_str().unwrap();
     s.execute("pattern.export", json!({"path": path})).unwrap();
+    // Without a path the same file comes back as bytes, and nothing is written.
+    let inline = s.execute("pattern.export", json!({})).unwrap();
+    assert!(inline.get("path").is_none());
+    assert_eq!(photocraft_paint::tile::b64_decode(inline["data"].as_str().unwrap()).unwrap(), std::fs::read(path).unwrap());
+    assert!(s.execute("pattern.export", json!({"path": " "})).is_err());
     s.execute("pattern.delete", json!({"pattern": "Crimson"})).unwrap();
     assert!(resolve(&s, "Crimson").is_none());
     assert!(s.execute("pattern.delete", json!({"pattern": "Crimson"})).is_err());

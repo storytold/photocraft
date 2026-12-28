@@ -277,15 +277,57 @@ pub(super) fn export_request() -> craft::host::PickRequest {
     craft::host::PickRequest::save("patterns").file_name(tl!("Untitled Patterns.pat")).suggested_extension("pat").filter(tl!("Patterns (*.pat)"), &["pat"])
 }
 
-/// Export Selected Patterns…: the field's pattern to a `.pat` file the user names, through `pattern.export`.
+/// Automation uses `pattern.export` with its workspace decision, never the save dialog's writer.
+fn require_interactive_save(app: &PhotocraftApp) -> Result<(), String> {
+    if app.automation_input || app.session.authorize.is_some() {
+        return Err(tl!("Use the pattern export command with an automation workspace destination.").to_string());
+    }
+    Ok(())
+}
+
+/// Export Selected Patterns…: the field's pattern to a `.pat` file the user names. `pattern.export` makes the file's
+/// bytes and the app's writer stores them (a download on the web, which has no file system for the command to write).
+/// The dialog starts in the folder the active document was last saved to, or else beside the document, and the chosen
+/// folder is where that document's next save dialog starts.
 fn export(app: &mut PhotocraftApp, pattern: String) {
-    let result = app.ask_file(export_request(), move |app, picked| {
-        let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or_else(|| tl!("Choose a pattern file to save.").to_string())?;
-        app.run("pattern.export", json!({"path": path, "patterns": [pattern]}))
-    });
+    let result = export_to_file(app, pattern);
     if let Err(error) = result
         && error != crate::file_dialog::CANCELLED
     {
         report(app, error);
     }
+}
+
+fn export_to_file(app: &mut PhotocraftApp, pattern: String) -> Result<Value, String> {
+    require_interactive_save(app)?;
+    let doc = app.session.active().map(|state| state.doc.id);
+    let start = app.session.active().and_then(|state| {
+        app.save_dirs
+            .get(&state.doc.id)
+            .cloned()
+            .or_else(|| state.path.as_deref().and_then(|path| std::path::Path::new(path).parent()).map(std::path::Path::to_path_buf))
+            .filter(|dir| !dir.as_os_str().is_empty())
+    });
+    let mut request = export_request();
+    if let Some(dir) = start {
+        request = request.directory(dir);
+    }
+    app.ask_file(request, move |app, picked| {
+        require_interactive_save(app)?;
+        let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or_else(|| tl!("Choose a pattern file to save.").to_string())?;
+        // The web answers a download name, which has no folder to remember.
+        if let Some(doc) = doc
+            && let Some(dir) = std::path::Path::new(&path).parent().filter(|dir| !dir.as_os_str().is_empty())
+        {
+            app.save_dirs.insert(doc, dir.to_path_buf());
+        }
+        let exported = app.run("pattern.export", json!({"patterns": [pattern]}))?;
+        let bytes = exported["data"]
+            .as_str()
+            .and_then(photocraft_engine::paint::tile::b64_decode)
+            .ok_or_else(|| tl!("The exported pattern data could not be read.").to_string())?;
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, &bytes)?;
+        Ok(json!({"path": path, "count": exported["count"], "bytes": bytes.len()}))
+    })
 }

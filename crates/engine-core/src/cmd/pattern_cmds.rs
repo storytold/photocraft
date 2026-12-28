@@ -606,7 +606,12 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "pattern.export";
-    let path = p.get("path").and_then(Value::as_str).ok_or_else(|| bad(cmd, "missing `path`"))?;
+    // No `path` (or null) asks for the bytes instead of a file.
+    let path = match p.get("path") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(path)) if !path.trim().is_empty() => Some(path.as_str()),
+        Some(_) => return Err(bad(cmd, "`path` must be a non-empty string")),
+    };
     let pats: Vec<Pattern> = match p.get("patterns").and_then(Value::as_array) {
         Some(keys) => {
             keys.iter().filter_map(Value::as_str).map(|k| resolve(s, k).ok_or_else(|| bad(cmd, format!("no pattern \"{k}\"")))).collect::<Result<_>>()?
@@ -614,8 +619,14 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
         None => s.patterns.items.iter().map(|p| full(s, p).map_err(|e| bad(cmd, e))).collect::<Result<_>>()?,
     };
     let bytes = photocraft_io::pattern_map::write_pat(&pats).map_err(EngineError::Other)?;
-    crate::file_cmds::write_file(path, &bytes)?;
-    Ok(json!({"path": path, "count": pats.len(), "bytes": bytes.len()}))
+    let mut result = json!({"count": pats.len(), "bytes": bytes.len()});
+    if let Some(path) = path {
+        crate::file_cmds::write_file(path, &bytes)?;
+        result["path"] = json!(path);
+    } else {
+        result["data"] = json!(photocraft_paint::tile::b64_encode(&bytes));
+    }
+    Ok(result)
 }
 
 /// A pattern's scale, angle, link and phase from `p`. The angle is normalised to (-180, 180];
@@ -883,7 +894,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Patterns…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".pat file","patterns":[id|name]? (default: the whole library)}"##,
+            params: r##"{"path":".pat file"? (without one the bytes come back as base64 `data`),"patterns":[id|name]? (default: the whole library)} → {path?,data?,count,bytes}"##,
             enabled: has_pattern,
             journal: true,
             run: export,

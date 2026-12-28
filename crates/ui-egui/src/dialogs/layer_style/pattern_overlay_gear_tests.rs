@@ -212,15 +212,78 @@ fn deleting_a_library_only_pattern_moves_the_field_off_it() {
 /// Brushes panels suggest their own default names, whatever the field's pattern is called.
 #[test]
 fn export_selected_patterns_suggests_untitled_patterns() {
-    let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
-    let services = crate::Services { files: Some(files.clone()), ..Default::default() };
-    let mut h = harness(app_with_patterns_on(services));
-    open(h.state_mut(), Some(EffectKind::PatternOverlay.key())).expect("the Layer Style dialog opens");
-    h.run_steps(6);
+    let (mut h, files, _) = export_harness(Some("/proj/poster.psd"));
     gear_row(&mut h, "Export Selected Patterns…");
     let request = files.requests().pop().expect("the save picker is open");
     assert_eq!(request.kind, craft::host::PickKind::Save);
     assert_eq!(request.file_name.as_deref(), Some("Untitled Patterns.pat"));
     assert_eq!(request.filters.len(), 1);
     assert_eq!(request.filters[0].extensions, ["pat"]);
+    assert_eq!(request.directory.as_deref(), Some(std::path::Path::new("/proj")), "the dialog starts beside the document");
+}
+
+type Written = std::rc::Rc<std::cell::RefCell<Vec<(String, Vec<u8>)>>>;
+
+/// The Pattern Overlay page over an app whose file service is scripted and whose writer logs what it is given; the
+/// active document is saved at `document` when that is given.
+fn export_harness(document: Option<&str>) -> (H, std::sync::Arc<craft::host::ScriptedFiles>, Written) {
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
+    let written = Written::default();
+    let log = written.clone();
+    let services = crate::Services {
+        files: Some(files.clone()),
+        write: Some(Box::new(move |path, bytes| {
+            log.borrow_mut().push((path.to_owned(), bytes.to_vec()));
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = app_with_patterns_on(services);
+    app.session.active_mut().expect("a document").path = document.map(str::to_owned);
+    let mut h = harness(app);
+    open(h.state_mut(), Some(EffectKind::PatternOverlay.key())).expect("the Layer Style dialog opens");
+    h.run_steps(6);
+    (h, files, written)
+}
+
+/// The picked file gets a `.pat` holding the field's pattern through the app's writer (the web's download), and the
+/// chosen folder is where the document's next save dialog starts.
+#[test]
+fn export_selected_patterns_writes_the_pattern_through_the_writer() {
+    let (mut h, files, written) = export_harness(Some("/proj/poster.psd"));
+    gear_row(&mut h, "Export Selected Patterns…");
+    files.answer(craft::host::Picked::Paths(vec![std::path::PathBuf::from("/patterns/chosen.pat")])).unwrap();
+    h.state_mut().poll_file_dialog();
+    let written = written.borrow();
+    let [(path, bytes)] = written.as_slice() else { panic!("{} files", written.len()) };
+    assert_eq!(path, "/patterns/chosen.pat");
+    let patterns = photocraft_io::pattern_map::read_pat(bytes).expect("a .pat file");
+    assert_eq!(patterns.len(), 1, "the field's pattern alone");
+    let doc = h.state().session.active().expect("a document").doc.id;
+    assert_eq!(h.state().save_dirs.get(&doc).map(std::path::PathBuf::as_path), Some(std::path::Path::new("/patterns")));
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+}
+
+/// The web answers a download name with no folder: the file is written under that name and no folder is remembered.
+#[test]
+fn export_selected_patterns_downloads_under_the_suggested_name() {
+    let (mut h, files, written) = export_harness(None);
+    gear_row(&mut h, "Export Selected Patterns…");
+    assert_eq!(files.requests().pop().expect("the save picker is open").directory, None);
+    files.answer(craft::host::Picked::Paths(vec![std::path::PathBuf::from("Untitled Patterns.pat")])).unwrap();
+    h.state_mut().poll_file_dialog();
+    assert_eq!(written.borrow().iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["Untitled Patterns.pat"]);
+    assert!(h.state().save_dirs.is_empty());
+}
+
+/// A control client can't reach the person's save dialog or its writer through the row.
+#[test]
+fn automation_cannot_export_through_the_save_dialog() {
+    let (mut h, files, written) = export_harness(None);
+    gear_row(&mut h, "Export Selected Patterns…");
+    files.answer(craft::host::Picked::Paths(vec![std::path::PathBuf::from("chosen.pat")])).unwrap();
+    h.state_mut().automation_input = true;
+    h.state_mut().poll_file_dialog();
+    h.state_mut().automation_input = false;
+    assert!(written.borrow().is_empty());
 }
