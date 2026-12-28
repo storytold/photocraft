@@ -99,7 +99,18 @@ fn the_menu_lists_the_built_in_workspaces_sorted_then_reset_new_and_delete() {
     let rows = menu_rows(&h);
     assert_eq!(
         names(&rows),
-        ["Essentials", "Graphic and Web", "Motion", "Painting", "Photography", "Pixel Art", "Reset Essentials", "New Workspace…", "Delete Workspace…"],
+        [
+            "Core Tools",
+            "Essentials",
+            "Graphic and Web",
+            "Motion",
+            "Painting",
+            "Photography",
+            "Pixel Art",
+            "Reset Essentials",
+            "New Workspace…",
+            "Delete Workspace…"
+        ],
         "{rows:?}"
     );
     let checked: Vec<&str> = rows.iter().filter(|(_, on, _)| *on).map(|(n, ..)| n.as_str()).collect();
@@ -170,7 +181,7 @@ fn saved_workspaces_come_first_by_name() {
     open_menu(&mut h);
     let rows = menu_rows(&h);
     let names = names(&rows);
-    assert_eq!(names.get(..3), Some(["My Layout", "zeta", "Essentials"].as_slice()), "above the built-in ones: {names:?}");
+    assert_eq!(names.get(..3), Some(["My Layout", "zeta", "Core Tools"].as_slice()), "above the built-in ones: {names:?}");
     assert!(rows.iter().any(|(n, on, _)| n == "My Layout" && *on), "a new workspace is current");
 }
 

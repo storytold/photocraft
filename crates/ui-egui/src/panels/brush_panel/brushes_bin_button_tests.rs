@@ -114,6 +114,37 @@ fn the_bin_deletes_nothing_and_says_why_when_no_row_is_highlighted() {
     assert_eq!(h.state().ui.status, "Select the brush to delete first.");
 }
 
+/// A brush selected in a group that was closed after it is not deleted unseen, and the message does not claim that nothing
+/// is selected.
+#[test]
+fn the_bin_does_not_ask_to_select_a_brush_that_a_closed_group_hides() {
+    for view in [PresetView::List, PresetView::Grid] {
+        let mut h = panel_over(view, &["Alpha", "Beta"]);
+        click_bin(&mut h);
+        let none_selected = h.state().ui.status.clone();
+        click_row(&mut h, "Beta");
+        h.state_mut().ui.brushes_panel.toggled.insert(BrushKey::Folder { group: "Kit".into(), folder: Vec::new() });
+        h.run_steps(4);
+        assert!(rows(&h, "Beta").is_empty(), "{view:?}: the group is closed");
+        h.state_mut().ui.status.clear();
+        click_bin(&mut h);
+        assert_eq!(names(&h), ["Alpha", "Beta"], "{view:?}");
+        let said = h.state().ui.status.clone();
+        assert!(!said.is_empty() && said != none_selected, "{view:?}: {said}");
+    }
+}
+
+/// The picker's bin never names a preset, so asking to select one first would be wrong there.
+#[test]
+fn the_picker_does_not_ask_to_select_a_brush() {
+    let mut h = panel_over(PresetView::List, &["Alpha", "Beta"]);
+    click_row(&mut h, "Beta");
+    let before = h.state().ui.status.clone();
+    run_picks(h.state_mut(), vec![BrushPick::List(PresetEvent::Footer(PresetFooterEvent::Delete))], &[]);
+    assert_eq!(h.state().ui.status, before);
+    assert_eq!(names(&h), ["Alpha", "Beta"]);
+}
+
 #[test]
 fn the_bin_leaves_the_loaded_preset_once_a_search_cleared_the_highlight() {
     let mut h = panel_over(PresetView::List, &["Alpha", "Beta"]);

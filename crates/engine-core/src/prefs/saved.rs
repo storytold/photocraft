@@ -434,6 +434,15 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     Ok(color_changed)
 }
 
+/// Refuses `next` when it changes the deleted workspaces of `current`. The live list is the shell's, and a deletion is
+/// judged as its own command: a write by `prefs.set` or `prefs.reset` would skip both.
+pub(super) fn keeps_deleted_workspaces(current: &Preferences, next: &Preferences) -> std::result::Result<(), String> {
+    if next.deleted_workspaces == current.deleted_workspaces {
+        return Ok(());
+    }
+    Err("`deletedWorkspaces` is read-only: use `window.workspace.deleteWorkspace` and `workspace.restoreDefaults`".into())
+}
+
 /// [`set_pref`] on `candidate` instead of the session, which it only reads.
 pub(super) fn stage_pref(s: &Session, candidate: &mut Candidate, path: &str, value: Value, validate_color: bool) -> std::result::Result<bool, String> {
     // The section itself or a path inside it: `colorSettingsworkingRgb`, `colorSettings.` and
@@ -484,6 +493,7 @@ pub(super) fn stage_pref(s: &Session, candidate: &mut Candidate, path: &str, val
     } else {
         next.set_inner(path, value, true)?;
     }
+    keeps_deleted_workspaces(&candidate.prefs, &next)?;
     if next.actions.create_single_history_state != candidate.prefs.actions.create_single_history_state && crate::action_history::history_policy_in_use(s) {
         return Err("cannot change action history settings during playback".into());
     }

@@ -19,7 +19,7 @@ photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
 # PCTIP codec from craft-libs#1564; kept at the same shared revision as the workspace.
-craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "272866168dd3d3e0d350716859f010b8e0f107d0" }
+craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "85407fa6e7196f6c7801171c27ee1480f381585f" }
 photocraft-raster = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-ops = { workspace = true }
@@ -53,9 +53,9 @@ flate2 = { workspace = true }
 craft-print = { workspace = true }
 # The framework through its facade: the actions model (`craft::automation`), the `.kys` model
 # (`craft::keymap`), the palette (`craft::color_ui`), preferences storage and autosave
-# (`craft::settings`, `craft::platform`), and `craft::theme::ThemeId`, the theme ids the
-# appearance preferences hold.
-craft = { workspace = true, features = ["automation", "color-ui", "imaging", "keymap", "palette", "platform", "settings", "webp"] }
+# (`craft::settings`, `craft::platform`), `craft::theme::ThemeId`, the theme ids the appearance
+# preferences hold, and the offsets of artwork on a mockup's surface (`craft::texture`).
+craft = { workspace = true, features = ["automation", "color-ui", "imaging", "keymap", "palette", "platform", "settings", "texture", "webp"] }
 
 # Release tags use the same semantic versions as Cargo.
 semver = "1"

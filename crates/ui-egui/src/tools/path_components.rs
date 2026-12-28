@@ -92,7 +92,7 @@ pub(crate) fn deselect_components(app: &mut PhotocraftApp) {
 
 /// The [`selected`] components a Path Operations pick acts on: none during a press that lent Path Selection, whose tool
 /// keeps the pick for its next path (#25463).
-fn operated(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
+pub(crate) fn operated(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
     selected(app).filter(|_| !app.ui.direct_selection.lent)
 }
 
@@ -139,7 +139,7 @@ fn run_selected_command(app: &mut PhotocraftApp, id: &str, params: serde_json::V
 
 /// Runs `run`, a command on the selected components' path, and keeps the selection on the
 /// revision it made.
-fn run_keeping_selection(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp) -> Result<serde_json::Value, String>) -> Result<(), String> {
+pub(crate) fn run_keeping_selection(app: &mut PhotocraftApp, run: impl FnOnce(&mut PhotocraftApp) -> Result<serde_json::Value, String>) -> Result<(), String> {
     let selection = std::mem::take(&mut app.ui.direct_selection);
     let result = run(app);
     if result.is_ok() || crate::direct_select::still_valid(app, &selection) {
@@ -560,13 +560,13 @@ pub(crate) fn duplicated_at(r: PathRef, path: &Path, at: [f64; 2], tol: f64, d: 
     Some(copied)
 }
 
-/// The path [`move_selected`] moves components of, with some but not all of them selected.
 /// Whether a move would take only some of the targeted path's components ([`move_selected`]): a component selection
 /// on another path doesn't count.
 pub(crate) fn moves_some(app: &PhotocraftApp) -> bool {
     moving_selected(app).is_some()
 }
 
+/// The path [`move_selected`] moves components of, with some but not all of them selected.
 fn moving_selected(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     let (r, path, heads) = selected(app)?;
     (target(app).map(|(t, _)| t) == Some(r) && heads.len() < path.components().len()).then_some((r, path))
@@ -577,15 +577,16 @@ fn selected_subpaths(path: &Path, heads: &[usize]) -> Vec<usize> {
     path.components().into_iter().filter(|c| heads.contains(&c.start)).flatten().collect()
 }
 
-/// The selected components' box `[x0, y0, x1, y1]` (their anchors and handles, document pixels) and their path: what
+/// The selected components' box `[x0, y0, x1, y1]` (their outline, document pixels) and their path: what
 /// Properties shows and edits for them (#13296). `None` with no component selected, or for a Type Path's, which
 /// `path.transform` does not reach.
 pub(crate) fn selected_bounds(app: &PhotocraftApp) -> Option<(PathRef, [f64; 4])> {
     let (r, path, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_)))?;
     let mut picked = path.clone();
     picked.subpaths = selected_subpaths(&path, &heads).into_iter().map(|s| path.subpaths[s].clone()).collect();
-    let (x0, y0, x1, y1) = picked.control_bounds()?;
-    Some((r, [x0, y0, x1, y1]))
+    let b = crate::vector_ui::outline_bounds(&picked)?;
+    let end = |from: f64, to: f64| if to - from > crate::layer_props_ui::FLAT { to } else { from };
+    Some((r, [b.x0, b.y0, end(b.x0, b.x1), end(b.y0, b.y1)]))
 }
 
 /// Maps the selected components through `matrix` (`[a, b, c, d, e, f]`), each anchor with its handles, in one History

@@ -528,7 +528,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 status_on_err(app, result);
             }
             NoteEvent::Select { index } => {
-                app.ui.analysis.note_selected = Some(index);
+                super::select_note(app, Some(index));
                 let _ = crate::panel_docking::show_panel(app, "notes", Some(true));
                 show_note_options(app, index);
             }
@@ -645,7 +645,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host:
     } else {
         Vec::new()
     };
-    let selected = app.ui.analysis.note_selected;
+    let selected = super::selected_note(app);
     let tools = &mut app.canvas_tools.analysis;
     if scale {
         let scale = &mut tools.scale;

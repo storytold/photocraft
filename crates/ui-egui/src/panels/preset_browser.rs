@@ -865,17 +865,34 @@ fn style_thumb(inputs: &PanelInputs<Arc<Tracked<StyleLibrary>>>, cx: &ContentPai
 pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let folders = style_folders(app);
     let names = names_of(&folders);
+    let outside = styles_outside(app);
     let library = StyleLibrary::held(app);
-    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, STYLES, folders, library), style_thumb);
+    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, STYLES, folders, library).top(outside.clone()), style_thumb);
     let zone = canvas_zone(app);
     let look = Look { room_height: Some(STYLES_HEIGHT), ..Look::default() };
-    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, STYLES, &source, look);
+    let (mut events, keys) = show(&mut app.ui.presets_ui, zone, ui, STYLES, &source, look);
+    events.retain(|event| !drops_outside(event, &keys, &outside));
     apply(app, ui.ctx(), STYLES, &names, &keys, events);
+}
+
+/// The styles outside the groups, as (key, name), which stand after the last folder (#32118).
+fn styles_outside(app: &PhotocraftApp) -> Vec<(String, String)> {
+    let (_, outside) = photocraft_engine::presets::split_outside(&app.session.presets().styles);
+    outside.into_iter().map(|style| (style.name.clone(), style.name.clone())).collect()
+}
+
+/// Whether `event` drops a preset below one of the presets `outside` the folders. [`act`] would put it into the last
+/// folder, where the drop does not point.
+fn drops_outside(event: &PresetEvent<PresetKey>, rows: &[PresetKey], outside: &[(String, String)]) -> bool {
+    let PresetEvent::Reorder(edit) = event else { return false };
+    let Some(mv) = edit.value().filter(|mv| matches!(mv.key, PresetKey::Item(_))) else { return false };
+    let above = rows.iter().filter(|key| !mv.keys.contains(key)).take(mv.to).last();
+    matches!(above, Some(PresetKey::Item(name)) if outside.iter().any(|(key, _)| key == name))
 }
 
 /// The Styles folders: each style group with its styles, keyed and named by the style's name.
 fn style_folders(app: &PhotocraftApp) -> Vec<Folder> {
-    let groups = &app.session.presets().styles;
+    let (groups, _) = photocraft_engine::presets::split_outside(&app.session.presets().styles);
     groups.iter().map(|group| Folder::new(group.name.clone(), group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect())).collect()
 }
 
@@ -1805,6 +1822,21 @@ fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
 /// The Tool Presets panel menu's rows, in the reference application's order; the saved sets come last, by name, each
 /// under its file name.
 pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let mut rows = tool_presets_fixed_rows();
+    let saved = tool_preset_sets::listed(app);
+    if !saved.is_empty() {
+        rows.push(PanelRow::Separator);
+    }
+    for (name, path) in saved.iter() {
+        let mut command = CommandRef::from(ToolPresetsCommand::SavedSet);
+        command.params = json!({"path": path});
+        rows.push(PanelRow::Labelled(name.clone().into(), command));
+    }
+    rows
+}
+
+/// The rows of [`tool_presets_rows`] that are there whatever sets the user saved.
+pub(crate) fn tool_presets_fixed_rows() -> Vec<PanelRow> {
     use ToolPresetsCommand as C;
     let groups: [&[ToolPresetsCommand]; 9] = [
         &[C::New],
@@ -1824,15 +1856,6 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         }
         rows.extend(group.iter().map(|&command| PanelRow::Command(CommandRef::from(command))));
     }
-    let saved = photocraft_engine::presets::tools::saved_sets(&app.session);
-    if !saved.is_empty() {
-        rows.push(PanelRow::Separator);
-    }
-    for (name, path) in saved {
-        let mut command = CommandRef::from(C::SavedSet);
-        command.params = json!({"path": path});
-        rows.push(PanelRow::Labelled(name.into(), command));
-    }
     rows
 }
 
@@ -1841,12 +1864,8 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 /// the saved sets, which a picker entry cannot name, are not among them.
 pub(crate) fn tool_presets_menu_entries(app: &PhotocraftApp) -> Vec<Entry<ToolPresetsCommand>> {
     let states = ToolPresetsMenuFacts::of(app).states();
-    let mut rows = tool_presets_rows(app);
-    rows.retain(|row| !matches!(row, PanelRow::Labelled(..)));
-    while matches!(rows.last(), Some(PanelRow::Separator)) {
-        rows.pop();
-    }
-    rows.into_iter()
+    tool_presets_fixed_rows()
+        .into_iter()
         .filter_map(|row| match row {
             PanelRow::Command(command) => {
                 let value = ToolPresetsCommand::from_ref(&command)?;
@@ -1875,8 +1894,6 @@ struct ToolPresetsMenuFacts {
     style: ToolPresetsListStyle,
     /// The interface language: the states carry translated titles.
     lang: String,
-    /// The saved sets' paths: each has its own row.
-    saved_sets: Vec<String>,
 }
 
 impl ToolPresetsMenuFacts {
@@ -1890,7 +1907,6 @@ impl ToolPresetsMenuFacts {
             current_tool_only: current_tool_only(app),
             style: tool_presets_list_style(app),
             lang: crate::i18n::current().code().to_owned(),
-            saved_sets: app.session.presets().tool_preset_sets.clone(),
         }
     }
 
@@ -1915,13 +1931,14 @@ impl ToolPresetsMenuFacts {
 
 /// The state of each command the Tool Presets menu offers, derived from [`ToolPresetsMenuFacts`].
 /// Every state carries its row's translated title, so the cache is keyed by the language too and a language switch
-/// refreshes the menu.
+/// refreshes the menu. A saved set's row needs no state (it is always enabled and carries its own label), so these states,
+/// which every frame asks for, never read the folder.
 pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crate::app::framework::SourceStates> {
     let facts = ToolPresetsMenuFacts::of(app);
     crate::app::framework::derived_states(app, name, &facts, || {
         let mut states = facts.states();
-        for command in tool_presets_rows(app).into_iter().filter_map(|row| match row {
-            PanelRow::Command(command) | PanelRow::Labelled(_, command) => Some(command),
+        for command in tool_presets_fixed_rows().into_iter().filter_map(|row| match row {
+            PanelRow::Command(command) => Some(command),
             _ => None,
         }) {
             if !states.iter().any(|(listed, _)| *listed == command) {
@@ -1931,8 +1948,7 @@ pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str
         states
             .into_iter()
             .map(|(command, state)| {
-                // A saved set's row is titled by its file name.
-                let title = ToolPresetsCommand::from_ref(&command).filter(|c| *c != ToolPresetsCommand::SavedSet).map(tool_presets_title);
+                let title = ToolPresetsCommand::from_ref(&command).map(tool_presets_title);
                 (
                     command,
                     match title {
@@ -2250,7 +2266,17 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
             run(with_qualifier(merged(json!({"action": "move", "to": to}), item_ref(panel, key, false)), None, parent))
         }
         PresetEvent::Footer(PresetFooterEvent::NewGroup) => run(json!({"action": "newGroup", "name": "Group"})),
-        PresetEvent::Footer(PresetFooterEvent::New) => Some(Act::Run(format!("{}.new", panel.prefix), (panel.new_params)())),
+        PresetEvent::Footer(PresetFooterEvent::New) => {
+            let mut params = (panel.new_params)();
+            // A new pattern goes right after the selected one, in its folder (#31578).
+            if panel.id == PATTERNS.id
+                && let Some(key) = selected
+                && let Some(map) = params.as_object_mut()
+            {
+                map.insert("after".into(), json!(key));
+            }
+            Some(Act::Run(format!("{}.new", panel.prefix), params))
+        }
         PresetEvent::Footer(PresetFooterEvent::Delete) => selected.and_then(delete),
         PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(craft::behavior::GesturePhase::Commit) | None) => {
             let mv = edit.value()?;
@@ -2300,6 +2326,13 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
     }
 }
 
+/// The document pixel under the drop at `at`, `None` outside the canvas, where a drop does nothing.
+fn canvas_pixel(app: &PhotocraftApp, at: Pos2) -> Option<[i32; 2]> {
+    let point = crate::canvas::document_display::doc_point_at(app, at)?;
+    let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
+    app.session.active()?.doc.bounds().contains(x, y).then_some([x, y])
+}
+
 /// `panel`'s own handling of the events that use a preset (and, for Tool Presets, of New): Patterns select and fill,
 /// Styles apply, Gradients select, rename on a double click and apply on a drop, Shapes pick and place, Tool Presets
 /// apply (a double click there renames, see `apply`).
@@ -2315,18 +2348,17 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     let select = matches!(event, PresetEvent::Select { .. });
     Some(match panel.id {
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
-        "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
+        "patterns" => {
+            let mut params = json!({"pattern": key});
+            if let Some(at) = at {
+                params["at"] = json!(canvas_pixel(app, at)?);
+            }
+            Act::Run("pattern.presets.apply".into(), params)
+        }
         "gradients" if select => Act::Run("gradient.presets.select".into(), gradient_ref(json!({}), key)),
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
         "gradients" if at.is_none() => Act::Rename(key.clone()),
-        "gradients" => {
-            let point = crate::canvas::document_display::doc_point_at(app, at?)?;
-            let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
-            if !app.session.active()?.doc.bounds().contains(x, y) {
-                return None;
-            }
-            Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": [x, y]}), key))
-        }
+        "gradients" => Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": canvas_pixel(app, at?)?}), key)),
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
         "toolPresets" if at.is_some() => return None,
@@ -2545,11 +2577,9 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             }
             Act::Run(command, params) => {
                 let chosen = shapes_before_edit(app, panel, &event, &params);
-                // Picking a pattern is an explicit choice for the active tool too: the Pattern
-                // Stamp keeps its own pattern now (#12868), so a panel pick that only changed the
-                // shared selection would leave the next stroke painting the old one.
+                // The Pattern Stamp keeps its own pattern (#12868), and a pick in the panel sets it whatever tool is
+                // active, also with no document open (#31574).
                 if command == "pattern.presets.select"
-                    && app.ui.tool == Tool::PatternStamp
                     && let Some(id) = params.get("pattern").and_then(Value::as_str)
                 {
                     app.ui.tool_options.pattern_stamp_pattern = Some(id.to_string());
@@ -2761,6 +2791,10 @@ fn moved_key(item_key: &str, dest: &str) -> String {
 /// folder) and a move to the preset's new folder, a delete clears it, and a new group and a new preset open their
 /// rename.
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
+    // A pattern New placed after the selection (#31578) stands in that pattern's folder, which may be closed.
+    if panel.id == PATTERNS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) && app.ui.presets_ui.selected.contains_key(panel.id) {
+        open_pattern_folder(app, reply, rows);
+    }
     // A new shape is the last of its group; its name may be shared (a defined custom shape's), so it has its own key.
     let new_shape = (panel.id == SHAPES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New))).then(|| new_shape_key(app, reply)).flatten();
     if panel.id == TOOL_PRESETS.id
@@ -2888,6 +2922,24 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
             }
         }
         _ => {}
+    }
+}
+
+/// Opens the Patterns panel's folder holding the pattern `reply` names. `rows` are the browser's rows, whose first
+/// folder is the one open by default.
+fn open_pattern_folder(app: &mut PhotocraftApp, reply: &Value, rows: &[PresetKey]) {
+    let Some(id) = reply["pattern"].as_str() else { return };
+    let Some(group) = app.session.presets().pattern_groups.iter().find(|group| group.items.iter().any(|item| item == id)) else { return };
+    let folder = PresetKey::Group(group.name.clone());
+    let mut folders: Vec<PresetRow<PresetKey>> =
+        rows.iter().filter(|key| matches!(key, PresetKey::Group(_))).map(|key| PresetRow::group(key.clone(), String::new(), 0)).collect();
+    // A folder the New made is not among the rows yet; it comes after them.
+    let at = folders.iter().position(|row| row.key == folder).unwrap_or_else(|| {
+        folders.push(PresetRow::group(folder, String::new(), 0));
+        folders.len() - 1
+    });
+    if let Some(state) = app.ui.presets_ui.browsers.get_mut(PATTERNS.id) {
+        state.set_open(&folders, at, DefaultOpen::First, true);
     }
 }
 
@@ -3276,6 +3328,10 @@ mod custom_shape_duplicate_tests;
 mod shapes_drop_history_tests;
 
 #[cfg(test)]
+#[path = "preset_browser/pattern_new_after_selection_tests.rs"]
+mod pattern_new_after_selection_tests;
+
+#[cfg(test)]
 #[path = "shape_picker_groups_tests.rs"]
 mod shape_picker_groups_tests;
 
@@ -3342,3 +3398,7 @@ mod tool_presets_inline_rename_empty_tests;
 #[cfg(test)]
 #[path = "tool_presets_double_click_tests.rs"]
 mod tool_presets_double_click_tests;
+
+#[cfg(test)]
+#[path = "pattern_drop_tests.rs"]
+mod pattern_drop_tests;

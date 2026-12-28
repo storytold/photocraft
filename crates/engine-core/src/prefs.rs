@@ -208,6 +208,12 @@ fn cache_tile_size_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
 choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
+choice!(
+    /// History & Content Credentials › Content Credentials (Beta): Document Settings: which documents carry Content
+    /// Credentials. `saved`: saved documents that already have them; `all`: those and new documents.
+    /// Today only File › New reads it, for `all`; `none` and `saved` don't differ yet (#16838).
+    CredentialsDocuments { None = "none", Saved = "saved", All = "all" } default None
+);
 choice!(Ask { Always = "always", Never = "never", Ask = "ask" } default Always);
 choice!(QuickExportFormat { Png = "png", Jpg = "jpg", Gif = "gif", Webp = "webp", Exr = "exr" } default Png);
 choice!(ExportLocation { Ask = "ask", SameFolder = "sameFolder" } default Ask);
@@ -297,7 +303,7 @@ impl PathOptionsColor {
     }
 }
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
-choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
+choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Large);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawResolutionUnit { PixelsPerInch = "in", PixelsPerCentimeter = "cm" } default PixelsPerInch);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
@@ -788,7 +794,7 @@ impl Default for Workspace {
             auto_show_hidden_panels: true,
             open_documents_as_tabs: true,
             enable_floating_document_window_docking: true,
-            large_tabs: false,
+            large_tabs: true,
             align_ui_to_os_settings: false,
             enable_narrow_options_bar: false,
             remember_workspace_changes: true,
@@ -996,7 +1002,7 @@ mod validate;
 
 pub use cmds::{
     PIXEL_ASPECT_RATIOS_COPY_SECTION, PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED,
-    check_values, finish_preferences_on_quit, specs,
+    check_values, finish_preferences_on_quit, reset_saved, specs,
 };
 pub use customize::MENU_COLORS;
 #[cfg(test)]
@@ -1029,11 +1035,35 @@ pub struct HistoryLog {
     /// Text file the log is appended to (destination textFile/both).
     pub file_path: String,
     pub detail: LogDetail,
+    /// The page's Content Credentials (Beta): Document Settings group (#16838).
+    pub content_credentials: ContentCredentials,
 }
 
 impl Default for HistoryLog {
     fn default() -> Self {
-        Self { enabled: false, destination: LogDestination::Metadata, file_path: String::new(), detail: LogDetail::Concise }
+        Self {
+            enabled: false,
+            destination: LogDestination::Metadata,
+            file_path: String::new(),
+            detail: LogDetail::Concise,
+            content_credentials: ContentCredentials::default(),
+        }
+    }
+}
+
+/// Content Credentials (Beta): Document Settings, on the History & Content Credentials page (#16838).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContentCredentials {
+    /// Which documents carry Content Credentials: with `all`, a new document starts with them on.
+    pub document: CredentialsDocuments,
+    /// "Enable collecting attribution and history data: Ask when opening", offered with `none` only.
+    pub ask_when_opening: bool,
+}
+
+impl Default for ContentCredentials {
+    fn default() -> Self {
+        Self { document: CredentialsDocuments::None, ask_when_opening: true }
     }
 }
 
@@ -1793,7 +1823,7 @@ impl Default for TypePrefs {
             show_font_names_in_english: false,
             use_esc_to_commit: true,
             text_engine: TextEngine::WorldReady,
-            font_preview: FontPreview::Medium,
+            font_preview: FontPreview::Large,
             fill_new_type_layers_with_placeholder: true,
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
@@ -2598,6 +2628,10 @@ pub struct Preferences {
     /// The framework's workspace set (the saved workspaces, the one in use, the lock). JSON owned
     /// by the shell.
     pub workspace_set: Value,
+    /// The built-in workspaces the user deleted, by id: `true` until Restore Default Workspaces. One key per workspace
+    /// so saves of two running instances merge workspace by workspace.
+    #[serde(default)]
+    pub deleted_workspaces: BTreeMap<String, bool>,
     /// PhotoCraft's own state kept with each saved workspace, by workspace name. JSON owned by the
     /// shell.
     pub workspace_extras: BTreeMap<String, Value>,
@@ -2833,6 +2867,7 @@ impl Preferences {
             *self = Self {
                 workspaces: std::mem::take(&mut self.workspaces),
                 workspace_set: std::mem::take(&mut self.workspace_set),
+                deleted_workspaces: std::mem::take(&mut self.deleted_workspaces),
                 workspace_extras: std::mem::take(&mut self.workspace_extras),
                 ..Self::default()
             };
@@ -3065,6 +3100,9 @@ mod raw_defaults_resolution_tests;
 mod raw_defaults_space_default_tests;
 
 #[cfg(test)]
+#[path = "prefs/content_credentials_document_tests.rs"]
+mod content_credentials_document_tests;
+#[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
 
@@ -3083,6 +3121,10 @@ mod type_units_order_tests;
 #[cfg(test)]
 #[path = "prefs/units_rulers_ranges_tests.rs"]
 mod units_rulers_ranges_tests;
+
+#[cfg(test)]
+#[path = "prefs/workspace_large_tabs_default_tests.rs"]
+mod workspace_large_tabs_default_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]

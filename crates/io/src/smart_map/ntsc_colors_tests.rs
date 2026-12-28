@@ -23,11 +23,20 @@ fn ntsc_colors_with_unexpected_settings_stays_verbatim() {
         .with("blendOptions", blend_options(&filter))
         .with("enab", Value::Boolean(true))
         .with("hasoptions", Value::Boolean(true))
-        .with("Fltr", Value::Descriptor(Descriptor::new("NTSC").with("Amnt", Value::Integer(7))))
         .with("filterID", Value::Integer(FILTER_ID));
-    let kept = filter_from_item(&item);
-    assert_eq!(kept.command, UNSUPPORTED_FILTER);
-    assert_eq!(item_for_filter(&kept).unwrap().to_bytes(), item.to_bytes());
+    let with_settings = item.clone().with("Fltr", Value::Descriptor(Descriptor::new("NTSC").with("Amnt", Value::Integer(7))));
+    // A flag that is not a Boolean cannot be told from "has settings", so it is kept too.
+    let unreadable_flag = Descriptor::new("filterFX")
+        .with("blendOptions", blend_options(&filter))
+        .with("enab", Value::Boolean(true))
+        .with("hasoptions", Value::Integer(1))
+        .with("filterID", Value::Integer(FILTER_ID));
+    let extra = item_for_filter(&filter).unwrap().with("futureOption", Value::Integer(7));
+    for item in [with_settings, item, unreadable_flag, extra] {
+        let kept = filter_from_item(&item);
+        assert_eq!(kept.command, UNSUPPORTED_FILTER);
+        assert_eq!(item_for_filter(&kept).unwrap().to_bytes(), item.to_bytes());
+    }
 }
 
 #[test]
