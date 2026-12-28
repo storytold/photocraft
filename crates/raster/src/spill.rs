@@ -960,7 +960,8 @@ pub fn set_size_cap(cap: Option<u64>) {
 /// stay readable either way. Changing the directory starts a new scratch file there; the old one
 /// is deleted once its last tile is freed or changed. A directory that can't be used is kept and
 /// retried with backoff (spilling stays paused meanwhile); the error is returned and reported.
-/// Waits up to 2 s for the folder; a folder that doesn't answer counts as unusable until it does.
+/// Waits up to 2 s for the folder (15 s in test processes that turned on [`use_test_setup_wait`]);
+/// a folder that doesn't answer counts as unusable until it does.
 pub fn configure(dir: Option<&Path>, budget_bytes: usize) -> Result<(), String> {
     let wait = if TEST_SETUP_WAIT.load(Ordering::Relaxed) { TEST_QUERY_WAIT } else { query_wait() };
     configure_with_wait(dir, budget_bytes, wait)
