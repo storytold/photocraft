@@ -107,6 +107,9 @@ fn a_width_saved_by_an_earlier_version_is_ignored() {
 fn color_decontaminate_and_other_dialogs_keep_remembering() {
     const BLUR: &str = "filter.blur.gaussianBlur";
     let mut app = new_app();
+    // Color Decontaminate needs an enabled layer mask (#27198). Adding one targets it, so target the colours again.
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target.composite", json!({})).unwrap();
     let id = open(&mut app, DECONTAMINATE);
     set(&mut app, id, "amount", json!(60));
     ok(&mut app, id, DECONTAMINATE);
