@@ -7244,6 +7244,7 @@ dependencies = [
  "craft-develop-model",
  "craft-file-formats",
  "craft-font-manager",
+ "craft-i18n",
  "craft-image-codecs",
  "craft-pcraft-format",
  "craft-print",

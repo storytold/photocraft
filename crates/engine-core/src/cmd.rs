@@ -168,6 +168,7 @@ mod new_document_history_name_tests;
 #[cfg(test)]
 mod new_document_unsaved_tests;
 mod ops;
+pub mod paper_preset_cmds;
 mod params;
 pub mod pattern_cmds;
 pub mod pattern_fill_cmds;
