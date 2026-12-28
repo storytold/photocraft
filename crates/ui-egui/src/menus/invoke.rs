@@ -1143,7 +1143,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             Ok(dialog_reply(crate::fill_ui::open(app)))
         }
         // Photoshop's workspace (select_mask_ui); `distort_ui::menu` routes it first.
-        "select.selectAndMask" => crate::select_mask_ui::open(app)
+        "select.selectAndMask" => crate::select_mask_ui::open_routed(app, &params)
             .map(|_| json!({"selectAndMask": crate::distort_ui::workspace_fields(app, "select.selectAndMask")}))
             .map_err(EngineError::Other),
         // Select › Transform Selection from the menu: the interactive box (with params: the engine).

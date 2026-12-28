@@ -717,6 +717,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     delete_layer_prompt::answer_menu,
+    delete_layer_comp_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -857,6 +858,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Match Color's Luminance, Color Intensity and Fade typed past their range (#25778).
+    match_color_amounts::show_alert(app, ctx);
     // Shadows/Highlights' Color or Midtone typed past its range (#26567).
     shadows_highlights_dialog::show_alert(app, ctx);
 }
@@ -1227,6 +1230,7 @@ mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
 pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
+pub(crate) mod delete_layer_comp_prompt;
 pub mod delete_layer_prompt;
 #[cfg(test)]
 mod diffuse_mode_tests;
@@ -1305,6 +1309,9 @@ pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
 pub(crate) mod manage_plugins;
 pub mod mask_trash_prompt;
+pub(crate) mod match_color_amounts;
+#[cfg(test)]
+mod match_color_range_alert_tests;
 pub(crate) mod match_font_ui;
 #[cfg(test)]
 mod merge_channels_order_tests;
@@ -1370,6 +1377,8 @@ pub mod filter_layer_dialog;
 mod mezzotint_type_list_tests;
 pub mod pdf_options_ui;
 pub mod screen_picker;
+#[cfg(test)]
+mod select_mask_targeted_mask_tests;
 pub mod select_mask_ui;
 pub(crate) mod shadows_highlights_dialog;
 pub mod shape_dialog;

@@ -8,6 +8,15 @@ fn session() -> Session {
     s
 }
 
+/// A dot on the active video layer's current frame, as a brush leaves it.
+pub(super) fn paint(s: &mut Session) {
+    s.edit("Paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+}
+
 fn frames(s: &Session, id: LayerId) -> usize {
     s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().frames.len()
 }
@@ -22,6 +31,7 @@ fn new_blank_insert_duplicate_delete_frames() {
     let start = frames(&s, id);
     s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     assert_eq!(frames(&s, id), start + 1);
+    paint(&mut s);
     s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
     assert_eq!(frames(&s, id), start + 2);
     s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
@@ -67,14 +77,14 @@ fn scrub_keeps_content_a_raster() {
     assert!(matches!(s.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Raster(_)));
 }
 
-fn write_png(path: &str, w: u32, h: u32, color: &str) {
+pub(super) fn write_png(path: &str, w: u32, h: u32, color: &str) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": w, "height": h, "background": color})).unwrap();
     let bytes = photocraft_io::export(&s.active().unwrap().doc, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes;
     std::fs::write(path, bytes).unwrap();
 }
 
-fn tmpdir(name: &str) -> String {
+pub(super) fn tmpdir(name: &str) -> String {
     let d = std::env::temp_dir().join(format!("pc-video-{}-{name}", std::process::id()));
     let _ = std::fs::create_dir_all(&d);
     d.to_string_lossy().into_owned()
@@ -884,6 +894,7 @@ fn video_edits_keep_a_narrowed_work_area() {
         s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
         s.execute("timeline.setProps", json!({"workStart": 2, "workEnd": 10})).unwrap();
         assert_eq!(work_area(&s), (2, 10, 30));
+        paint(&mut s);
         s.execute(cmd, params).unwrap();
         assert_eq!(work_area(&s), (2, 10, 30), "{cmd} moved the work area");
     }

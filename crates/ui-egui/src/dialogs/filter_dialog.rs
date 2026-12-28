@@ -868,6 +868,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p
         })
+        // Match Color's Luminance, Color Intensity and Fade take whole numbers and alert past their range (#25778).
+        .map(|p| super::match_color_amounts::row(command, &p).unwrap_or(p))
         .collect();
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
@@ -1290,6 +1292,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
+    }
+    if command == MATCH_COLOR {
+        super::match_color_amounts::remember(ctx, &result.fields);
     }
     if filter_of(command) == MOTION_BLUR {
         remember_line_angle(ctx, command);
@@ -2072,6 +2077,10 @@ fn open_as(
             .and_then(|saved| saved.number("opacity"))
     {
         fields.set("opacity", opacity);
+    }
+    // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
+    if command == MATCH_COLOR {
+        super::match_color_amounts::restore(app.ctx(), &mut fields);
     }
     let build = builder(app, command, title, params, reset, preview, false);
     let own_duotone = command == DUOTONE && document_duotone_type(app).is_some();
