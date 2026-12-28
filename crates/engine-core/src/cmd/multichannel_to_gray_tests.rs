@@ -65,3 +65,41 @@ fn a_history_jump_over_the_step_keeps_each_plate_targeted() {
     assert_eq!(d.channel_view.target, view.target);
     assert_eq!(d.channel_view.all_inks, view.all_inks);
 }
+
+fn multichannel_from(mode: &str, depth: u32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 8, "mode": mode, "depth": depth})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s
+}
+
+/// Grayscale from `s`: the conversion that prints every ink into the picture reports `appearance`
+/// and leaves no ink behind, so only the alpha channels stay.
+fn assert_old_conversion(mut s: Session, alpha_left: usize) {
+    let out = s.execute("image.mode.grayscale", json!({})).unwrap();
+    assert_eq!(out["converted"], "appearance");
+    let d = s.active().unwrap();
+    assert_eq!(d.doc.mode, ColorMode::Grayscale);
+    assert_eq!(d.doc.channels.len(), alpha_left);
+    assert!(d.doc.channels.iter().all(|c| c.spot.is_none()));
+}
+
+#[test]
+fn other_documents_keep_the_conversion_of_the_printed_look() {
+    // Four inks (made from CMYK).
+    assert_old_conversion(multichannel_from("cmyk", 8), 0);
+    // Two inks.
+    let mut two = triplet();
+    two.execute("channel.delete", json!({"channel": "Yellow"})).unwrap();
+    assert_old_conversion(two, 0);
+    // The triplet with an alpha channel.
+    let mut alpha = triplet();
+    alpha.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    assert_old_conversion(alpha, 1);
+    // One ink targeted instead of all of them.
+    let mut single = triplet();
+    single.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    assert_old_conversion(single, 0);
+    // Sixteen bits per channel.
+    assert_old_conversion(multichannel_from("rgb", 16), 0);
+}
