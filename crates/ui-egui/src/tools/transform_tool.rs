@@ -564,6 +564,9 @@ struct Follow {
     /// The Layers panel's selection when the box opened, sorted; `None` when the box doesn't
     /// follow it. Any change to it applies the box (`end_if_left`, #11101).
     selected: Option<Vec<LayerId>>,
+    /// The layer View › Show Active Layer Only showed when the covering layers were built; a change of it builds them
+    /// again, as the view's command makes no new revision.
+    view: Option<LayerId>,
 }
 
 /// Photoshop's alert when Free Transform (⌘T, Edit › Transform, the Move tool's transform controls)
@@ -747,6 +750,9 @@ mod smart_object_reopen_bar_tests;
 
 #[cfg(test)]
 mod position_decimals_tests;
+
+#[cfg(test)]
+mod distorted_box_fields_tests;
 
 #[cfg(test)]
 mod distorted_box_position_tests;

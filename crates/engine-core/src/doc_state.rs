@@ -91,6 +91,11 @@ pub struct DocState {
     /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
     /// turned on and those made since (#27799), which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
+    /// View › Show Active Layer Only (#9705): the canvas draws only the active layer, the groups
+    /// that hold it and its clipping base ([`crate::select_extra_cmds::active_layer_only`]). View
+    /// state: no layer's visibility changes, no history, not saved, and the Layers panel lists
+    /// every layer.
+    pub active_layer_only: bool,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
     /// The layers that left [`Self::isolated_layers`] because the document no longer held them: an undo or redo that
@@ -370,6 +375,7 @@ impl DocState {
             state_symmetry: Vec::new(),
             edit_from: None,
             isolated_layers: Vec::new(),
+            active_layer_only: false,
             isolated_removed: Vec::new(),
             symmetry,
             last_symmetry: None,
