@@ -417,13 +417,27 @@ fn voronoi(x: f32, y: f32, cell: f32, seed: u32) -> (f32, f32, (f32, f32)) {
     (d1, d2, p1)
 }
 
-/// Brightens highlights (Film Grain / Smudge Stick "Highlight Area" and "Intensity").
-fn highlights(p: Px, l: f32, area: f32, intensity: f32) -> Px {
-    if area <= 0.0 {
-        return p;
-    }
-    let m = smoothstep(1.0 - area / 20.0 * 0.75, 1.02, l) * (1.0 - intensity / 10.0 * 0.6);
-    map(p, |v| v + (1.0 - v) * m)
+/// The strongest channel.
+fn brightness(p: &Px) -> f32 {
+    p[0].max(p[1]).max(p[2])
+}
+
+/// `p` with `to` as its strongest channel and the proportions between the channels kept. Black has none and turns gray.
+fn with_brightness(p: Px, to: f32) -> Px {
+    let from = brightness(&p);
+    if from > 0.0 { map(p, |v| v / from * to) } else { grey(to) }
+}
+
+/// Lifts the light tones of `p`. `before` is its brightness without Film Grain's grain or the darker tones of Smudge Stick.
+/// Highlight Area 0 to 20 moves the start of the lift from 201 down to 0 and the tone lifted all the way to white from 255
+/// down to 145, both measured (#28520). Intensity is how much of the lift is added.
+fn highlights(p: Px, before: f32, area: f32, intensity: f32) -> Px {
+    let area = area / 20.0;
+    let (start, full) = (0.787 * (1.0 - area), 1.0 - 0.432 * area);
+    let lift = clamp01((before - start) / (full - start)) * intensity / 10.0;
+    let own = brightness(&p);
+    // Brighter than white, as in a 32-bit picture, there is nothing left to lift.
+    with_brightness(p, own.max(clamp01(own + lift)))
 }
 
 /// Pixels an effect reads around an output pixel.
@@ -467,15 +481,86 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::GraphicPen => (g("strokeLength") / 2.0) as i32 + 2,
         F::HalftonePattern => gs(halftone_cell(e) * 0.15),
         F::NotePaper => gs(1.0) + gs(1.2) + 2,
-        F::Photocopy => gs(1.0 + g("detail") * 0.5),
+        F::Photocopy => gs(photocopy_sigma(g("detail"))),
         F::Plaster => gs(0.5 + g("smoothness") * 0.8) + gs(1.5) + 2,
         F::Stamp => gs(0.3 + g("smoothness") * 0.3),
         F::TornEdges => gs(1.0),
         F::WaterPaper => 2 * (fiber_length(e) / 6.0) as i32 + 2,
-        F::GlowingEdges => gs(0.3 + g("smoothness") * 0.25) + gs(g("edgeWidth") * 0.4) + 2,
+        // Twice: hidden pixels within one spread take their colour from up to one spread further.
+        F::GlowingEdges => 2 * glowing_edges_spread(e),
         F::Craquelure => 0,
         F::Patchwork => patch_size(e).ceil() as i32 + 2,
-        F::StainedGlass => (glass_cell(e) * 2.5).ceil() as i32 + 2,
+        // The nearest cell point is at most 0.9 * sqrt(2) of the spacing away.
+        F::StainedGlass => (glass_cell(e) * 1.3).ceil() as i32 + 2,
+    }
+}
+
+/// How far Glowing Edges carries one pixel into another: the blur and the edge window.
+fn glowing_edges_spread(e: &GalleryEffect) -> i32 {
+    gs(0.3 + e.get("smoothness") * 0.25) + (e.get("edgeWidth") / 2.0).ceil() as i32 + 2
+}
+
+/// Which pixels of `r` (inside `src`) are fully transparent; empty without an alpha channel.
+fn hidden_mask(src: &Image, r: Rect, ctx: &Ctx) -> Vec<bool> {
+    if !ctx.alpha {
+        return Vec::new();
+    }
+    (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| src.get(x, y, src.ch - 1) <= 0.0)).collect()
+}
+
+/// Gives each hidden pixel within `rings` of a visible one the mean colour of its already known
+/// neighbours, ring by ring, so the colour stored under transparency never reads as an edge.
+fn bleed_into_hidden(c: &mut [Px], hidden: &[bool], w: usize, h: usize, rings: i32) {
+    if !hidden.contains(&true) {
+        return;
+    }
+    let mut known: Vec<bool> = hidden.iter().map(|&v| !v).collect();
+    for (p, _) in c.iter_mut().zip(&known).filter(|(_, k)| !**k) {
+        *p = [0.0; 3];
+    }
+    let neighbours = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        (y.saturating_sub(1)..(y + 2).min(h)).flat_map(move |ny| (x.saturating_sub(1)..(x + 2).min(w)).map(move |nx| ny * w + nx))
+    };
+    // The pixels that may take a colour in the next ring: the hidden neighbours of the last
+    // ring's pixels (all visible pixels for the first), each once.
+    let mut queued = vec![false; known.len()];
+    let mut frontier = Vec::new();
+    for i in (0..known.len()).filter(|&i| !known[i]) {
+        if neighbours(i).any(|j| known[j]) {
+            queued[i] = true;
+            frontier.push(i);
+        }
+    }
+    for _ in 0..rings {
+        if frontier.is_empty() {
+            break;
+        }
+        // Every pixel of a ring averages only colours known before the ring.
+        let ring: Vec<(usize, Px)> = frontier
+            .iter()
+            .map(|&i| {
+                let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+                for j in neighbours(i).filter(|&j| known[j]) {
+                    sum = [sum[0] + c[j][0], sum[1] + c[j][1], sum[2] + c[j][2]];
+                    n += 1.0;
+                }
+                (i, map(sum, |v| v / n))
+            })
+            .collect();
+        for &(i, v) in &ring {
+            c[i] = v;
+            known[i] = true;
+        }
+        frontier.clear();
+        for &(i, _) in &ring {
+            for j in neighbours(i) {
+                if !known[j] && !queued[j] {
+                    queued[j] = true;
+                    frontier.push(j);
+                }
+            }
+        }
     }
 }
 
@@ -554,8 +639,52 @@ fn basrelief_sigma(e: &GalleryEffect) -> f32 {
 fn patch_size(e: &GalleryEffect) -> f32 {
     3.0 + e.get("squareSize") * 1.5
 }
+/// Stained Glass's spacing between cell points: about 26 px at Cell Size 10, then growing much
+/// faster above 32 so that a small picture is down to a cell or two at 50.
 fn glass_cell(e: &GalleryEffect) -> f32 {
-    e.get("cellSize") * 1.6 + 1.0
+    let s = e.get("cellSize");
+    3.0 + 2.3 * s + 0.9 * (s - 32.0).max(0.0).powi(2)
+}
+/// Half the width of the border between two cells, which is also the width of the frame.
+fn glass_border(thickness: f32) -> f32 {
+    thickness * (0.3 + 0.01 * thickness)
+}
+/// A cell's colour: the largest channel is moved 1.25 times as far from middle gray, and the
+/// other channels are scaled with it, so the hue stays.
+fn glass_colour(p: Px) -> Px {
+    let m = p[0].max(p[1]).max(p[2]);
+    if m <= 0.0 {
+        return p;
+    }
+    let mid = 128.0 / 255.0;
+    let k = clamp01(mid + 1.25 * (m - mid)) / m;
+    map(p, |v| v * k)
+}
+/// The cell under `(x, y)`, in [`voronoi`]'s form: `d2 - d1` is twice the distance to the nearest
+/// border between cells or edge of `frame`, and the point is the cell's.
+fn glass_at(x: f32, y: f32, cell: f32, frame: Rect) -> (f32, f32, (f32, f32)) {
+    let seed = 241;
+    let (d1, _, p) = voronoi(x, y, cell, seed);
+    let (cx, cy) = ((p.0 / cell).floor() as i32, (p.1 / cell).floor() as i32);
+    let mut edge = frame_distance(x, y, frame);
+    for j in -2..=2 {
+        for i in -2..=2 {
+            if i == 0 && j == 0 {
+                continue;
+            }
+            let q = cell_point(cx + i, cy + j, cell, seed, (0.0, 0.0));
+            let apart = ((q.0 - p.0).powi(2) + (q.1 - p.1).powi(2)).sqrt().max(1e-3);
+            // Distance to the line halfway between the two cell points.
+            let d = ((q.0 - x).powi(2) + (q.1 - y).powi(2) - d1 * d1) / (2.0 * apart);
+            edge = edge.min(d.max(0.0));
+        }
+    }
+    (0.0, 2.0 * edge, p)
+}
+/// Distance from a point inside `r` to the nearest side of `r`; infinite outside it.
+fn frame_distance(x: f32, y: f32, r: Rect) -> f32 {
+    let d = (x - r.x0 as f32).min(r.x1 as f32 - x).min(y - r.y0 as f32).min(r.y1 as f32 - y);
+    if d > 0.0 { d } else { f32::INFINITY }
 }
 
 /// Total reach of a stack of effects.
@@ -572,9 +701,10 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
         return src.crop(out);
     }
     let mut win = Win { r, w, h, c: src.data.chunks_exact(n).map(|px| rgb(rgba(ctx, px))).collect() };
+    let hidden = hidden_mask(src, r, ctx);
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, ctx);
+        apply(&e, &mut win, &hidden, ctx);
     }
     finish(&win, src, out, ctx)
 }
@@ -601,8 +731,9 @@ impl Prepared {
         let r = src.rect;
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut win = Win { r, w, h, c: src.data.chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect() };
+        let hidden = hidden_mask(src, r, ctx);
         for e in effects.get(..last).unwrap_or_default() {
-            apply(e, &mut win, ctx);
+            apply(e, &mut win, &hidden, ctx);
         }
         let traced = cutout::trace(&win.c, r, &cutout_settings(effects.get(last)?));
         Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
@@ -616,8 +747,9 @@ impl Prepared {
             return src.crop(out);
         }
         let mut win = Win { r, w, h, c: self.traced.render(r) };
+        let hidden = hidden_mask(src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, ctx);
+            apply(e, &mut win, &hidden, ctx);
         }
         finish(&win, src, out, ctx)
     }
@@ -642,9 +774,12 @@ fn finish(win: &Win, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
 
 /// Applies one gallery effect to the working window in place. Each category handles its own
 /// filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) {
-    let handled =
-        apply_artistic(e, win) || apply_brush_strokes(e, win) || apply_distort(e, win) || apply_sketch(e, win, ctx) || apply_stylize_texture(e, win, ctx);
+fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) {
+    let handled = apply_artistic(e, win)
+        || apply_brush_strokes(e, win)
+        || apply_distort(e, win)
+        || apply_sketch(e, win, ctx)
+        || apply_stylize_texture(e, win, hidden, ctx);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
 
@@ -693,9 +828,10 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             let (area, inten) = (g("highlightArea"), g("intensity"));
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let l = lum(&win.c[i]);
-                let n = (hash01(x, y, 0, 31) - 0.5) * grain * 0.5 * (0.3 + 2.8 * l * (1.0 - l));
-                win.c[i] = highlights(map(win.c[i], |v| v + n), l, area, inten);
+                // Grain 20 leaves only noise, and at 4 a fifth of every tone is noise, as strong on black as on gray (#28464).
+                let v = brightness(&win.c[i]);
+                let grainy = with_brightness(win.c[i], v + (hash01(x, y, 0, 31) - v) * grain);
+                win.c[i] = highlights(grainy, v, area, inten);
             }
         }
         F::NeonGlow => {
@@ -791,9 +927,8 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             line_blur3(&mut win.c, w, h, (1, 1), (g("strokeLength") * 1.5) as usize);
             let (area, inten) = (g("highlightArea"), g("intensity"));
             for p in &mut win.c {
-                let l = lum(p);
-                let q = map(*p, |v| v * (0.7 + 0.3 * l));
-                *p = highlights(q, l, area, inten);
+                // All tones get darker by the same share, white too (#28520).
+                *p = highlights(map(*p, |v| v * 0.8275), brightness(p), area, inten);
             }
         }
         F::Sponge => {
@@ -959,7 +1094,8 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
 /// Ocean Ripple's noise amplitude and its drift, in pixels per axis. Both grow much faster than
 /// Ripple Magnitude: low values only bend the picture, high values tear it apart.
 fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
-    (0.9 * magnitude + magnitude.powi(4) / 3200.0, magnitude * magnitude / 32.0)
+    let amplitude = 1.9 * magnitude / (1.0 + 0.07 * magnitude) + magnitude.powi(4) / 2500.0;
+    (amplitude, magnitude.powi(3) / 400.0)
 }
 
 /// Distort filters.
@@ -1003,18 +1139,33 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win) -> bool {
             let s = 2.0 + g("rippleSize") * 1.2;
             // Reading from below and to the right moves the content up and to the left.
             let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
+            let shift = |noise: f32| {
+                let v = (noise - 0.5) * 2.0;
+                // Damp the middle of the noise range: the measured peaks lie further above the
+                // mean than plain noise gives. The extremes, and so the halo, stay as they are.
+                v * (0.7 + 0.3 * v.abs()) * amplitude + drift
+            };
             let src = Win { r: win.r, w, h, c: win.c.clone() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 / s, y as f32 / s);
-                let dx = (vnoise(fx, fy, 111) - 0.5) * 2.0 * amplitude + drift;
-                let dy = (vnoise(fx, fy, 112) - 0.5) * 2.0 * amplitude + drift;
+                let dx = shift(vnoise(fx, fy, 111));
+                let dy = shift(vnoise(fx, fy, 112));
                 win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
             }
         }
         _ => return false,
     }
     true
+}
+
+/// How far Photocopy looks around a pixel: Detail sets the width of its bands.
+fn photocopy_sigma(detail: f32) -> f32 {
+    detail * 0.6
+}
+/// Photocopy's gray: the plain average, so colors of equal average make no edge.
+fn photocopy_tone(p: &Px) -> f32 {
+    (p[0] + p[1] + p[2]) / 3.0
 }
 
 /// Sketch filters (foreground is ink, background is paper).
@@ -1166,14 +1317,17 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::Photocopy => {
-            let (det, dk) = (g("detail"), g("darkness") / 50.0);
-            let l = win.lum();
-            let mut b = l.clone();
-            blur1(&mut b, w, h, 1.0 + det * 0.5);
+            // Ink only along edges, on their darker side: how far a pixel lies below its blurred
+            // surroundings. Flat areas stay paper whatever their tone.
+            let dk = g("darkness");
+            let (gain, most) = (1.0 + dk * 0.4, (0.66 + dk * 0.05).min(1.0));
+            let tone: Vec<f32> = win.c.iter().map(photocopy_tone).collect();
+            let mut blurred = tone.clone();
+            blur1(&mut blurred, w, h, photocopy_sigma(g("detail")));
             for i in 0..win.c.len() {
-                let hp = l[i] - b[i];
-                let ink = smoothstep(0.0, 0.06, -hp * (1.0 + dk * 8.0)) + smoothstep(0.35, 0.05, l[i]) * dk * 1.5;
-                win.c[i] = mix(bg, fg, clamp01(ink));
+                // The small floor drops the blur's rounding noise.
+                let edge = (blurred[i] - tone[i] - 0.002).max(0.0);
+                win.c[i] = mix(bg, fg, (edge * gain).min(most));
             }
         }
         F::Plaster => {
@@ -1238,25 +1392,69 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     true
 }
 
+/// Per channel, the largest minus the smallest value of the window around each pixel that reaches
+/// `ceil(width / 2)` pixels left and up and `floor(width / 2)` right and down, cut off at the
+/// border. A straight step comes out as a line exactly `width` pixels wide.
+fn window_range(c: &[Px], w: usize, h: usize, width: usize) -> Vec<Px> {
+    let (before, after) = (width.div_ceil(2), width / 2);
+    let join =
+        |(lo, hi): (Px, Px), (l, m): (Px, Px)| ([lo[0].min(l[0]), lo[1].min(l[1]), lo[2].min(l[2])], [hi[0].max(m[0]), hi[1].max(m[1]), hi[2].max(m[2])]);
+    let none = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    let mut rows = vec![none; c.len()];
+    par_rows(&mut rows, w, 1, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let (a, z) = (x.saturating_sub(before), (x + after).min(w - 1));
+            *o = c[y * w + a..=y * w + z].iter().fold(none, |acc, &p| join(acc, (p, p)));
+        }
+    });
+    let mut out = vec![[0.0; 3]; c.len()];
+    par_rows(&mut out, w, 1, |y, row| {
+        let (a, z) = (y.saturating_sub(before), (y + after).min(h - 1));
+        for (x, o) in row.iter_mut().enumerate() {
+            let (lo, hi) = (a..=z).fold(none, |acc, yy| join(acc, rows[yy * w + x]));
+            *o = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        }
+    });
+    out
+}
+
+/// Grain's Contrast, `co` in 0..=1. It moves the largest channel of the noisy pixel and scales the
+/// other two with it, so the hue stays. 0.5 is neutral, 0 squeezes everything into a narrow band
+/// near middle gray, and 1 is a hard split at middle gray; the line steepens steadily in between.
+fn grain_contrast(p: Px, co: f32) -> Px {
+    let p = map(p, clamp01);
+    let m = p[0].max(p[1]).max(p[2]);
+    let target = if co <= 0.5 {
+        let flat = (118.0 + 20.0 * m) / 255.0;
+        flat + (m - flat) * (co * 2.0)
+    } else if co < 1.0 {
+        clamp01(0.5 + (m - 0.5) / (2.0 - co * 2.0))
+    } else if m < 0.5 {
+        0.0
+    } else {
+        1.0
+    };
+    // Black has no hue to keep.
+    if m <= 0.0 { grey(target) } else { map(p, |v| v / m * target) }
+}
+
 /// Stylize and Texture filters.
-fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
+fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
     match e.filter {
         F::GlowingEdges => {
-            blur3(&mut win.c, w, h, 0.3 + g("smoothness") * 0.25);
-            let mut e3 = vec![[0.0f32; 3]; win.c.len()];
-            for c in 0..3 {
-                let plane: Vec<f32> = win.c.iter().map(|p| p[c]).collect();
-                for (o, v) in e3.iter_mut().zip(grad_mag(&plane, w, h)) {
-                    o[c] = v;
-                }
+            bleed_into_hidden(&mut win.c, hidden, w, h, glowing_edges_spread(e));
+            // Smoothness 1 leaves the picture as it is, so edges are exactly Edge Width wide.
+            if g("smoothness") > 1.0 {
+                blur3(&mut win.c, w, h, 0.3 + g("smoothness") * 0.25);
             }
-            blur3(&mut e3, w, h, g("edgeWidth") * 0.4);
+            let e3 = window_range(&win.c, w, h, g("edgeWidth").round().max(1.0) as usize);
+            // Half the range is what a gradient reads on a sharp step: Edge Brightness keeps its strength.
             let k = 2.0 + g("edgeBrightness") * 1.2;
-            for (p, q) in win.c.iter_mut().zip(&e3) {
-                *p = map(*q, |v| clamp01(v * k));
+            for (i, (p, q)) in win.c.iter_mut().zip(&e3).enumerate() {
+                *p = if hidden.get(i) == Some(&true) { [0.0; 3] } else { map(*q, |v| clamp01(v * 0.5 * k)) };
             }
         }
         F::Craquelure => {
@@ -1284,9 +1482,17 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                 let hc = |c: u32| hash01(x, y, c, 211) - 0.5;
                 let p = win.c[i];
                 let q = match ty {
-                    "soft" => [p[0] + hc(0) * it * 0.4, p[1] + hc(1) * it * 0.4, p[2] + hc(2) * it * 0.4],
+                    "soft" => {
+                        // Bell-shaped noise (Box-Muller): most pixels stay close, a few move far.
+                        let bell = |c: u32| {
+                            let radius = (-2.0 * (1.0 - hash01(x, y, c, 218)).ln()).sqrt();
+                            radius * (2.0 * PI * hash01(x, y, c, 219)).cos()
+                        };
+                        let sd = it * 0.1875;
+                        [p[0] + bell(0) * sd, p[1] + bell(1) * sd, p[2] + bell(2) * sd]
+                    }
                     "sprinkles" => {
-                        if hash01(x, y, 3, 211) < it * 0.15 {
+                        if hash01(x, y, 3, 211) < it {
                             bg
                         } else {
                             p
@@ -1299,8 +1505,11 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                         [p[0] + (vnoise(fx, fy, 213) - 0.5) * it, p[1] + (vnoise(fx, fy, 214) - 0.5) * it, p[2] + (vnoise(fx, fy, 215) - 0.5) * it]
                     }
                     "stippled" => {
-                        let st = if lum(&p) > hash01(x, y, 5, 211) { bg } else { fg };
-                        mix(p, st, 0.3 + it * 0.7)
+                        // Two colours only. The share of background dots follows the middle of the
+                        // largest and smallest channel: a few even in black, all from 3/4 up.
+                        let mid = (p[0].max(p[1]).max(p[2]) + p[0].min(p[1]).min(p[2])) / 2.0;
+                        let share = 0.08 + 0.92 * clamp01((mid - 0.25) * 2.0);
+                        if hash01(x, y, 5, 211) < share { bg } else { fg }
                     }
                     "horizontal" => map(p, |v| v + (vnoise(x as f32 / 25.0, y as f32, 216) - 0.5) * it),
                     "vertical" => map(p, |v| v + (vnoise(x as f32, y as f32 / 25.0, 217) - 0.5) * it),
@@ -1311,9 +1520,9 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
                             p
                         }
                     }
-                    _ => [p[0] + hc(0) * it * 0.8, p[1] + hc(1) * it * 0.8, p[2] + hc(2) * it * 0.8],
+                    _ => [p[0] + hc(0) * it, p[1] + hc(1) * it, p[2] + hc(2) * it],
                 };
-                win.c[i] = map(q, |v| (v - 0.5) * (0.5 + co) + 0.5);
+                win.c[i] = grain_contrast(q, co);
             }
         }
         F::MosaicTiles => {
@@ -1363,10 +1572,13 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let (cx, cy) = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
             let half = (b.width().max(b.height()) as f32 / 2.0).max(1.0);
             let src = Win { r: win.r, w, h, c: win.c.clone() };
+            let src = Win { c: src.c.iter().map(|p| glass_colour(*p)).collect(), ..src };
+            // The line below takes a threshold around `bt / 2 + 0.1`.
+            let bt = 2.0 * (glass_border(bt) - 0.1);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let (d1, d2, p) = voronoi(fx, fy, cell, 241);
+                let (d1, d2, p) = glass_at(fx, fy, cell, b);
                 let border = smoothstep(bt * 0.5 + 0.6, bt * 0.5 - 0.4, (d2 - d1) * 0.5);
                 let dn = (((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt() / half).min(1.0);
                 let col = map(src.at(p.0 as i32, p.1 as i32), |v| v * (1.0 + li * 0.6 * (1.0 - dn)));
@@ -1383,6 +1595,10 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
     [v[0] / l, v[1] / l, v[2] / l]
 }
+
+#[cfg(test)]
+#[path = "filter_gallery_glowing_edges_width_tests.rs"]
+mod filter_gallery_glowing_edges_width_tests;
 
 #[cfg(test)]
 mod tests {

@@ -107,7 +107,16 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     let kept: Map<String, Value> = KEPT_TEXT.iter().filter_map(|key| result.fields.text(key).map(|v| ((*key).to_owned(), json!(v)))).collect();
     let size = font_size(&result.fields);
     match crate::filter_dialog::run_command(app, ctx, COMMAND, result) {
-        Ok(_) => {
+        Ok(reply) => {
+            if reply.get("captionWarnings").and_then(Value::as_array).is_some_and(|warnings| !warnings.is_empty()) {
+                crate::notices::post(
+                    app,
+                    "Some Contact Sheet captions did not fit",
+                    vec!["Use a smaller caption size or fewer rows.".into()],
+                    crate::notices::Tone::Neutral,
+                    None,
+                );
+            }
             if let Some(size) = size {
                 ctx.data_mut(|data| data.insert_temp(last_font_size_id(), size));
             }
