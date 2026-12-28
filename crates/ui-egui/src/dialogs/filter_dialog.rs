@@ -3677,7 +3677,7 @@ fn is_smart_edit(command: &str) -> bool {
     matches!(command, "layer.smartFilter.setParams" | "layer.smartFilter.blendingOptions")
 }
 
-/// Each stage constrains the proxy factor; an unscalable filter keeps full-resolution preview. `exact_cells` is
+/// Each rendered stage constrains the proxy factor. An unscalable filter keeps full-resolution preview. `exact_cells` is
 /// false where a full-size preview freezes the page (the web build): see [`planned_factor`].
 pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     if !is_smart_edit(command) {
@@ -3685,11 +3685,21 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
     }
     let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(photocraft_doc::LayerId(id))) else { return 1 };
     let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { return 1 };
+    if !sm.filters_enabled {
+        return k;
+    }
+    // Blending Options hides the filters above the edited one in the preview document (#26617).
+    let index = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    let mut stages = sm.smart_filters.as_slice();
+    if command == "layer.smartFilter.blendingOptions"
+        && let Some(i) = index
+    {
+        stages = stages.get(..=i).unwrap_or(stages);
+    }
     // The edited filter runs with the parameters the edit leaves it (merged into the stored ones, or replacing
     // them), not with its stored ones: its old settings no longer constrain the factor.
-    let edited = (command == "layer.smartFilter.setParams")
-        .then(|| params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()))
-        .flatten()
+    let edited = index
+        .filter(|_| command == "layer.smartFilter.setParams")
         .and_then(|index| sm.smart_filters.get(index).map(|f| (index, f)))
         .zip(params.get("params"))
         .map(|((index, f), new)| {
@@ -3708,7 +3718,7 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
     // returns the factor it was given (#27718). Each pass only lowers it, so this ends at 1 at the latest.
     let mut factor = k;
     loop {
-        let next = sm.smart_filters.iter().enumerate().fold(factor, |k, (i, f)| match &edited {
+        let next = stages.iter().enumerate().filter(|(_, f)| f.visible).fold(factor, |k, (i, f)| match &edited {
             Some((index, merged)) if *index == i => planned_factor(&f.command, merged, k, exact_cells),
             _ => planned_factor(&f.command, &f.params, k, exact_cells),
         });
