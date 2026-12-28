@@ -303,7 +303,7 @@ impl PathOptionsColor {
     }
 }
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
-choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
+choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Large);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawResolutionUnit { PixelsPerInch = "in", PixelsPerCentimeter = "cm" } default PixelsPerInch);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
@@ -1823,7 +1823,7 @@ impl Default for TypePrefs {
             show_font_names_in_english: false,
             use_esc_to_commit: true,
             text_engine: TextEngine::WorldReady,
-            font_preview: FontPreview::Medium,
+            font_preview: FontPreview::Large,
             fill_new_type_layers_with_placeholder: true,
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
@@ -1895,19 +1895,22 @@ pub struct RawDefaults {
     pub open_in_camera_raw: bool,
     /// The demosaic method raws are developed with; the open-time Camera Raw dialog starts from it.
     pub demosaic: RawDemosaic,
-    /// Keep a raw file's develop settings in a sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`),
-    /// as Camera Raw's "Save image settings in: Sidecar .xmp files"; the sidecar is read again
-    /// when the file is next opened. Off disables automatic writes.
+    /// Keep a raw file's develop settings in a sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`).
+    /// The older preference name remains readable and writable alongside `ignore_xmp_sidecars`.
     pub write_xmp_sidecars: bool,
-    /// Ignore adjacent XMP sidecars when opening raws. Kept separate from
-    /// `write_xmp_sidecars` so older clients can continue to use that preference: setting it
-    /// selects the historical sidecar/read-only behavior and clears this flag.
+    /// Ignore adjacent XMP sidecars when opening raws and leave them alone on Open or Done.
     pub ignore_xmp_sidecars: bool,
 }
 
 impl RawDefaults {
     /// What Resolution takes, as the reference application's field does.
     pub const RESOLUTION: std::ops::RangeInclusive<u32> = 1..=999;
+
+    /// Apply one sidecar policy through both the current and legacy preference keys.
+    pub(super) fn set_ignore_sidecars(&mut self, ignore: bool) {
+        self.ignore_xmp_sidecars = ignore;
+        self.write_xmp_sidecars = !ignore;
+    }
 
     /// Apply output sharpening if a medium is selected and the raw has no Detail sharpening.
     pub fn apply_output_sharpening(&self, settings: &mut photocraft_algo::camera_raw::CameraRaw) -> bool {

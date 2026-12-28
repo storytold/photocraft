@@ -3525,6 +3525,9 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
         // The same label as Edit › Fade (#13803).
         let text = if shown == "Fade…" {
             crate::menus::fade_label(app)
+        } else if command == "filter.lastFilter" {
+            // The name of the filter it repeats, as Filter › Last Filter reads (#30205).
+            crate::menus::last_filter_label(app)
         } else {
             match shown {
                 // Spelled out so `cargo xtask i18n-coverage` lists the new label.
@@ -3799,6 +3802,9 @@ mod path_selection_nothing_selected_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
+
+#[cfg(test)]
+mod last_filter_row_tests;
 
 #[cfg(test)]
 mod make_selection_labels_tests;

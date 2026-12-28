@@ -37,6 +37,8 @@ pub mod artboard_cmds;
 #[cfg(test)]
 mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
+#[cfg(test)]
+mod auto_color_enabled_tests;
 pub mod automate_cmds;
 pub mod background_cmds;
 pub mod before_image_cmds;
@@ -95,6 +97,8 @@ pub mod group_view_cmds;
 #[cfg(test)]
 mod grow_group_active_tests;
 #[cfg(test)]
+mod grow_transparent_tests;
+#[cfg(test)]
 mod history_brush_default_source_tests;
 #[cfg(test)]
 mod history_brush_future_source_tests;
@@ -146,6 +150,8 @@ pub mod layer_nav_cmds;
 mod layer_params;
 mod layer_references;
 pub mod lens_cmds;
+#[cfg(test)]
+mod lock_layers_toggle_tests;
 pub mod magnetic_cmds;
 #[cfg(test)]
 mod mask_view_backslash_from_gray_tests;
