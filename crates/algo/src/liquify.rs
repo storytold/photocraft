@@ -997,7 +997,7 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
                 let u = snap(f64::from(t.x0) + x as f64 + d[0]);
                 let v = snap(f64::from(t.y0) + y as f64 + d[1]);
                 let (ix, iy) = (u.floor() as i32, v.floor() as i32);
-                let (wx, wy) = (catmull_rom(u - f64::from(ix)), catmull_rom(v - f64::from(iy)));
+                let (wx, wy) = (catmull_rom(u - u.floor()), catmull_rom(v - v.floor()));
                 acc[..n].fill(0.0);
                 for (j, wyj) in wy.iter().enumerate() {
                     for (i, wxi) in wx.iter().enumerate() {
