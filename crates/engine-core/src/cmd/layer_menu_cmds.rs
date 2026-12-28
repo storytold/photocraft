@@ -1645,14 +1645,14 @@ pub mod blend_into_scene;
 mod color_decontaminate_mask_tests;
 
 #[cfg(test)]
-#[path = "matting_locks_tests.rs"]
-mod matting_locks_tests;
-#[cfg(test)]
 #[path = "layer_mask_from_transparency_history_tests.rs"]
 mod layer_mask_from_transparency_history_tests;
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_pixels_tests.rs"]
 mod layer_mask_from_transparency_pixels_tests;
+#[cfg(test)]
+#[path = "matting_locks_tests.rs"]
+mod matting_locks_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]

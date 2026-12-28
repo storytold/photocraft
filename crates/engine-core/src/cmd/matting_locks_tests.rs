@@ -1,11 +1,6 @@
 use super::*;
 
-const COMMANDS: [&str; 4] = [
-    "layer.matting.defringe",
-    "layer.matting.removeBlackMatte",
-    "layer.matting.removeWhiteMatte",
-    "layer.matting.colorDecontaminate",
-];
+const COMMANDS: [&str; 4] = ["layer.matting.defringe", "layer.matting.removeBlackMatte", "layer.matting.removeWhiteMatte", "layer.matting.colorDecontaminate"];
 
 fn photo() -> Session {
     let mut s = crate::session();
@@ -15,7 +10,8 @@ fn photo() -> Session {
         surface.fill_rect(Rect::new(0, 0, 8, 16), &[0.2, 0.3, 0.4, 1.0]);
         surface.fill_rect(Rect::new(8, 0, 16, 16), &[0.7, 0.4, 0.3, 0.5]);
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s
 }
@@ -56,7 +52,8 @@ fn inherited_locks_and_generated_pixels_remain_protected() {
                 let pixels = layer.surface().unwrap().clone();
                 layer.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("edge", vec![pixels])));
                 Ok(())
-            }).unwrap();
+            })
+            .unwrap();
             crate::generative_cmds::PAINT_REFUSAL
         } else {
             s.execute("layer.groupLayers", json!({})).unwrap();
