@@ -190,18 +190,45 @@ fn texture_shadow_band_on_the_column_covers_the_whole_edge() {
     assert!(c[19..25].iter().all(|p| p.0 > 0.04 && p.0 < 0.2 && p.1 == 0.0), "{:?}", &c[19..25]);
 }
 
+/// `b` with its texture linked with the layer (the default) or not. The tests set the anchor at
+/// the document origin, so both give the same pixels.
+fn with_link(mut b: Bevel, link: bool) -> Bevel {
+    if let Some(t) = &mut b.texture {
+        t.link = link;
+    }
+    b
+}
+
 #[test]
 fn texture_scale_two_highlight_profile_is_three_pixels() {
-    let r = row(&bevel(1.0, 2.0, false));
-    // Scale 200 reads the tile at pixel indices, so the light-to-dark edge spans three height
-    // steps: a highlight on x 206, 207 and 208 only, the middle one weaker than its neighbours
-    // (the steepest slope sits on the weak side of the shading curve), and nothing at x 205 or
-    // 209. A centre-sampled edge would give four pixels.
-    let lit: Vec<usize> = (0..r.len()).filter(|&i| r[i].0 > 0.0 && i > 4).collect();
-    assert_eq!(lit, vec![14, 15, 16], "{:?}", &r[12..19]);
-    assert!(r[14].0 > r[15].0 + 0.05 && (r[14].0 - r[16].0).abs() < 1e-3, "{:?}", &r[14..17]);
-    // The dark-to-light edge at x 192 is one shadow pixel, not two.
-    assert!(r[0].1 > 0.95 && r[1] == (0.0, 0.0), "{:?} {:?}", r[0], r[1]);
+    for link in [false, true] {
+        let r = row(&with_link(bevel(1.0, 2.0, false), link));
+        // Scale 200 reads the tile at pixel indices, so the light-to-dark edge spans three height
+        // steps: a highlight on x 206, 207 and 208 only, the middle one weaker than its neighbours
+        // (the steepest slope sits on the weak side of the shading curve), and nothing at x 205 or
+        // 209. A centre-sampled edge would give four pixels.
+        let lit: Vec<usize> = (0..r.len()).filter(|&i| r[i].0 > 0.0 && i > 4).collect();
+        assert_eq!(lit, vec![14, 15, 16], "link {link}: {:?}", &r[12..19]);
+        assert!(r[14].0 > r[15].0 + 0.05 && (r[14].0 - r[16].0).abs() < 1e-3, "link {link}: {:?}", &r[14..17]);
+        // The dark-to-light edge at x 192 is one shadow pixel, not two.
+        assert!(r[0].1 > 0.95 && r[1] == (0.0, 0.0), "link {link}: {:?} {:?}", r[0], r[1]);
+    }
+}
+
+#[test]
+fn a_linked_texture_samples_at_the_same_origin_as_an_unlinked_one_from_the_document_origin() {
+    use super::{bevel_geom, bevel_texture_placement};
+    let origin = |link: bool, scale: f32| {
+        let b = with_link(bevel(1.0, scale, false), link);
+        bevel_texture_placement(&b, &bevel_geom(&b), (0.0, 0.0), b.texture.as_ref().unwrap()).parts()
+    };
+    for scale in [1.0, 1.1, 2.0] {
+        assert_eq!(origin(true, scale), origin(false, scale), "scale {scale}");
+    }
+    // Moved anchor: a linked origin shifts by the anchor, with the same half-texel shift.
+    let b = with_link(bevel(1.0, 2.0, false), true);
+    let at = |a: f64| bevel_texture_placement(&b, &bevel_geom(&b), (a, a), b.texture.as_ref().unwrap()).parts().0;
+    assert_eq!(at(30.0), (29.5, 29.5));
 }
 
 /// Photoshop 27.11 rows of #14841 (R.G.B of the flattened document over orange): row y = 150,
@@ -241,17 +268,20 @@ fn the_four_configs_match_the_issue_rows_within_five_levels() {
     // The document is an orange (255, 128, 0) layer; Linear Dodge 50 % white adds half the
     // highlight amount, Multiply 50 % black halves the colour by the shadow amount.
     let flat = |h: f32, s: f32| [255.0, 128.0, 0.0].map(|c: f32| (c * (1.0 - 0.5 * s) + 255.0 * 0.5 * h).clamp(0.0, 255.0));
-    for (name, depth, scale, row_px, col_px) in rows {
-        let m = maps_of(&bevel(depth, scale, false));
-        let columns = (0..).map(|i| (200i64, 75 + i));
-        let cells = [(row_px, (192..216i64).map(|x| (x, 150i64)).collect::<Vec<_>>()), (col_px, columns.take(21).collect())];
-        for (text, points) in cells {
-            let want: Vec<Vec<f32>> = text.split(' ').map(|t| t.split('.').map(|n| n.parse().unwrap()).collect()).collect();
-            assert_eq!(want.len(), points.len(), "{name}");
-            for ((x, y), w) in points.iter().zip(&want) {
-                let got = flat(m[0].get(*x, *y), m[1].get(*x, *y));
-                for c in 0..3 {
-                    assert!((got[c] - w[c]).abs() <= 5.0, "{name} ({x}, {y}) channel {c}: {got:?} against {w:?}");
+    // Linked with the layer (the default) and not: from the document origin they tile alike.
+    for link in [false, true] {
+        for (name, depth, scale, row_px, col_px) in rows {
+            let m = maps_of(&with_link(bevel(depth, scale, false), link));
+            let columns = (0..).map(|i| (200i64, 75 + i));
+            let cells = [(row_px, (192..216i64).map(|x| (x, 150i64)).collect::<Vec<_>>()), (col_px, columns.take(21).collect())];
+            for (text, points) in cells {
+                let want: Vec<Vec<f32>> = text.split(' ').map(|t| t.split('.').map(|n| n.parse().unwrap()).collect()).collect();
+                assert_eq!(want.len(), points.len(), "{name}");
+                for ((x, y), w) in points.iter().zip(&want) {
+                    let got = flat(m[0].get(*x, *y), m[1].get(*x, *y));
+                    for c in 0..3 {
+                        assert!((got[c] - w[c]).abs() <= 5.0, "{name} link {link} ({x}, {y}) channel {c}: {got:?} against {w:?}");
+                    }
                 }
             }
         }

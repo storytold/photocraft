@@ -89,8 +89,10 @@ fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, pattern
     if let Some(c) = &b.contour {
         h = apply_lut(h, Some(bevel_contour_lut(c)));
     }
-    // Texture element: the pattern's luminance as extra height, scaled so a full-contrast step
-    // at 100 % depth slopes like the bevel at its depth.
+    // Texture element: the pattern's luminance as extra height. `bevel_texture_gain` gives the
+    // scale and the sign: a step at 100 % depth slopes like the bevel at its depth and raises the
+    // light areas, except on a measured Inner Smooth bevel, where the gain is -1 (light areas
+    // lowered, a step sloping `depth x width`).
     let mut textured = false;
     if let Some(t) = &b.texture
         && let Some(tile) = patterns.get(&t.id, &t.name)
@@ -156,11 +158,12 @@ pub fn bevel_texture_measured(b: &Bevel, g: &BevelGeom) -> bool {
 /// (texel `i` lands on document offset `i × scale`), as Pattern Overlay does
 /// ([`Placement::overlay`], #14961): an edge inside the tile then spans three height steps
 /// (0, ½, 1) instead of the four a centre-sampled one has (0, ¼, ¾, 1), which gives the 3 px
-/// highlight profile #14841 records for Scale 200. Only the origin moves, so the GPU builder
+/// highlight profile #14841 records for Scale 200. Linked and unlinked textures alike: the shift
+/// is the same, only the base of the origin differs. Only the origin moves, so the GPU builder
 /// reads it through [`Placement::parts`] unchanged. Other bevels keep the pixel-centre sampling.
 pub fn bevel_texture_placement(b: &Bevel, g: &BevelGeom, anchor: (f64, f64), t: &photocraft_doc::BevelTexture) -> Placement {
     let place = Placement::anchored(anchor, t.link, t.phase, t.scale, 0.0);
-    if bevel_texture_measured(b, g) && !t.link { place.at_texel_index() } else { place }
+    if bevel_texture_measured(b, g) { place.at_texel_index() } else { place }
 }
 
 /// Where a bevel texture tiles: the maps' rectangle, the document's patterns and the linked

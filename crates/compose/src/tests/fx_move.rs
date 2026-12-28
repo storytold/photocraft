@@ -297,6 +297,25 @@ fn an_anchored_texture_reuses_maps_only_when_its_anchor_moved_too() {
     assert!(same);
 }
 
+/// A linked texture on a measured bevel (Inner, Smooth) at a scale above 100 % tiles from the
+/// anchor less a half-texel shift: a move renders like a cold build, and reuses the maps where the
+/// shifted origin moves exactly (scale 200, shift 0.5).
+#[test]
+fn a_linked_texture_at_a_magnified_scale_follows_a_move_by_its_shifted_origin() {
+    let _g = held();
+    for scale in [1.1f32, 2.0] {
+        let tex = BevelTexture { scale, ..texture(true) };
+        let mut d = moving_doc(SampleType::U8, Rect::new(30, 30, 70, 60), vec![bevel(BevelTechnique::Smooth, Some(tex))]);
+        let i = d.layers.len() - 1;
+        d.layers[i].effects.reference = Some((30.0, 30.0));
+        let (_, builds, same) = warm_then_move(d, 10, 7);
+        assert!(same, "scale {scale}: the moved render equals a cold build");
+        if scale == 2.0 {
+            assert_eq!(builds, 0, "scale {scale}: an exactly shifted origin reuses the maps");
+        }
+    }
+}
+
 #[test]
 fn a_redefined_texture_pattern_is_not_reused_after_a_move() {
     let _g = held();
