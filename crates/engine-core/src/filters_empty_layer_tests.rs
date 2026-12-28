@@ -81,6 +81,8 @@ fn filters_that_need_pixels_stop_on_an_empty_layer() {
         // The layer the call names decides, and Last Filter follows the same rule.
         runs(&mut s, id, json!({"layer": painted.0}));
         refused(&mut s, id, "filter.lastFilter", json!({}));
+        // A filter can leave no pixels in the selection, and only pixels float (#27188): bring the square back.
+        s.execute("edit.undo", json!({})).unwrap();
         s.execute("layer.select", json!({"layer": painted.0})).unwrap();
         s.execute("select.rect", json!({"x": 8, "y": 8, "width": 6, "height": 6})).unwrap();
         s.execute("select.float", json!({"dx": 1})).unwrap();
