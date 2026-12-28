@@ -229,11 +229,19 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
         return;
     }
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
-    if dx != 0 || dy != 0 {
-        // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
-        let params = crate::move_ui::pattern_wrap(app, json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false}));
-        run(app, "layer.translate", params);
+    if dx == 0 && dy == 0 {
+        return;
     }
+    // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
+    let mut params = json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false});
+    // A smart object moved here is the reference's one "Free Transform" step (#31368). It is the same move as for any
+    // other layer (canvas, linked layers, locks, hidden layers); only the step's name differs. A move that wraps the
+    // pattern preview stays "Move".
+    if matches!(layer.content, LayerContent::Smart(_)) && !app.ui.view.pattern_preview {
+        params["stepName"] = json!("Free Transform");
+    }
+    let params = crate::move_ui::pattern_wrap(app, params);
+    run(app, "layer.translate", params);
 }
 
 /// The live line of layer `id` as it is now, read again after an edit of the same pass.
@@ -861,11 +869,12 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
     }
 }
 
-/// The Align and Distribute section: the framework's align bar. The align commands are app commands
-/// that `crate::align_bar` states and runs, so the section only shows the bar.
-fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
+/// The Align and Distribute section: the framework's align bar, then Align To (#10337). The align
+/// commands are app commands that `crate::align_bar` states and runs, with Align To.
+fn align_and_distribute(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
         crate::align_bar::bar(app, ui);
+        Field::new(tl!("Align To")).show(ui, |ui, _| crate::align_bar::align_to(app, ui));
     });
 }
 
@@ -893,7 +902,7 @@ pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
 
 /// Several layers selected with the Background active: Photoshop's Properties keeps Align and
 /// Distribute for the selection there, above the Document properties (#4608).
-pub fn selection_align(app: &PhotocraftApp, ui: &mut egui::Ui) {
+pub fn selection_align(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     align_and_distribute(app, ui);
 }
 
@@ -958,7 +967,16 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
     if actions.is_empty() {
         return;
     }
-    Section::new(tl!("Quick Actions")).show(ui, |ui, _| {
+    // The inspector's widget ids change with the layer. Smart objects share this choice for the session.
+    let key = egui::Id::unique("properties.smart_object.quick_actions.open");
+    let smart = matches!(content, LayerContent::Smart(_));
+    let mut open = true;
+    let mut section = Section::new(tl!("Quick Actions"));
+    if smart {
+        open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+        section = section.open(Bind::bound(&mut open));
+    }
+    section.show(ui, |ui, _| {
         let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
         Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
             for &(label, id) in &actions {
@@ -966,7 +984,14 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
             }
         });
     });
+    if smart {
+        ui.ctx().data_mut(|data| data.insert_temp(key, open));
+    }
 }
+
+#[cfg(test)]
+#[path = "quick_actions_collapsed_tests.rs"]
+mod quick_actions_collapsed_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1282,6 +1307,9 @@ mod path_components_properties_tests;
 #[cfg(test)]
 #[path = "properties_transform_live_tests.rs"]
 mod properties_transform_live_tests;
+#[cfg(test)]
+#[path = "smart_object_position_history_tests.rs"]
+mod smart_object_position_history_tests;
 
 #[cfg(test)]
 #[path = "properties_transform_units_menu_tests.rs"]

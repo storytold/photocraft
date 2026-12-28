@@ -6,11 +6,11 @@ use serde_json::{Value, json};
 use super::LiveStroke;
 use crate::Session;
 
-/// A 24x24 document of `mode` whose spot channel (one ink of a Multichannel document) is the target, at tone `level`.
+/// A 24x24 document of `mode` (made at 16 bits for 32, then converted) whose spot channel (one ink of a Multichannel document) is the target, at tone `level`.
 fn session(mode: &str, depth: u32, level: u8) -> Session {
     let mut s = crate::session();
     let made = if matches!(mode, "multichannel" | "indexed") { "rgb" } else { mode };
-    s.execute("file.new", json!({"width": 24, "height": 24, "mode": made, "depth": depth, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": 24, "height": 24, "mode": made, "depth": depth.min(16), "background": "white"})).unwrap();
     let target = match mode {
         "multichannel" => {
             s.execute("image.mode.multichannel", json!({})).unwrap();
@@ -23,6 +23,10 @@ fn session(mode: &str, depth: u32, level: u8) -> Session {
             s.execute("channel.newSpot", json!({"name": "Ink", "color": "#ff0000", "solidity": 50})).unwrap()["channel"].as_u64().unwrap()
         }
     };
+    if depth == 32 {
+        // New Spot Channel is not available in 32-bit documents (#32128), but a document can hold the channel.
+        s.execute("image.mode.bits32", json!({})).unwrap();
+    }
     s.execute("channel.target", json!({"channel": {"alpha": target}})).unwrap();
     let ink = 1.0 - f32::from(level) / 255.0;
     let st = s.active_mut().unwrap();

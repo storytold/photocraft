@@ -266,6 +266,7 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
+        crate::dialogs::convert_profile_smart_alert::keep_recorded(app, id, &values);
         if id == "file.automate.batch" {
             crate::menus::view_cmds::dialogs::batch_keep_refused(app, dialog, refused);
         } else if id == crate::filter_dialog::COLOR_HALFTONE {
@@ -785,6 +786,9 @@ impl ActionRunner for ShellRunner<'_> {
                         || (id == "file.scripts.browse" && app.script_resets_pencil_chain(reply, journal_start)))
                 {
                     app.last_pencil_auto_erase = None;
+                }
+                if let Ok(reply) = &r {
+                    app.target_added_filter_mask(id, reply);
                 }
                 // A Canvas Size step that runs without its dialog sets the colour the dialog opens on, as the same
                 // run from `PhotocraftApp::run` does (CodeRabbit on #16146).
