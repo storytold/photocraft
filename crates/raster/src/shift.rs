@@ -193,7 +193,7 @@ impl ShiftBuilder {
         // Workers that missed the memo at the same time each built a copy: all of them take
         // the one stored first, so the targets share it however many threads raced.
         // A temporary scratch read failure substitutes zeros. Never share that result with other windows.
-        let finished = match memo_key.filter(|_| crate::spill::read_error_generation() == generation) {
+        let finished = match memo_key.filter(|_| src.region_health(sr).is_ok() && crate::spill::read_error_generation() == generation) {
             Some(k) => built.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(k).or_insert(finished).clone(),
             None => finished,
         };
