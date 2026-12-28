@@ -153,8 +153,9 @@ pub(super) fn save_dialog(app: &mut PhotocraftApp, set: Option<String>) -> Resul
     let n = r["actions"].as_array().map_or(0, Vec::len) as u64;
     let skipped = r["skipped"].as_array().map_or(0, Vec::len);
     // A Duplicate Layer into an artboard has no place in the file, nor has a Bitmap conversion with a chosen
-    // Diffusion Dither grain or a Paste that keeps its position (#29661), and leaving one out changes what the
-    // action does: the file is not written, rather than written without the step (#27140).
+    // Diffusion Dither grain, a Paste that keeps its position (#29661) or a Save for Web export with an option the
+    // file can't hold (#28909), and leaving one out changes what the action does: the file is not written, rather
+    // than written without the step (#27140).
     // A skipped step names no set, so only the actions being saved are searched: another set may have an action of its
     // name.
     let refused = r["skipped"]
@@ -182,6 +183,8 @@ pub(super) fn save_dialog(app: &mut PhotocraftApp, set: Option<String>) -> Resul
                         Some(tl!(
                             "Action `{action}` was not saved: its step {step} pastes at the copied place, which an Actions file can't hold. Record the paste with the whole canvas in view."
                         ))
+                    } else if photocraft_engine::atn_cmds::save_for_web_unsupported(&step.command, &step.params) {
+                        Some(tl!("Action `{action}` was not saved: its step {step} is a Save for Web export that an Actions file can't hold"))
                     } else {
                         None
                     }

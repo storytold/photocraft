@@ -26,10 +26,17 @@ fn a_step_the_file_can_hold_plays_with_the_same_settings_after_a_reload() {
         let settings = |p: &Value| WebSettings::from_params(p, COMMAND).unwrap();
         assert_eq!(settings(&reloaded), settings(&params), "{params}");
     }
-    // Options the format does not use change nothing, so they do not stop the save.
+    // Options the format or the command does not use change nothing, so they do not stop the save.
     for params in [
         json!({"path": "/tmp/a.jpg", "format": "jpeg", "dither": "none", "palette": "adaptive", "lossy": 60}),
-        json!({"path": "/tmp/a.png", "format": "png8", "lossy": 60}),
+        json!({"path": "/tmp/a.png", "format": "png8", "lossy": 60, "metadata": "all"}),
+        json!({"path": "/tmp/a.gif", "format": "gif", "metadata": "none"}),
+        json!({"path": "/tmp/a.wbmp", "format": "wbmp", "dither": "noise", "metadata": "all"}),
+        // A percentage wins over a width or height, and neither counts unless positive.
+        json!({"path": "/tmp/a.png", "percent": 100, "width": 320, "height": 200}),
+        json!({"path": "/tmp/a.png", "width": 0}),
+        // No slices are written, so there is no page.
+        json!({"path": "/tmp/a.png", "html": true}),
     ] {
         export("Set", &[&action(params.clone())], &[], false).unwrap_or_else(|e| panic!("{params}: {e}"));
     }
@@ -44,7 +51,6 @@ fn a_step_with_an_option_the_file_cannot_hold_is_reported() {
         ("palette", json!("adaptive")),
         ("webSnap", json!(20)),
         ("colorTable", json!(["#000000", "#ffffff"])),
-        ("metadata", json!("all")),
         ("convertToSrgb", json!(false)),
         ("percent", json!(50)),
         ("width", json!(320)),
@@ -53,9 +59,21 @@ fn a_step_with_an_option_the_file_cannot_hold_is_reported() {
     ] {
         let mut params = json!({"path": "/tmp/a.gif", "format": "gif"});
         params[key] = value;
-        let action = action(params);
-        assert!(export("Set", &[&action], &[], false).is_err(), "{key}: the save is refused");
-        let (_, skipped) = export("Set", &[&action], &[], true).unwrap();
-        assert_eq!(skipped.iter().map(|s| (s.step, s.id.as_str())).collect::<Vec<_>>(), [(0, COMMAND)], "{key}: the step is listed");
+        assert_reported(params);
     }
+    // Only some formats write metadata, and a WBMP has its own dithers.
+    for params in [
+        json!({"path": "/tmp/a.jpg", "format": "jpeg", "metadata": "all"}),
+        json!({"path": "/tmp/a.png", "format": "png24", "metadata": "none"}),
+        json!({"path": "/tmp/a.wbmp", "format": "wbmp", "dither": "pattern"}),
+    ] {
+        assert_reported(params);
+    }
+}
+
+fn assert_reported(params: Value) {
+    let action = action(params.clone());
+    assert!(export("Set", &[&action], &[], false).is_err(), "{params}: the save is refused");
+    let (_, skipped) = export("Set", &[&action], &[], true).unwrap();
+    assert_eq!(skipped.iter().map(|s| (s.step, s.id.as_str())).collect::<Vec<_>>(), [(0, COMMAND)], "{params}: the step is listed");
 }

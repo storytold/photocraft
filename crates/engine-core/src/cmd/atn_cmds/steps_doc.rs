@@ -7,6 +7,7 @@ use super::fields::{Mapped, none, step, steps};
 use super::tables::{ALIGN, EXTENSION, INTENT, INTERPOLATION, MODES, PROFILES, PURGE, SAVE_FORMATS, lookup, lookup_back};
 use super::{D, Descriptor, Id, Map, ReferenceItem, STOP_MESSAGE, UnicodeString, Value, json};
 use crate::web_cmds::{WebFormat, WebSettings};
+use photocraft_algo::quantize::Dither;
 
 #[cfg(test)]
 #[path = "crop_angle_sign_tests.rs"]
@@ -216,22 +217,35 @@ pub(super) fn export_from(d: &Descriptor) -> Mapped {
 }
 
 /// Whether a Save for Web step with `p`, whose settings are `st`, sets something [`export_to`] has no key for and that
-/// changes the written files: the image size, slices, metadata, colour conversion and, in the formats that use them, the
+/// changes the written files: the image size, slices, colour conversion and, in the formats that use them, metadata, the
 /// colour table, dither and GIF Lossy (#28909, #28852).
 fn export_loses(p: &Value, st: &WebSettings) -> bool {
     let default = WebSettings::default();
     let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null() && v != "");
-    let resized = given("width") || given("height") || jnum(p, "percent").is_some_and(|v| v > 0.0 && v != 100.0);
-    let sliced = given("dir") || given("slices") || given("numbers") || jbool(p, "html") == Some(true);
+    // The size as the command picks it: a positive percentage wins, else a positive width or height.
+    let positive = |key: &str| jnum(p, key).filter(|v| *v > 0.0);
+    let resized = match positive("percent") {
+        Some(percent) => percent != 100.0,
+        None => positive("width").is_some() || positive("height").is_some(),
+    };
+    // Without `dir`, the command writes slices only with `path` and `slices`; `html` adds a page only to written slices.
+    let sliced = given("dir") || given("numbers") || (given("path") && given("slices"));
     let table = st.palette != default.palette || st.color_table.is_some() || st.web_snap != default.web_snap;
     let dither = st.dither != default.dither || st.dither_amount != default.dither_amount;
     resized
         || sliced
-        || st.metadata != default.metadata
+        || (!st.format.indexed() && st.format != WebFormat::Wbmp && st.metadata != default.metadata)
         || st.convert_to_srgb != default.convert_to_srgb
         || (st.format.indexed() && (table || dither))
-        || (st.format == WebFormat::Wbmp && st.dither != default.dither)
+        || (st.format == WebFormat::Wbmp && matches!(st.dither, Dither::None | Dither::Pattern))
         || (st.format == WebFormat::Gif && st.lossy != default.lossy)
+}
+
+/// Whether the step `id` with `p` is a Save for Web step that writes files and that an Actions file can't hold, so a
+/// file saved without it no longer does that export.
+pub fn save_for_web_unsupported(id: &str, p: &Value) -> bool {
+    let given = |key: &str| jstr(p, key).is_some_and(|v| !v.is_empty());
+    id == "file.export.saveForWebLegacy" && (given("path") || given("dir") || jstr(p, "folder").is_some()) && export_to(id, p).is_none()
 }
 
 /// `None` for a step the file can't hold in full, so that saving reports it instead of dropping some of its options.
