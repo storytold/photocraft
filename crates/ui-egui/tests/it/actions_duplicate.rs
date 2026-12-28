@@ -25,6 +25,7 @@ fn control(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: V
 
 #[test]
 fn duplicate_menu_selects_the_new_action_and_then_the_new_step() {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     let mut a = Action::new("Source", vec![ActionStep::new("select.all", json!({}))]);
     a.disabled.insert(0);
@@ -58,6 +59,7 @@ fn duplicate_menu_selects_the_new_action_and_then_the_new_step() {
 
 #[test]
 fn duplicate_cannot_shift_the_owner_of_a_suspended_recording() {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
     app.session.actions_mut().list.push(Action::new("Menu", vec![ActionStep::new(atn_cmds::MENU_ITEM, json!({"id": "image.imageSize"}))])).unwrap();

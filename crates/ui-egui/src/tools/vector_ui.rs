@@ -197,6 +197,9 @@ impl PenPath {
 mod tests;
 
 #[cfg(test)]
+mod paths_duplicate_tests;
+
+#[cfg(test)]
 mod paths_saved_layer_stroke_dialog_tests;
 
 #[cfg(test)]
