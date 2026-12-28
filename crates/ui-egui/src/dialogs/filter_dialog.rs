@@ -32,6 +32,7 @@ use crate::PhotocraftApp;
 
 pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
+pub(crate) mod emboss_angle;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
 pub(crate) mod warp_text_styles;
@@ -805,13 +806,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 options.extend(names.iter().enumerate().map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
                 return Param::new(p.key, p.label, ParamKind::choice(options, Some("-1".into()))).not_remembered();
             }
-            if uses_angle_dial(command, &p.key)
-                && let ParamKind::Range { min, max, default, .. } = p.kind
-            {
-                // Global Light's angle runs -360 to 360 in whole degrees; every other dial is one turn.
-                let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
-                p = Param::new(p.key, p.label, kind);
-            }
+            p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
             // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
             // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
@@ -1353,6 +1348,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
+    }
+    if filter_of(command) == emboss_angle::COMMAND {
+        emboss_angle::remember(ctx, command, &result.fields);
     }
     if command == MATCH_COLOR {
         super::match_color_amounts::remember(ctx, &result.fields);
@@ -2139,6 +2137,12 @@ fn open_as(
             .and_then(|saved| saved.number("opacity"))
     {
         fields.set("opacity", opacity);
+    }
+    // Emboss opens with the last confirmed Angle; Reset gives the default, as for its other rows.
+    if filter_of(command) == emboss_angle::COMMAND
+        && let Some(angle) = emboss_angle::remembered(app.ctx(), command)
+    {
+        fields.set("angle", angle);
     }
     // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
     if command == MATCH_COLOR {
@@ -2937,17 +2941,25 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 /// o'clock): a light or a blur direction, edited on a dial as in Photoshop's Motion Blur, Emboss
 /// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
 /// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
-const ANGLE_DIAL: &[&str] = &[
-    MOTION_BLUR,
-    "filter.stylize.emboss",
-    "filter.stylize.oilPaint",
-    "filter.render.lightingEffects",
-    "filter.render.relight",
-    "layer.layerStyle.globalLight",
-];
+/// Emboss draws its own dial and field ([`emboss_angle`]).
+const ANGLE_DIAL: &[&str] = &[MOTION_BLUR, "filter.stylize.oilPaint", "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight"];
 
 fn uses_angle_dial(command: &str, key: &str) -> bool {
     key == "angle" && ANGLE_DIAL.contains(&command)
+}
+
+/// `p` with its dial when it is a direction angle.
+fn angle_row(command: &str, p: Param) -> Param {
+    let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
+    if command == emboss_angle::COMMAND && p.key == "angle" {
+        return emboss_angle::param(p.label, min, max, default);
+    }
+    if !uses_angle_dial(command, &p.key) {
+        return p;
+    }
+    // Global Light's angle runs -360 to 360 in whole degrees; every other dial is one turn.
+    let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
+    Param::new(p.key, p.label, kind)
 }
 
 /// What OK on an edited smart filter runs (`smart_ui::confirm_command`).
@@ -3870,6 +3882,8 @@ mod custom_filter_remember_tests;
 #[cfg(test)]
 #[path = "define_brush_name_length_tests.rs"]
 mod define_brush_name_length_tests;
+#[cfg(test)]
+mod emboss_angle_range_tests;
 #[cfg(test)]
 #[path = "expand_selection_labels_tests.rs"]
 mod expand_selection_labels_tests;
