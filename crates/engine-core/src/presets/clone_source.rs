@@ -11,6 +11,7 @@
 //! A slot remembers the document its source was set in, so ⌥-clicking in one open document and
 //! painting in another clones across them, as in Photoshop.
 
+use crate::presets::PresetsExt;
 use photocraft_doc::{DocId, LayerId};
 use photocraft_geom::Rect;
 use photocraft_paint::retouch::Region;
@@ -24,7 +25,7 @@ use crate::{Result, Session};
 pub const SLOTS: usize = 5;
 
 /// A stroke from a slot whose source document was closed.
-pub(crate) const SOURCE_CLOSED: &str = "the clone source's document was closed: set a new source (Alt-click, or cloneSource.set)";
+pub const SOURCE_CLOSED: &str = "the clone source's document was closed: set a new source (Alt-click, or cloneSource.set)";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct CloneSource {
@@ -51,8 +52,8 @@ pub struct CloneSource {
     pub rotation: f64,
     pub flip_h: bool,
     pub flip_v: bool,
-    /// The panel's W/H link (Maintain aspect ratio): setting one of W and H scales the other
-    /// by the same factor.
+    /// The panel's W/H link (Maintain aspect ratio): setting one of W and H sets the other to
+    /// the same value (#27606).
     #[serde(default)]
     pub linked: bool,
 }
@@ -70,7 +71,7 @@ impl Default for CloneSource {
             rotation: 0.0,
             flip_h: false,
             flip_v: false,
-            linked: false,
+            linked: true,
         }
     }
 }
@@ -90,9 +91,11 @@ impl CloneSource {
     }
     /// The other document a stroke in document `painting` samples: `None` when the source was
     /// set in `painting` itself (or before slots remembered their document).
-    pub fn source_doc(&self, painting: Option<DocId>) -> Option<SourceDoc> {
+    /// `serial` gives the admission serial of an open document ([`Session::document_serial`]); a
+    /// document it does not know gets 0, which no open document has.
+    pub fn source_doc(&self, painting: Option<DocId>, serial: impl Fn(DocId) -> Option<u64>) -> Option<SourceDoc> {
         let id = self.document.filter(|d| Some(*d) != painting)?;
-        Some(SourceDoc { id, layer: self.layer.map(LayerId) })
+        Some(SourceDoc { id, serial: serial(id).unwrap_or(0), layer: self.layer.map(LayerId) })
     }
     /// The source document's ID while it is still open: `None` once it was closed, even when a
     /// document with the same ID was opened since.
@@ -139,11 +142,11 @@ impl CloneSources {
     pub fn active(&self) -> &CloneSource {
         &self.slots[self.active.min(SLOTS - 1)]
     }
-    /// Document `id` is closing: the slots set in it keep their point, but no longer read it or
-    /// a document opened later with the same ID ([`Session::close`]).
+    /// Document `id` is closing: the slots set in it are new, unused ones again (#27622), so a
+    /// document opened later with the same ID can't be their source either ([`Session::close`]).
     pub fn forget_doc(&mut self, id: DocId) {
         for slot in self.slots.iter_mut().filter(|s| s.document == Some(id)) {
-            slot.document_closed = true;
+            *slot = CloneSource::default();
         }
     }
     pub fn active_mut(&mut self) -> &mut CloneSource {
@@ -155,6 +158,9 @@ impl CloneSources {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceDoc {
     pub id: DocId,
+    /// The admission of `id` the mapping was made for ([`Session::document_serial`]): a document
+    /// that got the same ID after that one closed is not the source.
+    pub serial: u64,
     pub layer: Option<LayerId>,
 }
 
@@ -213,7 +219,7 @@ pub fn transform_matrix(scale: [f64; 2], rotation_deg: f64, flip_h: bool, flip_v
 
 /// Null optional coordinates are omitted. Geometry, sampling and commit metadata must agree
 /// on this decision so an empty optional field cannot switch the source document.
-pub(crate) fn uses_slot(p: &Value) -> bool {
+pub fn uses_slot(p: &Value) -> bool {
     ["source", "offset"].into_iter().all(|key| p.get(key).is_none_or(Value::is_null))
 }
 
@@ -232,7 +238,7 @@ pub fn remember_mapping(s: &mut Session, p: &Value, map: &Mapping) {
     if !uses_slot(p) {
         return;
     }
-    let slot = s.presets.clone.active_mut();
+    let slot = s.presets_mut().clone.active_mut();
     let anchor = [map.anchor.0, map.anchor.1];
     slot.last_anchor = Some(anchor);
     if p.get("aligned").and_then(Value::as_bool).unwrap_or(true) {
@@ -249,7 +255,7 @@ pub fn resolve(s: &Session, p: &Value, first: (f64, f64), cmd: &str) -> Result<(
     let offset = input_point(p, "offset", cmd)?;
     let anchor_param = input_point(p, "anchor", cmd)?.map(|a| (a[0], a[1]));
     let aligned = p.get("aligned").and_then(Value::as_bool).unwrap_or(true);
-    let slot = s.presets.clone.active().clone();
+    let slot = s.presets().clone.active().clone();
     let explicit_tf = ["scale", "rotation", "flipH", "flipV"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
     let m = if explicit_tf {
         let sc = p
@@ -277,7 +283,7 @@ pub fn resolve(s: &Session, p: &Value, first: (f64, f64), cmd: &str) -> Result<(
     if slot.document_closed {
         return Err(bad(cmd, SOURCE_CLOSED));
     }
-    let document = slot.source_doc(s.active().map(|d| d.doc.id));
+    let document = slot.source_doc(s.active().map(|d| d.doc.id), |id| s.document_serial(id));
     Ok((Mapping { source: src, anchor, m, document }, aligned.then_some([anchor.0, anchor.1])))
 }
 
@@ -361,7 +367,7 @@ pub fn resample(src: &Region, dst: Rect, map: &Mapping, alpha: Option<usize>) ->
 fn index(s: &Session, p: &Value, cmd: &str) -> Result<usize> {
     let i = match p.get("index") {
         Some(v) if !v.is_null() => v.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad(cmd, "index must be a source-slot number"))?,
-        _ => s.presets.clone.active,
+        _ => s.presets().clone.active,
     };
     if i < SLOTS { Ok(i) } else { Err(bad(cmd, format!("index {i} out of range (0..{SLOTS})"))) }
 }
@@ -393,14 +399,14 @@ fn valid_point(point: [f64; 2]) -> bool {
 
 /// Describe a slot with both its stable document identity and its current open-tab index.
 fn slot_json(s: &Session, i: usize) -> Value {
-    let slot = &s.presets.clone.slots[i.min(SLOTS - 1)];
+    let slot = &s.presets().clone.slots[i.min(SLOTS - 1)];
     let document = slot.open_document().and_then(|id| s.documents().iter().position(|st| st.doc.id == id));
     slot.to_json(i, document)
 }
 
 /// Report all slot geometry and stable identities with their current open-document indexes.
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
-    let c = &s.presets.clone;
+    let c = &s.presets().clone;
     Ok(
         json!({"active": c.active, "sources": (0..SLOTS).map(|i| slot_json(s, i)).collect::<Vec<_>>(), "overlay": serde_json::to_value(&c.overlay).unwrap_or(Value::Null)}),
     )
@@ -411,7 +417,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cloneSource.select";
     p.get("index").filter(|v| !v.is_null()).ok_or_else(|| bad(CMD, "missing `index`"))?;
     let i = index(s, p, CMD)?;
-    s.presets.clone.active = i;
+    s.presets_mut().clone.active = i;
     Ok(slot_json(s, i))
 }
 
@@ -437,7 +443,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (document, active_layer) = (doc.map(|st| st.doc.id), doc.and_then(|st| st.active_layer).map(|id| id.0));
     // Build the edited slot off to the side so a rejected coordinate or sum is atomic.
-    let mut slot = s.presets.clone.slots[i].clone();
+    let mut slot = s.presets().clone.slots[i].clone();
     if let Some([x, y]) = source {
         // A new sample point re-pairs with the next stroke.
         slot.source = Some([x, y]);
@@ -459,11 +465,11 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(a) = p.get("scale").and_then(Value::as_array) {
         slot.scale = [a.first().and_then(Value::as_f64).unwrap_or(100.0), a.get(1).and_then(Value::as_f64).unwrap_or(100.0)];
     }
+    let was_linked = slot.linked;
     if let Some(b) = p.get("linked").and_then(Value::as_bool) {
         slot.linked = b;
     }
     let num = |k: &str| p.get(k).and_then(Value::as_f64);
-    let before = slot.scale;
     let (w, h) = (num("width"), num("height"));
     if let Some(w) = w {
         slot.scale[0] = w;
@@ -471,19 +477,24 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(h) = h {
         slot.scale[1] = h;
     }
-    // Linked W/H keep their ratio: the field that was not given follows the one that was.
+    // Linked W and H are equal: a lone one sets the other, and turning the link on sets H to W (#27606). A call that
+    // gives both stores them as given.
     if slot.linked {
         match (w, h) {
-            (Some(w), None) if before[0].abs() > 1e-9 => slot.scale[1] = before[1] * w / before[0],
-            (None, Some(h)) if before[1].abs() > 1e-9 => slot.scale[0] = before[0] * h / before[1],
+            (Some(w), None) => slot.scale[1] = w,
+            (None, Some(h)) => slot.scale[0] = h,
+            (None, None) if !was_linked && p.get("scale").is_none_or(Value::is_null) => slot.scale[1] = slot.scale[0],
             _ => {}
         }
     }
-    if slot.scale.iter().any(|v| !(1.0..=1000.0).contains(&v.abs())) {
-        slot.scale = slot.scale.map(|v| v.clamp(1.0, 1000.0));
+    // W and H run from 1 to 400 %; a negative one is no mirror, `flipH` and `flipV` are (#27601). A slot from before keeps
+    // its larger scale until W or H is edited.
+    if w.is_some() || h.is_some() || p.get("scale").is_some_and(Value::is_array) {
+        slot.scale = slot.scale.map(|v| v.clamp(1.0, 400.0));
     }
     if let Some(r) = num("rotation") {
-        slot.rotation = (r + 180.0).rem_euclid(360.0) - 180.0;
+        // It stops at a full turn, and keeps angles finer than the panel's one decimal (#27603).
+        slot.rotation = r.clamp(-360.0, 360.0);
     }
     if let Some(b) = p.get("flipH").and_then(Value::as_bool) {
         slot.flip_h = b;
@@ -497,9 +508,9 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if [slot.source, slot.anchor, slot.last_anchor].into_iter().flatten().any(|p| !valid_point(p)) {
         return Err(bad(CMD, "the edited clone coordinates exceed their range"));
     }
-    s.presets.clone.slots[i] = slot;
+    s.presets_mut().clone.slots[i] = slot;
     if p.get("select").and_then(Value::as_bool).unwrap_or(true) {
-        s.presets.clone.active = i;
+        s.presets_mut().clone.active = i;
     }
     Ok(slot_json(s, i))
 }
@@ -507,14 +518,14 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
 /// Reset scale/rotation/flips while retaining source identity and established pairings.
 fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     let i = index(s, p, "cloneSource.resetTransform")?;
-    let slot = &mut s.presets.clone.slots[i];
+    let slot = &mut s.presets_mut().clone.slots[i];
     (slot.scale, slot.rotation, slot.flip_h, slot.flip_v) = ([100.0, 100.0], 0.0, false, false);
     Ok(slot_json(s, i))
 }
 
 /// Update transient overlay appearance without editing image pixels or source geometry.
 fn overlay(s: &mut Session, p: &Value) -> Result<Value> {
-    let o = &mut s.presets.clone.overlay;
+    let o = &mut s.presets_mut().clone.overlay;
     let flag = |k: &str| p.get(k).and_then(Value::as_bool);
     if let Some(b) = flag("show") {
         o.show = b;
@@ -567,7 +578,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Clone Source",
             menu: &[],
             shortcut: None,
-            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":%?,"height":%?|"scale":[w%,h%]?,"linked":bool? (W/H link: a lone width or height scales the other by the same factor),"rotation":deg?,"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
+            params: r##"{"index":0..4?=active,"source":[x,y]? (⌥-click; re-pairs with the next stroke),"offset":[dx,dy]? (source minus destination in document pixels),"anchor":[x,y]? (with offset: the preview/destination reference being edited; otherwise the last used reference),"width":1..400 %?,"height":1..400 %? or "scale":[w%,h%]? (1..400 each; a value outside goes to the nearest end),"linked":bool? (W/H link, on by default: a lone width or height sets the other to the same value, and turning it on sets the height to the width),"rotation":-360..360 deg? (a value outside goes to the nearest end),"flipH":bool?,"flipV":bool?,"layer":id?,"document":open document index?=active (with source),"clear":bool?,"select":bool=true}"##,
             enabled: always,
             run: set,
             journal: true,
@@ -613,15 +624,15 @@ mod tests {
     }
 
     #[test]
-    fn linked_width_and_height_keep_their_ratio() {
+    fn linked_width_and_height_are_equal() {
         let mut s = crate::session();
-        s.execute("cloneSource.set", json!({"width": 50, "height": 200})).unwrap();
+        s.execute("cloneSource.set", json!({"linked": false, "width": 50, "height": 200})).unwrap();
         s.execute("cloneSource.set", json!({"width": 100})).unwrap();
-        assert_eq!(s.presets.clone.active().scale, [100.0, 200.0], "unlinked: H stays");
+        assert_eq!(s.presets().clone.active().scale, [100.0, 200.0], "unlinked: H stays");
         let r = s.execute("cloneSource.set", json!({"linked": true, "width": 150})).unwrap();
-        assert_eq!((r["width"].as_f64(), r["height"].as_f64(), r["linked"].as_bool()), (Some(150.0), Some(300.0), Some(true)));
+        assert_eq!((r["width"].as_f64(), r["height"].as_f64(), r["linked"].as_bool()), (Some(150.0), Some(150.0), Some(true)));
         s.execute("cloneSource.set", json!({"height": 60})).unwrap();
-        assert_eq!(s.presets.clone.active().scale, [30.0, 60.0], "linked: W follows H");
+        assert_eq!(s.presets().clone.active().scale, [60.0, 60.0], "linked: W follows H");
     }
 
     #[test]

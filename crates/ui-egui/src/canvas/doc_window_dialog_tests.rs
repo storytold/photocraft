@@ -43,10 +43,11 @@ fn window_rect() -> Rect {
 /// own view is 1:1 around the document's centre.
 fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, (Box<PhotocraftApp>, bool)> {
     let document = app.session.documents()[0].doc.id;
-    let id = app.ui.document_windows.new_window_for(&document, window_rect());
+    let key = app.ui.extra_views.mint(document);
+    app.ui.document_windows.new_window_for(&key, window_rect());
     let size = app.session.active().unwrap().doc.size;
     let view = View { zoom: 1.0, center: [size.width as f32 / 2.0, size.height as f32 / 2.0], pending: Vec::new(), ..app.ui.views[0].clone() };
-    app.ui.window_views.insert(id, view);
+    app.ui.extra_views.insert(key, view);
     let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(
         |ui, (app, ready): &mut (Box<PhotocraftApp>, bool)| {
             if *ready {
@@ -96,4 +97,26 @@ fn a_document_window_canvas_takes_no_tool_drag_under_a_dialog() {
     assert!(app.dialog_open(), "the dialog is still open");
     assert_eq!(history(app), before, "no History step under the dialog");
     assert_eq!(app.session.active().unwrap().revision, revision, "the document untouched");
+}
+
+/// A document window's input hook runs as the window is shown, inside the main window's pass, so the edit state it reads
+/// is what the pass left before that: an edit the pass ended (or one it started) shows in the first input of the window,
+/// whatever an earlier pass noted (#28596).
+#[test]
+fn a_document_window_reads_the_edit_state_of_the_pass_that_shows_it() {
+    let mut app = app_with_a_layer();
+    let ctx = app.ctx().clone();
+    app.run("type.create", json!({"text": "ONE", "x": 20, "y": 40, "size": 24, "color": "#000000"})).unwrap();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    assert!(app.ui.text_edit.is_some());
+    let mut h = harness(app);
+    // An earlier pass left the edit unnoted: the window's pass notes it before its input.
+    crate::type_tool::record_text_edit_open(&ctx, false);
+    h.run_steps(1);
+    assert!(crate::type_tool::text_edit_open(&ctx), "the edit open in this pass");
+    // The edit ended outside the window's pass, as the logic tick or the main canvas can end it.
+    crate::type_tool::cancel(&mut h.state_mut().0);
+    assert!(h.state().0.ui.text_edit.is_none());
+    h.run_steps(1);
+    assert!(!crate::type_tool::text_edit_open(&ctx), "no edit open in this pass");
 }

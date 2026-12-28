@@ -1,14 +1,18 @@
 //! The rest of Photoshop's Edit menu: Fade, Purge, Content-Aware Fill and Scale, Define Brush
 //! Preset / Custom Shape, Find and Replace Text, the Preset Manager and preset export/import.
-//! Auto-Align and Auto-Blend Layers live in [`crate::align_cmds`].
+//! Auto-Align and Auto-Blend Layers live in the vector crate's `align_cmds`.
 //!
 //! Check Spelling is not implemented: it needs a word list per language, and no permissively
 //! licensed dictionary small enough to bundle (or a pure-Rust checker with one) was available.
 
+use crate::preset_store::PresetStoreExt;
+use crate::presets::PresetsExt;
+use crate::presets::presets_changed;
 use photocraft_color::{BlendMode, PixelFormat};
 use photocraft_doc::vector::Path;
-use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
+use photocraft_paint::BrushPreset;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,64 +23,16 @@ use crate::{EngineError, Result, Session};
 
 // ------------------------------------------------------------------ state
 
-/// What Edit › Fade would fade: the result of the last filter, adjustment or paint command.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FadeSource {
-    pub doc: DocId,
-    /// Document revision right after the command, or after a later step that only showed or hid
-    /// other layers (#13805); any other change disables Fade.
-    pub revision: u64,
-    /// History id of the state before the command, which Fade blends back towards. Steps that only
-    /// showed or hid other layers can sit between that state and the current one.
-    pub before: Option<u64>,
-    pub target: FadeTarget,
-    pub label: String,
-}
+pub use crate::state::{CustomShape, EditState, FadeSource, FadeTarget, FindCursor};
 
-/// What the faded command changed, and so what Fade blends back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FadeTarget {
-    /// A layer's pixels.
-    Pixels(LayerId),
-    /// A layer's layer mask.
-    Mask(LayerId),
-    /// An alpha or spot channel (index into [`Document::channels`]).
-    Channel(usize),
-    /// The Quick Mask.
-    QuickMask,
-}
-
-/// A custom shape (Edit › Define Custom Shape), usable by the Custom Shape tool.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CustomShape {
-    pub name: String,
-    pub path: Path,
-}
-
-/// Remembered Find and Replace Text match (or collapsed cursor after a replacement) and the
-/// search query it belongs to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FindCursor {
-    pub layer: LayerId,
-    pub start: usize,
-    pub end: usize,
-    pub find: String,
-    pub case_sensitive: bool,
-    pub whole_word: bool,
-    pub forward: bool,
-    pub all_layers: bool,
-}
-
-/// Edit-menu state kept by the session.
-#[derive(Clone, Debug, Default)]
-pub struct EditState {
-    pub fade: Option<FadeSource>,
-    /// Custom shape library (the vector tools read it).
-    pub custom_shapes: Vec<CustomShape>,
-    /// Find and Replace Text position and the query it belongs to.
-    pub find_cursor: Option<FindCursor>,
-    /// First layer visited in the current Find Next round (so wrapping stops before it).
-    pub find_start: Option<LayerId>,
+/// Edit › Fade's menu label, as the reference application shows it (#13803): `Fade <history name
+/// of the step it fades>…` (`Fade Invert…`, `Fade Gaussian Blur…`) while Fade can run, plain
+/// `Fade…` when it can't.
+pub fn fade_menu_label(s: &Session) -> String {
+    match s.edit_state.fade.as_ref().filter(|_| can_fade(s).is_ok()) {
+        Some(f) => format!("Fade {}…", f.label),
+        None => "Fade…".into(),
+    }
 }
 
 /// Commands whose result Edit › Fade can blend back against the previous state.
@@ -94,9 +50,12 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
         return;
     }
     let Some(st) = s.active() else { return };
-    let label = st.history.undo_label().unwrap_or(id).to_string();
+    // With History States = 1 no past row is left (`undo_label` is `None`): the current state's label
+    // names the step, and its own record still holds the document before it.
+    let label = st.history.undo_label().unwrap_or(st.history.current_label()).to_string();
     let before = st.history.past_len().checked_sub(1).and_then(|i| st.history.row_id(i));
-    let prev = st.history.state(st.history.past_len().wrapping_sub(1));
+    let before_doc = if st.history.past_len() == 0 { st.history.recorded_before() } else { None };
+    let prev = before_doc.clone().or_else(|| st.history.state(st.history.past_len().wrapping_sub(1)));
     let prev = prev.as_deref();
     let surf_eq = |a: Option<&Surface>, b: Option<&Surface>| match (a, b) {
         (Some(a), Some(b)) => a.format() == b.format() && a.default_pixel() == b.default_pixel() && crate_fingerprint(a) == crate_fingerprint(b),
@@ -122,7 +81,8 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     }
     let channel = channel.filter(|target| prev.is_none_or(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
     if let Some(target) = channel {
-        s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, target, label });
+        s.edit_state.fade =
+            Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
         return;
     }
     let Some(layer) = st.active_layer else { return };
@@ -135,7 +95,7 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
                 && !surf_eq(now.and_then(|l| l.mask.as_ref().map(|m| &m.surface)), was.and_then(|l| l.mask.as_ref().map(|m| &m.surface)))
         });
     let target = if mask { FadeTarget::Mask(layer) } else { FadeTarget::Pixels(layer) };
-    s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, target, label });
+    s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
 }
 
 /// Hiding or showing another layer right after a fadeable step keeps Fade available, as in
@@ -160,10 +120,18 @@ fn keep_after_visibility(s: &mut Session, id: &str, params: &Value) {
     if fade::before_state(st, f).is_none_or(|before| visible(&before) != visible(&st.doc)) {
         return;
     }
-    let revision = st.revision;
+    let (revision, state) = (st.revision, current_state(st));
     if let Some(f) = s.edit_state.fade.as_mut() {
         f.revision = revision;
+        // The state a Fade is made from is now the hide's row: undoing a Fade made after it returns
+        // there, and Fade is available again at that row (#13804).
+        f.op_state = state;
     }
+}
+
+/// History id of the document's current state.
+fn current_state(st: &crate::DocState) -> Option<u64> {
+    st.history.row_id(st.history.past_len())
 }
 
 /// Tile identity of a surface (pointer equality of its COW tiles).
@@ -201,16 +169,33 @@ fn pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
     pixel_layer_id(s, id)
 }
 
+/// [`pixel_layer`] that is also not hidden by its own eye (#29665): Content-Aware Scale's precondition for a call
+/// with no named layer, which the menu and the plan behind the command and its preview share. A layer its group
+/// hides was not measured.
+pub(crate) fn visible_pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
+    let id = pixel_layer(s)?;
+    let hidden = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| !l.visible);
+    if hidden { Err("the active layer is hidden".into()) } else { Ok(id) }
+}
+
 /// `id` if it is an unlocked pixel layer of the active document.
-fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
+pub(crate) fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
+    let d = s.active().ok_or("no document open")?;
+    let l = d.doc.layer(id).ok_or("no active layer")?;
+    any_pixel_layer_id(s, id)?;
+    let locks = d.doc.effective_locks(id);
+    if locks.all || locks.pixels {
+        return Err(format!("the layer \"{}\" is locked", l.name));
+    }
+    Ok(id)
+}
+
+/// `id` if it is a pixel layer of the active document, locked or not.
+fn any_pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
     let d = s.active().ok_or("no document open")?;
     let l = d.doc.layer(id).ok_or("no active layer")?;
     if !matches!(l.content, LayerContent::Raster(_)) {
         return Err(format!("active layer is {} {} layer, not a pixel layer", l.content.article(), l.content.kind_name()));
-    }
-    let locks = d.doc.effective_locks(id);
-    if locks.all || locks.pixels {
-        return Err(format!("the layer \"{}\" is locked", l.name));
     }
     Ok(id)
 }
@@ -242,6 +227,32 @@ fn surface_of_mut(doc: &mut Document, target: FadeTarget) -> Option<&mut Surface
     }
 }
 
+/// Which preset of the library each brush preset of a file replaces; `None` adds it. Presets may share a name, so each
+/// replaces at most one namesake: first its own copy in the same group, then any other, but a default brush only by
+/// a copy from that brush's group (the default changed in place) or by another default.
+fn replaced_brushes(library: &[BrushPreset], file: &[BrushPreset]) -> Vec<Option<usize>> {
+    let passes: [fn(&BrushPreset, &BrushPreset) -> bool; 3] =
+        [|old, new| old.group == new.group && old.builtin == new.builtin, |old, new| old.group == new.group, |old, new| !old.builtin || new.builtin];
+    let mut taken = vec![false; library.len()];
+    let mut replaces = vec![None; file.len()];
+    // Each name's slots in the library, in order, indexed once: a file of many distinct names
+    // must not rescan the whole library for each (quadratic, on the command thread).
+    let mut by_name: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (i, old) in library.iter().enumerate() {
+        by_name.entry(old.name.as_str()).or_default().push(i);
+    }
+    for fits in passes {
+        for (new, slot) in file.iter().zip(&mut replaces).filter(|(_, slot)| slot.is_none()) {
+            let free = by_name.get(new.name.as_str()).and_then(|slots| slots.iter().copied().find(|&i| !taken[i] && fits(&library[i], new)));
+            if let Some(i) = free {
+                taken[i] = true;
+                *slot = Some(i);
+            }
+        }
+    }
+    replaces
+}
+
 fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.presets.exportImportPresets";
     let kinds: Vec<String> = p
@@ -269,7 +280,13 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 custom_shapes: if want("customShapes") { s.edit_state.custom_shapes.clone() } else { Vec::new() },
                 tool_presets: if want("tools") {
                     let builtins = crate::presets::tools::builtin();
-                    s.presets.tool_presets.iter().filter(|preset| bool_or(p, "includeBuiltins", false) || !builtins.contains(preset)).cloned().collect()
+                    let all = &s.presets().tool_presets;
+                    // Import tells the presets of one name and tool apart by their order (#28405), so an unchanged
+                    // built-in goes into the file when another preset has its name and tool.
+                    let shared = |preset: &crate::presets::tools::ToolPreset| {
+                        all.iter().filter(|other| other.name == preset.name && other.tool.eq_ignore_ascii_case(&preset.tool)).count() > 1
+                    };
+                    all.iter().filter(|preset| bool_or(p, "includeBuiltins", false) || !builtins.contains(preset) || shared(preset)).cloned().collect()
                 } else {
                     Vec::new()
                 },
@@ -287,46 +304,84 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, format!("not a preset file (format `{}`)", file.format)));
             }
             // Validate the whole tool import before changing any preset library.
-            let mut tools = s.presets.tool_presets.clone();
+            let mut tools = s.presets().tool_presets.clone();
             let nt = if want("tools") { file.tool_presets.len() } else { 0 };
             if nt > crate::presets::tools::MAX_PRESETS {
                 return Err(bad(cmd, "too many tool presets"));
             }
             if want("tools") {
+                // Presets may share a name (#28405): the nth incoming row of a name and tool replaces the nth one
+                // there, and the rest are added.
+                let mut replaced = vec![false; tools.len()];
+                let mut added: Vec<crate::presets::tools::ToolPreset> = Vec::new();
                 for mut preset in file.tool_presets {
-                    preset.name = crate::presets::tools::checked_name(&preset.name, cmd)?;
+                    // A preset an older build saved under a numbered name has its real name back before its slot is chosen.
+                    crate::presets::tools::take_real_name(&mut preset);
+                    // Exact empty names are valid for tool presets (#19126); keep whitespace-only
+                    // and otherwise malformed imported names on the ordinary validation path.
+                    if !preset.name.is_empty() {
+                        preset.name = crate::presets::tools::checked_name(&preset.name, cmd)?;
+                    }
                     if preset.tool.trim().is_empty() || !preset.options.is_object() {
                         return Err(bad(cmd, "tool presets require a non-empty tool and an options object"));
                     }
-                    if let Some(old) = tools.iter_mut().find(|old| old.name == preset.name && old.tool.eq_ignore_ascii_case(&preset.tool)) {
+                    let slot = tools
+                        .iter_mut()
+                        .zip(&mut replaced)
+                        .find(|(old, replaced)| !**replaced && old.name == preset.name && old.tool.eq_ignore_ascii_case(&preset.tool));
+                    if let Some((old, replaced)) = slot {
                         *old = preset;
-                    } else if tools.iter().any(|old| old.name == preset.name) {
-                        return Err(bad(cmd, "a preset of that name belongs to another tool; rename it before importing"));
-                    } else if tools.len() < crate::presets::tools::MAX_PRESETS {
-                        tools.push(preset);
+                        *replaced = true;
+                    } else if preset.name.is_empty() && tools.iter().chain(&added).any(|old| old.name.is_empty()) {
+                        // The saved list keeps one empty name only (`presets::tools::load`).
+                        return Err(bad(cmd, "only one tool preset can have an empty name; rename it before importing"));
+                    } else if tools.len() + added.len() < crate::presets::tools::MAX_PRESETS {
+                        added.push(preset);
                     } else {
                         return Err(bad(cmd, "too many tool presets"));
                     }
                 }
+                for preset in added {
+                    crate::presets::tools::insert(&mut tools, preset, s.presets().tool_presets_sorted);
+                }
             }
             let (mut nb, mut ns) = (0, 0);
+            // Merge by name through an index built once: a file of many distinct names must not
+            // rescan the growing library for each (quadratic, on the command thread).
             if want("brushes") {
-                for mut b in file.brushes {
+                let previous_entry = s.tools.remembered_preset_entry();
+                let replaces = replaced_brushes(&s.tools.presets, &file.brushes);
+                for (mut b, replaces) in file.brushes.into_iter().zip(replaces) {
                     // Nested folders as the commands bound them (a hand-edited file can't build an
                     // absurd tree).
                     b.folder.retain(|f| !f.trim().is_empty());
                     b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
-                    match std::sync::Arc::make_mut(&mut *s.tools.presets).iter_mut().find(|x| x.name == b.name) {
+                    // Borrowed mutably (copying a shared list) only once the file has a brush.
+                    let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
+                    match replaces.and_then(|i| lib.get_mut(i)) {
                         Some(x) => *x = b,
-                        None => std::sync::Arc::make_mut(&mut *s.tools.presets).push(b),
+                        None => lib.push(b),
                     }
                     nb += 1;
                 }
                 s.brush_presets_changed();
+                // The current preset may be another group's now: save the brush's reference to it again.
+                if s.tools.remembered_preset_entry() != previous_entry {
+                    s.tools.brush_changed();
+                }
             }
             if want("customShapes") {
+                // Shapes may share a name, so each imported shape replaces a same-named shape of the
+                // library as it was before the import, each of those at most once: the nth "TriS" of
+                // the file replaces the nth "TriS" there, and the rest are added.
+                // Each name's slots in that library, in order, indexed once.
+                let mut by_name: std::collections::HashMap<String, std::collections::VecDeque<usize>> = std::collections::HashMap::new();
+                for (i, x) in s.edit_state.custom_shapes.iter().enumerate() {
+                    by_name.entry(x.name.clone()).or_default().push_back(i);
+                }
                 for c in file.custom_shapes {
-                    match s.edit_state.custom_shapes.iter_mut().find(|x| x.name == c.name) {
+                    let slot = by_name.get_mut(&c.name).and_then(std::collections::VecDeque::pop_front);
+                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i)) {
                         Some(x) => *x = c,
                         None => s.edit_state.custom_shapes.push(c),
                     }
@@ -334,8 +389,8 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             if want("tools") {
-                s.presets.tool_presets = tools;
-                s.presets_changed();
+                s.presets_mut().tool_presets = tools;
+                presets_changed(s);
             }
             Ok(json!({"brushes": nb, "customShapes": ns, "tools": nt}))
         }
@@ -358,17 +413,26 @@ mod find_replace;
 mod presets;
 mod purge;
 
+pub use presets::brush_default_name;
+
 pub(crate) use content_aware::channel_mask;
-pub use content_aware::{CafPlan, FillEdit, MAX_CAF_EDITS, MAX_CAF_POINTS, SelOp, content_aware_plan, content_aware_plan_with};
-use content_aware::{can_caf, content_aware_fill, delete_and_fill};
+pub(crate) use content_aware::content_aware_fill_refusal;
+pub use content_aware::{
+    CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT, CafPlan, FillEdit, MAX_CAF_EDITS, MAX_CAF_POINTS, SelOp, content_aware_plan, content_aware_plan_with,
+};
+use content_aware::{can_caf, can_caf_workspace, content_aware_fill, delete_and_fill};
 pub use content_aware_scale::ContentAwareScalePreview;
 use content_aware_scale::content_aware_scale;
 pub use fade::{FadePreview, fade_preview, fade_surface};
 use fade::{can_fade, fade};
-pub use find_replace::find_matches;
-use find_replace::{find_replace, has_type_layer};
+pub use find_replace::{
+    BlockedTextLayer, FIELD_MAX_CHARS as FIND_REPLACE_MAX_CHARS, FindReplaceWarning, find_matches, find_matches_with, find_replace_warning,
+};
+use find_replace::{can_find_replace, find_replace};
 pub(crate) use presets::current_path;
-pub use presets::{PRESET_FORMAT, PresetFile};
+pub use presets::{
+    EMPTY_PATH, MAX_SHAPE_NAME, PRESET_FORMAT, PresetFile, SHAPE_NAME_REQUIRED, ShapeRefusal, custom_shape_name, custom_shape_path, define_custom_shape_refusal,
+};
 use presets::{can_define_shape, define_brush_preset, define_custom_shape, preset_manager};
 use purge::{can_purge_all, can_purge_clipboard, can_purge_histories, can_purge_undo, purge};
 
@@ -379,7 +443,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fade…",
             ["Edit"],
             Some("Cmd+Shift+F"),
-            r##"{"opacity":0..100=100,"mode":"normal|dissolve|darken|multiply|colorBurn|linearBurn|darkerColor|lighten|screen|colorDodge|linearDodge|lighterColor|overlay|softLight|hardLight|vividLight|linearLight|pinLight|hardMix|difference|exclusion|subtract|divide|hue|saturation|color|luminosity"}"##,
+            r##"{"opacity":0..100 (whole %)=100,"mode":"normal|dissolve|darken|multiply|colorBurn|linearBurn|darkerColor|lighten|screen|colorDodge|linearDodge|lighterColor|overlay|softLight|hardLight|vividLight|linearLight|pinLight|hardMix|difference|exclusion|subtract|divide|hue|saturation|color|luminosity"}"##,
             can_fade,
             fade
         ),
@@ -396,7 +460,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Edit"],
             None,
             r##"{"sampling":"auto|rectangular|custom","margin":px?,"area":[x,y,w,h]?,"channel":index|name?,"samplingStrokes":[{"mode":"add|subtract","size":px,"points":[[x,y],…]}]? (the workspace's Sampling Brush, after the sampling option's area; added strokes may lie outside the window),"fillEdits":[{"op":"new|add|subtract|intersect","points":[[x,y],…]}|{"op":"expand|contract","by":px}]? (the workspace's lasso edits of the fill area, in order),"sampleAllLayers":bool=false,"colorAdaptation":"default|none|high|veryHigh","rotationAdaptation":"none|low|medium|high|full","scale":bool=false,"mirror":bool=false,"output":"current|new|duplicate","layer":id|name?=active (the layer filled and sampled),"seed":u64=1}"##,
-            can_caf,
+            can_caf_workspace,
             content_aware_fill
         ),
         spec!("edit.deleteAndFillSelection", "Delete and Fill Selection", [], None, "{}", can_caf, delete_and_fill),
@@ -405,8 +469,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Content-Aware Scale",
             ["Edit"],
             Some("Cmd+Alt+Shift+C"),
-            r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false}"##,
-            |s| pixel_layer(s).map(|_| ()),
+            r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false,"layer":id?}"##,
+            |s| {
+                crate::distort_cmds::one_layer_distort(s)?;
+                visible_pixel_layer(s).map(|_| ())
+            },
             content_aware_scale
         ),
         spec!(
@@ -415,7 +482,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Edit"],
             None,
             r##"{"name":text}"##,
-            |s| if s.is_enabled("brush.defineFromSelection") { Ok(()) } else { Err("select pixels to define a brush from".into()) },
+            |s| s.disabled_reason("brush.defineFromSelection").map_or(Ok(()), Err),
             define_brush_preset
         ),
         spec!(
@@ -423,7 +490,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Custom Shape…",
             ["Edit"],
             None,
-            r##"{"name":text,"path":"work|<saved path name>"?}"##,
+            r##"{"name":text,"path":"work|layer|<saved path name>"?}"##,
             can_define_shape,
             define_custom_shape
         ),
@@ -432,8 +499,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Find and Replace Text…",
             ["Edit"],
             None,
-            r##"{"find":text,"replace":text,"action":"changeAll|find|change|changeFind","caseSensitive":bool=false,"wholeWord":bool=false,"forward":bool=true,"allLayers":bool=true}"##,
-            has_type_layer,
+            r##"{"find":text,"replace":text,"action":"changeAll|find|nextLayer|change|changeFind","caseSensitive":bool=false,"wholeWord":bool=false,"ignoreAccents":bool=false,"forward":bool=true,"allLayers":bool=true,"layer":id?,"layers":[id]? (with allLayers false: these layers instead of the selected ones),"caret":n?,"anchor":n?}"##,
+            can_find_replace,
             find_replace
         ),
         spec!(
@@ -441,14 +508,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Preset Manager…",
             ["Edit", "Presets"],
             None,
-            r##"{"action":"list|rename|delete|move","kind":"brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
+            r##"{"action":"list|rename|delete|move","kind":"contours|tools|brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
             always,
             preset_manager
         ),
         spec!(
             "edit.presets.exportImportPresets",
             "Export/Import Presets…",
-            ["Edit", "Presets"],
+            // No menu item: the reference application has none (#14625). Automation only.
+            [],
             None,
             r##"{"action":"export|import","kinds":["brushes","customShapes","tools"]?,"data":json (import),"includeBuiltins":bool=false}"##,
             always,
@@ -471,17 +539,52 @@ pub(crate) static PURGE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(
 mod tests;
 
 #[cfg(test)]
-#[path = "edit_menu_cmds/fade_visibility_tests.rs"]
-mod fade_visibility_tests;
+#[path = "edit_menu_cmds/caf_select_all_tests.rs"]
+mod caf_select_all_tests;
 
 #[cfg(test)]
 #[path = "edit_menu_cmds/caf_new_layer_name_tests.rs"]
 mod caf_new_layer_name_tests;
 
 #[cfg(test)]
+#[path = "edit_menu_cmds/caf_locked_layer_tests.rs"]
+mod caf_locked_layer_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/define_custom_shape_ops_tests.rs"]
+mod define_custom_shape_ops_tests;
+
+#[cfg(test)]
 #[path = "edit_menu_cmds/find_replace_change_tests.rs"]
 mod find_replace_change_tests;
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_field_length_tests.rs"]
+mod find_replace_field_length_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/define_custom_shape_empty_tests.rs"]
+mod define_custom_shape_empty_tests;
 
 #[cfg(test)]
 #[path = "edit_menu_cmds/find_replace_order_tests.rs"]
 mod find_replace_order_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_accents_tests.rs"]
+mod find_replace_accents_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_history_tests.rs"]
+mod find_replace_history_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_document_tests.rs"]
+mod find_replace_document_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/caf_availability_tests.rs"]
+mod caf_availability_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/fade_smart_filter_tests.rs"]
+mod fade_smart_filter_tests;

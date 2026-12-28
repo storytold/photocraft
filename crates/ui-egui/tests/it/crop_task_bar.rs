@@ -99,7 +99,9 @@ fn has(h: &Harness, label: &str) -> bool {
 
 /// Drags the bar by its grip by `d` screen points.
 fn drag_grip(h: &mut Harness, d: Vec2) {
-    let from = widget(h, "Move bar");
+    // The floating options bar has a "Move bar" grip too: take the task bar's own.
+    let shown = bar(h).expect("the task bar is shown");
+    let from = h.query_all_by_label("Move bar").map(|n| n.rect()).find(|r| shown.contains_rect(*r)).expect("the task bar's grip").center();
     h.event(egui::Event::PointerMoved(from));
     h.run_steps(2);
     button(h, from, true);
@@ -116,8 +118,9 @@ fn shows_only_with_the_crop_tool() {
     let mut h = harness();
     assert!(bar(&h).is_some());
     control(&mut h, "ui.set", json!({"tool": "brush"}));
-    assert!(bar(&h).is_none(), "another tool hides the bar");
-    assert!(!has(&h, "More options"));
+    // Another tool hides the Crop bar; on the white Background the image layer's bar takes its place (#16482).
+    assert!(!has(&h, "Straighten"), "another tool hides the Crop bar");
+    assert!(has(&h, "Remove background"), "the image bar shows instead");
     // No document: no canvas, no bar (and `ui.inspect` doesn't report the last one drawn).
     control(&mut h, "ui.set", json!({"tool": "crop"}));
     assert!(bar(&h).is_some());
@@ -141,21 +144,24 @@ fn ui_set_changes_only_the_place_fields_it_names() {
     draw_frame(&mut h, [40.0, 30.0], [260.0, 200.0]);
     drag_grip(&mut h, vec2(-60.0, -120.0));
     let dropped = bar(&h).expect("bar");
-    let at = h.state().ui.panels.task_bar.at;
-    // Pinning keeps the dragged place: the bar doesn't jump back under the frame.
+    // Unpinned, the drop is an offset from the bar's place under the frame.
+    let place = h.state().ui.panels.task_bar;
+    assert!(place.at.is_none() && place.offset.is_some(), "{place:?}");
+    // Pinning keeps the dragged place: the bar doesn't jump back under the frame, and stays where it shows.
     control(&mut h, "ui.set", json!({"panels": {"task_bar": {"pinned": true}}}));
-    assert_eq!(h.state().ui.panels.task_bar.at, at);
     assert!(h.state().ui.panels.task_bar.pinned);
+    assert!(h.state().ui.panels.task_bar.at.is_some(), "a pinned bar holds its position");
     assert_eq!(bar(&h).expect("bar").left_top(), dropped.left_top());
     // Placing it keeps the pin.
     control(&mut h, "ui.set", json!({"panels": {"task_bar": {"at": [12.0, 34.0]}}}));
-    assert_eq!(h.state().ui.panels.task_bar, photocraft_ui_egui::state::TaskBarPlace::new(true, Some([12.0, 34.0])));
+    assert!(h.state().ui.panels.task_bar.pinned);
+    assert_eq!(h.state().ui.panels.task_bar.at, Some([12.0, 34.0]));
     // A field the bar doesn't have is refused, and nothing changes.
     let v = request(&mut h, "ui.set", json!({"panels": {"task_bar": {"pinned": false, "nope": 1}}}));
     assert_eq!(v["ok"], false, "{v}");
     assert!(h.state().ui.panels.task_bar.pinned);
     // Reset bar position over the control channel.
-    control(&mut h, "ui.set", json!({"panels": {"task_bar": {"pinned": false, "at": null}}}));
+    control(&mut h, "ui.set", json!({"panels": {"task_bar": {"pinned": false, "at": null, "offset": null}}}));
     assert_eq!(h.state().ui.panels.task_bar, Default::default());
     let v = request(&mut h, "ui.inspect", json!({}));
     assert_eq!(v["result"]["taskBar"]["at"], Value::Null, "after the reset the bar follows the frame again");
@@ -247,7 +253,9 @@ fn with_tiled_documents_the_bar_sits_on_the_active_tile() {
         centres.push(bar(&h).unwrap_or_else(|| panic!("document {idx}: no bar")).center().x);
     }
     // The documents are the same size at the same zoom: the bars are one tile width apart.
-    assert!(centres[1] - centres[0] > 200.0, "the bar follows the active tile: {centres:?}");
+    // Which side each document's tile takes is the layout's (the newer document may come first): the two centres are
+    // a tile width apart either way.
+    assert!((centres[1] - centres[0]).abs() > 200.0, "the bar follows the active tile: {centres:?}");
     // A click into the first tile activates its document while the frame is drawn: the second
     // tile, drawn after it as the active one, must not put the new document's bar on itself.
     let y = bar(&h).expect("bar").top() - 120.0;
@@ -306,9 +314,12 @@ fn done_fits_the_cropped_document() {
     assert!((zoom(&h) - 1.0).abs() < 1e-4, "Done fits the cropped document: zoom {}", zoom(&h));
     let app = h.state();
     let v = app.session.active_index().and_then(|i| app.ui.views.get(i)).expect("a view");
+    // Centred in the part of the canvas the scroll bars leave: the canvas's centre shows a point right of and below the
+    // cropped document's centre (110, 85) by the same amount.
+    let [dx, dy] = [v.center[0] - 110.0, v.center[1] - 85.0];
     assert!(
-        !v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) && (v.center[0] - 110.0).abs() < 0.5 && (v.center[1] - 85.0).abs() < 0.5,
-        "fitted and centred: {:?}",
+        !v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) && dx > 0.0 && (dx - dy).abs() < 0.5,
+        "fitted and centred clear of the scroll bars: {:?}",
         v.center
     );
 }

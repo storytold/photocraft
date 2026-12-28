@@ -9,6 +9,30 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
     let cc = ncol(ctx, n);
     let r = radius.clamp(0.1, 100.0);
     let t = threshold.clamp(0.1, 100.0) / 255.0;
+    if mode != SmartBlurMode::Normal {
+        let only = mode == SmartBlurMode::EdgeOnly;
+        let mut res = if only { src.crop(out) } else { smart_blur_oracle(src, out, ctx, radius, threshold, quality, SmartBlurMode::Normal) };
+        let (white, black) = (native(ctx, [1.0, 1.0, 1.0, 1.0]), native(ctx, [0.0, 0.0, 0.0, 1.0]));
+        for (i, px) in res.chunks_exact_mut(n).enumerate() {
+            let (x, y) = xy(out, i);
+            let mut edge = false;
+            for (dx, dy) in [(1, 0), (0, 1)] {
+                for c in 0..cc {
+                    edge |= (src.get(x + dx, y + dy, c) - src.get(x, y, c)).abs() > t;
+                }
+            }
+            for c in 0..cc {
+                px[c] = if edge {
+                    white[c]
+                } else if only {
+                    black[c]
+                } else {
+                    px[c]
+                };
+            }
+        }
+        return res;
+    }
     let ri = r.ceil() as i32;
     let target = match quality {
         BlurQuality::Low => 4,
@@ -19,10 +43,8 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
     let offs: Vec<(i32, i32)> = (-ri..=ri)
         .step_by(stride as usize)
         .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
-        .filter(|(dx, dy)| ((dx * dx + dy * dy) as f32) <= r * r + 0.5)
+        .filter(|(dx, dy)| (dx * dx + dy * dy) as f32 <= (r * r + 0.5).max(2.0))
         .collect();
-    let white = native(ctx, [1.0, 1.0, 1.0, 1.0]);
-    let black = native(ctx, [0.0, 0.0, 0.0, 1.0]);
     let mut res = src.crop(out);
     let mut q = [0.0f32; MAXC];
     let mut acc = [0.0f32; MAXC];
@@ -30,31 +52,14 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
         let (x, y) = xy(out, i);
         let me: [f32; MAXC] = std::array::from_fn(|c| if c < n { px[c] } else { 0.0 });
         let differs = |q: &[f32]| (0..cc).any(|c| (q[c] - me[c]).abs() > t);
-        if mode != SmartBlurMode::Normal {
-            let mut edge = false;
-            for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-                for (c, v) in q.iter_mut().enumerate().take(n) {
-                    *v = src.get(x + dx, y + dy, c);
-                }
-                if differs(&q[..n]) {
-                    edge = true;
-                    break;
-                }
-            }
-            let a = if ctx.alpha { px[n - 1] } else { 1.0 };
-            if edge {
-                px[..cc].copy_from_slice(&white[..cc]);
-            } else if mode == SmartBlurMode::EdgeOnly {
-                px[..cc].copy_from_slice(&black[..cc]);
-            }
-            if ctx.alpha {
-                px[n - 1] = a;
-            }
-            continue;
-        }
         acc[..n].fill(0.0);
         let mut wsum = 0.0f32;
         for &(dx, dy) in &offs {
+            let mix = ((r - 0.1) / 0.9).min(1.0);
+            let weight = if dx == 0 && dy == 0 { 1.0 } else { mix / (9.0 - 8.0 * mix) };
+            if weight == 0.0 {
+                continue;
+            }
             for (c, v) in q.iter_mut().enumerate().take(n) {
                 *v = src.get(x + dx, y + dy, c);
             }
@@ -63,15 +68,18 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
             }
             let a = if ctx.alpha { q[n - 1] } else { 1.0 };
             for c in 0..n {
-                acc[c] += if ctx.alpha && c < n - 1 { q[c] * a } else { q[c] };
+                acc[c] += if ctx.alpha && c < n - 1 { q[c] * a * weight } else { q[c] * weight };
             }
-            wsum += 1.0;
+            wsum += weight;
         }
         if wsum > 0.0 {
             for c in 0..n {
                 px[c] = acc[c] / wsum;
             }
             unpremul_px(px, ctx.alpha);
+            if ctx.alpha {
+                px[n - 1] = me[n - 1];
+            }
         }
     }
     res
@@ -110,9 +118,10 @@ fn offset_fast_path_matches_the_per_channel_oracle() {
     for (mode, n, alpha) in layouts {
         let src = image(win, n, alpha);
         let ctx = Ctx { bounds: win, mode, alpha };
-        // Centre only, unit stride, and a coarse stride for both qualities. At 13 the inner
-        // rectangle still has pixels, so coarse offsets exercise the fast path too.
-        for radius in [0.1f32, 3.0, 13.0] {
+        // Centre only, fractional neighbour weights, unit stride, and a coarse stride for both
+        // qualities. At 13 the inner rectangle still has pixels, so coarse offsets exercise the
+        // fast path too.
+        for radius in [0.1f32, 0.5, 3.0, 13.0] {
             let ri = f32::ceil(radius) as i32;
             // The usual tile (the window less the halo), the whole window, and one sticking out of it.
             let inner = Rect::new(win.x0 + ri, win.y0 + ri, win.x1 - ri, win.y1 - ri);
@@ -148,6 +157,34 @@ fn out_of_window_neighbours_read_as_zero() {
 }
 
 #[test]
+fn opaque_rgba_retains_ordered_colour_averages_and_alpha() {
+    let win = Rect::new(-5, -7, 74, 64);
+    let mut src = image(win, 4, true);
+    let px = src.data.as_chunks_mut::<4>().0;
+    for p in px.iter_mut() {
+        p[3] = 1.0;
+    }
+    let interior = 15 * (win.width() as usize + 1);
+    for (i, value) in [-0.0, f32::from_bits(1), -2.0, 3.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY].into_iter().enumerate() {
+        px[interior + i][i % 3] = value;
+    }
+    let ctx = Ctx { bounds: win, mode: ColorMode::Rgb, alpha: true };
+    // A full window includes the scalar border, several interior blocks and a short tail.
+    // A narrow crop reads its neighbours from both sides of the output rectangle.
+    for out in [win, Rect::new(9, 6, 12, 17)] {
+        for radius in [12.0, 13.0] {
+            let quality = BlurQuality::High;
+            let mode = SmartBlurMode::Normal;
+            exact(
+                &smart_blur(&src, out, &ctx, radius, 25.0, quality, mode),
+                &smart_blur_oracle(&src, out, &ctx, radius, 25.0, quality, mode),
+                &format!("opaque RGBA r={radius} {out:?}"),
+            );
+        }
+    }
+}
+
+#[test]
 fn nan_and_infinite_samples_match_the_oracle() {
     // A NaN difference is never over the threshold, so it is averaged in; an infinite one is.
     let win = Rect::new(0, 0, 24, 20);
@@ -165,6 +202,41 @@ fn nan_and_infinite_samples_match_the_oracle() {
                 &smart_blur_oracle(&src, out, &ctx, 4.0, threshold, BlurQuality::High, SmartBlurMode::Normal),
                 &format!("n={n} t={threshold}"),
             );
+        }
+    }
+}
+
+#[test]
+fn smart_blur_apply_matches_the_oracle_at_each_sample_depth() {
+    use crate::{FilterParams, apply_in};
+    use photocraft_color::{PixelFormat, SampleType};
+    use photocraft_raster::Surface;
+
+    // Repeat the edges as in a document. Keep the RGBA window opaque to exercise the
+    // block path across a band boundary, with a partial block at the end of each row.
+    let bounds = Rect::new(-16, -3, 32, 48);
+    let out = Rect::new(-16, -3, 5, 32);
+    let radius = 12.0;
+    let quality = BlurQuality::High;
+    let mode = SmartBlurMode::Normal;
+    let params = FilterParams::SmartBlur { radius, threshold: 25.0, quality, mode };
+    for alpha in [false, true] {
+        let ctx = Ctx { bounds, mode: ColorMode::Rgb, alpha };
+        let mut src = image(bounds, if alpha { 4 } else { 3 }, alpha);
+        if alpha {
+            for p in src.data.as_chunks_mut::<4>().0 {
+                p[3] = 1.0;
+            }
+        }
+        for sample in SampleType::ALL {
+            let fmt = PixelFormat::new(ColorMode::Rgb, sample, alpha);
+            let mut layer = Surface::new(fmt);
+            layer.write_region(bounds, &src.data);
+            let got = apply_in(&layer, &params, out, bounds, None, bounds);
+            let window = Image::read_clamped(&layer, out.inflate(radius as i32), bounds);
+            let mut expected = Surface::new(fmt);
+            expected.write_region(out, &smart_blur_oracle(&window, out, &ctx, radius, 25.0, quality, mode));
+            exact(&got.read_region(out), &expected.read_region(out), &format!("{sample:?} alpha={alpha}"));
         }
     }
 }

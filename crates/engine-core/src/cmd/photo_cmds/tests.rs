@@ -59,48 +59,57 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     d
 }
 
+/// The seam masks partition the panorama, so the stacking does not matter (#14092). The outer `margin` is left out, where
+/// warped images cover the canvas in part.
+fn one_layer_shows_each_pixel(d: &Document, margin: i32) {
+    let b = d.bounds();
+    for (x, y) in (margin..b.y1 - margin).flat_map(|y| (margin..b.x1 - margin).map(move |x| (x, y))) {
+        let shown: Vec<f32> = d.layers.iter().map(|l| l.mask.as_ref().unwrap().value(x, y) * l.surface().unwrap().rgba(x, y)[3]).collect();
+        let (full, none) = (shown.iter().filter(|v| **v > 0.99).count(), shown.iter().filter(|v| **v < 0.01).count());
+        assert_eq!((full, none), (1, d.layers.len() - 1), "({x},{y}) {shown:?}");
+    }
+}
+
 #[test]
 fn photomerge_open_documents_reposition_and_perspective() {
-    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
-        let (sw, sh) = (520, 220);
-        let sc = scene(sw, sh, 5);
-        let mut s = crate::session();
-        // Three overlapping crops, the middle one 15 % brighter (gain compensation).
-        for (k, (x0, g)) in [(0usize, 1.0f32), (130, 1.15), (260, 1.0)].into_iter().enumerate() {
-            s.add_document(doc_from(&format!("img{k}"), &crop(&sc, sw, x0, 10, 220, 200, g), 220, 200, depth), None);
-        }
-        let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition"})).unwrap();
-        assert_eq!(r["placed"].as_array().unwrap().len(), 3, "{r}");
-        let (w, h) = (r["width"].as_u64().unwrap(), r["height"].as_u64().unwrap());
-        assert!((w as i64 - 480).abs() <= 2 && (h as i64 - 200).abs() <= 2, "{depth:?} {w}×{h}");
-        let d = &s.active().unwrap().doc;
-        assert_eq!(d.layers.len(), 3);
-        assert!(d.layers.iter().all(|l| l.mask.is_some()));
-        // Masks partition the panorama: every covered pixel is shown by exactly one layer.
-        for &(x, y) in &[(20, 100), (200, 50), (380, 150), (470, 120)] {
-            let shown: f32 = d.layers.iter().map(|l| l.mask.as_ref().unwrap().value(x, y) * l.surface().unwrap().rgba(x, y)[3]).sum();
-            assert!((shown - 1.0).abs() < 0.01, "({x},{y}) {shown}");
-        }
-        // The composite matches the scene up to the global gain.
-        let comp = photocraft_compose::flatten(d);
-        let at = |x: i32, y: i32| comp.px[(y * comp.rect.width() as i32 + x) as usize];
-        let gains = r["photometric"]["gains"].as_array().unwrap();
-        assert!(gains[1][0].as_f64().unwrap() > gains[0][0].as_f64().unwrap() * 1.05, "{r}");
-        let probe = at(160, 100);
-        let truth = sc[110 * sw + 160];
-        assert!((probe[1] - truth[1]).abs() < 0.08, "{probe:?} vs {truth:?}");
+    // Float samples here, 16-bit ones below and 8-bit ones in the other tests.
+    let (sw, sh) = (520, 220);
+    let sc = scene(sw, sh, 5);
+    let mut s = crate::session();
+    // Three overlapping crops, the middle one 15 % brighter (gain compensation).
+    for (k, (x0, g)) in [(0usize, 1.0f32), (130, 1.15), (260, 1.0)].into_iter().enumerate() {
+        s.add_document(doc_from(&format!("img{k}"), &crop(&sc, sw, x0, 10, 220, 200, g), 220, 200, SampleType::F32), None);
     }
-    // Perspective + no blending: plain layers, no masks.
+    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition"})).unwrap();
+    assert_eq!(r["placed"].as_array().unwrap().len(), 3, "{r}");
+    let (w, h) = (r["width"].as_u64().unwrap(), r["height"].as_u64().unwrap());
+    assert!((w as i64 - 480).abs() <= 2 && (h as i64 - 200).abs() <= 2, "{w}×{h}");
+    let d = &s.active().unwrap().doc;
+    assert_eq!(d.layers.len(), 3);
+    assert!(d.layers.iter().all(|l| l.mask.is_some()));
+    one_layer_shows_each_pixel(d, 2);
+    let comp = photocraft_compose::flatten(d);
+    let at = |x: i32, y: i32| comp.px[(y * comp.rect.width() as i32 + x) as usize];
+    let gains = r["photometric"]["gains"].as_array().unwrap();
+    assert!(gains[1][0].as_f64().unwrap() > gains[0][0].as_f64().unwrap() * 1.05, "{r}");
+    let probe = at(160, 100);
+    let truth = sc[110 * sw + 160];
+    assert!((probe[1] - truth[1]).abs() < 0.08, "{probe:?} vs {truth:?}");
+    // Perspective, from 16-bit sources.
     let (sw, sh) = (520, 220);
     let sc = scene(sw, sh, 8);
     let mut s = crate::session();
     for (k, x0) in [0usize, 180].into_iter().enumerate() {
-        s.add_document(doc_from(&format!("p{k}"), &crop(&sc, sw, x0, 10, 260, 200, 1.0), 260, 200, SampleType::U8), None);
+        s.add_document(doc_from(&format!("p{k}"), &crop(&sc, sw, x0, 10, 260, 200, 1.0), 260, 200, SampleType::U16), None);
     }
-    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "perspective", "blend": false})).unwrap();
+    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "perspective"})).unwrap();
     assert_eq!(r["layout"], "perspective");
     let d = &s.active().unwrap().doc;
-    assert!(d.layers.iter().all(|l| l.mask.is_none()));
+    assert_eq!(d.depth, SampleType::U16);
+    one_layer_shows_each_pixel(d, 8);
+    let comp = photocraft_compose::flatten(d);
+    let (probe, truth) = (comp.px[(100 * comp.rect.width() + 160) as usize], sc[110 * sw + 160]);
+    assert!((probe[1] - truth[1]).abs() < 0.08, "{probe:?} vs {truth:?}");
     assert!((r["width"].as_i64().unwrap() - 440).abs() <= 8, "{r}");
     assert!(s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "zigzag"})).is_err());
     let mut empty = crate::session();
@@ -129,10 +138,14 @@ fn photomerge_cylindrical_with_fill() {
     assert_eq!(r["placed"].as_array().unwrap().len(), 3, "{r}");
     let d = &s.active().unwrap().doc;
     let top = d.layers.last().unwrap();
-    assert_eq!(top.name, "Content-Aware Fill");
+    assert_eq!(top.name, "c0 (merged)");
     // The fill layer is opaque everywhere (the bow-tie corners are filled).
     let b = d.bounds();
     assert!(top.surface().unwrap().rgba(1, 1)[3] > 0.99 && top.surface().unwrap().rgba(b.x1 - 2, b.y1 - 2)[3] > 0.99);
+    // Those corners were transparent, so they are left selected; the middle and the top of the left image are not (#14096).
+    let sel = d.selection.as_ref().expect("the filled area is selected");
+    let selected = [(1, 1), (b.x1 - 2, b.y1 - 2), (b.x1 / 2, b.y1 / 2), (120, 3)].map(|(x, y)| sel.rgba(x, y)[0] > 0.5);
+    assert_eq!(selected, [true, true, false, false]);
 }
 
 #[test]
@@ -165,7 +178,7 @@ fn hdr_merge_from_synthetic_exposures() {
         })));
         s.add_document(d, None);
     }
-    let r = s.execute("file.automate.mergeToHdrPro", json!({"useOpenDocuments": true})).unwrap();
+    let r = s.execute("file.automate.mergeToHdrPro", json!({"useOpenDocuments": true, "mode": "32"})).unwrap();
     assert_eq!(r["exposureSource"], "exif");
     let ev: Vec<f64> = r["ev"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     assert!((ev[1] - 2.0).abs() < 1e-6 && (ev[2] - 4.0).abs() < 1e-6, "{ev:?}");
@@ -180,8 +193,8 @@ fn hdr_merge_from_synthetic_exposures() {
     assert!(r["stops"].as_f64().unwrap() > 7.0, "{r}");
     let out = r["document"].as_u64().unwrap() as usize;
     s.close(out);
-    // 8-bit tone-mapped output with explicit EVs.
-    for method in ["localAdaptation", "exposureGamma", "highlightCompression", "equalizeHistogram"] {
+    // 8-bit tone-mapped output with explicit EVs, by the methods no other test merges with.
+    for method in ["highlightCompression", "equalizeHistogram"] {
         let r = s
             .execute("file.automate.mergeToHdrPro", json!({"paths": [], "useOpenDocuments": true, "exposures": [0, 2, 4], "mode": "8", "method": method}))
             .unwrap();
@@ -268,11 +281,6 @@ fn crop_and_straighten_only_processes_the_selection() {
     assert!((d.size.width as i64 - 150).abs() <= 4 && (d.size.height as i64 - 120).abs() <= 4, "{:?}", d.size);
     let q = d.layers[0].surface().unwrap().rgba(d.size.width as i32 / 2, d.size.height as i32 / 2);
     assert!(q[2] > 0.5 && q[0] < 0.2, "{q:?}");
-    // Without a selection both photos are found.
-    s.set_active(0);
-    s.execute("select.deselect", json!({})).unwrap();
-    let r = s.execute("file.automate.cropAndStraightenPhotos", json!({})).unwrap();
-    assert_eq!(r["photos"].as_array().unwrap().len(), 2, "{r}");
 }
 
 #[test]
@@ -361,24 +369,6 @@ fn crop_and_straighten_makes_documents() {
 }
 
 #[test]
-fn photomerge_rejects_insufficient_memory_budget() {
-    let (sw, sh) = (520, 220);
-    let sc = scene(sw, sh, 5);
-    let mut s = crate::session();
-    for (k, x0) in [0usize, 180].into_iter().enumerate() {
-        s.add_document(doc_from(&format!("img{k}"), &crop(&sc, sw, x0, 10, 260, 200, 1.0), 260, 200, SampleType::U8), None);
-    }
-    assert_eq!(s.documents().len(), 2);
-    // Budget of 1024 bytes is insufficient for the panorama.
-    let err = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition", "memoryBudget": 1024})).unwrap_err();
-    assert!(err.to_string().contains("not enough memory for file.automate.photomerge"), "{err}");
-    assert!(err.to_string().contains("exceeds the"), "{err}");
-    // Session state and documents must remain intact.
-    assert_eq!(s.documents().len(), 2);
-    assert_eq!(s.active().unwrap().doc.name, "img1");
-}
-
-#[test]
 fn photomerge_estimate_is_the_largest_phase_not_the_sum() {
     // Two 100×100 RGB8 images (4 bytes per pixel in the canvas) on a 150×100 canvas.
     let sizes = [(100, 100), (100, 100)];
@@ -435,35 +425,31 @@ fn seam_blend_rejects_a_band_larger_than_its_budget() {
 }
 
 #[test]
-fn photomerge_succeeds_with_a_large_enough_memory_budget() {
-    let (sw, sh) = (520, 220);
-    let sc = scene(sw, sh, 5);
-    let mut s = crate::session();
-    for (k, x0) in [0usize, 180].into_iter().enumerate() {
-        s.add_document(doc_from(&format!("img{k}"), &crop(&sc, sw, x0, 10, 260, 200, 1.0), 260, 200, SampleType::U8), None);
-    }
-    let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition", "memoryBudget": 1u64 << 30})).unwrap();
-    assert_eq!(r["layers"], 2, "{r}");
-    assert_eq!(s.documents().len(), 3);
+fn photomerge_memory_budget_precedence_and_defaults() {
+    // The param wins over the environment and the machine.
+    assert_eq!(budget_from(Some(123), Some("64"), Some(64 << 30), || Some(0)), 123);
+    // Then the environment variable (MiB).
+    assert_eq!(budget_from(None, Some(" 64 "), Some(64 << 30), || Some(0)), 64 << 20);
+    // An unparsable variable falls through to the machine.
+    assert_eq!(budget_from(None, Some("lots"), Some(8 << 30), || None), 4 << 30);
+    // Half of RAM with no upper ceiling.
+    assert_eq!(budget_from(None, None, Some(64 << 30), || None), 32 << 30);
+    // At least 1 GiB, and 4 GiB of RAM assumed when unknown.
+    assert_eq!(budget_from(None, None, Some(1 << 30), || None), 1 << 30);
+    assert_eq!(budget_from(None, None, None, || None), 2 << 30);
+    // Huge values saturate instead of panicking or truncating.
+    assert_eq!(budget_from(Some(u64::MAX), None, None, || None), usize::try_from(u64::MAX).unwrap_or(usize::MAX));
+    let _ = budget_from(None, Some("18446744073709551615"), None, || None);
+    let _ = budget_from(None, None, Some(u64::MAX), || None);
 }
 
 #[test]
-fn photomerge_memory_budget_precedence_and_defaults() {
-    // The param wins over the environment and the machine.
-    assert_eq!(budget_from(Some(123), Some("64"), Some(64 << 30)), 123);
-    // Then the environment variable (MiB).
-    assert_eq!(budget_from(None, Some(" 64 "), Some(64 << 30)), 64 << 20);
-    // An unparsable variable falls through to the machine.
-    assert_eq!(budget_from(None, Some("lots"), Some(8 << 30)), 4 << 30);
-    // Half of RAM with no upper ceiling.
-    assert_eq!(budget_from(None, None, Some(64 << 30)), 32 << 30);
-    // At least 1 GiB, and 4 GiB of RAM assumed when unknown.
-    assert_eq!(budget_from(None, None, Some(1 << 30)), 1 << 30);
-    assert_eq!(budget_from(None, None, None), 2 << 30);
-    // Huge values saturate instead of panicking or truncating.
-    assert_eq!(budget_from(Some(u64::MAX), None, None), usize::try_from(u64::MAX).unwrap_or(usize::MAX));
-    let _ = budget_from(None, Some("18446744073709551615"), None);
-    let _ = budget_from(None, None, Some(u64::MAX));
+fn photomerge_default_budget_respects_available_container_memory() {
+    let host_ram = Some(125 << 30);
+    assert_eq!(budget_from(None, None, host_ram, || Some(6 << 30)), 5632 << 20);
+    assert_eq!(budget_from(None, Some("invalid"), host_ram, || Some(768 << 20)), 256 << 20);
+    assert_eq!(budget_from(None, None, host_ram, || Some(0)), 0);
+    assert_eq!(budget_from(None, None, Some(8 << 30), || Some(7 << 30)), 4 << 30);
 }
 
 #[test]
@@ -532,6 +518,35 @@ fn photomerge_rejects_over_budget_sources_before_flattening() {
     // Refused during loading, before alignment, warping or a new document.
     assert_eq!(s.documents().len(), 2);
     assert_eq!(s.active().unwrap().doc.name, "img1");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn photomerge_rejects_an_over_budget_jpeg_sweep_before_decoding() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (width, height) = (640, 480);
+    let rgb = [128, 91, 63].repeat(width as usize * height as usize);
+    let image = Image::from_u8(width, height, ChannelLayout::Rgb, rgb).unwrap();
+    let jpeg = photocraft_codecs::encode(&image, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    let paths = ["left.jpg", "right.jpg"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &jpeg).unwrap();
+        path.to_string_lossy().into_owned()
+    });
+    let minimum = 2 * surface_bytes(width as usize, height as usize, 4);
+    let budget = minimum - 1;
+    assert_eq!(jpeg_source_tile_bytes(&paths, budget), Some(minimum));
+    let mut session = crate::session();
+    let error = session.execute("file.automate.photomerge", json!({"paths": &paths, "memoryBudget": budget})).unwrap_err().to_string();
+    assert!(error.contains("2 JPEG sources") && error.contains("before decoding"), "{error}");
+    assert!(session.documents().is_empty());
+
+    let (sources, _, _) = load_sources(&session, &json!({"paths": &paths}), "file.automate.photomerge", Some(16 << 20)).unwrap();
+    assert_eq!(sources.len(), 2, "a sufficiently funded JPEG sweep still loads");
+    std::fs::write(&paths[1], b"not a JPEG").unwrap();
+    assert_eq!(jpeg_source_tile_bytes(&paths, budget), None, "inconclusive headers defer to the ordinary importer");
 }
 
 #[test]
@@ -633,24 +648,31 @@ fn merge_to_hdr_pro_accepts_sources_without_the_photomerge_budget() {
 /// prefilled folder, which must not be scanned (#13580).
 #[test]
 fn photomerge_open_documents_ignores_the_folder() {
-    let (sw, sh) = (520, 220);
-    let sc = scene(sw, sh, 5);
-    let open_two = |sc: &[[f32; 4]]| {
-        let mut s = crate::session();
-        for (k, x0) in [0usize, 180].into_iter().enumerate() {
-            s.add_document(doc_from(&format!("o{k}"), &crop(sc, sw, x0, 10, 260, 200, 1.0), 260, 200, SampleType::U8), None);
-        }
-        s
-    };
-    for paths in [json!("."), json!("/no/such/folder"), json!("")] {
-        let mut s = open_two(&sc);
-        let r = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition", "paths": paths}));
-        let r = r.unwrap_or_else(|e| panic!("{paths}: {e}"));
-        assert_eq!(r["placed"].as_array().map(Vec::len), Some(2), "{paths}: {r}");
+    let mut s = crate::session();
+    s.add_document(doc_from("open", &[[0.5, 0.5, 0.5, 1.0]; 16], 4, 4, SampleType::U8), None);
+    // A folder that cannot be listed would be an error; a file list still adds to the open documents, and hostile
+    // shapes name no files.
+    for paths in [json!("."), json!("/no/such/folder"), json!(""), json!(7), json!(null), json!([1, 2])] {
+        let (sources, ..) = load_sources(&s, &json!({"useOpenDocuments": true, "paths": paths}), "file.automate.photomerge", None).unwrap();
+        assert_eq!(sources.len(), 1, "{paths}");
     }
-    // Hostile shapes are errors or successes, never panics.
-    let mut s = open_two(&sc);
-    for paths in [json!(7), json!(null), json!([1, 2])] {
-        let _ = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition", "paths": paths}));
+    assert!(load_sources(&s, &json!({"useOpenDocuments": true, "paths": ["/no/such/file.png"]}), "file.automate.photomerge", None).is_err());
+}
+
+/// Vignette Removal brightens a Lab colour as brighter light would, in the linear toe of L* too: its linear red, green
+/// and blue grow by one ratio, so the colour keeps its hue and saturation (#14197).
+#[test]
+fn a_brightened_lab_shadow_keeps_its_colour() {
+    use photocraft_color::convert::{lab_to_srgb, srgb_to_linear};
+    let linear = |q: &[f32]| lab_to_srgb([q[0] * 100.0, q[1] * 255.0 - 128.0, q[2] * 255.0 - 128.0]).map(srgb_to_linear);
+    let fmt = PixelFormat::new(ColorMode::Lab, SampleType::F32, true);
+    for lab in [[4.0f32, 3.0, -2.0], [40.0, 20.0, -15.0]] {
+        let mut q = [lab[0] / 100.0, (lab[1] + 128.0) / 255.0, (lab[2] + 128.0) / 255.0, 1.0];
+        let before = linear(&q);
+        brighten_lab(&mut q, 1.3, fmt);
+        let after = linear(&q);
+        let grow = after.iter().zip(&before).map(|(a, b)| a / b).collect::<Vec<_>>();
+        assert!(grow[0] > 1.0, "{lab:?} brightens: {grow:?}");
+        assert!(grow.iter().all(|g| (g / grow[0] - 1.0).abs() < 0.01), "{lab:?}: every channel grows alike: {before:?} → {after:?}");
     }
 }

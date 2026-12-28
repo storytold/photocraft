@@ -3,15 +3,16 @@
 //! name, so it can be another author's set, or hold brushes the user edited or moved there, and
 //! the preset libraries are outside document history.
 //!
-//! Import as New Group (the default) imports beside it as "Kit (2)"; Replace deletes the group's
-//! presets first, which can't be undone; Cancel imports nothing. Without a clash the file imports
-//! at once, as before.
+//! Import as New Group (the default) imports beside it as "Kit 2" ("Kit (2)" for gradients);
+//! Replace deletes the group's presets first, which can't be undone; Cancel imports nothing.
+//! Without a clash the file imports at once, as before.
 //!
 //! The prompt is a `StandardPrompt` on the dialog host and the held import travels in its tag:
 //! `ui.inspect` shows it, `ui.dialog.confirm` imports as a new group, `ui.dialog.set` with
 //! `"choice": "alternate"` then `ui.dialog.confirm` replaces, and `ui.dialog.cancel` imports nothing.
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use super::alerts;
@@ -33,7 +34,7 @@ pub(crate) struct PresetClash(Held);
 fn clashing(app: &PhotocraftApp, cmd: &str, group: &str) -> usize {
     match cmd {
         "brush.presets.importAbr" => app.session.tools.presets.iter().filter(|x| !x.builtin && x.group == group).count(),
-        "gradient.presets.importGrd" => app.session.presets.gradients.iter().filter(|g| g.name == group).map(|g| g.items.len()).sum(),
+        "gradient.presets.importGrd" => app.session.presets().gradients.iter().filter(|g| g.name == group).map(|g| g.item_count()).sum(),
         _ => 0,
     }
 }

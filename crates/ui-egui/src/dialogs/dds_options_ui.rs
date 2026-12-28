@@ -44,7 +44,7 @@ pub fn park(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static 
 pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'static str) -> Result<DialogId, String> {
     let doc = app.active_doc_id()?;
     let dialog = HostedFormatOptions::new(app.ctx(), ExportOptionsKind::Dds).initial(FormatOptions::Dds(UiDdsOptions::default()));
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Dds }, dialog)
+    format_prompts::park(app, ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Dds }, dialog)
 }
 
 /// The codec's compression for the framework's.
@@ -63,7 +63,8 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
     let settings = ExportSettings { dds: options, ..save.settings(app) };
     let mut step = save.step();
     record(options, &mut step);
-    let ParkedSave { doc, path, copy, record, .. } = save;
+    let copy = save.copy_now(app);
+    let ParkedSave { doc, path, record, .. } = save;
     app.write_answered_save(ctx, doc, path, &settings, copy, (record, step));
 }
 
@@ -77,7 +78,13 @@ mod tests {
         assert_eq!(options_param(&json!({}), "file.saveAs"), Ok(None));
         assert_eq!(options_param(&json!({"ddsCompression": "bc3"}), "file.saveAs"), Ok(Some(DdsOptions { compression: DdsCompression::Bc3, mipmaps: false })));
         assert_eq!(options_param(&json!({"ddsMipmaps": true}), "file.saveAs"), Ok(Some(DdsOptions { compression: DdsCompression::None, mipmaps: true })));
-        for bad in [json!({"ddsCompression": "bc7"}), json!({"ddsCompression": 3}), json!({"ddsMipmaps": "yes"})] {
+        for bad in [
+            json!({"ddsCompression": "bc7"}),
+            json!({"ddsCompression": "bc4"}),
+            json!({"ddsCompression": "ATI2"}),
+            json!({"ddsCompression": 3}),
+            json!({"ddsMipmaps": "yes"}),
+        ] {
             assert!(options_param(&bad, "file.saveAs").is_err(), "{bad}");
         }
         let mut step = json!({"path": "a.dds"});
