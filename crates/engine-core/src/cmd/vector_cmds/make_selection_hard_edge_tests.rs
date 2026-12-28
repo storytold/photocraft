@@ -119,6 +119,24 @@ fn coordinates_far_outside_the_canvas_keep_the_pixels_right() {
     assert_eq!(bounds(&mask), Some([0, 4, 400, 5]));
 }
 
+/// The slanted edge keeps its slope between ends that lie far apart and far outside the canvas: it crosses row 50 left of
+/// the canvas (at x = -395) and row 99 at x = 95.
+#[test]
+fn a_far_off_end_does_not_change_the_slope_of_an_edge() {
+    let mask = hard(json!({"subpaths": [polygon(&[[-1e16, -1e15], [100.0, 100.0], [-1e16, 100.0]])]}));
+    assert!(mask[50 * 400..51 * 400].iter().all(|v| *v == 0.0));
+    assert_eq!(mask[99 * 400 + 94..99 * 400 + 96], [1.0, 0.0]);
+}
+
+#[test]
+fn rows_no_edge_crosses_are_all_in_or_all_out() {
+    let path = json!({"subpaths": [rect(100.0, 100.0, 200.0, 120.0)], "inverted": true});
+    let mask = hard(path);
+    assert!(mask[..100 * 400].iter().all(|v| *v == 1.0));
+    assert!(mask[120 * 400..].iter().all(|v| *v == 1.0));
+    assert_eq!(mask[110 * 400 + 99..110 * 400 + 101], [1.0, 0.0]);
+}
+
 #[test]
 fn the_add_command_uses_the_same_rule_and_keeps_the_old_selection() {
     let mut s = session(json!({"subpaths": [rect(100.5, 100.5, 300.5, 200.5)]}));

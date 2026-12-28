@@ -609,9 +609,6 @@ fn hard_edge_mask(path: &Path, area: Rect) -> Vec<f32> {
     }
     // A centre counts or it doesn't, so curves are flattened as finely as the flattener goes, not as for soft edges.
     const TOLERANCE: f64 = 1e-4;
-    // The rasterizer's limit: far outside every canvas, and small enough that the crossings below don't overflow.
-    const COORD_LIMIT: f64 = 1e15;
-    let clamp = |p: (f64, f64)| (p.0.clamp(-COORD_LIMIT, COORD_LIMIT), p.1.clamp(-COORD_LIMIT, COORD_LIMIT));
     let lines = vector::flatten_path(path, TOLERANCE);
     let components = path.components();
     let mut edges = Vec::new();
@@ -622,7 +619,6 @@ fn hard_edge_mask(path: &Path, area: Rect) -> Vec<f32> {
                 if ![a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite()) {
                     continue;
                 }
-                let (a, b) = (clamp(a), clamp(b));
                 if a.1 == b.1 {
                     continue;
                 }
@@ -654,14 +650,16 @@ fn hard_edge_mask(path: &Path, area: Rect) -> Vec<f32> {
             next += 1;
         }
         active.retain(|e| e.bottom.1 >= centre);
+        // A row no edge crosses is all in or all out, and costs nothing per component.
+        if active.is_empty() {
+            if path.inverted {
+                row.fill(1.0);
+            }
+            continue;
+        }
         crossings.clear();
-        crossings.extend(active.iter().map(|e| {
-            // Measured from the nearer end, and divided last: a crossing exactly on a pixel centre must stay there.
-            let near = if centre - e.top.1 <= e.bottom.1 - centre { e.top } else { e.bottom };
-            (near.0 + (e.bottom.0 - e.top.0) * (centre - near.1) / (e.bottom.1 - e.top.1), e.dir, e.component)
-        }));
+        crossings.extend(active.iter().map(|e| (crossing_x(e.top, e.bottom, centre), e.dir, e.component)));
         crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-        winding.fill(0);
         let mut holding = 0usize;
         let mut inside = path.inverted;
         let mut from = 0usize;
@@ -695,8 +693,28 @@ fn hard_edge_mask(path: &Path, area: Rect) -> Vec<f32> {
         if inside && let Some(span) = row.get_mut(from..) {
             span.fill(1.0);
         }
+        // Only the components this row crossed have a winding to clear.
+        for &(_, _, component) in &crossings {
+            winding[component] = 0;
+        }
     }
     mask
+}
+
+/// Where the edge from `top` to `bottom` (`top.1 < bottom.1`, all finite) crosses the line `y = centre`, which lies
+/// between them. The edge keeps its own slope however far its ends lie outside the canvas.
+fn crossing_x(top: (f64, f64), bottom: (f64, f64), centre: f64) -> f64 {
+    // Measured from the nearer end, and divided last: a crossing exactly on a pixel centre must stay there.
+    let near = if centre - top.1 <= bottom.1 - centre { top } else { bottom };
+    let (dx, dy, rise) = (bottom.0 - top.0, bottom.1 - top.1, centre - near.1);
+    let scaled = dx * rise;
+    if dx.is_finite() && dy.is_finite() && scaled.is_finite() {
+        return near.0 + scaled / dy;
+    }
+    // Extreme coordinates: halve every difference so that none overflows, and take the ratio first. The nearer end is
+    // at most half way, so the offset is at most half of `dx` and the crossing stays between the two ends.
+    let ratio = (centre / 2.0 - near.1 / 2.0) / (bottom.1 / 2.0 - top.1 / 2.0);
+    near.0 + (bottom.0 / 2.0 - top.0 / 2.0) * ratio * 2.0
 }
 
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
