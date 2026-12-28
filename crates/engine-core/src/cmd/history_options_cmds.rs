@@ -162,7 +162,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
             return Err(EngineError::Other(format!("state {i} is not held")));
         }
         // The document is unchanged: a view-only change that keeps a clean document clean.
-        st.bump_view_revision(!st.is_dirty());
+        st.bump_view_revision(st.at_saved_revision());
         return Ok(Some(held));
     }
     // The document steps back to the state before: Undo puts the list back as if Undo had made

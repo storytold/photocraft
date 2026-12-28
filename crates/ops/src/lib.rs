@@ -38,10 +38,17 @@ pub struct HistoryState {
     /// state from the one before it in the list must apply it; see [`History::current_visibility`].
     pub visibility: Vec<LayerId>,
     color_samplers: Option<ColorSamplerChange>,
-    /// See [`History::stroke_end`].
-    stroke_end: Option<[f64; 3]>,
+    /// See [`History::stroke_ends`].
+    stroke_ends: StrokeEnds,
     /// Stable while the state is held: indices shift when older states fall off, ids don't.
     pub id: u64,
+}
+
+/// Where the last stroke of each tool that goes on from it after an Undo ended (x, y, pressure).
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
+pub struct StrokeEnds {
+    pub brush: Option<[f64; 3]>,
+    pub history_brush: Option<[f64; 3]>,
 }
 
 /// The sampler lists on either side of a History step that edits Color Samplers.
@@ -123,8 +130,8 @@ pub struct History {
     /// The sampler edit producing the current state, if any. Ordinary pixel/geometry steps
     /// leave the live sampler list alone when stepped through.
     current_color_samplers: Option<ColorSamplerChange>,
-    /// See [`History::stroke_end`].
-    current_stroke_end: Option<[f64; 3]>,
+    /// See [`History::stroke_ends`].
+    current_stroke_ends: StrokeEnds,
     /// Counts sampler edits and history moves over those edits for action consolidation.
     color_sampler_history_revision: u64,
     /// Optional compound-operation accumulator; snapshots and rollback carry it with the history.
@@ -214,6 +221,21 @@ pub struct StepRun {
     pub stood: Option<u64>,
 }
 
+/// What [`History::rework_undone`] does with an undone state.
+#[derive(Clone, Debug)]
+pub enum UndoneState {
+    /// It stays as it is.
+    Keep,
+    /// It goes, so no redo reaches it.
+    Discard,
+    /// It goes too, unless it is the History Brush's source: then it stays the source, with this
+    /// document instead of its own. As the farthest later state it is then not one to step forward
+    /// to, as a source a new step kept ([`History::is_kept_source`]).
+    DiscardUnlessSource(Arc<Document>),
+    /// It stays with this document instead of its own.
+    Replace(Arc<Document>),
+}
+
 /// What ⌘Z does next with Use Legacy Undo Shortcuts ([`History::legacy_toggle`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LegacyToggle {
@@ -259,6 +281,12 @@ struct LastRecord {
     kept_source_before: Option<u64>,
     /// [`History::undo_or_redo_last`] before it.
     undo_or_redo_before: bool,
+    /// [`History::stand_in_for_current`] added a state after it, which a rollback takes off again.
+    stand_in: bool,
+    /// The name of the state it replaced, which [`History::stand_in_for_current`] gives the state it adds.
+    before_label: String,
+    /// The documents [`History::replace_state_documents`] took off the listed states since, by state id.
+    replaced: Vec<(u64, Arc<Document>)>,
 }
 
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -315,7 +343,7 @@ impl History {
             current_layers: LayerTarget::default(),
             current_visibility: Vec::new(),
             current_color_samplers: None,
-            current_stroke_end: None,
+            current_stroke_ends: StrokeEnds::default(),
             color_sampler_history_revision: 0,
             visibility_capture: None,
             purge_generation: 0,
@@ -397,6 +425,7 @@ impl History {
             tiles.add(&before);
         }
         let prev_label = std::mem::replace(&mut self.current_label, label.into());
+        let before_label = prev_label.clone();
         let prev_layers = std::mem::replace(&mut self.current_layers, layers);
         let prev_visibility = std::mem::take(&mut self.current_visibility);
         let prev_id = std::mem::replace(&mut self.current_id, self.next_id);
@@ -407,8 +436,8 @@ impl History {
             layers: prev_layers,
             visibility: prev_visibility,
             color_samplers: self.current_color_samplers.take(),
-            // The new step keeps it: a step that is no Brush stroke moves no end.
-            stroke_end: self.current_stroke_end,
+            // The new step keeps them: only a Brush or History Brush stroke moves one, its own.
+            stroke_ends: self.current_stroke_ends,
             id: prev_id,
         });
         let mut moved = 0;
@@ -434,9 +463,28 @@ impl History {
         // A non-linear step was made from an older state but appears after the skipped
         // states. Its edge first reverses their sampler edits, then applies this step's own.
         self.current_color_samplers = combine_sampler_changes(skipped_samplers.map(ColorSamplerChange::reversed), color_samplers.clone());
-        let max_past = self.max_states.saturating_sub(1);
         let mut evicted = Vec::new();
         let mut merged_visibility_before: Vec<(u64, Vec<LayerId>)> = Vec::new();
+        self.evict_over_limit(&mut evicted, &mut merged_visibility_before);
+        self.last_record = Some(LastRecord {
+            before,
+            color_samplers,
+            moved,
+            evicted,
+            merged_visibility_before,
+            visibility_capture_before: self.visibility_capture.clone(),
+            kept_source_before,
+            undo_or_redo_before,
+            stand_in: false,
+            before_label,
+            replaced: Vec::new(),
+        });
+    }
+
+    /// Drops the oldest states until the undo list and the current state are within [`History::max_states`], keeping
+    /// what [`History::rollback`] needs to put them back in `evicted` and `merged_visibility_before`.
+    fn evict_over_limit(&mut self, evicted: &mut Vec<EvictedState>, merged_visibility_before: &mut Vec<(u64, Vec<LayerId>)>) {
+        let max_past = self.max_states.saturating_sub(1);
         while self.undo.len() > max_past {
             // The History Brush's source doesn't fall off (as in Photoshop): the next oldest does.
             let pinned = self.undo.front().is_some_and(|s| Some(s.id) == self.brush_source);
@@ -467,16 +515,6 @@ impl History {
             }
             evicted.push(EvictedState::new(at, state, following));
         }
-        self.last_record = Some(LastRecord {
-            before,
-            color_samplers,
-            moved,
-            evicted,
-            merged_visibility_before,
-            visibility_capture_before: self.visibility_capture.clone(),
-            kept_source_before,
-            undo_or_redo_before,
-        });
     }
 
     /// Forget the later (redo) states a new step discards, except the one that is the History
@@ -554,17 +592,17 @@ impl History {
         self.current_layers = layers;
     }
 
-    /// Where the last Brush stroke in the current document ended (x, y, pressure), as
-    /// [`History::set_stroke_end`] noted it. Each step keeps the end of the state it was made from, and
-    /// moving through History brings back the one of the state it reaches (#31941).
-    pub fn stroke_end(&self) -> Option<[f64; 3]> {
-        self.current_stroke_end
+    /// Where the last Brush and the last History Brush stroke in the current document ended, as
+    /// [`History::set_stroke_ends`] noted them. Each step keeps the ends of the state it was made from, and
+    /// moving through History brings back those of the state it reaches (#31941, #33985).
+    pub fn stroke_ends(&self) -> StrokeEnds {
+        self.current_stroke_ends
     }
 
-    /// Note where the Brush stroke that made the current state ended.
-    pub fn set_stroke_end(&mut self, end: Option<[f64; 3]>) {
+    /// Note where the strokes up to the current state ended.
+    pub fn set_stroke_ends(&mut self, ends: StrokeEnds) {
         self.changed();
-        self.current_stroke_end = end;
+        self.current_stroke_ends = ends;
     }
 
     /// The sampler edit made by the step at the current History position.
@@ -762,8 +800,8 @@ impl History {
         let id = std::mem::replace(&mut self.current_id, prev.id);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
         self.note_color_sampler_change(color_samplers.is_some());
-        let stroke_end = std::mem::replace(&mut self.current_stroke_end, prev.stroke_end);
-        Some((HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_end, id }, prev.doc, prev.layers))
+        let stroke_ends = std::mem::replace(&mut self.current_stroke_ends, prev.stroke_ends);
+        Some((HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_ends, id }, prev.doc, prev.layers))
     }
 
     /// `next` becomes current and `current` the last past state: returns the document to make
@@ -788,8 +826,8 @@ impl History {
         let id = std::mem::replace(&mut self.current_id, next.id);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, next.color_samplers);
         self.note_color_sampler_change(self.current_color_samplers.is_some());
-        let stroke_end = std::mem::replace(&mut self.current_stroke_end, next.stroke_end);
-        self.undo.push_back(HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_end, id });
+        let stroke_ends = std::mem::replace(&mut self.current_stroke_ends, next.stroke_ends);
+        self.undo.push_back(HistoryState { label, doc: current, layers, visibility, color_samplers, stroke_ends, id });
         (next.doc, next.layers)
     }
 
@@ -1144,6 +1182,94 @@ impl History {
         true
     }
 
+    /// Go over the undone states, so no redo brings back what they should no longer hold: the redo
+    /// states in list order and the one legacy ⌘Z took off the list. `rework` is given the document
+    /// of the state before each one, as it was whatever became of that state (`current` for the
+    /// next redo and the held state), and the state's own, and says what becomes of it. A
+    /// discarded state goes as [`Self::remove_later`] deletes it, which ends the legacy toggle, as
+    /// every change to the list does; a replaced one keeps its place, name and id. The History
+    /// Brush's source given [`UndoneState::DiscardUnlessSource`] is replaced instead; if that is
+    /// the held state, it goes back on the list as the farthest later state, since off the list it
+    /// is no source. Returns whether any state was discarded or replaced.
+    pub fn rework_undone(&mut self, current: &Arc<Document>, mut rework: impl FnMut(&Document, &Document) -> UndoneState) -> bool {
+        let mut changed = false;
+        // The source state that stays only because it is the source, and the held one while it
+        // waits to go back on the list.
+        let mut stayed = None;
+        let mut unheld = None;
+        if let Some(state) = &self.held_undone {
+            let id = state.id;
+            match rework(current, &state.doc) {
+                UndoneState::Keep => {}
+                UndoneState::DiscardUnlessSource(doc) if self.brush_source == Some(id) => {
+                    self.replace_undone_doc(None, doc);
+                    // Taken now: discarding a redo state below would drop a held one.
+                    unheld = self.held_undone.take();
+                    stayed = Some(id);
+                    changed = true;
+                }
+                UndoneState::Discard | UndoneState::DiscardUnlessSource(_) => {
+                    self.changed();
+                    self.end_legacy();
+                    changed = true;
+                }
+                UndoneState::Replace(doc) => {
+                    self.replace_undone_doc(None, doc);
+                    changed = true;
+                }
+            }
+        }
+        let mut before = current.clone();
+        // `redo` holds the next redo last: list order runs from its end to its start.
+        for k in (0..self.redo.len()).rev() {
+            let Some((id, doc)) = self.redo.get(k).map(|state| (state.id, state.doc.clone())) else { continue };
+            match rework(&before, &doc) {
+                UndoneState::Keep => {}
+                UndoneState::DiscardUnlessSource(replacement) if self.brush_source == Some(id) => {
+                    self.replace_undone_doc(Some(k), replacement);
+                    stayed = Some(id);
+                    changed = true;
+                }
+                UndoneState::Discard | UndoneState::DiscardUnlessSource(_) => {
+                    self.remove_later(self.redo.len() - 1 - k);
+                    changed = true;
+                }
+                UndoneState::Replace(replacement) => {
+                    self.replace_undone_doc(Some(k), replacement);
+                    changed = true;
+                }
+            }
+            before = doc;
+        }
+        if let Some(state) = unheld {
+            self.redo.insert(0, state);
+        }
+        // With later states beyond it, Redo passes through it to reach them.
+        if let Some(id) = stayed
+            && self.redo.first().is_some_and(|state| state.id == id)
+        {
+            self.end_legacy();
+            self.last_record = None;
+            self.kept_source = Some(id);
+        }
+        changed
+    }
+
+    /// Give the redo state at `redo[k]`, or with `None` the held state, the document `doc`.
+    fn replace_undone_doc(&mut self, k: Option<usize>, doc: Arc<Document>) {
+        let state = match k {
+            Some(k) => self.redo.get_mut(k),
+            None => self.held_undone.as_mut(),
+        };
+        let Some(state) = state else { return };
+        if let Some(tiles) = &mut self.tiles {
+            tiles.remove(&state.doc);
+            tiles.add(&doc);
+        }
+        state.doc = doc;
+        self.changed();
+    }
+
     /// Step back like [`History::undo`] but drop the current document instead of making it
     /// redoable: the current state is deleted while the redo states (later states in the
     /// list) stay. Returns the document to make current and the layers it targeted.
@@ -1162,7 +1288,7 @@ impl History {
         let dropped = std::mem::replace(&mut self.current_visibility, prev.visibility);
         let color_samplers = std::mem::replace(&mut self.current_color_samplers, prev.color_samplers);
         self.note_color_sampler_change(color_samplers.is_some());
-        self.current_stroke_end = prev.stroke_end;
+        self.current_stroke_ends = prev.stroke_ends;
         // The next later state now follows `prev`.
         if let Some(next) = self.redo.last_mut() {
             merge_ids(&mut next.visibility, &dropped);
@@ -1181,11 +1307,31 @@ impl History {
     pub fn rollback(&mut self) -> Option<(Arc<Document>, LayerTarget)> {
         self.changed();
         let held = self.last_record.as_ref()?;
-        if self.undo.len().saturating_add(held.evicted.len()) <= held.moved {
+        if self.undo.len().saturating_add(held.evicted.len()) <= held.moved + usize::from(held.stand_in) {
             return None;
         }
-        let LastRecord { moved, evicted, merged_visibility_before, visibility_capture_before, kept_source_before, color_samplers, undo_or_redo_before, .. } =
-            self.last_record.take()?;
+        let LastRecord {
+            before,
+            moved,
+            evicted,
+            merged_visibility_before,
+            visibility_capture_before,
+            kept_source_before,
+            color_samplers,
+            undo_or_redo_before,
+            stand_in,
+            replaced,
+            before_label: _,
+        } = self.last_record.take()?;
+        // States whose document was rewritten for the step read as they did before it (tiles stay as counted: the
+        // rewrite kept the pixels).
+        let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
+        let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
+        for state in listed.chain(cleared) {
+            if let Some((_, original)) = replaced.iter().find(|(id, _)| *id == state.id) {
+                state.doc = original.clone();
+            }
+        }
         self.end_legacy();
         self.undo_or_redo_last = undo_or_redo_before;
         self.visibility_capture = visibility_capture_before;
@@ -1196,8 +1342,12 @@ impl History {
         {
             kept.color_samplers = combine_sampler_changes(color_samplers, kept.color_samplers.take());
         }
-        // Put each back where it was taken off, the last one taken off first.
-        for EvictedState { index, state, following_samplers } in evicted.into_iter().rev() {
+        // Put each back where it was taken off, the last one taken off first. One dropped after its document was
+        // rewritten gets its own back first.
+        for EvictedState { index, mut state, following_samplers } in evicted.into_iter().rev() {
+            if let Some((_, original)) = replaced.iter().find(|(id, _)| *id == state.id) {
+                state.doc = original.clone();
+            }
             if let Some((change, following)) = following_samplers.zip(self.undo.get_mut(index)) {
                 following.color_samplers = change;
             }
@@ -1210,6 +1360,13 @@ impl History {
             if let Some(state) = self.undo.iter_mut().find(|s| s.id == id) {
                 state.visibility = orig_vis;
             }
+        }
+        // The state a record added after the moved ones for the current document: it is gone, not moved back.
+        if stand_in
+            && let Some(state) = self.undo.pop_back()
+            && let Some(tiles) = &mut self.tiles
+        {
+            tiles.remove(&state.doc);
         }
         for _ in 0..moved {
             // Tiles stay counted: they only move back to the redo side.
@@ -1228,12 +1385,14 @@ impl History {
         self.current_label = prev.label;
         self.current_layers = prev.layers.clone();
         self.current_visibility = prev.visibility;
-        self.current_stroke_end = prev.stroke_end;
+        self.current_stroke_ends = prev.stroke_ends;
         self.current_color_samplers = prev.color_samplers;
         // Taking back a later step that failed is no move: only the followed state's own rollback leaves it.
         self.watched_left |= self.watched == Some(self.current_id);
         self.current_id = prev.id;
-        Some((prev.doc, prev.layers))
+        // The document the record replaced, not the listed state's: that one may read differently on purpose
+        // ([`History::replace_state_documents`]).
+        Some((before, prev.layers))
     }
 
     /// The document the most recent [`History::record`] replaced, while [`History::rollback`]
@@ -1385,7 +1544,7 @@ impl History {
     pub fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
         let listed = self.undo.iter().chain(&self.redo).chain(&self.held_undone);
         let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(&c.redo));
-        let last = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain([&r.before]));
+        let last = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|e| &e.state.doc).chain([&r.before]).chain(r.replaced.iter().map(|(_, doc)| doc)));
         listed.chain(cleared).map(|s| &s.doc).chain(last)
     }
 
@@ -1397,13 +1556,79 @@ impl History {
         self.deleted = None;
         let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
         let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
-        let last = self.last_record.iter_mut().flat_map(|r| r.evicted.iter_mut().map(|e| &mut e.state.doc).chain([&mut r.before]));
+        let last = self.last_record.iter_mut().flat_map(|r| {
+            let (before, replaced) = (&mut r.before, r.replaced.iter_mut().map(|(_, doc)| doc));
+            r.evicted.iter_mut().map(|e| &mut e.state.doc).chain([before]).chain(replaced)
+        });
         for doc in listed.chain(cleared).map(|s| &mut s.doc).chain(last) {
             if let Some(new) = replacement(doc) {
                 *doc = new;
             }
         }
         self.changed();
+    }
+
+    /// [`History::replace_documents`] for a step whose own earlier state is meant to read differently from the
+    /// document the step replaced: the states change, but [`History::rollback`] of the last record still gives back
+    /// the replaced document and the states it dropped, exactly, and every state this changed has its own document
+    /// again (by state id, so states that shared a document each get it back).
+    pub fn replace_state_documents(&mut self, replacement: impl Fn(&Arc<Document>) -> Option<Arc<Document>>) {
+        let listed = self.undo.iter_mut().chain(&mut self.redo).chain(&mut self.held_undone);
+        let cleared = self.cleared.iter_mut().flat_map(|c| c.undo.iter_mut().chain(&mut c.redo));
+        let mut replaced = Vec::new();
+        for state in listed.chain(cleared) {
+            if let Some(new) = replacement(&state.doc) {
+                replaced.push((state.id, std::mem::replace(&mut state.doc, new)));
+            }
+        }
+        // Every state that took another document gets its own back with the rollback, those that shared one included.
+        if let Some(held) = &mut self.last_record {
+            held.replaced.extend(replaced);
+        }
+        self.changed();
+    }
+
+    /// After a non-linear [`History::record`] that moved later states after the state it replaced, adds a state for
+    /// `current`, the document that record made, just before the current one. Undo of the step then lands on a
+    /// document that reads as the current one, and the moved states stay as they were, earlier in the list. The state
+    /// is named like the state the record replaced, as that one is in linear history, also when the record dropped
+    /// that state for the state limit, so the list shows the step's name once. It counts against [`History::max_states`] like any state: the oldest
+    /// states go for it, and a rollback puts them back. Returns whether it added the state: `false` (changing
+    /// nothing) in linear history, when the record moved no state, when something else changed the list since the
+    /// record, and when it already did. A [`History::rollback`] of the record takes the added state off again. Its
+    /// id is a new one: the current state keeps its own.
+    pub fn stand_in_for_current(&mut self, current: Arc<Document>) -> bool {
+        // The name the record kept of the state it replaced: that state may be gone from the list by now (dropped for
+        // the state limit), or a pinned source may stand where it was.
+        let (label, mut evicted, mut merged_visibility_before) = match &mut self.last_record {
+            Some(held) if held.moved > 0 && !held.stand_in => {
+                held.stand_in = true;
+                (held.before_label.clone(), std::mem::take(&mut held.evicted), std::mem::take(&mut held.merged_visibility_before))
+            }
+            _ => return false,
+        };
+        self.changed();
+        if let Some(tiles) = &mut self.tiles {
+            tiles.add(&current);
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        // The state keeps what the step left on the current one, which now stands for no step of its own.
+        self.undo.push_back(HistoryState {
+            label,
+            doc: current,
+            layers: self.current_layers.clone(),
+            visibility: std::mem::take(&mut self.current_visibility),
+            color_samplers: self.current_color_samplers.take(),
+            stroke_ends: self.current_stroke_ends,
+            id,
+        });
+        self.evict_over_limit(&mut evicted, &mut merged_visibility_before);
+        if let Some(held) = &mut self.last_record {
+            held.evicted = evicted;
+            held.merged_visibility_before = merged_visibility_before;
+        }
+        true
     }
 
     /// Approximate unique pixel bytes held by history (tiles not shared with `current`).
@@ -1425,13 +1650,17 @@ impl History {
     }
 
     /// Bytes of the tiles only `extra` documents hold (History panel snapshots, #4530): not
-    /// `current`'s and not any state's. 0 without `extra`, without walking the states.
+    /// `current`'s and not any state's. 0 without `extra`. The states are not walked then, nor
+    /// while a byte budget keeps their tiles counted (this is asked after every recorded step).
     pub fn extra_bytes(&self, current: &Document, extra: &[&Document]) -> usize {
         if extra.is_empty() {
             return 0;
         }
         let mut seen = HashSet::new();
         tile_bytes(current, &mut seen);
+        if let Some(tiles) = &self.tiles {
+            return extra.iter().fold(0, |n, d| n.saturating_add(tiles.bytes_besides(d, &mut seen)));
+        }
         for s in self.held_states() {
             tile_bytes(&s.doc, &mut seen);
         }

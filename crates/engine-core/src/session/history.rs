@@ -142,14 +142,14 @@ impl Session {
                 let at = index.min(snapshots.len());
                 snapshots.insert(at, crate::history_cmds::Snapshot { id, name, doc, layers });
                 // The document is unchanged: a view-only change that keeps a clean document clean.
-                st.bump_view_revision(!st.is_dirty());
+                st.bump_view_revision(st.at_saved_revision());
                 true
             }
             DeletedRows::States { history, state } => {
                 st.coalesce = None;
                 // The held history has the same current document, with the deleted states in the list again.
                 st.history.restore_deleted(*history);
-                st.bump_view_revision(!st.is_dirty());
+                st.bump_view_revision(st.at_saved_revision());
                 let rows = st.history.row_ids().count();
                 for _ in 0..rows {
                     let Some((at, to)) = self.active().map(|st| (st.history.past_len(), st.history.row_of(state))) else { break };
@@ -206,7 +206,7 @@ impl Session {
             // edit: keep a clean document clean (the revision still moves for the panels).
             Some((_, layers)) if cleared => {
                 restore_target(st, layers);
-                st.bump_view_revision(!st.is_dirty());
+                st.bump_view_revision(st.at_saved_revision());
                 true
             }
             Some((mut d, layers)) => {
@@ -335,7 +335,7 @@ impl Session {
         st.trim_history();
         st.coalesce = None;
         crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
-        st.bump_view_revision(!st.is_dirty());
+        st.bump_view_revision(st.at_saved_revision());
         Ok(())
     }
 

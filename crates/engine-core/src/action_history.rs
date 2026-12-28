@@ -40,7 +40,7 @@ impl BeforeDocument {
             sampler_ids: st.sampler_ids_held(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
-            clean: !st.is_dirty(),
+            clean: st.at_saved_revision(),
             symmetry: st.symmetry.clone(),
             channel_view: st.channel_view.clone(),
             undo_channel_views: st.undo_channel_views.clone(),
@@ -250,7 +250,13 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         let samplers_changed = st.history.color_sampler_history_revision() != before.saved.history.color_sampler_history_revision()
             && (st.color_samplers != before.color_samplers || st.sampler_ids_held() != before.sampler_ids);
         if st.doc.as_ref() == before.doc.as_ref() && !symmetry_step && !samplers_changed {
-            *st.doc_mut() = before.doc.clone();
+            // Equal content can still have had its canvas turned (a blank one), which the before image follows.
+            let canvas_state = st.doc.canvas_state;
+            let mut doc = before.doc.clone();
+            if doc.canvas_state.0 != canvas_state.0 {
+                Arc::make_mut(&mut doc).canvas_state = canvas_state;
+            }
+            *st.doc_mut() = doc;
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
@@ -265,7 +271,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             history.add_current_visibility(&visibility);
             st.coalesce = None;
         }
-        history.set_stroke_end(st.history.stroke_end());
+        history.set_stroke_ends(st.history.stroke_ends());
         history.preserve_action_clear(&st.history);
         if let Some(source) = history.preserve_action_brush_source(&st.history) {
             let (source, restore_on_clear_undo) = match source {

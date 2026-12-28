@@ -85,6 +85,49 @@ fn float_rgb_free_transform_smooth_choices_match_bilinear_on_pixels_masks_and_ch
     }
 }
 
+/// Two greys with a hard edge between them, and a half-transparent rim.
+fn gray_fixture(depth: u32) -> Session {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 50, "height": 45, "mode": "gray", "depth": depth, "background": "transparent"})).unwrap();
+    session.execute("layer.new.layer", json!({})).unwrap();
+    session
+        .edit("Test pattern", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(9, 9, 36, 33), &[0.7, 0.5]);
+            surface.fill_rect(Rect::new(11, 11, 34, 31), &[0.7, 1.0]);
+            surface.fill_rect(Rect::new(14, 16, 23, 23), &[0.12, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    session
+}
+
+#[test]
+fn float_grayscale_free_transform_smooth_choices_match_bilinear() {
+    let target = json!("pixels");
+    for transform in [json!({"scaleX": 173, "scaleY": 173}), json!({"rotate": 30})] {
+        let mut session = gray_fixture(32);
+        let bilinear = transformed(&mut session, &target, &transform, Some("bilinear"));
+        let nearest = transformed(&mut session, &target, &transform, Some("nearest"));
+        assert!(nearest != bilinear, "Nearest keeps its own sampling for {transform}");
+        for choice in [None, Some("bicubic"), Some("bicubicSmoother"), Some("bicubicSharper"), Some("bicubicAutomatic")] {
+            let result = transformed(&mut session, &target, &transform, choice);
+            assert!(result == bilinear, "{transform}, {choice:?}");
+        }
+        let values = bilinear.read_region(bilinear.content_bounds());
+        let (pixels, _) = values.as_chunks::<2>();
+        let in_range = |p: &[f32; 2]| p[1] == 0.0 || (0.12 - 1e-5..=0.7 + 1e-5).contains(&p[0]);
+        assert!(pixels.iter().all(in_range), "a grey outside the source's range for {transform}");
+
+        for depth in [8, 16] {
+            let mut session = gray_fixture(depth);
+            let linear = transformed(&mut session, &target, &transform, Some("bilinear"));
+            let cubic = transformed(&mut session, &target, &transform, Some("bicubic"));
+            assert!(cubic != linear, "{depth}-bit Grayscale keeps Bicubic for {transform}");
+        }
+    }
+}
+
 #[test]
 fn integer_rgb_free_transform_retains_its_cubic_interpolation() {
     let target = json!("pixels");

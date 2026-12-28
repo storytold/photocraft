@@ -116,16 +116,25 @@ struct UiRuleFacts<'a> {
     /// The open Free Transform: its undo steps' and phase's revision, Content-Aware Scale, its layer count and a
     /// running commit.
     transform: Option<(u64, bool, usize, bool)>,
+    /// A layer's box is still being prepared (#29673).
+    transform_preparing: bool,
     /// Whether the Warp grid's pick is an inner anchor (Remove Warp Split, #12942) and whether it is any split point
     /// (Convert Warp Anchor Point, #28381).
     warp_pick: (bool, bool),
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
+    /// Type › Language Options' checks without a type layer: the next type's digits and roman alignment, and
+    /// whether a chosen preset shows them in place of the selected layers'.
+    language_options: (Option<&'a str>, Option<bool>, bool),
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
     pen: (Option<bool>, Option<bool>),
     crop: (Option<bool>, Option<bool>, bool),
+    /// The undo steps' revision of the box Transform On Drop puts on a dropped patch.
+    dropped_patch: Option<u64>,
     /// Perspective Crop blocks File and Window rows once a complete quad exists.
     perspective_crop: bool,
+    /// View › Compare with Original: whether it is on, which holds most rows back, and whether it can start.
+    compare: (bool, bool),
     /// Remove strokes waiting for Apply grey most rows.
     remove_strokes: bool,
     /// Mask targets the rules fill into a command's target, and a multi-channel colour target.
@@ -135,15 +144,23 @@ struct UiRuleFacts<'a> {
     /// The modal state the rows read: open dialogs, the discard prompt, a distort workspace, the shortcut recorder,
     /// a brush resize, a running Save All.
     modal: (usize, bool, Option<&'static str>, bool, bool, bool),
+    /// The menu gate's modals outside the dialog host, which a label follows (Equalize…): the Keyboard Shortcuts and
+    /// Menus dialog, and the choice of an editor for a Smart Object's contents.
+    unhosted_modals: (bool, bool),
     selected_guide: bool,
     zoom_out_at_minimum: bool,
     zoom_in_at_maximum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
-    /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
+    /// File › Save is greyed with nothing to save; an open transform box with a change or a file changed on disk counts (#29977).
+    nothing_to_save: bool,
+    /// Paste's rows read what the OS clipboard holds: (text, an image to paste), probed on focus gain and own copies;
+    /// a purge changes it too.
     clipboard_kinds: (bool, bool),
     /// Edit › Paste while editing type: on a host without a text probe it also follows what was copied last (#18977).
     type_edit_paste: bool,
+    /// Edit › Paste Special › Paste Text Attributes follows the app's own copy of styled text, which moves no other fact.
+    paste_text_attributes: bool,
     /// Help's manual update check needs an updater for this launch.
     updates_available: bool,
     /// Window › Agent shows with the suite's AI-MCP flag.
@@ -161,7 +178,15 @@ struct UiRuleFacts<'a> {
     /// View › Show: Target Path needs a path targeted (the Paths panel's pick moves no document revision) and Mesh and
     /// Selection Edges follow the pin warp session.
     path_targeted: bool,
+    /// Edit: the Paths panel's selected path takes Free Transform and greys Content-Aware Scale and Puppet Warp (#29673).
+    /// Then whether Rotate and Flip take that path too, which needs points (#29734), and whether Free Transform takes the selected anchors.
+    panel_path: (bool, bool, bool),
+    /// Edit › Cut and Clear run without a selection while a path is selected in the Paths panel (#29608).
+    panel_path_selected: bool,
+    /// Layer › Vector Mask › Current Path: a work or saved path is selected or drawn (#30657).
+    current_path: bool,
     pin_warp: bool,
+    warp_history: Option<(bool, bool)>,
 }
 
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
@@ -189,11 +214,9 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
-    /// Edit › Free Transform Points and Transform Points: anchors selected with Direct Selection (#16902) or Add Anchor Point.
-    free_transform_points: bool,
-    /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
-    /// document revision moves with (#19685).
-    free_transform_path: bool,
+    /// Edit › Free Transform's and Transform's names: they follow the targeted path, the anchors selected on it and the
+    /// open box, UI state no document revision moves with (#16902, #19685, #29673).
+    transform_names: Option<(&'static str, &'static str)>,
     /// View › Pixel Aspect Ratio's list: the deleted factory entries and the saved ratios, folded into one value.
     pixel_aspects: u64,
     /// The menu shown with every row for this open (#14333).
@@ -236,8 +259,7 @@ impl<'a> MenuFacts<'a> {
                 ticks: window_ticks(app),
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
-                free_transform_points: crate::vector_ui::free_transform_points(app),
-                free_transform_path: super::items::free_transform_reads_path(app),
+                transform_names: super::items::transform_names(app),
                 pixel_aspects: crate::workspace_ui::pixel_aspect_list_key(app),
                 show_all: app.menu_show_all.full.as_deref(),
             },
@@ -297,11 +319,15 @@ impl<'a> RuleFacts<'a> {
                     .transform
                     .as_ref()
                     .map(|t| (t.session.revision(), t.content_aware.is_some(), t.layers.len(), crate::transform_tool::committing(app).is_some())),
+                transform_preparing: app.transform_preparing.is_some(),
                 warp_pick: (crate::transform_tool::picked_inner_anchor(app), crate::transform_tool::picked_split_point(app)),
                 text_edit: ui.text_edit.as_ref(),
+                language_options: crate::type_tool::language_options::menu_facts(app),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
+                dropped_patch: ui.cam_transform.as_ref().map(|t| t.session.revision()),
                 perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),
+                compare: (crate::canvas::compare_split::on(app), crate::canvas::compare_split::available(app)),
                 remove_strokes: crate::retouch_ui::bar::strokes_wait(app),
                 targets: (app.filter_mask_targeted(), app.vector_mask_targeted(), app.layer_mask_targeted(), crate::canvas::multiple_color_target(app)),
                 symmetry: crate::symmetry_ui::can_transform(app),
@@ -313,12 +339,18 @@ impl<'a> RuleFacts<'a> {
                     app.brush_resize.active(),
                     app.save_all.is_some(),
                 ),
+                unhosted_modals: (crate::prefs_ui::shortcuts_open(app), app.smart_svg.modal_open()),
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 zoom_in_at_maximum: super::state::zoom_in_at_maximum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
+                nothing_to_save: {
+                    let moved_on = super::state::own_file_moved_on(app);
+                    super::state::nothing_to_save(app, || moved_on)
+                },
                 clipboard_kinds: super::state::clipboard_kinds(app),
                 type_edit_paste: ui.text_edit.is_some() && super::state::type_edit_paste_enabled(app),
+                paste_text_attributes: crate::canvas_tool_menu::paste_text_attributes_enabled(app),
                 updates_available: app.updates_rt.available(),
                 agent_offered: crate::agent_panel::offered(app),
                 workspaces_locked: app.workspaces.set.locked,
@@ -326,7 +358,15 @@ impl<'a> RuleFacts<'a> {
                 batch_action: crate::actions::selected_action(app).is_some(),
                 path_selected: crate::path_components::copies_and_cuts(app),
                 path_targeted: crate::view_cmds::active_path_targeted(app),
+                panel_path: (
+                    crate::vector_ui::panel_path(app).is_some(),
+                    crate::vector_ui::selected_work_path(app).is_some_and(|path| path.control_bounds().is_some()),
+                    crate::vector_ui::free_transform_points(app),
+                ),
+                panel_path_selected: app.path_selected(),
+                current_path: crate::vector_ui::current_path_params(app).is_some(),
                 pin_warp: app.distort.puppet.is_some(),
+                warp_history: crate::distort_ui::session_history(app),
             },
         }
     }

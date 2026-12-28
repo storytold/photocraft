@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+pub(crate) mod one_step;
 mod validation;
-pub(crate) use validation::validate_params;
+pub(crate) use validation::{validate_params, validate_stored_params};
 
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
@@ -307,9 +308,15 @@ pub(crate) fn apply_filter_to_surface_in(
     let frame = if id == "filter.distort.displace" && params["__mockupSurface"] == true {
         crate::smart_cmds::mockup::sampling_frame(params, bounds)
     } else {
-        distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
+        distort_frame(id, &fp, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()))
     };
-    algo::try_apply_in_with(surf, &fp, area, frame, selection, canvas.union(&content), &ctl).map(Some).map_err(filter_error)
+    let extent = canvas.union(&content);
+    // The whole layer is read at once here, so one pixel far off the canvas could ask for any amount.
+    let _working = turns_rows(&fp)
+        .then(|| photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(&fp, area, frame, surf.format().channels(), extent)))
+        .transpose()
+        .map_err(EngineError::Other)?;
+    algo::try_apply_in_with(surf, &fp, area, frame, selection, extent, &ctl).map(Some).map_err(filter_error)
 }
 
 /// The analysis of an Image menu Auto command a Levels smart filter can hold (#28028).
@@ -343,6 +350,8 @@ fn auto_levels(kind: algo::tone::auto_levels::Kind, surf: &Surface, bounds: Rect
 fn pixel_filter_area(surf: &Surface, params: &FilterParams, content: Rect, bounds: Rect, selection: Option<Rect>) -> Rect {
     let bounds = if matches!(params, FilterParams::Average) && surf.format().alpha && surf.default_pixel().iter().all(|&sample| sample == 0.0) {
         bounds.intersect(&content)
+    } else if turns_rows(params) && selection.is_none_or(|s| s.is_empty()) {
+        bounds.union(&content)
     } else {
         bounds
     };
@@ -354,12 +363,48 @@ fn filter_error(error: algo::ApplyError) -> EngineError {
     if error.is_cancelled() { EngineError::Cancelled } else { EngineError::Other(error.to_string()) }
 }
 
+/// Whether the filter turns whole rows of the layer, its pixels past the canvas included (measured, #32458).
+fn turns_rows(params: &FilterParams) -> bool {
+    matches!(params, FilterParams::Wind { method: algo::WindMethod::Stagger, .. })
+}
+
+/// `surf` with the colours a colour-only edit goes by: as stored, clear pixels' too, all opaque and
+/// with the channels it leaves alone at zero. Stagger judges the brightness of these (measured, #32458).
+fn stored_colors(
+    surf: &photocraft_raster::Surface,
+    colors: crate::color_channels::ColorChannels,
+    ctx: &crate::jobs::JobCtx,
+) -> Result<photocraft_raster::Surface> {
+    let format = surf.format();
+    let count = surf.channels() - usize::from(format.alpha);
+    let fix = |pixel: &mut [f32]| {
+        for (i, v) in pixel.iter_mut().enumerate() {
+            if i >= count {
+                *v = 1.0;
+            } else if !colors.contains(i) {
+                *v = 0.0;
+            }
+        }
+    };
+    let mut default = surf.default_pixel();
+    fix(&mut default);
+    let mut out = photocraft_raster::Surface::with_default(format, &default);
+    for (at, _) in surf.tiles() {
+        ctx.check()?;
+        let mut region = surf.read_region(at.rect());
+        region.chunks_exact_mut(surf.channels()).for_each(fix);
+        out.write_region(at.rect(), &region);
+    }
+    Ok(out)
+}
+
 /// The frame of filter `id` on pixels covering `content`: without a selection, Displace frames the
 /// canvas and the layer's pixels past it, as Photoshop does: it stretches or tiles its map over
-/// them and repeats their edge pixels (#10444). Anything else keeps `bounds`, the selection's or
-/// the canvas. The output area is unchanged.
-fn distort_frame(id: &str, bounds: photocraft_geom::Rect, content: photocraft_geom::Rect, selected: bool) -> photocraft_geom::Rect {
-    if selected || content.is_empty() || id != "filter.distort.displace" { bounds } else { bounds.union(&content) }
+/// them and repeats their edge pixels (#10444). Wind's Stagger turns its rows within the same
+/// frame. Anything else keeps `bounds`, the selection's or the canvas. Displace's output area is
+/// unchanged.
+fn distort_frame(id: &str, params: &FilterParams, bounds: photocraft_geom::Rect, content: photocraft_geom::Rect, selected: bool) -> photocraft_geom::Rect {
+    if selected || content.is_empty() || (id != "filter.distort.displace" && !turns_rows(params)) { bounds } else { bounds.union(&content) }
 }
 
 pub(crate) fn has_filterable_layer(s: &Session) -> std::result::Result<(), String> {
@@ -392,12 +437,14 @@ pub(crate) fn pixel_layer_filterable(s: &Session) -> std::result::Result<(), Str
 
 /// A filter's `"rasterize"` param (#8490): with `true`, a shape, type, fill or generative layer
 /// the filter can't run on is rasterized first (its `layer.rasterize.*` command), then filtered,
-/// as the reference application's Rasterize answer does. Both are their own history steps and
-/// journal entries, so a recorded action replays them as two steps. A filter refused right after the rasterize step
+/// as the reference application's Rasterize answer does. Both are their own journal entries, so a recorded action
+/// replays them as two steps, and their own history steps, except for Last Filter on a type layer: that is one step
+/// named after the filter, and a filter that fails or is cancelled brings the type layer back, unless the document was
+/// closed or changed meanwhile, or a recorded action took the rasterize step in (#30213). Any other filter refused right after the rasterize step
 /// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
 /// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
-/// before anything is rasterized. A filter the document's mode refuses (Solarize in Lab, or a Last
-/// Filter that repeats it) rasterizes nothing and gives the mode's reason, also for a locked layer.
+/// before anything is rasterized. A filter the document's mode refuses (Solarize or Difference Clouds in Lab, Sharpen
+/// Edges, Reduce Noise or Despeckle on RGB 32-bit pixels, or a Last Filter that repeats one) rasterizes nothing and gives the mode's reason, also for a locked layer.
 /// Without the flag, or with `false`, the filter runs as it would, refused on such a layer. `None`
 /// when the call has no `rasterize` param.
 pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, background: bool) -> Option<Result<crate::jobs::Started>> {
@@ -412,6 +459,7 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     if let Value::Object(m) = &mut params {
         m.remove("rasterize");
     }
+    let repeats = id == "filter.lastFilter";
     // Last Filter decides on the filter it repeats, with the same target: one that runs on the
     // layer's mask needs no rasterized layer.
     let (id, params) = repeat_last_filter(s, id, &params).unwrap_or((id.to_string(), params));
@@ -427,13 +475,17 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     let refused = crate::gallery_cmds::mode_refusal(s, id, &crate::channel_cmds::inject_target(s, id, params.clone())).is_some();
     // Solarize in a Lab document likewise (#30264), whether the call is Solarize or a Last Filter that repeats it; a targeted mask or channel is not refused.
     let refused = refused || s.lab_refuses_solarize(id, &params);
+    // And Difference Clouds in a Lab document (#30233), under the same rule.
+    let refused = refused || s.lab_refuses_difference_clouds(id, &params);
+    // Sharpen Edges, Reduce Noise and Despeckle on the RGB pixels of a 32-bit document likewise.
+    let refused = refused || s.rgb_32_bit_refuses_filter(id, &params);
     let command = if rasterize && !lists && !refused { rasterize_command(s, &params) } else { None };
     // Whether the filter can run on the target layer as it is: the precondition is checked on the
     // layer the call names, not the active one, as the filter itself resolves it.
     let command = command.filter(|&(_, layer)| !runs_on_layer(s, id, &params, layer));
     let Some((command, layer)) = command else { return Some(s.dispatch(id, params, background)) };
     // The filter would refuse a locked layer after the rasterize step, which a background job can't
-    // take back: refuse it before anything changes.
+    // take back (Last Filter's on a type layer can): refuse it before anything changes.
     if let Some(d) = s.active() {
         let locks = d.doc.effective_locks(layer);
         if (locks.pixels || locks.all)
@@ -447,10 +499,29 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     let typed_layer = s.typed_layer;
     // The rasterize step marks a recording automation's (`note_step_origin`); a rollback drops that step.
     let provenance = s.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(s).list.action(idx).map(|a| (idx, a.automation)));
+    let shared = s.shared_step.clone();
+    let one_step = repeats && command == "layer.rasterize.type";
+    if one_step && let Some((_, state)) = &checkpoint {
+        s.shared_step = Some(one_step::key(state));
+    }
     if let Err(e) = s.dispatch(command, json!({ "layer": layer.0 }), false) {
+        s.shared_step = shared;
         return Some(Err(e));
     }
+    // The rasterizing ends its step (`compound`), so later edits can't join it: the filter does.
+    let joined = s.shared_step.clone();
+    if one_step && let Some(state) = s.active_mut() {
+        state.coalesce = joined;
+    }
+    let rasterized = s.active().map(|state| state.doc.clone());
     let result = s.dispatch(id, params, background);
+    s.shared_step = shared;
+    if let (true, Ok(crate::jobs::Started::Job(job)), Some((_, state)), Some(rasterized)) = (one_step, &result, &checkpoint, rasterized) {
+        let list_revision = crate::actions_cmds::ActionsExt::actions(s).list.revision();
+        let history_state = s.active().map_or(0, |active| active.history.current_id());
+        let before = one_step::Unrasterize { before: (**state).clone(), rasterized, history_state, journal, typed_layer, provenance, list_revision };
+        s.unrasterize_unless_applied(*job, before);
+    }
     if result.is_err()
         && let Some((index, state)) = checkpoint
         && s.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
@@ -521,6 +592,7 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.blur.smartBlur"
             | "filter.distort.pinch"
             | "filter.distort.ripple"
+            | "filter.distort.shear"
             | "filter.distort.spherize"
             | "filter.distort.twirl"
             | "filter.distort.wave"
@@ -580,6 +652,20 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     Ok(false)
 }
 
+/// Why a Color Halftone with `p` must stop before it adds a smart filter: what the reference application stores for a
+/// radius outside the documented range was not measured, so a smart object still refuses one (#27337).
+pub(crate) fn smart_halftone_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "filter.pixelate.colorHalftone" || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    let Some(radius) = p.get("maxRadius").and_then(Value::as_f64).filter(|r| !(4.0..=127.0).contains(r)) else { return Ok(()) };
+    let layer = crate::commands::layer_param(s, p)?;
+    if s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))) {
+        return Err(EngineError::BadParams { cmd: id.into(), msg: format!("`maxRadius` on a smart object must be a number in 4..127, not {radius}") });
+    }
+    Ok(())
+}
+
 /// The history step of a filter that has another name on a layer's own pixels than elsewhere, as in the reference
 /// application (#30460, #31528, #32088, #32198, #30203). On a smart object, a mask or a channel the step keeps the filter's name.
 fn step_on_pixels(id: &str) -> Option<&'static str> {
@@ -614,6 +700,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
     }
     validate_params(id, p)?;
+    smart_halftone_refusal(s, id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
     // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.
@@ -623,11 +710,25 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     }
     crate::filters_ext::resolve_shape_path(s, id, &mut prepared)?;
     floor_new_maximum_radius(id, &mut prepared, None);
+    // A new Smart Blur without a quality runs with Low, the dialog's default (#31994). Here, not where the filter reads
+    // its parameters: a smart filter stored without one keeps rendering as High.
+    if id == "filter.blur.smartBlur"
+        && let Value::Object(params) = &mut prepared
+    {
+        params.entry("quality").or_insert_with(|| json!("low"));
+    }
     let p = &prepared;
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
     crate::filters_ext::displace_map_refusal(&fp, p)?;
     let layer = crate::commands::layer_param(s, p)?;
+    if id == "filter.blur.surfaceBlur"
+        && let FilterParams::SurfaceBlur { radius, .. } = &mut fp
+    {
+        // A script goes past the dialog's 100 px, up to 225 as measured, and 0 changes nothing (#32145). Saved smart filters
+        // keep the limits in `plain_params`.
+        *radius = f(p, "radius", 5.0).clamp(0.0, 225.0);
+    }
     // A filter on a generative layer's pixels waits for Rasterize (#17243), on the layer the call
     // names and whatever the Channels panel targets: the precondition judges the active layer, and
     // the filter would change only the variation showing, which picking another one would lose.
@@ -638,6 +739,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
     let colors = crate::color_channels::target(s, p)?;
+    let one_channel = colors.is_some_and(|c| c.len() == 1);
     if id == BOX_BLUR_ID {
         box_blur_empty_refusal(s, p)?;
     }
@@ -646,6 +748,12 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
+        // Reopening a smart filter drops an out-of-range size and shows the default instead (#27718).
+        if let FilterParams::Crystallize { cell_size, .. } = &fp
+            && let Some(size) = m.get_mut("cellSize").filter(|v| v.is_number())
+        {
+            *size = json!(*cell_size as u32);
+        }
     }
     // A new smart filter holds the radius that runs, not one out of range (#30894).
     store_run_radius(id, &mut params);
@@ -685,16 +793,21 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let sel_bounds = selection.as_ref().map(photocraft_raster::Surface::content_bounds);
             // Distortions centre on the selection when there is one, else the canvas. Clouds and
             // Fibers place and size their pattern by the canvas either way, and Offset moves the
-            // whole canvas; the selection masks them.
+            // whole canvas; the selection masks them. Trace Contour compares pixels with neighbours past the selection.
             let doc_bounds = doc.bounds();
             let bounds = if fp.sizes_by_canvas() { doc_bounds } else { sel_bounds.filter(|b| !b.is_empty()).unwrap_or(doc_bounds) };
+            // Stagger turns the rows of a whole layer mask, as wide as its layer (measured, #32458).
+            let whole_mask =
+                turns_rows(&fp) && sel_bounds.is_none_or(|b| b.is_empty()) && crate::channel_cmds::target_of(&p) == crate::channel_cmds::Target::Mask;
+            let masked = doc.layer(layer).and_then(|l| l.surface()).filter(|_| whole_mask).map(photocraft_raster::Surface::content_bounds);
             // Neighbourhood filters repeat edge pixels at the canvas edge (or past it, where the
             // layer has off-canvas pixels) instead of fading in transparency, as Photoshop does.
             if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(layer), &p)? {
                 prepare_kernel(&mut fp)?;
-                let content = doc_bounds.union(&surf.content_bounds());
-                let area = algo::output_area(&fp, content, bounds, sel_bounds);
-                *surf = filter(surf, &fp, area, bounds, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
+                let content = doc_bounds.union(&surf.content_bounds()).union(&masked.unwrap_or(doc_bounds));
+                let frame = if whole_mask { content } else { bounds };
+                let area = algo::output_area(&fp, content, frame, sel_bounds);
+                *surf = filter(surf, &fp, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
                 return Ok(fp.clone());
             }
             // Filters that make pixels transparent (Color to Alpha) turn the Background into a
@@ -706,7 +819,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let (locks, is_background) = (doc.effective_locks(layer), doc.is_background(layer));
             let l = doc.layer_mut(layer).ok_or(EngineError::NoLayer(layer))?;
             if locks.pixels || locks.all {
-                return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+                return Err(layer_locked(&l.name));
             }
             // Putting the old alpha back (below) would leave unmixed colours fully opaque.
             if locks.transparency && changes_alpha && matches!(l.content, LayerContent::Raster(_)) {
@@ -740,6 +853,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                     };
                     // Non-destructive: record the filter and re-render the smart object from its source.
                     // A Blur Gallery filter records the space its pins are fractions of (the object, #13558).
+                    // Surface Blur keeps to its dialog's ranges here, whatever called the runner (#32145); dispatch asks the same
+                    // beforehand (`admit_stored_params`) so that a floating selection stays.
+                    validate_stored_params(&id, &params)?;
                     let params = crate::smart_cmds::with_pin_space(&id, params);
                     let sf = SmartFilter { command: id.clone(), params, blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
                     return crate::smart_cmds::add_smart_filter_in(doc, layer, sf, selection.as_ref(), ctx).map(|()| fp);
@@ -750,6 +866,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 *transparency_locked = locks.transparency;
             }
             prepare_kernel(&mut fp)?;
+            // Stagger under locked transparency is a colour-only edit of every channel (measured, #32458).
+            let colors = if colors.is_none() && locks.transparency && surf.format().alpha && turns_rows(&fp) {
+                let count = surf.channels() - 1;
+                Some(crate::color_channels::ColorChannels::from_indices(0..count, count)?)
+            } else {
+                colors
+            };
             if let Some(colors) = colors {
                 if changes_alpha {
                     return Err(EngineError::Other("this filter requires composite channels".into()));
@@ -770,17 +893,36 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 // or texture map, and colour-valued settings belong to the source colour model.
                 let before = surf.clone();
                 // Displace frames the layer's pixels past the canvas here too, as on all channels.
-                let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
+                let frame = distort_frame(&id, &fp, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
                 let apart = opacity_apart(&fp, surf).then_some(selection.as_ref()).flatten();
                 let within = selection.as_ref().filter(|_| apart.is_none());
                 // Monochromatic noise in Lab goes into L alone. Without L among the targets it goes into
-                // the targeted a or b, as in a mode that has no lightness channel (#27284).
-                let lab = surf.format().mode == photocraft_color::ColorMode::Lab;
-                if lab && !colors.contains(0) && matches!(fp, FilterParams::AddNoise { monochromatic: true, .. }) {
-                    let noisy = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
-                    *surf = with_mode(&noisy, photocraft_color::ColorMode::Lab);
+                // the targeted a or b, as in a mode that has no lightness channel (#27284). Trace Contour
+                // traces the lightness of all channels (#32264), but each channel of a partial target itself.
+                let format = surf.format();
+                let lab = format.mode == photocraft_color::ColorMode::Lab;
+                let plain_channels = lab
+                    && match &fp {
+                        FilterParams::AddNoise { monochromatic: true, .. } => !colors.contains(0),
+                        FilterParams::TraceContour { .. } => colors.len() < format.mode.color_channels(),
+                        _ => false,
+                    };
+                if plain_channels {
+                    let planes = filter(&with_mode(surf, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
+                    *surf = with_mode(&planes, photocraft_color::ColorMode::Lab);
+                } else if turns_rows(&fp) {
+                    let stored = stored_colors(surf, colors, ctx)?;
+                    // Lab goes by L; without L among the targets, by the targeted a or b.
+                    *surf = if lab && !colors.contains(0) {
+                        let turned = filter(&with_mode(&stored, photocraft_color::ColorMode::Rgb), &fp, area, frame, within, extent)?;
+                        with_mode(&turned, photocraft_color::ColorMode::Lab)
+                    } else {
+                        filter(&stored, &fp, area, frame, within, extent)?
+                    };
                 } else {
-                    *surf = filter(surf, &fp, area, frame, within, extent)?;
+                    let run = || filter(surf, &fp, area, frame, within, extent);
+                    // High Pass on a or b alone in 16-bit Lab was not measured: it keeps its 0.5 middle (#30324).
+                    *surf = if one_channel { algo::with_one_channel(run) } else { run() }?;
                 }
                 crate::color_channels::restrict_surface_in(&before, surf, colors, extent)?;
                 if apart.is_some() {
@@ -790,7 +932,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             }
             let content = surf.content_bounds();
             let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
-            let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
+            let frame = distort_frame(&id, &fp, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
             // A lock of the transparency does not keep a layer from the clear pixels Offset leaves (#31292).
             let uncovered = uncovered_by_offset(&fp, frame);
             let before = (locks.transparency && (uncovered.is_empty() || is_background)).then(|| surf.clone());
@@ -798,7 +940,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let old = (is_background && mixes && !uncovered.is_empty()).then(|| surf.clone());
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer
-            // pixel far off the canvas widens the frame but not what it reads.
+            // pixel far off the canvas widens the frame but not what it reads. Stagger does read the
+            // whole widened frame, and is priced for it.
             let apart = (before.is_some() && opacity_apart(&fp, surf)).then_some(selection.as_ref()).flatten();
             *surf = filter(surf, &fp, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))?;
             if let Some(before) = &before {
@@ -948,6 +1091,53 @@ macro_rules! filter_cmd {
             journal: true,
         }
     };
+}
+
+/// A smart object stores the values of its filters, so there Surface Blur keeps to its dialog's ranges (#32145). Asked before a
+/// floating selection drops, so that a refused filter changes nothing.
+pub(crate) fn admit_stored_params(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "filter.blur.surfaceBlur" {
+        return Ok(());
+    }
+    let p = crate::channel_cmds::inject_target(s, id, p.clone());
+    let smart = || {
+        let layer = crate::commands::layer_param(s, &p).ok()?;
+        s.active()?.doc.layer(layer).filter(|l| matches!(l.content, LayerContent::Smart(_)))
+    };
+    if crate::channel_cmds::target_of(&p) == crate::channel_cmds::Target::Pixels && smart().is_some() { validate_stored_params(id, &p) } else { Ok(()) }
+}
+
+fn layer_locked(name: &str) -> EngineError {
+    EngineError::Other(format!("Could not complete your request because the layer \"{name}\" is locked"))
+}
+
+/// Refuses, before a floating selection drops, a Surface Blur whose target [`run_filter`] would refuse (#32145): a missing
+/// or unfit layer, a locked one, or a mask or channel that can't be written. The precondition judges the active layer, not
+/// the one the call names, and reads no lock. Dropping first would add a Move step, which discards the redo states, for a
+/// filter that changes nothing.
+pub(crate) fn admit_surface_blur_target(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "filter.blur.surfaceBlur" || !crate::float_cmds::drops_for(s, id) {
+        return Ok(());
+    }
+    let p = crate::channel_cmds::inject_target(s, id, p.clone());
+    let layer = crate::commands::layer_param(s, &p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if crate::channel_cmds::target_of(&p) != crate::channel_cmds::Target::Pixels {
+        // The runner's own lookup of the mask or channel, on a copy.
+        return crate::channel_cmds::target_surface(&mut photocraft_doc::Document::clone(doc), Some(layer), &p).map(|_| ());
+    }
+    let l = doc.layer(layer).ok_or(EngineError::NoLayer(layer))?;
+    if l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)) {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
+    let locks = doc.effective_locks(layer);
+    if locks.pixels || locks.all {
+        return Err(layer_locked(&l.name));
+    }
+    if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) {
+        return Err(EngineError::Other("not a pixel layer".into()));
+    }
+    Ok(())
 }
 
 /// The filter command specs.
@@ -1136,6 +1326,9 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
 #[cfg(test)]
 #[path = "crystallize_empty_layer_tests.rs"]
 mod crystallize_empty_layer_tests;
+#[cfg(test)]
+#[path = "shear_empty_layer_tests.rs"]
+mod shear_empty_layer_tests;
 #[cfg(test)]
 mod tests;
 
