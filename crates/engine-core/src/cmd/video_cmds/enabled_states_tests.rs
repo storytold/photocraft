@@ -149,16 +149,15 @@ fn a_frame_erased_with_the_eraser_is_no_longer_painted() {
 fn delete_frame_past_the_last_frame_removes_the_one_shown() {
     let mut s = session();
     s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    paint(&mut s);
     s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     s.execute("timeline.setProps", json!({"duration": 5})).unwrap();
     set_frame(&mut s, 4);
-    let count = |s: &Session| {
-        let st = s.active().unwrap();
-        st.doc.layer(st.active_layer.unwrap()).unwrap().video.as_ref().unwrap().frames.len()
-    };
-    let before = count(&s);
     s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
-    assert_eq!((before, count(&s)), (2, 1));
+    let st = s.active().unwrap();
+    let video = st.doc.layer(st.active_layer.unwrap()).unwrap().video.as_ref().unwrap();
+    assert_eq!(video.frames.len(), 1);
+    assert!(video.frames[0].has_content(), "the blank frame shown is the one removed");
 }
 
 /// Past the end of a layer its last frame is shown and painted, so that is the one the commands act on.
