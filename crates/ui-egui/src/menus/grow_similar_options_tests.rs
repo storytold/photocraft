@@ -58,6 +58,19 @@ fn the_menu_entries_follow_the_wands_sample_all_layers() {
     }
 }
 
+/// Params that are not an object are not replaced by the wand's options: the engine rejects them.
+#[test]
+fn params_that_are_not_an_object_are_not_replaced() {
+    for params in [json!([]), json!("x"), json!(1), json!(true)] {
+        let mut app = app();
+        app.ui.tool_options.magic_wand_tolerance = 12.0;
+        let before = width(&app);
+        let r = crate::menus::invoke(&mut app, &egui::Context::default(), "select.grow", params.clone());
+        assert!(r.is_err(), "{params} is refused");
+        assert_eq!(width(&app), before, "{params} changes nothing");
+    }
+}
+
 /// With params the command runs as given (a script or an action); the engine default of 32 stays.
 #[test]
 fn params_and_the_command_itself_ignore_the_wands_options() {

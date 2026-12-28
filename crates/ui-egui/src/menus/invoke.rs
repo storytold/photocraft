@@ -1130,8 +1130,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::color_range_ui::open(app).map(dialog_reply).map_err(EngineError::Other)
         }
         // Select › Grow / Similar from the menu use the Magic Wand's Tolerance and Sample All Layers, whichever tool is
-        // active (#31851); with params (a script, an action, the wand's own menu) the command runs as given.
-        "select.grow" | "select.similar" if params.as_object().is_none_or(|o| o.is_empty()) => {
+        // active (#31851); with params (a script, an action, the wand's own menu) the command runs as given, and params
+        // that are not an object keep the engine's own validation error.
+        "select.grow" | "select.similar" if params.is_null() || params.as_object().is_some_and(|o| o.is_empty()) => {
             let o = &app.ui.tool_options;
             let wand = json!({"tolerance": o.magic_wand_tolerance, "sampleAllLayers": o.sample_all.magic_wand});
             app.run_typed(id, wand)
