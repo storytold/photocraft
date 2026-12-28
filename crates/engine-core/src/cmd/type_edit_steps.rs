@@ -167,15 +167,24 @@ fn session_entry_before(s: &Session, key: &str, end: usize) -> Option<usize> {
 }
 
 /// Keep every document's folded entry pointing at it after the journal entry at `at` went out
-/// (`inserted` false) or came in.
-fn shift_folded(s: &mut Session, at: usize, inserted: bool) {
+/// (`inserted` false) or came in, and what a running job would bring back (`filters::one_step`) right too.
+pub(crate) fn shift_folded(s: &mut Session, at: usize, inserted: bool) {
+    let shift = |position: &mut usize| {
+        if inserted && *position >= at {
+            *position += 1;
+        } else if !inserted && *position > at {
+            *position -= 1;
+        }
+    };
     for st in &mut s.docs {
         if let Some(folded) = &mut st.type_steps.folded {
-            if inserted && *folded >= at {
-                *folded += 1;
-            } else if !inserted && *folded > at {
-                *folded -= 1;
-            }
+            shift(folded);
+        }
+    }
+    for kept in s.kept_type_layers() {
+        shift(&mut kept.journal);
+        if let Some(folded) = &mut kept.before.type_steps.folded {
+            shift(folded);
         }
     }
 }
