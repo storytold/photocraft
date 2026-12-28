@@ -23,12 +23,12 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(d) => (d.doc.notes.len(), Some(&d.doc.notes)),
         None => (0, None),
     };
-    let shown = app.ui.analysis.note_selected.filter(|i| *i < n);
+    let shown = super::selected_note(app);
     // The shown note's author and text, owned so the edits below may run commands.
     let current = shown.and_then(|i| note.and_then(|notes| notes.get(i)).map(|note| (i, note.author.clone(), note.text.clone())));
     let (author, text) = current.as_ref().map_or((String::new(), String::new()), |(_, author, text)| (author.clone(), text.clone()));
     Text::new(Label::from(author)).show(ui);
-    let mut field = TextField::new(Label::from(tl!("Notes")), Bind::given(text)).lines(6).doc_key(NOTE_TEXT).enabled(current.is_some());
+    let mut field = TextField::new(Label::from(tl!("Notes")), Bind::given(text)).lines(6).doc_key(NOTE_TEXT).escape_keeps().enabled(current.is_some());
     if current.is_none() {
         let hint = if note.is_some() && n == 0 { tl!("Use the Note tool to add a note") } else { tl!("Click a note to view or edit") };
         field = field.placeholder(Label::from(hint));
@@ -53,17 +53,17 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let step = |ui: &mut egui::Ui, icon: &'static str, name: &str| {
             IconButton::new(IconId::new(icon)).label(Label::from(name.to_owned())).enabled(n > 1 && shown.is_some()).show(ui).clicked()
         };
-        if step(ui, "chevrons_left", tl!("Previous note")) {
+        if step(ui, "chevrons_left", tl!("Select previous note")) {
             moved = shown.map(|i| (i + n - 1) % n);
         }
-        if step(ui, "chevrons_right", tl!("Next note")) {
+        if step(ui, "chevrons_right", tl!("Select next note")) {
             moved = shown.map(|i| (i + 1) % n);
         }
         Text::new(Label::from(note_counter(shown, n))).show(ui);
         delete = IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete note"))).enabled(shown.is_some()).show(ui).clicked();
     });
     if let Some(i) = moved {
-        app.ui.analysis.note_selected = Some(i);
+        super::select_note(app, Some(i));
         show_note_options(app, i);
     }
     if delete && let Some(i) = shown {
