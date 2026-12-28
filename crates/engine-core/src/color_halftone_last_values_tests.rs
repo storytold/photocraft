@@ -129,6 +129,24 @@ fn a_run_inside_a_played_action_becomes_the_last_run() {
     assert_eq!(used(&reply), json!([20.0, 33.0, 162.0, 90.0, 45.0]), "{reply}");
 }
 
+/// Last Filter repeats the run its journal entry stands for, whatever Color Halftone ran since, even when that run was
+/// a first one that left values out.
+#[test]
+fn last_filter_repeats_a_first_sparse_run_with_its_own_values() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let mut s = doc();
+    s.execute(COMMAND, json!({"maxRadius": 12})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.actions_mut().list.push(Action::new("Other", vec![ActionStep::new(COMMAND, json!({"maxRadius": 20, "channel1": 33}))])).unwrap();
+    // A Conditional stands for its branch in the journal, so its run isn't there for Last Filter to pick.
+    s.execute("actions.conditional", json!({"if": "always", "then": "Other"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let reply = s.execute("filter.lastFilter", json!({})).unwrap();
+    assert_eq!(used(&reply)[0], json!(12.0), "{reply}");
+    assert_eq!(used(&reply)[1], json!(108.0), "{reply}");
+}
+
 /// Record Again runs a step that leaves values out as playback will: with the defaults, not with the session's last
 /// run, so the document and the saved step agree.
 #[test]

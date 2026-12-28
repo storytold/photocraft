@@ -767,10 +767,11 @@ const HALFTONE_DEFAULTS: [f64; 5] = [8.0, 108.0, 162.0, 90.0, 45.0];
 pub(crate) struct LastHalftoneValues(Option<serde_json::Map<String, Value>>);
 
 /// `params` of a Color Halftone call with the values it leaves out taken from the session's last Color Halftone run
-/// (`last`), as the reference application's scripted run takes them; before any run they keep their defaults (radius
-/// 8, angles 108, 162, 90 and 45). A filter run in between doesn't change them (#27341).
+/// (`last`), as the reference application's scripted run takes them; before any run they are the defaults (radius 8,
+/// angles 108, 162, 90 and 45), written into `params` so the first run's journal entry is complete and Last Filter
+/// repeats that run, not one made later. A filter run in between doesn't change them (#27341).
 pub(crate) fn supply_last_halftone_values(last: &LastHalftoneValues, params: &mut Value) {
-    let Some(last) = &last.0 else { return };
+    let Some(last) = &last.0 else { return supply_halftone_defaults(params) };
     if params.is_null() {
         *params = json!({});
     }
