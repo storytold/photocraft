@@ -61,7 +61,7 @@ fn fixture(depth: u32) -> (Session, LayerId) {
     let result = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
     let id = LayerId(result["layer"].as_u64().unwrap());
     let state = s.active_mut().unwrap();
-    let doc = Arc::make_mut(&mut state.doc);
+    let doc = Arc::make_mut(state.doc_mut());
     let mut frames = Vec::new();
     for red in [0.25, 0.5, 0.75] {
         let mut frame = photocraft_raster::Surface::new(doc.pixel_format());
@@ -138,10 +138,11 @@ fn playback_edits_the_current_frame_and_original_stack_with_undo_redo_at_each_de
             assert_eq!(pixels(&s, id, false), expected(&before), "{depth}/{event}");
             assert_eq!(pixels(&s, id, true), expected(&originals), "original {depth}/{event}");
             let t = s.active().unwrap().doc.timeline.as_ref().unwrap();
-            assert_eq!((t.current, t.work_start, t.work_end), (1, 1, 2));
+            let current = if event == "deleteFrame" { 1 } else { 2 };
+            assert_eq!((t.current, t.work_start, t.work_end), (current, 1, 2));
             assert_eq!(t.duration, if event == "deleteFrame" { 3 } else { 4 });
             let LayerContent::Raster(display) = &s.active().unwrap().doc.layer(id).unwrap().content else { panic!("video display") };
-            assert_eq!(display.pixel(0, 0), expected(&before)[1]);
+            assert_eq!(display.pixel(0, 0), expected(&before)[current]);
             s.execute("history.undo", json!({})).unwrap();
             assert_eq!(pixels(&s, id, false), before);
             assert_eq!(pixels(&s, id, true), originals);
@@ -158,7 +159,7 @@ fn playback_edits_the_current_frame_and_original_stack_with_undo_redo_at_each_de
 fn deleting_the_last_frame_keeps_its_pixels() {
     let (mut s, id) = fixture(8);
     let state = s.active_mut().unwrap();
-    let doc = Arc::make_mut(&mut state.doc);
+    let doc = Arc::make_mut(state.doc_mut());
     let layer = doc.layer_mut(id).unwrap();
     let video = layer.video.as_mut().unwrap();
     video.frames.truncate(1);

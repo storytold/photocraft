@@ -52,6 +52,17 @@ fn inspect(h: &mut H, id: &str) -> Value {
     listed["result"]["dialogs"].as_array().into_iter().flatten().find(|d| d["id"] == json!(id)).map(|d| d["fields"].clone()).expect("the dialog is listed")
 }
 
+/// The id of the open dialog whose message is `message`, as `ui.inspect` lists it.
+fn alert_id(h: &mut H, message: &str) -> Option<String> {
+    let listed = control(h, "ui.inspect", json!({}));
+    listed["result"]["dialogs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|d| d["fields"]["message"] == json!(message))
+        .and_then(|d| d["id"].as_str().map(str::to_owned))
+}
+
 fn confirm(h: &mut H, id: &str) {
     assert!(!refused(&control(h, "ui.dialog.confirm", json!({"dialog": id}))));
     h.run_steps(3);
@@ -60,6 +71,11 @@ fn confirm(h: &mut H, id: &str) {
 fn cancel(h: &mut H, id: &str) {
     assert!(!refused(&control(h, "ui.dialog.cancel", json!({"dialog": id}))));
     h.run_steps(3);
+}
+
+/// The names of the document's history states, oldest first.
+fn history(h: &H) -> Vec<String> {
+    h.state().session.active().unwrap().history.entries()
 }
 
 fn read_pixel(h: &mut H) -> Value {
@@ -81,7 +97,11 @@ fn pixel_replacement_harness() -> (tempfile::TempDir, H, String) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     photocraft_raster::spill::use_test_volume_space();
+    #[cfg(not(target_arch = "wasm32"))]
+    photocraft_raster::spill::use_test_setup_wait(true);
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
+    // The alert assertions use English text; don't follow the system locale.
+    app.session.prefs.edit(|p| p.interface.language = "en".into());
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     let layer = app.session.active().unwrap().active_layer.unwrap();
     let mut h = harness(app);
@@ -106,7 +126,9 @@ fn apply_replaces_pixels_before_ok_and_keeps_the_dialog_open() {
     confirm(&mut h, &id);
     assert_eq!(read_pixel(&mut h), pixel, "OK does not apply again");
     h.state_mut().run("edit.undo", json!({})).unwrap();
-    assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "one history entry");
+    assert_eq!(read_pixel(&mut h), pixel, "OK's own state changed no pixels");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "one Apply Data Set entry");
 }
 
 /// Duplicate labels must not change which row the Data Sets page's Apply sends to the engine.
@@ -128,7 +150,9 @@ fn variables_editor_ok_only_saves_configuration() {
     for menu in ["image.variables.define", "image.variables.dataSets"] {
         let (_dir, mut h, id) = pixel_replacement_harness();
         let state = inspect(&mut h, &id);
+        let steps = history(&h).len();
         cancel(&mut h, &id);
+        assert_eq!(history(&h).len(), steps, "{menu}: Cancel adds no state");
         let reopened = open(&mut h, menu);
         set(&mut h, &reopened, "defs", state["defs"].clone());
         set(&mut h, &reopened, "dataSets", state["dataSets"].clone());
@@ -137,7 +161,47 @@ fn variables_editor_ok_only_saves_configuration() {
         assert!(!h.state().dialog_open());
         assert_eq!(h.state().session.active().unwrap().doc.variables.data_sets.len(), 1, "{menu}");
         assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "{menu}");
+        assert_eq!(history(&h)[steps..], ["Edit Variables"], "{menu}: OK saves both pages as one state");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.state().session.active().unwrap().doc.variables, Default::default(), "{menu}");
     }
+}
+
+/// Apply saves pending edits as their own state, so Undo can take them back; with none it adds only its own.
+#[test]
+fn apply_adds_an_edit_state_only_for_pending_edits() {
+    let (_dir, mut h, _id) = pixel_replacement_harness();
+    let steps = history(&h).len();
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set"]);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set", "Apply Data Set"]);
+}
+
+/// The page shows a default for a value the data set lacks; Apply stores that value, so what it applies is what shows.
+#[test]
+fn apply_stores_the_defaults_shown_for_a_sparse_data_set() {
+    let (_dir, mut h, id) = pixel_replacement_harness();
+    cancel(&mut h, &id);
+    let layer = h.state().session.active().unwrap().active_layer.unwrap().0;
+    let params = json!({"defs": [{"name": "show", "layer": layer, "type": "visibility"}], "dataSets": [{"name": "Sparse", "values": []}]});
+    h.state_mut().run("image.variables.define", params).unwrap();
+    // The page shows Visible, so Apply has to show the hidden layer again.
+    h.state_mut().run("layer.setProps", json!({"layer": layer, "visible": false})).unwrap();
+    open(&mut h, "image.variables.dataSets");
+    let steps = history(&h).len();
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let doc = &h.state().session.active().unwrap().doc;
+    let stored: Vec<_> = doc.variables.data_sets[0].values.iter().map(|v| (v.variable.as_str(), &v.value)).collect();
+    assert_eq!(stored, [("show", &photocraft_doc::variables::Value::Visibility(true))]);
+    assert!(doc.layers[0].visible, "the default shown is the one applied");
+    assert_eq!(history(&h)[steps..], ["Edit Variables", "Apply Data Set"]);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(history(&h)[steps + 2..], ["Apply Data Set"], "the set is complete now");
 }
 
 /// A failed request reports once; correcting it can be applied and kept when Cancel closes.
@@ -149,6 +213,11 @@ fn failed_apply_can_be_corrected_without_retries_or_cancel_rollback() {
     h.get_by_label("Apply").click();
     h.run_steps(3);
     assert!(h.state().ui.status.contains("missing.png"), "{}", h.state().ui.status);
+    // The missing file's alert opens on top (#14500); OK dismisses it.
+    let alert = alert_id(&mut h, "Could not apply data set because the replacement file was not found.").expect("the missing-file alert is open");
+    confirm(&mut h, &alert);
+    assert_eq!(alert_id(&mut h, "Could not apply data set because the replacement file was not found."), None);
+
     assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]));
     h.state_mut().ui.status.clear();
     h.run_steps(3);

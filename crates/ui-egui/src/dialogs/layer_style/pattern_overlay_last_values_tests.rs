@@ -1,5 +1,7 @@
 use super::tests::{cancel, draft, edit, first_of, layer_effects, ok};
 use super::*;
+use crate::app::framework::BuildApp;
+use photocraft_engine::prefs::SavedPrefsExt;
 
 const PATTERN: EffectKind = EffectKind::PatternOverlay;
 
@@ -69,23 +71,31 @@ fn commit_custom_overlay(app: &mut PhotocraftApp) -> (String, Value) {
     (pattern, expected)
 }
 
+/// The app in a window. Its frames bind the settings store, through which what a dialog saves reaches the preferences.
+fn windowed(app: Box<PhotocraftApp>) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).build_app(|ui, app| crate::dialogs::run(app, ui), app);
+    h.run_steps(2);
+    h
+}
+
 #[test]
 fn persists_pattern_overlay_params_across_app_restarts() {
-    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
-    let (pattern, expected) = commit_custom_overlay(&mut app);
-    app.framework.move_memories(&mut app.session);
+    let mut h = windowed(PhotocraftApp::new(Session::new(), crate::Services::default()));
+    let (pattern, expected) = commit_custom_overlay(h.state_mut());
+    h.run_steps(2);
 
     let mut session = Session::new();
-    session.load_prefs_json(&app.session.prefs_to_json()).unwrap();
-    let saved_pattern = app.session.patterns.items.iter().find(|item| item.id == pattern).unwrap().clone();
+    session.load_prefs_json(&h.state().session.prefs_to_json()).unwrap();
+    let saved_pattern = h.state().session.patterns.items.iter().find(|item| item.id == pattern).unwrap().clone();
     session.patterns.upsert(saved_pattern);
-    drop(app);
-    let mut reopened = PhotocraftApp::new(session, crate::Services::default());
-    new_document(&mut reopened);
+    drop(h);
+    let mut h = windowed(PhotocraftApp::new(session, crate::Services::default()));
+    let reopened = h.state_mut();
+    new_document(reopened);
 
-    let dialog = open_pattern_overlay(&mut reopened);
-    assert_eq!(params(&reopened, dialog), expected);
-    ok(&mut reopened, dialog);
+    let dialog = open_pattern_overlay(reopened);
+    assert_eq!(params(reopened, dialog), expected);
+    ok(reopened, dialog);
     let applied = layer_effects(&reopened.session);
     let [Effect::PatternOverlay { id, phase, .. }] = applied.as_slice() else { panic!("committed Pattern Overlay") };
     assert_eq!((id.as_str(), *phase), (pattern.as_str(), (7.0, 4.0)));

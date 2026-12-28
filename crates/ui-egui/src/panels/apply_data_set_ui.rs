@@ -212,17 +212,19 @@ fn sync(app: &mut PhotocraftApp, wanted: Option<usize>) {
         return;
     };
     let Some(st) = app.session.active_mut() else { return };
-    let was_clean = !st.is_dirty();
-    let original = std::mem::replace(&mut st.doc, Arc::new(previewed));
+    let was_clean = st.at_saved_revision();
+    let original = std::mem::replace(st.doc_mut(), Arc::new(previewed));
     shown(st, was_clean);
     app.data_set_preview.shown = Some(Preview { doc: original.id, index, original, revision: st.revision, was_clean });
 }
 
 /// A new revision for a document swapped in by Preview: everything is redrawn, a clean document
-/// stays clean.
+/// stays clean. One that stopped being clean since (a save over its file took it, which does not move the
+/// revision) stays so.
 fn shown(st: &mut photocraft_engine::DocState, was_clean: bool) {
+    let keep_clean = was_clean && st.at_saved_revision();
     st.revision += 1;
-    if was_clean {
+    if keep_clean {
         st.saved_revision = st.revision;
     }
     st.last_damage = None;
@@ -235,7 +237,7 @@ fn revert(app: &mut PhotocraftApp) {
     if let Some(st) = app.session.document_mut(p.doc)
         && st.revision == p.revision
     {
-        st.doc = p.original;
+        *st.doc_mut() = p.original;
         shown(st, p.was_clean);
     }
 }

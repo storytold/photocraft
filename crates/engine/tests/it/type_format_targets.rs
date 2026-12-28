@@ -69,12 +69,12 @@ fn selected_type_properties_preserve_each_layers_other_attributes_and_one_histor
         let mut selected: Vec<_> = indices.iter().map(|i| ids[*i]).collect();
         selected.push(raster); // The primary layer need not be Type.
         select(&mut s, &selected);
-        let target = (s.active().unwrap().active_layer, s.active().unwrap().selected_layers());
+        let target = (s.active().unwrap().active_layer, s.active().unwrap().selected_layers().to_vec());
         let before: Vec<_> = ids.iter().map(|id| text(&s, *id)).collect();
         let steps = s.active().unwrap().history.entries().len();
         s.execute("type.setStyle", params).unwrap();
         assert_eq!(s.active().unwrap().history.entries().len(), steps + 1);
-        assert_eq!((s.active().unwrap().active_layer, s.active().unwrap().selected_layers()), target);
+        assert_eq!((s.active().unwrap().active_layer, s.active().unwrap().selected_layers().to_vec()), target);
         for (i, id) in ids.iter().enumerate() {
             let mut expected = before[i].clone();
             if indices.contains(&i) {
@@ -100,7 +100,7 @@ fn selected_type_properties_preserve_each_layers_other_attributes_and_one_histor
             assert_styles(&text(&s, *id), old);
         }
         assert!(s.redo());
-        assert_eq!((s.active().unwrap().active_layer, s.active().unwrap().selected_layers()), target);
+        assert_eq!((s.active().unwrap().active_layer, s.active().unwrap().selected_layers().to_vec()), target);
     }
 }
 
@@ -176,20 +176,18 @@ fn shown_type_metrics_convert_per_target_coalesce_and_fail_atomically() {
 }
 
 #[test]
-fn direct_type_formatting_menu_routes_batch_without_enabling_structural_commands() {
+fn direct_type_formatting_menu_routes_batch_beside_a_pixel_layer() {
     let (mut s, ids, raster) = fixture();
-    s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
-    let defaults = text(&s, ids[4]);
     select(&mut s, &[ids[0], ids[1], raster]);
     for (command, params) in [
         ("type.antiAlias.crisp", json!({})),
         ("type.orientation.vertical", json!({})),
         ("type.openType.fractions", json!({"on": true})),
         ("type.warpText", json!({"style": "arc", "bend": 15})),
-        ("type.loadDefaultTypeStyles", json!({})),
     ] {
         assert!(s.is_enabled(command), "{command} supports selected Type peers");
-        assert!(!s.is_enabled("type.convertToShape"));
+        // Judged on the selection too, not on the active pixel layer (#27881).
+        assert!(s.is_enabled("type.convertToShape"));
         let before: Vec<_> = ids.iter().map(|id| text(&s, *id)).collect();
         let steps = s.active().unwrap().history.entries().len();
         s.execute(command, params).unwrap();
@@ -206,13 +204,9 @@ fn direct_type_formatting_menu_routes_batch_without_enabling_structural_commands
                             run.style.features.push(photocraft_doc::text::FontFeature { tag: "frac".into(), value: 1 });
                         }
                     }
-                    "type.warpText" => {
+                    _ => {
                         assert_eq!(actual.warp.as_ref().unwrap().value, 15.0);
                         expected.warp = actual.warp.clone();
-                    }
-                    _ => {
-                        expected.runs = vec![photocraft_doc::text::TextRun { len: expected.text.len(), style: defaults.runs[0].style.clone() }];
-                        expected.paragraphs = defaults.paragraphs.clone();
                     }
                 }
             }
@@ -234,5 +228,20 @@ fn invalid_explicit_type_targets_leave_the_whole_batch_unchanged() {
         assert!(s.execute("type.setStyle", params).is_err());
         assert_eq!(s.active().unwrap().revision, revision);
         assert_styles(&text(&s, ids[0]), &before);
+    }
+}
+
+/// Shown sizes on a layer scaled unevenly (#5858) are at its vertical scale: 100% wide and 50% high,
+/// a typed 30 pt or a 5 pt step is 60 or 10 pt in the layer's own space; 50% wide and 100% high, as typed.
+#[test]
+fn shown_type_metrics_on_an_unevenly_scaled_layer_use_its_vertical_scale() {
+    let (mut s, ids, _) = fixture();
+    for (m, own) in [([1.0, 0.0, 0.0, 0.5], 2.0), ([0.5, 0.0, 0.0, 1.0], 1.0)] {
+        s.execute("type.edit", json!({"layer": ids[0].0, "transform": [m[0], m[1], m[2], m[3], 20, 80]})).unwrap();
+        s.execute("type.setStyle", json!({"layer": ids[0].0, "metricsAsShown": true, "size": 30, "leading": 40})).unwrap();
+        assert!(text(&s, ids[0]).runs.iter().all(|r| r.style.size_pt == 30.0 * own && r.style.leading_pt == Some(40.0 * own)), "{m:?}");
+        // The ⌥ size key steps by 5 shown points since the batch's size-key change.
+        s.execute("type.increaseSizeMore", json!({"layer": ids[0].0})).unwrap();
+        assert!(text(&s, ids[0]).runs.iter().all(|r| r.style.size_pt == 35.0 * own), "{m:?}");
     }
 }

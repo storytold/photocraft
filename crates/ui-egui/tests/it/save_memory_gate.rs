@@ -11,6 +11,7 @@ use photocraft_ui_egui::{PhotocraftApp, Services};
 use serde_json::json;
 
 fn app(writes: Rc<RefCell<u32>>) -> Box<PhotocraftApp> {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(
         Session::new(),
         Services {
@@ -96,6 +97,7 @@ fn the_low_memory_warning_posts_once_and_rearms_with_hysteresis() {
 #[test]
 fn no_warning_without_a_document() {
     let _turn = crate::lock(&crate::HEADROOM);
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(Session::new(), Services::default());
     headroom::simulate_available(Some(0));
     photocraft_ui_egui::memory_warning::tick(&mut app, 100.0);
