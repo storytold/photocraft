@@ -596,18 +596,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 app.open_dialog_file()
             }
         }
-        "file.import.videoFramesToLayers" if params.get("path").and_then(Value::as_str).is_none() => {
-            app.ask_folder(|app, path| {
-                let r = app.run("file.import.videoFramesToLayers", json!({"path": &path}));
-                if let Ok(v) = &r {
-                    // #11113: a truncated GIF or WebP in the folder salvages its early frames;
-                    // the command's warning says the animation arrived shortened.
-                    let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
-                    crate::notices::footage_warnings(app, v, &what);
-                }
-                r.map_err(|e| e.to_string())
-            })
-        }
+        "file.import.videoFramesToLayers" if params.get("path").and_then(Value::as_str).is_none() => crate::view_cmds::dialogs::ask_frames_source(app),
         // The menu opens the form. Parameterized scripts keep the existing picker/direct path.
         "file.import.variableDataSets" if params.is_null() || params.as_object().is_some_and(|params| params.is_empty()) => {
             crate::import_data_set_dialog::open(app).map(dialog_reply)

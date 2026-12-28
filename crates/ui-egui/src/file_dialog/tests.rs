@@ -1466,6 +1466,54 @@ fn save_as_openraster_of_what_it_cannot_hold_is_refused() {
     assert!(written.borrow().is_empty());
 }
 
+/// #12158: a folder-only picker made it impossible to choose a single animated GIF.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn video_frames_to_layers_accepts_a_gif_or_an_image_folder() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use photocraft_codecs::web::{GifFrame, encode_gif_animated};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frames.gif");
+    let frames = [[255, 0, 0], [0, 255, 0]].map(|color| GifFrame { indices: vec![0; 16], palette: vec![color], transparent: None, delay_cs: 5 });
+    std::fs::write(&path, encode_gif_animated(4, 4, &frames, true).unwrap()).unwrap();
+
+    let files = Arc::new(ScriptedFiles::held());
+    let service = files.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services { files: Some(service), ..Default::default() })
+    });
+    h.state_mut().run("file.new", json!({"width": 4, "height": 4})).unwrap();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let open = |app: &mut PhotocraftApp| menus::invoke(app, &ctx, "file.import.videoFramesToLayers", json!({})).unwrap();
+    open(h.state_mut());
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Cancel");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(files.requests().is_empty(), "Escape should not start a picker");
+
+    for (button, kind, source) in [("Select File…", PickKind::Open, path.as_path()), ("Select Folder…", PickKind::Folder, dir.path())] {
+        let layers = h.state().session.active().unwrap().doc.layer_count();
+        open(h.state_mut());
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, button).click();
+        h.run_steps(3);
+        let request = last_request(&files);
+        assert_eq!(request.kind, kind);
+        if kind == PickKind::Open {
+            assert!(request.filters.iter().any(|f| f.extensions.iter().any(|ext| ext == "gif")));
+        }
+        answer(&files, chose(&source.to_string_lossy()));
+        h.state_mut().poll_file_dialog();
+        assert_eq!(h.state().session.active().unwrap().doc.layer_count(), layers + frames.len(), "{button}");
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn render_video_menu_asks_for_directory_and_writes_frames_only_after_confirmation() {
