@@ -157,6 +157,8 @@ fn psd_round_trip_keeps_the_white_mask_and_the_picture() {
     let first = smart(&reopened);
     assert_eq!(first.map(|f| f.0), Some(1), "the filter is kept");
     assert_eq!(first, smart(&reopened_again), "a second round trip changes nothing");
+    let original = photocraft_compose::flatten(doc).into_px();
+    assert_eq!(original, photocraft_compose::flatten(&reopened).into_px(), "the first round trip keeps the picture");
     assert_eq!(photocraft_compose::flatten(&reopened).into_px(), photocraft_compose::flatten(&reopened_again).into_px());
     let _ = id;
 }
