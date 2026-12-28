@@ -38,11 +38,12 @@ fn is_locked_drawing(id: &str) -> bool {
     matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
 }
 
-/// Filter › Render › Tree… is greyed while a smart object's pixels are targeted (#32299); a
-/// targeted mask was not measured and keeps today's state. Kept outside [`locked_layer_blocks`] so
-/// `shortcut_dispatch` does not report "the layer is locked".
+/// Filter › Render › Tree… is greyed while a smart object is active (#32299) and anything but its
+/// layer mask is targeted (its pixels, a filter mask, an alpha channel or Quick Mask), the targets
+/// the engine refuses; a targeted layer mask was not measured and keeps today's state. Kept outside
+/// [`locked_layer_blocks`] so `shortcut_dispatch` does not report "the layer is locked".
 fn smart_object_blocks_tree(app: &crate::PhotocraftApp, id: &str) -> bool {
-    if id != "filter.render.tree" || !edits_pixels(&crate::canvas::paint_target(app)) {
+    if id != "filter.render.tree" || crate::canvas::paint_target(app) == "mask" {
         return false;
     }
     let Some(st) = app.session.active() else { return false };
@@ -455,6 +456,7 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     if smart_object_blocks_tree(app, id)
         && params.get("newLayer").and_then(serde_json::Value::as_bool) != Some(true)
         && params.get("layer").is_none_or(serde_json::Value::is_null)
+        && params.get("target").and_then(serde_json::Value::as_str) != Some("mask")
     {
         return Some(tl!("Tree isn't available on a Smart Object.").into());
     }

@@ -61,6 +61,15 @@ fn tree_is_greyed_and_refused_on_a_smart_object() {
     app.run("channel.target", json!({"channel": "composite"})).unwrap();
     assert!(!row_enabled(&app, TREE), "back to smart object pixels: greyed again");
 
+    // A targeted alpha channel is refused by the engine, so the row is greyed and the menu call refused.
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    app.run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    assert!(!row_enabled(&app, TREE), "Tree is greyed with an alpha channel targeted on a smart object");
+    let err = crate::menus::invoke(&mut app, &ctx, TREE, json!({})).unwrap_err();
+    assert!(err.to_ascii_lowercase().contains("smart object"), "unexpected refusal: {err}");
+    assert!(app.framework.dialogs.open_dialogs().is_empty(), "no dialog opened");
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+
     // Explicit newLayer: true still draws on a new layer above the smart object.
     let drawn = app.session.execute(TREE, json!({"newLayer": true, "baseTreeType": 1})).unwrap();
     assert_eq!(drawn["newLayer"], json!(true));

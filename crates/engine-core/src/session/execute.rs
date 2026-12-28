@@ -133,6 +133,10 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        // Tree on a smart object likewise, so a refused call leaves a floating selection floating (#32299).
+        if id == "filter.render.tree" {
+            crate::render_cmds::smart_object_refusal(self, &run_params)?;
+        }
         // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
         if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
             crate::filters::box_blur_empty_refusal(self, &run_params)?;
@@ -240,6 +244,13 @@ impl Session {
     pub(crate) fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
         hidden_target::menu_refusal(self, id, params)
             .map(String::from)
+            // A default Tree call on a smart object is refused (#32299); `newLayer: true` opts out.
+            .or_else(|| {
+                (id == "filter.render.tree")
+                    .then(|| crate::render_cmds::smart_object_refusal_reason(self, &channel_cmds::inject_target(self, id, params.clone())).ok().flatten())
+                    .flatten()
+                    .map(String::from)
+            })
             .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
             .or_else(|| self.job_conflict(id, spec.journal))
     }
