@@ -55,3 +55,48 @@ fn lens_blur_adds_seeded_monochromatic_noise_after_the_blur() {
     let gray = 128.0 / 255.0;
     assert!(flat_gray(0.0, 0.0, Distribution::Gaussian, false).as_chunks::<4>().0.iter().all(|p| *p == [gray, gray, gray, 1.0]));
 }
+
+fn flat_spread(format: photocraft_color::PixelFormat, distribution: Distribution) -> f64 {
+    let area = Rect::new(0, 0, 100, 100);
+    let mut source = Surface::new(format);
+    let gray = 128.0 / 255.0;
+    let channels = format.channels();
+    let mut sample = vec![gray; channels];
+    if format.alpha {
+        sample[channels - 1] = 1.0;
+    }
+    source.fill_rect(area, &sample);
+    let params = FilterParams::LensBlur {
+        radius: 0.0,
+        blades: 6,
+        curvature: 0.0,
+        rotation: 0.0,
+        depth: DepthSource::None,
+        focal_distance: 0.0,
+        invert_depth: false,
+        brightness: 0.0,
+        threshold: 255.0,
+        noise: 50.0,
+        distribution,
+        monochromatic: false,
+        seed: 27,
+        depth_map: None,
+    };
+    let pixels = apply_in(&source, &params, area, area, None, area).read_region(area);
+    let samples = pixels.chunks_exact(channels).map(|p| f64::from(p[0]) * 255.0);
+    let count = samples.len() as f64;
+    let mean = samples.clone().sum::<f64>() / count;
+    (samples.map(|v| (v - mean).powi(2)).sum::<f64>() / count).sqrt()
+}
+
+#[test]
+fn lens_blur_noise_keeps_the_weaker_scaling_outside_8_bit_rgb() {
+    use photocraft_color::PixelFormat;
+    for distribution in [Distribution::Uniform, Distribution::Gaussian] {
+        let measured = flat_spread(PixelFormat::RGBA8, distribution);
+        for format in [PixelFormat::RGBA16, PixelFormat::RGBA32F, PixelFormat::CMYKA8] {
+            let spread = flat_spread(format, distribution);
+            assert!(spread > 0.0 && spread < measured * 0.5, "{distribution:?} {format:?}: {spread} against {measured}");
+        }
+    }
+}

@@ -906,6 +906,53 @@ pub struct Ctx {
     pub alpha: bool,
 }
 
+/// Lens Blur for one tile. The full-range noise scaling was measured only for 8-bit RGB
+/// documents; every other mode and depth (16-bit, 32-bit, CMYK, Lab, ...) keeps the
+/// earlier, weaker scaling when `legacy_noise` is set.
+fn lens_blur_kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, legacy_noise: bool) -> Vec<f32> {
+    let FilterParams::LensBlur {
+        radius,
+        blades,
+        curvature,
+        rotation,
+        depth,
+        focal_distance,
+        invert_depth,
+        brightness,
+        threshold,
+        noise,
+        distribution,
+        monochromatic,
+        seed,
+        depth_map,
+    } = params
+    else {
+        return Vec::new();
+    };
+    blur2::lens_blur(
+        src,
+        out,
+        ctx,
+        &blur2::LensSpec {
+            radius: *radius,
+            blades: *blades,
+            curvature: *curvature,
+            rotation: *rotation,
+            depth: *depth,
+            focal: *focal_distance,
+            invert: *invert_depth,
+            brightness: *brightness,
+            threshold: *threshold,
+            noise: *noise,
+            distribution: *distribution,
+            mono: *monochromatic,
+            seed: *seed,
+            depth_map: depth_map.as_deref(),
+            legacy_noise,
+        },
+    )
+}
+
 /// Runs the filter kernel for `out` from `src` (which covers `out` grown by
 /// the halo, or the bounds for global filters). Returns interleaved samples.
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
@@ -1035,42 +1082,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             },
         ),
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
-        FilterParams::LensBlur {
-            radius,
-            blades,
-            curvature,
-            rotation,
-            depth,
-            focal_distance,
-            invert_depth,
-            brightness,
-            threshold,
-            noise,
-            distribution,
-            monochromatic,
-            seed,
-            depth_map,
-        } => blur2::lens_blur(
-            src,
-            out,
-            ctx,
-            &blur2::LensSpec {
-                radius: *radius,
-                blades: *blades,
-                curvature: *curvature,
-                rotation: *rotation,
-                depth: *depth,
-                focal: *focal_distance,
-                invert: *invert_depth,
-                brightness: *brightness,
-                threshold: *threshold,
-                noise: *noise,
-                distribution: *distribution,
-                mono: *monochromatic,
-                seed: *seed,
-                depth_map: depth_map.as_deref(),
-            },
-        ),
+        FilterParams::LensBlur { .. } => lens_blur_kernel(params, src, out, ctx, ctx.mode != ColorMode::Rgb),
         FilterParams::ShapeBlur { radius, shape } => blur2::shape_blur(src, out, ctx, *radius, *shape),
         FilterParams::CustomShapeBlur { radius, kernel } => kernel
             .as_ref()
@@ -1676,6 +1688,14 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                // A kernel is told the mode but not the depth, so the tile code picks Lens Blur's noise scaling.
+                FilterParams::LensBlur { .. } => Some(lens_blur_kernel(
+                    params,
+                    src,
+                    *t,
+                    &ctx,
+                    fmt.mode != photocraft_color::ColorMode::Rgb || fmt.sample != photocraft_color::SampleType::U8,
+                )),
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
