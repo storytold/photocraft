@@ -544,6 +544,7 @@ fn smart_object_records_smart_filter() {
                 svgz_as_vector: false,
                 filters_enabled: true,
                 filter_mask: None,
+                psd_warp_cleared: false,
                 filter_mask_deleted: false,
                 warp: None,
                 stack_mode: None,

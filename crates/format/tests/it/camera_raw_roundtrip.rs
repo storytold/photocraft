@@ -79,6 +79,7 @@ fn pcraft_roundtrips_camera_raw_smart_filter_params() {
             }],
             cache: None,
             psd_raw: None,
+            psd_warp_cleared: false,
             filters_enabled: true,
             filter_mask: None,
             filter_mask_deleted: false,

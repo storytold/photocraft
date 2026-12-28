@@ -568,12 +568,14 @@ pub(crate) fn clear_record_warp(layer: &mut Layer) {
         |raw: &[u8]| photocraft_io::blocks::placed_warp_unreadable(b"SoLd", raw).then(|| photocraft_io::smart_map::clear_sold_warp(raw)).flatten();
     let mut old_raw = None;
     let mut new_raw = None;
+    let mut cleared_any = false;
     if let LayerContent::Smart(sm) = &mut layer.content {
         old_raw = sm.psd_raw.clone();
         if let Some(cleared) = sm.psd_raw.as_ref().and_then(|raw| clear_unreadable(raw)) {
             let arc = Arc::new(cleared);
             sm.psd_raw = Some(arc.clone());
             new_raw = Some(arc);
+            cleared_any = true;
         }
     }
     for (_, data) in layer.psd_blocks.iter_mut().filter(|(key, _)| matches!(key, b"SoLd" | b"SoLE")) {
@@ -583,7 +585,11 @@ pub(crate) fn clear_record_warp(layer: &mut Layer) {
             *data = new.clone();
         } else if let Some(cleared) = clear_unreadable(data) {
             *data = Arc::new(cleared);
+            cleared_any = true;
         }
+    }
+    if cleared_any && let LayerContent::Smart(sm) = &mut layer.content {
+        sm.psd_warp_cleared = true;
     }
 }
 

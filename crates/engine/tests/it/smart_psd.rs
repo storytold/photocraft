@@ -1284,6 +1284,7 @@ fn reset_transforms_on_arc_warped_filtered_smart_object_regenerates_plld_and_fei
     let sold = &layer_rec.block(b"SoLd").unwrap().data;
     let plld = &layer_rec.block(b"PlLd").unwrap().data;
     assert_eq!(photocraft_io::blocks::parse_placed_warp(b"SoLd", sold), None, "SoLd must store no warp after reset");
+    assert!(!photocraft_io::blocks::placed_warp_unreadable(b"SoLd", sold), "SoLd must not carry an unreadable warp after reset");
     assert_eq!(photocraft_io::blocks::parse_plld_warp(plld), photocraft_io::blocks::PlldWarp::None, "PlLd must regenerate with no warp after reset");
 
     // Reopening must match the flat render across both filtered and masked-out halves (proving
@@ -1292,4 +1293,118 @@ fn reset_transforms_on_arc_warped_filtered_smart_object_regenerates_plld_and_fei
     let reopened_flat = photocraft_compose::flatten(&reopened);
     let diff = max_diff(&reopened_flat.px, &reset_flat.px);
     assert!(diff <= 1.0 / 255.0 + 1e-6, "reopened pixels drifted from flat render (stale warped FEid?): max_diff={diff}");
+}
+
+/// Lossless preservation check for #34460: an untouched PSD whose `SoLd` already says `warpNone`
+/// while its legacy `PlLd` holds an unreadable warp must preserve `FEid` and `PlLd` on re-export
+/// even when the linked source is unavailable.
+#[test]
+fn untouched_sold_none_with_unreadable_plld_preserves_filter_mask_cache() {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 48, "height": 96})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+
+    // Export an unwarped filtered smart object, then build a matching Arc-warped PSD solely to
+    // steal a `PlLd` block whose warp style is mutated to `warpZzz` (unreadable).
+    let base_psd = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    let mut s_arc = session(8);
+    s_arc.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s_arc.execute("edit.transform.warp", json!({"style": "arc", "bend": 40})).unwrap();
+    let arc_psd = photocraft_io::export(&s_arc.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    let mut unreadable_plld =
+        craft_psd::PsdFile::from_bytes(&arc_psd).unwrap().layers().iter().find_map(|l| l.block(b"PlLd").map(|b| b.data.clone())).expect("PlLd present");
+    let pos = unreadable_plld.windows(7).position(|w| w == b"warpArc").expect("warpArc in PlLd");
+    unreadable_plld[pos..pos + 7].copy_from_slice(b"warpZzz");
+    assert_eq!(photocraft_io::blocks::parse_plld_warp(&unreadable_plld), photocraft_io::blocks::PlldWarp::Unreadable);
+
+    // Import the unwarped filtered PSD, attach the pre-existing mismatched `PlLd`, and strip `lnk2`
+    // so the source is unavailable (mirroring a missing link where cache reuse is required).
+    let mut doc = photocraft_io::import("mismatched.psd", &base_psd).unwrap().document;
+    doc.metadata.psd_global_blocks.retain(|(_, k, _)| k != b"lnk2");
+    let smart_id = smart(&doc).0;
+    let layer = doc.layer_mut(photocraft_doc::LayerId(smart_id)).unwrap();
+    let plld_entry = layer.psd_blocks.iter_mut().find(|(k, _)| k == b"PlLd").expect("PlLd in psd_blocks");
+    plld_entry.1 = std::sync::Arc::new(unreadable_plld.clone());
+    let LayerContent::Smart(sm) = &layer.content else { panic!("smart") };
+    assert!(!sm.psd_warp_cleared);
+
+    // Untouched re-export must keep `FEid` and `PlLd` losslessly with zero filter-mask warnings.
+    let reexported = photocraft_io::export(&doc, "psd", &Default::default()).unwrap();
+    assert!(
+        !reexported.warnings.iter().any(|w| w.contains("smart filter mask was not written")),
+        "untouched mismatched PlLd must not drop FEid filter mask: {:?}",
+        reexported.warnings
+    );
+    let psd = craft_psd::PsdFile::from_bytes(&reexported.bytes).unwrap();
+    let rec = psd.layers().iter().find(|l| l.block(b"SoLd").is_some()).expect("smart layer");
+    assert_eq!(rec.block(b"PlLd").expect("PlLd kept").data, unreadable_plld, "untouched PlLd preserved verbatim");
+    assert!(psd.global_block(b"FEid").is_some(), "FEid preserved losslessly");
+}
+
+/// Regression check for #34460: clearing an unreadable PSD warp must still force PSD export to
+/// regenerate `SoLd`, `PlLd`, and `FEid` even when (a) `PlLd` was absent on a filtered smart
+/// object or (b) the principal block used an alternate `soLE` data header with a warped `PlLd`.
+#[test]
+fn clearing_unreadable_warp_with_missing_plld_or_sole_header_regenerates_export() {
+    // Part A: unreadable `SoLd` warp + absent `PlLd` + Gaussian Blur smart filter + half mask.
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("edit.transform.warp", json!({"style": "arc", "bend": 50})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 48, "height": 96})).unwrap();
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    let mut psd_bytes = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    let positions: Vec<usize> = psd_bytes.windows(7).enumerate().filter(|(_, w)| *w == b"warpArc").map(|(i, _)| i).collect();
+    assert!(!positions.is_empty());
+    for i in positions {
+        psd_bytes[i..i + 7].copy_from_slice(b"warpZzz");
+    }
+
+    let mut imported = photocraft_io::import("no-plld.psd", &psd_bytes).unwrap().document;
+    let smart_id = smart(&imported).0;
+    // Remove `PlLd` completely so export cannot rely on a `PlLd` mismatch heuristic.
+    imported.layer_mut(photocraft_doc::LayerId(smart_id)).unwrap().psd_blocks.retain(|(k, _)| k != b"PlLd");
+
+    let mut s2 = Session::new();
+    s2.add_document(imported, None);
+    s2.execute("layer.smartObjects.resetTransform", json!({"layer": smart_id})).unwrap();
+    let reset_doc = s2.active().unwrap().doc.clone();
+    let reset_flat = photocraft_compose::flatten(&reset_doc);
+
+    let reexported = photocraft_io::export(&reset_doc, "psd", &Default::default()).unwrap().bytes;
+    let reopened = photocraft_io::import("after-no-plld.psd", &reexported).unwrap();
+    assert!(reopened.warnings.iter().all(|w| !w.contains("warp could not be read")), "{:?}", reopened.warnings);
+    let diff = max_diff(&photocraft_compose::flatten(&reopened.document).px, &reset_flat.px);
+    assert!(diff <= 1.0 / 255.0 + 1e-6, "FEid must regenerate flat pixels even when PlLd was absent: max_diff={diff}");
+
+    // Part B: alternate `soLE` 4-byte data header with a warped companion `PlLd`.
+    let mut imported_sole = photocraft_io::import("sole-header.psd", &psd_bytes).unwrap().document;
+    let sole_id = smart(&imported_sole).0;
+    let layer = imported_sole.layer_mut(photocraft_doc::LayerId(sole_id)).unwrap();
+    let LayerContent::Smart(sm) = &mut layer.content else { panic!("smart") };
+    let mut raw_vec = sm.psd_raw.as_ref().expect("psd_raw").as_ref().clone();
+    raw_vec[..4].copy_from_slice(b"soLE");
+    let raw_arc = std::sync::Arc::new(raw_vec);
+    sm.psd_raw = Some(raw_arc.clone());
+    for (k, d) in &mut layer.psd_blocks {
+        if matches!(&*k, b"SoLd" | b"SoLE") {
+            *d = raw_arc.clone();
+        }
+    }
+    let mut s3 = Session::new();
+    s3.add_document(imported_sole, None);
+    s3.execute("layer.smartObjects.resetTransform", json!({"layer": sole_id})).unwrap();
+    let sole_exported = photocraft_io::export(&s3.active().unwrap().doc, "psd", &Default::default()).unwrap().bytes;
+    let sole_psd = craft_psd::PsdFile::from_bytes(&sole_exported).unwrap();
+    let sole_rec = sole_psd.layers().iter().find(|l| l.block(b"SoLd").is_some() || l.block(b"SoLE").is_some()).expect("smart layer");
+    let sole_plld = &sole_rec.block(b"PlLd").expect("PlLd present").data;
+    let sole_sold = &sole_rec.block(b"SoLd").or_else(|| sole_rec.block(b"SoLE")).unwrap().data;
+    assert!(!photocraft_io::blocks::placed_warp_unreadable(b"SoLd", sole_sold), "cleared soLE principal record must not keep unreadable warp");
+    assert_eq!(
+        photocraft_io::blocks::parse_plld_warp(sole_plld),
+        photocraft_io::blocks::PlldWarp::None,
+        "companion PlLd must regenerate with no warp for cleared soLE record"
+    );
 }

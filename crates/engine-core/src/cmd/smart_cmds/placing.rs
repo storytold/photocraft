@@ -284,6 +284,7 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn detach_psd(l: &mut Layer) {
     if let LayerContent::Smart(sm) = &mut l.content {
         sm.psd_raw = None;
+        sm.psd_warp_cleared = false;
     }
     l.psd_blocks.retain(|(k, _)| !PLACED_KEYS.contains(&k));
 }

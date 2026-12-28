@@ -671,6 +671,10 @@ pub struct SmartObject {
     /// Data of the PSD placed-layer block (`SoLd`, `PlLd` or `SoLE`). On export
     /// it replaces that entry in [`Layer::psd_blocks`].
     pub psd_raw: Option<Arc<Vec<u8>>>,
+    /// An unreadable PSD warp stored in `psd_raw` was cleared by Reset Transforms or a Warp edit.
+    /// Transient session marker (not saved in `.pcraft`): forces PSD export to regenerate `SoLd`,
+    /// `PlLd`, and `FEid` rather than mistaking the cleared record for an untouched import (#34373).
+    pub psd_warp_cleared: bool,
     /// Layer › Smart Filter › Disable Smart Filters turns the whole stack off
     /// without touching each filter's own visibility.
     pub filters_enabled: bool,
@@ -713,6 +717,7 @@ impl SmartObject {
             smart_filters: Vec::new(),
             cache,
             psd_raw: None,
+            psd_warp_cleared: false,
             filters_enabled: true,
             filter_mask: None,
             filter_mask_deleted: false,
