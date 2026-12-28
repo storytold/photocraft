@@ -275,10 +275,14 @@ pub(crate) fn adapt_copies(s: &Session, copies: &mut Document, dest: &Document) 
 /// a worker: both sides as the session reads them (an untagged document, source or destination,
 /// is taken in its working space, #14224, so the copies keep their look on the destination's
 /// canvas instead of landing as raw numbers), with Color Settings' intent and black point
-/// compensation.
+/// compensation. A widened 32-bit Grayscale destination holds its fill, text, shape and effect
+/// colours in the gray it had before widening, not in the linear tag its pixels are in
+/// (`Document::gray_before_linear`): `dest_gray` is that gray, which the copies' colours land in
+/// (#29778).
 struct CopyColor {
     untagged: std::sync::Arc<craft_cms::Profile>,
     dest: std::sync::Arc<craft_cms::Profile>,
+    dest_gray: Option<std::sync::Arc<craft_cms::Profile>>,
     intent: craft_cms::Intent,
     bpc: bool,
 }
@@ -289,7 +293,13 @@ impl CopyColor {
         // The copies are converted for good: a slow working space file is waited for.
         color.await_untagged(source);
         color.await_untagged(dest);
-        Self { untagged: color.untagged_profile(source), dest: color.document_profile(dest), intent: color.settings.intent(), bpc: color.settings.bpc }
+        Self {
+            untagged: color.untagged_profile(source),
+            dest: color.document_profile(dest),
+            dest_gray: crate::color_cmds::widened_gray_record(dest).map(crate::color_cmds::recorded_gray_profile),
+            intent: color.settings.intent(),
+            bpc: color.settings.bpc,
+        }
     }
 }
 
@@ -342,8 +352,12 @@ fn remap_link_groups(copies: &mut Document, dest: &Document) -> Result<()> {
 /// The copies' pixels in `dest`'s colour profile and bit depth, type at its resolution, and their
 /// shapes made ready for it (the rest of [`adapt_copies_with`]).
 fn convert_copies(copies: &mut Document, dest: &Document, color: &CopyColor) -> Result<()> {
-    if (copies.mode, &copies.icc_profile) != (dest.mode, &dest.icc_profile) {
-        crate::color_cmds::convert_document_from(copies, &color.untagged, &color.dest, color.intent, color.bpc)?;
+    // Two widened Grayscale documents of the same linear tag can still hold their colours in
+    // different grays; a destination without a record, or copies without one, read as they did.
+    let (held, wanted) = (crate::color_cmds::widened_gray_record(copies), crate::color_cmds::widened_gray_record(dest));
+    let other_gray = held.is_some() && wanted.is_some() && held != wanted;
+    if (copies.mode, &copies.icc_profile) != (dest.mode, &dest.icc_profile) || other_gray {
+        crate::color_cmds::convert_document_landing(copies, &color.untagged, &color.dest, color.dest_gray.as_deref(), color.intent, color.bpc)?;
     }
     if copies.depth != dest.depth {
         crate::image_cmds::for_each_surface(&mut copies.layers, true, &mut |surf, _| {
@@ -958,6 +972,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // the way a whole document does.
     let mut copies = Document::new("", sdoc.size, sdoc.mode, sdoc.depth);
     copies.icc_profile = sdoc.icc_profile.clone();
+    // A widened Grayscale source's colours are still in its gray from before (#29778).
+    copies.gray_before_linear.clone_from(&sdoc.gray_before_linear);
     // Type re-lays out at the source's resolution, so it keeps its size in pixels.
     copies.resolution_dpi = sdoc.resolution_dpi;
     copies.text_styles.clone_from(&sdoc.text_styles);
@@ -1081,7 +1097,11 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             // Not measured for an artboard picked by name or id: always rounded towards the top left.
             ((d[0] - c[0]).floor() + bx, (d[1] - c[1]).floor() + by)
         } else {
-            (centring_move(d[0] - c[0] + bx), centring_move(d[1] - c[1] + by))
+            // Moving right or down can leave a single pixel just before a one-pixel board (#34352).
+            // The moved right and bottom edges are exclusive, so each must clear the board's origin by at least one.
+            let dx = centring_move(d[0] - c[0] + bx).max(bx - f64::from(placed.x1) + 1.0);
+            let dy = centring_move(d[1] - c[1] + by).max(by - f64::from(placed.y1) + 1.0);
+            (dx, dy)
         }
     } else if outside {
         let (c, d) = (center(placed), center(ddoc.bounds()));
@@ -1179,8 +1199,8 @@ fn land_copies(
     let dest = find(s, ddoc.id).ok_or_else(|| bad("the destination document was closed"))?;
     let live = &s.documents()[dest].doc;
     // The copies were converted for the destination as the job began: they no longer fit it if
-    // its mode, bit depth or profile changed meanwhile.
-    if (live.mode, live.depth, &live.icc_profile) != (ddoc.mode, ddoc.depth, &ddoc.icc_profile) {
+    // its mode, bit depth or profile changed meanwhile, or the gray its colours are in (narrowed and widened again).
+    if (live.mode, live.depth, &live.icc_profile, &live.gray_before_linear) != (ddoc.mode, ddoc.depth, &ddoc.icc_profile, &ddoc.gray_before_linear) {
         return Err(bad("the destination's mode, bit depth or colour profile changed while the layers were copied; copy them again"));
     }
     // Artboards were moved to their place beside what the destination held then: with other artboards or layers there now
@@ -1332,8 +1352,9 @@ fn land_copies(
 /// `layer.duplicate` with `"document": "new"`: Photoshop's Duplicate Layer… ›
 /// Document: New. A new document the size of the source's canvas holds just the duplicated
 /// layers at their canvas positions (a transparent background elsewhere); the source is
-/// untouched and the new document becomes active. Mode, depth, resolution, profile,
-/// patterns and global light come along so the copies render the same.
+/// untouched and the new document becomes active. Mode, depth, resolution, profile (and, for a
+/// widened Grayscale document, the gray its colours are in), patterns and global light come
+/// along so the copies render the same.
 pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Value> {
     let src = s.active_index().ok_or(EngineError::NoDocument)?;
     let sdoc = s.documents().get(src).ok_or(EngineError::NoDocument)?.doc.clone();
@@ -1360,6 +1381,8 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
     let mut nd = Document::new(doc_name, sdoc.size, sdoc.mode, sdoc.depth);
     nd.resolution_dpi = sdoc.resolution_dpi;
     nd.icc_profile.clone_from(&sdoc.icc_profile);
+    // A widened Grayscale source's colours are still in its gray from before (#29778).
+    nd.gray_before_linear.clone_from(&sdoc.gray_before_linear);
     nd.patterns.clone_from(&sdoc.patterns);
     nd.global_light = sdoc.global_light;
     nd.text_styles.clone_from(&sdoc.text_styles);

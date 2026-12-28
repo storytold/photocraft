@@ -124,6 +124,11 @@ pub struct Tile {
 impl Tile {
     /// Fill a new tile with one encoded pixel, reporting size or allocation failures.
     fn try_filled(format: &PixelFormat, pixel: &[u8]) -> Result<Self, AllocationError> {
+        Ok(Tile::from_vec(Tile::try_filled_bytes(format, pixel)?))
+    }
+
+    /// The bytes of [`Tile::try_filled`], before they become a tile.
+    fn try_filled_bytes(format: &PixelFormat, pixel: &[u8]) -> Result<Vec<u8>, AllocationError> {
         let n = (TILE_SIZE * TILE_SIZE) as usize;
         let bytes = n.checked_mul(format.bytes_per_pixel()).ok_or(AllocationError::SizeOverflow)?;
         let mut data = scratch::try_take_exact(bytes, 0u8).ok_or(AllocationError::NotEnoughMemory { bytes })?;
@@ -138,7 +143,7 @@ impl Tile {
                 dst.copy_from_slice(row);
             }
         }
-        Ok(Tile::from_vec(data))
+        Ok(data)
     }
 
     /// Clone this tile's pixel buffer with a fallible reservation.
@@ -756,6 +761,13 @@ impl Surface {
         if spill::any_failed() { None } else { self.known_solid_selection }
     }
 
+    /// [`Surface::known_solid_selection`] judged on this surface's own tiles: an unreadable tile
+    /// elsewhere (another open document) does not hide the rectangle. Unknown while a tile of
+    /// this surface is unreadable.
+    pub fn readable_solid_selection(&self) -> Option<Rect> {
+        self.known_solid_selection.filter(|_| self.scratch_health().is_ok())
+    }
+
     /// Reads a region into a newly allocated buffer, returning an error instead of aborting if
     /// the requested pixel buffer cannot be represented or reserved.
     pub fn try_read_region(&self, r: Rect) -> Result<Vec<f32>, AllocationError> {
@@ -957,7 +969,6 @@ impl Surface {
             || r.is_empty()
             || data.len() != count
             || !data.iter().all(|v| *v == 1.0)
-            || spill::any_failed()
         {
             return Ok(false);
         }
@@ -1509,6 +1520,14 @@ impl Surface {
         Arc::new(Tile::from_vec(data))
     }
 
+    /// [`Self::filled_tile`] with a fallible allocation: an error instead of an abort when the tile's pixels can't be
+    /// reserved.
+    pub fn try_filled_tile(&self, fill: impl FnOnce(&mut [u8])) -> Result<Arc<Tile>, AllocationError> {
+        let mut data = Tile::try_filled_bytes(&self.format, &self.default_pixel)?;
+        fill(&mut data);
+        Ok(Arc::new(Tile::from_vec(data)))
+    }
+
     /// A tile of this surface's format filled with `px` (normalised channel values). Sharing one
     /// across many coordinates fills them without copying (tiles are copy-on-write).
     pub fn solid_tile(&self, px: &[f32]) -> Arc<Tile> {
@@ -1532,13 +1551,9 @@ impl Surface {
 
     /// Fill a rectangle with one pixel value.
     pub fn fill_rect(&mut self, r: Rect, px: &[f32]) {
-        let proof_generation = (self.format == PixelFormat::GRAY8
-            && self.tiles.is_empty()
-            && self.default_pixel.as_ref() == [0]
-            && px == [1.0]
-            && !r.is_empty()
-            && !spill::any_failed())
-        .then(spill::read_error_generation);
+        let proof_generation =
+            (self.format == PixelFormat::GRAY8 && self.tiles.is_empty() && self.default_pixel.as_ref() == [0] && px == [1.0] && !r.is_empty())
+                .then(spill::read_error_generation);
         self.note_mutation();
         let n = self.channels();
         let mut enc = vec![0u8; self.format.bytes_per_pixel()];
@@ -1566,7 +1581,8 @@ impl Surface {
                 }
             }
         }
-        if proof_generation.is_some_and(|generation| !spill::any_failed() && spill::read_error_generation() == generation) {
+        // Every tile is new here, so only a failure during this fill (it moves the generation) counts.
+        if proof_generation.is_some_and(|generation| spill::read_error_generation() == generation) {
             self.known_solid_selection = Some(r);
         }
     }

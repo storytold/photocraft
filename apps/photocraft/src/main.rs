@@ -72,6 +72,7 @@ mod window_frame;
 
 use photocraft_engine::Session;
 use photocraft_engine::lut_library::LutLibraryExt;
+use photocraft_engine::presets::PresetsExt;
 #[cfg(target_os = "linux")]
 use photocraft_engine::print_cmds::PrintExt;
 use photocraft_ui_egui::PhotocraftApp;
@@ -860,6 +861,7 @@ fn main() -> eframe::Result {
                 }
             }
             let mut session = Session::new();
+            session.presets_mut().tool_presets_folder = services::tool_presets_dir();
             #[cfg(target_os = "linux")]
             {
                 *session.print_spooler_mut() = print_portal::spooler();

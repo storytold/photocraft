@@ -107,6 +107,12 @@ pub fn luts_dir() -> Option<PathBuf> {
     presets_dir().map(|d| d.join("LUTs"))
 }
 
+/// The user's tool presets folder: the Tool Presets panel menu lists the set files in it. A subfolder of
+/// [`presets_dir`], whose store reads and removes only its own files at the top and in `tips`.
+pub fn tool_presets_dir() -> Option<PathBuf> {
+    presets_dir().map(|d| d.join("Tools"))
+}
+
 /// Crash-recovery autosaves: under the settings directory, except where that is synced with the
 /// settings: the Windows roaming profile and the Linux config folder (see
 /// [`crate::app_dirs::resolve_recovery`]).

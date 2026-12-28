@@ -18,8 +18,15 @@ fn app() -> Box<PhotocraftApp> {
 }
 
 fn bar(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h =
-        Harness::builder().with_size(egui::vec2(1400.0, 180.0)).with_context_setup(|ctx| PhotocraftApp::setup_context(ctx, Default::default())).build_ui_state(
+    bar_in(app, 180.0)
+}
+
+/// The bar in a window `height` high: its popups need more room than the bar.
+fn bar_in(app: Box<PhotocraftApp>, height: f32) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400.0, height))
+        .with_context_setup(|ctx| PhotocraftApp::setup_context(ctx, Default::default()))
+        .build_ui_state(
             |ui, app| {
                 let _language = crate::i18n::language_scope(Lang::EN);
                 ui.horizontal(|ui| super::options_bar(app, ui, Tool::Frame));
@@ -89,6 +96,26 @@ fn a_colour_turns_the_stroke_on_and_no_color_turns_it_off_keeping_width_and_alig
     assert_eq!((on.width, on.align), (2.5, photocraft_doc::StrokeAlign::Inside));
     assert_eq!(on.paint, photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(1.0, 0.0, 0.0, 1.0)));
     assert_eq!(stroke_after_swatch(&on, &Paint::None), Some(None), "No Color: off");
+}
+
+/// #33937: the popup lists the recent colours and the swatches while the stroke is No Color, and a pick turns the stroke
+/// on with the width and alignment set before.
+#[test]
+fn the_no_color_popup_offers_colours_and_a_pick_turns_the_stroke_on() {
+    let mut app = app();
+    crate::paint_picker::remember(&mut app, [1.0, 0.0, 0.0]);
+    app.ui.frame_tool.stroke_style.width = 2.5;
+    app.ui.frame_tool.stroke_style.align = photocraft_doc::StrokeAlign::Outside;
+    let group = app.session.presets().swatches.first().expect("a swatch folder").name.clone();
+    let mut h = bar_in(app, 720.0);
+    h.get_by_label("Stroke Color").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Button, &group).is_some(), "the swatch folder {group}");
+    let red = photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(1.0, 0.0, 0.0, 1.0));
+    h.get_by_label(&crate::shape_paint_ui::srgba([1.0, 0.0, 0.0, 1.0]).to_hex()).click();
+    h.run_steps(3);
+    let stroke = h.state().ui.frame_tool.stroke.as_ref().expect("the stroke is on");
+    assert_eq!((stroke.width, stroke.align, &stroke.paint), (2.5, photocraft_doc::StrokeAlign::Outside, &red));
 }
 
 #[test]

@@ -1070,6 +1070,11 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         }
         app.reply_job(e.id, &reply);
     }
+    if let JobOutcome::Done(reply) = &e.outcome
+        && e.document == app.session.active().map(|st| st.doc.id)
+    {
+        app.target_added_filter_mask(&e.command, reply);
+    }
     // A paced action playback waits for the job that applies the Remove strokes, and goes on after it.
     crate::actions::playback::removal_ended(app, e.id, matches!(e.outcome, JobOutcome::Done(_)));
     // A Free Transform commit's session ends with its job (then reported like any job).
@@ -1394,6 +1399,7 @@ pub(crate) fn after_open(
         }
     }
     // Script events bound to "Open Document".
+    crate::canvas::compare_split::end_before_scripts(app, "openDocument");
     photocraft_engine::automate_cmds::document_opened(&mut app.session);
     // A script that picked a preset hands it to the tool active now, not to a later command's.
     app.apply_picked_preset_captures();

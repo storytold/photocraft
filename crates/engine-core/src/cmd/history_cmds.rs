@@ -165,7 +165,16 @@ fn new_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     let (doc, layers) = match from {
         "mergedLayers" => {
             let fmt = st.doc.pixel_format();
-            one_layer(&st.doc, Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt))))
+            let mut merged = Layer::new("Merged Layers", LayerContent::Raster(crate::file_cmds::flattened(&st.doc, fmt)));
+            // The Index layer of an Exact-palette conversion with Transparency (#28573) is found by
+            // `background()` too, but it is no real Background: it stays an ordinary layer.
+            let index_layer = st.doc.mode == photocraft_color::ColorMode::Indexed;
+            if st.doc.background().is_some_and(|bg| bg.visible && !(index_layer && bg.locks.artboard)) {
+                merged.name = "Background".into();
+                merged.locks.transparency = true;
+                merged.locks.position = true;
+            }
+            one_layer(&st.doc, merged)
         }
         "currentLayer" => {
             let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or_else(|| bad(CMD, "no active layer"))?;
@@ -263,7 +272,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Undo",
             menu: &[],
             shortcut: None,
-            params: "{} (the same action as `edit.undo`)",
+            params: "{} (steps the document history, as `edit.undo` does; in the desktop app an open transform, crop or dropped-patch box takes `edit.undo` for its own step, `history.undo` does not, and it discards that box's uncommitted change)",
             enabled: can_undo,
             run: |s, _| Ok(json!(s.undo())),
             journal: false,
@@ -273,7 +282,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Redo",
             menu: &[],
             shortcut: None,
-            params: "{} (the same action as `edit.redo`)",
+            params: "{} (steps the document history, as `edit.redo` does; in the desktop app an open transform, crop or dropped-patch box takes `edit.redo` for its own step, `history.redo` does not bring back a box that history.undo discarded)",
             enabled: can_redo,
             run: |s, _| Ok(json!(s.redo())),
             journal: false,
@@ -340,6 +349,10 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "history_merged_snapshot_tests.rs"]
+mod history_merged_snapshot_tests;
 
 #[cfg(test)]
 #[path = "history_new_document_name_tests.rs"]

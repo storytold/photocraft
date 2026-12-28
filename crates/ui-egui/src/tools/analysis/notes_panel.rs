@@ -23,7 +23,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(d) => (d.doc.notes.len(), Some(&d.doc.notes)),
         None => (0, None),
     };
-    let shown = app.ui.analysis.note_selected.filter(|i| *i < n);
+    let shown = super::selected_note(app);
     // The shown note's author and text, owned so the edits below may run commands.
     let current = shown.and_then(|i| note.and_then(|notes| notes.get(i)).map(|note| (i, note.author.clone(), note.text.clone())));
     let (author, text) = current.as_ref().map_or((String::new(), String::new()), |(_, author, text)| (author.clone(), text.clone()));
@@ -64,7 +64,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         delete = IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete note"))).enabled(shown.is_some()).show(ui).clicked();
     });
     if let Some(i) = moved {
-        app.ui.analysis.note_selected = Some(i);
+        super::select_note(app, Some(i));
+        app.ui.analysis.restored_note = None;
         show_note_options(app, i);
     }
     if delete && let Some(i) = shown {

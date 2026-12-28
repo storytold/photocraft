@@ -27,7 +27,7 @@ fn assert_grouped(app: &PhotocraftApp) {
 
 #[test]
 fn window_notes_opens_in_the_layer_comps_group_in_every_builtin_workspace() {
-    for workspace in ["essentials", "photography", "painting", "pixelArt", "graphicAndWeb", "motion"] {
+    for workspace in ["coreTools", "essentials", "photography", "painting", "pixelArt", "graphicAndWeb", "motion"] {
         let mut app = app();
         invoke(&mut app, "window.workspace.select", json!({ "name": workspace }));
         let comps_was_open = is_shown(&app, "layerComps");
@@ -146,7 +146,7 @@ fn canvas_clicks_open_the_notes_flyout_and_focus_each_new_note() {
             }
         }
 
-        assert_eq!(h.state().ui.analysis.note_selected, Some(index));
+        assert_eq!(crate::analysis::selected_note(h.state()), Some(index));
         assert_eq!(h.state().ui.flyout.as_deref(), Some("notes"), "the Notes editor opens from the collapsed column");
         h.event(Event::Text(text.to_owned()));
         h.run_steps(4);

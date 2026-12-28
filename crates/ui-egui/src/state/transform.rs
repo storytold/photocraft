@@ -475,11 +475,19 @@ pub struct ContentAwareOptions {
     pub protect: Option<String>,
     #[serde(default)]
     pub protect_skin_tones: bool,
+    /// The W/H link of this session: on at every start, whatever Free Transform's own link is (#30922). It lives
+    /// with the session, so turning it off here leaves Free Transform's remembered link alone.
+    #[serde(default = "linked")]
+    pub aspect_linked: bool,
+}
+
+fn linked() -> bool {
+    true
 }
 
 impl Default for ContentAwareOptions {
     fn default() -> Self {
-        Self { amount: 100.0, protect: None, protect_skin_tones: false }
+        Self { amount: 100.0, protect: None, protect_skin_tones: false, aspect_linked: true }
     }
 }
 
