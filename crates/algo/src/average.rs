@@ -46,6 +46,35 @@ impl Mean {
     }
 }
 
+/// The mean of a CMYK or Lab surface's own colour channels (#30049): coverage-weighted like [`Mean::push_colour`], with no
+/// conversion to RGB in between.
+#[derive(Default)]
+struct NativeMean {
+    sum: [f64; 4],
+    weight: f64,
+}
+impl NativeMean {
+    fn push(&mut self, colour: [f32; 4], coverage: f32) {
+        let weight = f64::from(coverage);
+        for (sum, value) in self.sum.iter_mut().zip(colour) {
+            *sum += f64::from(value) * weight;
+        }
+        self.weight += weight;
+    }
+    fn mean(&self) -> Option<[f32; 4]> {
+        (self.weight > 0.).then(|| self.sum.map(|sum| (sum / self.weight) as f32))
+    }
+}
+
+/// White as the stored colour channels of `mode` (CMYK: no ink; Lab: L 100 with neutral a and b, which are stored
+/// offset, so a stored 0 is not neutral).
+fn native_white(mode: photocraft_color::ColorMode) -> [f32; 4] {
+    match mode {
+        photocraft_color::ColorMode::Lab => [1., 128. / 255., 128. / 255., 0.],
+        _ => [0.; 4],
+    }
+}
+
 /// Translate interruption into the shared checked native-filter cancellation error.
 fn check(ctl: &Interrupt) -> Result<(), Error> {
     ctl.check().map_err(|_| Error::Cancelled)
@@ -107,6 +136,14 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
     let mut row = Vec::new();
     row.try_reserve_exact(w * n).map_err(|_| Error::Allocation)?;
     let mut mean = Mean::default();
+    // CMYK and Lab are averaged in their own channels; the other modes keep the mean of their RGB.
+    let mode = surface.format().mode;
+    let native = preserve_alpha && matches!(mode, photocraft_color::ColorMode::Cmyk | photocraft_color::ColorMode::Lab);
+    let colours = mode.color_channels().min(4);
+    let default = surface.default_pixel();
+    let white = native_white(mode);
+    let mut native_mean = NativeMean::default();
+    let mut native_selected = NativeMean::default();
     // The pixels that are at least half selected, each with full weight: the soft edge of a selection fades the
     // colour and does not choose it (#30048).
     let mut selected = Mean::default();
@@ -114,6 +151,23 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
         check(ctl)?;
         surface.read_region_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
         for (x, pixel) in (area.x0..area.x1).zip(row.chunks_exact(n)) {
+            if native {
+                let k = selection_coverage(selection, x, y)?;
+                if pixel.iter().any(|v| !v.is_finite()) {
+                    return Err(Error::NonFiniteSample);
+                }
+                // An empty pixel (no alpha, stored as the surface's default) counts as white, not as the stored zeros.
+                let empty = surface.format().alpha && pixel.get(colours).is_some_and(|a| *a == 0.) && pixel.get(..colours) == default.get(..colours);
+                let mut colour = white;
+                if !empty {
+                    colour[..colours].copy_from_slice(pixel.get(..colours).ok_or(Error::InvalidGeometry)?);
+                }
+                native_mean.push(colour, k);
+                if k >= 0.5 {
+                    native_selected.push(colour, 1.);
+                }
+                continue;
+            }
             let p = to_rgba(&surface.format(), pixel);
             let k = selection_coverage(selection, x, y)?;
             if p.into_iter().any(|v| !v.is_finite()) {
@@ -128,6 +182,9 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
                 mean.push(p, k);
             }
         }
+    }
+    if native {
+        return average_native(surface, area, selection, ctl, native_selected.mean().or_else(|| native_mean.mean()), colours);
     }
     let Some(avg) = selected.rgba().or_else(|| mean.rgba()) else { return Ok(surface.clone()) };
     if avg.into_iter().any(|v| !v.is_finite()) {
@@ -194,6 +251,48 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
     Ok(out)
 }
 
+/// Writes the native mean `avg` over the selected part of `area`, as the RGB path mixes its mean: by coverage, leaving
+/// every alpha and every unselected pixel as stored.
+fn average_native(
+    surface: &Surface,
+    area: Rect,
+    selection: Option<&Surface>,
+    ctl: &Interrupt,
+    avg: Option<[f32; 4]>,
+    colours: usize,
+) -> Result<Surface, Error> {
+    let Some(avg) = avg else { return Ok(surface.clone()) };
+    if avg.into_iter().any(|v| !v.is_finite()) {
+        return Err(Error::NonFiniteSample);
+    }
+    let n = surface.channels();
+    let w = area.width() as usize;
+    let mut row = Vec::new();
+    row.try_reserve_exact(w * n).map_err(|_| Error::Allocation)?;
+    let mut out = surface.clone();
+    for y in area.y0..area.y1 {
+        check(ctl)?;
+        surface.read_region_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
+        for (x, dst) in (area.x0..area.x1).zip(row.chunks_exact_mut(n)) {
+            let k = selection_coverage(selection, x, y)?;
+            if k == 0. {
+                continue;
+            }
+            for (v, b) in dst.iter_mut().zip(avg).take(colours) {
+                let a = *v;
+                *v = if k >= 1. { b } else { a + (b - a) * k };
+                if !v.is_finite() {
+                    return Err(Error::NonFiniteSample);
+                }
+            }
+        }
+        out.try_write_region(Rect::new(area.x0, y, area.x1, y + 1), &row).map_err(|_| Error::Allocation)?;
+    }
+    check(ctl)?;
+    out.prune();
+    Ok(out)
+}
+
 /// Adapt raw native float images to checked Average, preserving bounded identity fallback on rejected work.
 #[cfg(test)]
 pub(crate) fn run_image(src: &crate::image::Image, out: Rect, ctx: &crate::Ctx) -> Vec<f32> {
@@ -243,6 +342,10 @@ fn run_image_policy(src: &crate::image::Image, out: Rect, ctx: &crate::Ctx, pres
     };
     run().unwrap_or_else(|_| identity().unwrap_or_default())
 }
+
+#[cfg(test)]
+#[path = "average_native_channels_tests.rs"]
+mod average_native_channels_tests;
 
 #[cfg(test)]
 #[path = "average_feathered_selection_tests.rs"]
