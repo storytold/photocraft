@@ -1,12 +1,12 @@
 ---
 name: reviewpr
-description: Review a storytold/photocraft pull request or your local branch before it is handed over, so that later reviewers find nothing left to correct. A program (rp.py) collects the evidence and a model judges it; you answer every finding and have your fixes reviewed too. Use for "/reviewpr local", "/reviewpr 14381", "review this PR", "review my branch before I hand it over".
+description: Review a storytold/photocraft pull request or your local branch before it is handed over, so that later reviewers find nothing left to correct. A program (rp.py) collects the evidence and a model judges it; you answer the findings it asks about and have your fixes reviewed too. Use for "/reviewpr local", "/reviewpr 14381", "review this PR", "review my branch before I hand it over".
 ---
 
 # Review a change before handing it over
 
 One look is not enough: 40 % of the review comments on 1,135 of our pull requests came in the second round or later, often on the
-fix for an earlier comment. So: review, answer every finding, review the fixes.
+fix for an earlier comment. So: review, answer what it finds, review the fixes.
 
 This folder works with any agent and by hand; only `rp.py run` needs the `claude` command. To have it as `/reviewpr` in a tool that loads
 skills, copy or link the folder into your personal skills folder (`.claude/` itself is not committed here).
@@ -45,7 +45,7 @@ dossier and the stored model answers. The full command takes a new snapshot of y
    - A real defect: fix it, and `git grep` for the same mistake on the other paths, modes and callers.
    - Impossible: name the line that prevents it. "Main does the same", "rare" and "I found no way in" are not such a line.
    - Real, but older than your change or too large for it: leave it, with one line in the PR text.
-3. Store one answer per finding; one without an answer is a finding lost:
+3. Store one answer for each of these. The other groups in `result.md` (trivial, not proven, refuted) need none:
 
    ```sh
    python3 -I scripts/review/rp.py answer <out> - <<'EOF'
@@ -57,7 +57,7 @@ dossier and the stored model answers. The full command takes a new snapshot of y
    Where the shell has no here-document (Windows), write the same lines to a file and give its path in place of the `-`.
 4. When the fixes add more than a dozen lines, review them as new code: `python3 -I scripts/review/rp.py run <out2> local --after <out> --body <file>` (on Windows `python`). At most three
    rounds: if the third still finds something major, the approach is wrong; say so in the PR instead of patching again.
-5. `python3 -I scripts/review/rp.py ready <last out>` (on Windows `python`; for a numbered PR add the revision to check) says what is still missing: findings without an answer, and Rust or shader code written since. Then run the tests, so they run on the final code.
+5. `python3 -I scripts/review/rp.py ready <last out>` (on Windows `python`; for a numbered PR add the revision to check) says what is still missing: findings without an answer, and code (Rust, shaders, scripts, TOML, workflows) written or deleted since. Then run the tests, so they run on the final code.
 
 The program finds about 65 to 78 % of what later reviewers find in one round. A clean result is not a proof, so say "reviewed", not "correct".
 
