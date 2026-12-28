@@ -226,7 +226,17 @@ fn refused_when_effects_would_move_with_the_new_alpha() {
     refused(&mut s, json!({}), "aligned Gradient Overlay");
     set(&mut s, id, vec![stroke.clone()], true);
     refused(&mut s, json!({}), "effects it hides");
+    // Transparency Shapes Layer off: the mask is the effects' shape, whole-layer once it is gone.
+    set(&mut s, id, vec![stroke.clone()], false);
+    Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap().advanced.transparency_shapes = false;
+    refused(&mut s, json!({}), "Transparency Shapes Layer off");
+    // Off with nothing it would shape (no effects, no knockout) is no reason to refuse.
+    set(&mut s, id, vec![], false);
+    let before = doc(&s).clone();
+    s.execute(APPLY, json!({})).unwrap();
+    assert!(worst(&before, doc(&s)) <= 1.5 / 255.0);
     // Neither: an unaligned overlay, and effects that the mask does not hide.
+    let (mut s, id) = setup("rgb", 8);
     set(&mut s, id, vec![overlay(false), stroke], false);
     s.execute(APPLY, json!({})).unwrap();
 }

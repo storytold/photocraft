@@ -346,7 +346,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.vectorMask.apply",
             "Apply Vector Mask",
             [],
-            r##"{"layer":id?} (bakes the vector mask, with its density and feather, into the pixels' transparency and removes it; a layer mask stays; pixel layers only, refused for a disabled vector mask, Lock All, a generative or video layer, a mask that hides the layer's effects and an aligned Gradient Overlay)"##,
+            r##"{"layer":id?} (bakes the vector mask, with its density and feather, into the pixels' transparency and removes it; a layer mask stays; pixel layers only, refused for a disabled vector mask, Lock All, a generative or video layer, a mask that hides the layer's effects, an aligned Gradient Overlay and effects or a knockout with Transparency Shapes Layer off)"##,
             has_layer,
             vector_mask_apply
         ),
