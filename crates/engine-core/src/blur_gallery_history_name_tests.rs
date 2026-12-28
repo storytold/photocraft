@@ -1,9 +1,12 @@
 //! #29914: Field Blur on a pixel layer adds a History state named "Blur Gallery", as in the reference. On a smart
 //! object, on an alpha channel and for the other Blur Gallery filters the state keeps the filter's own name.
 
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::jobs::{JobOutcome, Started};
 
 const PINS: &str = r#"{"pins": [{"x": 0.5, "y": 0.5, "blur": 6.0}]}"#;
 
@@ -37,6 +40,26 @@ fn pins() -> Value {
 fn field_blur_on_a_pixel_layer_is_blur_gallery() {
     let mut s = session();
     assert_eq!(step(&mut s, "filter.blurGallery.fieldBlur", pins()), "Blur Gallery");
+}
+
+#[test]
+fn a_background_field_blur_job_keeps_the_filter_name() {
+    let mut s = session();
+    let id = match s.start("filter.blurGallery.fieldBlur", pins()).unwrap() {
+        Started::Job(id) => id,
+        Started::Done(v) => panic!("expected a background job, ran inline: {v}"),
+    };
+    let start = Instant::now();
+    let event = loop {
+        if let Some(e) = s.poll_jobs().into_iter().find(|e| e.id == id) {
+            break e;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "the job did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(matches!(event.outcome, JobOutcome::Done(_)), "{event:?}");
+    assert_eq!(event.label, "Field Blur");
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Blur Gallery"));
 }
 
 #[test]
