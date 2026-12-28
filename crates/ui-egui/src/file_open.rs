@@ -744,8 +744,11 @@ impl PhotocraftApp {
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
         let target = self.canvas_drop_target(to, places.iter().filter(|p| **p).count());
+        // With a frame active a browser drop goes to that frame, whatever is selected, as without a target.
+        let frame_active =
+            self.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| photocraft_engine::frame_cmds::frame_of(&st.doc, id).is_some()));
         // `Canvas` stays `None`: bytes tagged with it come from the Place dialog and are not split into pages.
-        let destination = (target != CanvasDropTarget::Canvas).then_some(target);
+        let destination = (target != CanvasDropTarget::Canvas && !(target == CanvasDropTarget::Selection && frame_active)).then_some(target);
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
         }

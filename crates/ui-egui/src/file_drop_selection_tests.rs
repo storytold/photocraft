@@ -165,3 +165,17 @@ fn a_browser_drop_is_centred_on_the_selection() {
     app.place_next_dropped(&ctx);
     assert_eq!(placed(&app), SELECTION);
 }
+
+/// A browser drop beside the active frame fills that frame, with a selection too.
+#[test]
+fn a_browser_drop_with_a_frame_active_still_goes_to_the_frame() {
+    let mut app = app();
+    app.drop_canvas_rect = Some(egui::Rect::from_min_max(egui::pos2(100.0, 50.0), egui::pos2(700.0, 550.0)));
+    app.services.cursor_pos = Some(Box::new(|_: &egui::Context| Some(egui::pos2(400.0, 300.0))));
+    let ctx = app.ctx().clone();
+    app.run("layer.new.frame", json!({"x": 20, "y": 20, "width": 100, "height": 80})).unwrap();
+    let names = ["photo.png".to_string()];
+    let before = app.dropped_on_canvas(&ctx, &names);
+    select(&mut app);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names), before);
+}
