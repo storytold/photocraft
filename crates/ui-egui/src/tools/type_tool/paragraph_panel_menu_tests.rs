@@ -67,7 +67,7 @@ fn the_menu_lists_the_reference_entries_and_the_keyboard_chooses_a_feature_set()
         "(Top-to-Top Leading)",
         "(✓Bottom-to-Bottom Leading)",
         "(Justification...)",
-        "(Hyphenation...)",
+        "Hyphenation...",
         "(Latin and East Asian Layout)",
         "(✓World-Ready Layout)",
         "✓Default Features",

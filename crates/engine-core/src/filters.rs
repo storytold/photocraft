@@ -581,6 +581,33 @@ fn edits_transparency(filter: &FilterParams, layer: &Layer) -> bool {
         ) || layer.surface().is_none_or(|surface| surface.format().alpha))
 }
 
+/// The command id of Filter > Stylize > Diffuse.
+pub const DIFFUSE_ID: &str = "filter.stylize.diffuse";
+
+/// Diffuse's refusal on an empty pixel layer, worded as the reference's (#29484).
+pub const DIFFUSE_EMPTY: &str = "Could not complete the Diffuse command because the selected area is empty.";
+
+/// Diffuse with `p` (its target filled in) stops on an empty pixel layer before it edits anything (#29484). Empty is
+/// as for Black & White: no pixel with alpha above 0, so a layer the Eraser cleared (it keeps the colour bytes) is
+/// empty, while a layer whose default pixel is opaque, or that has no alpha, shows and runs. A mask, an alpha channel, the Quick Mask or colour channels as the target (named
+/// in the call or selected in the Channels panel), and a smart object, run as before.
+pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
+        return Ok(());
+    }
+    let id = crate::commands::layer_param(s, p)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha every pixel is covered, also where nothing is stored.
+        && surface.format().alpha
+        && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(DIFFUSE_EMPTY.into()));
+    }
+    Ok(())
+}
+
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
@@ -592,6 +619,7 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.blur.smartBlur"
             | "filter.distort.pinch"
             | "filter.distort.ripple"
+            | "filter.distort.shear"
             | "filter.distort.spherize"
             | "filter.distort.twirl"
             | "filter.distort.wave"
@@ -709,6 +737,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     }
     crate::filters_ext::resolve_shape_path(s, id, &mut prepared)?;
     floor_new_maximum_radius(id, &mut prepared, None);
+    // A new Smart Blur without a quality runs with Low, the dialog's default (#31994). Here, not where the filter reads
+    // its parameters: a smart filter stored without one keeps rendering as High.
+    if id == "filter.blur.smartBlur"
+        && let Value::Object(params) = &mut prepared
+    {
+        params.entry("quality").or_insert_with(|| json!("low"));
+    }
     let p = &prepared;
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
@@ -732,6 +767,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     }
     let colors = crate::color_channels::target(s, p)?;
     let one_channel = colors.is_some_and(|c| c.len() == 1);
+    if id == DIFFUSE_ID {
+        diffuse_empty_refusal(s, p)?;
+    }
     if id == BOX_BLUR_ID {
         box_blur_empty_refusal(s, p)?;
     }
@@ -858,6 +896,12 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 *transparency_locked = locks.transparency;
             }
             prepare_kernel(&mut fp)?;
+            // Locked transparency changes only the kernel that runs: the command still reports Median.
+            let locked_median = match fp {
+                FilterParams::Median { radius } if locks.transparency && surf.format().alpha => Some(FilterParams::MedianLocked { radius }),
+                _ => None,
+            };
+            let kernel = locked_median.as_ref().unwrap_or(&fp);
             // Stagger under locked transparency is a colour-only edit of every channel (measured, #32458).
             let colors = if colors.is_none() && locks.transparency && surf.format().alpha && turns_rows(&fp) {
                 let count = surf.channels() - 1;
@@ -912,7 +956,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                         filter(&stored, &fp, area, frame, within, extent)?
                     };
                 } else {
-                    let run = || filter(surf, &fp, area, frame, within, extent);
+                    let run = || filter(surf, kernel, area, frame, within, extent);
                     // High Pass on a or b alone in 16-bit Lab was not measured: it keeps its 0.5 middle (#30324).
                     *surf = if one_channel { algo::with_one_channel(run) } else { run() }?;
                 }
@@ -935,7 +979,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // pixel far off the canvas widens the frame but not what it reads. Stagger does read the
             // whole widened frame, and is priced for it.
             let apart = (before.is_some() && opacity_apart(&fp, surf)).then_some(selection.as_ref()).flatten();
-            *surf = filter(surf, &fp, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))?;
+            *surf = filter(surf, kernel, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))?;
             if let Some(before) = &before {
                 keep_alpha_through(before, surf, apart, &|| ctx.cancelled())?;
             }
@@ -1318,6 +1362,9 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
 #[cfg(test)]
 #[path = "crystallize_empty_layer_tests.rs"]
 mod crystallize_empty_layer_tests;
+#[cfg(test)]
+#[path = "shear_empty_layer_tests.rs"]
+mod shear_empty_layer_tests;
 #[cfg(test)]
 mod tests;
 

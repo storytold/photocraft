@@ -271,6 +271,22 @@ fn record_again_define_pattern_refuses_a_blank_name() {
     assert!(confirm(&mut h, id).is_ok(), "a named pattern is accepted");
 }
 
+/// Record Again on a Duplicate Image step stores the edit in the recorded step: OK changes the step and, as for any
+/// step, runs it once (one copy). The menu's dialog would have duplicated the document and left the step alone.
+#[test]
+fn record_again_duplicate_image_stores_the_edit_in_the_step() {
+    let mut h = harness("image.duplicate", json!({"name": "Old", "mergedOnly": false}));
+    let documents = h.state().session.documents().len();
+    let before = h.state().session.actions().list.action(0).unwrap().steps[0].params.clone();
+    let id = open(&mut h);
+    set_field(&mut h, id, "mergedOnly", json!(true));
+    confirm(&mut h, id).unwrap();
+    let after = h.state().session.actions().list.action(0).unwrap().steps[0].params.clone();
+    assert_ne!(after, before, "the recorded step holds the edit");
+    assert_eq!(after["mergedOnly"], json!(true));
+    assert_eq!(h.state().session.documents().len(), documents + 1, "the step ran once");
+}
+
 /// A recorded Convert to Frame step over a selected shape layer named "Badge".
 fn frame_step(params: Value) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = harness("layer.frame.convert", params);

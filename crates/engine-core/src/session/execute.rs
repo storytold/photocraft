@@ -141,6 +141,10 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        // Tree on a smart object likewise, so a refused call leaves a floating selection floating (#32299).
+        if id == "filter.render.tree" {
+            crate::render_cmds::smart_object_refusal(self, &run_params)?;
+        }
         // An empty Box Blur target is refused before dispatch drops a floating selection (#27243).
         if id == crate::filters::BOX_BLUR_ID && crate::float_cmds::drops_for(self, id) {
             crate::filters::box_blur_empty_refusal(self, &run_params)?;
@@ -161,6 +165,10 @@ impl Session {
         }
         if id == crate::adjust_cmds::SHADOWS_HIGHLIGHTS_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::shadows_highlights_refusal(self, &run_params)?;
+        }
+        // Diffuse on an empty pixel layer likewise (#29484).
+        if id == crate::filters::DIFFUSE_ID && crate::float_cmds::drops_for(self, id) {
+            crate::filters::diffuse_empty_refusal(self, &run_params)?;
         }
         // A Levels pick in a CMYK or Lab document that cannot move its target refuses likewise (#25748).
         if id == "image.adjustments.levels" && crate::float_cmds::drops_for(self, id) {
@@ -209,6 +217,10 @@ impl Session {
         {
             return Err(EngineError::Other(reason.into()));
         }
+        // Apply Vector Mask on a layer it refuses likewise.
+        if id == "layer.vectorMask.apply" && crate::float_cmds::drops_for(self, id) {
+            crate::vector_cmds::vector_mask_apply_refusal(self, &run_params)?;
+        }
         // A style on fully locked layers likewise (#32107).
         if id == "style.presets.apply" && crate::float_cmds::drops_for(self, id) {
             crate::presets::styles::locked_refusal(self, &run_params)?;
@@ -221,6 +233,13 @@ impl Session {
         if id == "image.autoTone" {
             crate::edit_cmds::auto_tone_kind(self, &run_params)?;
         }
+        // Picture Frame in an area too small for it likewise (#31608).
+        if id == crate::render_cmds::PICTURE_FRAME
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::render_cmds::picture_frame_refusal(self)
+        {
+            return Err(EngineError::Other(why.into()));
+        }
         // Trim based on Transparent pixels over a visible Background likewise (#26687).
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
@@ -232,6 +251,10 @@ impl Session {
         // Make Selection with a wrong `subpaths` list likewise (#29267).
         if crate::float_cmds::drops_for(self, id) {
             crate::vector_cmds::make_selection_subpaths_refusal(self, id, params)?;
+        }
+        // A `layer.translate` step name other than Free Transform likewise (#31368).
+        if id == "layer.translate" && crate::float_cmds::drops_for(self, id) {
+            crate::layer_multi_cmds::translate_step_name(params)?;
         }
         // Copy and Cut of an area that is empty once the floating piece is placed likewise (#29664).
         if crate::float_cmds::drops_for(self, id) {
@@ -310,6 +333,13 @@ impl Session {
     pub(crate) fn spec_disabled_reason(&self, spec: &commands::CommandSpec, id: &str, params: &Value) -> Option<String> {
         hidden_target::menu_refusal(self, id, params)
             .map(String::from)
+            // A default Tree call on a smart object is refused (#32299); `newLayer: true` opts out.
+            .or_else(|| {
+                (id == "filter.render.tree")
+                    .then(|| crate::render_cmds::smart_object_refusal_reason(self, &channel_cmds::inject_target(self, id, params.clone())).ok().flatten())
+                    .flatten()
+                    .map(String::from)
+            })
             .or_else(|| self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err())
             .or_else(|| self.job_conflict(id, spec.journal))
     }
@@ -340,6 +370,9 @@ impl Session {
         if !params.is_null()
             && let Some(r) = channel_cmds::removal_call_enabled(self, spec.id)
         {
+            return r;
+        }
+        if let Some(r) = channel_cmds::merge_call_enabled(self, spec.id, params) {
             return r;
         }
         if let Some(r) = crate::type_dynamic_cmds::enabled_for_layer(self, spec.id, params) {
@@ -376,6 +409,14 @@ impl Session {
         if spec.id == "image.revealAll" && params.is_object() {
             return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
         }
+        // A loaded action's Blending Options step targets the active layer, as the format says; `activeLayer` keeps that
+        // with several layers selected, where the menu entry and other calls without `layer` are refused (#30609).
+        if spec.id == "layer.smartFilter.blendingOptions"
+            && params.get("activeLayer").and_then(Value::as_bool) == Some(true)
+            && params.get("layer").is_none_or(Value::is_null)
+        {
+            return smart_cmds::has_smart_filters(self);
+        }
         // Artboard from Group run directly (a script or a recorded action, which pass an object)
         // on a layer that is not a plain group does nothing without an error; the menu, which
         // asks without params, stays greyed (#14560).
@@ -407,6 +448,12 @@ impl Session {
         if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::layer_menu_cmds::has_effects(self);
         }
+        // Layer › Smart Filter naming its layer (the Layers panel, a dialog, a script) likewise (#30609).
+        if params.get("layer").is_some_and(|l| !l.is_null())
+            && let Some(check) = crate::smart_cmds::named_smart_filter_check(self, spec.id, params)
+        {
+            return check;
+        }
         // Merge Down naming its layer (a script or an action) is not refused for the state of the pair; only the menu
         // entry and a call without `layer` are (#27146).
         if spec.id == "layer.mergeDown" && params.get("layer").is_some_and(|l| !l.is_null()) {
@@ -433,6 +480,9 @@ impl Session {
             return Err(why.into());
         }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
+        if let Some(why) = smart_blur_depth_refusal(self, spec.id, params) {
             return Err(why.into());
         }
         if let Some(why) = deinterlace_mode_refusal(self, spec.id, params) {
@@ -844,6 +894,33 @@ fn makes_selection(params: &Value) -> bool {
     params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
         edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
     })
+}
+
+/// Limit new Smart Blur edits on layer pixels. Masks and alpha channels keep their own targets.
+fn smart_blur_depth_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    use photocraft_color::SampleType;
+    const SMART: &str = "filter.blur.smartBlur";
+    if !matches!(id, SMART | "filter.lastFilter") {
+        return None;
+    }
+    // Last Filter runs as the filter it repeats, so judge the target that filter gets (a shown filter
+    // mask is the target of Smart Blur but not of Last Filter itself).
+    let (filter, run_params) = match crate::filters::repeat_last_filter(s, id, params) {
+        Some((filter, p)) => {
+            let p = channel_cmds::inject_target(s, &filter, p);
+            (filter, p)
+        }
+        None if id == SMART => (id.to_string(), channel_cmds::inject_target(s, id, params.clone())),
+        None => return None,
+    };
+    if filter != SMART || channel_cmds::target_of(&run_params) != channel_cmds::Target::Pixels {
+        return None;
+    }
+    match s.active()?.doc.depth {
+        SampleType::U8 => None,
+        SampleType::U16 => Some("not available in 16-bit documents"),
+        SampleType::F32 => Some("not available in 32-bit documents"),
+    }
 }
 
 /// Last Filter repeats on the current target. Only RGB pixels have the measured depth restriction (#30251).

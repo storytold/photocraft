@@ -46,6 +46,12 @@ pub(crate) fn import(name: &str, bytes: &[u8]) -> Result<Document> {
     import_with_options(name, bytes, &photocraft_io::ImportOptions::default())
 }
 
+/// [`import`] for a file that becomes a smart object's contents, or pixels placed as one would be: an SVG keeps one
+/// pixel to each unit ([`photocraft_io::ImportOptions::svg_unit_pixels`]), the size smart objects render it at.
+pub(crate) fn import_placed(name: &str, bytes: &[u8]) -> Result<Document> {
+    import_with_options(name, bytes, &photocraft_io::ImportOptions { svg_unit_pixels: true, ..Default::default() })
+}
+
 /// [`import`] with the caller's import settings. Footage passes its PSD/layered-TIFF memory limit,
 /// so a frame import cannot bypass the admission the rest of the open path applies.
 pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<Document> {
@@ -146,6 +152,12 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let mut fresh = import_opened(s, &file_name(&path), bytes)?;
+    // They are the channels that were saved, so the Channels panel and the History states know them again.
+    if let Some(st) = s.active()
+        && st.saved_channels.len() == fresh.channels.len()
+    {
+        fresh.channels.iter_mut().zip(&st.saved_channels).for_each(|(channel, saved)| channel.id = saved.clone());
+    }
     // The file has the canvas it was saved with.
     fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
     // Always a step of its own, whatever `coalesce` key the caller gave: folded into the edit before it, Undo could not
@@ -162,6 +174,7 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     })?;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
+    st.saved_channels = st.doc.channel_ids();
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 
@@ -687,6 +700,8 @@ impl PlaceInput {
         // A placed file stays upright with Ignore Rotation Metadata on (#25913): its smart object re-decodes the
         // embedded or linked source upright, so placing it as stored would fit upright pixels into the stored shape.
         opts.ignore_rotation = false;
+        // A placed SVG has one pixel to each unit, the size its smart object renders it at.
+        opts.svg_unit_pixels = true;
         Ok(Self {
             name: name.to_string(),
             canvas,

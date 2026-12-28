@@ -322,7 +322,7 @@ fn strict_extended_filters_reject_bad_fields_without_editing() {
         validate_params("filter.noise.reduceNoise", &json!({"removeJpegArtifact":value})).unwrap();
     }
     for (id, key, allowed) in [
-        ("filter.blur.smartBlur", "quality", "high|medium|low"),
+        ("filter.blur.smartBlur", "quality", "low|medium|high"),
         ("filter.blur.smartBlur", "mode", "normal|edgeOnly|overlayEdge"),
         ("filter.blur.shapeBlur", "shape", "circle|ring|square|diamond|triangle|hexagon|star|heart|cross"),
     ] {
@@ -365,6 +365,10 @@ fn strict_extended_filters_keep_defaults_targets_history_and_last_filter() {
     for depth in [8, 16, 32] {
         for id in STRICT_EXTENDED {
             let mut s = session(depth);
+            if id == "filter.blur.smartBlur" && depth != 8 {
+                assert!(!s.is_enabled(id));
+                continue;
+            }
             let layer = s.active().unwrap().active_layer.unwrap();
             // Reduce Noise is refused on the pixels of an RGB 32-bit document (#31762); its alpha target below still runs.
             let pixels_refused = depth == 32 && id == "filter.noise.reduceNoise";
