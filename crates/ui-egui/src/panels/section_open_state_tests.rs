@@ -91,6 +91,11 @@ fn a_pixel_layer_keeps_its_own_quick_actions() {
     assert!(open(&h, "Quick Actions"));
 }
 
+fn size_field(h: &H) -> egui_kittest::Node<'_> {
+    let node = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Font size")));
+    node.expect("the size field")
+}
+
 #[test]
 fn a_value_being_typed_stays_with_its_layer() {
     let (mut h, [_, a, b]) = harness();
@@ -99,12 +104,16 @@ fn a_value_being_typed_stays_with_its_layer() {
         _ => panic!("a type layer"),
     };
     let before = size(&h, a);
-    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Font size"))).expect("the size field").click();
+    let shown = |h: &H| size_field(h).accesskit_node().value().unwrap_or_default();
+    let untouched = shown(&h);
+    size_field(&h).click();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.event(Event::Text("77".into()));
     h.run_steps(2);
+    assert!(shown(&h).contains("77"), "the typing reached the field: {}", shown(&h));
     select(&mut h, a);
+    assert_eq!(shown(&h), untouched, "the field shows {a}'s own size");
     h.key_press(Key::Enter);
     h.run_steps(4);
     assert_eq!(size(&h, a), before, "what was typed on {b} does not reach {a}");
