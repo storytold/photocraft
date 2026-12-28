@@ -26,7 +26,7 @@ use super::steps_layer::{
 };
 use super::steps_layer_style::{scale_from, style_to};
 use super::steps_make::{locking_from, locking_to, make_from, make_to, set_from, set_to};
-use super::steps_other::{DE_INTERLACE, HSB_HSL, bare_from, bare_to, custom_from, custom_to, enums_from, enums_to};
+use super::steps_other::{DE_INTERLACE, HSB_HSL, bare_from, bare_to, custom_from, custom_to, enums_from, enums_to, hsb_hsl_from};
 use super::tables::{NOISE, OFFSET_FILL, SMART_BLUR_MODE, SMART_BLUR_QUALITY, TRIM, channel_key};
 use super::{AtnEvent, D, Descriptor, Id, Map, ReferenceItem, STOP_MESSAGE, Value, json};
 
@@ -633,7 +633,7 @@ pub(super) const EVENTS: &[Event] = &[
         to: |_, p| keys_to(p, ZIGZAG, &[("amount", json!(10)), ("ridges", json!(5)), ("style", json!("pondRipples"))], &[]),
     },
     ev!("Rple", "ripple", "Ripple", "filter.distort.ripple", &[F("Amnt", "amount", Kind::ExactLong), F("RplS", "size", Kind::Enum("RplS", RIPPLE_SIZE))]),
-    ev!("Crst", "crystallize", "Crystallize", "filter.pixelate.crystallize", &[F("ClSz", "cellSize", Kind::ExactLong)]),
+    ev!("Crst", "crystallize", "Crystallize", "filter.pixelate.crystallize", &[F("ClSz", "cellSize", Kind::Long)]),
     ev!("Dfs ", "diffuse", "Diffuse", "filter.stylize.diffuse", &[F("Md  ", "mode", Kind::Enum("DfsM", DIFFUSE_MODE)), F("FlRs", "seed", Kind::Long)]),
     Event { code: "GEfc", name: "filterGallery", label: "Filter Gallery", ids: GALLERY_IDS, from: gallery_from, to: gallery_to },
     // What Photoshop needs in a written step (process version, the full settings set) is
@@ -659,14 +659,7 @@ pub(super) const EVENTS: &[Event] = &[
         from: |d| bare_from(d, "filter.video.ntscColors"),
         to: bare_to,
     },
-    Event {
-        code: "HsbP",
-        name: "HsbP",
-        label: "HSB/HSL",
-        ids: &["filter.other.hsbHsl"],
-        from: |d| enums_from(d, "filter.other.hsbHsl", HSB_HSL),
-        to: |_, p| enums_to(p, HSB_HSL),
-    },
+    Event { code: "HsbP", name: "HsbP", label: "HSB/HSL", ids: &["filter.other.hsbHsl"], from: hsb_hsl_from, to: |_, p| enums_to(p, HSB_HSL) },
     Event { code: "Cstm", name: "custom", label: "Custom", ids: &["filter.other.custom"], from: custom_from, to: custom_to },
     Event { code: "Avrg", name: "Avrg", label: "Average", ids: &["filter.blur.average"], from: |d| bare_from(d, "filter.blur.average"), to: bare_to },
     Event {
@@ -1231,7 +1224,7 @@ pub(super) const EVENTS: &[Event] = &[
     },
     ev!("copy", "copyEvent", "Copy", "edit.copy", &[]),
     ev!("CpyM", "copyMerged", "Copy Merged", "edit.copyMerged", &[]),
-    ev!("cut ", "cut", "Cut", "edit.cut", &[]),
+    ev!("cut ", "cut", "Cut", "edit.cut", &[], unless | p | jbool(p, "wholeLayer") == Some(true)),
     Event { code: "past", name: "paste", label: "Paste", ids: &["edit.paste", "edit.pasteSpecial.pasteInPlace"], from: paste_from, to: paste_to },
     Event {
         code: "Prge",

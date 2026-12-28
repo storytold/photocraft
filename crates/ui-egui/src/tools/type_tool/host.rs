@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
 use craft::text::ui::editor::{
-    AltDeleteKeys, CaretAffinity, CaretLine, CaretStop, EditKind, HostLine, HostRun, StyleKey, TabKeys, TextEditorHost, TextReplacement, TextSelection,
-    word_boundary,
+    AltDeleteKeys, CaretAffinity, CaretLine, CaretStop, CharToggle, EditKind, HostLine, HostRun, StyleKey, TabKeys, TextEditorHost, TextReplacement,
+    TextSelection, word_boundary,
 };
 use photocraft_doc::LayerId;
 use photocraft_doc::text::ParagraphStyle;
@@ -34,6 +34,10 @@ impl<'a> LayerHost<'a> {
     /// The host the canvas editor draws the open edit through.
     pub(super) fn for_editor(app: &'a mut PhotocraftApp, layer: LayerId) -> Self {
         Self { draws_marks: true, ..Self::new(app, layer) }
+    }
+
+    pub(super) fn app(&mut self) -> &mut PhotocraftApp {
+        self.app
     }
 
     /// The shared editor queues plain text for egui after calling copy_html. Publish that
@@ -491,16 +495,25 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn delete_word(&mut self, selection: TextSelection, forward: bool) -> Option<TextSelection> {
+        if !forward {
+            super::edit_steps::take_press(self.app.ctx());
+        }
         // Off the Mac, Ctrl+Backspace at a bare caret deletes the next character and Ctrl+Delete does nothing.
         let at = selection.caret;
-        if !selection.range().is_empty() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
+        let selected = selection.range();
+        if self.app.ctx().os() == egui::os::OperatingSystem::Mac || (forward && !selected.is_empty()) {
             return None;
         }
-        if forward || at >= self.text().chars().count() {
+        if selected.is_empty() && (forward || at >= self.text().chars().count()) {
             return Some(selection);
         }
-        // A refused edit keeps the caret where it was.
-        Some(self.replace(at..at + 1, "", EditKind::Deleted).map_or(selection, |done| done.selection))
+        let range = if selected.is_empty() { at..at + 1 } else { selected };
+        Some(super::edit_steps::delete_in_run(self, selection, range))
+    }
+
+    /// Every toggle that `type.setStyle` has a parameter for; the chord of any other goes to the next binding.
+    fn takes_toggle(&self, toggle: CharToggle) -> bool {
+        super::editing::char_param(toggle, true).is_some()
     }
 
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {

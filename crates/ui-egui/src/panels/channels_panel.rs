@@ -91,12 +91,12 @@ fn eye_action(row: Row, visible: bool, gray_view: bool, layer_id: Option<u64>) -
 fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible: bool) -> RowPresentation {
     let (name, visible, selected) = match row {
         Row::Composite => (
-            channel_cmds::composite_name(context.mode).to_string(),
+            channel_cmds::duotone_channel_name(context.doc).unwrap_or(channel_cmds::composite_name(context.mode)).to_string(),
             context.view.visible_colors(context.colors) == context.colors && !context.gray_view,
             context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted,
         ),
         Row::Color(k) => (
-            channel_cmds::color_names(context.mode)[k].to_string(),
+            channel_cmds::duotone_channel_name(context.doc).unwrap_or(channel_cmds::color_names(context.mode)[k]).to_string(),
             context.view.color_visible(k) && !context.gray_view,
             (context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted)
                 || context.view.color_selection(context.colors).is_some_and(|c| c.contains(k)),
