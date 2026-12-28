@@ -13,7 +13,7 @@ use craft::draw::ui::brush_settings::{BrushSettingsWords, BrushSizeField, Dynami
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, EditResponse, Entry, MemoProps, PlainData, Props as _, Show as _, ShowContainer as _, Tracked};
+use craft::ui::contract::{Bind, EditResponse, Entry, MemoProps, PlainData, Props as _, Revision, Show as _, ShowContainer as _, Tracked};
 use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
@@ -24,6 +24,7 @@ use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::style::{StyleCx, TypeRole};
 use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::tile_grid::CaptionPlace;
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::brush_defs::MIN_BRUSH_SIZE;
@@ -72,10 +73,12 @@ const PATTERNS: [(PatternStyle, &str); 5] = [
     (PatternStyle::Wash, "Wash"),
 ];
 
+/// The tip grids' thumbnail size, as a factor of the grid's large thumbnail (48 pt): 32 pt.
+const TIP_ZOOM: f64 = 2.0 / 3.0;
+/// The rows of tips a grid keeps in a panel too short for its page, which then scrolls.
+const LEAST_TIP_ROWS: u16 = 2;
 /// The Control row of Roundness Jitter, whose Minimum row opens no range alert.
 const ROUNDNESS_CONTROL: &str = "brush-round-ctl";
-/// The tip grids' height before they scroll.
-const GRID_HEIGHT: f32 = 104.0;
 
 /// Accessible name for the warning icon, without adding hover text.
 const PRESSURE_OVERRIDE_LABEL: &str = "Controlled by the options bar pressure toggle";
@@ -270,6 +273,11 @@ fn dual_tip(b: &BrushSettings) -> Option<Tip<'_>> {
     d.enabled.then_some((&d.tip, d.size, d.hardness, d.angle, d.roundness, d.spacing))
 }
 
+/// `tip` as the brush's own tip can have it: a Dual Brush tip can be smaller than the least size the brush accepts.
+fn as_primary_tip((shape, size, hardness, angle, roundness, spacing): Tip<'_>) -> Tip<'_> {
+    (shape, size.max(MIN_BRUSH_SIZE), hardness, angle, roundness, spacing)
+}
+
 /// The numbers that tell two tips apart. Hardness applies to a computed round tip only, so sampled tips leave it out.
 fn tip_numbers((shape, size, hardness, angle, roundness, spacing): Tip<'_>) -> [u32; 5] {
     let hardness = if matches!(shape, TipShape::Round) { hardness } else { 0.0 };
@@ -296,6 +304,22 @@ impl TipKey {
         let b = &presets.get(self.preset)?.brush;
         if self.dual { dual_tip(b) } else { Some(main_tip(b)) }
     }
+}
+
+/// The Dual Brush entry last clicked on Brush Tip Shape. The brush got its tip at the least size, where entries that differ
+/// only below that size are one brush, so the brush alone cannot tell which was clicked.
+#[derive(Clone)]
+struct PickedDual {
+    key: TipKey,
+    /// The library `key` points into.
+    library: Revision,
+    /// The current preset at the click.
+    current: Option<BrushKey>,
+}
+
+/// Where [`PickedDual`] is kept: each tool has a brush of its own.
+fn picked_dual_id(tool: Tool) -> egui::Id {
+    egui::Id::unique(("brush-tip-grid-picked-dual", tool))
 }
 
 /// The entries of the tip grids (#28352): each distinct tip once, first the presets' main tips and then their Dual Brush
@@ -334,7 +358,9 @@ fn brush_entry(keys: &[TipKey], presets: &[BrushPreset], brush: &BrushSettings, 
 
 /// The name of a sampled Dual Brush tip. The settings keep none, so it goes by a preset's tip with the same bitmap.
 fn sampled_name<'a>(presets: &'a [BrushPreset], shape: &TipShape) -> Option<&'a String> {
-    presets.iter().filter(|p| p.brush.tip_name.is_some()).find(|p| same_tip(&p.brush.tip, shape))?.brush.tip_name.as_ref()
+    // A preset can keep a sampled tip with a blank name; it names nothing, so a later preset's name is looked for.
+    let named = |p: &&BrushPreset| p.brush.tip_name.as_deref().is_some_and(|name| !name.trim().is_empty());
+    presets.iter().filter(named).find(|p| same_tip(&p.brush.tip, shape))?.brush.tip_name.as_ref()
 }
 
 /// A Dual Brush tip's name as the grid shows it.
@@ -351,19 +377,23 @@ fn dual_tip_name(presets: &[BrushPreset], (shape, _, hardness, _, roundness, _):
     .to_owned()
 }
 
-/// The tip grids' rows: [`tip_entries`] without groups, each showing its tip and size. The flag draws the tips as the
-/// Pencil stamps them (#28356).
+/// The tip grids' rows: [`tip_entries`] without groups, each showing its tip over the size number alone. A tip's name is
+/// the tooltip, and its accessible name says both. The flag draws the tips as the Pencil stamps them (#28356).
 fn tip_rows(&(presets, pencil): &(&Tracked<Arc<Vec<BrushPreset>>>, bool), env: &Env) -> Vec<PresetRow<TipKey>> {
-    let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
+    // The grid shows no stroke.
+    let parts = BrushCardParts::ALL.set(BrushCardPart::Stroke, false);
     let presets = presets.as_slice();
     let row = |key: TipKey| {
         let tip = key.tip_in(presets)?;
         let (shape, size, hardness, angle, roundness, _) = tip;
         let name = if key.dual { dual_tip_name(presets, tip) } else { preset_label(presets.get(key.preset)?).to_owned() };
-        // The grid shows no stroke.
         let face = if pencil { pencil_tip_paint(shape, (angle, roundness)) } else { tip_paint(shape, (hardness, angle, roundness)) };
         let paint = BrushRowPaint::new(face, FacePaint::new(0_u64, |_, _| {}));
-        Some(brush_row(key, name, 0, f64::from(size), parts, env, &paint))
+        let mut row = brush_row(key, name, 0, f64::from(size), parts, env, &paint);
+        let shown = env.format().integer(f64::from(size).round() as u64);
+        row.tooltip = Some(std::mem::replace(&mut row.label, shown));
+        row.caption = None;
+        Some(row)
     };
     tip_entries(presets).into_iter().filter_map(row).collect()
 }
@@ -473,14 +503,33 @@ impl Pane<'_> {
     fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, frame: bool, reveal: Option<BrushKey>, right_click_picks: bool, pencil: bool) -> Option<TipKey> {
         let tools = &self.app.session.tools;
         let source = PresetSource::new((&tools.presets, pencil), PresetFns::new(tip_rows));
+        let picked_id = picked_dual_id(self.app.ui.tool);
         let selected = frame.then(|| {
+            // The clicked Dual Brush entry, until the brush, the library or the current preset is another: the brush got
+            // its tip at the least size, so it alone cannot tell which entry was clicked.
+            let current = current_key(tools);
+            let picked = ui.data(|data| data.get_temp::<PickedDual>(picked_id)).and_then(|picked| {
+                let tip = picked.key.tip_in(&tools.presets)?;
+                let holds = picked.library == tools.presets.revision() && picked.current == current && same_entry(as_primary_tip(tip), main_tip(&tools.brush));
+                holds.then_some(picked.key)
+            });
+            if picked.is_none() {
+                ui.data_mut(|data| data.remove::<PickedDual>(picked_id));
+            }
             // Kept while the brush and the presets are unchanged: comparing bitmap tips can mean hashing a large one.
-            let facts = (&tools.presets, &tools.brush, current_key(tools));
-            *derived(ui.ctx(), egui::Id::unique((id, "frame")), &facts, || {
-                let rows = source.rows(ui.ctx(), &Env::of(ui));
-                let keys: Vec<TipKey> = rows.iter().map(|row| row.key).collect();
-                let current = facts.2.as_ref().and_then(|key| key.preset_in(&tools.presets));
-                brush_entry(&keys, &tools.presets, &tools.brush, current)
+            let facts = (&tools.presets, &tools.brush, current);
+            picked.or_else(|| {
+                *derived(ui.ctx(), egui::Id::unique((id, "frame")), &facts, || {
+                    let rows = source.rows(ui.ctx(), &Env::of(ui));
+                    let keys: Vec<TipKey> = rows.iter().map(|row| row.key).collect();
+                    let current = facts.2.as_ref().and_then(|key| key.preset_in(&tools.presets));
+                    // Else a Dual Brush tip below the least size, which the brush has at that size.
+                    brush_entry(&keys, &tools.presets, &tools.brush, current).or_else(|| {
+                        let brush = main_tip(&tools.brush);
+                        let loaded = |key: &&TipKey| key.dual && key.tip_in(&tools.presets).is_some_and(|tip| same_entry(as_primary_tip(tip), brush));
+                        keys.iter().find(loaded).copied()
+                    })
+                })
             })
         });
         // The preset's tip can be listed under an earlier preset that has the same one.
@@ -489,11 +538,13 @@ impl Pane<'_> {
             brush_entry(&keys, &tools.presets, &picked.brush, None)
         });
         let mut state = PresetState::<TipKey>::new();
+        state.zoom = TIP_ZOOM;
         let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
             .browser_id(egui::Id::unique(id))
             .view_lock(PresetView::Grid)
             .toolbar(false)
-            .room_height(GRID_HEIGHT);
+            .caption_place(CaptionPlace::Below)
+            .min_rows(LEAST_TIP_ROWS);
         if right_click_picks {
             browser = browser.row_menu(PresetRowMenu::Off).secondary_picks(true);
         }
@@ -717,15 +768,19 @@ impl Pane<'_> {
             && let Some(tip) = key.tip_in(&tools.presets)
             && let Some(p) = tools.presets.get(key.preset)
         {
+            if key.dual {
+                let picked = PickedDual { key, library: tools.presets.revision(), current: current_key(tools) };
+                ui.data_mut(|data| data.insert_temp(picked_dual_id(tool), picked));
+            } else {
+                ui.data_mut(|data| data.remove::<PickedDual>(picked_dual_id(tool)));
+            }
             let tip_name = if key.dual { sampled_name(&tools.presets, tip.0).cloned() } else { p.brush.tip_name.clone() };
             let current = current_key(tools).and_then(|key| key.preset_in(&tools.presets));
             if !key.dual && !current.is_some_and(|c| same_entry(main_tip(&c.brush), tip)) {
                 let nth = tools.presets.iter().take(key.preset).filter(|q| q.name.eq_ignore_ascii_case(&p.name)).count();
                 self.out.picked = Some(BrushKey::preset(&p.name, nth));
             }
-            let (shape, size, hardness, angle, roundness, spacing) = tip;
-            // A Dual Brush tip shrinks with its brush below the least size of a main tip, which `tools.setBrush` refuses.
-            let size = size.max(MIN_BRUSH_SIZE);
+            let (shape, size, hardness, angle, roundness, spacing) = as_primary_tip(tip);
             (b.tip, b.tip_name, b.size, b.hardness, b.angle, b.roundness, b.spacing) =
                 (shape.clone().into(), tip_name, size, hardness, angle, roundness, spacing);
             return;

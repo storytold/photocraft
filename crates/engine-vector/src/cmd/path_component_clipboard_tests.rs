@@ -135,3 +135,22 @@ fn purge_clipboard_drops_copied_components() {
     assert!(purged["bytes"].as_u64().unwrap() > 0, "the copied components count as freed");
     assert!(s.execute("path.pasteComponents", json!({"name": "Saved"})).is_err(), "nothing left to paste");
 }
+
+/// #33233: a cut of everything takes the Work Path away, as Delete does, but never leaves a shape without a path,
+/// and a refused cut keeps the older copy.
+#[test]
+fn cutting_every_anchor_removes_the_work_path_and_is_refused_on_a_shape() {
+    let mut s = session();
+    let all = json!([[0, 0], [0, 1], [0, 2], [0, 3]]);
+    s.execute("path.set", json!({"path": {"subpaths": [square(5, "combine")]}})).unwrap();
+    let work = s.active().unwrap().doc.work_path.clone();
+    s.execute("path.cutAnchors", json!({"anchors": all})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!((&st.doc.work_path, st.history.undo_label()), (&None, Some("Cut Path")));
+    let id = s.execute("shape.create", json!({"kind": "rect", "rect": [50, 50, 30, 30], "fill": "#ff0000"})).unwrap()["layer"].as_u64().unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.execute("path.cutAnchors", json!({"name": "layer", "layer": id, "anchors": all})).is_err());
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    s.execute("path.pasteComponents", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.work_path, work, "Paste brings back the Work Path that was cut");
+}

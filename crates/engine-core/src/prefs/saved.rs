@@ -325,6 +325,9 @@ impl SavedPrefsExt for Session {
     fn set_saved_prefs(&mut self, saved: SavedPrefs) -> Vec<InvalidPref> {
         let SavedPrefs { mut prefs, color_settings, presets } = saved;
         let mut invalid = Vec::new();
+        // The retired read-only mode becomes Ignore, preserving the user's opt-out from automatic writes.
+        let raw = &mut prefs.raw_defaults;
+        raw.set_ignore_sidecars(raw.ignore_xmp_sidecars || !raw.write_xmp_sidecars);
         // An Effect Cache the field no longer accepts (above the 32-bit cap, saved before the cap
         // or by a 64-bit build; a hand-edited 0) loads as the nearest value it does. Otherwise
         // Apply from another Preferences tab, which validates every value, would reject it.
@@ -342,6 +345,7 @@ impl SavedPrefsExt for Session {
         }
         invalid.extend(settle_tool_keys(&mut prefs));
         self.color_mut().settings = color_settings;
+        self.color().release_unnamed_holds();
         // A number outside 0..MAX reads, but `validate_settings` would then refuse every later
         // Color Settings edit: reset it like an unreadable value.
         let gain = self.color().settings.spot_dot_gain;
@@ -427,6 +431,7 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     let color_changed = stage_pref(s, &mut candidate, path, value, validate_color)?;
     if color_changed {
         s.color_mut().settings = candidate.color;
+        s.color().release_unnamed_holds();
     }
     s.prefs.edit(|p| *p = candidate.prefs);
     Ok(color_changed)

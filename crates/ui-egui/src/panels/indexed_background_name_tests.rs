@@ -1,5 +1,6 @@
 //! The Layers panel's Background row in an Indexed Color document (#16763): it reads "Index" in italics, while the
-//! stored layer name stays "Background"; other modes keep the "Background" row.
+//! stored layer name stays "Background". `layers_background_italic_tests` checks the Background row's italics and name in an RGB
+//! and an Indexed document only.
 use craft::layers::ui::tree::{LayerInfo, LayerTree};
 use serde_json::json;
 
@@ -35,12 +36,4 @@ fn an_indexed_documents_background_row_reads_index_in_italics() {
     assert!(row.italic, "the Index row is italic");
     assert!(row.background, "the row is still the Background");
     assert_eq!(stored, "Background", "the stored layer name is unchanged");
-}
-
-#[test]
-fn an_rgb_documents_background_row_keeps_its_name() {
-    let app = rgb_app();
-    let (stored, row) = background_row(&app);
-    assert_eq!(row.name, stored);
-    assert_eq!(stored, "Background");
 }
