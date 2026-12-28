@@ -1427,7 +1427,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("layer.new.layerFromBackground", json!({"ifPresent": true, "select": false, "show": false})),
         // COPYCAT, AJ_Actions2023 and the Line and Color tutorial set.
         ("layer.smartFilter.deleteFilterMask", json!({"ifPresent": true})),
-        ("layer.smartFilter.blendingOptions", json!({"index": 1, "activeLayer": true, "opacity": 0.5, "blend": "Darken"})),
+        ("layer.smartFilter.blendingOptions", json!({"index": 1, "opacity": 0.5, "blend": "Darken"})),
         ("layer.layerStyle.blendingOptions", json!({"blendClippedLayersAsGroup": false, "transparencyShapesLayer": false})),
         ("layer.layerStyle.blendingOptions", json!({"blendIf": [{"channel": "gray", "thisLayer": [0, 30, 200, 255], "underlying": [0, 0, 255, 255]}]})),
         (
@@ -7342,6 +7342,21 @@ fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
     ] {
         assert!(export_item("layer.layerStyle.blendingOptions", &p, "S").is_none(), "{p}");
     }
+}
+
+/// #30609: the Photoshop event targets the active layer. A Blending Options step for one smart filter loads back with no
+/// new param (the stored library keeps its format) and plays for the active layer with several layers selected; one
+/// that opts out of the active layer is not written as that event.
+#[test]
+fn smart_filter_blending_options_keep_their_selection_policy_across_save_and_load() {
+    let id = "layer.smartFilter.blendingOptions";
+    for p in [json!({"index": 1, "opacity": 0.5}), json!({"index": 1, "opacity": 0.5, "activeLayer": true})] {
+        let item = export_item(id, &p, "S").unwrap();
+        let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(&item.descriptor.unwrap()) else { panic!("{p}: not a step") };
+        assert_eq!(steps, vec![(id.to_string(), json!({"index": 1, "opacity": 0.5}))], "{p}");
+        assert_eq!(crate::actions_cmds::playback_params(&crate::session(), id, &steps[0].1).unwrap()["activeLayer"], true, "{p}");
+    }
+    assert!(export_item(id, &json!({"index": 1, "opacity": 0.5, "activeLayer": false}), "S").is_none());
 }
 
 /// #23998: a Blend If range whose black pair runs past its white pair (`[100, 200, 50, 150]`) is

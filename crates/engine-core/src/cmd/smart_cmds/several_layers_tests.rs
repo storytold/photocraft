@@ -117,3 +117,48 @@ fn an_action_step_for_the_active_layer_works_with_several_layers_selected() {
     assert!(!s.is_enabled_with("layer.smartFilter.blendingOptions", &step));
     assert!(s.execute("layer.smartFilter.blendingOptions", step).is_err());
 }
+
+/// A step stored before `activeLayer` existed (an imported action's, kept in the Actions list) still plays with several
+/// layers selected, as it did: it changes the active smart object only. Steps that name a layer or set the flag are kept.
+#[test]
+fn a_stored_step_without_the_flag_still_plays_with_several_layers_selected() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let (mut s, _, [a, b]) = session();
+    select(&mut s, a, b);
+    let old = json!({"index": 0, "opacity": 0.5, "blend": "Darken"});
+    s.actions_mut().list.push(Action::new("Old", vec![ActionStep::new("layer.smartFilter.blendingOptions", old.clone())])).unwrap();
+    let played = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(so(&s, b).smart_filters[0].opacity, 0.5);
+    assert_eq!(so(&s, a).smart_filters[0].opacity, 1.0, "the other selected layer is left as it is");
+    // The stored step itself is not rewritten.
+    assert_eq!(s.actions().list.actions()[0].steps[0].params, old);
+    let id = "layer.smartFilter.blendingOptions";
+    let resolved = |p: Value| crate::actions_cmds::playback_params(&s, id, &p).unwrap();
+    assert_eq!(resolved(old.clone())["activeLayer"], true);
+    assert_eq!(resolved(json!({"activeLayer": false}))["activeLayer"], false);
+    assert!(resolved(json!({"layer": a.0}))["activeLayer"].is_null());
+    assert!(crate::actions_cmds::playback_params(&s, "layer.smartFilter.clearSmartFilters", &json!({})).unwrap().get("activeLayer").is_none());
+}
+
+/// An enablement query for a call that names its layer judges that layer, as running the call does.
+#[test]
+fn enablement_queries_for_a_named_layer_judge_that_layer() {
+    let (mut s, background, [a, b]) = session();
+    s.execute("layer.select", json!({"layer": background.0, "mode": "replace"})).unwrap();
+    for id in ENTRIES {
+        assert!(!s.is_enabled(id), "{id}: the active layer is the Background");
+        assert!(s.is_enabled_with(id, &params(id, Some(a))), "{id}");
+        assert!(s.disabled_reason_with(id, &params(id, Some(b))).is_none(), "{id}");
+        assert!(!s.is_enabled_with(id, &params(id, Some(background))), "{id}: a layer that is no smart object");
+        assert!(!s.is_enabled_with(id, &json!({"layer": 9999})), "{id}: no such layer");
+    }
+    // A layer without filters is refused, whichever is active.
+    s.execute("layer.smartFilter.clearSmartFilters", json!({"layer": a.0})).unwrap();
+    select(&mut s, a, b);
+    for id in ENTRIES {
+        assert!(!s.is_enabled_with(id, &params(id, Some(a))), "{id}: no filters left");
+        assert!(s.is_enabled_with(id, &params(id, Some(b))), "{id}");
+    }
+    assert_eq!(s.active().unwrap().active_layer, Some(b), "a query changes nothing");
+}

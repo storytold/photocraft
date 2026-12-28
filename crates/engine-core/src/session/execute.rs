@@ -259,7 +259,10 @@ impl Session {
         }
         // A loaded action's Blending Options step targets the active layer, as the format says; `activeLayer` keeps that
         // with several layers selected, where the menu entry and other calls without `layer` are refused (#30609).
-        if spec.id == "layer.smartFilter.blendingOptions" && params.get("activeLayer").and_then(Value::as_bool) == Some(true) {
+        if spec.id == "layer.smartFilter.blendingOptions"
+            && params.get("activeLayer").and_then(Value::as_bool) == Some(true)
+            && params.get("layer").is_none_or(Value::is_null)
+        {
             return smart_cmds::has_smart_filters(self);
         }
         // Artboard from Group run directly (a script or a recorded action, which pass an object)
@@ -291,7 +294,7 @@ impl Session {
         }
         // Layer › Smart Filter naming its layer (the Layers panel, a dialog, a script) likewise (#30609).
         if params.get("layer").is_some_and(|l| !l.is_null())
-            && let Some(check) = crate::smart_cmds::named_smart_filter_check(self, spec.id)
+            && let Some(check) = crate::smart_cmds::named_smart_filter_check(self, spec.id, params)
         {
             return check;
         }
