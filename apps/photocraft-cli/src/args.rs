@@ -387,13 +387,16 @@ enum ServerOptionError {
     /// `--when-closed` is about the open app, which a bridge names itself.
     #[error("--when-closed is for the open window; --bridge names the app itself")]
     BridgeWhenClosed,
+    /// A remote `run` given a token and a token file, as `serve` and `mcp` refuse the pair.
+    #[error("the argument '{token}' cannot be used with '{file}'")]
+    TokenPair { token: &'static str, file: &'static str },
 }
 
 impl ServerOptionError {
     fn into_clap(self, cmd: &mut clap::Command) -> clap::Error {
         let kind = match self {
             Self::BridgeVar(_) | Self::GpuVar(_) => ErrorKind::ValueValidation,
-            Self::BridgeRoots | Self::BridgeGpu | Self::HeadlessBridge(_) | Self::BridgeWhenClosed => ErrorKind::ArgumentConflict,
+            Self::BridgeRoots | Self::BridgeGpu | Self::HeadlessBridge(_) | Self::BridgeWhenClosed | Self::TokenPair { .. } => ErrorKind::ArgumentConflict,
             Self::NeedsTransport { .. } => ErrorKind::MissingRequiredArgument,
         };
         cmd.error(kind, self)
@@ -521,10 +524,24 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let mut cli = Cli::from_arg_matches(&matches)?;
     let from_env = |m: &ArgMatches, id: &str| m.value_source(id) == Some(ValueSource::EnvVariable);
     match (&mut cli.command, matches.subcommand()) {
-        (Command::Run(r), Some((_, m))) => {
+        (Command::Run(r), Some((name, m))) => {
             r.steps = steps(m);
             if r.control.is_none() {
                 check_gpu_env(&mut cmd, m)?;
+            } else {
+                // Only a remote run reads a token, so a stale exported pair doesn't stop a local one.
+                // The variables are read as the remote runner reads them: blank counts as unset.
+                let token = std::env::var("PHOTOCRAFT_CONTROL_TOKEN").is_ok_and(|v| !v.trim().is_empty());
+                let file = if r.control_token_file.is_some() {
+                    Some("--control-token-file")
+                } else {
+                    std::env::var_os("PHOTOCRAFT_CONTROL_TOKEN_FILE").filter(|v| !v.is_empty()).map(|_| "PHOTOCRAFT_CONTROL_TOKEN_FILE")
+                };
+                if let (true, Some(file)) = (token, file)
+                    && let Some(sub) = cmd.find_subcommand_mut(name)
+                {
+                    return Err(ServerOptionError::TokenPair { token: "PHOTOCRAFT_CONTROL_TOKEN", file }.into_clap(sub));
+                }
             }
         }
         (Command::Mcp(a), Some((name, m))) => {

@@ -175,13 +175,12 @@ fn command_refusal_stops_before_next_command() {
 }
 
 #[test]
-fn auth_refusal_does_not_send_commands_or_echo_remote_secrets() {
+fn command_refusal_does_not_echo_remote_text_and_warns_of_partial_work() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = std::thread::spawn(move || {
-        let (mut reader, mut handshake) = auth_challenge(&listener);
+        let mut reader = auth(&listener);
         let request = read(&mut reader);
-        assert_eq!(handshake.reply(&request.to_string(), CONTROL_TOKEN).1, AuthStep::Authenticated);
         writeln!(reader.get_mut(), "{}", json!({"id":request["id"],"ok":false,"error":"synthetic-sensitive-message"})).unwrap();
         let mut line = String::new();
         assert_eq!(reader.read_line(&mut line).unwrap(), 0);
@@ -190,8 +189,125 @@ fn auth_refusal_does_not_send_commands_or_echo_remote_secrets() {
     server.join().unwrap();
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(error.contains("server rejected"));
-    assert!(!error.contains("synthetic-sensitive-message"));
+    assert!(error.contains("line 1: server rejected") && error.contains("part of its work"), "{error}");
+    assert!(!error.contains("synthetic-sensitive-message"), "{error}");
+}
+
+#[test]
+fn auth_refusal_does_not_send_commands_or_echo_remote_secrets() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut reader, mut handshake) = auth_challenge(&listener);
+        let request = read(&mut reader);
+        // The app holds another token, so the client's proof is refused.
+        let (reply, step) = handshake.reply(&request.to_string(), &"b".repeat(64));
+        assert_eq!(step, AuthStep::Rejected);
+        let mut value = reply;
+        value["error"] = json!("synthetic-sensitive-message");
+        writeln!(reader.get_mut(), "{value}").unwrap();
+        let mut line = String::new();
+        assert_eq!(reader.read_line(&mut line).unwrap(), 0, "a command followed a refused authentication");
+    });
+    let output = Fixture::new("{\"command\":\"first\"}").run(port);
+    server.join().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(error.contains("authentication was refused") && error.contains("--control-token-file") && error.contains("no command was sent"), "{error}");
+    assert!(!error.contains("line 1") && !error.contains("synthetic-sensitive-message"), "{error}");
+}
+
+#[test]
+fn a_batch_with_file_errors_does_not_stop_the_script_as_local_run_does() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut reader = auth(&listener);
+        let first = read(&mut reader);
+        assert_eq!(first["params"]["command"], "file.automate.batch");
+        reply(&mut reader, &first, json!({"files": ["a.png"], "errors": [{"file": "b.png", "error": "cannot decode"}]}));
+        let second = read(&mut reader);
+        assert_eq!(second["params"]["command"], "second");
+        reply(&mut reader, &second, json!({}));
+    });
+    let output = Fixture::new("{\"command\":\"file.automate.batch\"}\n{\"command\":\"second\"}").run(port);
+    server.join().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout).unwrap().lines().count(), 2);
+}
+
+#[test]
+fn a_nested_failure_prints_the_completed_step_and_says_it_ran() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut reader = auth(&listener);
+        let first = read(&mut reader);
+        reply(&mut reader, &first, json!({"action": "a", "failed": {"step": 0, "error": "synthetic step failure"}}));
+        let mut line = String::new();
+        assert_eq!(reader.read_line(&mut line).unwrap(), 0, "a command followed a nested failure");
+    });
+    let output = Fixture::new("{\"command\":\"actions.play\"}\n{\"command\":\"second\"}").run(port);
+    server.join().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("line 1") && error.contains("synthetic step failure") && error.contains("completed"), "{error}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("synthetic step failure"), "the completed step's result is printed");
+}
+
+#[test]
+fn captured_results_share_one_budget_for_the_script() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let big = "x".repeat(3 * 1024 * 1024);
+    let server = std::thread::spawn(move || {
+        let mut reader = auth(&listener);
+        for _ in 0..3 {
+            let request = read(&mut reader);
+            reply(&mut reader, &request, json!({ "blob": big }));
+        }
+    });
+    let script = (0..3).map(|i| json!({"command": "first", "saveAs": format!("c{i}")}).to_string()).collect::<Vec<_>>().join("\n");
+    let output = Fixture::new(&script).run(port);
+    server.join().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("line 3") && error.contains("captured results exceed") && error.contains("completed"), "{error}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 3, "the step that went over its budget is still printed");
+}
+
+#[test]
+fn a_registered_command_runs_as_a_polled_job_and_is_started_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut reader = auth(&listener);
+        let start = read(&mut reader);
+        assert_eq!(start["method"], "engine.execute");
+        assert_eq!(start["params"]["wait"], false);
+        reply(&mut reader, &start, json!({"job": 7, "pending": true}));
+        let first_poll = read(&mut reader);
+        assert_eq!(first_poll["method"], "jobs.list");
+        reply(&mut reader, &first_poll, json!({"jobs": [{"id": 7, "state": "running", "progress": 0.5}]}));
+        let second_poll = read(&mut reader);
+        reply(&mut reader, &second_poll, json!({"jobs": [{"id": 6, "state": "done"}, {"id": 7, "state": "done", "result": {"changed": true}}]}));
+        let mut line = String::new();
+        assert_eq!(reader.read_line(&mut line).unwrap(), 0, "the start was sent again");
+    });
+    let output = Fixture::new("{\"command\":\"filter.blur.gaussianBlur\",\"params\":{\"radius\":4}}").run(port);
+    server.join().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let printed: Value = serde_json::from_str(String::from_utf8(output.stdout).unwrap().lines().next().unwrap()).unwrap();
+    assert_eq!(printed["result"], json!({"changed": true}));
+}
+
+#[test]
+fn a_token_and_a_token_file_together_are_a_usage_error() {
+    let fixture = Fixture::new("{\"command\":\"first\"}");
+    let output = fixture.command(1, "--control-token-file").env("PHOTOCRAFT_CONTROL_TOKEN", CONTROL_TOKEN).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("PHOTOCRAFT_CONTROL_TOKEN") && error.contains("cannot be used with"), "{error}");
 }
 
 #[test]

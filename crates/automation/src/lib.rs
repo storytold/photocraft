@@ -57,6 +57,9 @@ pub enum AutomationError {
     Bridge(String),
     #[error("app: {0}")]
     App(String),
+    /// The app at this address refused the client's control-token proof. Nothing was sent after it.
+    #[error("{0} refused control authentication: the control token does not match the app's; no request was sent")]
+    AuthRefused(String),
     #[error("{0}")]
     Other(String),
 }

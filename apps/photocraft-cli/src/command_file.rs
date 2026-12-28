@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use photocraft_automation::{AutomationError, BridgeClient, security};
 use serde_json::{Value, json};
@@ -179,31 +180,104 @@ pub(super) fn run(args: &RunArgs, out: &mut dyn Write) -> Result {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         let mut captures = HashMap::new();
+        // The captured results of the whole script share one budget; substitution is per command.
         let mut remaining = MAX_BYTES;
         for step in steps {
             let mut budget = MAX_BYTES;
             let params = template(&step.params, &captures, true, 0, &mut budget).map_err(|e| at(step.line, e))?;
-            let result = client.call("engine.execute", json!({"command": step.command, "params": params})).await.map_err(|e| {
-                // A server error can echo request data. Keep transport diagnostics, but do not
-                // indiscriminately copy server-supplied messages into the local error stream.
-                let cause = match e {
-                    AutomationError::App(_) => "server rejected command; inspect server diagnostics".to_owned(),
-                    other => other.to_string(),
-                };
-                at(step.line, cause)
-            })?;
-            if photocraft_engine::actions_cmds::nested_failure(&step.command, &result).is_some() {
-                return Err(at(step.line, "command reported a nested failure; inspect server diagnostics"));
-            }
-            if let Some(name) = step.save_as {
+            let result = execute(&client, &step.command, params).await.map_err(|e| step_error(step.line, e))?;
+            // Local `run` stops a direct Batch only for a cancellation, an exhausted script limit or
+            // a failed error log; per-file errors are in its result and the list goes on.
+            let failure = if step.command == "file.automate.batch" {
+                photocraft_engine::actions_cmds::batch_stop(&result)
+            } else {
+                photocraft_engine::actions_cmds::nested_failure(&step.command, &result)
+            };
+            let mut stop = failure.map(|message| format!("command reported a failure: {message}"));
+            if stop.is_none()
+                && let Some(name) = &step.save_as
+            {
                 let size = serde_json::to_vec(&result).map_err(|e| at(step.line, e))?.len();
-                remaining = remaining.checked_sub(size).ok_or_else(|| at(step.line, "captured results exceed 8 MiB budget"))?;
-                captures.insert(name, result.clone());
+                match remaining.checked_sub(size) {
+                    Some(left) => {
+                        remaining = left;
+                        captures.insert(name.clone(), result.clone());
+                    }
+                    None => stop = Some("captured results exceed 8 MiB budget".into()),
+                }
             }
+            // The command ran: print its result before any stop, so what it did stays visible.
             print_json(out, &json!({"command": step.command, "result": result}), JsonStyle::Compact)?;
+            if let Some(reason) = stop {
+                return Err(at(
+                    step.line,
+                    format!("{reason}; the command on this line completed and its result is printed above, so inspect state before rerunning"),
+                ));
+            }
         }
         Ok(())
     })
+}
+
+/// A failed call as a local error. The server's text can echo request data, so it is never copied:
+/// the transport's own diagnostics are kept.
+fn local_text(error: &AutomationError) -> String {
+    match error {
+        AutomationError::App(_) => "the app refused the request".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+fn step_error(line: usize, error: AutomationError) -> CliError {
+    match error {
+        // No command was sent, so no line is at fault.
+        AutomationError::AuthRefused(_) => CliError::Other(
+            "control authentication was refused: check that --control-token-file (or PHOTOCRAFT_CONTROL_TOKEN / PHOTOCRAFT_CONTROL_TOKEN_FILE) holds the app's control token; no command was sent"
+                .into(),
+        ),
+        // A refused command, such as a cancelled Batch, may still have applied part of its work.
+        AutomationError::App(_) => at(line, "server rejected command; it may have applied part of its work, so inspect state before rerunning (server error text is not shown)"),
+        other => at(line, other),
+    }
+}
+
+/// Run one command through `engine.execute`. The reply deadline of a single call is below the
+/// app's own, so a registered command starts as a job and its result is polled: a long filter
+/// then does not end the script with an uncertain outcome. The start is sent once, never retried.
+async fn execute(client: &BridgeClient, command: &str, params: Value) -> Result<Value, AutomationError> {
+    // A UI command can start a job without naming it in its reply: the app waits on those.
+    if photocraft_engine::commands::find(command).is_none() {
+        return client.call("engine.execute", json!({"command": command, "params": params})).await;
+    }
+    let started = client.call("engine.execute", json!({"command": command, "params": params, "wait": false})).await?;
+    let pending = started.get("pending").and_then(Value::as_bool) == Some(true);
+    let Some(job) = started.get("job").and_then(Value::as_u64).filter(|_| pending) else {
+        return Ok(started);
+    };
+    let mut delay = Duration::from_millis(10);
+    loop {
+        let listed = client.call_read("jobs.list", json!({})).await.map_err(|error| {
+            AutomationError::Bridge(format!(
+                "lost track of job {job} ({command}): {}; it may still be running and apply its result: check the app's job list before rerunning",
+                local_text(&error)
+            ))
+        })?;
+        let entry = listed.get("jobs").and_then(Value::as_array).and_then(|jobs| jobs.iter().find(|j| j.get("id").and_then(Value::as_u64) == Some(job)));
+        let Some(entry) = entry else {
+            return Err(AutomationError::Bridge(format!(
+                "job {job} ({command}) ended but the app's job list no longer shows it (it keeps the last few); inspect the document for its result"
+            )));
+        };
+        match entry.get("state").and_then(Value::as_str) {
+            Some("running") => {}
+            Some("done") => return Ok(entry.get("result").cloned().unwrap_or(Value::Null)),
+            Some("failed") => return Err(AutomationError::App("job failed".into())),
+            Some("cancelled") => return Err(AutomationError::App("job cancelled".into())),
+            _ => return Err(AutomationError::Bridge(format!("job {job} ({command}) has an unknown state; check the app's job list before rerunning"))),
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_millis(200));
+    }
 }
 
 #[cfg(test)]
