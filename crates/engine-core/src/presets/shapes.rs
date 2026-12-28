@@ -486,11 +486,19 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"groups": groups, "shapes": custom}))
 }
 
+// Admission runs before dispatch drops a floating selection. Refusing only in place would
+// already have committed the moved pixels and added a History step (#31960).
+fn can_place(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed) {
+        return Err("cannot add a shape layer in Indexed Color mode".into());
+    }
+    Ok(())
+}
+
 fn place(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.presets.place";
-    if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed) {
-        return Err(bad(CMD, "cannot add a shape layer in Indexed Color mode"));
-    }
+    can_place(s).map_err(|why| bad(CMD, why))?;
     let (gi, ii) = locate(s, p, CMD)?.ok_or_else(|| bad(CMD, "missing `preset` (or `group` and `position`)"))?;
     let shape = all_groups(s).swap_remove(gi).items.swap_remove(ii);
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -710,7 +718,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: r##"{"preset":name (the first shape of that name),"group":name?,"position":n? (the shape at this index of `group`, as shape.presets.list lists it; a defined custom shape is in group "Custom Shapes" at its index in the list's top-level `shapes`, and a library group of that name counts on after them; picks one of two custom shapes of one name, and `preset`, when given, must be its name),"rect":[x,y,w,h]? (default: centred, half the canvas),"keepAspect":bool=true,"fill":…?=foreground,"stroke":…?,"useAlignedRendering":bool (new layer: false; addTo: preserve target when omitted),"name":str? (default: the shape's name numbered, "Heart 1", "Heart 2"),"addTo":layerId?,"op":"combine|subtract|intersect|exclude"?,"historyName":"Custom Shape Tool"|"Make Shape from Path"? (the History step name when the Custom Shape tool places it, or a drop from the Shapes panel; default New Shape Layer, or Add Shape with addTo)} → shape.info (Custom Shape tool / Shapes panel; fill and stroke as in shape.create)"##,
-            enabled: has_doc,
+            enabled: can_place,
             run: place,
             journal: true,
         },

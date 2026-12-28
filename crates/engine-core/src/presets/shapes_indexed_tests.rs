@@ -7,6 +7,15 @@ fn indexed_color_refuses_shape_placement_before_editing() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32, "background": "#ff0000"})).unwrap();
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    assert_refused(&mut s);
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+    assert_refused(&mut s);
+    assert!(s.active().unwrap().floating.is_some(), "a refused placement must not drop the selection");
+}
+
+fn assert_refused(s: &mut crate::Session) {
     let before = s.active().unwrap();
     let history = before.history.past_len();
     let layer = before.active_layer;
