@@ -160,4 +160,44 @@ mod dialog {
             "after a refused run",
         );
     }
+
+    #[test]
+    fn a_size_or_depth_a_script_passed_outside_the_range_is_remembered_as_the_one_that_ran() {
+        let mut app = app();
+        app.run(COMMAND, json!({"size": 1000, "depth": 0})).unwrap();
+        assert_opens_with(&mut app, &json!({"size": 255, "depth": 1}), "after a script with values outside the range");
+        app.run(COMMAND, json!({"size": 1, "depth": 900})).unwrap();
+        assert_opens_with(&mut app, &json!({"size": 2, "depth": 255}), "after a script with the other ends");
+    }
+
+    /// OK in the desktop app only starts the job: a job that is cancelled changes neither what the dialog opens with nor
+    /// what a run without values uses, and one that lands changes both.
+    #[test]
+    fn a_dialog_run_in_the_background_is_remembered_when_it_lands_and_not_when_it_is_cancelled() {
+        for cancelled in [true, false] {
+            let mut app = app();
+            app.run(COMMAND, json!({"size": 16, "depth": 20})).unwrap();
+            app.background_jobs = true;
+            let (ctx, id) = (app.ctx().clone(), crate::filter_dialog::open(&mut app, COMMAND).expect("the dialog opens"));
+            for (key, value) in [("size", json!(40)), ("depth", json!(50)), ("type", json!("pyramids"))] {
+                app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
+            }
+            crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+            assert!(app.session.has_jobs(), "OK started a job");
+            if cancelled {
+                app.session.cancel_all_jobs();
+            }
+            while app.session.has_jobs() {
+                crate::jobs_ui::tick(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            crate::jobs_ui::tick(&mut app, &ctx);
+            app.background_jobs = false;
+            let want = if cancelled { json!({"type": "blocks", "size": 16, "depth": 20}) } else { json!({"type": "pyramids", "size": 40, "depth": 50}) };
+            assert_opens_with(&mut app, &want, &format!("the dialog, cancelled: {cancelled}"));
+            let reply = app.run(COMMAND, json!({})).unwrap();
+            let ran = if cancelled { json!({"kind": "blocks", "size": 16, "depth": 20}) } else { json!({"kind": "pyramids", "size": 40, "depth": 50}) };
+            assert!(ran_with(&reply, &ran), "a run without values, cancelled: {cancelled}: {reply}");
+        }
+    }
 }

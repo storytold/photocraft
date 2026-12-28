@@ -665,6 +665,18 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
         }
         return;
     }
+    // Extrude draws with a size of 2 to 255 and a depth of 1 to 255 whatever a script passed: the dialog remembers what ran.
+    let mut passed = passed.clone();
+    if command == "filter.stylize.extrude"
+        && let Some(photocraft_algo::FilterParams::Extrude { size, depth, .. }) =
+            photocraft_engine::filters::params_for(command, &Value::Object(passed.clone()))
+    {
+        for (key, ran) in [("size", size), ("depth", depth)] {
+            if passed.get(key).is_some_and(Value::is_number) {
+                passed.insert(key.into(), json!(f64::from(ran)));
+            }
+        }
+    }
     let mut changed = false;
     let keeps_seed = SEED_NOT_REMEMBERED.contains(&command);
     for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered() && !(keeps_seed && p.key == "seed")) {
@@ -2947,6 +2959,8 @@ pub(super) fn finish(
     let held_batch_output = (cmd == BATCH_COMMAND).then(|| saved_batch_output(ctx));
     // Crystallize's size likewise: a cancelled or failed job must not change what the dialog opens with (#27720).
     let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
+    // So do the settings of the filters of [`SEED_NOT_REMEMBERED`] (#32465, #29822, #31661, #32176, #30880).
+    let held_settings = held_settings(app, ctx, &cmd);
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -3049,6 +3063,13 @@ pub(super) fn finish(
         {
             restore_field(ctx, &cmd, "cellSize", before);
         }
+        if let Ok(reply) = &outcome
+            && crate::jobs_ui::pending_job(reply).is_some()
+        {
+            for (field, before) in held_settings {
+                restore_field(ctx, &cmd, &field, before);
+            }
+        }
         if cmd == DIFFUSE
             && let Ok(reply) = &outcome
         {
@@ -3085,6 +3106,17 @@ const BATCH_COMMAND: &str = "file.automate.batch";
 /// The Output Folder the interactive Batch form remembered, if any.
 fn saved_batch_output(ctx: &egui::Context) -> Option<FieldValue> {
     saved_field(ctx, BATCH_COMMAND, "output")
+}
+
+/// What the dialog of `command` remembers for each setting a run of it takes over, before an OK stores the dialog's own:
+/// the fields of a filter of [`SEED_NOT_REMEMBERED`] but its seed. Empty for any other command.
+fn held_settings(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Vec<(String, Option<FieldValue>)> {
+    let Some(spec) = photocraft_engine::commands::find(command).filter(|_| SEED_NOT_REMEMBERED.contains(&command)) else { return Vec::new() };
+    params(app, command, spec.params)
+        .iter()
+        .filter(|p| p.is_remembered() && p.key != "seed")
+        .map(|p| (p.key.clone(), saved_field(ctx, command, &p.key)))
+        .collect()
 }
 
 /// What `command`'s dialog remembers for `field`, if anything.
