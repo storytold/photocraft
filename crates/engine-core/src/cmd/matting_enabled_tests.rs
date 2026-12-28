@@ -38,10 +38,13 @@ fn set_visible(s: &mut Session, visible: bool) {
     .unwrap();
 }
 
-/// All four entries enabled, or all four greyed and refused without a history state.
+/// All four entries enabled, or all four greyed and refused without a history state. Color Decontaminate also needs an
+/// enabled layer mask (#27198), so on a layer without one it stays greyed either way.
 fn assert_matting(s: &mut Session, available: bool, what: &str) {
+    let enabled_mask = s.active().and_then(|d| d.doc.layer(d.active_layer?)).and_then(|l| l.mask.as_ref()).is_some_and(|m| m.enabled);
     for id in MATTING {
-        assert_eq!(s.is_enabled(id), available, "{what}: {id} enabled");
+        let expected = available && (enabled_mask || id != "layer.matting.colorDecontaminate");
+        assert_eq!(s.is_enabled(id), expected, "{what}: {id} enabled");
         if !available {
             let before = steps(s);
             let params = if id.ends_with("defringe") { json!({"width": 1}) } else { json!({}) };
