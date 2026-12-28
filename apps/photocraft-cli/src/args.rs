@@ -220,7 +220,7 @@ pub(crate) struct InfoArgs {
 pub(crate) struct RunArgs {
     /// Run a JSON-lines command file against the app on 127.0.0.1:PORT
     #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..), requires = "file",
-          conflicts_with_all = ["new", "cmd", "params", "out", "in_place", "approve_high_memory", "ExportArgs", "GpuArgs"])]
+          conflicts_with_all = ["new", "cmd", "params", "out", "in_place", "approve_high_memory", "ExportArgs", "GpuArgs", "ScratchArgs", "FontArgs"])]
     pub(crate) control: Option<u16>,
     /// Read the running app's control token from this file; requires --control
     #[arg(long, visible_alias = "token-file", value_name = "PATH", requires = "control")]

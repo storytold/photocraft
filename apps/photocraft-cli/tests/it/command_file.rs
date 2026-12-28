@@ -24,7 +24,7 @@ impl Fixture {
         Self(dir)
     }
     fn command(&self, port: u16, token_flag: &str) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_photocraft-cli"));
+        let mut command = super::command();
         command
             .env_remove("PHOTOCRAFT_CONTROL_TOKEN")
             .env_remove("PHOTOCRAFT_CONTROL_TOKEN_FILE")
@@ -217,6 +217,91 @@ fn auth_refusal_does_not_send_commands_or_echo_remote_secrets() {
     assert!(!error.contains("line 1") && !error.contains("synthetic-sensitive-message"), "{error}");
 }
 
+fn refuse_with_code(reader: &mut BufReader<TcpStream>, method: &str, mut refusal: Value) {
+    let request = read(reader);
+    assert_eq!(request["method"], method);
+    refusal["id"] = request["id"].clone();
+    refusal["ok"] = json!(false);
+    refusal["error"] = json!("private-message");
+    writeln!(reader.get_mut(), "{refusal}").unwrap();
+    assert_eq!(reader.read_line(&mut String::new()).unwrap(), 0, "another request followed a refusal");
+}
+
+#[test]
+fn coded_challenge_refusal_hides_the_listener_message() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let stream = accept(&listener);
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        refuse_with_code(&mut BufReader::new(stream), "auth.challenge", json!({"errorCode": "invalid_parameters"}));
+    });
+    let output = Fixture::new(r#"{"command":"first"}"#).run(port);
+    server.join().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("refused challenge authentication") && !error.contains("private-message"), "{error}");
+}
+
+#[test]
+fn coded_proof_refusal_stops_before_any_command() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut reader, _) = auth_challenge(&listener);
+        refuse_with_code(&mut reader, "auth", json!({"errorCode": "invalid_parameters"}));
+    });
+    let output = Fixture::new(r#"{"command":"first"}"#).run(port);
+    server.join().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("authentication was refused") && error.contains("no command was sent"), "{error}");
+    assert!(!error.contains("line 1") && !error.contains("private-message"), "{error}");
+}
+
+#[test]
+fn coded_command_refusal_keeps_the_line_and_hides_the_reply() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut reader = auth(&listener);
+        let first = read(&mut reader);
+        reply(&mut reader, &first, json!({}));
+        let refusal = json!({
+            "errorCode": "budget_exceeded", "reason": "private-reason", "result": {"file": "private-result"},
+            "required": 987654, "hardLimit": 456789
+        });
+        refuse_with_code(&mut reader, "engine.execute", refusal);
+    });
+    let output = Fixture::new("{\"command\":\"first\"}\n{\"command\":\"second\"}").run(port);
+    server.join().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("line 2: server rejected command"), "{error}");
+    for field in ["private-message", "private-reason", "private-result", "987654", "456789"] {
+        assert!(!error.contains(field) && !String::from_utf8_lossy(&output.stdout).contains(field), "{error}");
+    }
+}
+
+#[test]
+fn coded_poll_refusal_hides_the_reply_and_identifies_the_job() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut reader = auth(&listener);
+        let start = read(&mut reader);
+        reply(&mut reader, &start, json!({"job": 7, "pending": true}));
+        refuse_with_code(&mut reader, "jobs.list", json!({"errorCode": "command_disabled", "reason": "private-reason"}));
+    });
+    let output = Fixture::new(r#"{"command":"filter.blur.gaussianBlur"}"#).run(port);
+    server.join().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("line 1") && error.contains("lost track of job 7"), "{error}");
+    assert!(!error.contains("private-message") && !error.contains("private-reason"), "{error}");
+}
+
 #[test]
 fn a_batch_with_file_errors_does_not_stop_the_script_as_local_run_does() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -302,6 +387,26 @@ fn a_registered_command_runs_as_a_polled_job_and_is_started_once() {
 }
 
 #[test]
+fn missing_token_lists_only_remote_run_options_before_connecting() {
+    let fixture = Fixture::new(r#"{"command":"first"}"#);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let output = super::command()
+        .env_remove("PHOTOCRAFT_CONTROL_TOKEN")
+        .env_remove("PHOTOCRAFT_CONTROL_TOKEN_FILE")
+        .args(["run", "--control", &listener.local_addr().unwrap().port().to_string()])
+        .arg(fixture.0.path().join("script.jsonl"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("--control-token-file") && error.contains("--token-file"), "{error}");
+    assert!(error.split_whitespace().any(|word| word == "PHOTOCRAFT_CONTROL_TOKEN") && error.contains("PHOTOCRAFT_CONTROL_TOKEN_FILE"), "{error}");
+    assert!(!error.contains("--control-token,") && !error.contains("bridge mode"), "{error}");
+}
+
+#[test]
 fn a_token_and_a_token_file_together_are_a_usage_error() {
     let fixture = Fixture::new("{\"command\":\"first\"}");
     let output = fixture.command(1, "--control-token-file").env("PHOTOCRAFT_CONTROL_TOKEN", CONTROL_TOKEN).output().unwrap();
@@ -333,9 +438,16 @@ fn connection_failure_and_unknown_flags_remain_actionable() {
     drop(listener);
     let output = Fixture::new("{\"command\":\"first\"}").run(port);
     assert!(String::from_utf8_lossy(&output.stderr).contains("request was not sent"));
-    let output = Command::new(env!("CARGO_BIN_EXE_photocraft-cli")).args(["run", "--control", "1", "--typo"]).output().unwrap();
+    let output = super::command().args(["run", "--control", "1", "--typo"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--typo"));
+}
+
+#[test]
+fn remote_run_requires_a_script() {
+    let output = super::command().args(["run", "--control", "1"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("<FILE>"));
 }
 
 #[test]
@@ -353,10 +465,12 @@ fn remote_flags_do_not_silently_change_local_run_behavior() {
         vec!["--control", "1", "--tiff-pyramid"],
         vec!["--control", "1", "--gpu"],
         vec!["--control", "1", "--no-gpu"],
+        vec!["--control", "1", "--scratch-dir", "."],
+        vec!["--control", "1", "--no-system-fonts"],
         vec!["--control", "1", "--in-place"],
         vec!["--control", "1", "--approve-high-memory"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_photocraft-cli")).arg("run").args(flags).arg("missing.jsonl").output().unwrap();
+        let output = super::command().arg("run").args(flags).arg("missing.jsonl").output().unwrap();
         assert!(!output.status.success());
         assert!(!String::from_utf8_lossy(&output.stderr).contains("cannot open"));
     }
@@ -375,7 +489,7 @@ fn scripts_and_lines_have_bounded_read_budgets() {
 fn remote_mode_ignores_unused_gpu_environment_and_accepts_token_file_alias() {
     let fixture = Fixture::new("not valid JSON");
     for flag in ["--control-token-file", "--token-file"] {
-        let output = fixture.command(1, flag).env("PHOTOCRAFT_GPU", "not-a-local-gpu-policy").output().unwrap();
+        let output = fixture.command(1, flag).env("PHOTOCRAFT_GPU", "not-a-local-gpu-policy").env("PHOTOCRAFT_NO_SYSTEM_FONTS", "1").output().unwrap();
         assert_eq!(output.status.code(), Some(1));
         let error = String::from_utf8_lossy(&output.stderr);
         assert!(error.contains("invalid JSON"), "{error}");

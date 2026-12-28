@@ -175,6 +175,12 @@ pub(super) fn run(args: &RunArgs, out: &mut dyn Write) -> Result {
     let supplied = std::env::var("PHOTOCRAFT_CONTROL_TOKEN").ok().filter(|value| !value.trim().is_empty());
     let token_file =
         args.control_token_file.clone().or_else(|| std::env::var_os("PHOTOCRAFT_CONTROL_TOKEN_FILE").filter(|value| !value.is_empty()).map(PathBuf::from));
+    if supplied.is_none() && token_file.is_none() {
+        return Err(CliError::Other(
+            "remote run needs the app's control token: give --control-token-file (or --token-file), PHOTOCRAFT_CONTROL_TOKEN or PHOTOCRAFT_CONTROL_TOKEN_FILE"
+                .into(),
+        ));
+    }
     let token = security::client_token(supplied.as_deref(), token_file.as_deref())?;
     let client = BridgeClient::new(format!("127.0.0.1:{port}"), token)?;
     let runtime = tokio::runtime::Runtime::new()?;
