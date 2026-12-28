@@ -161,3 +161,135 @@ fn a_remembered_amount_that_is_not_a_number_opens_at_100() {
     stored.content_aware_amount = -4.0;
     assert_eq!(ContentAwareOptions::remembered(&stored, &[]).amount, 0.0);
 }
+
+/// Focuses the Protect list, opens it with Enter and arrows down until the session previews `Mask`.
+fn preview_mask_by_keyboard(h: &mut H) {
+    h.get_by_role_and_label(Role::ComboBox, "Protect").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    for _ in 0..3 {
+        if options(h).protect.is_some() {
+            break;
+        }
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+    }
+    assert_eq!(options(h).protect.as_deref(), Some("Mask"), "the open list previews the entry the arrow is on");
+}
+
+/// Adds a second document without any channel and makes it the active one.
+fn add_document_without_channels(h: &mut H) {
+    h.state_mut().run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("edit.fill", json!({"color": "#2040c0"})).unwrap();
+    h.state_mut().sync_views();
+    h.run_steps(3);
+}
+
+/// An entry the arrow keys only previewed in the open list, then Escape: the session goes back to what it had, and
+/// the next session does not start with the previewed entry.
+#[test]
+fn a_protect_entry_previewed_in_the_open_list_and_escaped_is_not_kept() {
+    let mut h = harness();
+    open(&mut h);
+    preview_mask_by_keyboard(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_some(), "the first Escape closes only the list");
+    assert_eq!(options(&h).protect, None, "Escape in the list puts the session back to None");
+    cancel(&mut h);
+    open(&mut h);
+    assert_eq!(options(&h).protect, None, "the previewed entry is not remembered");
+}
+
+/// With `Mask` remembered, a document without it shows None; picking None there is remembered too, so the first
+/// document then opens with None.
+#[test]
+fn picking_none_in_a_document_without_the_channel_is_remembered() {
+    let mut h = harness();
+    open(&mut h);
+    pick_protect(&mut h, "Mask");
+    cancel(&mut h);
+    add_document_without_channels(&mut h);
+    open(&mut h);
+    assert_eq!(options(&h).protect, None);
+    h.get_by_role_and_label(Role::ComboBox, "Protect").click();
+    h.run_steps(3);
+    // The list's None row, not another control's.
+    let none = h
+        .query_all_by_label("None")
+        .find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemRadio | Role::ListBoxOption))
+        .expect("the list's None row");
+    none.click();
+    h.run_steps(3);
+    cancel(&mut h);
+    h.state_mut().run("document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(3);
+    open(&mut h);
+    assert_eq!(options(&h).protect, None, "the None picked in the other document is remembered");
+}
+
+/// In a document without the remembered channel the command runs with no protection.
+#[test]
+fn a_commit_in_a_document_without_the_remembered_channel_runs_without_protection() {
+    let mut h = harness();
+    open(&mut h);
+    pick_protect(&mut h, "Mask");
+    cancel(&mut h);
+    add_document_without_channels(&mut h);
+    open(&mut h);
+    commit(&mut h);
+    let (_, params) = h.state().session.journal.iter().rev().find(|(id, _)| id == "edit.contentAwareScale").cloned().expect("a committed scale");
+    assert_eq!(params["protect"], "none", "{params}");
+}
+
+/// The three options are Content-Aware Scale's memory, not the Move tool's preset options: a Move preset neither
+/// stores nor applies them (a channel name belongs to one document).
+#[test]
+fn move_presets_neither_store_nor_apply_the_remembered_options() {
+    use photocraft_engine::presets::PresetsExt;
+
+    use crate::panels::preset_panels::tool_presets::{new_params, select};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.sync_views();
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.content_aware_amount = 30.0;
+    app.ui.tool_options.content_aware_protect = Some("Mask".into());
+    app.ui.tool_options.content_aware_skin_tones = true;
+    let name = app.run("tool.presets.new", new_params(&app, crate::state::Tool::Move)).unwrap()["name"].as_str().unwrap().to_string();
+    let stored = app.session.presets().tool_presets.iter().find(|t| t.name == name).unwrap().options["toolOptions"].as_object().unwrap().clone();
+    for key in ["content_aware_amount", "content_aware_protect", "content_aware_skin_tones"] {
+        assert!(!stored.contains_key(key), "{key} stored: {stored:?}");
+    }
+    // A preset that holds them (an older build's) leaves them alone.
+    app.run(
+        "tool.presets.new",
+        json!({"name": "Old Move", "tool": "move", "options": {"toolOptions": {
+            "content_aware_amount": 10.0, "content_aware_protect": "Other", "content_aware_skin_tones": false
+        }}}),
+    )
+    .unwrap();
+    select(&mut app, "Old Move");
+    let o = &app.ui.tool_options;
+    assert_eq!((o.content_aware_amount, o.content_aware_protect.as_deref(), o.content_aware_skin_tones), (30.0, Some("Mask"), true));
+}
+
+/// Reset Tool on Move leaves them: not measured, so they keep what they hold.
+#[test]
+fn reset_tool_on_move_keeps_the_remembered_options() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.sync_views();
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.content_aware_amount = 30.0;
+    app.ui.tool_options.content_aware_protect = Some("Mask".into());
+    app.ui.tool_options.content_aware_skin_tones = true;
+    app.ui.tool_options.move_auto_select = !crate::state::ToolOptions::default().move_auto_select;
+    crate::menus::invoke(&mut app, &ctx, crate::tool_reset::RESET, json!({})).unwrap();
+    assert_eq!(app.ui.tool_options.move_auto_select, crate::state::ToolOptions::default().move_auto_select, "Reset Tool ran");
+    let o = &app.ui.tool_options;
+    assert_eq!((o.content_aware_amount, o.content_aware_protect.as_deref(), o.content_aware_skin_tones), (30.0, Some("Mask"), true));
+}

@@ -222,6 +222,9 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::AdjustmentBrush => &["adjustment_brush_choose_object"],
         // Select: stays as the user left it, as measured (#13272).
         Tool::PathSelection => &["path_select_all_layers"],
+        // Content-Aware Scale's remembered Amount, Protect and Protect Skin Tones (#30921) are listed under Move only so
+        // that every option belongs to a tool. Reset Tool is not measured for them: they keep what they hold.
+        Tool::Move => &["content_aware_amount", "content_aware_protect", "content_aware_skin_tones"],
         // The units the Shape bar shows its stroke width and Radius in (#16812) are not measured for Reset Tool: they
         // keep what they hold, as they did before they were listed.
         Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {

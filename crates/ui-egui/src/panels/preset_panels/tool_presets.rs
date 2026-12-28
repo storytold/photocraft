@@ -12,8 +12,10 @@ use crate::state::Tool;
 /// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
 /// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494),
 /// and so does Path Selection's Constrain Path Dragging (#13279). The internal stroke-group memory
-/// belongs to preferences, not to any one tool's preset.
-const NOT_IN_PRESETS: &[&str] = &["gradient_classic", "path_constrain_dragging", "shape_stroke_memory"];
+/// belongs to preferences, not to any one tool's preset. Content-Aware Scale's remembered options are
+/// listed under Move but are not a Move preset's: a Protect channel name belongs to one document (#30921).
+const NOT_IN_PRESETS: &[&str] =
+    &["gradient_classic", "path_constrain_dragging", "shape_stroke_memory", "content_aware_amount", "content_aware_protect", "content_aware_skin_tones"];
 
 /// Resize Windows to Fit lives in Preferences › Zoom Resizes Windows, not in [`crate::state::ToolOptions`].
 /// A Zoom preset still stores and restores it under this key (#18192).
