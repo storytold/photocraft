@@ -24,10 +24,11 @@ use craft::ui::dialog::HostedWorkspace;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{Param, ParamKind};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::pending::Job;
 use egui::Color32;
 use photocraft_algo::{FilterParams, GALLERY_CATEGORIES, GalleryFilter};
-use photocraft_doc::{DocId, LayerId};
+use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
@@ -104,6 +105,17 @@ impl RasterSource for SharedPicture {
 /// The hosted Filter Gallery dialog.
 pub(crate) type Hosted = HostedWorkspace<FilterGalleryWorkspace>;
 
+/// A setting with the name and the unit it shows, where they differ from what the parser makes of its key (#30060).
+fn named(mut param: Param) -> Param {
+    match param.key.as_str() {
+        "lightDarkBalance" => param.label = Label::from(tl!("Light/Dark Balance")),
+        "numberOfLevels" => param.label = Label::from(tl!("Number of Levels")),
+        "scaling" => return param.unit(UnitKind::Percent),
+        _ => {}
+    }
+    param
+}
+
 /// The engine's gallery filters as the workspace's catalog.
 pub(crate) struct PcCatalog;
 
@@ -120,7 +132,7 @@ impl FilterCatalog for PcCatalog {
 
     fn filter(&self, key: &str) -> Option<CatalogFilter> {
         let f = GalleryFilter::from_key(key)?;
-        let mut params = Param::parse_list(f.params_doc());
+        let mut params: Vec<Param> = Param::parse_list(f.params_doc()).into_iter().map(named).collect();
         // The registry notation leaves colour values as `json`, which the parser drops; the effect's own colour is a
         // swatch row (the foreground and background are the session's, set by `uses_colors`).
         if f.params_doc().contains("\"glowColor\":json") {
@@ -364,7 +376,11 @@ fn render(src: &Surface, params: &Value) -> Surface {
 fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
     let effects = photocraft_engine::gallery_cmds::effects_from_json(params).unwrap_or_default();
     let fp = FilterParams::FilterGallery { effects };
-    let content = src.content_bounds();
+    let mut content = src.content_bounds();
+    // The command filters a mask or channel over the whole canvas, also where nothing is stored.
+    if photocraft_engine::channel_cmds::gray_target(params).is_some() {
+        content = content.union(&canvas);
+    }
     let area = photocraft_algo::output_area(&fp, content, canvas, None).intersect(&vis);
     let mut full = if area.is_empty() { src.clone() } else { photocraft_algo::apply_in_with(src, &fp, area, canvas, None, canvas.union(&content), ctl)? };
     if let Some(colors) = photocraft_engine::color_channels::explicit(params, src.format().mode.color_channels()).ok()? {
@@ -487,7 +503,8 @@ fn colour_param(p: &Value, key: &str) -> Option<[f32; 4]> {
     Some([c(0, 0.0)?, c(1, 0.0)?, c(2, 0.0)?, c(3, 1.0)?])
 }
 
-/// Opens the dialog on the active layer, starting from the last gallery stack used. A document the
+/// Opens the dialog on the active layer, or on the targeted mask or channel where that layer has no
+/// pixels, starting from the last gallery stack used. A document the
 /// command refuses (its colour mode or bit depth) opens nothing, as OK would be refused there; a
 /// targeted mask or colour channel passes, as the engine allows it.
 pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
@@ -495,11 +512,19 @@ pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
     if let Some(why) = app.session.disabled_reason_with(KEY, &params) {
         return Err(why);
     }
-    let (layer, src, _) = crate::distort_ui::active_filter_target(app)?;
+    // A layer without pixels, such as an adjustment layer: its targeted mask or channel is what OK edits (#30210).
+    let active = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id)));
+    let has_pixels = active.is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)));
+    let (layer, src, target) = if has_pixels {
+        crate::distort_ui::active_filter_target(app)?
+    } else {
+        let (layer, src, target) = crate::distort_ui::dialog_source(app, KEY)?;
+        (layer, src.clone(), target)
+    };
     let last = app.session.journal.iter().rev().find(|(id, _)| id == KEY).map(|(_, p)| p.clone());
     let effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    open_on(app, layer, src, effects, [fg, bg], None)
+    open_on(app, layer, src, target, effects, [fg, bg], None)
 }
 
 /// Re-opens Filter Gallery smart filter `index` of smart object `layer` with its recorded stack,
@@ -519,13 +544,14 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
         .ok_or("the smart object's contents are unavailable (missing linked file?)")?;
     let fg = colour_param(&p, "foreground").unwrap_or(app.session.tools.foreground);
     let bg = colour_param(&p, "background").unwrap_or(app.session.tools.background);
-    open_on(app, layer, src, effects_from(&p, &PcCatalog), [fg, bg], Some(index))
+    open_on(app, layer, src, json!("pixels"), effects_from(&p, &PcCatalog), [fg, bg], Some(index))
 }
 
 fn open_on(
     app: &mut PhotocraftApp,
     layer: LayerId,
     src: Surface,
+    target: Value,
     effects: Vec<EffectLayer>,
     colours: [[f32; 4]; 2],
     smart_filter: Option<usize>,
@@ -534,7 +560,6 @@ fn open_on(
     let canvas = st.doc.bounds();
     let document = st.doc.id;
     let layer_name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
-    let target = if smart_filter.is_some() { json!("pixels") } else { crate::distort_ui::colour_set_target(app) };
     let mut session = FilterGallerySession::new(GalleryFilter::ColoredPencil.key(), &PcCatalog);
     if !effects.is_empty() {
         session.effects = effects;
@@ -550,5 +575,11 @@ fn open_on(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "filter_gallery_entry_order_tests.rs"]
+mod filter_gallery_entry_order_tests;
+#[cfg(test)]
+#[path = "filter_gallery_labels_tests.rs"]
+mod filter_gallery_labels_tests;
 #[cfg(test)]
 mod tests;
