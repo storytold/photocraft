@@ -171,7 +171,7 @@ fn video_frames_to_layers_takes_every_tiff_page() {
     let r = s.execute("file.import.videoFramesToLayers", json!({"path": path})).unwrap();
     assert_eq!(r["layers"], 2, "two pages, the thumbnail left out");
     let doc = &s.active().unwrap().doc;
-    for (name, (w, h), level) in [("Frame 1", (6, 4), 51.0), ("Frame 2", (3, 5), 204.0)] {
+    for (name, (w, h), level) in [("Layer 1", (6, 4), 51.0), ("Layer 2", (3, 5), 204.0)] {
         let l = doc.layers.iter().find(|l| l.name == name).unwrap_or_else(|| panic!("{name}"));
         let surf = l.surface().unwrap();
         let b = surf.content_bounds();
@@ -318,7 +318,7 @@ fn video_frames_to_layers_uses_the_footage_limit_for_a_single_page_layered_tiff(
     // The same page imports normally under the budget the footage command always applied.
     let r = s.execute("file.import.videoFramesToLayers", json!({"path": path})).unwrap();
     assert_eq!(r["layers"], 1, "one page is one frame");
-    assert_eq!(s.active().unwrap().doc.layers.len(), before_layers + 1);
+    assert_eq!(s.active().unwrap().doc.layers.len(), 1, "in a new document of its own (#26742)");
 }
 
 #[test]
