@@ -855,13 +855,18 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
         return shape_info(s, id);
     }
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+    let above = p.get("above").and_then(Value::as_u64).map(LayerId);
     let mut sh = ShapeLayer { path, fill, stroke, live, use_aligned_rendering: use_aligned_rendering.unwrap_or(false), ..Default::default() };
     // Several selected layers: above the topmost of them, whichever is active (#33468).
     let top = s.active().and_then(|st| crate::layer_place::selected_siblings_top(&st.doc, st.selected_layers()));
     let id = s.edit(label, |doc, active| {
         refresh_shape(doc, &mut sh);
         let name = name.unwrap_or_else(|| doc.next_layer_name(default_name(kind)));
-        let id = crate::layer_place::insert_new(doc, top.or(*active), Layer::new(name, LayerContent::Shape(sh)), crate::layer_place::Place::AutoEditable);
+        let (anchor, place) = match above {
+            Some(target) => (Some(target), crate::layer_place::Place::Above),
+            None => (top.or(*active), crate::layer_place::Place::AutoEditable),
+        };
+        let id = crate::layer_place::insert_new(doc, anchor, Layer::new(name, LayerContent::Shape(sh)), place);
         *active = Some(id);
         Ok(id)
     })?;

@@ -542,9 +542,34 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
             q[k] = v.clone();
         }
     }
+    if p.get("addTo").and_then(Value::as_u64).is_none()
+        && let Some(at) = p.get("at").filter(|v| !v.is_null())
+    {
+        let (x, y) = super::gradients::drop_point(CMD, at)?;
+        if d.doc.bounds().contains(x, y)
+            && let Some(target) = super::gradients::drop_target(&d.doc, x, y).filter(|id| drop_target_editable(&d.doc, *id))
+        {
+            q["above"] = json!(target.0);
+        }
+    }
     let mut r = super::call(s, "shape.create", q)?;
     r["preset"] = json!(shape.name);
     Ok(r)
+}
+
+/// Whether placing a dropped shape directly above `id` stays unclipped and out of locked groups (#31955).
+fn drop_target_editable(doc: &photocraft_doc::Document, id: photocraft_doc::LayerId) -> bool {
+    let Some(layer) = doc.layer(id) else {
+        return false;
+    };
+    if layer.artboard().is_some() || layer.clipped {
+        return false;
+    }
+    let Some(path) = doc.path_of(id) else {
+        return false;
+    };
+    let locks = doc.locks_at(&path[..path.len().saturating_sub(1)]);
+    !(locks.all || locks.pixels || locks.transparency || locks.position || locks.artboard)
 }
 
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
@@ -717,7 +742,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Place Custom Shape",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name (the first shape of that name),"group":name?,"position":n? (the shape at this index of `group`, as shape.presets.list lists it; a defined custom shape is in group "Custom Shapes" at its index in the list's top-level `shapes`, and a library group of that name counts on after them; picks one of two custom shapes of one name, and `preset`, when given, must be its name),"rect":[x,y,w,h]? (default: centred, half the canvas),"keepAspect":bool=true,"fill":…?=foreground,"stroke":…?,"useAlignedRendering":bool (new layer: false; addTo: preserve target when omitted),"name":str? (default: the shape's name numbered, "Heart 1", "Heart 2"),"addTo":layerId?,"op":"combine|subtract|intersect|exclude"?,"historyName":"Custom Shape Tool"|"Make Shape from Path"? (the History step name when the Custom Shape tool places it, or a drop from the Shapes panel; default New Shape Layer, or Add Shape with addTo)} → shape.info (Custom Shape tool / Shapes panel; fill and stroke as in shape.create)"##,
+            params: r##"{"preset":name (the first shape of that name),"group":name?,"position":n? (the shape at this index of `group`, as shape.presets.list lists it; a defined custom shape is in group "Custom Shapes" at its index in the list's top-level `shapes`, and a library group of that name counts on after them; picks one of two custom shapes of one name, and `preset`, when given, must be its name),"rect":[x,y,w,h]? (default: centred, half the canvas),"at":[x,y]? (canvas drop in whole document pixels: new layer directly above the topmost visible layer there, keeping active-layer placement when omitted or when nothing is there),"keepAspect":bool=true,"fill":…?=foreground,"stroke":…?,"useAlignedRendering":bool (new layer: false; addTo: preserve target when omitted),"name":str? (default: the shape's name numbered, "Heart 1", "Heart 2"),"addTo":layerId?,"op":"combine|subtract|intersect|exclude"?,"historyName":"Custom Shape Tool"|"Make Shape from Path"? (the History step name when the Custom Shape tool places it, or a drop from the Shapes panel; default New Shape Layer, or Add Shape with addTo)} → shape.info (Custom Shape tool / Shapes panel; fill and stroke as in shape.create)"##,
             enabled: can_place,
             run: place,
             journal: true,
