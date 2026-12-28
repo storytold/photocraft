@@ -121,14 +121,17 @@ fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::I
     ctx.progress(0.9, "Flattening");
     let pixels = flattened_checked(&r.document, r.document.pixel_format(), CMD)?;
     let placement = svg_fit_placement(name, &bytes, r.document.size)?;
+    // The fit may have parsed a physical-size page again, which can't be stopped part-way: stop before the apply.
+    ctx.check()?;
     Ok(Outcome::Decoded(Box::new(Decoded { r, pixels, bytes, placement, damaged: interactive && damaged })))
 }
 
 /// The placement that makes an SVG or SVGZ smart object fill its document. File › Open sizes a page given in inches,
 /// centimetres, millimetres, points or picas at 72 pixels to the inch, but the smart object measures its source at one
 /// pixel to each unit, so the identity placement would draw the artwork larger than the document. Every other source
-/// keeps the identity. The source's size comes from the parse File › Open did, so a page too large for the smart
-/// object's render budget at one pixel to each unit is fitted too; a failure to read it is an error, not the identity.
+/// keeps the identity; a page whose root tag gives no physical size is settled from that tag, without a second parse.
+/// The size of a physical page comes from the parser File › Open uses, so a page too large for the smart object's render
+/// budget at one pixel to each unit is fitted too; a failure to read it is an error, not the identity.
 fn svg_fit_placement(name: &str, bytes: &[u8], document: photocraft_geom::Size) -> Result<Affine> {
     let identity = Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
     if !photocraft_io::is_svg_input(name, bytes) {

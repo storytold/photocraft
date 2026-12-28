@@ -936,10 +936,17 @@ pub(crate) fn import_svg_with_options(name: &str, bytes: &[u8], opts: &ImportOpt
 
 /// The size in pixels, one to each unit of the drawing, of an SVG or SVGZ whose page has a physical size: the source box
 /// of a smart object holding it, which the document [`crate::import`] opens (72 pixels to the inch) does not share.
-/// `None` for any other page, which opens at one pixel to each unit. Parsed as [`import_svg`] parses it, and no pixels
-/// are rendered, so no layer cache budget applies.
+/// `None` for any other page, which opens at one pixel to each unit. A page whose complete root tag gives no physical
+/// size is settled from that tag alone, without parsing the drawing or decoding its images. Otherwise parsed as
+/// [`import_svg`] parses it, and no pixels are rendered, so no layer cache budget applies.
 pub fn physical_page_unit_size(bytes: &[u8]) -> Result<Option<Size>, IoError> {
     on_svg_stack(|| {
+        let xml = inflate(bytes)?;
+        let (depth, root) = scan(&xml, MAX_XML_DEPTH)?;
+        let tag = root.and_then(|tag| std::str::from_utf8(xml.get(tag)?).ok());
+        if depth <= MAX_XML_DEPTH && tag.is_some_and(|tag| tag.ends_with('>') && !has_physical_size(tag)) {
+            return Ok(None);
+        }
         let parsed = parse(bytes)?;
         Ok((parsed.page_scale != 1.0).then(|| canvas(&parsed.tree, &mut Vec::new()).size))
     })
