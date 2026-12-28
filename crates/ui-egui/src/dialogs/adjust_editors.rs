@@ -515,13 +515,15 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
         }
         ("levels", AdjustValue::Levels { levels }) => {
             let in_dialog = context.is_dialog();
-            let mut panel = LevelsPanel::new("Levels", Bind::bound(&mut *levels), setup.channels.clone())
+            let panel = LevelsPanel::new("Levels", Bind::bound(&mut *levels), setup.channels.clone())
                 .histograms(&setup.histograms)
-                .pickers(Bind::bound(&mut *cx.picker))
                 .channel(Bind::bound(&mut *cx.channel))
                 // Options… stands after Auto in the dialog (#25743); a Levels layer has it in the Properties menu.
                 .auto_options(in_dialog)
                 .context(context);
+            // The dialog has Auto and the point pickers in its button column (#25727, `adjust_dialog::levels_column`),
+            // and the levels in a group box; Properties keeps them in the panel.
+            let mut panel = if context.is_dialog() { panel.footer_auto(cx.pressed == Some(0)).framed() } else { panel.pickers(Bind::bound(&mut *cx.picker)) };
             if let Some(canvas) = cx.canvas {
                 panel = panel.canvas(canvas);
             }
@@ -649,7 +651,14 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             out
         }
         ("posterize", AdjustValue::Posterize { values }) => {
-            let fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());
+            let mut fields = AdjustField::posterize(&Env::of(ui).words::<AdjustWords>());
+            // The Properties panel's row reads "Levels:", as in the reference (#25888). The shared word stays "Levels":
+            // it also names the Levels adjustment.
+            if !context.is_dialog() {
+                for field in &mut fields {
+                    field.label = tl!("Levels:").to_string().into();
+                }
+            }
             let out = AdjustSliders::new("Posterize", &fields, Bind::bound(values)).context(context).show(ui);
             lifted(out.events, |values| AdjustValue::Posterize { values })
         }
@@ -794,6 +803,9 @@ fn side_dialog_rows(ui: &mut Ui, name: &'static str, fields: &[AdjustField], val
 
 #[cfg(test)]
 mod exposure_layout_tests;
+
+#[cfg(test)]
+mod levels_dialog_layout_tests;
 
 #[cfg(test)]
 mod posterize_layout_tests;

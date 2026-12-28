@@ -200,6 +200,28 @@ impl ChannelView {
         self.color_hidden = vec![true; colors];
         self.alpha_visible = (0..n).map(|c| c == i).collect();
     }
+    /// `mask`, a mask of a layer just made in `doc`, takes the target over: from a single channel, every colour channel
+    /// shows, and an alpha channel that hid them all goes off the canvas (#28270). From another target, as a redo can
+    /// find it, the eyes stay. A spot channel stays the target and keeps its eye, as the step itself leaves it.
+    fn target_new_mask(&mut self, mask: ChannelTarget, doc: &Document) {
+        if matches!(self.target, ChannelTarget::Alpha(i) if doc.channels.get(i).is_some_and(|c| c.spot.is_some())) {
+            return;
+        }
+        let colors = color_count(doc);
+        self.leave_alpha_target();
+        if let ChannelTarget::Alpha(i) = self.target
+            && self.visible_colors(colors) == 0
+        {
+            self.set_alpha_visible(i, false);
+        }
+        if matches!(self.target, ChannelTarget::Color(_) | ChannelTarget::Alpha(_)) {
+            self.color_hidden.clear();
+        }
+        self.target = mask;
+        self.joint_alpha = None;
+        self.selected_colors.clear();
+        self.adjustment_icon = None;
+    }
     /// The targeted alpha channel is about to stop being the target: the Quick Mask eye it turned
     /// off comes back on (#28367).
     pub(super) fn leave_alpha_target(&mut self) {
@@ -438,7 +460,7 @@ pub(crate) fn fix_view(st: &mut DocState) {
 /// Bump the revision for a view-only change without dirtying a clean document. The channels
 /// shown change the picture, so the whole canvas is drawn again.
 pub(super) fn touch(st: &mut DocState) {
-    st.bump_view_revision(!st.is_dirty());
+    st.bump_view_revision(st.at_saved_revision());
     st.last_damage = None;
     st.record_damage();
 }
@@ -465,6 +487,17 @@ pub fn color_names(mode: ColorMode) -> &'static [&'static str] {
     }
 }
 
+/// The name of a Duotone document's one channel, after its ink count as in the reference application (#30456):
+/// Monotone for one ink, Duotone for two. `None` for any other document, and for three or four inks (not measured),
+/// which keep the Gray of [`composite_name`] and [`color_names`]. Commands still take the channel as `gray`.
+pub fn duotone_channel_name(doc: &Document) -> Option<&'static str> {
+    match doc.duotone.as_ref().filter(|_| doc.mode == ColorMode::Duotone)?.inks.len() {
+        1 => Some("Monotone"),
+        2 => Some("Duotone"),
+        _ => None,
+    }
+}
+
 /// Name of the composite row.
 pub fn composite_name(mode: ColorMode) -> &'static str {
     match mode {
@@ -480,7 +513,7 @@ pub fn composite_name(mode: ColorMode) -> &'static str {
 // ---------------------------------------------------------------------------------------------
 // Undo of a step that targets the channel it creates
 
-/// Before New Channel or Calculations (Result: New Channel), which target the channel they make:
+/// Before a step that changes the channel view, such as New Channel, which targets the channel it makes:
 /// the history state the step starts from and the channel view then.
 pub(crate) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
     let st = s.active()?;
@@ -514,6 +547,8 @@ pub(crate) enum RedoView {
     ExitQuickMask,
     /// Add Layer Mask, when the app targeted the mask it added: the mask is targeted again (#31478).
     TargetLayerMask,
+    /// New Adjustment Layer with an alpha channel targeted: the new layer's mask is targeted ([`ChannelView::target_new_mask`]).
+    TargetNewMask(ChannelTarget),
     /// Another colour mode, from one with `before` colour channels to one with `after`:
     /// [`ChannelView::change_mode`].
     ChangeMode { before: usize, after: usize },
@@ -550,10 +585,10 @@ impl RedoView {
             Self::ExitQuickMask => {
                 let ink = v.before_quick_mask.take();
                 let every_ink = std::mem::take(&mut v.all_inks_before_quick_mask);
+                // Its index is checked once redo is done: a later step of the same row can still move it.
                 if let Some(ink) = ink
                     && v.target == ChannelTarget::Composite
                     && doc.mode == ColorMode::Multichannel
-                    && matches!(ink, ChannelTarget::Alpha(i) if i < doc.channels.len())
                 {
                     v.target = ink;
                     v.all_inks = every_ink;
@@ -570,6 +605,7 @@ impl RedoView {
                 v.all_inks = false;
                 v.adjustment_icon = None;
             }
+            Self::TargetNewMask(mask) => v.target_new_mask(mask, doc),
             Self::ChangeMode { before, after } => v.change_mode(before, after),
             Self::Whole(ref view) => v.clone_from(view),
         }
@@ -589,6 +625,28 @@ pub(crate) fn activate_colors_after_delete(s: &mut Session, before: Option<(u64,
     fix_view(st);
     touch(st);
     keep_view_for_undo_and_redo(s, before, RedoView::ActivateColors);
+}
+
+/// After New Adjustment Layer: the new layer's mask takes the target over from an active alpha channel (#28270). Undoing
+/// the step brings `before`'s view back, redoing it targets the mask again. Quick Mask stays on, as measured; a colour or
+/// spot channel stays the target, which is not measured.
+pub(crate) fn target_new_mask_over_alpha(s: &mut Session, before: Option<(u64, ChannelView)>) {
+    let Some(st) = s.active_mut() else { return };
+    let alpha = matches!(st.channel_view.target, ChannelTarget::Alpha(i) if st.doc.channels.get(i).is_some_and(|c| c.spot.is_none()));
+    if !alpha || st.doc.quick_mask.is_some() {
+        return;
+    }
+    let mask = match st.active_layer.and_then(|id| st.doc.layer(id)) {
+        Some(layer) if layer.mask.is_some() => ChannelTarget::LayerMask,
+        Some(layer) if layer.vector_mask.is_some() => ChannelTarget::VectorMask,
+        _ => return,
+    };
+    let doc = st.doc.clone();
+    st.channel_view.target_new_mask(mask, &doc);
+    fix_view(st);
+    touch(st);
+    s.set_tools_mask_target(mask == ChannelTarget::LayerMask);
+    keep_view_for_undo_and_redo(s, before, RedoView::TargetNewMask(mask));
 }
 
 fn keep_view(s: &mut Session, before: Option<(u64, ChannelView)>, redo: Option<RedoView>) {
@@ -675,12 +733,15 @@ fn keeps_quick_mask_view(view: &ChannelView) -> bool {
 }
 
 /// `history.selectState` just passed from the state `left` to the next one: a deletion in Quick Mask, or the end of Quick
-/// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363). Reads the view
+/// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363), and a channel
+/// move, the layer mask a new layer took the target over to, and the entry into and end of Quick Mask are taken back or
+/// made again as they do. Reads the view
 /// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
 /// session the inactive row belonged to, and the eye a targeted alpha channel turned off in it (#28367), as `fix_view`
 /// releases both on each Undo or Redo (a jump installs only its last document, so `fix_view` never sees the states in
-/// between); the step's own saved view, if any, then applies on top.
-pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing: bool, session_changed: bool) {
+/// between); the step's own saved view, if any, then applies on top. `doc` is the document the step reached, whose
+/// channels a redone change to the view reads.
+pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Option<u64>, undoing: bool, session_changed: bool) {
     if session_changed {
         st.channel_view.activate_quick_mask();
         st.channel_view.leave_alpha_target();
@@ -694,8 +755,9 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing:
     if undoing {
         // Undoing brings the whole saved view back, as `restore_view_after_undo` does.
         let leaves = |change: &RedoView| match change {
-            RedoView::ActivateColors => true,
             RedoView::ExitQuickMask | RedoView::Whole(_) => was_inactive,
+            // A channel move gives back the indices of the order before it, which the step after it may have saved.
+            RedoView::ActivateColors | RedoView::TargetNewMask(_) | RedoView::MoveAlpha { .. } => true,
             _ => false,
         };
         if let Some(before) = before
@@ -710,9 +772,30 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing:
             RedoView::ActivateColors => v.activate_colors_in_quick_mask(),
             // Redoing a step that set the whole view brings that view back, as `restore_view_after_redo` does.
             RedoView::Whole(view) if was_inactive => v.clone_from(view),
-            RedoView::ExitQuickMask if was_inactive => v.activate_quick_mask(),
-            _ => {}
+            // The end of Quick Mask gives a saved ink back as Redo does, which pairs with the entry replayed below.
+            RedoView::ExitQuickMask => {
+                if was_inactive {
+                    v.activate_quick_mask();
+                }
+                change.apply(v, doc);
+            }
+            // Made again as Redo makes it, in the order the steps made them: a channel move before the new mask reads
+            // the target's index, and entering Quick Mask takes the target from a mask. The other changes (a deleted
+            // or new channel, a mode change) stay with the document, as their undo does not give the view back.
+            RedoView::MoveAlpha { .. } | RedoView::TargetNewMask(_) | RedoView::EnterQuickMask => change.apply(v, doc),
+            RedoView::Whole(_) | RedoView::DeleteAlpha(_) | RedoView::TargetAlpha(_) | RedoView::TargetLayerMask | RedoView::ChangeMode { .. } => {}
         }
+    }
+}
+
+/// A state of a history jump was reached with `active` as its active layer: a layer or vector mask target that layer
+/// lacks goes back to the composite, as `fix_view` does after each Undo or Redo.
+pub(crate) fn drop_missing_mask_target(st: &mut DocState, doc: &Document, active: Option<photocraft_doc::LayerId>) {
+    let layer = active.and_then(|id| doc.layer(id));
+    match st.channel_view.target {
+        ChannelTarget::LayerMask if layer.is_none_or(|l| l.mask.is_none()) => st.channel_view.target = ChannelTarget::Composite,
+        ChannelTarget::VectorMask if layer.is_none_or(|l| l.vector_mask.is_none()) => st.channel_view.target = ChannelTarget::Composite,
+        _ => {}
     }
 }
 

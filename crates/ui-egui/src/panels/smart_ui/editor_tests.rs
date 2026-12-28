@@ -691,3 +691,19 @@ fn auto_options_answered_over_a_stale_levels_filter_are_refused() {
     assert!(h.state().ui.status_error, "the refusal is reported");
     assert!(h.state().ui.status.contains("missing or unavailable"), "{}", h.state().ui.status);
 }
+
+/// #31333: on a smart object in a group with Lock All the filter's editor doesn't open and the user is told why; unlocked it opens.
+#[test]
+fn a_locked_smart_objects_filter_editor_says_why_it_stays_closed() {
+    let (mut app, layer) = app(8, "rgb");
+    let ctx = egui::Context::default();
+    let sm = smart(&app, layer).clone();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    app.run("layer.lockLayers", json!({"all":true})).unwrap();
+    super::open_editor(&mut app, &ctx, layer.0, &sm, 0);
+    assert!(app.framework.dialogs.open_dialogs().is_empty());
+    assert!(app.ui.status_error && app.ui.status.contains("locked"), "{}", app.ui.status);
+    app.run("layer.lockLayers", json!({"all":false})).unwrap();
+    super::open_editor(&mut app, &ctx, layer.0, &sm, 0);
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), 1);
+}

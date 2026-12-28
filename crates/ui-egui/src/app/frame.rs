@@ -67,6 +67,8 @@ impl PhotocraftApp {
             self.automation_pass_dialogs = Some(crate::automation_preview::snapshot(self));
         }
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
+        // Before this pass's shortcuts and requests act on a document a save is still asking about.
+        self.poll_other_files();
         // Caps Lock once per frame: the state injected input holds (`ui.capsLock`), else the OS's
         // (`Services::caps_lock`); the canvas cursor block needs it before the frame renders.
         // `None` (web) keeps `false`.
@@ -83,6 +85,7 @@ impl PhotocraftApp {
         if !shortcuts::measuring(self) {
             crate::brush_picker::note_recent(self);
         }
+        crate::canvas::compare_split::settle(self);
         // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
         crate::retouch_ui::settle_selection_brush_mode(self);
         // An Enter that asked for the Selection Brush's Opacity field lapses with the tool (#20341).
@@ -302,9 +305,10 @@ impl PhotocraftApp {
                 },
             )
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
-            // The grip floats the bar and only the band under the menu bar docks it again.
+            // The grip floats the bar and only a drop less than 12 points below the menu bar docks it again.
             .options_place(Bind::bound(&mut options_place))
             .options_bottom_dock(false)
+            .options_dock_band(12)
             .fixed_floating_options_bar(1100, 14, 34)
             .body(|ui, cx, app| {
                 app.full_screen_bars = cx.shell().is_some_and(|shell| crate::view_cmds::tab_shows_bars(&shell));

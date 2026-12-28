@@ -671,6 +671,8 @@ struct Running {
     coalesce: Option<String>,
     color_restrict: Option<crate::color_channels::Restriction>,
     filter_mask_layer: Option<LayerId>,
+    /// The type layer rasterized for this job, brought back unless the job is applied (#30213).
+    unrasterize: Option<Box<crate::filters::one_step::Unrasterize>>,
     /// The document's layer selection when the job started: applying targets it, not whatever
     /// got selected meanwhile (a Type click does that without editing the document, #7366).
     layers: Option<LayerSelection>,
@@ -838,10 +840,20 @@ pub enum Started {
     Job(JobId),
 }
 
-/// Commands that never edit the active document, allowed while a job runs on it.
+/// Commands that never edit the active document, or check the document they name themselves, allowed while a job runs on
+/// the active one.
 fn independent_of_document(id: &str) -> bool {
     const PREFIXES: &[&str] = &["jobs.", "tools.", "view.", "window.", "help.", "brush.presets.", "gradient.presets."];
-    const IDS: &[&str] = &["file.new", "file.close", "file.closeAll", "edit.preferences", "edit.colorSettings", "edit.keyboardShortcuts", "edit.menus"];
+    const IDS: &[&str] = &[
+        "file.new",
+        "file.close",
+        "file.closeAll",
+        "file.setContentCredentials",
+        "edit.preferences",
+        "edit.colorSettings",
+        "edit.keyboardShortcuts",
+        "edit.menus",
+    ];
     PREFIXES.iter().any(|p| id.starts_with(p)) || IDS.contains(&id)
 }
 
@@ -1047,6 +1059,7 @@ fn new_job<T: Send + 'static>(
         coalesce: s.coalesce_request.clone(),
         color_restrict: s.color_restrict,
         filter_mask_layer: s.filter_mask_layer,
+        unrasterize: None,
         layers,
         rx: None,
         stepper: None,
@@ -1087,7 +1100,7 @@ pub fn edit_job_then<R: Send + 'static>(
     let label_owned = label.to_string();
     let (restrict, filter_mask_layer) = (s.color_restrict, s.filter_mask_layer);
     // Meant for this edit: held until it lands, or another document's next edit would use it up.
-    let (sampler_map, symmetry_map) = (s.sampler_map.take(), s.symmetry_map.take());
+    let (sampler_map, symmetry_map, canvas_step) = (s.sampler_map.take(), s.symmetry_map.take(), s.canvas_step.take());
     run(
         s,
         label,
@@ -1100,7 +1113,7 @@ pub fn edit_job_then<R: Send + 'static>(
             Ok((doc, active, r))
         },
         move |s, (doc, new_active, r)| {
-            (s.sampler_map, s.symmetry_map) = (sampler_map, symmetry_map);
+            (s.sampler_map, s.symmetry_map, s.canvas_step) = (sampler_map, symmetry_map, canvas_step);
             s.edit_after_calibration(&label_owned, move |d, active| {
                 *d = doc;
                 *active = new_active;
@@ -1875,6 +1888,28 @@ impl Session {
         self.cancel_job_unless(id, true)
     }
 
+    /// Bring the type layer `before` holds back if job `id` is cancelled or fails.
+    pub(crate) fn unrasterize_unless_applied(&mut self, id: JobId, before: crate::filters::one_step::Unrasterize) {
+        if let Some(job) = self.jobs.running.iter_mut().find(|job| job.id == id) {
+            job.unrasterize = Some(Box::new(before));
+        }
+    }
+
+    /// The type layers the running jobs would bring back.
+    pub(crate) fn kept_type_layers(&mut self) -> impl Iterator<Item = &mut crate::filters::one_step::Unrasterize> {
+        self.jobs.running.iter_mut().filter_map(|job| job.unrasterize.as_deref_mut())
+    }
+
+    /// Keeps every place that names a journal entry by its position right after the entry at `at` went out.
+    pub(crate) fn journal_entry_removed(&mut self, at: usize) {
+        crate::type_edit_steps::shift_folded(self, at, false);
+        let marks = self.recording.target.iter_mut().map(|(start, _)| start);
+        let files = self.recording.script_files.iter_mut().flat_map(|(start, end)| std::iter::once(start).chain(end));
+        for position in marks.chain(files).filter(|position| **position > at) {
+            *position -= 1;
+        }
+    }
+
     /// Cancel job `id`; with `finished`, not once its worker has produced its result.
     fn cancel_job_unless(&mut self, id: JobId, finished: bool) -> std::result::Result<(), CancelRefused> {
         let Some(i) = self.jobs.running.iter().position(|r| r.id == id) else { return Err(CancelRefused::NotRunning) };
@@ -2055,28 +2090,32 @@ impl Session {
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
         self.sync_mask_overlays();
-        // A refused Exact conversion, Fill, Fill Path or Replace Color must also undo its automatic
-        // floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large
-        // to render, an empty target layer, memory) say the document was not changed. The fill keys
-        // run Fill, so its refusals are theirs too (#27910).
+        // A refused Exact conversion, Fill, Fill Path, Replace Color, Warp or Content-Aware Scale must also undo
+        // its automatic floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large
+        // to render, an empty target layer, memory, a generative layer) say the document was not changed. The
+        // fill keys run Fill, so its refusals are theirs too (#27910).
         // The filters that need pixels too, for their empty-layer refusal (#27719, #30223, #31760): `admit`
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
         // the canvas, which Trim then refuses (#26687).
+        // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
-        // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
-        let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
+        // Posterize, Selective Color and Threshold: a piece dropped beside the canvas can leave its layer empty (#25893, #34355).
+        let adjustment = matches!(id, crate::adjust_cmds::POSTERIZE_ID | crate::adjust_cmds::SELECTIVE_COLOR_ID | crate::adjust_cmds::THRESHOLD_ID);
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
         // leaves the document as it was.
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
+            || id == "edit.transform.warp"
+            || id == "edit.contentAwareScale"
             // Make Selection refuses a mask that does not fit in memory (#29268).
             || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
+            || id == "channel.merge"
             || requires_pixels
-            || posterize
+            || adjustment
             || id == "filter.distort.displace"
         {
             self.active.and_then(|index| {
@@ -2237,7 +2276,7 @@ impl Session {
             None
         };
         let expand_new_fx = crate::commands::layer_panel_option(self, "expandNewEffects", true);
-        self.coalesce_request = params.get("coalesce").and_then(Value::as_str).map(str::to_string);
+        self.coalesce_request = self.shared_step.clone().or_else(|| params.get("coalesce").and_then(Value::as_str).map(str::to_string));
         self.color_restrict = crate::channel_cmds::color_restriction(self, id, &run_params);
         self.filter_mask_layer = crate::channel_cmds::filter_mask_layer(self, id, &run_params);
         self.jobs.spawn = background;
@@ -2561,6 +2600,11 @@ impl Session {
         if !journal || crate::actions_record::keeps_nothing(id, &params) {
             return;
         }
+        // Clear Smart Filters refused by Lock All left the document as it was: replayed on an unlocked smart object,
+        // a recorded step would clear its filters, which the recording never did.
+        if crate::smart_cmds::clear_does_nothing(self, id, &params) && before.kept(self) {
+            return;
+        }
         crate::filters::note_run(self, id, &params);
         if let Some(from) = nested_from.filter(|_| crate::actions_record::replayable(id)) {
             self.journal.truncate(from);
@@ -2761,6 +2805,11 @@ impl Session {
         // Every terminal path invalidates a preview, including worker errors, cancellation
         // and discarded results whose document was closed or changed.
         self.live_commit = None;
+        if !matches!(outcome, JobOutcome::Done(_))
+            && let Some(before) = &job.unrasterize
+        {
+            before.restore(self);
+        }
         let (state, result, error) = match &outcome {
             JobOutcome::Done(v) if reports_partial(&job.command) && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 ("cancelled", Some(v.clone()), None)
@@ -2865,6 +2914,30 @@ mod tests;
 #[cfg(test)]
 #[path = "box_blur_multichannel_tests.rs"]
 mod box_blur_multichannel_tests;
+
+#[cfg(test)]
+#[path = "twirl_multichannel_tests.rs"]
+mod twirl_multichannel_tests;
+
+#[cfg(test)]
+#[path = "ripple_multichannel_tests.rs"]
+mod ripple_multichannel_tests;
+
+#[cfg(test)]
+#[path = "shear_multichannel_tests.rs"]
+mod shear_multichannel_tests;
+
+#[cfg(test)]
+#[path = "spherize_multichannel_tests.rs"]
+mod spherize_multichannel_tests;
+
+#[cfg(test)]
+#[path = "wave_multichannel_tests.rs"]
+mod wave_multichannel_tests;
+
+#[cfg(test)]
+#[path = "zigzag_multichannel_tests.rs"]
+mod zigzag_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]
