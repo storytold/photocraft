@@ -65,6 +65,10 @@ mod combine_shapes_tests;
 mod smart_interpolation_tests;
 
 #[cfg(test)]
+#[path = "embedded_smart_object_header_tests.rs"]
+mod embedded_smart_object_header_tests;
+
+#[cfg(test)]
 #[path = "properties_combine_shapes_visibility_tests.rs"]
 mod combine_shapes_visibility_tests;
 
@@ -184,13 +188,14 @@ fn kind_icon(content: &LayerContent) -> IconId {
 }
 
 /// "Type Layer", "Curves", "Artboard"…
-fn kind_label(layer: &Layer) -> String {
+fn kind_label(layer: &Layer, metadata: &photocraft_doc::Metadata) -> String {
     if layer.frame.is_some() {
         return tl!("Frame").into();
     }
     match &layer.content {
         LayerContent::Adjustment(a) => a.layer_label().to_string(),
         LayerContent::Group(g) if g.artboard.is_some() => "Artboard".to_string(),
+        LayerContent::Smart(smart) if photocraft_io::linked::is_embedded(metadata, &smart.source) => "Embedded Smart Object".into(),
         other => format!("{} Layer", other.kind_name()),
     }
 }
@@ -294,7 +299,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         Some(l) if shown != Body::Document && tabbed_title(&l.content).is_some() => {
             inspector.header(tabbed_title(&l.content).unwrap_or_default()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!("Adjustment"))
         }
-        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()),
+        Some(l) if shown != Body::Document => {
+            inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l, &doc.metadata)).to_string())
+        }
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
     inspector.show(ui, |ui, _| {
