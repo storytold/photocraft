@@ -24,7 +24,7 @@ pub(crate) fn panel_alias(id: &str) -> Option<&'static str> {
         "layers" => "window.toggle.layers",
         "history" => "window.toggle.history",
         "properties" | "adjustments" => "window.toggle.properties",
-        "color" | "swatches" => "window.toggle.color",
+        "color" => "window.toggle.color",
         "navigator" => "window.toggle.navigator",
         "tools" => "window.toggle.toolbar",
         "options" => "window.toggle.options",
