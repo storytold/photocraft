@@ -105,6 +105,7 @@ impl ShiftBuilder {
             key
         });
         if let Some(k) = &memo_key
+            && src.region_health(sr).is_ok()
             && let Some(hit) = built.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(k)
         {
             return hit.clone().map(|t| (dc, t));
