@@ -4,7 +4,7 @@
 //! strips, matched to a source whose two halves are (40,60,160) and (90,140,220), at Color
 //! Intensity 100 with Neutralize off. A result is compared as the 8-bit level a document stores.
 
-use super::{MatchColor, lab_stats, match_color, match_color_to_source, match_stats};
+use super::{MatchColor, lab_stats, match_color, match_color_to_source};
 
 /// The issue's "Done when": every channel within 3 levels of the tables.
 const TOLERANCE: i32 = 3;
@@ -93,8 +93,8 @@ fn target() -> Vec<[f32; 4]> {
 /// Selection box: the statistics then come from the pixels it covers.
 fn matched(target_mask: Option<&[f32]>, source_mask: Option<&[f32]>, options: &MatchColor) -> Vec<[u8; 3]> {
     let mut px = target();
-    let source = match_stats(&SOURCE.map(pixel), source_mask).expect("the source is opaque");
-    let stats = match_stats(&px, target_mask).expect("the strips are opaque");
+    let source = lab_stats(&SOURCE.map(pixel), source_mask).expect("the source is opaque");
+    let stats = lab_stats(&px, target_mask).expect("the strips are opaque");
     match_color_to_source(&mut px, &stats, &source, options);
     px.into_iter().map(levels).collect()
 }
@@ -136,8 +136,8 @@ fn use_selection_statistics_give_the_reference_result_on_the_colour_strips() {
 #[test]
 fn full_fade_and_the_layer_as_its_own_source_change_nothing() {
     let original = target();
-    let stats = match_stats(&original, None).expect("the strips are opaque");
-    let source = match_stats(&SOURCE.map(pixel), None).expect("the source is opaque");
+    let stats = lab_stats(&original, None).expect("the strips are opaque");
+    let source = lab_stats(&SOURCE.map(pixel), None).expect("the source is opaque");
 
     let mut faded = original.clone();
     match_color_to_source(&mut faded, &stats, &source, &MatchColor { fade: 100.0, ..MatchColor::default() });
@@ -150,13 +150,12 @@ fn full_fade_and_the_layer_as_its_own_source_change_nothing() {
 
 #[test]
 fn another_intensity_or_neutralize_with_a_source_keeps_the_lab_transfer() {
-    let stats = match_stats(&target(), None).expect("the strips are opaque");
-    let source = match_stats(&SOURCE.map(pixel), None).expect("the source is opaque");
-    let source_lab = lab_stats(&SOURCE.map(pixel), None).expect("the source is opaque");
+    let stats = lab_stats(&target(), None).expect("the strips are opaque");
+    let source = lab_stats(&SOURCE.map(pixel), None).expect("the source is opaque");
     for options in [MatchColor { intensity: 150.0, ..MatchColor::default() }, MatchColor { neutralize: true, ..MatchColor::default() }] {
         let (mut got, mut lab) = (target(), target());
         match_color_to_source(&mut got, &stats, &source, &options);
-        match_color(&mut lab, &stats.lab, Some(&source_lab), &options);
+        match_color(&mut lab, &stats, Some(&source), &options);
         assert_eq!(got, lab, "{options:?} is not measured with a source and stays as it was");
     }
 }
@@ -224,9 +223,9 @@ fn other_sources_give_the_reference_result_and_a_gray_one_makes_the_layer_gray()
     let mut wrong = Vec::new();
     for OtherSource { name, colours, want } in OTHER_SOURCES {
         let pixels: Vec<[f32; 4]> = colours.iter().map(|&c| pixel(c)).collect();
-        let source = match_stats(&pixels, None).expect("the source is opaque");
+        let source = lab_stats(&pixels, None).expect("the source is opaque");
         let mut px = target();
-        let stats = match_stats(&px, None).expect("the strips are opaque");
+        let stats = lab_stats(&px, None).expect("the strips are opaque");
         match_color_to_source(&mut px, &stats, &source, &MatchColor::default());
         let got: Vec<[u8; 3]> = px[17..].iter().map(|&q| levels(q)).collect();
         wrong.extend(off(name, &got, STRIPS[17..].iter().zip(want).map(|(&(input, _), want)| (input, want))));
