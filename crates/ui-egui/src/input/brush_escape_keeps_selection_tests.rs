@@ -1,6 +1,7 @@
-//! #17609: with the Brush tool and no stroke, Escape leaves the selection alone and adds no
-//! History state. It still resets a rotated view and leaves a full screen mode first; other tools
-//! keep the idle Escape deselect (#2674).
+//! With the Brush (#17609), the Content-Aware Move tool (#33338), a marquee (#33060) or the Lasso (#34073) and
+//! nothing in progress, Escape leaves the selection alone and adds no History state. It still resets a rotated
+//! view and leaves Full Screen Mode first; tools not in `keeps_selection` (`shortcuts.rs`) keep the idle
+//! Escape deselect (#2674).
 
 use egui::{Key, vec2};
 use egui_kittest::Harness;
@@ -46,6 +47,12 @@ fn brush_escape_keeps_the_selection_and_adds_no_history_state() {
     assert_eq!(history(&h), steps, "no Deselect state");
     escape(&mut h);
     assert_eq!(selection_bounds(&h), Some(SELECTED), "a second Escape changes nothing either");
+    // #33404: the Blur tool too.
+    h.state_mut().ui.tool = Tool::Blur;
+    h.run_steps(2);
+    escape(&mut h);
+    assert_eq!(selection_bounds(&h), Some(SELECTED), "Blur keeps the selection");
+    assert_eq!(history(&h), steps, "Blur adds no Deselect state");
     // #33338: the Content-Aware Move tool too.
     h.state_mut().ui.tool = Tool::ContentAwareMove;
     h.run_steps(2);
@@ -53,6 +60,12 @@ fn brush_escape_keeps_the_selection_and_adds_no_history_state() {
     assert_eq!(selection_bounds(&h), Some(SELECTED), "Content-Aware Move keeps the selection");
     assert_eq!(history(&h), steps, "Content-Aware Move adds no Deselect state");
     assert!(!h.state().ui.status_error, "no error: {}", h.state().ui.status);
+    // #33502: the Dodge tool too.
+    h.state_mut().ui.tool = Tool::Dodge;
+    h.run_steps(2);
+    escape(&mut h);
+    assert_eq!(selection_bounds(&h), Some(SELECTED), "Dodge keeps the selection");
+    assert_eq!(history(&h), steps, "Dodge adds no Deselect state");
 }
 
 #[test]
@@ -68,12 +81,12 @@ fn brush_escape_still_resets_a_rotated_view_and_leaves_full_screen() {
     assert_eq!(selection_bounds(&h), Some(SELECTED), "the selection stays");
 }
 
-/// #33060: an idle Escape with a marquee tool changes nothing.
+/// #33060, #34073: an idle Escape with a marquee tool or the Lasso changes nothing.
 #[test]
-fn marquee_escape_keeps_the_selection_and_adds_no_history_state() {
+fn marquee_and_lasso_escape_keeps_the_selection_and_adds_no_history_state() {
     let mut h = harness(Tool::RectMarquee);
     let steps = history(&h);
-    for tool in [Tool::RectMarquee, Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+    for tool in [Tool::RectMarquee, Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee, Tool::Lasso] {
         h.state_mut().ui.tool = tool;
         h.run_steps(2);
         escape(&mut h);
@@ -84,7 +97,10 @@ fn marquee_escape_keeps_the_selection_and_adds_no_history_state() {
 
 #[test]
 fn other_tools_still_deselect_on_escape() {
-    let mut h = harness(Tool::Lasso);
-    escape(&mut h);
-    assert_eq!(selection_bounds(&h), None, "Escape deselects as before");
+    // The Polygonal and the Magnetic Lasso are not on the list: only the Lasso was measured (#34073).
+    for tool in [Tool::Eyedropper, Tool::PolygonLasso, Tool::MagneticLasso] {
+        let mut h = harness(tool);
+        escape(&mut h);
+        assert_eq!(selection_bounds(&h), None, "{tool:?}: Escape deselects as before");
+    }
 }

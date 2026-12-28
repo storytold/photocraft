@@ -4,11 +4,11 @@
 
 use craft::behavior::EditEvent;
 use photocraft_color::Color;
-use photocraft_doc::TextLayer;
 use photocraft_doc::text::{AntiAlias, ParagraphRun, TextRun};
+use photocraft_doc::{Document, TextLayer};
 use photocraft_engine::DocState;
 
-use super::defaults::{active_anti_alias, target};
+use super::defaults::target;
 use super::{LayerId, PhotocraftApp, text_layer};
 use crate::state::{Tool, ToolOptions};
 
@@ -76,8 +76,9 @@ impl Settings {
     }
 }
 
-fn selected_type(st: &DocState) -> impl Iterator<Item = &TextLayer> {
-    st.selected_layers().iter().filter_map(|id| text_layer(&st.doc, *id))
+/// The selected type layers, read from `doc`: the document of `st` or a preview of it.
+fn selected_type<'a>(st: &'a DocState, doc: &'a Document) -> impl Iterator<Item = &'a TextLayer> {
+    st.selected_layers().iter().filter_map(move |id| text_layer(doc, *id))
 }
 
 /// Does choosing a preset of `tool` (`None`: a preset that names no tool) with these stored options set type options?
@@ -97,7 +98,7 @@ pub(crate) fn remember(app: &mut PhotocraftApp) {
         document: st.source(),
         layer_changes: app.session.active_layer_changes(),
         selected: st.selected_layers().to_vec(),
-        formatting: selected_type(st).map(Formatting::of).collect(),
+        formatting: selected_type(st, &st.doc).map(Formatting::of).collect(),
         settings: Settings::of(&app.ui.tool_options),
         new_text: None,
     });
@@ -105,12 +106,21 @@ pub(crate) fn remember(app: &mut PhotocraftApp) {
 
 /// The type controls and new text follow the chosen preset instead of the selected type layers.
 pub(crate) fn in_force(app: &PhotocraftApp) -> bool {
+    in_force_in(app, None)
+}
+
+/// [`in_force`] as it would be with `preview`, a preview of the target's document, committed: a pending style that
+/// changes the selected type ends the preset in the preview, as its OK does in the document (#28051).
+pub(super) fn in_force_in(app: &PhotocraftApp, preview: Option<&Document>) -> bool {
     let Some(p) = app.ui.chosen_type_preset.as_ref() else { return false };
     if app.ui.text_edit.is_some() || p.layer_changes != app.session.active_layer_changes() || p.settings != Settings::of(&app.ui.tool_options) {
         return false;
     }
     app.session.active_tracked().is_some_and(|st| {
-        st.source() == p.document && st.selected_layers() == p.selected.as_slice() && selected_type(st).map(Formatting::of).eq(p.formatting.iter().cloned())
+        let doc = preview.filter(|doc| doc.id == st.doc.id).unwrap_or(&st.doc);
+        st.source() == p.document
+            && st.selected_layers() == p.selected.as_slice()
+            && selected_type(st, doc).map(Formatting::of).eq(p.formatting.iter().cloned())
     })
 }
 
@@ -121,16 +131,17 @@ pub(super) fn new_text_started(app: &mut PhotocraftApp, session: &str) {
     }
 }
 
-/// The type session `session` ended without a type layer of its own (cancelled, empty, or a Type Mask): the layer
-/// selected before it is again, which is no choice of the user's.
-pub(super) fn new_text_gone(app: &mut PhotocraftApp, session: &str) {
+/// The type session `session` ended without a type layer of its own (cancelled, empty, a Type Mask, or a commit that
+/// became a selection or an ink print): the layer selected before it is again, which is no choice of the user's. `gone`:
+/// the new layer is no more; a layer that stayed (a step of its own kept it) leaves the tool's method to what it shows.
+pub(super) fn new_text_gone(app: &mut PhotocraftApp, session: &str, gone: bool) {
+    if gone {
+        super::defaults::keep_anti_alias(app);
+    }
     let changes = app.session.active_layer_changes();
-    let followed = active_anti_alias(app);
     if let Some(p) = app.ui.chosen_type_preset.as_mut().filter(|p| p.new_text.as_deref() == Some(session)) {
         p.layer_changes = changes;
         p.new_text = None;
-        // Nor does the layer's anti-aliasing replace the preset's on this return (#28616).
-        app.ui.type_aa_followed = followed;
     }
 }
 

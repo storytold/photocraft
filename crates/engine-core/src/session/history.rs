@@ -40,9 +40,10 @@ impl Session {
         self.note_layer_change(before);
         self.sync_mask_overlays_after(taken);
         // A kept channel view brought back by the step can target or leave the layer mask: the tools' mask flag follows.
-        // A step into Quick Mask leaves it, as entering does: the app reads it to give up its own mask target there.
-        let quick_mask = self.active().is_some_and(|st| st.doc.quick_mask.is_some());
-        if taken && !quick_mask && self.active().map(|st| st.channel_view.target) != channel_before {
+        // A step that targets the Quick Mask leaves it, as entering does: the app reads it to give up its own mask target.
+        let target = self.active().map(|st| st.channel_view.target);
+        let quick_mask = target == Some(channel_cmds::ChannelTarget::Composite) && self.active().is_some_and(|st| st.doc.quick_mask.is_some());
+        if taken && !quick_mask && target != channel_before {
             self.sync_tools_mask_target();
         }
         taken
@@ -153,7 +154,7 @@ impl Session {
             // edit: keep a clean document clean (the revision still moves for the panels).
             Some((_, layers)) if cleared => {
                 restore_target(st, layers);
-                st.bump_view_revision(!st.is_dirty());
+                st.bump_view_revision(st.at_saved_revision());
                 true
             }
             Some((mut d, layers)) => {
@@ -282,7 +283,7 @@ impl Session {
         st.trim_history();
         st.coalesce = None;
         crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
-        st.bump_view_revision(!st.is_dirty());
+        st.bump_view_revision(st.at_saved_revision());
         Ok(())
     }
 
