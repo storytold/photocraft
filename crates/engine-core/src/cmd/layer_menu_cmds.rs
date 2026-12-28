@@ -45,6 +45,32 @@ fn has_raster(s: &Session) -> Enabled {
     }
 }
 
+/// Layer › Matting: a pixel layer that is visible, with no selection active, its pixels (not its mask) targeted, in an
+/// 8 or 16 bit document (#30537). A layer hidden only through its group, a single targeted colour channel, an alpha or
+/// vector mask target and Quick Mask were not measured and keep today's state.
+fn can_matte(s: &Session) -> Enabled {
+    let layer = has_raster_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.selection.is_some() {
+        return Err("a selection is active: deselect first".into());
+    }
+    if !layer.visible {
+        return Err("the layer is hidden".into());
+    }
+    if s.tools.mask_targeted || d.channel_view.target == crate::channel_cmds::ChannelTarget::LayerMask {
+        return Err("the layer mask is targeted, not the layer's pixels".into());
+    }
+    if d.doc.depth == photocraft_color::SampleType::F32 {
+        return Err("not available in a 32 bit/channel document".into());
+    }
+    Ok(())
+}
+
+fn has_raster_layer(s: &Session) -> std::result::Result<&Layer, String> {
+    has_raster(s)?;
+    active_layer(s)
+}
+
 fn can_mask_from_transparency(s: &Session) -> Enabled {
     has_raster(s)?;
     let d = s.active().ok_or("no document open")?;
@@ -1458,15 +1484,15 @@ pub fn specs() -> Vec<CommandSpec> {
             hide_selection
         ),
         spec!("layer.maskAllObjects", "Mask All Objects", ["Layer"], r##"{"layer":id?}"##, has_layer, mask_all_objects),
-        spec!("layer.matting.defringe", "Defringe…", ["Layer", "Matting"], r##"{"width":1..200=1}"##, has_raster, matting_defringe),
-        spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", has_raster, |s, _| remove_matte(s, false)),
-        spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", has_raster, |s, _| remove_matte(s, true)),
+        spec!("layer.matting.defringe", "Defringe…", ["Layer", "Matting"], r##"{"width":1..200=1}"##, can_matte, matting_defringe),
+        spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", can_matte, |s, _| remove_matte(s, false)),
+        spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", can_matte, |s, _| remove_matte(s, true)),
         spec!(
             "layer.matting.colorDecontaminate",
             "Color Decontaminate…",
             ["Layer", "Matting"],
             r##"{"amount":0..100=100,"radius":1..100=4}"##,
-            has_raster,
+            can_matte,
             color_decontaminate
         ),
         stack_spec!("entropy", "Entropy", Some(StackMode::Entropy)),
@@ -1569,6 +1595,9 @@ mod color_decontaminate_mask_tests;
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_history_tests.rs"]
 mod layer_mask_from_transparency_history_tests;
+#[cfg(test)]
+#[path = "matting_enabled_tests.rs"]
+mod matting_enabled_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]
