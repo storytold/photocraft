@@ -11,8 +11,10 @@ use photocraft_color::convert::{D50, SRGB_TO_XYZ_D50, XYZ_D50_TO_SRGB, lab_to_sr
 use serde::{Deserialize, Serialize};
 
 use crate::fxutil::gauss_blur_n;
-use crate::other2::{hsl_to_rgb, rgb_to_hsl};
 use crate::photo_util::{par_map, par_rows};
+
+pub mod hue_saturation;
+use hue_saturation::{hue_saturation, lighten, rgb_to_hsl};
 
 fn luma(c: [f32; 3]) -> f32 {
     0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
@@ -113,21 +115,24 @@ pub fn replace_color_result(color: [f32; 3], hue: f32, saturation: f32, lightnes
 /// saturation inverts `replace_color_masked`, and lightness is the plain HSL lightness difference
 /// (`(tl - fl) * 100`), clamped to the slider range (#26051).
 pub fn replace_color_shift(from: [f32; 3], to: [f32; 3]) -> (f32, f32, f32) {
-    let [fh, fs, fl] = rgb_to_hsl(from);
-    let [th, ts, tl] = rgb_to_hsl(to);
+    let (fh, _, fl) = rgb_to_hsl(from);
+    let (th, ts, tl) = rgb_to_hsl(to);
     // Hue turns the short way round; a grey target keeps the hue where it is.
     let hue = if ts <= 0.0 { 0.0 } else { ((th - fh + 0.5).rem_euclid(1.0) - 0.5) * 360.0 };
-    // Saturation inverts the shift in `replace_color_masked`: up moves toward 1, down toward 0.
-    let saturation = if ts >= fs {
-        if fs >= 1.0 { 0.0 } else { (ts - fs) / (1.0 - fs) * 100.0 }
-    } else if fs <= 0.0 {
-        0.0
-    } else {
-        (ts / fs - 1.0) * 100.0
-    };
     // Lightness is the plain HSL lightness difference, not the inverse of `replace_color_masked` (#26051).
-    let lightness = (tl - fl) * 100.0;
-    (hue.clamp(-180.0, 180.0), saturation.clamp(-100.0, 100.0), lightness.clamp(-100.0, 100.0))
+    let lightness = tl - fl;
+    // Saturation inverts the shift relative to the lightened sample, as `replace_color_masked`
+    // applies lightness to the channels first: raising divides by 1 - s, lowering multiplies by
+    // 1 + s. A gray stays gray.
+    let (_, fs, _) = rgb_to_hsl(from.map(|v| lighten(v, lightness.clamp(-1.0, 1.0))));
+    let saturation = if fs <= 0.0 {
+        0.0
+    } else if ts > fs {
+        1.0 - fs / ts
+    } else {
+        ts / fs - 1.0
+    };
+    (hue.clamp(-180.0, 180.0), saturation.clamp(-1.0, 1.0) * 100.0, lightness.clamp(-1.0, 1.0) * 100.0)
 }
 
 /// Replace Color's hue, saturation and lightness shift, applied to each pixel as far as `mask`
@@ -138,10 +143,10 @@ pub fn replace_color_masked(px: &mut [[f32; 4]], mask: &[f32], hue: f32, saturat
             continue;
         }
         let c = [q[0], q[1], q[2]];
-        let [hh, ss, ll] = rgb_to_hsl(c);
-        let s = if saturation >= 0.0 { ss + (1.0 - ss) * saturation / 100.0 } else { ss * (1.0 + saturation / 100.0) };
-        let l = if lightness >= 0.0 { ll + (1.0 - ll) * lightness / 100.0 } else { ll * (1.0 + lightness / 100.0) };
-        let o = hsl_to_rgb([(hh + hue / 360.0).rem_euclid(1.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0)]);
+        // The result is clamped to 0..1 below, so the transform gets a colour in 0..1: HSL
+        // saturation of a pixel outside it can be infinite (divisor 0), which Saturation -100
+        // turns into NaN.
+        let o = hue_saturation(c.map(|v| v.clamp(0.0, 1.0)), hue, saturation / 100.0, lightness / 100.0, false);
         for i in 0..3 {
             q[i] = (c[i] + (o[i] - c[i]) * k).clamp(0.0, 1.0);
         }
@@ -705,19 +710,53 @@ mod hdr_toning_highlight_tests;
 mod tests {
     use super::*;
 
+    #[test]
+    fn replace_color_preserves_neutrals_and_blends_the_adjusted_pixel_by_coverage() {
+        let gray = [0.5; 3];
+        assert_eq!(replace_color_result(gray, 0.0, 50.0, 0.0), gray);
+        let pink = [1.0, 0.8, 0.8];
+        let darkened = replace_color_result(pink, 0.0, 0.0, -50.0);
+        for (out, input) in darkened.into_iter().zip(pink) {
+            assert!((out - input * 0.5).abs() < 1e-6);
+        }
+
+        let input = [60.0, 20.0, 20.0].map(|v| v / 255.0);
+        let result = replace_color_result(input, 90.0, 50.0, 30.0);
+        let mut pixels = [[input[0], input[1], input[2], 0.6]];
+        replace_color_masked(&mut pixels, &[0.25], 90.0, 50.0, 30.0);
+        for (i, expected) in [104.0, 132.0, 76.0].into_iter().enumerate() {
+            assert!((result[i] * 255.0 - expected).abs() <= 1.0);
+            assert!((pixels[0][i] - (input[i] * 0.75 + result[i] * 0.25)).abs() < 1e-6);
+        }
+        assert_eq!(pixels[0][3], 0.6);
+    }
+
+    #[test]
+    fn replace_color_never_writes_non_finite_pixels_for_out_of_range_input() {
+        for c in [[1.5, 0.5, 0.5], [2.0, 0.0, 0.0], [0.5, 0.0, -0.5], [-0.5, 0.0, 0.5]] {
+            for k in [0.5, 1.0] {
+                let mut px = [[c[0], c[1], c[2], 1.0]];
+                replace_color_masked(&mut px, &[k], 0.0, -100.0, 0.0);
+                for v in &px[0][..3] {
+                    assert!(v.is_finite() && (0.0..=1.0).contains(v), "{c:?} gave {:?}", px[0]);
+                }
+            }
+        }
+    }
+
     /// #6278, #26051: the Result swatch is the sampled colour after the shift; a picked Result
     /// round-trips hue and saturation and sets lightness to the plain HSL lightness difference.
     #[test]
     fn replace_color_result_and_shift_round_trip() {
         let from = [0.8, 0.2, 0.2];
-        let [_, _, fl] = rgb_to_hsl(from);
+        let (_, _, fl) = rgb_to_hsl(from);
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3);
         assert!(near(replace_color_result(from, 0.0, 0.0, 0.0), from), "no shift, no change");
         for to in [[0.2, 0.3, 0.9], [0.9, 0.85, 0.1], [0.4, 0.1, 0.1], [0.95, 0.6, 0.6], [0.1, 0.6, 0.3]] {
             let (h, s, l) = replace_color_shift(from, to);
             assert!((-180.0..=180.0).contains(&h) && (-100.0..=100.0).contains(&s) && (-100.0..=100.0).contains(&l));
-            let [th, ts, tl] = rgb_to_hsl(to);
-            let [rh, rs, _] = rgb_to_hsl(replace_color_result(from, h, s, l));
+            let (th, ts, tl) = rgb_to_hsl(to);
+            let (rh, rs, _) = rgb_to_hsl(replace_color_result(from, h, s, l));
             assert!(((rh - th + 0.5).rem_euclid(1.0) - 0.5).abs() < 2e-3 && (rs - ts).abs() < 2e-3, "{to:?}: ({h}, {s}, {l}) gives H={rh}, S={rs}");
             assert!((l - (tl - fl) * 100.0).abs() < 1e-3, "{to:?}: lightness {l} != {}", (tl - fl) * 100.0);
         }

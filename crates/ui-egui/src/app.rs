@@ -61,6 +61,7 @@ impl PhotocraftApp {
             raster_logs: HashMap::new(),
             navigator_textures: HashMap::new(),
             display_memo: HashMap::new(),
+            active_only_memo: HashMap::new(),
             navigator_gpu: HashMap::new(),
             navigator_plain: std::collections::HashSet::new(),
             streams: HashMap::new(),
@@ -170,6 +171,7 @@ impl PhotocraftApp {
             vanishing: None,
             opened_on_satin: false,
             vanishing_committing: Vec::new(),
+            vanishing_settings: Default::default(),
             layer_style_target: None,
             layer_style_loaded: Vec::new(),
             layer_style_opened_name: String::new(),
@@ -224,9 +226,12 @@ impl PhotocraftApp {
             alt_hover_sample: None,
             info_cmyk_sample: None,
             os_clip_sig: None,
+            os_clip_ours: None,
+            os_clip_purged: None,
             os_clip_svg: None,
             clip_unmirrored: true,
             os_clip_export: None,
+            os_clip_export_source: None,
             os_clip_export_again: false,
             clip_external: false,
             clip_read_for_paste: false,
@@ -317,7 +322,11 @@ impl PhotocraftApp {
             live_tokens: theme::live::LiveTokens::from_env(),
         };
         #[cfg(all(test, not(target_arch = "wasm32")))]
-        photocraft_raster::spill::use_test_volume_space();
+        {
+            photocraft_raster::spill::use_test_volume_space();
+            // A slow runner must not pause spilling and put the disk warning into `ui.status`.
+            photocraft_raster::spill::use_test_setup_wait(true);
+        }
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
         prefs_ui::load(&mut app);
         paint_mouse::initialize_new_brush(&mut app);

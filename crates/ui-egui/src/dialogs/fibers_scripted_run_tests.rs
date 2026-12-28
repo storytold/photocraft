@@ -77,6 +77,14 @@ fn a_seed_passed_as_a_whole_number_float_is_remembered() {
 }
 
 #[test]
+fn a_seed_beyond_the_i64_range_is_not_remembered() {
+    let mut app = app();
+    ok(&mut app, &confirmed());
+    app.run(COMMAND, json!({"variance": 20, "strength": 7, "seed": 1e19})).unwrap();
+    assert_opens_with(&mut app, &json!({"variance": 20, "strength": 7, "seed": 607567}), "after a script with the seed 1e19");
+}
+
+#[test]
 fn a_run_in_the_background_counts_when_it_has_finished() {
     let mut app = app();
     ok(&mut app, &confirmed());

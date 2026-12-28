@@ -91,6 +91,11 @@ pub struct DocState {
     /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
     /// turned on and those made since (#27799), which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
+    /// View › Show Active Layer Only (#9705): the canvas draws only the active layer, the groups
+    /// that hold it and its clipping base ([`crate::select_extra_cmds::active_layer_only`]). View
+    /// state: no layer's visibility changes, no history, not saved, and the Layers panel lists
+    /// every layer.
+    pub active_layer_only: bool,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
     /// The layers that left [`Self::isolated_layers`] because the document no longer held them: an undo or redo that
@@ -109,6 +114,9 @@ pub struct DocState {
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
     pub show_only: Option<ShowOnly>,
+    /// The Layer Comps panel's trash button left no comp selected; applying or selecting one ends it (#30484).
+    /// View state, not history.
+    pub no_comp_selected: bool,
     /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
     /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
     /// state before it and the one it left, and the layer id it renamed. View state, not history.
@@ -294,6 +302,19 @@ impl DocState {
         dropped
     }
 
+    /// After a step that [`History::record`] recorded in non-linear history with later states in front of it, adds the
+    /// state [`History::stand_in_for_current`] describes for the current document. The state keeps the symmetry in
+    /// force, as every state does, and the history is trimmed to its limits. Returns whether it added the state.
+    pub fn add_stand_in_state(&mut self) -> bool {
+        if !self.history.stand_in_for_current(self.doc.clone()) {
+            return false;
+        }
+        let stand_in = self.history.past_len().checked_sub(1).and_then(|i| self.history.row_id(i));
+        symmetry_cmds::state_made(self, stand_in, self.symmetry.clone());
+        self.trim_history();
+        true
+    }
+
     /// Pixel bytes of the document, the tiles only its history holds and the tiles only its
     /// History panel snapshots, open type edit's steps and the kept opened document hold; embedded smart object contents
     /// count too.
@@ -357,12 +378,14 @@ impl DocState {
             state_symmetry: Vec::new(),
             edit_from: None,
             isolated_layers: Vec::new(),
+            active_layer_only: false,
             isolated_removed: Vec::new(),
             symmetry,
             last_symmetry: None,
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
+            no_comp_selected: false,
             undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
@@ -627,7 +650,8 @@ pub struct ToolState {
     /// preset's name and which of the presets of that name it is, as `current_preset_occurrence`.
     pub tool_presets: Vec<(String, String, usize)>,
     /// The presets of the shell's recently used brushes: library edits keep the ones that share a name on their own
-    /// preset, as `tool_presets`, and the shell takes the result over.
+    /// preset, as `tool_presets`, and the shell takes the result over. A rename adds the preset when it is not here, and
+    /// so does a deletion that leaves no preset of its name, so a view's selection of it ends.
     pub followed_presets: Vec<FollowedPreset>,
     /// The pattern of the preset picked last, when it was saved with Include Pattern: the shell takes it after the
     /// command and gives it to the Pattern Stamp if that is the active tool (#28230). A later pick of a preset without
@@ -812,12 +836,32 @@ impl ToolState {
         }
     }
 
+    /// The only preset called `old` is now called `new`: the shell learns the new name whether it followed the preset
+    /// or not, because a view may have it selected. [`preserve_selection`](crate::brush_preset_cmds::preserve_selection)
+    /// follows the presets that share a name.
+    pub(crate) fn follow_rename(&mut self, old: &str, new: &str) {
+        let mut known = false;
+        for followed in &mut self.followed_presets {
+            if let Some((name, _)) = followed.now.as_mut().filter(|(name, _)| name.eq_ignore_ascii_case(old)) {
+                *name = new.to_owned();
+                known = true;
+            }
+            known |= followed.noted.0 == old;
+        }
+        if !known {
+            self.followed_presets.push(FollowedPreset { noted: (old.to_owned(), 0), now: Some((new.to_owned(), 0)) });
+        }
+    }
+
     /// After presets were deleted: a brush picked from one no longer comes from a preset, so a
     /// later preset of the same name is not taken for it.
     pub fn forget_missing_presets(&mut self) {
         let presets = &self.presets;
         let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
         self.tool_presets.retain(|(_, n, _)| exists(n));
+        for followed in self.followed_presets.iter_mut().filter(|f| f.now.as_ref().is_some_and(|(n, _)| !exists(n))) {
+            followed.now = None;
+        }
         if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
             self.current_preset = None;
             // The remembered brush names the preset it was picked from: the name went away.
