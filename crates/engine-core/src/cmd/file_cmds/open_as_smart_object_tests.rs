@@ -406,3 +406,41 @@ fn a_psd_over_the_soft_memory_limit_waits_for_approval_and_then_opens_as_a_smart
         });
     });
 }
+
+/// A page given in inches opens at 72 pixels to the inch, while the smart object's source box is
+/// one pixel to each unit: the object still fills its document when it is rendered again from its
+/// source, as a transform or an update renders it.
+#[test]
+fn an_svg_page_in_inches_still_fills_its_document_when_rendered_again() {
+    let dir = tmp("svg-inches");
+    let path = join(&dir, "page.svg");
+    std::fs::write(
+        &path,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="2in" height="1.2in" viewBox="0 0 200 120"><rect width="200" height="120" fill="#c00"/></svg>"##,
+    )
+    .unwrap();
+    let mut s = crate::session();
+    let r = s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    let d = active(&s);
+    let canvas = Rect::new(0, 0, d.size.width as i32, d.size.height as i32);
+    assert!(d.size.width < 192, "the page opens at the size File › Open gives it: {r}");
+    let layer = photocraft_doc::LayerId(r["layer"].as_u64().unwrap());
+    let b = crate::smart_cmds::object_bounds(d, layer).expect("the smart object renders from its source");
+    let off = |a: i32, b: i32| (a - b).abs();
+    assert!(
+        off(b.x0, canvas.x0) <= 1 && off(b.y0, canvas.y0) <= 1 && off(b.x1, canvas.x1) <= 1 && off(b.y1, canvas.y1) <= 1,
+        "rendered again it covers the canvas {canvas:?}, not {b:?}"
+    );
+}
+
+/// An SVG whose page is in pixels has a source box the size of its document: the placement stays the identity.
+#[test]
+fn an_svg_page_in_pixels_keeps_the_identity_placement() {
+    let dir = tmp("svg-px");
+    let path = join(&dir, "px.svg");
+    std::fs::write(&path, r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="#0c0"/></svg>"##).unwrap();
+    let mut s = crate::session();
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    let LayerContent::Smart(so) = &active(&s).layers[0].content else { panic!("not a smart object") };
+    assert_eq!(so.transform.m, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+}
