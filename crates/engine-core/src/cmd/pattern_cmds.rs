@@ -345,8 +345,9 @@ const BAND_PIXELS: u32 = 1 << 20;
 pub const EMPTY_AREA_ERROR: &str = "Could not complete the Define Pattern command because the selected area is empty.";
 
 /// The visible composite over `r` as a surface in the document's pixel format (with alpha),
-/// whether every pixel is opaque, any is visible, and all stored pixels are equal.
-fn composite_surface(doc: &Document, r: Rect) -> (Surface, bool, bool, bool) {
+/// whether every pixel is opaque, any is visible, all stored pixels are equal, and the first stored
+/// pixel as the scan read it (empty for an empty area).
+fn composite_surface(doc: &Document, r: Rect) -> (Surface, bool, bool, bool, Vec<f32>) {
     composite_surface_visibility_in_bands(doc, r, (BAND_PIXELS / r.width().max(1)).max(1))
 }
 
@@ -355,7 +356,7 @@ fn composite_surface(doc: &Document, r: Rect) -> (Surface, bool, bool, bool) {
 /// 1 GB per full `f32` copy) from holding several full-size copies at once. Opacity is judged on
 /// the stored samples, as the surface quantizes them: an alpha of 0.999 in an 8-bit document is
 /// stored as 255.
-fn composite_surface_visibility_in_bands(doc: &Document, r: Rect, band_rows: u32) -> (Surface, bool, bool, bool) {
+fn composite_surface_visibility_in_bands(doc: &Document, r: Rect, band_rows: u32) -> (Surface, bool, bool, bool, Vec<f32>) {
     let df = doc.pixel_format();
     let fmt = PixelFormat::new(df.mode, df.sample, true);
     let n = fmt.channels();
@@ -395,7 +396,7 @@ fn composite_surface_visibility_in_bands(doc: &Document, r: Rect, band_rows: u32
         }
         top += rows;
     }
-    (s, opaque, visible, uniform)
+    (s, opaque, visible, uniform, first)
 }
 
 /// The name Define Pattern gives a pattern without one: the active document's name without its
@@ -469,7 +470,7 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
     let doc = &st.doc;
     let r = capture_bounds(doc, p, max_px)?;
     let generation = photocraft_raster::spill::read_error_generation();
-    let (mut surf, opaque, visible, uniform) = composite_surface(doc, r);
+    let (mut surf, opaque, visible, uniform, first) = composite_surface(doc, r);
     // A tile that failed to reload reads as zeros: refuse to publish those as the pattern's pixels.
     photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
     if !visible {
@@ -477,7 +478,7 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
     }
     let (width, height) = if uniform {
         let mut single = Surface::new(surf.format());
-        single.write_pixel(0, 0, &surf.pixel(0, 0));
+        single.write_pixel(0, 0, &first);
         surf = single;
         (1, 1)
     } else {
@@ -994,9 +995,9 @@ mod tests {
                 let doc = &s.active().unwrap().doc;
                 let area = Rect::new(2, 1, 38, 29);
                 let all = Rect::new(0, 0, 36, 28);
-                let (whole, whole_opaque, _, whole_uniform) = composite_surface_visibility_in_bands(doc, area, 28);
+                let (whole, whole_opaque, _, whole_uniform, _) = composite_surface_visibility_in_bands(doc, area, 28);
                 for band_rows in [1, 5, 27] {
-                    let (banded, opaque, _, uniform) = composite_surface_visibility_in_bands(doc, area, band_rows);
+                    let (banded, opaque, _, uniform, _) = composite_surface_visibility_in_bands(doc, area, band_rows);
                     assert_eq!(uniform, whole_uniform);
                     assert_eq!(opaque, whole_opaque, "depth {depth}, transparent {transparent}, bands of {band_rows}");
                     assert_eq!(banded.read_region(all), whole.read_region(all), "depth {depth}, transparent {transparent}, bands of {band_rows}");
@@ -1015,7 +1016,7 @@ mod tests {
             s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "background": "transparent"})).unwrap();
             crate::tests::fill_active(&mut s, None, "#336699");
             s.execute("layer.setProps", json!({"opacity": 0.999})).unwrap();
-            let (_, all_opaque, _, _) = composite_surface_visibility_in_bands(&s.active().unwrap().doc, Rect::new(0, 0, 8, 8), 3);
+            let (_, all_opaque, _, _, _) = composite_surface_visibility_in_bands(&s.active().unwrap().doc, Rect::new(0, 0, 8, 8), 3);
             assert_eq!(all_opaque, opaque, "depth {depth}");
         }
     }
