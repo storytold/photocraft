@@ -21,7 +21,7 @@ mod tests;
 pub(crate) use mezzotint::mezzotint;
 
 use crate::Ctx;
-use crate::fxutil::{MAXC, cell_point, luma, native, ncol, rgba, set_rgba, subtractive, via_rgb, xy};
+use crate::fxutil::{MAXC, cell_point, luma, native, ncol, subtractive, xy};
 use crate::image::Image;
 use crate::noise::hash01;
 
