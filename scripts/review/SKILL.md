@@ -37,7 +37,8 @@ python3 -I scripts/review/rp.py run <out> 14381                 # a pull request
 ```
 
 New files count too when they are in `crates`, `apps`, `docs` or `xtask`; it lists the others, and `git add` includes them.
-Stopped in between, or "model call failed": the same `python3 -I scripts/review/rp.py run <out> ...` command goes on where it was.
+Stopped in between, or "model call failed": `python3 -I scripts/review/rp.py run <out>` (with no target, and the same `--effort` and `--model`) goes on from the saved
+dossier and the stored model answers. The full command takes a new snapshot of your working tree and a new pack, so its model calls are paid again; use it only when preparation did not finish.
 
 1. Read `<out>/result.md`. "Not reviewed" at its top names code that did not fit, and long functions of which only the lines around each change were shown: read that yourself.
 2. Go through "Answer each of these" one by one, with the code open.

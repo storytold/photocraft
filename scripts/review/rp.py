@@ -185,7 +185,9 @@ class Libs:
     $RP_CRAFT_LIBS names, else from one beside this repository, else from cargo's own clone; without any, the review goes on without it."""
 
     def __init__(self, src):
-        self.old, self.new = (self.rev(src.text("Cargo.toml", r)) for r in (src.meta["merge_base"], None))
+        # `old`: the pin of the base, or in the review of fixes the pin of the tree the last round reviewed
+        after = src.meta.get("after")
+        self.old, self.new = (self.rev(src.text("Cargo.toml", r)) for r in (after["tree"] if after else src.meta["merge_base"], None))
         self.repo, self.ok = None, False
         for self.repo in self.places():
             self.ok = self.has(self.new)
@@ -239,7 +241,7 @@ class Libs:
         if not self.ok or not self.old or self.old == self.new:
             return []
         # from the old pin itself: against the merge base a rollback to an ancestor would show nothing
-        d = self.git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U12", self.old, self.new, "--", "*.rs") if self.old_ok else None
+        d = self.git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U12", self.old, self.new, "--", "*.rs") if self.old_ok else None
         if d is None:
             return [f"\n## The craft-libs diff of the moved pin is not available\n{self.old} to {self.new} could not be read in this clone"]
         parts = re.split(r"(?m)^(?=diff --git )", d)[1:]
@@ -672,7 +674,7 @@ class Budget:
             self.cut.append(f"{title}: {len(out)} of {len(blocks)} blocks left out (size): " + ", ".join(x[:90] for x in out[:12]))
             if key in ("changed", "tests", "gone"):
                 self.unread += out
-            if key == "docs":
+            if key in ("docs", "libs"):
                 self.partly += out
         if text:
             self.parts.append(f"\n# {title}\n" + "\n".join(text))
@@ -756,7 +758,7 @@ def pack(ch, rules, only=None):
                 b.partly.append(f"{p} (after its first 5,000 characters)")
     b.add("docs", "Other changed files", docs)
 
-    b.add("libs", "craft-libs: what the moved pin brings in (part of this change)", [] if m.get("after") else s.libs().diff())
+    b.add("libs", "craft-libs: what the moved pin brings in (part of this change)", s.libs().diff())
 
     # definitions of what the added lines call or name
     want = collections.Counter()
@@ -1035,6 +1037,7 @@ def ask(out, prompt, key, effort, model):
     if os.path.isfile(kept):
         with open(kept, encoding="utf-8") as f:
             return tuple(json.load(f))
+    spent = {"cost": 0, "write": 0, "read": 0, "out": 0, "ms": 0}  # of every reply, also those that are thrown away
     for wait in (10, 40, 0):  # a busy or limited model answers a moment later
         d, why, rows = None, "", None
         try:
@@ -1048,6 +1051,11 @@ def ask(out, prompt, key, effort, model):
             why = str(d.get("result"))[:400]
         except (ValueError, subprocess.TimeoutExpired) as e:
             why = why or str(e)[:400]
+        if d:
+            u = d.get("usage") or {}
+            for name, v in (("cost", d.get("total_cost_usd")), ("write", u.get("cache_creation_input_tokens")), ("read", u.get("cache_read_input_tokens")),
+                            ("out", u.get("output_tokens")), ("ms", d.get("duration_ms"))):
+                spent[name] += v or 0
         if d and not d.get("is_error"):
             rows = reply_list(d, key)
             if rows is not None:
@@ -1056,10 +1064,7 @@ def ask(out, prompt, key, effort, model):
         if not wait:
             raise SystemExit(f"model call failed three times: {why}")
         time.sleep(wait)
-    u = d.get("usage", {})
-    got = (rows, {"cost": d.get("total_cost_usd", 0), "write": u.get("cache_creation_input_tokens", 0),
-                              "read": u.get("cache_read_input_tokens", 0), "out": u.get("output_tokens", 0),
-                              "sec": round(d.get("duration_ms", 0) / 1000)})
+    got = (rows, {"cost": spent["cost"], "write": spent["write"], "read": spent["read"], "out": spent["out"], "sec": round(spent["ms"] / 1000)})
     os.makedirs(os.path.dirname(kept), exist_ok=True)
     with open(kept + ".tmp", "w", encoding="utf-8") as f:
         json.dump(got, f, ensure_ascii=False)
@@ -1146,6 +1151,18 @@ def needs_answer(x):
     return x["verdict"] == "confirmed" and x.get("severity") != "trivial" or x["verdict"] == "open" and x.get("severity") == "major"
 
 
+def result_key(res):
+    """A digest of what the findings of a result say: the answers stored in answers.json belong to this and to no other result."""
+    rows = [[x.get("id"), x.get("path"), x.get("line"), x.get("title"), x.get("trigger"), x.get("verdict"), x.get("severity")] for x in res["results"]]
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def unfinished(m, res):
+    """A sentence when result.json is not of the head the dossier names (a run that prepared again and stopped before it wrote its result)."""
+    if res.get("head") and res["head"] != m["head"]:
+        return f"the review did not finish: its result is of {res['head'][:10]}, the dossier of {m['head'][:10]}: run `rp.py run <out>` again"
+
+
 def load_round(out):
     m = rv.load(out)
     with open(os.path.join(out, "result.json"), encoding="utf-8") as f:
@@ -1155,6 +1172,10 @@ def load_round(out):
     if os.path.isfile(p):
         with open(p, encoding="utf-8") as f:
             ans = json.load(f)
+        if ans.pop("_for", None) != result_key(res):  # a run in the same folder wrote another result: its numbers mean other findings
+            if ans:
+                sys.stderr.write(f"{p} answers another result than {os.path.join(out, 'result.json')}: ignored\n")
+            ans = {}
     return m, res, ans
 
 
@@ -1178,7 +1199,7 @@ def answer(out, text):
         for n in nums:
             ans[str(n)] = [m.group(2).lower(), m.group(3).strip()]
     with open(os.path.join(out, "answers.json"), "w", encoding="utf-8") as f:
-        json.dump(ans, f, indent=1, ensure_ascii=False)
+        json.dump({"_for": result_key(res), **ans}, f, indent=1, ensure_ascii=False)
     for b in bad:
         print(f"NOT TAKEN (want `<id> fixed|wrong|left <how or why>`): {b}")
     left = missing(res, ans)
@@ -1197,6 +1218,8 @@ def ready(out, rev, now=None):
     out, probs = os.path.abspath(out), []
     m, res, ans = load_round(out)
     left = missing(res, ans)
+    if unfinished(m, res):
+        probs.append(unfinished(m, res).replace("<out>", out))
     if left:
         probs.append(f"{len(left)} findings without an answer in {out}: " + "; ".join(f"#{x['id']} {x['title'][:70]}" for x in left[:6]))
     base = rv.run("git", "merge-base", rv.main_ref(), rev, check=False).strip()
@@ -1328,7 +1351,7 @@ def write_result(ch, out, rules, res, found, cost):
     libs = ch.src.libs()
     if not libs.ok:
         md.append("**craft-libs was not found at the pinned commit**, so findings that depend on it are unproven (see `RP_CRAFT_LIBS` in SKILL.md).\n")
-    elif not libs.old_ok and not ch.src.meta.get("after"):
+    elif not libs.old_ok:
         md.append("**The commit craft-libs was pinned to before this change is missing in the clone**, so the diff of the moved pin was not reviewed (see `RP_CRAFT_LIBS` in SKILL.md).\n")
     ask_for = [x for x in res if needs_answer(x)]
     if ask_for:
@@ -1377,6 +1400,8 @@ def main():
     if opt("--after"):
         prev = os.path.abspath(opt("--after"))
         pm, pres, pans = load_round(prev)
+        if unfinished(pm, pres):
+            sys.exit(f"{prev}: " + unfinished(pm, pres).replace("<out>", prev))
         if missing(pres, pans):
             sys.exit("answer the findings of the last round first: " + ", ".join(f"#{x['id']}" for x in missing(pres, pans)) + f" (rp.py answer {prev} -)")
     if a[0] == "run":

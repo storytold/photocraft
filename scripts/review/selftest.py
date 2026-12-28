@@ -77,6 +77,10 @@ check("not ready without answers", any("2 findings without an answer" in p for p
 check("an answer without a reason is not taken", not rp.answer(o1, "1 fixed\n3 wrong no"))
 check("answers are taken", rp.answer(o1, "#1 fixed: the constant is the measured one now\n3 wrong - line 7 always returns 2"))
 check("ready after the answers", rp.ready(o1, "HEAD") == [])
+rv.write(o1, "result.json", json.dumps({"results": [{**res[0], "title": "a different finding"}]}))
+check("answers of another result are not taken", any("without an answer" in p for p in rp.ready(o1, "HEAD")))
+rv.write(o1, "result.json", json.dumps({"results": res}))
+check("they count again with their own result", rp.ready(o1, "HEAD") == [])
 # main moves in a file of ours, is merged, and we add a fix
 git("checkout", "-q", "main")
 put(A, "pub fn one() -> u32 {\n    1\n}\n\npub fn far() -> u32 {\n    2\n}\n" + "".join(f"\npub fn from_main_{i}() -> u32 {{\n    {i}00\n}}\n" for i in range(20)))

@@ -31,7 +31,7 @@ GENERATED = (
 
 
 DIFF = ("git", "-c", "color.ui=false", "-c", "core.quotePath=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
-        "diff", "--no-ext-diff", "--no-textconv", "--no-renames")
+        "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def run(*args, check=True):
