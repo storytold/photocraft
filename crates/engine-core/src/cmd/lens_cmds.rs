@@ -653,6 +653,12 @@ fn run_filter(
     s.active().ok_or(EngineError::NoDocument)?;
     let id = target(s, p)?;
     let colors = crate::color_channels::target(s, p)?.is_some();
+    // What Fade needs to know about this run when it commits, which a job does later (`edit_menu_cmds::after_command`).
+    if matches!(cmd, LENS | WIDE)
+        && let Some(st) = s.active()
+    {
+        s.edit_state.whole_layer_hint = Some((st.doc.id, !colors));
+    }
     let mut stored = stored;
     if let Value::Object(m) = &mut stored {
         m.remove("layer");

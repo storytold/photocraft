@@ -133,6 +133,33 @@ fn fade_after_the_wide_angle_filter_on_a_named_layer_fades_that_layer() {
     check_fade_named_layer(WIDE, json!({"model": "perspective", "scale": 60}));
 }
 
+/// A job that started with a set of colour channels targeted keeps the selection's weight for Fade, though the Channels
+/// view shows the composite again when it commits: Fade gives what it gives after the same step run without a job.
+pub(super) fn check_fade_of_a_job_follows_the_channels_it_started_with(command: &str, params: Value) {
+    let fade = json!({"mode": "multiply", "opacity": 100});
+    let run = |as_job: bool| {
+        let mut s = session(false);
+        select_left_half(&mut s, 0);
+        s.execute("channel.target", json!({"colors": [0, 2]})).unwrap();
+        if as_job {
+            let crate::jobs::Started::Job(id) = s.start(command, params.clone()).unwrap() else { panic!("{command}: expected a background job") };
+            // The Channels panel changes its view directly: that is no command a running job refuses.
+            s.active_mut().unwrap().channel_view.target = crate::channel_cmds::ChannelTarget::Composite;
+            let t = std::time::Instant::now();
+            while !s.poll_jobs().iter().any(|e| e.id == id) {
+                assert!(t.elapsed() < std::time::Duration::from_secs(60), "{command}: the job did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(s.is_enabled("edit.fade"), "{command}: Fade is offered after the job");
+        } else {
+            s.execute(command, params.clone()).unwrap();
+        }
+        s.execute("edit.fade", fade.clone()).unwrap();
+        pixels(&s)
+    };
+    assert!(run(true) == run(false), "{command}: the job's Fade weighs by the selection, as the step did");
+}
+
 /// A layer above the document's Background, both showing the grid, and the id of each.
 fn two_gridded_layers() -> (Session, photocraft_doc::LayerId, photocraft_doc::LayerId) {
     let mut s = session(true);
@@ -149,16 +176,16 @@ fn two_gridded_layers() -> (Session, photocraft_doc::LayerId, photocraft_doc::La
 }
 
 /// One history step (a shared `coalesce` key) that edits another layer, then the Background through
-/// the `{"background": true}` selector, which no longer finds it once it became "Layer 0": Fade
-/// still follows the Background's pixels.
-pub(super) fn check_fade_background_in_a_shared_step(command: &str, params: Value) {
+/// `selector` (`{"background": true}` or its stack index), which no longer finds it once it became
+/// "Layer 0": Fade still follows the Background's pixels.
+pub(super) fn check_fade_background_in_a_shared_step(command: &str, params: Value, selector: Value) {
     let (mut s, background, above) = two_gridded_layers();
     let mut first = params.clone();
     first["layer"] = json!(above.0);
     first["coalesce"] = json!("step");
     s.execute(command, first).unwrap();
     let mut second = params;
-    second["layer"] = json!({"background": true});
+    second["layer"] = selector;
     second["coalesce"] = json!("step");
     s.execute(command, second).unwrap();
     let st = s.active().unwrap();
@@ -174,7 +201,9 @@ pub(super) fn check_fade_background_in_a_shared_step(command: &str, params: Valu
 
 #[test]
 fn fade_after_a_shared_step_that_floated_the_background_fades_it() {
-    check_fade_background_in_a_shared_step(WIDE, json!({"model": "perspective", "scale": 60}));
+    for selector in [json!({"background": true}), json!({"index": 0}), json!("Background")] {
+        check_fade_background_in_a_shared_step(WIDE, json!({"model": "perspective", "scale": 60}), selector);
+    }
 }
 
 /// A smart object named after another layer's edit in the same step takes a smart filter, which
@@ -191,6 +220,11 @@ pub(super) fn check_fade_smart_object_in_a_shared_step(command: &str, params: Va
     second["coalesce"] = json!("step");
     s.execute(command, second).unwrap();
     assert!(!s.is_enabled("edit.fade"), "{command}: Fade is refused after a smart filter");
+}
+
+#[test]
+fn fade_of_a_wide_angle_job_follows_the_channels_it_started_with() {
+    check_fade_of_a_job_follows_the_channels_it_started_with(WIDE, json!({"model": "perspective", "scale": 60}));
 }
 
 #[test]

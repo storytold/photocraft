@@ -49,6 +49,8 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
         keep_after_visibility(s, id, params);
         return;
     }
+    // Taken whatever the outcome below, so a later step never reads another run's.
+    let colors_hint = if matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE) { s.edit_state.whole_layer_hint.take() } else { None };
     let Some(st) = s.active() else { return };
     // With History States = 1 no past row is left (`undo_label` is `None`): the current state's label
     // names the step, and its own record still holds the document before it.
@@ -102,10 +104,14 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
             let layers = st.doc.walk().into_iter().map(|(_, _, l)| l);
             layers.filter(|l| !surf_eq(l.surface(), prev.layer(l.id).and_then(Layer::surface))).map(|l| l.id).collect()
         });
-        // A Background that became "Layer 0" no longer answers to its selector: it is looked up
-        // in the document before the step then.
-        let named = crate::commands::explicit_layer(s, params).ok().flatten().or_else(|| prev.and_then(|prev| named_before(prev, params)));
-        let smart = named.filter(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))));
+        // A Background that became "Layer 0" no longer answers to its selector, and a stack index
+        // counts differently without it: the selector is looked up in the document before the step
+        // too, and the layer the step touched (pixels changed, or a smart object) is the one named.
+        let is_smart = |id: &LayerId| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)));
+        let now = crate::commands::explicit_layer(s, params).ok().flatten();
+        let then = prev.and_then(|prev| named_before(prev, st.active_layer, params));
+        let named = [now, then].into_iter().flatten().find(|id| changed.contains(id) || is_smart(id)).or(now).or(then);
+        let smart = named.filter(is_smart);
         match (smart, &changed[..]) {
             // A smart object takes a smart filter and keeps its pixels: the named one, whatever else changed.
             (Some(id), _) => Some(id),
@@ -134,7 +140,12 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     let target = if mask { FadeTarget::Mask(layer) } else { FadeTarget::Pixels(layer) };
     // Lens Correction and Adaptive Wide Angle change the whole pixel layer, not just the selection;
     // only a targeted set of colour channels still keeps them inside it (`lens_cmds::run_filter`).
-    let ignored_selection = lens && matches!(target, FadeTarget::Pixels(_)) && crate::color_channels::target(s, params).is_ok_and(|colors| colors.is_none());
+    // The run's own view of the targeted channels, not the Channels view as it is now (a job finishes later).
+    let no_colors = match colors_hint {
+        Some((doc, none)) if doc == st.doc.id => none,
+        _ => crate::color_channels::target(s, params).is_ok_and(|colors| colors.is_none()),
+    };
+    let ignored_selection = lens && matches!(target, FadeTarget::Pixels(_)) && no_colors;
     s.edit_state.fade = Some(FadeSource {
         doc: st.doc.id,
         revision: st.revision,
@@ -148,9 +159,10 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     });
 }
 
-/// The layer a `layer` param (a name, `{"name":..}` or `{"background":true}`) names in `doc`, as
-/// [`crate::commands::explicit_layer`] finds it; ids are not looked up here, they outlast the step.
-fn named_before(doc: &Document, params: &Value) -> Option<LayerId> {
+/// The layer a `layer` param (a name, `{"name":..}`, `{"background":true}`, `{"index":n}`, `{"ordinal":..}`
+/// or `{"psdId":n}`) names in `doc`, as [`crate::commands::explicit_layer`] finds it; ids are not looked up
+/// here, they outlast the step. `active` is the layer the ordinals count from.
+fn named_before(doc: &Document, active: Option<LayerId>, params: &Value) -> Option<LayerId> {
     let layers = doc.walk();
     let by_name = |name: &str| {
         let mut top_down = layers.iter().rev().map(|(_, _, l)| l);
@@ -158,6 +170,9 @@ fn named_before(doc: &Document, params: &Value) -> Option<LayerId> {
     };
     match params.get("layer")? {
         Value::String(name) => by_name(name),
+        selector @ Value::Object(o) if o.len() == 1 && ["index", "ordinal", "psdId"].iter().any(|key| o.contains_key(*key)) => {
+            crate::commands::recorded_layer_in(doc, active, selector).ok().flatten()
+        }
         Value::Object(o) if o.len() == 1 => match (o.get("name").and_then(Value::as_str), o.get("background")) {
             (Some(name), _) => by_name(name),
             (None, Some(Value::Bool(true))) => doc.background().map(|l| l.id),

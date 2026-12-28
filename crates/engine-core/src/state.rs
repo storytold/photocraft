@@ -178,6 +178,10 @@ pub struct FindSelection {
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
     pub fade: Option<FadeSource>,
+    /// Whether the Lens Correction or Adaptive Wide Angle run of a document that is being committed was started with no
+    /// set of colour channels targeted, as it was when it started: a background job commits later, and the Channels view
+    /// may have changed meanwhile. Read once by Fade's bookkeeping ([`FadeSource::ignored_selection`]).
+    pub(crate) whole_layer_hint: Option<(DocId, bool)>,
     /// Last Preserve Luminosity edit on a Photo Filter layer, for new layers in this session.
     pub photo_filter_preserve_luminosity: Option<bool>,
     /// Custom shape library (the vector tools read it).
