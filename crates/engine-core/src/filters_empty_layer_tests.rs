@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
-const FILTERS: [&str; 18] = [
+const FILTERS: [&str; 19] = [
     "filter.blur.radialBlur",
     "filter.blur.smartBlur",
     "filter.distort.pinch",
@@ -25,6 +25,7 @@ const FILTERS: [&str; 18] = [
     "filter.pixelate.pointillize",
     "filter.render.differenceClouds",
     "filter.render.lensFlare",
+    "filter.sharpen.smartSharpen",
     "filter.sharpen.unsharpMask",
     "filter.stylize.tiles",
     "filter.stylize.wind",
