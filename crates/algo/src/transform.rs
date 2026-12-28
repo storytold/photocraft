@@ -1032,7 +1032,7 @@ fn warp(
         // The crop sampler can visit the sparse surface directly when a highly reduced tile would
         // need more than 64 MB of dense source samples. Other interpolation paths keep their reads.
         let dense = crop_keys.is_none() && dense_window(foot, n, crop_bilinear);
-        let read_error = std::cell::Cell::new(None);
+        let read_error = std::cell::OnceCell::new();
         let mut px = if dense { src_ref.try_read_region(foot)? } else { Vec::new() };
         for p in px.chunks_exact_mut(n) {
             let al = p[a];
@@ -1044,10 +1044,13 @@ fn warp(
         let cached = std::cell::Cell::new((None, [0.0f32; 8]));
         let at = |x: i32, y: i32, c: usize| -> f64 {
             if !dense {
+                if read_error.get().is_some() {
+                    return 0.0;
+                }
                 if cached.get().0 != Some((x, y)) {
                     let mut sample = [0.0f32; 8];
                     if let Err(error) = src_ref.try_read_pixel(x, y, &mut sample[..n]) {
-                        read_error.set(Some(error));
+                        let _ = read_error.set(error);
                         return 0.0;
                     }
                     let alpha = sample[a];
@@ -1177,7 +1180,7 @@ fn warp(
             }
         }
         photocraft_raster::scratch::give(px);
-        if let Some(error) = read_error.take() {
+        if let Some(error) = read_error.into_inner() {
             return Err(error);
         }
         Ok(any.then_some((*t, outp)))
