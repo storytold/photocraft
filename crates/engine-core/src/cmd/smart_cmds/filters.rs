@@ -437,10 +437,17 @@ pub(super) fn move_filter(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// A filter mask that still is the white one a smart object's first filter brings: enabled, no painted
+/// tiles, white default, full density, no feather.
+fn is_untouched_white_mask(m: &LayerMask) -> bool {
+    m.enabled && m.density == 1.0 && m.feather == 0.0 && m.surface.tile_count() == 0 && m.surface.default_pixel().first().is_some_and(|v| *v >= 0.999)
+}
+
 /// Dragging smart filters onto another smart object in the Layers panel (#4271): they move there,
 /// or are copied with `copy` (⌥-drag in Photoshop). One filter (`filter`) lands on top of the
 /// target's filters; all of them (the Smart Filters row) are added on top too, with the filter
-/// mask when the target has none. Both smart objects are re-rendered in one undo step.
+/// mask when the target has none or only the untouched white one (a painted, selection-made,
+/// disabled or adjusted target mask is kept). Both smart objects are re-rendered in one undo step.
 pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.transfer";
     let id_of = |key: &str| p.get(key).and_then(Value::as_u64).map(LayerId).ok_or_else(|| bad(CMD, format!("`{key}` must be a layer id")));
@@ -486,7 +493,9 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         move |doc, _, ctx| {
             let dst = smart_mut(doc, to)?;
             dst.smart_filters.extend(filters);
-            if dst.filter_mask.is_none() {
+            // The source's mask (only given when all filters move) replaces no mask and the untouched white
+            // one the target's first filter brought; a painted, selection-made, disabled or adjusted mask is kept.
+            if mask.is_some() && dst.filter_mask.as_ref().is_none_or(is_untouched_white_mask) {
                 dst.filter_mask = mask;
             }
             if !copy {

@@ -162,3 +162,74 @@ fn psd_round_trip_keeps_the_white_mask_and_the_picture() {
     assert_eq!(photocraft_compose::flatten(&reopened).into_px(), photocraft_compose::flatten(&reopened_again).into_px());
     let _ = id;
 }
+
+/// Two smart objects: `a` has a blur under a mask made from a selection, `b` (above it) has a blur and the white mask its
+/// first filter brought.
+fn two_smart_objects() -> (Session, LayerId, LayerId) {
+    let (mut s, a) = smart_session("rgb", 8);
+    s.execute("select.rect", json!({"x": 10, "y": 6, "width": 12, "height": 10})).unwrap();
+    s.execute(BLUR, json!({"radius": 3})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let b = s.active().unwrap().active_layer.unwrap();
+    s.edit("setup", |doc, _| {
+        let fmt = doc.pixel_format();
+        let color = photocraft_raster::from_rgba(&fmt, [0.0, 1.0, 0.0, 1.0]);
+        doc.layer_mut(b).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 30, 20), &color);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let b = s.active().unwrap().active_layer.unwrap();
+    s.execute(BLUR, json!({"radius": 2})).unwrap();
+    (s, a, b)
+}
+
+#[test]
+fn dragging_all_filters_brings_the_source_mask_over_the_untouched_white_one() {
+    for copy in [false, true] {
+        let (mut s, a, b) = two_smart_objects();
+        let from_a = mask(&s, a).unwrap();
+        assert_eq!(from_a.value(2, 2), 0.0, "a's mask comes from the selection");
+        assert_eq!(mask(&s, b).unwrap().value(2, 2), 1.0, "b has the white mask");
+        s.execute("layer.smartFilter.transfer", json!({"from": a.0, "to": b.0, "copy": copy})).unwrap();
+        assert_eq!(filters(&s, b), 2, "copy {copy}");
+        assert_eq!(mask(&s, b), Some(from_a.clone()), "copy {copy}: the dragged mask replaces the white one");
+        assert_eq!(mask(&s, a).is_some(), copy, "copy {copy}: a move takes the mask from the source");
+        s.undo();
+        assert_eq!(filters(&s, b), 1);
+        assert_eq!(mask(&s, b).unwrap().value(2, 2), 1.0, "undo brings the white mask back");
+        assert_eq!(mask(&s, a), Some(from_a), "undo gives the source its mask back");
+    }
+}
+
+#[test]
+fn dragging_all_filters_keeps_a_target_mask_the_user_touched() {
+    // Disabled.
+    let (mut s, a, b) = two_smart_objects();
+    s.execute("layer.smartFilter.disableFilterMask", json!({"layer": b.0, "enabled": false})).unwrap();
+    let kept = mask(&s, b).unwrap();
+    assert!(!kept.enabled);
+    s.execute("layer.smartFilter.transfer", json!({"from": a.0, "to": b.0})).unwrap();
+    assert_eq!(mask(&s, b), Some(kept), "a disabled mask is kept");
+    assert!(mask(&s, a).is_none());
+
+    // Made from a selection.
+    let (mut s, a, b) = two_smart_objects();
+    s.execute("layer.smartFilter.deleteFilterMask", json!({"layer": b.0})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+    s.execute("filter.noise.addNoise", json!({"amount": 5, "distribution": "uniform"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    let kept = mask(&s, b).expect("the selection made a mask");
+    s.execute("layer.smartFilter.transfer", json!({"from": a.0, "to": b.0})).unwrap();
+    assert_eq!(mask(&s, b), Some(kept), "a mask made from a selection is kept");
+}
+
+#[test]
+fn dragging_one_filter_leaves_the_target_mask_alone() {
+    let (mut s, a, b) = two_smart_objects();
+    let white = mask(&s, b).unwrap();
+    s.execute("layer.smartFilter.transfer", json!({"from": a.0, "to": b.0, "filter": 0, "copy": true})).unwrap();
+    assert_eq!(filters(&s, b), 2);
+    assert_eq!(mask(&s, b), Some(white));
+}
