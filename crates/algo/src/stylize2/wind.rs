@@ -26,7 +26,7 @@ pub(super) fn length(method: WindMethod, x: i32, y: i32, seed: u32) -> f32 {
 }
 
 pub(super) fn weight(method: WindMethod, edge: f32, len: f32, k: i32) -> f32 {
-    if method == WindMethod::Blast && edge > 0.0 { 1.0 } else { edge * (1.0 - k as f32 / (len + 1.0)) }
+    if method == WindMethod::Blast { edge } else { edge * (1.0 - k as f32 / (len + 1.0)) }
 }
 
 pub(super) fn carry(px: &mut [f32], source: &[f32], weight: f32) {

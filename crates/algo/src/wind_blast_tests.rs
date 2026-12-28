@@ -4,6 +4,19 @@ use super::*;
 use photocraft_color::{PixelFormat, SampleType};
 
 #[test]
+fn a_faint_grayscale_edge_gives_a_faint_but_even_blast_streak() {
+    let canvas = Rect::new(0, 0, 64, 16);
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    src.fill_rect(canvas, &[0.5]);
+    src.fill_rect(Rect::new(0, 0, 1, 16), &[0.501]);
+    let params = FilterParams::Wind { method: WindMethod::Blast, from_right: false, seed: 7 };
+    let out = apply_tiled(&src, &params, canvas, canvas, None, 7, Some(canvas));
+    let y = (0..canvas.y1).find(|&y| out.pixel(1, y)[0] > 0.5).expect("at least one streak");
+    assert!(out.pixel(1, y)[0] < src.pixel(0, y)[0]);
+    assert_eq!(out.pixel(1, y), out.pixel(10, y));
+}
+
+#[test]
 fn blast_leaves_gaps_and_copies_the_edge_in_whole_ten_pixel_steps() {
     let canvas = Rect::new(0, 0, 64, 96);
     for (light, dark) in [(255, 0), (128, 112)] {
