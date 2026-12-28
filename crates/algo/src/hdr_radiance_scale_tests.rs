@@ -42,6 +42,20 @@ fn highlights_extend_past_display_white_without_lifting_middle_grey() {
 }
 
 #[test]
+fn four_stops_of_fractional_evs_count_as_a_short_bracket() {
+    let frames = [0.25, 1.0, 4.0].map(shot);
+    let refs = frames.each_ref().map(Vec::as_slice);
+    let white = |top_ev: f64| {
+        let exposures = [-2.2, -0.2, top_ev].map(|ev| 2f64.powf(ev)).to_vec();
+        let opts = MergeOptions { exposures, remove_ghosts: false, ghost_base: Some(0), response: None };
+        merge_manual(W, H, &refs, &opts).px[150 * W + 210][1]
+    };
+    // The factors of -2.2 and 1.8 EV divide to just over 16 in floating point.
+    let (four_stops, wider) = (white(1.8), white(1.81));
+    assert!(four_stops >= 1.0 && wider < 0.5, "four stops {four_stops}, wider {wider}");
+}
+
+#[test]
 fn default_exposure_gamma_recovers_bright_primaries_and_white() {
     let mut px = bracket(true);
     tone_map(&mut px, W, H, &ToneMethod::ExposureGamma { exposure: 0.0, gamma: 1.0 });

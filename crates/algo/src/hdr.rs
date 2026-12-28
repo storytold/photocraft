@@ -482,11 +482,9 @@ fn merge_impl(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions, man
     // Keep supplied response curves and wider, unmeasured brackets on the linear path.
     let middle = (log_dt[order[(p - 1) / 2]] + log_dt[mid]) * 0.5;
     let gap = middle - log_dt[base];
-    let contrast = if manual && opts.response.is_none() && opts.exposures[order[p - 1]] <= 16.0 * opts.exposures[order[0]] {
-        (gap / (2.0 * std::f64::consts::LN_2)).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    // Fractional EVs exactly four stops apart can divide to just over 16 (-2.2 and 1.8).
+    let short = opts.exposures[order[p - 1]] <= 16.0 * (1.0 + 1e-9) * opts.exposures[order[0]];
+    let contrast = if manual && opts.response.is_none() && short { (gap / (2.0 * std::f64::consts::LN_2)).clamp(0.0, 1.0) } else { 0.0 };
     let to_middle = k * gap.exp();
     let grey = srgb_to_linear(128.0 / 255.0);
     par_rows(&mut px, w, 1, |_, row| {
