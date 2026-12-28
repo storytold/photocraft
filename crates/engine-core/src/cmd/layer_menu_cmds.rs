@@ -449,7 +449,7 @@ fn remove_matte(s: &mut Session, white: bool) -> Result<Value> {
     let label = if white { "Remove White Matte" } else { "Remove Black Matte" };
     s.edit(label, |doc, _| {
         let bounds = doc.bounds();
-        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let surf = super::enabled::matting_surface(doc, id)?;
         let r = surf.content_bounds().intersect(&bounds);
         if r.is_empty() {
             return Ok(Value::Null);
