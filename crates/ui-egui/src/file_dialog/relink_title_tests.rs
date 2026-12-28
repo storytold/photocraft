@@ -13,9 +13,16 @@ pub(super) fn request(document: &Path, recent: &Path, link: Option<&str>) -> Pic
     request_with(document, recent, link, None)
 }
 
-/// The Relink picker's request; `item` is a PSD linked-layer record of that kind and file name that
-/// the link's uuid names.
-fn request_with(document: &Path, recent: &Path, link: Option<&str>, item: Option<(&[u8; 4], &str)>) -> PickRequest {
+/// A PSD linked-layer record of `kind` named `name` that holds no path.
+fn record(uuid: &str, kind: &[u8; 4], name: &str) -> Vec<u8> {
+    let mut data =
+        photocraft_io::linked::encode_linked_file(&photocraft_io::linked::LinkedFile { uuid: uuid.into(), file_name: name.into(), bytes: vec![1; 4] });
+    data[8..12].copy_from_slice(kind);
+    data
+}
+
+/// The Relink picker's request; `item` is a PSD linked-layer record that the link's uuid names.
+fn request_with(document: &Path, recent: &Path, link: Option<&str>, item: Option<Vec<u8>>) -> PickRequest {
     let files = Arc::new(ScriptedFiles::held());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() });
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
@@ -25,13 +32,7 @@ fn request_with(document: &Path, recent: &Path, link: Option<&str>, item: Option
     if let Some(path) = link {
         app.session
             .edit("Set link", |doc, active| {
-                if let Some((kind, name)) = item {
-                    let mut data = photocraft_io::linked::encode_linked_file(&photocraft_io::linked::LinkedFile {
-                        uuid: path.into(),
-                        file_name: name.into(),
-                        bytes: vec![1; 4],
-                    });
-                    data[8..12].copy_from_slice(kind);
+                if let Some(data) = item {
                     doc.metadata.psd_global_blocks.push((*b"8BIM", *b"lnk2", Arc::new(data)));
                 }
                 let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
@@ -62,13 +63,37 @@ fn an_external_psd_item_is_named_by_its_file_name_and_starts_in_the_recent_folde
     std::fs::create_dir(&recent_dir).unwrap();
     let recent = recent_dir.join("last.pcraft");
     for kind in [b"liFE", b"liFA"] {
-        let picked = request_with(&doc, &recent, Some("uuid-1"), Some((kind, "logo.png")));
+        let picked = request_with(&doc, &recent, Some("uuid-1"), Some(record("uuid-1", kind, "logo.png")));
         assert_eq!(picked.title.as_deref(), Some("Replace logo.png"));
         assert_eq!(picked.directory.as_deref(), Some(recent_dir.as_path()), "not the document's folder");
     }
-    let nameless = request_with(&doc, &recent, Some("uuid-1"), Some((b"liFE", "")));
+    let nameless = request_with(&doc, &recent, Some("uuid-1"), Some(record("uuid-1", b"liFE", "")));
     assert_eq!(nameless.title.as_deref(), Some("Replace File"));
     assert_eq!(nameless.directory.as_deref(), Some(recent_dir.as_path()));
     // An embedded item is no external file.
-    assert_eq!(request_with(&doc, &recent, Some("uuid-1"), Some((b"liFD", "logo.png"))).title.as_deref(), Some("Replace File"));
+    assert_eq!(request_with(&doc, &recent, Some("uuid-1"), Some(record("uuid-1", b"liFD", "logo.png"))).title.as_deref(), Some("Replace File"));
+}
+
+#[test]
+fn an_external_psd_item_starts_in_the_folder_of_the_path_it_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("poster.pcraft");
+    let recent_dir = dir.path().join("recent");
+    let assets = dir.path().join("assets");
+    for folder in [&recent_dir, &assets] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let recent = recent_dir.join("last.pcraft");
+    let item = |path: &str| Some(photocraft_io::linked::encode_file_linked_file("uuid-1", "logo.png", path));
+    // The file itself may be missing; its folder must exist.
+    let full = assets.join("logo.png");
+    let picked = request_with(&doc, &recent, Some("uuid-1"), item(full.to_str().unwrap()));
+    assert_eq!(picked.title.as_deref(), Some("Replace logo.png"));
+    assert_eq!(picked.directory.as_deref(), Some(assets.as_path()));
+    // A relative path is taken from the document's folder.
+    assert_eq!(request_with(&doc, &recent, Some("uuid-1"), item("assets/logo.png")).directory.as_deref(), Some(assets.as_path()));
+    // A missing folder, or no recorded path, keeps the recent folder.
+    for path in [dir.path().join("gone").join("logo.png").to_str().unwrap(), ""] {
+        assert_eq!(request_with(&doc, &recent, Some("uuid-1"), item(path)).directory.as_deref(), Some(recent_dir.as_path()), "{path:?}");
+    }
 }

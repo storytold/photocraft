@@ -2807,20 +2807,18 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 },
                 _ => None,
             };
-            // The link of an opened PSD's external item is the item's uuid: it names the file only by
-            // the file name the item records, with no folder to start in.
+            // The link of an opened PSD's external item is the item's uuid: the file is named by what
+            // the item records (its file name and the path in its linked-file descriptor).
             let item_name = linked.and_then(|path| photocraft_io::linked::external_item_name(&st.doc.metadata, path));
-            let name = match (&item_name, linked) {
-                (Some(name), _) => Some(name.as_str()),
-                (None, Some(path)) => path.rsplit(['/', '\\']).next(),
-                (None, None) => None,
-            };
+            let item_path = linked.and_then(|path| photocraft_io::linked::external_item_path(&st.doc.metadata, path));
+            // An external item without a recorded path has no folder to start in; its uuid is no path.
+            let start_path = if item_name.is_some() { item_path.as_deref() } else { linked };
+            let name = item_name.as_deref().filter(|name| !name.is_empty()).or_else(|| start_path.and_then(|path| path.rsplit(['/', '\\']).next()));
             let title = match name.filter(|name| !name.is_empty()) {
                 Some(name) => crate::i18n::fmt(crate::i18n::t("Replace {name}"), &[("name", name)]),
                 None => tl!("Replace File").to_string(),
             };
-            let initial_dir = linked
-                .filter(|_| item_name.is_none())
+            let initial_dir = start_path
                 .and_then(|path| photocraft_io::doc_path::resolve(path, st.path.as_deref().map(std::path::Path::new)).ok())
                 .and_then(|file| file.parent().filter(|dir| dir.is_dir()).map(|dir| dir.to_string_lossy().into_owned()))
                 .or_else(|| crate::file_dialog::last_used_dir(&app.ui.recent_files));
