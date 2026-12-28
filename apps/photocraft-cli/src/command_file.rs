@@ -197,7 +197,7 @@ pub(super) fn run(args: &RunArgs, out: &mut dyn Write) -> Result {
             let failure = if step.command == "file.automate.batch" {
                 photocraft_engine::actions_cmds::batch_stop(&result)
             } else {
-                photocraft_engine::actions_cmds::nested_failure(&step.command, &result)
+                photocraft_engine::actions_cmds::nested_failure(&step.command, &result).or_else(|| save_images_stop(&step.command, &result))
             };
             let mut stop = failure.map(|message| format!("command reported a failure: {message}"));
             if stop.is_none()
@@ -247,11 +247,24 @@ fn step_error(line: usize, error: AutomationError) -> CliError {
     }
 }
 
-/// The partial result of a cancelled direct Batch job: only a result the engine marked
+/// The commands whose cancelled job keeps what it finished, as the engine's job list does for them:
+/// Batch and RAW Develop's Save Images.
+fn reports_partial(command: &str) -> bool {
+    command == "file.automate.batch" || command == photocraft_engine::file_cmds::RAW_SAVE_IMAGES
+}
+
+/// The partial result of a cancelled Batch or Save Images job: only a result the engine marked
 /// `cancelled: true` counts, so a cancellation without one stays an error.
-fn cancelled_batch_result(command: &str, entry: &Value) -> Option<Value> {
+fn cancelled_partial_result(command: &str, entry: &Value) -> Option<Value> {
     let result = entry.get("result")?;
-    (command == "file.automate.batch" && result.get("cancelled").and_then(Value::as_bool) == Some(true)).then(|| result.clone())
+    (reports_partial(command) && result.get("cancelled").and_then(Value::as_bool) == Some(true)).then(|| result.clone())
+}
+
+/// What stops the script after a command that ran: a cancelled Save Images stops it as a cancelled
+/// Batch does, since the files it did write are in its result.
+fn save_images_stop(command: &str, result: &Value) -> Option<String> {
+    (command == photocraft_engine::file_cmds::RAW_SAVE_IMAGES && result.get("cancelled").and_then(Value::as_bool) == Some(true))
+        .then(|| "Save Images was cancelled".to_owned())
 }
 
 /// Run one command through `engine.execute`. The reply deadline of a single call is below the
@@ -285,10 +298,11 @@ async fn execute(client: &BridgeClient, command: &str, params: Value) -> Result<
             Some("running") => {}
             Some("done") => return Ok(entry.get("result").cloned().unwrap_or(Value::Null)),
             Some("failed") => return Err(AutomationError::App("job failed".into())),
-            // A cancelled Batch keeps the list of files it already wrote: hand that result back so
-            // it is printed and the script stops on it. Every other cancellation is an error.
+            // A cancelled Batch or Save Images keeps the list of files it already wrote: hand that
+            // result back so it is printed and the script stops on it. Every other cancellation is
+            // an error.
             Some("cancelled") => {
-                return match cancelled_batch_result(command, entry) {
+                return match cancelled_partial_result(command, entry) {
                     Some(result) => Ok(result),
                     None => Err(AutomationError::App("job cancelled".into())),
                 };
@@ -308,11 +322,28 @@ mod tests {
     fn only_a_batch_marked_cancelled_returns_its_partial_result() {
         let partial = json!({"files": ["a.png"], "cancelled": true});
         let entry = json!({"id": 7, "state": "cancelled", "result": partial});
-        assert_eq!(cancelled_batch_result("file.automate.batch", &entry), Some(partial.clone()));
-        assert_eq!(cancelled_batch_result("filter.blur.gaussianBlur", &entry), None);
-        assert_eq!(cancelled_batch_result("file.automate.batch", &json!({"state": "cancelled"})), None);
-        assert_eq!(cancelled_batch_result("file.automate.batch", &json!({"result": {"files": ["a.png"]}})), None);
-        assert_eq!(cancelled_batch_result("file.automate.batch", &json!({"result": {"cancelled": false}})), None);
+        assert_eq!(cancelled_partial_result("file.automate.batch", &entry), Some(partial.clone()));
+        assert_eq!(cancelled_partial_result("filter.blur.gaussianBlur", &entry), None);
+        assert_eq!(cancelled_partial_result("file.automate.batch", &json!({"state": "cancelled"})), None);
+        assert_eq!(cancelled_partial_result("file.automate.batch", &json!({"result": {"files": ["a.png"]}})), None);
+        assert_eq!(cancelled_partial_result("file.automate.batch", &json!({"result": {"cancelled": false}})), None);
+    }
+
+    #[test]
+    fn a_save_images_marked_cancelled_returns_its_partial_result() {
+        let partial = json!({"files": ["a.jpg"], "cancelled": true});
+        let entry = json!({"id": 7, "state": "cancelled", "result": partial});
+        assert_eq!(cancelled_partial_result("file.rawSaveImages", &entry), Some(partial));
+        assert_eq!(cancelled_partial_result("file.rawSaveImages", &json!({"result": {"files": ["a.jpg"]}})), None);
+        assert_eq!(cancelled_partial_result("file.rawSaveImages", &json!({"result": {"cancelled": false}})), None);
+    }
+
+    #[test]
+    fn a_cancelled_save_images_result_stops_the_script() {
+        let cancelled = json!({"files": ["a.png"], "cancelled": true});
+        assert_eq!(save_images_stop("file.rawSaveImages", &cancelled).as_deref(), Some("Save Images was cancelled"));
+        assert_eq!(save_images_stop("file.rawSaveImages", &json!({"files": ["a.png"]})), None);
+        assert_eq!(save_images_stop("filter.blur.gaussianBlur", &cancelled), None);
     }
 
     #[test]

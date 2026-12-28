@@ -42,8 +42,9 @@ Results are printed as JSONL objects `{ "command": ..., "result": ... }`.
 A command that completed but reports a failure (a failed action step, or a Batch
 that was cancelled, ran out of script steps or could not write its error log) stops
 the script after its result is printed; the error says the command on that line
-completed. A cancelled Batch prints the partial result the app kept, which lists
-the files it already wrote. As with local `run`, a direct `file.automate.batch` whose files merely
+completed. A cancelled Batch or RAW Save Images
+(`file.rawSaveImages`) prints the partial result the app kept, which lists the files
+it already wrote, and stops the script. As with local `run`, a direct `file.automate.batch` whose files merely
 failed does not stop the script: its result lists them.
 
 Registered engine commands run as background jobs that the runner polls, so a

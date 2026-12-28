@@ -434,6 +434,33 @@ fn a_cancelled_batch_job_prints_its_partial_result_and_stops_the_script() {
 }
 
 #[test]
+fn a_cancelled_save_images_job_prints_its_partial_result_and_stops_the_script() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let fixture = Fixture::new("{\"command\":\"file.rawSaveImages\"}\n{\"command\":\"second\"}");
+    let token = fixture.token.clone();
+    let server = std::thread::spawn(move || {
+        let mut reader = auth(&listener, &token);
+        let start = read(&mut reader);
+        assert_eq!(start["params"]["wait"], false);
+        reply(&mut reader, &start, json!({"job": 7, "pending": true}));
+        let poll = read(&mut reader);
+        let partial = json!({"files": ["a.jpg"], "errors": [], "cancelled": true});
+        reply(&mut reader, &poll, json!({"jobs": [{"id": 7, "state": "cancelled", "errorCode": "cancelled", "result": partial}]}));
+        let mut line = String::new();
+        assert_eq!(reader.read_line(&mut line).unwrap(), 0, "a command followed a cancelled Save Images");
+    });
+    let output = fixture.run(port);
+    server.join().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("line 1") && error.contains("Save Images was cancelled") && error.contains("completed"), "{error}");
+    assert!(!error.contains("server rejected"), "{error}");
+    let printed: Value = serde_json::from_str(String::from_utf8(output.stdout).unwrap().lines().next().unwrap()).unwrap();
+    assert_eq!(printed["result"]["files"], json!(["a.jpg"]));
+}
+
+#[test]
 fn missing_token_lists_only_remote_run_options_before_connecting() {
     let fixture = Fixture::new(r#"{"command":"first"}"#);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
