@@ -1514,6 +1514,102 @@ impl PcraftWriter {
 
 #[cfg(test)]
 #[test]
+fn legacy_lab_note_colors_recover_once() {
+    use craft_psd::annotations::{self, Text};
+    use photocraft_color::{Color, ColorMode};
+    use photocraft_doc::Note;
+
+    let limits = annotations::Limits::default();
+    let record = |color_space, data: &[u8]| {
+        let t = Text {
+            open: 0,
+            flags: 0x1C,
+            optional_blocks: 1,
+            icon: [0, 0, 20, 16],
+            popup: [20, 20, 160, 260],
+            color_space,
+            color: [10000, 0, 0, 0],
+            author: b"A",
+            name: &[],
+            modified: &[],
+            data_length: 0,
+            data_key: *b"txtC",
+            data,
+        };
+        annotations::write_text(&t, limits).unwrap()
+    };
+    let (lab, rgb) = (record(7, b"note"), record(0, b"note"));
+    let unicode = record(7, b"\xfe\xff\x27\x13\0\r\0\n\0x\0\0");
+    let raw = annotations::write(&[&lab, &unicode, &rgb, &lab, &lab, &lab], limits).unwrap();
+    let mut doc = Document::new("notes", photocraft_geom::Size::new(16, 16), ColorMode::Rgb, SampleType::U8);
+    doc.metadata.psd_global_blocks.push((*b"8BIM", *b"Anno", Arc::new(raw)));
+    let old_rgb = Color::rgb(10000.0 / 65535.0, 0.0, 0.0);
+    let note = Note { color: old_rgb, author: "A".into(), text: "note".into(), popup: [20.0, 20.0, 260.0, 160.0], ..Default::default() };
+    doc.notes = vec![note; 6];
+    doc.notes[1].text = "✓\nx".into();
+    doc.notes[3].color = Color::rgb(10001.0 / 65535.0, 0.0, 0.0);
+    doc.notes[4].author = "B".into();
+    // A replacement can match an old annotation's location, author, date and fallback colour.
+    doc.notes[5].text = "replacement".into();
+
+    let bytes = crate::save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let src = ZipSource::new(&bytes).unwrap();
+    let opts = LoadOptions::default();
+    let mut json: serde_json::Value = serde_json::from_slice(&src.get(MANIFEST, opts.max_manifest_bytes).unwrap()).unwrap();
+    json["document"].as_object_mut().unwrap().remove("lab_note_colors");
+    let load_legacy = |manifest: &serde_json::Value| {
+        let m = read_manifest_bytes(&serde_json::to_vec(manifest).unwrap(), &opts).unwrap();
+        load_manifest(&src, &opts, &m).unwrap().0
+    };
+    let mut loaded = load_legacy(&json);
+    assert!(loaded.notes[0].color.to_rgb().iter().all(|&v| v > 0.99), "Lab white was read as dark red");
+    assert_eq!(loaded.notes[1].color, loaded.notes[0].color, "match the text as imported from UTF-16BE");
+    assert_eq!(loaded.notes[2..], doc.notes[2..], "keep RGB, a one-step colour edit and replacement notes");
+    assert_eq!(loaded.metadata.psd_global_blocks, doc.metadata.psd_global_blocks);
+
+    // Deleting a note does not remove its original Anno record. The surviving UTF-16
+    // note shifts to slot zero. The other "note" could be either a Lab or an RGB record.
+    let mut fewer = json.clone();
+    fewer["document"]["notes"].as_array_mut().unwrap().remove(0);
+    let after_delete = load_legacy(&fewer);
+    assert_eq!(after_delete.notes, loaded.notes[1..]);
+    assert_eq!(after_delete.metadata.psd_global_blocks, doc.metadata.psd_global_blocks);
+
+    // Deleting one note and appending a different one restores the count, not the order.
+    let mut replaced = fewer.clone();
+    let added_note = Note { text: "appended".into(), ..doc.notes[0].clone() };
+    replaced["document"]["notes"].as_array_mut().unwrap().push(serde_json::to_value(&added_note).unwrap());
+    let after_replace = load_legacy(&replaced);
+    assert_eq!(after_replace.notes[..5], loaded.notes[1..], "restore the surviving note at its new position");
+    assert_eq!(after_replace.notes[5], added_note, "leave the new note alone");
+
+    // The signed zero stored by a move still denotes the PSD icon's original coordinate.
+    fewer["document"]["notes"][0]["position"][0] = serde_json::json!(-0.0);
+    let after_move = load_legacy(&fewer);
+    assert_eq!(after_move.notes, loaded.notes[1..], "match both signs of zero");
+
+    // The UTF-16 note proves the order changed. An RGB note can now occupy a Lab
+    // slot with exactly the same text, metadata and legacy fallback colour.
+    replaced["document"]["notes"].as_array_mut().unwrap().swap(1, 3);
+    let reordered = load_legacy(&replaced);
+    assert_eq!(reordered.notes[0], loaded.notes[1]);
+    assert_eq!(reordered.notes[3], doc.notes[2], "do not recolour an ambiguous RGB note after a shift");
+
+    // A newly added note with the same identity makes the match ambiguous.
+    let mut more = json;
+    more["document"]["notes"].as_array_mut().unwrap().push(serde_json::to_value(&doc.notes[1]).unwrap());
+    let after_add = load_legacy(&more);
+    assert_eq!(after_add.notes[..6], doc.notes);
+    assert_eq!(after_add.notes[6], doc.notes[1]);
+
+    // A user can now choose the very same dark red intentionally.
+    loaded.notes[0].color = old_rgb;
+    let saved = crate::save_to_bytes(&loaded, &SaveOptions::default()).unwrap();
+    assert_eq!(crate::load_from_bytes(&saved).unwrap().notes, loaded.notes);
+}
+
+#[cfg(test)]
+#[test]
 fn tile_hash_cache_keeps_sample_byte_order_in_its_identity() {
     let mut cache = HashMap::new();
     let mut surface = photocraft_raster::Surface::new(PixelFormat::RGBA8);
