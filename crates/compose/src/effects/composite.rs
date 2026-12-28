@@ -12,8 +12,14 @@ use crate::{BufferAlloc, InfallibleBufferAlloc};
 
 /// Build every effect map for `layer` from its alpha `shape` over `rect`.
 pub fn build_maps(layer: &Layer, shape: Vec<f32>, rect: Rect, light: &GlobalLight, tex: &TextureCtx) -> FxMaps {
+    build_maps_with_stroke_frame(layer, shape, rect, light, tex, None)
+}
+
+/// Build maps for resampled pixels, with an explicit gradient-stroke frame when their original
+/// layer is a plain group. The frame and shape rectangle are in the same coordinate system.
+pub fn build_maps_with_stroke_frame(layer: &Layer, shape: Vec<f32>, rect: Rect, light: &GlobalLight, tex: &TextureCtx, stroke_frame: Option<Rect>) -> FxMaps {
     let prepared = PreparedPatterns::new(tex.patterns, PREPARED_PATTERN_BYTES);
-    let mut maps = build_maps_prepared(layer, shape, rect, light, tex, &prepared, None);
+    let mut maps = build_maps_prepared(layer, shape, rect, light, tex, &prepared, stroke_frame);
     // The caller supplied only this rectangle, so its map can sample only the shape here.
     // Document rendering uses the windowed path with the actual source outside the output rect.
     for (i, e) in layer.effects.items.iter().filter(|e| e.enabled()).enumerate() {
@@ -152,7 +158,7 @@ pub(crate) fn build_maps_prepared(
                         } else {
                             // The shape keeps its own (anti-aliased) edge; the stroke adds what lies outside it.
                             let outline = Map { w, h, v: shape.v.iter().zip(&band.v).map(|(a, s)| if *a > INSIDE_EPS { *a } else { a.max(*s) }).collect() };
-                            bevel_maps(&outline, &Bevel { style: BevelStyle::InnerBevel, ..(*b).clone() }, light, tex, patterns).0
+                            bevel_maps(&outline, b, light, tex, patterns).0
                         };
                         // Outside-only emboss shading is clipped to the band, then composited by the band's
                         // anti-aliased coverage once (paint_outside_strokes_with): masking the map itself by the

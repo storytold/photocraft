@@ -261,9 +261,9 @@ mod tile_damage_tests {
             ("paint.cloneStamp", json!({"points": [[400, 100]], "offset": [-100, 0], "size": 30, "hardness": 100}), None),
             ("paint.healingBrush", json!({"points": [[420, 200]], "source": [300, 200], "size": 30, "hardness": 100}), None),
             ("paint.redEye", json!({"x": 450, "y": 300}), None),
-            ("paint.patch", json!({"offset": [60, 0]}), Some(Rect::new(60, 250, 100, 290))),
-            ("paint.remove", json!({"points": [[500, 100], [540, 140]], "size": 24}), None),
-            ("paint.contentAwareMove", json!({"offset": [100, -50], "structure": 3, "color": 4}), Some(Rect::new(300, 300, 340, 340))),
+            ("paint.patch", json!({"offset": [60, 0]}), Some(Rect::new(70, 260, 86, 276))),
+            ("paint.remove", json!({"points": [[510, 110], [520, 120]], "size": 12}), None),
+            ("paint.contentAwareMove", json!({"offset": [100, -50], "structure": 3, "color": 4}), Some(Rect::new(310, 310, 326, 326))),
             (
                 "paint.patternStamp",
                 json!({"points": [[200, 200]], "size": 16, "hardness": 100, "pattern": "Checkerboard", "scale": 100, "aligned": true}),
