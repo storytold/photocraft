@@ -272,6 +272,24 @@ fn a_line_at_the_edge_goes_whatever_lies_behind_it() {
     }
 }
 
+/// A shadow along a part of the edge goes too when it is a little longer than the photo beside it.
+#[test]
+fn a_short_line_at_the_edge_goes_when_it_reaches_past_the_photo() {
+    for (w, h, band, past) in [(800, 600, 4, 10), (800, 600, 2, 7), (2390, 1788, 14, 32)] {
+        let (pw, ph) = (w as f64 / 2.0, h as f64 / 3.0);
+        for gap in [0, 2] {
+            let photo = ([(band + gap) as f64 + pw / 2.0, h as f64 / 2.0], pw, ph, 0.0, 90.0);
+            let clean = scan(w, h, &[photo]);
+            let mut px = clean.clone();
+            for y in h / 3 - past..h * 2 / 3 + past {
+                px[y * w..y * w + band].fill([0.1, 0.1, 0.1, 1.0]);
+            }
+            let same = |f: &[FoundPhoto]| f.iter().map(|f| (f.center, f.width, f.height, f.angle)).collect::<Vec<_>>();
+            assert_eq!(same(&find(w, h, &px)), same(&find(w, h, &clean)), "{band} px on {w} x {h}, {past} px longer, gap {gap}");
+        }
+    }
+}
+
 /// The search works on a smaller copy. At the right and the bottom its last pixel is narrower on this scan, and the outermost
 /// row of the photo lies in one that is mostly background.
 #[test]

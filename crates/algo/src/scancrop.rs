@@ -250,8 +250,11 @@ fn edge_lines(
             let (Some(first), Some(last)) = (part.first(), part.last()) else { continue };
             let framed = photo[first.saturating_sub(most)..*first].contains(&true) && photo[last + 1..cells.min(last + 1 + most)].contains(&true);
             let clear = part.iter().filter(|cell| runs[**cell].is_some_and(|(.., clear)| clear)).count();
-            // The corner of a turned photo at the edge has nothing behind it either, but only for a few pixels.
-            if part.len() >= 3 * most && (!framed || clear > 2) {
+            // The corner of a turned photo at the edge has nothing behind it either, but only for a few pixels, or it gets
+            // wider from one to the next.
+            let narrowest = part.iter().filter_map(|cell| runs[*cell]).map(|(end, ..)| end).min().unwrap_or(0);
+            let even = widest(part) - narrowest <= k;
+            if part.len() >= if even { most } else { 3 * most } && (!framed || clear > 2) {
                 width = width.max(widest(part));
             }
         }
