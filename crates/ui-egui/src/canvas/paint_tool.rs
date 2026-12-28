@@ -508,8 +508,11 @@ fn click_tool(app: &mut PhotocraftApp, tool: Tool, at: [f64; 2]) -> bool {
                 "mode": mode,
                 "target": paint_target(app),
             });
+            // Only a pattern of the tool's own is named: a fill with the shared one is recorded as before, and an action
+            // file has no place for a pattern's name, so it cannot hold a step that has one (#7543).
             if o.bucket_fill_pattern
                 && let Some(pattern) = crate::panels::options_bar::fill::bucket_pattern(app)
+                && crate::panels::options_bar::fill::tool_pattern(app, None).is_none_or(|shared| shared.id != pattern.id)
             {
                 params["pattern"] = json!(pattern.id);
             }

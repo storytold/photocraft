@@ -119,6 +119,30 @@ fn the_paint_bucket_fills_with_its_own_pattern() {
     assert_eq!(filled(Some("gone"), "Bricks"), bricks);
 }
 
+/// A recorded fill names the pattern only when it is not the shared one: an action file cannot hold a step that names one.
+#[test]
+fn a_recorded_fill_names_only_a_pattern_of_the_tools_own() {
+    let recorded = |own: Option<&str>| {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 40, "height": 40, "background": "white"})).unwrap();
+        app.sync_views();
+        app.run("pattern.presets.select", json!({"pattern": id(&app, "Bricks")})).unwrap();
+        app.ui.tool = Tool::PaintBucket;
+        app.ui.tool_options.bucket_fill_pattern = true;
+        app.ui.tool_options.bucket_pattern = own.map(|name| id(&app, name));
+        for event in [crate::canvas::ToolEvent::Down { x: 5.0, y: 5.0, pressure: 1.0 }, crate::canvas::ToolEvent::Up { x: 5.0, y: 5.0 }] {
+            crate::canvas::tool_event(&mut app, event, Modifiers::NONE);
+        }
+        let (_, params) = app.session.journal.iter().rev().find(|(command, _)| command == "paint.bucket").expect("a journaled fill").clone();
+        (params.get("pattern").cloned(), json!(id(&app, "Dots")))
+    };
+    for own in [None, Some("Bricks")] {
+        assert_eq!(recorded(own).0, None, "{own:?}");
+    }
+    let (pattern, dots) = recorded(Some("Dots"));
+    assert_eq!(pattern, Some(dots));
+}
+
 /// Reset Tool keeps the pattern, as it did while the tools shared one.
 #[test]
 fn reset_tool_keeps_the_pattern() {
