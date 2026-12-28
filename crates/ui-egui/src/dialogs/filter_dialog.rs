@@ -136,6 +136,7 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
         ("filter.blur.gaussianBlur", "radius") => GAUSSIAN_BLUR_RADIUS,
         ("filter.noise.dustAndScratches", "radius") => SliderScale::Table(DUST_RADIUS_TRACK),
         ("filter.noise.dustAndScratches", "threshold") => SliderScale::Table(DUST_THRESHOLD_TRACK),
+        ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
         ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
         ("filter.sharpen.unsharpMask", "amount") => SliderScale::Table(UNSHARP_AMOUNT_TRACK),
