@@ -99,12 +99,16 @@ pub(super) fn answered(app: &mut PhotocraftApp, parent: DialogId) {
     let Some(Child::Editor { id, key, initial }) = child_of(app, parent).cloned() else { return };
     if let Some(open) = app.framework.dialogs.get_mut_by_id::<ContourEditorDialog>(id) {
         let action = open.take_action();
-        let live = open.changed().then(|| open.current().clone());
+        let current = open.current().clone();
+        let live = open.changed().then(|| current.clone());
         if let Some(contour) = live {
             set_contour(app, parent, &key, contour);
         }
-        if let Some(action) = action {
-            library_action(app, action);
+        match action {
+            // The editor's Save… writes the curve being edited, not the library (#30621).
+            Some(ContourAction::Save) => save_curve(app, &current),
+            Some(action) => library_action(app, action),
+            None => {}
         }
         return;
     }
@@ -171,10 +175,33 @@ pub(super) fn library_action(app: &mut PhotocraftApp, action: ContourAction) {
     report(app, r);
 }
 
+/// The name the reference application gives the contour inside a file the editor's Save… writes, whatever the
+/// Preset field showed.
+const SAVED_NAME: &str = "Custom";
+
+/// The suggested file name of the editor's Save….
+const SAVED_FILE: &str = "Untitled.shc";
+
 /// The Contour Editor's Save…: the contour as an `.shc` file.
-#[allow(dead_code)]
 fn contour_file(c: &Contour) -> Result<Vec<u8>, String> {
-    contour_to_shc(&to_doc(c)).map_err(|e| e.to_string())
+    let named = Contour { name: SAVED_NAME.into(), points: c.points.clone() };
+    contour_to_shc(&to_doc(&named)).map_err(|e| e.to_string())
+}
+
+/// The editor's Save…: asks for a file and writes the curve being edited into it as one contour. The curve, the
+/// Preset field and the user's library stay as they were.
+fn save_curve(app: &mut PhotocraftApp, curve: &Contour) {
+    let r = contour_file(curve).and_then(|bytes| {
+        app.pick_save(SAVED_FILE, move |app, path| {
+            let write = app.services.write.as_mut().ok_or("no writer configured")?;
+            write(&path, &bytes)?;
+            let template = "Saved contours to {file}";
+            app.ui.status_error = false;
+            app.ui.status = crate::i18n::fmt(tl!(template), &[("file", &crate::file_open::display_name(&path))]);
+            Ok(json!({"path": path}))
+        })
+    });
+    report(app, r);
 }
 
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
