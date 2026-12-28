@@ -68,7 +68,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         show_note_options(app, i);
     }
     if delete && let Some(i) = shown {
-        note_alerts::ask_delete_note(app, i);
+        note_alerts::ask_delete_note(app, i, true);
     }
 }
 

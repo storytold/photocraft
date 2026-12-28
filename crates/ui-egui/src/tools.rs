@@ -136,6 +136,8 @@ mod magnetic_lasso_straight_segment_tests;
 #[cfg(test)]
 mod note_import_show_tests;
 #[cfg(test)]
+mod notes_panel_trash_selection_tests;
+#[cfg(test)]
 mod object_finder_overlay_tests;
 #[cfg(test)]
 mod object_selection_gear_heading_tests;

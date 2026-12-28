@@ -71,7 +71,7 @@ fn confirming_delete_does_not_remove_the_note_that_replaced_its_index() {
     let app = &mut *app();
     let ctx = app.ctx().clone();
     app.run("notes.add", json!({"x": 30, "y": 30, "text": "keep this"})).unwrap();
-    ask_delete_note(app, 0);
+    ask_delete_note(app, 0, false);
     let id = prompt(app).expect("the alert");
 
     app.run("notes.delete", json!({"index": 0})).unwrap();
@@ -91,7 +91,7 @@ fn confirming_delete_does_not_remove_the_note_that_replaced_its_index() {
 fn confirming_delete_removes_the_note_after_an_unrelated_edit() {
     let app = &mut *app();
     let ctx = app.ctx().clone();
-    ask_delete_note(app, 0);
+    ask_delete_note(app, 0, false);
     let id = prompt(app).expect("the alert");
 
     app.run("layer.new.layer", json!({"name": "More ink"})).unwrap();
@@ -108,13 +108,13 @@ fn dont_show_again_skips_the_alert_next_time() {
     let app = &mut *app();
     let ctx = app.ctx().clone();
     app.run("notes.add", json!({"x": 30, "y": 30})).unwrap();
-    ask_delete_note(app, 0);
+    ask_delete_note(app, 0, false);
     let id = prompt(app).expect("the alert");
     app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
     crate::dialogs::confirm(app, &ctx, id).unwrap();
     assert_eq!(notes(app), 1);
     // The next ask deletes at once.
-    ask_delete_note(app, 0);
+    ask_delete_note(app, 0, false);
     assert!(prompt(app).is_none());
     assert_eq!((layers(app), notes(app)), (2, 0));
 }

@@ -138,7 +138,7 @@ fn hidden_note_options_restore_defaults_after_a_delete() {
     down(&mut app, 22.0, 22.0, egui::Modifiers::NONE);
     up(&mut app, 22.0, 22.0);
     assert_eq!(crate::analysis::selected_note(&app), Some(0));
-    super::note_alerts::ask_delete_note(&mut app, 0);
+    super::note_alerts::ask_delete_note(&mut app, 0, false);
     let id = crate::dialogs::alerts::prompt_tagged::<super::note_alerts::NoteQuestion>(&app).unwrap();
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     assert!(app.session.active().unwrap().doc.notes.is_empty());
