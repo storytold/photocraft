@@ -1313,8 +1313,8 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
-/// `masked` is whether an enabled filter mask (or a selection) limits the filter: Desaturate then
-/// keeps the Hue/Saturation path instead of the rounded-down midpoint.
+/// `masked` is whether a filter mask limits the filter: Desaturate then keeps the Hue/Saturation
+/// path instead of the rounded-down midpoint.
 pub(crate) fn adjust_as_filter(
     kind: &str,
     p: &Value,

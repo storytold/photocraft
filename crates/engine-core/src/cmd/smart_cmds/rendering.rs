@@ -286,7 +286,7 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     let rendered = if f.command == "image.adjustments.equalize" {
         ctx.check()?;
         crate::adjust_cmds::adjust_as_filter("equalize", &params, cur, sm.filter_mask.as_ref(), false, None)?
-    } else if let Some(out) = adjusted(f, &params, cur, sm.filter_mask.as_ref().is_some_and(|m| m.enabled), doc.and_then(crate::adjust_cmds::tone_profile)) {
+    } else if let Some(out) = adjusted(f, &params, cur, mask_limits(sm.filter_mask.as_ref()), doc.and_then(crate::adjust_cmds::tone_profile)) {
         out?
     } else {
         // Custom divides and rounds by the document's colour mode, which the surface's RGB format does not tell.
@@ -305,9 +305,20 @@ fn apply_smart_filter(doc: Option<&Document>, f: &SmartFilter, sm: &SmartObject,
     if f.blend == BlendMode::Normal && f.opacity >= 1.0 { Ok(out) } else { Ok(blend_surfaces(cur, &out, f.blend, f.opacity.clamp(0.0, 1.0))) }
 }
 
+/// Whether the filter mask can keep any of the filtered result from showing, which picks Desaturate's rounding. A
+/// disabled mask, one at density 0 and one that is white everywhere (its default and every stored tile) limit nothing,
+/// so they count as no mask.
+pub(super) fn mask_limits(mask: Option<&photocraft_doc::LayerMask>) -> bool {
+    mask.filter(|m| m.enabled && m.density > 0.0).is_some_and(|m| {
+        let default = m.surface.default_bytes();
+        m.surface.default_pixel().first().is_none_or(|v| *v < 1.0)
+            || m.surface.tiles().any(|(_, tile)| tile.bytes().chunks_exact(default.len()).any(|px| px != default))
+    })
+}
+
 /// An Image › Adjustments command recorded as a smart filter, run on `cur` with the document's profile `icc`, whose tone
-/// curve Exposure follows as the command does on a layer (#14633). `masked` is whether an enabled filter mask or a selection
-/// limits the filter. `None` for any other filter.
+/// curve Exposure follows as the command does on a layer (#14633). `masked` is whether the filter mask limits the filter
+/// ([`mask_limits`]). `None` for any other filter.
 pub(super) fn adjusted(f: &SmartFilter, params: &Value, cur: &Surface, masked: bool, icc: Option<&Arc<Vec<u8>>>) -> Option<Result<Option<Surface>>> {
     let kind = f.command.strip_prefix("image.adjustments.")?;
     Some(crate::jobs::authorize_render_command(&f.command, params).and_then(|()| crate::adjust_cmds::adjust_as_filter(kind, params, cur, None, masked, icc)))

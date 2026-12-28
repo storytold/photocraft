@@ -855,18 +855,23 @@ fn a_masked_desaturate_smart_filter_renders_like_the_command_with_that_selection
 /// Desaturate under a filter mask keeps its Hue/Saturation path there too.
 #[test]
 fn the_pixels_below_a_smart_filter_keep_a_masked_desaturate_on_its_path() {
-    let mut s = smart_session();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 48, "height": 32})).unwrap();
-    s.execute("image.adjustments.desaturate", json!({})).unwrap();
+    let desaturated_in = |width: u32| {
+        let mut s = smart_session();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": width, "height": 32})).unwrap();
+        s.execute("image.adjustments.desaturate", json!({})).unwrap();
+        s
+    };
     let smart_of = |s: &Session| match &doc(s).layer(s.active().unwrap().active_layer.unwrap()).unwrap().content {
         LayerContent::Smart(sm) => sm.clone(),
         other => panic!("not a smart object: {}", other.kind_name()),
     };
-    let rendered = smart_of(&s).cache.clone().unwrap();
+    // A mask over the whole canvas shows the filter's result unblended; one over half of it does not.
+    let unblended = smart_of(&desaturated_in(48)).cache.clone().unwrap();
+    let mut s = desaturated_in(24);
     s.execute("image.adjustments.invert", json!({})).unwrap();
     let below = crate::smart_cmds::render_below_filter(doc(&s), &smart_of(&s), 1).unwrap().unwrap();
     let canvas = doc(&s).bounds();
-    assert_eq!(below.read_region(canvas), rendered.read_region(canvas), "the filter below sees the masked Desaturate result");
+    assert_eq!(below.read_region(canvas), unblended.read_region(canvas), "the filter below sees the masked Desaturate result, without the mask");
 }
 
 /// A selection becomes the smart filter's mask, and the adjustment with its own command
