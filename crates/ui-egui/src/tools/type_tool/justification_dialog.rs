@@ -427,12 +427,18 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     if let Some(name) = locked_layer(app, &captured) {
         return Err(Label::from(format!("{} \"{name}\"", tl!("Could not complete your request because the layer is locked:"))));
     }
-    // The engine's own authorizer (set while a control request or an action runs) judges the command at its start, which
-    // is after the dialog has closed: ask it now, so a refusal keeps the dialog and its values.
-    if let Some(gate) = app.session.authorize
-        && let Some((command, params)) = set_style(&captured, &result.fields)
-    {
-        gate(&command, &params).map_err(|error| Label::from(error.to_string()))?;
+    // The command is judged when it runs, which is after the dialog has closed: ask its judges now, so a refusal keeps
+    // the dialog and its values. A control request or an action has the authorizer on the session; injected input gets
+    // it, and the command hook, only in `app.run`.
+    if let Some((command, params)) = set_style(&captured, &result.fields) {
+        if app.automation_input
+            && let Some(authorize) = app.services.automation_command.as_ref()
+        {
+            authorize(&command, &params).map_err(|error| Label::from(error.to_string()))?;
+        }
+        if let Some(gate) = app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None }) {
+            gate(&command, &params).map_err(|error| Label::from(error.to_string()))?;
+        }
     }
     Ok(())
 }

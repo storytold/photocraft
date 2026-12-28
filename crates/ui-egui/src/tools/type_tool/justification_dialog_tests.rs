@@ -278,17 +278,49 @@ fn message_of(app: &PhotocraftApp, id: DialogId) -> String {
     alert.json_fields().and_then(|fields| fields.get("message")?.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
-/// The open dialog, to be driven with the mouse and keys.
-fn harness() -> (Harness<'static, Box<PhotocraftApp>>, DialogId) {
-    let mut app = new_app();
-    let id = open_dialog(&mut app);
+/// The app's open dialogs, to be driven with the mouse and keys.
+fn drive(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder()
         .with_size(egui::vec2(1200.0, 900.0))
         .with_context(app.ctx().clone())
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
-    (h, id)
+    h
+}
+
+/// The open dialog on an empty document, driven as [`drive`] does.
+fn harness() -> (Harness<'static, Box<PhotocraftApp>>, DialogId) {
+    let mut app = new_app();
+    let id = open_dialog(&mut app);
+    (drive(app), id)
+}
+
+/// A scripted click's OK is held to the authorizer and the command hook before the dialog closes.
+#[test]
+fn an_injected_ok_the_automation_policy_refuses_keeps_the_dialog_and_its_values() {
+    fn deny(_: &str, _: &Value) -> photocraft_engine::Result<()> {
+        Err(photocraft_engine::EngineError::Other("formatting denied".into()))
+    }
+    for hook in [false, true] {
+        let mut app = new_app();
+        let layer = text(&mut app);
+        let untouched = stored(&app, layer);
+        let dialog = open_dialog(&mut app);
+        set(&mut app, dialog, WORD[1], 120).unwrap();
+        if hook {
+            app.services.automation_command = Some(Box::new(deny));
+        } else {
+            app.services.automation_authorize = Some(deny);
+        }
+        let mut h = drive(app);
+        h.state_mut().automation_input = true;
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.get_dyn(dialog).is_some(), "hook {hook}: the dialog stays open");
+        assert_eq!(word(h.state(), dialog)[1], 120.0, "hook {hook}: the draft is kept");
+        assert_eq!(stored(h.state(), layer), untouched);
+    }
 }
 
 #[test]
