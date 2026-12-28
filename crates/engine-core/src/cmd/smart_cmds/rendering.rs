@@ -508,35 +508,31 @@ pub(super) fn display_source(sm: &SmartObject, bytes: &Arc<Vec<u8>>) -> Arc<Vec<
 }
 
 /// The box of a smart object's source in source pixels (what its warp's `us`/`vs` span), or `None`
-/// when the source can't be read ([`source_box_checked`] says why).
+/// when the source can't be read.
 ///
 /// A plain SVG (or a native source's SVG preview) without Stack Mode is rendered by the bounded
 /// whole-drawing path, so its box only needs the canvas bounds: no editable layer caches are
 /// built, and a drawing whose layer caches exceed the budget still gets a warp frame. For other
-/// sources, including SVGZ, use the same import admission as the existing object's render.
+/// sources, including SVGZ, use the same import admission as the existing object's render. A Stack
+/// Mode too large to combine in memory still has a box, its contents' canvas: a warp or a fit keeps
+/// the source frame, and the render that follows reports the refusal.
 pub(crate) fn source_box(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    source_box_checked(doc, sm).ok()
-}
-
-/// [`source_box`] with the reason it is `None`: a Stack Mode refused for Memory Usage keeps its
-/// refusal, which names the setting; any other failure reads as unavailable contents.
-pub(crate) fn source_box_checked(doc: &Document, sm: &SmartObject) -> Result<[f64; 4]> {
-    let unavailable = || other("the smart object's contents are unavailable");
-    let (name, bytes) = source_bytes(&doc.metadata, &sm.source).ok_or_else(unavailable)?;
+    let (name, bytes) = source_bytes(&doc.metadata, &sm.source)?;
     let bytes = display_source(sm, &bytes);
     let fmt = doc.pixel_format();
     let r = match sm.stack_mode {
-        None if is_vector_svg(sm, &name, &bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).map_err(|_| unavailable())?,
+        None if is_vector_svg(sm, &name, &bytes) => photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok()?,
         Some(mode) => {
-            match stack_image_classified(&name, &bytes, fmt, stack_depth(fmt), mode, Some(is_vector_svg(sm, &name, &bytes)), Some(&raster_profile(doc))) {
+            let svg = is_vector_svg(sm, &name, &bytes);
+            match stack_image_classified(&name, &bytes, fmt, stack_depth(fmt), mode, Some(svg), Some(&raster_profile(doc))) {
                 Ok(img) => img.bounds,
-                Err(e) if crate::allocation::is_memory_refusal(&e) => return Err(e),
-                Err(_) => return Err(unavailable()),
+                Err(e) if crate::allocation::is_memory_refusal(&e) => super::decode_source_classified(&name, &bytes, svg).ok()?.bounds(),
+                Err(_) => return None,
             }
         }
-        None => super::source::source_image_classified(&name, &bytes, fmt, false, &raster_profile(doc)).map_err(|_| unavailable())?.bounds,
+        None => super::source::source_image_classified(&name, &bytes, fmt, false, &raster_profile(doc)).ok()?.bounds,
     };
-    Ok([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
+    Some([f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)])
 }
 
 /// The exact source-pixel box of a native AI/PDF/EPS source's vector preview, without Stack Mode:

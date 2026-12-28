@@ -442,6 +442,32 @@ fn stack_mode_frames_are_held_to_memory_usage() {
     assert!(check_stack_frames(2, square, cmyk, cmyk, false, GIB).is_err());
 }
 
+/// A Stack Mode too large to combine still has its contents' box, so a warp keeps the source frame;
+/// Reset Transform, whose render is refused, names the reason and leaves the document as it was.
+#[test]
+fn a_stack_too_large_to_combine_keeps_its_source_box() {
+    // Four 16 MP float frames and the combined one: past the 1 GiB an SVG source may take.
+    let rects: String = (0..4).map(|i| format!("<rect x=\"{}\" width=\"8\" height=\"8\"/>", i * 16)).collect();
+    let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4000\" height=\"4000\">{rects}</svg>");
+    let mut sm = SmartObject::new(
+        SmartSource::Embedded { file_name: "Shapes.svg".into(), bytes: Arc::new(svg.into_bytes()) },
+        Affine { m: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0] },
+        None,
+    );
+    sm.stack_mode = Some(photocraft_doc::StackMode::Mean);
+    let mut s = session(8);
+    assert_eq!(source_box(&s.active().unwrap().doc, &sm), Some([0.0, 0.0, 4000.0, 4000.0]));
+    s.edit("place", |doc, active| {
+        *active = Some(doc.insert_above(*active, Layer::new("stack", LayerContent::Smart(sm))));
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let e = s.execute("layer.smartObjects.resetTransform", json!({})).unwrap_err().to_string();
+    assert!(e.contains("Stack Mode over 4 layers") && e.contains("the document was not changed"), "{e}");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+}
+
 /// A `depth`-bit document with one empty layer.
 fn session(depth: u64) -> Session {
     let mut s = crate::session();
