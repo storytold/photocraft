@@ -21,7 +21,7 @@ pub(crate) fn layer_style_allowed_with(s: &Session, params: &Value) -> std::resu
     let st = s.active().ok_or("no document open")?;
     let id = super::layer_param(s, params).map_err(|err| err.to_string())?;
     if st.doc.layer(id).is_none() {
-        return Err(EngineError::NoLayer(id).to_string());
+        return Err(EngineError::UnknownLayer { id, known: super::layer_listing(&st.doc) }.to_string());
     }
     check_layer_style_target(&st.doc, id).map_err(|err| err.to_string())
 }

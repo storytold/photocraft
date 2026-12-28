@@ -529,9 +529,14 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
             }
         }
         LayersFooterAction::Adjustment(id) => actions.push((id, json!({}))),
-        LayersFooterAction::Style(kind) if app.session.is_enabled("layer.layerStyle.blendingOptions") => {
-            crate::layer_style::open(app, (!kind.is_empty()).then_some(kind.as_str()));
-        }
+        LayersFooterAction::Style(kind) => match app.session.disabled_reason("layer.layerStyle.blendingOptions") {
+            // The entries look enabled for any non-Background layer, so a refusal (a job running
+            // on the document) is reported instead of dropping the pick.
+            Some(why) => crate::notices::error(app, why),
+            None => {
+                crate::layer_style::open(app, (!kind.is_empty()).then_some(kind.as_str()));
+            }
+        },
         _ => {}
     }
 }
