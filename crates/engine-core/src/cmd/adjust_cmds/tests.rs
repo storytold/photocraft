@@ -1601,3 +1601,26 @@ fn black_white_auto_reads_the_whole_input() {
     let id = s.execute("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap()["layer"].as_u64().unwrap();
     assert!(s.execute("image.adjustments.blackWhite.auto", json!({"layer": id})).is_err());
 }
+
+/// A clear default with a colour is invisible in the gaps, so a sparse layer over the allocation
+/// budget still desaturates the tiles it stores instead of being refused.
+#[test]
+fn desaturate_edits_the_stored_tiles_of_a_sparse_layer_with_a_clear_coloured_default() {
+    let mut s = session(8, "rgb");
+    s.edit("setup", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surface = Surface::with_default(surface.format(), &[1.0, 0.5, 0.0, 0.0]);
+        surface.write_pixel(0, 0, &[1.0, 0.5, 0.0, 1.0]);
+        surface.write_pixel(20_000, 20_000, &[1.0, 0.5, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.adjustments.desaturate", json!({})).unwrap();
+    let d = s.active().unwrap();
+    let surface = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+    for (x, y) in [(0, 0), (20_000, 20_000)] {
+        let [r, g, b, a] = surface.rgba(x, y);
+        assert!(r == g && g == b, "pixel ({x}, {y}) is still coloured");
+        assert_eq!(a, 1.0);
+    }
+}

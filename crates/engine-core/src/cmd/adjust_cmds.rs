@@ -1007,30 +1007,50 @@ pub(crate) fn desaturate(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::commands::layer_param(s, p)?;
     s.edit("Desaturate", |doc, _| {
         let surface = crate::commands::paint_surface(doc, id, p)?;
-        desaturate_surface(surface, ColorMode::Rgb)
+        desaturate_surface(surface, ColorMode::Rgb).map_err(DesaturateError::into_engine)
     })?;
     Ok(Value::Null)
 }
 
+/// Why [`desaturate_surface`] stopped.
+enum DesaturateError {
+    /// The sparse-allocation budget refused the edit; nothing was written.
+    Refused(String),
+    /// A tile could not be allocated or read.
+    Failed(EngineError),
+}
+
+impl DesaturateError {
+    fn into_engine(self) -> EngineError {
+        match self {
+            Self::Refused(why) => EngineError::Other(why),
+            Self::Failed(e) => e,
+        }
+    }
+}
+
 /// Whole-layer Desaturate and its smart-filter rendering must agree at the byte midpoint.
-fn desaturate_surface(surface: &mut Surface, mode: photocraft_color::ColorMode) -> Result<()> {
+fn desaturate_surface(surface: &mut Surface, mode: photocraft_color::ColorMode) -> std::result::Result<(), DesaturateError> {
     use photocraft_color::{ColorMode, SampleType};
     let format = surface.format();
     if format.mode != ColorMode::Rgb || format.sample != SampleType::U8 {
-        return crate::pixels::adjust_surface(surface, &super::table::image::image_menu::desaturate_adjustment(), None, mode)
-            .map_err(EngineError::Other);
+        return crate::pixels::adjust_surface(surface, &super::table::image::image_menu::desaturate_adjustment(), None, mode).map_err(DesaturateError::Refused);
     }
     let default = surface.default_bytes();
     let neutral = default[0] == default[1] && default[1] == default[2];
     let bounds = surface.content_bounds();
     let mut tiles: Vec<_> = surface.tiles().map(|(coord, _)| *coord).filter(|coord| !coord.rect().intersect(&bounds).is_empty()).collect();
-    // A coloured default needs the gaps filled, but only inside the original bounds.
+    // A coloured default needs the gaps filled, but only inside the original bounds. Over the
+    // budget, a clear default leaves the gaps invisible: only the stored tiles change.
     if !neutral {
-        crate::pixels::check_adjustment_tile_budget(bounds, tiles.len(), &format).map_err(EngineError::Other)?;
-        tiles = bounds.tiles().collect();
+        match crate::pixels::check_adjustment_tile_budget(bounds, tiles.len(), &format) {
+            Ok(()) => tiles = bounds.tiles().collect(),
+            Err(why) if !surface.default_is_clear() => return Err(DesaturateError::Refused(why)),
+            Err(_) => {}
+        }
     }
     for coord in tiles {
-        let tile = surface.try_tile_mut(coord).map_err(|e| EngineError::Other(e.to_string()))?;
+        let tile = surface.try_tile_mut(coord).map_err(|e| DesaturateError::Failed(EngineError::Other(e.to_string())))?;
         let rect = coord.rect();
         let area = rect.intersect(&bounds);
         let stride = photocraft_geom::TILE_SIZE as usize * format.bytes_per_pixel();
@@ -1214,8 +1234,11 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         })?;
     } else if kind == "desaturate" {
         let mode = surf.format().mode;
-        if desaturate_surface(&mut out, mode).is_err() {
-            return Ok(None);
+        // A budget refusal leaves the filter unsupported; allocation and read failures are errors.
+        match desaturate_surface(&mut out, mode) {
+            Ok(()) => {}
+            Err(DesaturateError::Refused(_)) => return Ok(None),
+            Err(DesaturateError::Failed(e)) => return Err(e),
         }
     } else if kind == "equalize" {
         process_surface(&mut out, None, &mut |px, area| {
