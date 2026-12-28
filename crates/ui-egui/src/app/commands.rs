@@ -401,7 +401,9 @@ impl PhotocraftApp {
                 self.clear_tool_preset_highlight();
             }
         }
-        if may_remove_tool_preset && r.is_ok() && !crate::preset_panels::tool_presets::selected_exists(self) {
+        // Only a selection still there with its preset gone counts: a tool switch inside the command (a pick of a
+        // preset of another tool) drops the selection itself, and the pick stores the new one after the command.
+        if may_remove_tool_preset && r.is_ok() && crate::preset_panels::tool_presets::selected_is_missing(self) {
             self.clear_tool_preset_highlight();
         }
         if id == "tools.swapColors" && r.is_ok() {
