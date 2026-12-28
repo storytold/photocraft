@@ -165,6 +165,46 @@ fn a_marked_copy_that_records_less_than_the_source_does_not_take_its_place() {
 }
 
 #[test]
+fn with_no_source_left_only_a_marked_copy_that_records_everything_stands_for_the_layout() {
+    // The comp the layers came from is deleted, or they are the document's own state after a
+    // restore. A copy that leaves out the position or the appearance does not show an edit to it.
+    for lost in ["deleted", "restored"] {
+        for left_out in ["options", "appearance", "nothing"] {
+            let (mut s, layer, backup) = applied_over_an_edit();
+            if lost == "restored" {
+                s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+            }
+            let copy = s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap()["comp"].as_u64().unwrap() as u32;
+            if lost == "deleted" {
+                s.execute("layerComp.delete", json!({"comp": "One"})).unwrap();
+            }
+            if left_out == "options" {
+                s.execute("layerComp.setOptions", json!({"comp": copy, "position": false, "appearance": false})).unwrap();
+            }
+            s.edit("setup", |doc, _| {
+                if left_out == "appearance" {
+                    doc.layer_comps.iter_mut().find(|c| c.id == copy).unwrap().states.iter_mut().for_each(|st| st.appearance = None);
+                }
+                doc.layer_mut(photocraft_doc::LayerId(layer)).unwrap().opacity = 0.4;
+                Ok(())
+            })
+            .unwrap();
+            if left_out == "nothing" {
+                s.execute("layerComp.update", json!({})).unwrap();
+            } else {
+                s.execute("layerComp.update", json!({"what": "position"})).unwrap();
+                s.execute("layerComp.update", json!({"what": "visibility"})).unwrap();
+            }
+            let edited = layout(&s);
+            s.execute("layerComp.apply", json!({"comp": "Two"})).unwrap();
+            // A copy that holds the whole layout saves it, so the older backup stays.
+            let kept = if left_out == "nothing" { backup } else { edited };
+            assert_eq!(restored(&mut s), kept, "{lost} {left_out}");
+        }
+    }
+}
+
+#[test]
 fn a_marked_copy_updated_to_an_edited_layout_gives_the_marker_back_when_deleted() {
     let (mut s, layer, _) = applied_over_an_edit();
     let one = s.active().unwrap().doc.last_applied_comp;

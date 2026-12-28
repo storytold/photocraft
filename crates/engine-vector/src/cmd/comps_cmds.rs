@@ -178,15 +178,17 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
             c.states = states;
         }
         // When no comp the layers came from remains (the document's own state, or a deleted comp),
-        // the marked comp stands for the live layout once it records it. A source that still exists
-        // stays, so a delete of the copy gives the marker back to it, and an apply lets the marked
-        // comp stand in for it only where it records everything the source does (`matches_last_comp`).
-        // Only the properties a comp restores count, as in an apply.
+        // the marked comp stands for the live layout once it matches it and restores and records all
+        // of it: what has to be tracked is unknown, so a comp that leaves any property out does not.
+        // A source that still exists stays, so a delete of the copy gives the marker back to it, and
+        // an apply lets the marked comp stand in for it only where it records everything the source
+        // does (`matches_last_comp`).
         if let Some(source) = doc.layout_comp
             && source_comp(doc, source).is_none()
         {
             let now = capture_states(doc);
-            if doc.last_applied_comp.filter(|id| ids.contains(id)).and_then(|id| doc.comp(id)).is_some_and(|c| comp_matches(c, &now)) {
+            let marked = doc.last_applied_comp.filter(|id| ids.contains(id)).and_then(|id| doc.comp(id));
+            if marked.is_some_and(|c| comp_matches(c, &now) && records_what(c, [true; 3], &now)) {
                 doc.layout_comp = None;
             }
         }
@@ -204,7 +206,10 @@ fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
     // The marked copy may stand in for the comp the layers came from, once it was updated to the
     // live layout, but only if it records every property the source restores: else a change to one
     // of those would go unseen.
-    source_comp(doc, source).is_some_and(|src| comp_matches(src, now) || marked.is_some_and(|comp| comp_matches(comp, now) && records_what(comp, src)))
+    source_comp(doc, source).is_some_and(|src| {
+        let restored = [src.apply_visibility, src.apply_position, src.apply_appearance];
+        comp_matches(src, now) || marked.is_some_and(|comp| comp_matches(comp, now) && records_what(comp, restored, &src.states))
+    })
 }
 
 /// The comp `layout_comp` names, unless it is 0 (the document's own state) or no longer exists.
@@ -212,13 +217,14 @@ fn source_comp(doc: &Document, id: u32) -> Option<&LayerComp> {
     doc.comp(id).filter(|_| id != 0)
 }
 
-/// Whether `comp` restores and records, for each layer, every property `source` restores and records.
-fn records_what(comp: &LayerComp, source: &LayerComp) -> bool {
-    source.states.iter().all(|src| {
-        let Some(own) = comp.state(src.layer) else { return false };
-        (!source.apply_visibility || src.visible.is_none() || (comp.apply_visibility && own.visible.is_some()))
-            && (!source.apply_position || src.position.is_none() || (comp.apply_position && own.position.is_some()))
-            && (!source.apply_appearance || src.appearance.is_none() || (comp.apply_appearance && own.appearance.is_some()))
+/// Whether `comp` restores and records, for each layer, every property `states` holds among those
+/// selected (visibility, position, appearance).
+fn records_what(comp: &LayerComp, [visibility, position, appearance]: [bool; 3], states: &[CompLayerState]) -> bool {
+    states.iter().all(|held| {
+        let Some(own) = comp.state(held.layer) else { return false };
+        (!visibility || held.visible.is_none() || (comp.apply_visibility && own.visible.is_some()))
+            && (!position || held.position.is_none() || (comp.apply_position && own.position.is_some()))
+            && (!appearance || held.appearance.is_none() || (comp.apply_appearance && own.appearance.is_some()))
     })
 }
 
