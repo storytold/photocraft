@@ -8,7 +8,7 @@ use craft::behavior::geometry::Constraint;
 use craft::behavior::kurbo::Rect as DocRect;
 use craft::draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceKind, SliceMode, SliceOptions,
-    SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRules, SliceTool, SliceToolSettings,
+    SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRefusal, SliceRules, SliceTool, SliceToolSettings,
 };
 use craft::theme::Srgba;
 use craft::ui::canvas::ToolHostResponse;
@@ -170,11 +170,31 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host
     Box::new(state)
 }
 
-/// Takes the events the tool reported in the pass.
+/// Takes the events the tool reported in the pass. A Slice Select press while View › Lock Slices is on (a click, or the
+/// start of a drag: the shared tool refuses at the press, before a drag can be told from a click) reports
+/// `Select { number: None }` then `Refused(Locked)`: as in the reference, it opens the locked alert and keeps the
+/// selection (#26589). Only that pair is skipped; the Delete key's refusal and the Slice tool's locked press keep the
+/// status message.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &ToolHostResponse) {
-    for event in state.take_events() {
+    let events = state.take_events();
+    let locked_press = (app.ui.tool == Tool::SliceSelect)
+        .then(|| events.windows(2).position(|pair| matches!(pair, [SliceEvent::Select { number: None, .. }, SliceEvent::Refused(SliceRefusal::Locked)])))
+        .flatten();
+    for (i, event) in events.into_iter().enumerate() {
+        if locked_press.is_some_and(|at| i == at || i == at + 1) {
+            continue;
+        }
         apply(app, event);
     }
+    if locked_press.is_some() {
+        locked_alert(app);
+    }
+}
+
+/// The alert a press on the slices opens while View › Lock Slices is on: OK only, and nothing changes (#26589). One
+/// alert is open at a time, so each press after OK opens it again.
+pub(crate) fn locked_alert(app: &mut PhotocraftApp) {
+    let _ = crate::dialogs::alerts::alert(app, tl!("Slices are locked. To unlock them, turn off View › Lock Slices."));
 }
 
 // ---------- the overlay ----------
@@ -211,12 +231,65 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
         overlay = overlay.selected_slice(n);
     }
-    let events = overlay.show_at(ui, at).events;
+    let shown = overlay.show_at(ui, at);
     if !own {
         return;
     }
-    for event in events {
+    if tool_on && tool == Tool::SliceSelect && !app.session.file_menu.slices_locked {
+        let precise_preference = app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise;
+        select_cursor(ui, shown.response.id, app.ui.slices.selected, precise_preference);
+    }
+    for event in shown.events {
         apply(app, event);
+    }
+}
+
+/// Slice Select's arrow and knife (#26587), asked for after the overlay so it wins over the overlay's own pointer on a
+/// slice (the same part priority, asked later) and over the tool's arrow elsewhere on the canvas (hover priority, which
+/// a part's pointer still beats). A handle of the selected user slice keeps its resize arrows: the pointer follows the
+/// part a press would grab there, and while a press that went down on a handle is held. Only the canvas itself (its
+/// background part, or nothing) takes the hover-priority arrow and knife; the scroll bars and other canvas controls
+/// keep their own pointers. Alt over the selected slice adds the "+". Space (the Hand), Ctrl and Precise Other
+/// Cursors or Caps Lock keep today's pointers: the reference was not measured with them here, and Ctrl is the Slice
+/// tool's (#26586).
+fn select_cursor(ui: &egui::Ui, overlay: egui::Id, selected: Option<usize>, precise_preference: bool) {
+    use craft::behavior::CursorPriority;
+    use craft::ui::canvas::canvas_space;
+    use craft::ui::runtime::{cursor, env::Env, pointer};
+
+    let env = Env::of(ui);
+    let Some(space) = canvas_space(&env.view()) else { return };
+    // The space's precise flag is the preference toggled by Caps Lock, so it is off when both are on: the preference
+    // itself keeps today's pointers too.
+    if space.space_held() || space.precise() || precise_preference {
+        return;
+    }
+    let mods = pointer::mods(ui.ctx());
+    if mods.cmd || mods.ctrl {
+        return;
+    }
+    // A handle drag keeps the overlay's resize arrow, wherever the pointer runs ahead of the handle.
+    if pointer::held_press_in(ui.ctx(), overlay).and_then(|held| held.part).is_some_and(|part| part.key.name() == "handle") {
+        return;
+    }
+    let Some(at) = ui
+        .input(|input| input.pointer.hover_pos())
+        .filter(|at| space.view.rect.contains(*at) && ui.ctx().layer_id_at(*at).is_none_or(|layer| layer == ui.layer_id()))
+    else {
+        return;
+    };
+    // The overlay's parts: `slice` (one per shown slice, indexed by its number) and `handle`; the canvas's own surface
+    // is its `background` part.
+    let part = pointer::press_winner_at(ui.ctx(), at).and_then(|(_, part)| part);
+    match part.map(|part| (part.key.name(), part.index)) {
+        Some(("slice", index)) => {
+            let plus = mods.alt && index.is_some() && index == selected.map(|number| number as u64);
+            cursor::request(ui.ctx(), crate::canvas::cursor_policy::slice_select_cursor(plus), CursorPriority::Part);
+        }
+        None | Some(("background", _)) => {
+            cursor::request(ui.ctx(), crate::canvas::cursor_policy::slice_select_cursor(false), CursorPriority::Hover);
+        }
+        Some(_) => {}
     }
 }
 
@@ -518,7 +591,10 @@ pub(crate) fn open_options(app: &mut PhotocraftApp) -> Result<DialogId, String> 
     options.message = text("message");
     options.alt = text("alt");
     options.cell_text = text("cellText");
-    options.background = v["background"].as_str().and_then(Srgba::from_hex).map_or(SliceBackground::None, SliceBackground::Color);
+    options.background = match v["background"].as_str() {
+        Some("matte") => SliceBackground::Matte,
+        color => color.and_then(Srgba::from_hex).map_or(SliceBackground::None, SliceBackground::Color),
+    };
     let target = r.id.map_or(SliceTarget::Auto(n), SliceTarget::Stored);
     // HTML Text is offered only for a Table slice, so its value shows.
     let mut kinds = vec![SliceKind::Image, SliceKind::NoImage];
@@ -574,13 +650,13 @@ fn take_options(app: &mut PhotocraftApp) {
             ] {
                 params[k] = json!(v);
             }
-            // The engine stores no colour or a colour: Matte (the export's matte) leaves the stored background as it was.
             match options.background {
                 SliceBackground::Color(c) => {
                     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
                     params["background"] = json!(format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b)));
                 }
                 SliceBackground::None => params["background"] = json!("none"),
+                SliceBackground::Matte => params["background"] = json!("matte"),
                 _ => {}
             }
             match app.run("slice.set", params) {
@@ -637,6 +713,19 @@ fn take_divide(app: &mut PhotocraftApp) {
     }
 }
 
+impl PhotocraftApp {
+    /// Turns hidden slices back on in the active document after a command made one (#30830): with only one of View ›
+    /// Show › Slices and View › Extras off, both are on. With both off nothing changes (not measured).
+    pub(crate) fn reveal_slices(&mut self) {
+        self.sync_document_show();
+        let view = &mut self.ui.view;
+        if view.extras != view.show.slices {
+            view.extras = true;
+            view.show.slices = true;
+        }
+    }
+}
+
 #[cfg(test)]
 mod divide_selection_tests;
 
@@ -655,3 +744,10 @@ mod slice_auto_slice_overlay_tests;
 
 #[cfg(test)]
 mod options_unchanged_tests;
+
+#[cfg(test)]
+mod layer_slice_shows_slices_tests;
+
+#[cfg(test)]
+#[path = "slice_ui/select_locked_alert_tests.rs"]
+mod select_locked_alert_tests;

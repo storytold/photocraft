@@ -14,19 +14,20 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
+use crate::panels::type_panels_ui::options_dialog;
 
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+pub(crate) type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-const LOAD: &str = "Load Default Type Styles";
-const SAVE: &str = "Save Default Type Styles";
+pub(crate) const LOAD: &str = "Load Default Type Styles";
+pub(crate) const SAVE: &str = "Save Default Type Styles";
 const LOAD_FILE: &str = "Load Character Styles…";
 /// The panel's own entries, in order.
-const ENTRIES: [&str; 9] =
-    ["New Character Style", "Style Options…", "Duplicate Style", "Delete Style", "Redefine Style", LOAD_FILE, "Clear Override", LOAD, SAVE];
+const ENTRIES: [&str; 10] =
+    ["New Character Style", "Style Options…", "Duplicate Style", "Delete Style", "Rename Style", "Redefine Style", LOAD_FILE, "Clear Override", LOAD, SAVE];
 
 /// The app with `panel` in a window of its own. With `document`, it holds a type layer in the style "Loud" with a size
 /// of its own.
-fn harness(panel: &str, document: bool) -> AppHarness {
+pub(crate) fn harness(panel: &str, document: bool) -> AppHarness {
     let files = Arc::new(MemoryFiles::new());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
     if document {
@@ -52,13 +53,13 @@ fn panel(h: &AppHarness) -> Node<'_> {
     h.query_by_role_and_label(Role::TabPanel, "Character Styles").unwrap_or_else(|| h.get_by_role_and_label(Role::TabPanel, "Paragraph Styles"))
 }
 
-fn open_menu(h: &mut AppHarness) {
+pub(crate) fn open_menu(h: &mut AppHarness) {
     panel(h).get_by_role_and_label(Role::Button, "Panel Menu").click();
     h.run_steps(12);
 }
 
 /// The open menu's entries from `first` on, with whether each is enabled.
-fn entries(h: &AppHarness, first: &str) -> Vec<(String, bool)> {
+pub(crate) fn entries(h: &AppHarness, first: &str) -> Vec<(String, bool)> {
     h.query_all_by_role(Role::MenuItem)
         .map(|item| item.accesskit_node())
         .map(|node| (node.label().unwrap_or_default(), !node.is_disabled()))
@@ -67,13 +68,13 @@ fn entries(h: &AppHarness, first: &str) -> Vec<(String, bool)> {
 }
 
 /// Opens the panel menu, picks `entry` and lets it run.
-fn pick(h: &mut AppHarness, entry: &str) {
+pub(crate) fn pick(h: &mut AppHarness, entry: &str) {
     open_menu(h);
     h.get_by_role_and_label(Role::MenuItem, entry).click();
     h.run_steps(12);
 }
 
-fn styles(h: &AppHarness) -> Vec<String> {
+pub(crate) fn styles(h: &AppHarness) -> Vec<String> {
     h.state().session.active().unwrap().doc.text_styles.character.iter().map(|style| style.name.clone()).collect()
 }
 
@@ -83,7 +84,7 @@ fn the_entries_come_in_order_before_the_docks_own() {
     let mut h = harness("characterStyles", true);
     let rows = crate::panels::panel_docking::customized_rows(h.state(), "characterStyles");
     let groups: Vec<usize> = rows.split(|row| matches!(row, PanelRow::Separator)).map(<[_]>::len).collect();
-    assert_eq!(groups, [2, 4, 1, 2], "a separator between the groups");
+    assert_eq!(groups, [2, 5, 1, 2], "a separator between the groups");
     open_menu(&mut h);
     let shown: Vec<String> = entries(&h, ENTRIES[0]).into_iter().map(|(label, _)| label).collect();
     assert_eq!(shown[..ENTRIES.len()], ENTRIES);
@@ -101,7 +102,7 @@ fn without_a_document_the_panels_own_entries_are_greyed() {
 }
 
 #[test]
-fn with_several_styles_selected_the_load_and_save_entries_are_greyed() {
+fn with_several_styles_selected_rename_load_and_save_are_greyed() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = harness("characterStyles", true);
     h.state_mut().run("type.characterStyle.new", json!({"name": "Quiet", "attrs": {"size": 8}, "fromSelection": false})).unwrap();
@@ -110,7 +111,7 @@ fn with_several_styles_selected_the_load_and_save_entries_are_greyed() {
     h.run_steps(4);
     open_menu(&mut h);
     let greyed: Vec<String> = entries(&h, ENTRIES[0]).into_iter().filter(|(_, enabled)| !enabled).map(|(label, _)| label).collect();
-    for entry in [LOAD_FILE, LOAD, SAVE] {
+    for entry in ["Rename Style", LOAD_FILE, LOAD, SAVE] {
         assert!(greyed.iter().any(|label| label == entry), "{entry}: {greyed:?}");
     }
 }
@@ -158,14 +159,5 @@ fn every_enabled_entry_does_something() {
         assert!(state(&h) != before, "{entry}: {}", h.state().ui.status);
     }
     pick(&mut h, "Style Options…");
-    assert!(h.state().ui.type_panels.options.is_some());
-}
-
-#[test]
-fn the_paragraph_styles_menu_keeps_its_entries() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness("paragraphStyles", true);
-    open_menu(&mut h);
-    let shown: Vec<String> = entries(&h, "Clear Override").into_iter().map(|(label, _)| label).collect();
-    assert_eq!(shown[..7], ["Clear Override", "Redefine Style", "New Style", "Duplicate Style", "Delete Style", "Style Options…", "Select All Unused"]);
+    assert!(options_dialog::current(h.state()).is_some());
 }

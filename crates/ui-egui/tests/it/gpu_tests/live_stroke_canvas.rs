@@ -78,6 +78,8 @@ fn harness() -> Option<Harness> {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
             #[cfg(not(target_arch = "wasm32"))]
             photocraft_raster::spill::use_test_volume_space();
+            #[cfg(not(target_arch = "wasm32"))]
+            photocraft_raster::spill::use_test_setup_wait(true);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 DEVICE.set(Some(rs.device.clone()));

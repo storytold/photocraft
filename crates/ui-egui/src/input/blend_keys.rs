@@ -5,8 +5,10 @@
 //! (Move, the selection tools, the Erasers…) they set every selected layer's mode. With the Color
 //! Replacement tool the ⇧⌥ letters for Normal, Multiply, Hue and Luminosity set the active layer's
 //! mode too and its own Mode stays, as measured in the reference application (#11928); its other
-//! letters, the letters with several layers selected, and ⇧+ / ⇧− do nothing.
-//! The step list wraps at either end. Each key is one call of an engine command
+//! letters, the letters with several layers selected, and ⇧+ / ⇧− do nothing. With the Blur tool they
+//! set the tool's Mode, a tool option without an undo step, and a letter for a mode its short menu
+//! lacks sets the active layer's while it is the only one selected (#33380).
+//! The step list wraps at either end. A key that sets a brush's or a layer's mode is one call of an engine command
 //! (`tools.setBrush`, `layer.setProps` with every target layer), so it is one undo step.
 //!
 //! The keys arrive as fired `BlendStep` and `BlendShortcut` commands; the framework's `BlendKeys` reads them over
@@ -25,6 +27,11 @@ use crate::{PhotocraftApp, brush_mode_menu};
 /// add it as a row of its own (#12101), and the letters and steps below keep this list.
 pub const HEALING_MODES: [BlendMode; 7] =
     [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen, BlendMode::Darken, BlendMode::Lighten, BlendMode::Color, BlendMode::Luminosity];
+
+/// The Blur, Sharpen and Smudge tools' Painting Modes in the reference application's order
+/// (#12642, #12943, #12959): their options bar's Mode menu, and what the Blur tool's keys pick from.
+pub const FOCUS_MODES: [BlendMode; 7] =
+    [BlendMode::Normal, BlendMode::Darken, BlendMode::Lighten, BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity];
 
 /// The mode a brush-based tool paints with: its brush's, or Normal for a Healing Brush whose brush
 /// holds a mode its short menu lacks (the Brush's Overlay remembered from before it had a menu, a
@@ -56,14 +63,17 @@ pub fn tool_modes(tool: Tool) -> Option<Vec<Option<BlendMode>>> {
 enum Target {
     /// The tool's own Mode menu (`brush_mode_menu::items`).
     Tool,
-    /// A painting tool with a blend mode in Photoshop but no Mode control here yet: the keys do
-    /// nothing, and never reach the layer.
+    /// A painting tool whose blend mode keys are not wired to its Mode yet: they do nothing, and
+    /// never reach the layer.
     Nothing,
     Layers,
     /// The ⇧⌥ letters for these modes set the active layer's mode while it is the only one
     /// selected; the other letters, several selected layers and ⇧+ / ⇧− do nothing (the Color
     /// Replacement tool, #11928: only these letters on one layer were measured).
     LayerLetters(&'static [BlendMode]),
+    /// The Blur tool's own Mode ([`FOCUS_MODES`]). A ⇧⌥ letter for a mode that menu lacks sets the active
+    /// layer's mode while it is the only one selected (several were not measured) (#33380).
+    BlurThenLayer,
 }
 
 fn target(tool: Tool) -> Target {
@@ -71,7 +81,8 @@ fn target(tool: Tool) -> Target {
         return Target::Tool;
     }
     match tool {
-        Tool::SpotHealing | Tool::Blur | Tool::Sharpen | Tool::Smudge => Target::Nothing,
+        Tool::Blur => Target::BlurThenLayer,
+        Tool::SpotHealing | Tool::Sharpen | Tool::Smudge => Target::Nothing,
         // Its ⇧⌥ letters set the active layer's mode and leave the tool's own Mode (#11928).
         Tool::ColorReplacement => Target::LayerLetters(&[BlendMode::Normal, BlendMode::Multiply, BlendMode::Hue, BlendMode::Luminosity]),
         // Photoshop's ⇧⌥S/M/H pick the Dodge and Burn Range and ⇧⌥D/S the Sponge's mode: never
@@ -218,6 +229,20 @@ fn layer_entries(is_group: bool) -> Vec<BlendKeyEntry<BlendMode>> {
     std::iter::once(BlendMode::PassThrough).filter(|_| is_group).chain(BlendMode::LAYER_MODES).map(|m| crate::panels::blend_entry(m, m)).collect()
 }
 
+/// Sets the active layer's mode to the entry a ⇧⌥ letter picks, while it is the only selected layer: several were
+/// not measured and nothing happens then. A step picks nothing here.
+fn set_single_layer_by_letter(app: &mut PhotocraftApp, f: &Fired, entries: &[BlendKeyEntry<BlendMode>]) {
+    let Some(st) = app.session.active() else { return };
+    if st.selected_layers().len() != 1 {
+        return;
+    }
+    let greyed = photocraft_engine::new_layer::greyed_modes(&st.doc);
+    let enabled = |mode: &BlendMode| !greyed.contains(mode);
+    if let Some(BlendKeyPick::Lettered(m)) = BlendKeys::new(entries).enabled(&enabled).fired(f) {
+        set_layers_mode(app, m);
+    }
+}
+
 /// Applies a fired `BlendStep` or `BlendShortcut` command to the active tool's target. Returns whether the command is
 /// one of these: it is taken even when it picks nothing, so its letter never reaches the single-letter tool keys.
 pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
@@ -277,15 +302,17 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
             }
         }
         Target::LayerLetters(modes) => {
-            // Only one selected layer was measured; several keep today's (nothing).
-            let one = app.session.active().is_some_and(|st| st.selected_layers().len() == 1);
             let entries: Vec<_> = modes.iter().map(|m| crate::panels::blend_entry(*m, *m)).collect();
-            let greyed = app.session.active().map_or(&[][..], |st| photocraft_engine::new_layer::greyed_modes(&st.doc));
-            let enabled = |mode: &BlendMode| !greyed.contains(mode);
-            if let Some(BlendKeyPick::Lettered(m)) = BlendKeys::new(&entries).enabled(&enabled).fired(f)
-                && one
-            {
-                set_layers_mode(app, m);
+            set_single_layer_by_letter(app, f, &entries);
+        }
+        Target::BlurThenLayer => {
+            let entries = FOCUS_MODES.map(|m| crate::panels::blend_entry(m, m));
+            let current = app.ui.tool_options.blur_mode;
+            if let Some(pick) = BlendKeys::new(&entries).current(&current).fired(f) {
+                app.ui.tool_options.blur_mode = pick.into_key();
+            } else {
+                let is_group = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(photocraft_doc::Layer::is_group);
+                set_single_layer_by_letter(app, f, &layer_entries(is_group));
             }
         }
     }
