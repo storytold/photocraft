@@ -102,11 +102,17 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
             let layers = st.doc.walk().into_iter().map(|(_, _, l)| l);
             layers.filter(|l| !surf_eq(l.surface(), prev.layer(l.id).and_then(Layer::surface))).map(|l| l.id).collect()
         });
-        match changed[..] {
-            // The pixels tell even when the selector no longer does (a Background became "Layer 0").
-            [only] => Some(only),
+        // A Background that became "Layer 0" no longer answers to its selector: it is looked up
+        // in the document before the step then.
+        let named = crate::commands::explicit_layer(s, params).ok().flatten().or_else(|| prev.and_then(|prev| named_before(prev, params)));
+        let smart = named.filter(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_))));
+        match (smart, &changed[..]) {
+            // A smart object takes a smart filter and keeps its pixels: the named one, whatever else changed.
+            (Some(id), _) => Some(id),
+            // The pixels tell even when the selector no longer does.
+            (None, [only]) => Some(*only),
             // None (a layer mask took the edit) or several (a coalesced step): the named one.
-            _ => crate::commands::explicit_layer(s, params).ok().flatten().filter(|id| changed.is_empty() || changed.contains(id)),
+            _ => named.filter(|id| changed.is_empty() || changed.contains(id)),
         }
     } else {
         st.active_layer
@@ -140,6 +146,25 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
         faded: None,
         ignored_selection,
     });
+}
+
+/// The layer a `layer` param (a name, `{"name":..}` or `{"background":true}`) names in `doc`, as
+/// [`crate::commands::explicit_layer`] finds it; ids are not looked up here, they outlast the step.
+fn named_before(doc: &Document, params: &Value) -> Option<LayerId> {
+    let layers = doc.walk();
+    let by_name = |name: &str| {
+        let mut top_down = layers.iter().rev().map(|(_, _, l)| l);
+        top_down.clone().find(|l| l.name == name).or_else(|| top_down.find(|l| l.name.to_lowercase() == name.to_lowercase())).map(|l| l.id)
+    };
+    match params.get("layer")? {
+        Value::String(name) => by_name(name),
+        Value::Object(o) if o.len() == 1 => match (o.get("name").and_then(Value::as_str), o.get("background")) {
+            (Some(name), _) => by_name(name),
+            (None, Some(Value::Bool(true))) => doc.background().map(|l| l.id),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Hiding or showing another layer right after a fadeable step keeps Fade available, as in

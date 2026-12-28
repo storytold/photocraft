@@ -65,7 +65,9 @@ fn a_selection_does_not_change_the_result_on_a_pixel_layer() {
 
 pub(super) fn check_whole_layer(apply: impl Fn(&mut Session)) {
     let mut whole = session(false);
+    let unfiltered = pixels(&whole);
     apply(&mut whole);
+    assert!(pixels(&whole) != unfiltered, "the filter changes the layer");
     for feather in [0, 8] {
         let mut s = session(false);
         let before = pixels(&s);
@@ -129,6 +131,71 @@ pub(super) fn check_fade_named_layer(command: &str, params: Value) {
 #[test]
 fn fade_after_the_wide_angle_filter_on_a_named_layer_fades_that_layer() {
     check_fade_named_layer(WIDE, json!({"model": "perspective", "scale": 60}));
+}
+
+/// A layer above the document's Background, both showing the grid, and the id of each.
+fn two_gridded_layers() -> (Session, photocraft_doc::LayerId, photocraft_doc::LayerId) {
+    let mut s = session(true);
+    let background = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let above = s.active().unwrap().active_layer.unwrap();
+    s.edit("grid", |doc, _| {
+        let grid = doc.layer(background).unwrap().surface().unwrap().clone();
+        *doc.layer_mut(above).unwrap().surface_mut().unwrap() = grid;
+        Ok(())
+    })
+    .unwrap();
+    (s, background, above)
+}
+
+/// One history step (a shared `coalesce` key) that edits another layer, then the Background through
+/// the `{"background": true}` selector, which no longer finds it once it became "Layer 0": Fade
+/// still follows the Background's pixels.
+pub(super) fn check_fade_background_in_a_shared_step(command: &str, params: Value) {
+    let (mut s, background, above) = two_gridded_layers();
+    let mut first = params.clone();
+    first["layer"] = json!(above.0);
+    first["coalesce"] = json!("step");
+    s.execute(command, first).unwrap();
+    let mut second = params;
+    second["layer"] = json!({"background": true});
+    second["coalesce"] = json!("step");
+    s.execute(command, second).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.doc.layer(background).is_some_and(|l| l.name == "Layer 0"), "{command}: the Background became a layer");
+    let faded_above = st.doc.layer(above).unwrap().surface().unwrap().clone();
+    let unfaded = st.doc.layer(background).unwrap().surface().unwrap().clone();
+    assert!(s.is_enabled("edit.fade"), "{command}: Fade is still offered");
+    s.execute("edit.fade", json!({"mode": "multiply", "opacity": 100})).unwrap();
+    let st = s.active().unwrap();
+    assert!(*st.doc.layer(background).unwrap().surface().unwrap() != unfaded, "{command}: the former Background is faded");
+    assert!(*st.doc.layer(above).unwrap().surface().unwrap() == faded_above, "{command}: the other layer is left alone");
+}
+
+#[test]
+fn fade_after_a_shared_step_that_floated_the_background_fades_it() {
+    check_fade_background_in_a_shared_step(WIDE, json!({"model": "perspective", "scale": 60}));
+}
+
+/// A smart object named after another layer's edit in the same step takes a smart filter, which
+/// Fade refuses, whatever else the step changed.
+pub(super) fn check_fade_smart_object_in_a_shared_step(command: &str, params: Value) {
+    let (mut s, background, above) = two_gridded_layers();
+    let smart = s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": background.0})).unwrap()["layer"].as_u64().unwrap();
+    let mut first = params.clone();
+    first["layer"] = json!(above.0);
+    first["coalesce"] = json!("step");
+    s.execute(command, first).unwrap();
+    let mut second = params;
+    second["layer"] = json!(smart);
+    second["coalesce"] = json!("step");
+    s.execute(command, second).unwrap();
+    assert!(!s.is_enabled("edit.fade"), "{command}: Fade is refused after a smart filter");
+}
+
+#[test]
+fn fade_is_refused_after_a_shared_step_that_ended_in_a_smart_filter() {
+    check_fade_smart_object_in_a_shared_step(WIDE, json!({"model": "perspective", "scale": 60}));
 }
 
 #[test]
