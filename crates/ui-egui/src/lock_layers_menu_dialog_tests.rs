@@ -32,3 +32,16 @@ fn automation_without_values_still_toggles() {
     assert!(!app.dialog_open());
     assert!(all_locked(&app));
 }
+
+/// A menu bar pick reaches the app as a fired command, not through `menus::invoke` directly.
+#[test]
+fn a_menu_bar_pick_opens_the_dialog() {
+    let mut app = app();
+    let ctx = app.ctx().clone();
+    crate::canvas::testing::frame(&mut app);
+    craft::ui::runtime::commands::fire(&ctx, craft::ui::runtime::commands::CommandRef::new("layer.lockLayers"), craft::ui::runtime::commands::FireSource::Menu);
+    crate::canvas::testing::frame(&mut app);
+    crate::canvas::testing::frame(&mut app);
+    assert!(app.dialog_open());
+    assert!(!all_locked(&app));
+}
