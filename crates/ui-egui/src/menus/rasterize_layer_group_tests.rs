@@ -62,3 +62,23 @@ fn a_group_selected_with_a_pixel_layer_keeps_today_s_state() {
     app.run("layer.select", json!({"layers": [group, pixels]})).unwrap();
     assert!(!enabled(&mut app));
 }
+
+/// A vector mask on such a group is work the command did before this change: it still becomes a pixel mask, in one
+/// history state, and the type layer inside stays a type layer.
+#[test]
+fn a_group_holding_a_type_layer_still_has_its_vector_mask_rasterized() {
+    let mut app = app();
+    let text = app.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+    let group = group_of(&mut app, text);
+    app.run("layer.select", json!({"layers": [group]})).unwrap();
+    app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    assert!(app.session.active().unwrap().doc.layer(LayerId(group)).unwrap().vector_mask.is_some());
+    assert!(enabled(&mut app));
+    let steps_before = steps(&app);
+    app.run(RASTERIZE, json!({})).unwrap();
+    assert_eq!(steps(&app), steps_before + 1, "one history state");
+    let after = app.session.active().unwrap().doc.layer(LayerId(group)).cloned().unwrap();
+    assert!(after.vector_mask.is_none(), "the vector mask is rasterized");
+    assert!(after.mask.is_some(), "into a pixel mask");
+    assert!(matches!(after.children().unwrap()[0].content, photocraft_doc::LayerContent::Text(_)), "the type layer is still a type layer");
+}

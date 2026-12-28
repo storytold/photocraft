@@ -1579,15 +1579,17 @@ pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) 
     let single = ids.len() == 1;
     rasterize_layers(s, ids, only, move |s, id, only, key| {
         let video = only.is_none() && single && crate::video_cmds::drop_video(s, id, key)?;
-        // A lone group holding a type layer: nothing in it changes, but the command still adds its history state (#30598).
-        if only.is_none() && single && is_type_group(s, id) {
+        let done = rasterize_one(s, id, only, key)? || video;
+        // A lone group holding a type layer with nothing else to convert (such as a vector mask): nothing in it changes,
+        // but the command still adds its history state (#30598).
+        if !done && only.is_none() && single && is_type_group(s, id) {
             s.coalesce_request = Some(key.to_string());
             let r = s.edit("Rasterize Layer", |_, _| Ok(()));
             s.coalesce_request = None;
             r?;
             return Ok(true);
         }
-        Ok(rasterize_one(s, id, only, key)? || video)
+        Ok(done)
     })
 }
 
