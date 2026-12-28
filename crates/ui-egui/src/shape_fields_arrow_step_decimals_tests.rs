@@ -17,6 +17,7 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 /// that is `length` px long and `weight` px thick.
 fn bar(length: f64, weight: f64) -> (H, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.run("shape.create", json!({"kind": "line", "from": [50, 300], "to": [50.0 + length, 300], "weight": weight})).unwrap();
     app.sync_views();

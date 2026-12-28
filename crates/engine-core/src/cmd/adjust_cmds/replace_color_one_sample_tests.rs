@@ -36,7 +36,8 @@ fn change(a: &[f32], b: &[f32]) -> f32 {
 
 #[test]
 fn a_second_click_on_the_same_colour_changes_nothing() {
-    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+    // An RGB 32-bit document refuses Replace Color (#26054).
+    for depth in [SampleType::U8, SampleType::U16] {
         for (name, profile) in [("untagged", None), ("Display P3", Some(craft_cms::Builtin::DisplayP3.profile().to_bytes()))] {
             let what = format!("{depth:?}, {name}");
             let mut one = falloff(depth, profile.clone());

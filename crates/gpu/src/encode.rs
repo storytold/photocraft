@@ -170,7 +170,7 @@ impl Compositor {
         let mut runs = batch_runs(&plan);
         let (checkpoint, suffix) = if flush {
             // The stack above shares the lower-stack allowance: zero switches both off.
-            let enabled = self.prefix.budget() > 0;
+            let enabled = self.foreground_composite_caching && self.prefix.budget() > 0;
             let suffix = self.suffix.prepare(doc, &plan, &plan.checkpoints, enabled);
             // Hiding the edited layer removes its passes, which regroups the runs above it: end
             // any run that would cross the cached boundary, so the executor can stop there.
@@ -350,6 +350,13 @@ impl Compositor {
             }
         }
         (n, freed)
+    }
+
+    /// Free the resident layer pages. When the CPU draws a refresh on a GPU that shares the
+    /// system's memory, they are an unused second copy of the layers, in the room the document's
+    /// own tiles need; the next edit in the view uploads what it shows again.
+    pub fn release_pages(&mut self) {
+        self.evict_residents(0, 0, None);
     }
 
     /// Drop least recently used resident pages until `incoming` more bytes fit in `budget`.

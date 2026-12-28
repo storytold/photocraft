@@ -78,7 +78,7 @@ fn used_name_falls_back_to_its_position_with_its_values() {
 fn empty_first_column_value_is_refused_as_an_empty_value() {
     let mut s = session_with_variables();
     let err = import_data_sets_text(&mut s, "Title,Badge\n  ,x\n", &json!({"useFirstColumnForNames": true})).unwrap_err().to_string();
-    assert!(err.contains("lacks a value"), "{err}");
+    assert_eq!(err, "Could not parse the file contents as a data set. Data set 1 was incomplete.");
     assert!(s.active().unwrap().doc.variables.data_sets.is_empty());
 }
 

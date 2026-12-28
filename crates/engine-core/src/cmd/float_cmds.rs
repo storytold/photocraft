@@ -256,7 +256,7 @@ fn cut_piece(base: &Surface, sel: &Surface, b: photocraft_geom::Rect, with_alpha
 /// tile in parallel from the piece's own tiles. A fully opaque piece tile shares one solid tile,
 /// and a tile with no coverage is left out. (Reading the whole piece as one `f32` region and
 /// writing it back took over a second on the UI thread for a large selection.)
-fn piece_outline(piece: &Surface, sample: photocraft_color::SampleType) -> Result<Surface> {
+pub(crate) fn piece_outline(piece: &Surface, sample: photocraft_color::SampleType) -> Result<Surface> {
     use photocraft_color::read_sample;
     use photocraft_geom::TileCoord;
     use photocraft_raster::Tile;
@@ -362,6 +362,12 @@ fn int_param(p: &Value, key: &str) -> i32 {
 }
 
 fn can_float(s: &Session) -> std::result::Result<(), String> {
+    can_float_with(s, false)
+}
+
+/// [`can_float`] for `target`: a mask target floats the active layer's mask even when the layer
+/// has no raster pixels of its own (e.g. an adjustment layer).
+pub(crate) fn can_float_with(s: &Session, mask: bool) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document")?;
     if floating(st).is_some() {
         return Ok(());
@@ -370,7 +376,11 @@ fn can_float(s: &Session) -> std::result::Result<(), String> {
         return Err("there is no selection".into());
     }
     let l = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("no active layer")?;
-    if !matches!(l.content, LayerContent::Raster(_)) {
+    if mask {
+        if l.mask.is_none() {
+            return Err("the layer has no mask".into());
+        }
+    } else if !matches!(l.content, LayerContent::Raster(_)) {
         return Err("the active layer has no pixels to move".into());
     }
     if locked_for_float(&st.doc, l) {
@@ -458,12 +468,30 @@ fn keeps_floating(id: &str) -> bool {
             | "select.drop"
             | "file.export.saveForWebLegacy"
             | "layer.copyToDocument"
+            // They read the document as opened, never the open one (#28251).
+            | "document.before"
+            | "document.openBefore"
             | "file.scripts.imageProcessor"
             | "brush.mixer.sample"
             | "brush.mixer.load"
             | "brush.mixer.clean"
+            // Reorders the open documents: a tab dragged along the strip, a floating window docked last (#26018).
+            | "document.move"
+            // Content Credentials change a setting of the document, no pixels, and add no History step (#27779).
+            | crate::file_cmds::SET_CONTENT_CREDENTIALS
+            // Shadows/Highlights settings files: Load… and Save… read and write a file, not a document.
+            | "shadowsHighlights.presets.save"
+            | "shadowsHighlights.presets.load"
             // Hide Symmetry only hides the axis on the canvas (#17380).
             | "paint.symmetryHide"
+            // The key left of 1 only changes which channels the canvas shows (#29289).
+            | "channel.toggleColors"
+            // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
+            // Drop the piece for it once a service can take the job.
+            | "layer.blendIntoScene"
+            // They read their file once, refuse what they must and then drop the piece themselves (#31490).
+            | "type.characterStyle.load"
+            | "type.paragraphStyle.load"
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 
@@ -476,7 +504,7 @@ fn steps_over_piece(id: &str) -> bool {
 /// Will [`before_command`] drop a floating piece for command `id`? `Session::dispatch` checks
 /// whether such a command may run before the drop, so a refused one leaves the piece floating:
 /// no drop, no History step, the selection where it was (#13169).
-pub(crate) fn drops_for(s: &Session, id: &str) -> bool {
+pub fn drops_for(s: &Session, id: &str) -> bool {
     s.active().is_some_and(|st| floating(st).is_some()) && !steps_over_piece(id) && !keeps_floating(id)
 }
 
@@ -522,6 +550,26 @@ pub(crate) fn before_command(s: &mut Session, id: &str) -> Result<Option<Value>>
 pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, params: &Value) -> Result<Option<Value>> {
     // Artboard from Group run on a layer it doesn't convert (or one not there) changes nothing, so the piece stays (#14560).
     if id == "layer.new.artboardFromGroup" && crate::artboard_cmds::from_group_does_nothing(s, params) {
+        return Ok(None);
+    }
+    // Load Selection of a group's transparency (not an artboard's) loads nothing, so the piece stays (#17050).
+    if id == "select.loadSelection" && drops_for(s, id) && crate::channel_cmds::loads_nothing(s, params) {
+        return Ok(None);
+    }
+    // Load Default Type Styles that loads nothing (Cancel for both kinds, no saved styles) leaves the piece too (#28285).
+    if id == "type.loadDefaultTypeStyles" && drops_for(s, id) && matches!(crate::type_extra_cmds::default_styles_load_changes(s, params), Ok(false)) {
+        return Ok(None);
+    }
+    // A pattern dropped outside the canvas changes nothing, nor does a drop point that is refused, so the piece stays (#31572).
+    if crate::presets::patterns::drop_does_nothing(s, id, params) {
+        return Ok(None);
+    }
+    // Arrange Slice with the slice already at that end changes nothing, so the piece stays too.
+    if crate::slice_cmds::arrange_does_nothing(s, id, params) {
+        return Ok(None);
+    }
+    // Clear Smart Filters on a smart object with Lock All changes nothing and adds no History step, so the piece stays.
+    if crate::smart_cmds::clear_does_nothing(s, id, params) {
         return Ok(None);
     }
     if drops_for(s, id) {
