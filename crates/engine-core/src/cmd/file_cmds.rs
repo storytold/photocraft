@@ -752,6 +752,10 @@ mod open_as_smart_object_number_tests;
 mod open_as_smart_object_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/open_as_smart_object_mode_tests.rs"]
+mod open_as_smart_object_mode_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/open_as_smart_object_guides_tests.rs"]
 mod open_as_smart_object_guides_tests;
 
