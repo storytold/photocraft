@@ -43,7 +43,7 @@ fn a_refused_ok_brings_the_dialog_back_with_every_entry() {
     assert_eq!(stored.data_sets.len(), 1);
 }
 
-/// Add Variable leaves out the Background, and a layer that already has a Visibility variable while another has none.
+/// Add Variable starts with the top layer that has no Visibility variable yet and leaves out the Background.
 #[test]
 fn a_new_row_starts_with_a_layer_that_takes_it() {
     let mut app = PhotocraftApp::new(Session::new(), Services::default());
@@ -62,6 +62,6 @@ fn a_new_row_starts_with_a_layer_that_takes_it() {
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Add Variable").click();
         h.run_steps(3);
     }
-    assert_eq!(h.state().defs.iter().map(|d| d.layer).collect::<Vec<_>>(), [one, two]);
+    assert_eq!(h.state().defs.iter().map(|d| d.layer).collect::<Vec<_>>(), [two, one]);
     app.run("image.variables.define", h.state().defs_params()).unwrap();
 }

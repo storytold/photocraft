@@ -242,7 +242,7 @@ pub struct VariablesAnswer {
 /// The Variables dialog, hosted on the framework's dialog host.
 pub struct VariablesDialog {
     state: VariablesState,
-    /// Layers available to bind, top to bottom: (id, display name, whether it is the Background).
+    /// Layers available to bind, bottom to top: (id, display name, whether it is the Background).
     layers: Vec<(u64, String, bool)>,
     /// The row an Apply click asked for; [`take`] runs it once.
     apply: Option<usize>,
@@ -343,7 +343,13 @@ fn description(ui: &mut egui::Ui, text: &'static str, picture: Option<Vec2>) {
 fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState) {
     let mut help = tl!("Variables let each data set control a layer's visibility, text or replacement pixels.");
     let mut picture = None;
-    let layer_entries: Vec<Entry<u64>> = layers.iter().map(|(id, name, _)| Entry::new(*id, label(name))).collect();
+    // The Background takes no variable (#26715), so it is no choice, unless a row still names it (an older file), which
+    // then stays readable and can be pointed at another layer or removed.
+    let layer_entries: Vec<Entry<u64>> = layers
+        .iter()
+        .filter(|(id, _, background)| !background || state.defs.iter().any(|d| d.layer == *id))
+        .map(|(id, name, _)| Entry::new(*id, label(name)))
+        .collect();
     let type_entries = entries(TYPES);
     let method_entries = entries(METHODS);
     let mut remove = None;
@@ -398,9 +404,10 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     }
     if Button::new(label(tl!("Add Variable"))).show(ui).clicked() {
         let n = state.defs.len() + 1;
-        // The Background takes no variable and a layer holds one of a type (#26715): start with a layer that takes this one.
+        // The Background takes no variable and a layer holds one of a type (#26715): start with the top layer that takes
+        // this one (`layers` runs bottom to top), else the top layer that isn't the Background.
         let takes_it = |(id, _, background): &&(u64, String, bool)| !background && !state.defs.iter().any(|d| d.layer == *id && d.ty == visibility());
-        let layer = layers.iter().find(takes_it).or_else(|| layers.last()).map_or(0, |l| l.0);
+        let layer = layers.iter().rev().find(takes_it).or_else(|| layers.iter().rev().find(|l| !l.2)).or_else(|| layers.last()).map_or(0, |l| l.0);
         state.defs.push(VarDef { name: format!("var{n}"), layer, ty: visibility(), method: fit(), align: center(), clip: false });
     }
     description(ui, help, picture);
@@ -549,7 +556,7 @@ impl StackDialog for VariablesDialog {
     }
 }
 
-/// Layers available to bind, top to bottom: (id, display name, whether it is the Background).
+/// Layers available to bind, bottom to top: (id, display name, whether it is the Background).
 fn layer_options(app: &PhotocraftApp) -> Vec<(u64, String, bool)> {
     let Some(st) = app.session.active() else { return Vec::new() };
     st.doc.walk().iter().map(|(_, _, l)| (l.id.0, l.name.clone(), st.doc.is_background(l.id))).collect()
