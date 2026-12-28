@@ -344,3 +344,6 @@ mod fill_path_contents_tests;
 
 #[cfg(test)]
 mod fill_path_bitmap_tests;
+
+#[cfg(test)]
+mod rasterize_layer_video_tests;

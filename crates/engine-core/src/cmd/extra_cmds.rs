@@ -1356,6 +1356,11 @@ pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
     })
 }
 
+/// A video layer: Rasterize › Layer turns it into a pixel layer (#30592).
+pub fn is_video(s: &Session, id: LayerId) -> bool {
+    s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| l.video.is_some())
+}
+
 fn has_vector_mask(s: &Session, id: LayerId, only: Option<&str>) -> bool {
     only.is_none() && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| l.vector_mask.is_some())
 }
@@ -1453,7 +1458,12 @@ pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) 
         // the reference application (#18460). Rasterize > Layer and All Layers were not measured.
         crate::smart_cmds::lock_all(s, &crate::smart_cmds::rasterize_targets(s, p)?)?;
     }
-    rasterize_layers(s, ids, only, rasterize_one)
+    // Rasterize › Layer also turns a video layer into a pixel layer, like Rasterize › Video (#30592); All Layers
+    // and the callers of `rasterize_one` leave video layers alone.
+    rasterize_layers(s, ids, only, |s, id, only, key| {
+        let video = only.is_none() && crate::video_cmds::drop_video(s, id, key)?;
+        Ok(rasterize_one(s, id, only, key)? || video)
+    })
 }
 
 /// The history label of a Rasterize step: the kind it was limited to, or plain "Rasterize".
@@ -1487,7 +1497,7 @@ fn rasterize_layers(
     let many = ids.len() > 1;
     // Refused before a step starts: a failed `compound` still moves the revision, and a command
     // that changes nothing must leave it alone.
-    if !ids.iter().any(|&id| has_rasterize_work(s, id, only)) {
+    if !ids.iter().any(|&id| has_rasterize_work(s, id, only) || (only.is_none() && is_video(s, id))) {
         return Err(nothing_to_rasterize(only, many));
     }
     let key = step_key(s, "rasterize");

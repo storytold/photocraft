@@ -5,7 +5,7 @@
 //! follow-up; a saved document keeps the current frame as the layer's content.
 
 use photocraft_color::ColorMode;
-use photocraft_doc::{Document, Layer, LayerContent, Timeline, VideoData};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, Timeline, VideoData};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -307,12 +307,28 @@ fn show_altered(s: &mut Session, _p: &Value) -> Result<Value> {
 fn rasterize(s: &mut Session, _p: &Value) -> Result<Value> {
     s.edit("Rasterize Video", |doc, active| {
         let id = active.ok_or(EngineError::NoDocument)?;
-        let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        // The content already shows the current frame (kept in sync); just drop the stack.
-        l.video = None;
-        Ok(())
+        drop_video_stack(doc, id)
     })?;
     Ok(json!({"rasterized": true}))
+}
+
+/// The content already shows the current frame (kept in sync); just drop the stack.
+fn drop_video_stack(doc: &mut Document, id: LayerId) -> Result<()> {
+    doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.video = None;
+    Ok(())
+}
+
+/// Rasterize › Layer on a video layer: what Rasterize › Video does, inside the caller's history step `key`.
+/// Returns false when the layer is no video layer.
+pub(crate) fn drop_video(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
+    if !crate::extra_cmds::is_video(s, id) {
+        return Ok(false);
+    }
+    s.coalesce_request = Some(key.to_string());
+    let r = s.edit("Rasterize Video", |doc, _| drop_video_stack(doc, id));
+    s.coalesce_request = None;
+    r?;
+    Ok(true)
 }
 
 // ------------------------------------------------------------------ file-based footage

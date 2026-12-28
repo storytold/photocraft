@@ -218,10 +218,11 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         // Vector Mask › Enable and Link are greyed with their labels (`items::name_vector_mask_rows`), Delete here (#30654).
         "layer.rasterize.vectorMask" | "layer.vectorMask.delete" => l.vector_mask.is_none(),
         // What the command converts: type, shape, fill, Smart Object and generative layers, and
-        // vector masks ("all vector data"). Effects stay live: Rasterize › Layer Style bakes them.
+        // vector masks ("all vector data"), and video layers (#30592). Effects stay live: Rasterize › Layer Style bakes them.
         "layer.rasterize.layer" => {
             l.vector_mask.is_none()
                 && l.generative.is_none()
+                && l.video.is_none()
                 && !matches!(c, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Fill(_) | LayerContent::Smart(_))
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
