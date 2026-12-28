@@ -953,11 +953,15 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
         if !moved {
             return Piece::Skip;
         }
-        let foot =
-            Rect::new(fx0.floor() as i32 - 3, fy0.floor() as i32 - 3, fx1.ceil() as i32 + 3, fy1.ceil() as i32 + 3).intersect(&t.inflate(maxd)).intersect(&b);
-        if foot.is_empty() {
-            return Piece::Skip;
-        }
+        // A split piece can land entirely past a canvas edge. Keep that edge pixel
+        // in the read window so sampling still repeats it, as it does for the whole tile.
+        let foot = Rect::new(
+            (fx0.floor() as i32).saturating_sub(3).clamp(b.x0, b.x1 - 1),
+            (fy0.floor() as i32).saturating_sub(3).clamp(b.y0, b.y1 - 1),
+            (fx1.ceil() as i32).saturating_add(3).clamp(b.x0 + 1, b.x1),
+            (fy1.ceil() as i32).saturating_add(3).clamp(b.y0 + 1, b.y1),
+        )
+        .intersect(&t.inflate(maxd));
         // A far displacement makes the footprint of a whole tile as large as the field: render
         // halves of it, whose footprints are smaller, rather than reading it all at once.
         if (foot.width() as u64).saturating_mul(foot.height() as u64).saturating_mul(n as u64) > MAX_FOOTPRINT_SAMPLES && (t.width() > 1 || t.height() > 1) {
@@ -1001,7 +1005,7 @@ pub fn apply_liquify_with(src: &Surface, field: &LiquifyField, ctl: &Interrupt) 
                         if k == 0.0 {
                             continue;
                         }
-                        let o = at(ix - 1 + i as i32, iy - 1 + j as i32);
+                        let o = at(ix.saturating_add(i as i32 - 1), iy.saturating_add(j as i32 - 1));
                         for (c, s) in acc.iter_mut().enumerate().take(n) {
                             *s += f64::from(px[o + c]) * k;
                         }

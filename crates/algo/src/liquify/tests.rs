@@ -912,3 +912,20 @@ fn a_cancelled_replay_stops_inside_a_long_stroke() {
     assert!(field.is_none());
     assert_eq!(calls, 2, "stopped at segment {STROKE_CHECK_SEGMENTS}");
 }
+
+#[test]
+fn split_pieces_beyond_the_canvas_repeat_the_edge() {
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    src.write_pixel(63, 63, &[1.0, 0.0, 0.0, 1.0]);
+    src.write_pixel(0, 0, &[0.0, 1.0, 0.0, 1.0]);
+    let mut field = LiquifyField::new(Rect::new(0, 0, 64, 64), 1.0);
+    for j in 0..field.h {
+        for i in 0..field.w {
+            let [x, y] = field.node_pos(i, j);
+            field.d[j * field.w + i] = [(7.0 * x - 128.0) as f32, (7.0 * y - 128.0) as f32];
+        }
+    }
+    let out = apply_liquify(&src, &field);
+    assert_eq!(out.pixel(48, 48), src.pixel(63, 63));
+    assert_eq!(out.pixel(8, 8), src.pixel(0, 0));
+}
