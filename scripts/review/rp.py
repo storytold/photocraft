@@ -43,6 +43,7 @@ import review as rv  # noqa: E402
 os.environ["GIT_NO_LAZY_FETCH"] = "1"  # a partial clone must not fetch missing blobs one by one
 CAP = {"changed": 200_000, "defs": 60_000, "callers": 45_000, "writers": 14_000, "tests": 130_000, "gone": 60_000, "docs": 24_000,
        "pr": 9_000, "rules": 24_000, "past": 5_000, "libs": 60_000, "siblings": 9_000, "last": 20_000}
+PUBLISHED = "https://github.com/storytold/craft-libs.git"  # where craft-libs commits are published
 PARTS = 3  # packs one review may take when the change does not fit into one
 UNREVIEWED = 12  # lines of code a fix may add or delete after the last review before it needs one of its own
 CODE = ("*.rs", "*.wgsl", "*.py", "*.sh", "*.toml", "*.yml", "*.yaml")  # what counts as code for that
@@ -185,8 +186,9 @@ class Src:
 class Libs:
     """craft-libs at the revs the change pins: `old` and `new` (equal when the pin does not move). Read from the checkout
     $RP_CRAFT_LIBS names, else from one beside this repository, else from cargo's own clone; without any, the review goes on without it.
-    A pin is used only when the commit is published: held by a remote branch of the checkout (cargo's own clone holds only what it
-    fetched). A pin of a commit that exists only in the checkout is treated as not found, so unpublished code never reaches the model."""
+    A pin is used only when the commit is published: PUBLISHED serves it (shown once, then kept as refs/rp-pinned/<sha> in the checkout), or
+    a remote branch of a checkout whose origin is PUBLISHED holds it. A pin of a commit that exists only in the checkout, whatever the
+    checkout is (also cargo's own clone of a local source), is treated as not found, so unpublished code never reaches the model."""
 
     def __init__(self, src):
         # `old`: the pin of the base, or in the review of fixes the pin of the tree the last round reviewed
@@ -209,28 +211,61 @@ class Libs:
         return bool(rev) and self.git("cat-file", "-e", rev + "^{commit}") is not None
 
     def fetch(self, *what):
-        """`git fetch origin` of the clone; False when it fails or stalls (the review goes on without it)."""
+        """`git fetch` of the clone; False when it fails or stalls (the review goes on without it)."""
         env = {k: v for k, v in os.environ.items() if k != "GIT_NO_LAZY_FETCH"}
         try:
-            return subprocess.run(["git", "-C", self.repo, "fetch", "-q", "origin", *what], env=env, capture_output=True, timeout=120).returncode == 0
+            return subprocess.run(["git", "-C", self.repo, "fetch", "-q", *what], env=env, capture_output=True, timeout=120).returncode == 0
         except (subprocess.TimeoutExpired, OSError):
             return False
 
+    def full(self, rev):
+        out = self.git("rev-parse", "-q", "--verify", rev + "^{commit}")
+        return out.strip() if out and out.strip() else None
+
+    def keep(self, full):
+        """Remember a commit that PUBLISHED served, so that later runs (a round with --after, a rerun) accept it without asking again."""
+        self.git("update-ref", f"refs/rp-pinned/{full}", full)
+
     def pull(self, rev):
-        """Fetch `rev` from the clone's origin, which then has served it: published."""
-        return self.fetch(rev) and self.has(rev)
+        """Fetch a commit the clone lacks from PUBLISHED: it was missing, so a success shows that PUBLISHED serves it."""
+        full = self.fetch(PUBLISHED, rev) and self.has(rev) and self.full(rev)
+        if full:
+            self.keep(full)
+        return bool(full)
+
+    def served(self, full):
+        """Does PUBLISHED serve `full`? Asked from an empty repository: objects the clone already has prove nothing (git skips the server
+        for them), and a commit that exists only here is not served."""
+        tmp = tempfile.mkdtemp(prefix="rp-proof-")
+        try:
+            for a in (["init", "-q", "--bare"], ["fetch", "-q", "--depth=1", "--no-tags", PUBLISHED, full]):
+                if subprocess.run(["git", "-C", tmp, *a], capture_output=True, timeout=120).returncode:
+                    return False
+            return True
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def held(self, rev):
+        """A remote branch of a checkout whose origin is PUBLISHED holds `rev`."""
+        url = (self.git("remote", "get-url", "origin") or "").strip()
+        if not re.search(r"[/:]storytold/craft-libs(\.git)?/?$", url, re.I):
+            return False
         out = self.git("for-each-ref", "--count=1", "--format=%(refname)", "--contains", rev, "refs/remotes")
         return bool(out and out.strip())
 
     def confirm(self, rev):
-        """`rev` is in the clone: is it published? Cargo's clone only holds what it fetched; elsewhere a remote branch has to hold it
-        (after one `git fetch origin`, for branches that moved since)."""
+        """`rev` is in the clone: is it published? Whatever the clone is (cargo's own clone of a local source included), a commit counts
+        when PUBLISHED serves it, or when a remote branch of a clone of PUBLISHED holds it."""
         k = (self.repo, rev)
         if k not in self.proved:
-            cargo = os.path.join(os.environ.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo"), "git", "db")
-            self.proved[k] = os.path.abspath(self.repo).startswith(os.path.abspath(cargo) + os.sep) or self.held(rev) or (self.fetch() and self.held(rev))
+            full = self.full(rev)
+            ok = bool(full) and (self.git("rev-parse", "-q", "--verify", f"refs/rp-pinned/{full}") is not None or self.held(full)
+                                 or (self.fetch("origin") and self.held(full)) or self.served(full))
+            if ok and self.git("rev-parse", "-q", "--verify", f"refs/rp-pinned/{full}") is None:
+                self.keep(full)
+            self.proved[k] = ok
         return self.proved[k]
 
     def got(self, rev):
@@ -1217,6 +1252,17 @@ def unfinished(m, res):
     """A sentence when result.json is not of the head the dossier names (a run that prepared again and stopped before it wrote its result)."""
     if res.get("head") and res["head"] != m["head"]:
         return f"the review did not finish: its result is of {res['head'][:10]}, the dossier of {m['head'][:10]}: run `rp.py run <out>` again"
+    if res.get("merge_base") and res["merge_base"] != m["merge_base"]:  # the same head, read against another base
+        return f"the review did not finish: its result is against {res['merge_base'][:10]}, the dossier against {m['merge_base'][:10]}: run `rp.py run <out>` again"
+
+
+def stale_report(out, res):
+    """A sentence when result.md is not the report of result.json (a run that stopped between writing the two): the numbers in it mean other findings."""
+    p = os.path.join(out, "result.md")
+    if os.path.isfile(p):
+        with open(p, encoding="utf-8") as f:
+            if f"Result {result_key(res)}" not in f.read():
+                return f"{p} is not the report of {os.path.join(out, 'result.json')}: run `rp.py run <out>` again before you answer"
 
 
 def load_round(out):
@@ -1242,6 +1288,9 @@ def missing(res, ans):
 def answer(out, text):
     """Store the author's answers; returns what still has none."""
     _, res, ans = load_round(out)
+    if stale_report(out, res):
+        print("NOT TAKEN: " + stale_report(out, res).replace("<out>", out))
+        return False
     ids = {x["id"] for x in res["results"] if "id" in x}
     bad = []
     for ln in text.splitlines():
@@ -1274,8 +1323,9 @@ def ready(out, rev, now=None):
     out, probs = os.path.abspath(out), []
     m, res, ans = load_round(out)
     left = missing(res, ans)
-    if unfinished(m, res):
-        probs.append(unfinished(m, res).replace("<out>", out))
+    for sentence in (unfinished(m, res), stale_report(out, res)):
+        if sentence:
+            probs.append(sentence.replace("<out>", out))
     if left:
         probs.append(f"{len(left)} findings without an answer in {out}: " + "; ".join(f"#{x['id']} {x['title'][:70]}" for x in left[:6]))
     base = rv.run("git", "merge-base", rv.main_ref(), rev, check=False).strip()
@@ -1403,10 +1453,10 @@ def write_result(ch, out, rules, res, found, cost):
     total = {k: sum(c[k] for c in cost.values()) for k in ("cost", "write", "read", "out")}
     for i, x in enumerate(res, 1):
         x["id"] = i
-    data = {"title": ch.src.meta["title"], "head": ch.src.head, "unread": ch.unread + ch.partly, "rules": rules, "broken_rules": ch.broken, "raw": found, "results": res, "calls": cost, "total": total}
+    data = {"title": ch.src.meta["title"], "head": ch.src.head, "merge_base": ch.src.meta["merge_base"], "unread": ch.unread + ch.partly, "rules": rules, "broken_rules": ch.broken, "raw": found, "results": res, "calls": cost, "total": total}
     with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1, ensure_ascii=False)
-    md = [f"# {data['title']}\n\nReviewed: {data['head']}. Tokens: {total['write']:,} written, {total['read']:,} from cache, {total['out']:,} out; "
+    md = [f"# {data['title']}\n\nReviewed: {data['head']}. Result {result_key(data)}. Tokens: {total['write']:,} written, {total['read']:,} from cache, {total['out']:,} out; "
           f"list price ${total['cost']:.2f}.\n"]
     if data["unread"]:
         md.append("**Not reviewed, too large or not readable** (read these yourself, or split the change): " + ", ".join(data["unread"]) + "\n")
@@ -1464,8 +1514,9 @@ def main():
     if opt("--after"):
         prev = os.path.abspath(opt("--after"))
         pm, pres, pans = load_round(prev)
-        if unfinished(pm, pres):
-            sys.exit(f"{prev}: " + unfinished(pm, pres).replace("<out>", prev))
+        for sentence in (unfinished(pm, pres), stale_report(prev, pres)):
+            if sentence:
+                sys.exit(f"{prev}: " + sentence.replace("<out>", prev))
         if missing(pres, pans):
             sys.exit("answer the findings of the last round first: " + ", ".join(f"#{x['id']}" for x in missing(pres, pans)) + f" (rp.py answer {prev} -)")
     if a[0] == "run":

@@ -86,6 +86,9 @@ rv.write(o1, "result.json", json.dumps({"results": [{**res[0], "title": "a diffe
 check("answers of another result are not taken", any("without an answer" in p for p in rp.ready(o1, "HEAD")))
 rv.write(o1, "result.json", json.dumps({"results": res}))
 check("they count again with their own result", rp.ready(o1, "HEAD") == [])
+rv.write(o1, "result.md", "the report of an older run")
+check("a report that is not the one of the result is noticed", any("not the report" in p for p in rp.ready(o1, "HEAD")) and not rp.answer(o1, "1 fixed the same words again"))
+os.unlink(os.path.join(o1, "result.md"))
 # main moves in a file of ours, is merged, and we add a fix
 git("checkout", "-q", "main")
 put(A, "pub fn one() -> u32 {\n    1\n}\n\npub fn far() -> u32 {\n    2\n}\n" + "".join(f"\npub fn from_main_{i}() -> u32 {{\n    {i}00\n}}\n" for i in range(20)))
@@ -170,9 +173,16 @@ class Pins:
 
 
 os.environ["RP_CRAFT_LIBS"] = cl
+rp.PUBLISHED = lb  # the repository that serves the published commits
 check("a pin of a published commit is used", rp.Libs(Pins(revs[0], revs[1])).ok)
 check("a pin of a commit that exists only in the checkout is not", not rp.Libs(Pins(revs[0], revs[2])).ok)
 check("an old pin that exists only in the checkout is not", not rp.Libs(Pins(revs[2], revs[1])).old_ok)
+subprocess.run([*lib_git, "commit", "-q", "--allow-empty", "-m", "c4"], check=True, capture_output=True)
+revs.append(subprocess.run([*lib_git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip())
+check("a published commit the checkout lacks is fetched", rp.Libs(Pins(revs[1], revs[3])).ok)
+rp.PUBLISHED = os.path.join(lb, "gone")
+check("a commit proved once is accepted again, also when only a fetch put it there", rp.Libs(Pins(revs[1], revs[3])).ok and rp.Libs(Pins(revs[0], revs[1])).old_ok)
+check("and one that exists only in the checkout still is not", not rp.Libs(Pins(revs[0], revs[2])).ok)
 del os.environ["RP_CRAFT_LIBS"]
 os.chdir(os.path.dirname(d))
 shutil.rmtree(lb, ignore_errors=True)

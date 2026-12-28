@@ -37,8 +37,10 @@ python3 -I scripts/review/rp.py run <out> 14381                 # a pull request
 ```
 
 New files count too when they are in `crates`, `apps`, `docs` or `xtask`; it lists the others, and `git add` includes them.
-Stopped in between, or "model call failed": `python3 -I scripts/review/rp.py run <out>` (with no target, and the same `--effort` and `--model`) goes on from the saved
-dossier and the stored model answers. The full command takes a new snapshot of your working tree and a new pack, so its model calls are paid again; use it only when preparation did not finish.
+Stopped in between, or "model call failed": `python3 -I scripts/review/rp.py run <out>` (with no target, and the same `--effort`, `--model` and, if you gave it, `--no-settle`) goes on from the saved
+dossier and the stored model answers. A stored answer is reused only while the pack is byte for byte the same: when the evidence it collects changes between two
+attempts (for example a craft-libs checkout that now holds the pinned commit), those calls run again and are paid again. The full command takes a new snapshot of your working tree and a new pack,
+so its model calls are paid again too; use it only when preparation did not finish.
 
 1. Read `<out>/result.md`. "Not reviewed" at its top names code that did not fit, and long functions of which only the lines around each change were shown: read that yourself.
 2. Go through "Answer each of these" one by one, with the code open.
@@ -84,5 +86,6 @@ In the PR, say which of the two ways you used.
 - `codebase.md`: how the parts connect and what to check in each. It ages: check a fact against the code before you rely on it.
 - `findings.tsv`: titles of past findings (PR, file, title), which the program shows for the files you change.
 - Shared code comes from a craft-libs checkout: `RP_CRAFT_LIBS`, else `craft-libs` beside this repository, else cargo's own clone. Only commits that
-  a remote branch of the checkout holds are used (the program runs one `git fetch origin` there when it has to look); a pin of a commit that exists only in
-  your checkout counts as not found, so unpublished library code is never sent to the model.
+  are published are used: the repository on GitHub serves them (the program asks once, from an empty repository, and keeps the answer as `refs/rp-pinned/<sha>`
+  in the checkout, which needs network access the first time), or a remote branch of a checkout of it holds them. A pin of a commit that exists only on your machine,
+  also in cargo's own clone of a local source, counts as not found, so unpublished library code is never sent to the model.
