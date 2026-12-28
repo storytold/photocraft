@@ -83,4 +83,6 @@ In the PR, say which of the two ways you used.
 - `checklist.md`: what reviewers sent back, as questions. Worth reading before you write code.
 - `codebase.md`: how the parts connect and what to check in each. It ages: check a fact against the code before you rely on it.
 - `findings.tsv`: titles of past findings (PR, file, title), which the program shows for the files you change.
-- Shared code comes from a craft-libs checkout: `RP_CRAFT_LIBS`, else `craft-libs` beside this repository, else cargo's own clone.
+- Shared code comes from a craft-libs checkout: `RP_CRAFT_LIBS`, else `craft-libs` beside this repository, else cargo's own clone. Only commits that
+  a remote branch of the checkout holds are used (the program runs one `git fetch origin` there when it has to look); a pin of a commit that exists only in
+  your checkout counts as not found, so unpublished library code is never sent to the model.

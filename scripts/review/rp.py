@@ -182,35 +182,58 @@ class Src:
 
 class Libs:
     """craft-libs at the revs the change pins: `old` and `new` (equal when the pin does not move). Read from the checkout
-    $RP_CRAFT_LIBS names, else from one beside this repository, else from cargo's own clone; without any, the review goes on without it."""
+    $RP_CRAFT_LIBS names, else from one beside this repository, else from cargo's own clone; without any, the review goes on without it.
+    A pin is used only when the commit is published: held by a remote branch of the checkout (cargo's own clone holds only what it
+    fetched). A pin of a commit that exists only in the checkout is treated as not found, so unpublished code never reaches the model."""
 
     def __init__(self, src):
         # `old`: the pin of the base, or in the review of fixes the pin of the tree the last round reviewed
         after = src.meta.get("after")
         self.old, self.new = (self.rev(src.text("Cargo.toml", r)) for r in (after["tree"] if after else src.meta["merge_base"], None))
         self.repo, self.ok = None, False
+        self.proved = {}
         for self.repo in self.places():
-            self.ok = self.has(self.new)
+            self.ok = self.has(self.new) and self.confirm(self.new)
             if self.ok:
                 break
         else:
             self.repo = next(iter(self.places()), "")
             if self.new and os.path.isdir(self.repo):
-                self.ok = self.pull(self.new)
+                self.ok = self.got(self.new)
         # the old pin is needed too for the diff of a moved pin: a shallow clone may lack it
-        self.old_ok = not self.ok or not self.old or self.old == self.new or self.has(self.old) or self.pull(self.old)
+        self.old_ok = not self.ok or not self.old or self.old == self.new or self.got(self.old)
 
     def has(self, rev):
         return bool(rev) and self.git("cat-file", "-e", rev + "^{commit}") is not None
 
-    def pull(self, rev):
-        """Fetch `rev` from the clone's origin; False when that fails or stalls (the review goes on without it)."""
+    def fetch(self, *what):
+        """`git fetch origin` of the clone; False when it fails or stalls (the review goes on without it)."""
         env = {k: v for k, v in os.environ.items() if k != "GIT_NO_LAZY_FETCH"}
         try:
-            subprocess.run(["git", "-C", self.repo, "fetch", "-q", "origin", rev], env=env, capture_output=True, timeout=120)
+            return subprocess.run(["git", "-C", self.repo, "fetch", "-q", "origin", *what], env=env, capture_output=True, timeout=120).returncode == 0
         except (subprocess.TimeoutExpired, OSError):
             return False
-        return self.has(rev)
+
+    def pull(self, rev):
+        """Fetch `rev` from the clone's origin, which then has served it: published."""
+        return self.fetch(rev) and self.has(rev)
+
+    def held(self, rev):
+        out = self.git("for-each-ref", "--count=1", "--format=%(refname)", "--contains", rev, "refs/remotes")
+        return bool(out and out.strip())
+
+    def confirm(self, rev):
+        """`rev` is in the clone: is it published? Cargo's clone only holds what it fetched; elsewhere a remote branch has to hold it
+        (after one `git fetch origin`, for branches that moved since)."""
+        k = (self.repo, rev)
+        if k not in self.proved:
+            cargo = os.path.join(os.environ.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo"), "git", "db")
+            self.proved[k] = os.path.abspath(self.repo).startswith(os.path.abspath(cargo) + os.sep) or self.held(rev) or (self.fetch() and self.held(rev))
+        return self.proved[k]
+
+    def got(self, rev):
+        """`rev` is here and published, fetching it when it is missing."""
+        return self.confirm(rev) if self.has(rev) else self.pull(rev)
 
     @staticmethod
     def places():

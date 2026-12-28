@@ -135,7 +135,28 @@ for n in (1, 2):
 libs = object.__new__(rp.Libs)
 libs.repo, libs.ok, libs.old_ok, libs.old, libs.new = lb, True, True, revs[0], revs[1]
 check("a craft-libs diff and search are read, whatever the git settings", len(libs.diff()) == 1 and libs.grep("lib_fn") == [("crates/x.rs", 1, "pub fn lib_fn() -> u32 {")])
+cl = lb + "-clone"  # the reviewer's checkout: it holds the published commits and one that only it has
+subprocess.run(["git", "clone", "-q", lb, cl], check=True, capture_output=True)
+put(os.path.join(cl, "crates", "x.rs"), "pub fn lib_fn() -> u32 {\n    3\n}\n")
+subprocess.run(["git", "-C", cl, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qam", "local only"], check=True, capture_output=True)
+revs.append(subprocess.run(["git", "-C", cl, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip())
+
+
+class Pins:
+    def __init__(self, old, new):
+        self.meta, self.pins = {"merge_base": "base"}, {"base": old, None: new}
+
+    def text(self, path, ref=None):
+        return f'craft = {{ git = "https://github.com/storytold/craft-libs", rev = "{self.pins[ref]}" }}\n'
+
+
+os.environ["RP_CRAFT_LIBS"] = cl
+check("a pin of a published commit is used", rp.Libs(Pins(revs[0], revs[1])).ok)
+check("a pin of a commit that exists only in the checkout is not", not rp.Libs(Pins(revs[0], revs[2])).ok)
+check("an old pin that exists only in the checkout is not", not rp.Libs(Pins(revs[2], revs[1])).old_ok)
+del os.environ["RP_CRAFT_LIBS"]
 os.chdir(os.path.dirname(d))
 shutil.rmtree(lb, ignore_errors=True)
+shutil.rmtree(cl, ignore_errors=True)
 shutil.rmtree(d, ignore_errors=True)
 sys.exit(1 if check.bad else 0)
