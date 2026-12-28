@@ -54,7 +54,7 @@ fn keyless_rows(app: &PhotocraftApp) -> Vec<&'static str> {
         (LAYER_MASK, crate::enable_rules::layer_mask_menu_blocks(app, LAYER_MASK)),
     ];
     let mut keyless: Vec<&'static str> = rows.into_iter().filter_map(|(id, keyless)| keyless.then_some(id)).collect();
-    if app.ui.text_edit.is_some() {
+    if crate::enable_rules::editing_here(app) {
         keyless.extend(crate::menu_catalog::CATALOG.iter().map(|row| row.3).filter(|id| crate::menus::image_menu_greyed_by_type_edit(app, id)));
     }
     keyless

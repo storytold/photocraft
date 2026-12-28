@@ -801,11 +801,11 @@ fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
     }
 }
 
-/// While type is being edited every Image row but Canvas Size is greyed (#30411). The native menu reads only each
+/// While type is being edited in the active document every Image row but Canvas Size is greyed (#30411). The native menu reads only each
 /// submenu's own state, so grey each Image submenu (Mode, Adjustments, Image Rotation, Analysis, ...) that has no row
 /// available, as the in-window bar does by itself.
 fn image_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
-    if app.ui.text_edit.is_none() {
+    if !super::enable_rules::editing_here(app) {
         return;
     }
     let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Image") else { return };

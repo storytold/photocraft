@@ -327,10 +327,13 @@ pub(crate) fn is_enabled_outside_the_menu(app: &PhotocraftApp, id: &str) -> bool
 }
 
 /// While a type layer is being edited the Image menu is greyed, all but Canvas Size, as in the reference (#30411). Only
-/// the menu's rows: a shortcut and a direct call still run as before, as [`can_run`] says (not measured). On macOS the
-/// rows are laid out without their key equivalents then, so the press still reaches the app (`native_menu`).
+/// in the document being edited: an edit left open in another document greys nothing here
+/// ([`crate::enable_rules::editing_here`]). Only the menu's rows: a shortcut and a direct call still run as before, as
+/// [`can_run`] says (not measured). On macOS the rows are laid out without their key equivalents then, so the press still reaches the app (`native_menu`).
 pub(crate) fn image_menu_greyed_by_type_edit(app: &PhotocraftApp, id: &str) -> bool {
-    id != "image.canvasSize" && app.ui.text_edit.is_some() && crate::menu_catalog::CATALOG.iter().any(|row| row.3 == id && row.0.first() == Some(&"Image"))
+    id != "image.canvasSize"
+        && crate::enable_rules::editing_here(app)
+        && crate::menu_catalog::CATALOG.iter().any(|row| row.3 == id && row.0.first() == Some(&"Image"))
 }
 
 /// Whether the active document has nothing File › Save would write: a new document nobody changed (#26071), or one

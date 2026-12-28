@@ -138,3 +138,31 @@ fn the_measurement_logs_record_button_keeps_its_state_while_type_is_edited() {
     assert!(!is_enabled(&app, RECORD), "the menu row is greyed");
     assert_eq!(is_enabled_outside_the_menu(&app, RECORD), before, "the panel's button keeps today's state");
 }
+
+#[test]
+fn an_edit_open_in_another_document_greys_no_image_row_here() {
+    let (mut app, layer) = app_with_point_type();
+    let first = app.session.active().map(|st| st.doc.id.0).expect("a document");
+    app.ui.text_edit = Some(crate::state::TextEdit { document: Some(first), ..editing(layer) });
+    assert!(!is_enabled(&app, "image.imageSize"), "greyed in the document being edited");
+
+    // A second document is active now; the edit stays open in the first.
+    app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+    assert_ne!(app.session.active().map(|st| st.doc.id.0), Some(first), "the new document is active");
+    assert!(app.ui.text_edit.is_some(), "the edit is still open");
+    assert!(!image_menu_greyed_by_type_edit(&app, "image.imageSize"), "no edit here: the rule does not apply");
+    assert!(is_enabled(&app, "image.imageSize"), "Image Size is enabled in the other document");
+    let bar = crate::menus::fresh_bar(&app);
+    let image = bar.menus.iter().find(|menu| menu.title == "Image").expect("the Image menu");
+    assert!(
+        image.children.iter().any(|node| matches!(node, craft::menu::Node::Submenu { enabled: true, .. })),
+        "the Image submenus stay open in the other document"
+    );
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"command": "image.imageSize"}));
+    let reply = crate::control::handle(&mut app, &ctx, &request);
+    assert!(
+        !matches!(reply, crate::control::Reply::Done(ref r) if r.to_string().contains("type is being edited")),
+        "the menu click is not refused for an edit elsewhere"
+    );
+}
