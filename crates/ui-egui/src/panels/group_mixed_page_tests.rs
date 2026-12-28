@@ -86,9 +86,11 @@ fn has_field(h: &H, label: &str) -> bool {
     h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().label().is_some_and(|l| l == label))
 }
 
-/// Whether the panel shows no page: no Transform section and no layer header.
+/// Whether the panel shows "No properties": the message, no Transform section and no Align and Distribute.
 fn empty(h: &H) -> bool {
-    !has_field(h, "Width") && h.query_all_by_label_contains("Align and Distribute").next().is_none()
+    h.query_all_by_label_contains("No properties").next().is_some()
+        && !has_field(h, "Width")
+        && h.query_all_by_label_contains("Align and Distribute").next().is_none()
 }
 
 #[test]
