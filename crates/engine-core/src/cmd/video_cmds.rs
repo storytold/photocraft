@@ -322,6 +322,9 @@ struct Footage {
     /// Decoder warnings that survived salvaging, e.g. a GIF or WebP truncated mid-animation
     /// (#11113): the frames are real but incomplete, and the caller must disclose that.
     warnings: Vec<String>,
+    /// The largest canvas of the files and frames read, transparent edges included: the size of the document Video
+    /// Frames to Layers opens (#26742).
+    size: photocraft_doc::Size,
 }
 
 /// The frame rate for a GIF's frame delays (milliseconds): that of the most common delay, the
@@ -473,7 +476,8 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
     // Each frame stores whole tiles however little it draws, so count the tiles kept so far.
     let mut kept_bytes = 0u64;
     let max_footage_bytes = footage_byte_limit();
-    let mut keep = |frames: &mut Vec<Surface>, surface: Surface| -> std::result::Result<(), String> {
+    let mut size = photocraft_doc::Size::new(0, 0);
+    let mut keep = |frames: &mut Vec<Surface>, surface: Surface, canvas: photocraft_doc::Size| -> std::result::Result<(), String> {
         // A frame of fully transparent pixels stores no tiles, so the count needs its own limit.
         if frames.len() >= crate::timeline_cmds::MAX_DURATION {
             return Err(format!("the footage has more than {} frames", crate::timeline_cmds::MAX_DURATION));
@@ -484,6 +488,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
             return Err(format!("the footage needs more than {} MiB of frames", max_footage_bytes >> 20));
         }
         frames.push(surface);
+        size = photocraft_doc::Size::new(size.width.max(canvas.width), size.height.max(canvas.height));
         Ok(())
     };
     for f in &files {
@@ -498,7 +503,7 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         if let Some(import) = animation {
             let mut over = None;
             let done = import(&name, &bytes, &mut |doc, delay_ms| {
-                if let Err(msg) = keep(&mut frames, crate::file_cmds::flattened(&doc, fmt)) {
+                if let Err(msg) = keep(&mut frames, crate::file_cmds::flattened(&doc, fmt), doc.size) {
                     over = Some(msg);
                     return Err(photocraft_io::IoError::Cancelled);
                 }
@@ -542,7 +547,8 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
                     // The page is flattened before admission of the next one, so the retained
                     // frames of every page count against the footage limit, as GIF and WebP
                     // frames do.
-                    keep(&mut frames, crate::file_cmds::flattened(&doc, fmt)).map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
+                    keep(&mut frames, crate::file_cmds::flattened(&doc, fmt), doc.size)
+                        .map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
                 }
                 continue;
             }
@@ -552,12 +558,12 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
         if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);
         }
-        keep(&mut frames, crate::file_cmds::flattened_checked(&doc, fmt, "layer.videoLayers.newVideoLayerFromFile")?)
+        keep(&mut frames, crate::file_cmds::flattened_checked(&doc, fmt, "layer.videoLayers.newVideoLayerFromFile")?, doc.size)
             .map_err(|msg| EngineError::Other(format!("`{}`: {msg}", f.display())))?;
     }
     // Only a lone GIF or WebP says how fast it plays; a sequence mixing files has no single rate.
     let fps = if files.len() == 1 { fps_from_delays(&delays) } else { None };
-    Ok(Footage { frames, fps, warnings })
+    Ok(Footage { frames, fps, warnings, size })
 }
 
 fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
@@ -567,7 +573,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.newVideoLayerFromFile".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, fps: footage_fps, warnings } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { frames, fps: footage_fps, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     // An explicit `fps` wins, then the rate the footage implies, then 30.
     let fps = crate::timeline_cmds::fps_param("layer.videoLayers.newVideoLayerFromFile", p)?.or(footage_fps).unwrap_or(30.0);
     let n = frames.len();
@@ -711,11 +717,9 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.import.videoFramesToLayers";
     let path = p.get("path").and_then(Value::as_str).ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "need `path`".into() })?.to_string();
     let fmt = Document::pixel_format_for(ColorMode::Rgb, photocraft_color::SampleType::U8);
-    let Footage { frames, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
-    // The frames sit at the canvas origin; the canvas reaches the last pixel any of them covers.
-    let (w, h) = frames.iter().map(Surface::content_bounds).filter(|r| !r.is_empty()).fold((1, 1), |(w, h), r| (w.max(r.x1), h.max(r.y1)));
+    let Footage { frames, warnings, size, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     let name = crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
-    let mut doc = Document::new(name, photocraft_doc::Size::new(w.max(1) as u32, h.max(1) as u32), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut doc = Document::new(name, photocraft_doc::Size::new(size.width.max(1), size.height.max(1)), ColorMode::Rgb, photocraft_color::SampleType::U8);
     let n = frames.len();
     for (i, f) in frames.into_iter().enumerate() {
         doc.layers.push(Layer::new(format!("Layer {}", i + 1), LayerContent::Raster(f)));

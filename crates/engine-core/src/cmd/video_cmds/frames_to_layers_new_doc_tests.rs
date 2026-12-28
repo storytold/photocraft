@@ -117,3 +117,20 @@ fn a_floating_piece_in_the_open_document_stays_floating() {
     assert!(crate::float_cmds::floating(open).is_some(), "still floating after the import");
     assert_eq!(open.history.entries(), history.as_slice(), "no step in the open document");
 }
+
+#[test]
+fn transparent_edges_keep_the_footage_size() {
+    // A 20 × 10 RGBA frame whose right half and bottom rows are clear: the canvas is the frame's own size, not just
+    // the pixels it covers.
+    let dir = std::env::temp_dir().join(format!("pc-frames-new-doc-{}-alpha", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (w, h) = (20u32, 10u32);
+    let px: Vec<u8> = (0..w * h).flat_map(|i| if i % w < 10 && i / w < 6 { [200, 100, 50, 255] } else { [0, 0, 0, 0] }).collect();
+    let img = photocraft_codecs::Image::from_u8(w, h, photocraft_codecs::ChannelLayout::Rgba, px).unwrap();
+    let bytes = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    std::fs::write(dir.join("f01.png"), bytes).unwrap();
+    let mut s = crate::session();
+    s.execute("file.import.videoFramesToLayers", json!({"path": dir.to_string_lossy()})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!((doc.size.width, doc.size.height), (20, 10), "the canvas is the footage's size");
+}
