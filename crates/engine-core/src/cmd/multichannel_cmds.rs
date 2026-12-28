@@ -13,8 +13,9 @@
 //!
 //! Existing alpha channels stay alpha channels. Converting back reinterprets the channel data when
 //! the count matches the target (3 → RGB / Lab, 4 → CMYK, 1 → Grayscale), the inverse of the
-//! above. For the RGB triplet converted to Grayscale, Cyan becomes the picture and the
-//! two other inks remain channels. Otherwise the printed look is converted.
+//! above. For a Cyan, Magenta, Yellow triplet converted to Grayscale (see `convert_from`),
+//! Cyan becomes the picture and the two other inks remain channels. Otherwise the printed look
+//! is converted.
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent};
@@ -227,6 +228,12 @@ fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
 
 /// Image › Mode › RGB / CMYK / Lab / Grayscale from a Multichannel document (called by
 /// `color_cmds::convert_mode`). Profiles are not involved: Multichannel has none.
+///
+/// Grayscale takes the first plate as the picture and keeps the other two as channels when the
+/// document is 8-bit without a Quick Mask, its only channels are the inks Cyan, Magenta and
+/// Yellow, and the target is every ink or the composite. The document records no earlier mode, so
+/// the ink names and count stand for the RGB triplet: a CMYK-derived triplet with Black deleted
+/// also takes this conversion.
 pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Result<Value> {
     if !matches!(mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Grayscale) {
         return Err(EngineError::Other(format!("a Multichannel document can't be converted to {mode:?}")));
