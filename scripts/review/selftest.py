@@ -1,0 +1,96 @@
+"""selftest: the parts of rp.py without a model call, on a small repository made here. python -I selftest.py"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import review as rv  # noqa: E402
+import rp  # noqa: E402
+
+d = tempfile.mkdtemp(prefix="rp-selftest-")
+os.chdir(d)
+
+
+def git(*a):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", *a], check=True, capture_output=True, text=True).stdout
+
+
+def put(p, t):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(t)
+
+
+def prep(out, after=None):
+    """What `run` does before the model calls."""
+    rv.prep(out, "local", None, None)
+    m = rv.load(out)
+    m["tree"], m["main_base"] = m["head"], git("merge-base", "origin/main", "HEAD").strip()
+    if after:
+        pm, pres, pans = rp.load_round(after)
+        m["after"] = {"out": after, "tree": pm["tree"], "merge_base": pm["main_base"],
+                      "findings": [{**{k: x[k] for k in ("id", "verdict", "path", "line", "title", "trigger")}, "answer": " ".join(pans[str(x["id"])])}
+                                   for x in pres["results"] if str(x["id"]) in pans]}
+    rv.write(out, "meta.json", json.dumps(m))
+    ch = rp.Change(rp.Src(out))
+    return ch, rp.pack(ch, rp.check(ch))
+
+
+def check(name, ok):
+    print("ok  " if ok else "FAIL", name)
+    check.bad |= not ok
+
+
+check.bad = False
+A, T = "crates/a/src/lib.rs", "crates/a/tests/old.rs"
+git("init", "-q", "-b", "main")
+put(A, "pub fn one() -> u32 {\n    1\n}\n\npub fn far() -> u32 {\n    2\n}\n")
+put(T, "#[test]\nfn gone_case() {\n    assert_eq!(1, 1);\n}\n")
+git("add", "-A")
+git("commit", "-qm", "base")
+git("update-ref", "refs/remotes/origin/main", "HEAD")
+git("checkout", "-qb", "fix")
+put(A, "pub fn one() -> u32 {\n    let first_round = 10;\n    first_round\n}\n\npub fn far() -> u32 {\n    2\n}\n")
+put("crates/a/src/new.rs", "pub fn untracked() -> u32 {\n    let brand_new_file = 3;\n    brand_new_file\n}\n")
+os.unlink(T)
+o1, o2 = os.path.join(d, "o1"), os.path.join(d, "o2")
+ch, pack = prep(o1)
+check("uncommitted and new files are in the pack", "first_round" in pack and "brand_new_file" in pack)
+check("a deleted test file is in the pack", "gone_case" in pack)
+check("the index is untouched", "new.rs" in git("status", "--porcelain", "-uall") and git("diff", "--cached", "--name-only") == "")
+res = [{"id": 1, "verdict": "confirmed", "kind": "behaviour", "path": A, "line": 2, "title": "one is wrong", "trigger": "t"},
+       {"id": 2, "verdict": "open", "kind": "test", "path": A, "line": 2, "title": "weak test", "trigger": "t"},
+       {"id": 4, "verdict": "confirmed", "severity": "trivial", "kind": "words", "path": A, "line": 3, "title": "tiny", "trigger": "t"},
+       {"id": 3, "verdict": "confirmed", "severity": "minor", "kind": "behaviour", "path": A, "line": 3, "title": "maybe", "trigger": "t"}]
+rv.write(o1, "result.json", json.dumps({"results": res}))
+git("add", "crates")
+git("commit", "-qm", "round one")
+check("not ready without answers", any("2 findings without an answer" in p for p in rp.ready(o1, "HEAD")))
+check("an answer without a reason is not taken", not rp.answer(o1, "1 fixed\n3 wrong no"))
+check("answers are taken", rp.answer(o1, "#1 fixed: the constant is the measured one now\n3 wrong - line 7 always returns 2"))
+check("ready after the answers", rp.ready(o1, "HEAD") == [])
+# main moves in a file of ours, is merged, and we add a fix
+git("checkout", "-q", "main")
+put(A, "pub fn one() -> u32 {\n    1\n}\n\npub fn far() -> u32 {\n    2\n}\n" + "".join(f"\npub fn from_main_{i}() -> u32 {{\n    {i}00\n}}\n" for i in range(20)))
+git("commit", "-qam", "main moves")
+git("update-ref", "refs/remotes/origin/main", "HEAD")
+git("checkout", "-q", "fix")
+git("merge", "-q", "--no-edit", "main")
+check("a merge of main alone needs no new review", rp.ready(o1, "HEAD") == [])
+with open("crates/a/src/new.rs", "a", newline="\n") as f:
+    f.write("".join(f"pub fn second_round_{i}() -> u32 {{\n    {i}77\n}}\n" for i in range(15)))
+git("commit", "-qam", "fix")
+check("code after the review needs one", any("written after the last review" in p for p in rp.ready(o1, "HEAD")))
+ch, pack = prep(o2, o1)
+changed = pack[pack.index("# Changed code"):]
+check("--after shows only what is new", "second_round_1" in changed and "from_main_1" not in changed.split("\n# ")[0] and A not in ch.h)
+check("--after carries the findings and answers", "one is wrong" in pack and "measured one" in pack)
+rv.write(o2, "result.json", json.dumps({"results": []}))
+check("ready after the second round", rp.ready(o2, "HEAD") == [])
+git("remote", "add", "origin", "git@github.com:someone/photocraft.git")
+git("remote", "add", "upstream", "https://github.com/storytold/photocraft.git")
+del rv.remote.name
+check("main comes from the upstream remote, not from the fork", rv.main_ref() == "upstream/main")
+sys.exit(1 if check.bad else 0)
