@@ -347,7 +347,7 @@ fn order_and_clipping() -> Vec<CommandSpec> {
             "Create Clipping Mask",
             ["Layer"],
             Some("Cmd+Alt+G"),
-            r##"{"layer":id?} (no layer: every selected layer but the lowest clips to the layer below it)"##,
+            r##"{"layer":id?} (no layer: adjacent selected layers in one group all clip to the layer below the lowest; otherwise every selected layer but the lowest clips to it)"##,
             has_layer,
             |s, p| set_clipped(s, p, true)
         ),

@@ -522,8 +522,9 @@ fn selection_modes() {
 
 #[test]
 fn clipping_masks_apply_to_every_selected_layer() {
-    // #1248: with several layers selected, Create Clipping Mask clips all but the lowest (the
-    // base) and Release releases them all, each as one history step.
+    // #1248: with several layers selected, Create Clipping Mask clips them and Release releases
+    // them all, each as one history step. A, B and C are adjacent above the Background, so all three
+    // clip to it (#30559).
     let mut s = session_with_doc();
     let ids: Vec<u64> = ["A", "B", "C"].iter().map(|n| s.execute("layer.new.layer", json!({"name": n})).unwrap()["layer"].as_u64().unwrap()).collect();
     s.execute("layer.select", json!({"layer": ids[0]})).unwrap();
@@ -533,16 +534,16 @@ fn clipping_masks_apply_to_every_selected_layer() {
     let clipped = |s: &Session| ids.iter().map(|id| s.active().unwrap().doc.layer(LayerId(*id)).unwrap().clipped).collect::<Vec<_>>();
     let steps = s.active().unwrap().history.past_len();
     let r = s.execute("layer.createClippingMask", json!({})).unwrap();
-    assert_eq!(r["layers"], json!([ids[1], ids[2]]));
-    assert_eq!(clipped(&s), [false, true, true], "the lowest selected layer is the base");
+    assert_eq!(r["layers"], json!([ids[0], ids[1], ids[2]]));
+    assert_eq!(clipped(&s), [true, true, true], "all clip to the Background below the lowest");
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
     s.execute("layer.releaseClippingMask", json!({})).unwrap();
     assert_eq!(clipped(&s), [false, false, false]);
     s.undo();
-    assert_eq!(clipped(&s), [false, true, true], "release is one step");
+    assert_eq!(clipped(&s), [true, true, true], "release is one step");
     // A `layer` param still acts on that layer alone.
     s.execute("layer.releaseClippingMask", json!({"layer": ids[2]})).unwrap();
-    assert_eq!(clipped(&s), [false, true, false]);
+    assert_eq!(clipped(&s), [true, true, false]);
     assert!(s.execute("layer.createClippingMask", json!({"layer": u64::MAX})).is_err());
 }
 

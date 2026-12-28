@@ -317,8 +317,8 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
 enum Targets {
     /// Some selected layer can take it.
     Any,
-    /// Some selected layer other than the lowest can (Create Clipping Mask clips every selected layer
-    /// but the lowest, which becomes the base).
+    /// Some layer Create Clipping Mask would clip can (`clipping_mask_targets`: adjacent layers above
+    /// another layer all clip to it, other selections leave the lowest out as the base, #30559).
     AllButLowest,
     /// Some selected layer without a layer mask can take one. The command skips the Background among several layers.
     WithoutMask,
@@ -366,7 +366,7 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
     let can = |l: &Layer| !disabled_for(doc, Some(l), id) && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)));
     let any = match rule {
-        Targets::AllButLowest => layers.skip(1).any(&can),
+        Targets::AllButLowest => photocraft_engine::commands::clipping_mask_targets(doc, selected).iter().filter_map(|l| doc.layer(*l)).any(can),
         Targets::Any | Targets::WithoutMask => layers.into_iter().any(can),
     };
     !any

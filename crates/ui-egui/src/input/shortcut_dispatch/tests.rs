@@ -928,9 +928,15 @@ fn keys_run_their_commands() {
     press(&mut h, "Cmd+Z");
     assert!(clipped(&h), "one undo puts the clip back");
     assert_eq!(logged(&h), ["edit.undo"]);
-    // With several layers selected the key clips every one above the lowest, and releases them once they all are.
+    // With several adjacent layers selected the key clips all of them to the layer below the lowest (here the group),
+    // and releases them once they all are (#30559).
     let s = &mut h.state_mut().session;
     let base = s.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| l.name == "Hello").unwrap().2.id;
+    // paint is clipped and Hello below it is not: Hello is still to clip, so the key and the menu entry create.
+    s.execute("layer.select", json!({"layer": base.0, "mode": "replace"})).unwrap();
+    s.execute("layer.select", json!({"layer": paint.0, "mode": "add"})).unwrap();
+    assert!(!super::clip_key_releases(h.state()), "the lowest selected layer isn't clipped yet");
+    let s = &mut h.state_mut().session;
     let top = photocraft_doc::LayerId(s.execute("layer.new.layer", json!({"name": "top"})).unwrap()["layer"].as_u64().unwrap());
     s.execute("layer.select", json!({"layer": base.0, "mode": "replace"})).unwrap();
     for id in [paint, top] {
@@ -940,7 +946,7 @@ fn keys_run_their_commands() {
     let is_clipped = |h: &Harness<'_, Box<PhotocraftApp>>, id: photocraft_doc::LayerId| h.state().session.active().unwrap().doc.layer(id).unwrap().clipped;
     press(&mut h, "Cmd+Alt+G");
     assert_eq!(logged(&h), ["layer.createClippingMask"], "the top layer isn't clipped yet");
-    assert!(is_clipped(&h, paint) && is_clipped(&h, top) && !is_clipped(&h, base));
+    assert!(is_clipped(&h, paint) && is_clipped(&h, top) && is_clipped(&h, base));
     press(&mut h, "Cmd+Alt+G");
     assert_eq!(logged(&h), ["layer.releaseClippingMask"]);
     assert!(!is_clipped(&h, paint) && !is_clipped(&h, top) && !is_clipped(&h, base));

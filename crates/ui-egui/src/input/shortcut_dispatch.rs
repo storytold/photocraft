@@ -909,17 +909,13 @@ fn path_tool_owns_delete(tool: Tool) -> bool {
 /// Create Clipping Mask's key (⌥⌘G) releases when there is nothing left to clip, as in Photoshop,
 /// whose Layer menu has one item that reads Create or Release Clipping Mask with the same
 /// shortcut: pressing it again takes the clip off. That is when the layers Create Clipping Mask
-/// would clip are all clipped already: the selected layer, or with several selected, every one
-/// above the lowest.
+/// would clip are all clipped already: the selected layer, or with several selected, the layers
+/// `clipping_mask_targets` names.
 pub(crate) fn clip_key_releases(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
-    let selected = st.selected_layers();
-    let clips = match selected {
-        [] => return false,
-        [one] => std::slice::from_ref(one),
-        [_lowest, above @ ..] => above,
-    };
-    clips.iter().all(|id| st.doc.layer(*id).is_some_and(|l| l.clipped))
+    // The layers Create Clipping Mask would clip (#30559): once they all are, the key releases.
+    let clips = photocraft_engine::commands::clipping_mask_targets(&st.doc, st.selected_layers());
+    !clips.is_empty() && clips.iter().all(|id| st.doc.layer(*id).is_some_and(|l| l.clipped))
 }
 
 /// `id`, or Release Clipping Mask when Create Clipping Mask's key finds nothing left to clip.
