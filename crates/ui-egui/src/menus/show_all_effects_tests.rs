@@ -133,6 +133,10 @@ fn an_open_transform_box_greys_show_all_effects_in_the_menu_bar_and_the_fx_menu(
     assert!(!crate::menus::is_enabled(&app, SHOW));
     let steps = app.session.active().unwrap().history.entries().len();
     assert!(crate::transform_tool::greys_layer_menu(&app, SHOW), "the control channel and shortcuts refuse it too");
+    let (request, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": SHOW}));
+    let crate::control::Reply::Done(denied) = crate::control::handle(&mut app, &ctx, &request) else { panic!("ui.menu.invoke replies immediately") };
+    assert_eq!(denied["errorCode"], "command_disabled", "{denied}");
+    assert!(app.ui.transform.is_some(), "the box stays open");
     assert_eq!(app.session.active().unwrap().history.entries().len(), steps);
 }
 
