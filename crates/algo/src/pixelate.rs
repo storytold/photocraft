@@ -12,6 +12,8 @@ mod crystallize_cell_count_tests;
 mod crystallize_edge_cells_tests;
 mod facet;
 #[cfg(test)]
+mod pointillize_antialias_tests;
+#[cfg(test)]
 mod reference;
 mod screen;
 #[cfg(test)]
@@ -270,6 +272,21 @@ pub(crate) fn mezzotint(src: &Image, out: Rect, ctx: &Ctx, kind: MezzotintType, 
     res
 }
 
+/// Sampled colour of dot `cell` centred at `center` with its per-dot brightness jitter.
+fn pointillize_dot_color(src: &Image, ctx: &Ctx, cell: (i32, i32), center: (f32, f32), seed: u32, out: &mut [f32; MAXC]) {
+    let n = src.ch;
+    let (sx, sy) = (center.0.floor() as i32, center.1.floor() as i32);
+    for (c, d) in out.iter_mut().enumerate().take(n) {
+        *d = src.get(sx, sy, c);
+    }
+    let j = (hash01(cell.0, cell.1, 17, seed) - 0.5) * 0.08;
+    let cc = ncol(ctx, n);
+    let sub = subtractive(ctx);
+    for d in out.iter_mut().take(cc) {
+        *d = (*d + if sub { -j } else { j }).clamp(0.0, 1.0);
+    }
+}
+
 /// Pointillize: randomly sized dots, coloured from the image at their centre,
 /// on a canvas of the background colour.
 fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32, background: [f32; 4]) -> Vec<f32> {
@@ -280,12 +297,14 @@ fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
     let bg = native(ctx, background);
     let mut res = src.crop(out);
     let mut dot = [0.0f32; MAXC];
+    let mut dot2 = [0.0f32; MAXC];
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
         let (cx, cy) = (((fx - origin.0) / cell).floor() as i32, ((fy - origin.1) / cell).floor() as i32);
-        // The dot whose edge the pixel is deepest inside wins.
+        // Track the deepest and runner-up dots so touching dot borders anti-alias over ~1 px.
         let mut best: Option<(f32, i32, i32, f32, f32)> = None;
+        let mut second: Option<(f32, i32, i32, f32, f32)> = None;
         for dy in -1..=1 {
             for dx in -1..=1 {
                 let (gx, gy) = (cx + dx, cy + dy);
@@ -293,8 +312,13 @@ fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
                 let rad = cell * (0.45 + 0.35 * hash01(gx, gy, 13, seed));
                 let d = ((px0 - fx).powi(2) + (py0 - fy).powi(2)).sqrt();
                 let depth = rad - d;
-                if depth > -0.5 && best.is_none_or(|bb| depth > bb.0) {
-                    best = Some((depth, gx, gy, px0, py0));
+                if depth > -0.5 {
+                    if best.is_none_or(|bb| depth > bb.0) {
+                        second = best;
+                        best = Some((depth, gx, gy, px0, py0));
+                    } else if second.is_none_or(|sb| depth > sb.0) {
+                        second = Some((depth, gx, gy, px0, py0));
+                    }
                 }
             }
         }
@@ -306,16 +330,15 @@ fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
             canvas[n - 1] = a_orig.max(bg[n - 1].min(1.0));
         }
         if let Some((depth, gx, gy, px0, py0)) = best {
-            let (sx, sy) = (px0.floor() as i32, py0.floor() as i32);
-            for (c, d) in dot.iter_mut().enumerate().take(n) {
-                *d = src.get(sx, sy, c);
-            }
-            // Slight per-dot brightness jitter, as in pointillist strokes.
-            let j = (hash01(gx, gy, 17, seed) - 0.5) * 0.08;
-            let cc = ncol(ctx, n);
-            let sub = subtractive(ctx);
-            for d in dot.iter_mut().take(cc) {
-                *d = (*d + if sub { -j } else { j }).clamp(0.0, 1.0);
+            pointillize_dot_color(src, ctx, (gx, gy), (px0, py0), seed, &mut dot);
+            if let Some((d2, gx2, gy2, px2, py2)) = second
+                && depth - d2 < 1.0
+            {
+                pointillize_dot_color(src, ctx, (gx2, gy2), (px2, py2), seed, &mut dot2);
+                let w = (0.5 + 0.5 * (depth - d2)).clamp(0.5, 1.0);
+                for c in 0..n {
+                    dot[c] = dot2[c] + (dot[c] - dot2[c]) * w;
+                }
             }
             let k = (depth + 0.5).clamp(0.0, 1.0);
             for c in 0..n {

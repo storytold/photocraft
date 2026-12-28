@@ -131,6 +131,81 @@ fn score<const DOTS: bool>(site: &Site, x: i32, y: i32) -> f32 {
     if DOTS { site.radius - d.sqrt() } else { -d }
 }
 
+/// Certify a whole Pointillize run when one dot is fully opaque (`lower >= 0.5`) and at least
+/// 1 px deeper than every other candidate (`lower - 1.0 >= other.1`), or when no dot reaches the
+/// run. Border pixels fall down to scalar evaluation keeping both `best` and runner-up `second`.
+#[allow(clippy::too_many_arguments)]
+fn certified_dot_span(
+    grid: &Grid,
+    ids: &[usize; 9],
+    x0: i32,
+    y: i32,
+    owners: &mut [u32],
+    depths: &mut [f32],
+    second_owners: &mut [u32],
+    second_depths: &mut [f32],
+) -> Option<()> {
+    let len = owners.len();
+    if len == 0 {
+        return Some(());
+    }
+    let x1 = x0.checked_add(i32::try_from(len).ok()?)?;
+    let middle = x0 + (len / 2) as i32;
+    let mut best = (-0.5f32, None);
+    for &i in ids {
+        let value = score::<true>(grid.sites.get(i)?, middle, y);
+        if value > best.0 {
+            best = (value, Some(i));
+        }
+    }
+    if len == 1 {
+        let mut top = (-0.5f32, None);
+        let mut runner = (-0.5f32, None);
+        for &i in ids {
+            let value = score::<true>(grid.sites.get(i)?, x0, y);
+            if value > -0.5 {
+                if value > top.0 {
+                    runner = top;
+                    top = (value, Some(i));
+                } else if value > runner.0 {
+                    runner = (value, Some(i));
+                }
+            }
+        }
+        owners[0] = top.1.map_or(u32::MAX, |i| i as u32);
+        depths[0] = top.0;
+        second_owners[0] = runner.1.map_or(u32::MAX, |i| i as u32);
+        second_depths[0] = runner.0;
+        return Some(());
+    }
+    if let Some(i) = best.1 {
+        let site = grid.sites.get(i)?;
+        let lower = score_range::<true>(site, x0, x1, y).0;
+        let certified = lower >= 0.5
+            && ids.iter().filter(|&&j| j != i).all(|&j| grid.sites.get(j).is_some_and(|other| lower - 1.0 >= score_range::<true>(other, x0, x1, y).1));
+        if certified {
+            owners.fill(i as u32);
+            depths.fill(0.5);
+            second_owners.fill(u32::MAX);
+            second_depths.fill(-0.5);
+            return Some(());
+        }
+    } else if ids.iter().all(|&i| grid.sites.get(i).is_some_and(|site| score_range::<true>(site, x0, x1, y).1 <= -0.5)) {
+        owners.fill(u32::MAX);
+        depths.fill(-0.5);
+        second_owners.fill(u32::MAX);
+        second_depths.fill(-0.5);
+        return Some(());
+    }
+    let half = len / 2;
+    let (left, right) = owners.split_at_mut(half);
+    let (ld, rd) = depths.split_at_mut(half);
+    let (sl, sr) = second_owners.split_at_mut(half);
+    let (sld, srd) = second_depths.split_at_mut(half);
+    certified_dot_span(grid, ids, x0, y, left, ld, sl, sld)?;
+    certified_dot_span(grid, ids, x0 + half as i32, y, right, rd, sr, srd)
+}
+
 /// Certify a whole run when one candidate's worst score beats every other's
 /// best. Ambiguous runs split down to scalar pixels. Depth is bounded by the
 /// output tile width (at most 11 splits for a 2048-pixel application tile).
@@ -272,34 +347,69 @@ fn pointillize_grid(src: &Image, out: Rect, ctx: &Ctx, cell: f32, background: [f
     let stride = width.checked_mul(n)?;
     let mut depths = vec![-0.5f32; width];
     let mut owners = vec![u32::MAX; width];
+    let mut second_depths = vec![-0.5f32; width];
+    let mut second_owners = vec![u32::MAX; width];
     for (row, pixels) in result.chunks_exact_mut(stride).enumerate() {
         let y = out.y0.checked_add(i32::try_from(row).ok()?)?;
         let cy = key(y, origin.1, cell);
         depths.fill(-0.5);
         owners.fill(u32::MAX);
+        second_depths.fill(-0.5);
+        second_owners.fill(u32::MAX);
         if cell >= 32.0 && out.width() <= 2048 {
-            certified_row(grid, &base_runs, out, cy, y, &mut owners, &mut depths)?;
+            certified_row(grid, &base_runs, out, cy, y, &mut owners, &mut depths, &mut second_owners, &mut second_depths)?;
         } else {
-            scan_row(grid, &columns, out, cy, y, &mut owners, &mut depths)?;
+            scan_row(grid, &columns, out, cy, y, &mut owners, &mut depths, &mut second_owners, &mut second_depths)?;
         }
-        composite_row(pixels, &depths, &owners, grid, ctx, bg)?;
+        composite_row(pixels, &depths, &owners, &second_depths, &second_owners, grid, ctx, bg)?;
     }
     Some(result)
 }
 
 /// Resolve one output row's dot owners through the certified run spans.
-fn certified_row(grid: &Grid, base_runs: &[(i32, i32, i32)], out: Rect, cy: i32, y: i32, owners: &mut [u32], depths: &mut [f32]) -> Option<()> {
+#[allow(clippy::too_many_arguments)]
+fn certified_row(
+    grid: &Grid,
+    base_runs: &[(i32, i32, i32)],
+    out: Rect,
+    cy: i32,
+    y: i32,
+    owners: &mut [u32],
+    depths: &mut [f32],
+    second_owners: &mut [u32],
+    second_depths: &mut [f32],
+) -> Option<()> {
     for &(cx, x0, x1) in base_runs {
         let ids = grid.neighbours(cx, cy)?;
         let start = usize::try_from(x0.checked_sub(out.x0)?).ok()?;
         let end = usize::try_from(x1.checked_sub(out.x0)?).ok()?;
-        certified_span::<true>(grid, &ids, x0, y, owners.get_mut(start..end)?, depths.get_mut(start..end)?)?;
+        certified_dot_span(
+            grid,
+            &ids,
+            x0,
+            y,
+            owners.get_mut(start..end)?,
+            depths.get_mut(start..end)?,
+            second_owners.get_mut(start..end)?,
+            second_depths.get_mut(start..end)?,
+        )?;
     }
     Some(())
 }
 
 /// Resolve one output row's dot owners by scanning the 3x3 neighbouring cells.
-fn scan_row(grid: &Grid, columns: &[(i32, i32)], out: Rect, cy: i32, y: i32, owners: &mut [u32], depths: &mut [f32]) -> Option<()> {
+#[allow(clippy::too_many_arguments)]
+fn scan_row(
+    grid: &Grid,
+    columns: &[(i32, i32)],
+    out: Rect,
+    cy: i32,
+    y: i32,
+    owners: &mut [u32],
+    depths: &mut [f32],
+    second_owners: &mut [u32],
+    second_depths: &mut [f32],
+) -> Option<()> {
     let fy = y as f32 + 0.5;
     for gy in cy.checked_sub(1)?..=cy.checked_add(1)? {
         let row = usize::try_from(gy.checked_sub(grid.y0)?).ok()?.checked_mul(grid.width)?;
@@ -309,14 +419,25 @@ fn scan_row(grid: &Grid, columns: &[(i32, i32)], out: Rect, cy: i32, y: i32, own
                 continue;
             }
             let i = row.checked_add(column)?;
-            scan_site(grid, i, fy, span, out, owners, depths)?;
+            scan_site(grid, i, fy, span, out, owners, depths, second_owners, second_depths)?;
         }
     }
     Some(())
 }
 
 /// Let one site claim the pixels of the current row it reaches within `[x0, x1)`.
-fn scan_site(grid: &Grid, i: usize, fy: f32, (x0, x1): (i32, i32), out: Rect, owners: &mut [u32], depths: &mut [f32]) -> Option<()> {
+#[allow(clippy::too_many_arguments)]
+fn scan_site(
+    grid: &Grid,
+    i: usize,
+    fy: f32,
+    (x0, x1): (i32, i32),
+    out: Rect,
+    owners: &mut [u32],
+    depths: &mut [f32],
+    second_owners: &mut [u32],
+    second_depths: &mut [f32],
+) -> Option<()> {
     let site = grid.sites.get(i)?;
     let dy2 = (site.point.1 - fy).powi(2);
     let reach = f64::from(site.radius) + 1.5;
@@ -335,33 +456,64 @@ fn scan_site(grid: &Grid, i: usize, fy: f32, (x0, x1): (i32, i32), out: Rect, ow
     }
     let start = usize::try_from(lo.checked_sub(out.x0)?).ok()?;
     let end = usize::try_from(hi.checked_sub(out.x0)?).ok()?;
-    for (offset, (depth, owner)) in depths.get_mut(start..end)?.iter_mut().zip(owners.get_mut(start..end)?).enumerate() {
+    for (offset, (((depth, owner), second_depth), second_owner)) in depths
+        .get_mut(start..end)?
+        .iter_mut()
+        .zip(owners.get_mut(start..end)?)
+        .zip(second_depths.get_mut(start..end)?)
+        .zip(second_owners.get_mut(start..end)?)
+        .enumerate()
+    {
         let fx = (lo + offset as i32) as f32 + 0.5;
         let d = ((site.point.0 - fx).powi(2) + dy2).sqrt();
         let candidate = site.radius - d;
         if candidate > *depth {
+            *second_depth = *depth;
+            *second_owner = *owner;
             *depth = candidate;
             *owner = i as u32;
+        } else if candidate > *second_depth {
+            *second_depth = candidate;
+            *second_owner = i as u32;
         }
     }
     Some(())
 }
 
-/// Blend each pixel of a row with the background and its owning dot colour.
-fn composite_row(pixels: &mut [f32], depths: &[f32], owners: &[u32], grid: &Grid, ctx: &Ctx, bg: [f32; 8]) -> Option<()> {
+/// Blend each pixel of a row with the background, runner-up dot at touching borders, and owning dot.
+#[allow(clippy::too_many_arguments)]
+fn composite_row(
+    pixels: &mut [f32],
+    depths: &[f32],
+    owners: &[u32],
+    second_depths: &[f32],
+    second_owners: &[u32],
+    grid: &Grid,
+    ctx: &Ctx,
+    bg: [f32; 8],
+) -> Option<()> {
     let n = pixels.len() / depths.len().max(1);
-    for ((pixel, &depth), &owner) in pixels.chunks_exact_mut(n).zip(depths).zip(owners) {
+    for ((((pixel, &depth), &owner), &second_depth), &second_owner) in pixels.chunks_exact_mut(n).zip(depths).zip(owners).zip(second_depths).zip(second_owners)
+    {
         let a_orig = if ctx.alpha { *pixel.get(n - 1)? } else { 1.0 };
         let mut canvas = bg;
         if ctx.alpha {
             *canvas.get_mut(n - 1)? = a_orig.max(bg.get(n - 1)?.min(1.0));
         }
         if owner != u32::MAX {
-            let i = owner as usize;
+            let dot = grid.sites.get(owner as usize)?;
+            let mut color = dot.color;
+            if second_owner != u32::MAX && depth - second_depth < 1.0 {
+                let dot2 = grid.sites.get(second_owner as usize)?;
+                let w = (0.5 + 0.5 * (depth - second_depth)).clamp(0.5, 1.0);
+                for (c, value) in color.iter_mut().enumerate().take(n) {
+                    let c2 = *dot2.color.get(c)?;
+                    *value = c2 + (*value - c2) * w;
+                }
+            }
             let k = (depth + 0.5).clamp(0.0, 1.0);
-            let dot = grid.sites.get(i)?;
             for (c, value) in canvas.iter_mut().enumerate().take(n) {
-                *value += (*dot.color.get(c)? - *value) * k;
+                *value += (*color.get(c)? - *value) * k;
             }
         }
         pixel.copy_from_slice(canvas.get(..n)?);
