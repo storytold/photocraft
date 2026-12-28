@@ -65,8 +65,9 @@ fn params(id: &str, layer: Option<LayerId>) -> Value {
 #[test]
 fn several_selected_layers_grey_the_entries_and_refuse_calls_without_a_layer() {
     let (mut s, background, [a, b]) = session();
-    for first in [background, a] {
-        select(&mut s, first, b);
+    // The last pair's active layer is no smart object: the reason is still the selection.
+    for (first, active) in [(background, b), (a, b), (a, background)] {
+        select(&mut s, first, active);
         let steps = s.active().unwrap().history.past_len();
         for id in ENTRIES {
             assert!(s.disabled_reason(id).is_some_and(|why| why.contains("several layers")), "{id}: {:?}", s.disabled_reason(id));
@@ -133,6 +134,10 @@ fn a_stored_step_without_the_flag_still_plays_with_several_layers_selected() {
     assert_eq!(so(&s, a).smart_filters[0].opacity, 1.0, "the other selected layer is left as it is");
     // The stored step itself is not rewritten.
     assert_eq!(s.actions().list.actions()[0].steps[0].params, old);
+    // A step stored with `null` params plays too.
+    s.actions_mut().list.push(Action::new("None", vec![ActionStep::new("layer.smartFilter.blendingOptions", Value::Null)])).unwrap();
+    let played = s.execute("actions.play", json!({"action": 1})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
     let id = "layer.smartFilter.blendingOptions";
     let resolved = |p: Value| crate::actions_cmds::playback_params(&s, id, &p).unwrap();
     assert_eq!(resolved(old.clone())["activeLayer"], true);

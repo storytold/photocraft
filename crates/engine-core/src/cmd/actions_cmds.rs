@@ -154,14 +154,19 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         // new steps already store the source used at dispatch.
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
     }
-    if id == "layer.smartFilter.blendingOptions"
-        && let Some(object) = p.as_object_mut()
-        && object.get("layer").is_none_or(Value::is_null)
-        && !object.contains_key("activeLayer")
-    {
+    if id == "layer.smartFilter.blendingOptions" {
+        // `null` params mean none, as `{}` does.
+        if p.is_null() {
+            p = json!({});
+        }
         // Steps stored before `activeLayer` existed (an imported Photoshop action's Blending Options step among them)
         // targeted the active layer, whatever else was selected, and still do (#30609).
-        object.insert("activeLayer".into(), json!(true));
+        if let Some(object) = p.as_object_mut()
+            && object.get("layer").is_none_or(Value::is_null)
+            && !object.contains_key("activeLayer")
+        {
+            object.insert("activeLayer".into(), json!(true));
+        }
     }
     if id == "type.create" && (p.get("xPercent").is_some() || p.get("yPercent").is_some()) {
         if p.get("box").is_some() || p.get("x").is_some() || p.get("y").is_some() {

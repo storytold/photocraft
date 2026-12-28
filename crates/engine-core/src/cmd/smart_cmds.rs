@@ -436,13 +436,14 @@ fn has_filter_mask(s: &Session) -> std::result::Result<(), String> {
 fn one_layer_selected(s: &Session) -> std::result::Result<(), String> {
     if s.active().is_some_and(|d| d.selected_layers().len() > 1) { Err("several layers are selected: select one smart object".into()) } else { Ok(()) }
 }
+// The selection is judged first: with several layers selected that is the reason, whichever of them is active.
 fn menu_has_smart_filters(s: &Session) -> std::result::Result<(), String> {
-    has_smart_filters(s)?;
-    one_layer_selected(s)
+    one_layer_selected(s)?;
+    has_smart_filters(s)
 }
 fn menu_has_filter_mask(s: &Session) -> std::result::Result<(), String> {
-    has_filter_mask(s)?;
-    one_layer_selected(s)
+    one_layer_selected(s)?;
+    has_filter_mask(s)
 }
 /// What a Layer › Smart Filter command that names its layer asks of it, whatever else is selected; `None` for the
 /// other commands. It judges the layer `p` names, not the active one, so an enablement query (`is_enabled_with`) and a
