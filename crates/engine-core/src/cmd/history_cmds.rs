@@ -74,6 +74,8 @@ fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
     let state = st.history.row_id(i).ok_or_else(|| bad(CMD, format!("state {i} is not held")))?;
     // An earlier deletion can't be taken back any more: the steps back below must not undo it.
     st.history.take_deleted();
+    // The deletion joins or drops the channel views the deleted steps kept: Undo puts these back.
+    let views = st.undo_channel_views.clone();
     let rows = crate::actions_cmds::history_rows(s);
     let held = if non_linear {
         crate::history_options_cmds::delete_state(s, i, current)?
@@ -91,8 +93,9 @@ fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
         Some(held)
     };
     crate::actions_cmds::reconcile_history_removal(s, &rows);
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    st.deleted_channel_views = held.is_some().then_some(views);
     if let Some(history) = held {
-        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
         st.history.hold_deleted(Deleted { label: DELETE_STATES_LABEL, rows: DeletedRows::States { history: Box::new(history), state } });
     }
     let entries = s.active().ok_or(EngineError::NoDocument)?.history.entries();

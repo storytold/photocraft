@@ -282,6 +282,8 @@ fn undo_to_a_later_state_with_other_channels_keeps_the_target_on_its_channel() {
         // Without the state that stayed they go to the state the step started from and back.
         let between = s.active().unwrap().history.past_len() - 1;
         s.execute("history.deleteState", json!({"state": between})).unwrap();
+        // Undo right after the deletion would take it back (#30343): it is let go, so Undo steps back.
+        s.execute("edit.purge.undo", json!({})).unwrap();
         assert!(s.undo());
         assert_eq!((names(&s), shown(&s), active(&s)), (vec!["Alpha 1", "Alpha 2"], vec!["Alpha 2"], Some("Alpha 2")), "{first}, {step}, deleted");
         assert!(s.redo());
@@ -457,6 +459,8 @@ fn deleting_a_state_between_two_others_joins_what_their_steps_keep() {
             assert!(s.undo());
         }
         s.execute("history.deleteState", json!({"state": first})).unwrap();
+        // Undo right after the deletion would take it back (#30343): it is let go, so Undo steps back.
+        s.execute("edit.purge.undo", json!({})).unwrap();
         assert!(undone > 0 || s.undo());
         assert_eq!((names(&s), view(&s)), (vec!["Alpha 1"], &brought_back(&before)), "{undone} undone");
         assert!(s.redo());

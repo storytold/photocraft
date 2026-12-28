@@ -33,6 +33,10 @@ impl Opening {
     }
 }
 
+/// One entry of [`DocState::undo_channel_views`]: the states a step started from and made, the view undo brings back and
+/// the changes redo makes again.
+pub(crate) type KeptChannelView = (u64, u64, Option<channel_cmds::ChannelView>, Vec<channel_cmds::RedoView>);
+
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every
 /// write, view state included.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -84,6 +88,9 @@ pub struct DocState {
     /// states New Channel or Calculations started from and made (#14683), and the changes to the view redo makes again, in order. View state, not history.
     /// Without a view (Add Layer Mask, #31478), undo leaves the view alone.
     pub(crate) undo_channel_views: Vec<(u64, u64, Option<channel_cmds::ChannelView>, Vec<channel_cmds::RedoView>)>,
+    /// `undo_channel_views` from before a History panel deletion of states that Undo can still take back: Undo puts
+    /// them back with the states, as the deletion joined or dropped the views of the deleted steps (#30343).
+    pub(crate) deleted_channel_views: Option<Vec<KeptChannelView>>,
     /// The painting symmetry of the history states a step that changed it started from or made:
     /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
     /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
@@ -383,6 +390,7 @@ impl DocState {
             type_steps: Default::default(),
             channel_view,
             undo_channel_views: Vec::new(),
+            deleted_channel_views: None,
             state_symmetry: Vec::new(),
             edit_from: None,
             isolated_layers: Vec::new(),

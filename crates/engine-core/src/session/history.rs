@@ -150,6 +150,10 @@ impl Session {
                 st.coalesce = None;
                 // The held history has the same current document, with the deleted states in the list again.
                 st.history.restore_deleted(*history);
+                // The channel views the deleted steps kept, which the deletion joined or dropped, come back with them.
+                if let Some(views) = st.deleted_channel_views.take() {
+                    st.undo_channel_views = views;
+                }
                 st.bump_view_revision(st.at_saved_revision());
                 let rows = st.history.row_ids().count();
                 for _ in 0..rows {

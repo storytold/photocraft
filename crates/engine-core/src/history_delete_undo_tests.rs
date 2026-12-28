@@ -332,3 +332,63 @@ fn purge_undo_forgets_only_a_held_deletion() {
     assert!(!s.active().unwrap().history.is_deleted());
     assert!(s.active().unwrap().snapshots().is_empty(), "the snapshot stays deleted");
 }
+
+/// The shown alpha and spot channels and the targeted one, by name.
+fn channel_view(s: &Session) -> (Vec<String>, Option<String>) {
+    let st = s.active().unwrap();
+    let names: Vec<String> = st.doc.channels.iter().map(|c| c.name.clone()).collect();
+    let shown = names.iter().enumerate().filter(|(i, _)| st.channel_view.alpha_shown(*i)).map(|(_, n)| n.clone()).collect();
+    let target = match st.channel_view.target {
+        crate::channel_cmds::ChannelTarget::Alpha(i) => names.get(i).cloned(),
+        _ => None,
+    };
+    (shown, target)
+}
+
+/// Alpha 1 targeted, then two new spot channels, First and Second, with Allow Non-Linear History; `undone` steps back.
+/// Returns the index of the state before First.
+fn spot_states(s: &mut Session, undone: usize) -> usize {
+    s.execute("history.options", json!({"allowNonLinearHistory": true})).unwrap();
+    s.execute("file.new", json!({"width": 16, "height": 8, "background": "white"})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    let start = s.active().unwrap().history.past_len();
+    for name in ["First", "Second"] {
+        s.execute("channel.newSpot", json!({"name": name, "fromSelection": false})).unwrap();
+    }
+    for _ in 0..undone {
+        assert!(s.undo());
+    }
+    start
+}
+
+/// With Allow Non-Linear History, deleting a state joins the channel views its step kept with the next step's
+/// (`join_views`). Undo of the deletion brings the state back, and with it what its step kept: from then on Undo and
+/// Redo show the channels they show in the same history without the deletion.
+#[test]
+fn undo_after_deleting_a_state_brings_back_the_channel_view_of_its_step() {
+    // The state goes while it is an earlier state, the current one and a later one.
+    for undone in 0..=2 {
+        let mut s = crate::session();
+        let start = spot_states(&mut s, undone);
+        s.execute("history.deleteState", json!({"state": start + 1})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().history.past_len(), start + 1, "{undone} undone: the deleted state is current again");
+        // The same history without the deletion, moved to that state as the Undo of the deletion moves: from Second it
+        // steps back, from the state before it forward.
+        let mut kept = crate::session();
+        spot_states(&mut kept, undone);
+        match undone {
+            0 => assert!(kept.undo()),
+            1 => assert!(kept.undo() && kept.redo()),
+            _ => assert!(kept.redo()),
+        }
+        assert_eq!(channel_view(&s), channel_view(&kept), "{undone} undone: the deleted state");
+        assert!(s.undo() && kept.undo());
+        assert_eq!(channel_view(&s), channel_view(&kept), "{undone} undone: the state before it");
+        assert!(s.redo() && kept.redo());
+        assert_eq!(channel_view(&s), channel_view(&kept), "{undone} undone: the deleted state redone");
+        assert!(s.redo() && kept.redo());
+        assert_eq!(channel_view(&s), channel_view(&kept), "{undone} undone: the state after it");
+    }
+}
