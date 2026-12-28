@@ -58,7 +58,7 @@ pub use shadows_highlights::shadows_highlights;
 
 /// Image › Adjustments › Replace Color: the selection around `color` at `fuzziness` (0..=200) on the
 /// 8-bit Lab grid ([`replace_color_mask`]), then a hue (±180°), saturation and lightness (±100)
-/// shift weighted by it. Returns the selection mask (what the dialog previews).
+/// shift weighted by it. Returns the selection mask.
 pub fn replace_color(px: &mut [[f32; 4]], color: [f32; 3], fuzziness: f32, hue: f32, saturation: f32, lightness: f32) -> Vec<f32> {
     let mask = replace_color_mask(px, color, fuzziness, true);
     replace_color_masked(px, &mask, hue, saturation, lightness);
