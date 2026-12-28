@@ -83,6 +83,17 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
         }
     }
 }
+/// The precondition of an align with an explicit `to: "canvas"` (#10337): a document and a selected layer, which may be
+/// alone. A selected layer with Lock Position or Lock All still refuses it, as the command does when it runs: the
+/// menu rule's exception for one layer does not reach the locks, and a pixel selection lifts them as it does there.
+pub(crate) fn can_align_to_canvas(s: &Session) -> std::result::Result<(), String> {
+    let d = doc_state(s)?;
+    let sel = d.selected_layers();
+    if sel.is_empty() {
+        return Err("no layer selected".into());
+    }
+    position_locked(&d.doc, sel, true).map_or(Ok(()), Err)
+}
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     if selected(s).len() >= 3 { Ok(()) } else { Err("select three or more layers to distribute".into()) }
 }

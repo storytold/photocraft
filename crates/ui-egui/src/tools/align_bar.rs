@@ -248,6 +248,11 @@ mod tests {
         assert!(!enabled(&app), "Selection: one layer without a selection has nothing to align to");
         app.ui.tool_options.move_align_to_canvas = true;
         assert!(enabled(&app), "Canvas: one layer aligns to the canvas");
+        // A position-locked layer greys them again, as the command would refuse it.
+        app.run("layer.lockLayers", json!({"position": true})).unwrap();
+        assert!(!enabled(&app), "Canvas: a position-locked layer has the aligns greyed");
+        app.run("layer.lockLayers", json!({"position": false})).unwrap();
+        assert!(enabled(&app), "Canvas: unlocked again");
         align_left(&mut app);
         assert_eq!(lefts(&app, &ids[1..]), [0]);
     }
