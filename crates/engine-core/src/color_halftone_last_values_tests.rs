@@ -193,3 +193,28 @@ fn a_droplet_step_keeps_the_defaults() {
     assert_ne!(pixels(&t), defaults, "radius 12 gives other pixels");
     assert_eq!(pixels(&s), defaults, "the droplet's step uses the defaults, not the session's last radius");
 }
+
+/// A policy that accepts a call as asked and refuses a value filled into it refuses before anything changes: a
+/// floating selection stays floating, with no History step (coderabbitai on #27741).
+#[test]
+fn a_refused_filled_value_leaves_a_floating_selection_floating() {
+    fn no_radius_12(id: &str, params: &Value) -> crate::Result<()> {
+        if id == COMMAND && params["maxRadius"].as_f64() == Some(12.0) {
+            return Err(crate::EngineError::Other("radius 12 is not allowed".into()));
+        }
+        Ok(())
+    }
+
+    let mut s = doc();
+    s.execute(COMMAND, json!({"maxRadius": 12})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 2})).unwrap();
+    let before = (s.active().unwrap().revision, s.journal.len());
+    s.authorize = Some(no_radius_12);
+    let error = s.execute(COMMAND, json!({})).unwrap_err();
+    assert!(error.to_string().contains("radius 12 is not allowed"), "{error}");
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!((st.revision, s.journal.len()), before, "nothing dropped or recorded");
+}
