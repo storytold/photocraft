@@ -447,6 +447,20 @@ def own_lines(base, rev, path):
     return collections.Counter(x[1:] for x in d.splitlines() if x.startswith("+") and not x.startswith("+++ "))
 
 
+def delta(a, b, path):
+    """(lines added, lines removed) between two trees in `path`, each as a Counter of texts: where a line stands counts, as it does for git."""
+    d = rv.run("git", "diff", "-U0", "--no-renames", a, b, "--", path, check=False).splitlines()
+    return (collections.Counter(x[1:] for x in d if x.startswith("+") and not x.startswith("+++ ")),
+            collections.Counter(x[1:] for x in d if x.startswith("-") and not x.startswith("--- ")))
+
+
+def carry_base(m, pm):
+    """The base a round that follows round `pm` counts from. Round `pm` read the range from its `main_base`; when that was an explicit
+    base inside the change (not main or something older), what lies before it was read by no round, so it stays unreviewed."""
+    if subprocess.run(["git", "merge-base", "--is-ancestor", pm["main_base"], m["main_base"]], capture_output=True).returncode != 0:
+        m["main_base"] = pm["main_base"]
+
+
 def is_test(path):
     return bool(re.search(r"(^|/)tests?/|_tests?\.rs$|/tests?\.rs$|_trials\.rs$", path))
 
@@ -1354,12 +1368,14 @@ def ready(out, rev, now=None):
         # written since, or taken out since: a line of ours that is gone, or one of main's that is deleted now and was not then
         added = own_lines(*today, p) - own_lines(*then, p)
         gone = (own_lines(*then, p) - own_lines(*today, p)) + (own_lines(*today[::-1], p) - own_lines(*then[::-1], p))
-        n = max(sum(k for x, k in c.items() if code_line(x)) for c in (added, gone))  # an edited line is in both: count it once
+        # lines that only changed their place are no new text but a change all the same: what git sees between the two trees, less what main brought
+        moved = [c1 - c2 for c1, c2 in zip(delta(then[1], today[1], p), delta(then[0], today[0], p) if then[0] != today[0] else (collections.Counter(), collections.Counter()))]
+        n = max(sum(k for x, k in c.items() if code_line(x)) for c in (added, gone, *moved))  # an edited line is in both: count it once
         new[is_test(p)] += n
         if n:
             where.append(f"{p.split('/')[-1]} {n}")
     if new[False] > UNREVIEWED or new[True] > 4 * UNREVIEWED:
-        probs.append(f"{new[False]} lines of code and {new[True]} of tests were written or deleted after the last review ({', '.join(where[:6])}): "
+        probs.append(f"{new[False]} lines of code and {new[True]} of tests were written, deleted or moved after the last review ({', '.join(where[:6])}): "
                      f"`rp.py run <out2> local --after {out} --body FILE`")
     return probs
 
@@ -1540,6 +1556,7 @@ def main():
             rv.prep(out, a[2], opt("--head"), opt("--base"), opt("--body"), opt("--title"))
             m = rv.load(out)
             if prev:
+                carry_base(m, pm)
                 m["after"] = {"out": prev, "tree": pm["tree"], "merge_base": pm["main_base"], "findings": [
                     {**{k: x[k] for k in ("id", "verdict", "path", "line", "title", "trigger")}, "answer": " ".join(pans[str(x["id"])])}
                     for x in pres["results"] if str(x.get("id")) in pans]}

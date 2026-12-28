@@ -27,12 +27,13 @@ def put(p, t):
         f.write(t)
 
 
-def prep(out, after=None):
+def prep(out, after=None, base=None):
     """What `run` does before the model calls."""
-    rv.prep(out, "local", None, None)
+    rv.prep(out, "local", None, base)
     m = rv.load(out)
     if after:
         pm, pres, pans = rp.load_round(after)
+        rp.carry_base(m, pm)
         m["after"] = {"out": after, "tree": pm["tree"], "merge_base": pm["main_base"],
                       "findings": [{**{k: x[k] for k in ("id", "verdict", "path", "line", "title", "trigger")}, "answer": " ".join(pans[str(x["id"])])}
                                    for x in pres["results"] if str(x["id"]) in pans]}
@@ -142,6 +143,30 @@ os.unlink("AGENTS.md")
 ch, pack = prep(os.path.join(d, "o4"))
 check("a change that only deletes files is read", "from_main_1" in pack and not ch.partly and not ch.lost)
 check("the rules of main count when the change deletes the file, short as they are", "as main has them\n\n## AGENTS.md\n# Rules" in pack)
+git("checkout", "-qf", "fix")
+# lines that only change their place, and a round after a fix-only round
+git("checkout", "-qf", "-b", "order", "main")
+FNS = [f"pub fn ordered_{i}() -> u32 {{\n    let value_{i} = {i};\n    value_{i}\n}}\n" for i in range(20)]
+put("crates/a/src/order.rs", "".join(FNS))
+o5 = os.path.join(d, "o5")
+prep(o5)
+rv.write(o5, "result.json", json.dumps({"results": []}))
+check("ready before the lines move", rp.ready(o5, "HEAD", rv.snapshot(o5)) == [])
+put("crates/a/src/order.rs", "".join(FNS[8:] + FNS[:8]))
+check("lines that only changed their place count", any("deleted or moved" in p for p in rp.ready(o5, "HEAD", rv.snapshot(o5))))
+put("crates/a/src/order.rs", "".join(FNS))
+git("add", "-A")
+git("commit", "-qm", "ordered")
+c1 = git("rev-parse", "HEAD").strip()
+put("crates/a/src/second.rs", "pub fn second_file() -> u32 {\n    let only_this = 1;\n    only_this\n}\n")
+o6, o7 = os.path.join(d, "o6"), os.path.join(d, "o7")
+ch, pack = prep(o6, base=c1)  # a fix-only round: it reads what came after c1
+check("a round with --base reads only what came after it", "only_this" in pack and "ordered_3" not in pack)
+rv.write(o6, "result.json", json.dumps({"results": []}))
+check("the range of a round with --base is all it covers", any("deleted or moved" in p for p in rp.ready(o6, "HEAD", rv.snapshot(o6))))
+ch, pack = prep(o7, o6)
+rv.write(o7, "result.json", json.dumps({"results": []}))
+check("a round after a fix-only round does not cover what came before its base", any("deleted or moved" in p for p in rp.ready(o7, "HEAD", rv.snapshot(o7))))
 git("checkout", "-qf", "fix")
 git("remote", "add", "origin", "git@github.com:someone/photocraft.git")
 git("remote", "add", "upstream", "https://github.com/storytold/photocraft.git")

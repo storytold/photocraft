@@ -59,7 +59,7 @@ so its model calls are paid again too; use it only when preparation did not fini
    Where the shell has no here-document (Windows), write the same lines to a file and give its path in place of the `-`.
 4. When the fixes add more than a dozen lines, review them as new code: `python3 -I scripts/review/rp.py run <out2> local --after <out> --body <file>` (on Windows `python`). At most three
    rounds: if the third still finds something major, the approach is wrong; say so in the PR instead of patching again.
-5. `python3 -I scripts/review/rp.py ready <last out>` (on Windows `python`; for a numbered PR add the revision to check) says what is still missing: findings without an answer, and code (Rust, shaders, scripts, TOML, workflows) written or deleted since. Then run the tests, so they run on the final code.
+5. `python3 -I scripts/review/rp.py ready <last out>` (on Windows `python`; for a numbered PR add the revision to check) says what is still missing: findings without an answer, and code (Rust, shaders, scripts, TOML, workflows) written, deleted or moved since (and, after a round that began at a `--base`, the code before that base). Then run the tests, so they run on the final code.
 
 The program finds about 65 to 78 % of what later reviewers find in one round. A clean result is not a proof, so say "reviewed", not "correct".
 
