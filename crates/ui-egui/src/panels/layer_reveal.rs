@@ -4,7 +4,8 @@
 //! just enough to show its row, unless the row is already in view. The panel does both
 //! (`LayersPanel::reveal`); this module decides when, and whether the groups open.
 //!
-//! The command dispatch takes a [`mark`] before a command and calls [`file`] after it; when the
+//! The command dispatch takes a [`mark`] before a command and calls [`file`] after it, and the
+//! frame's job poll does the same around the background jobs that end (`jobs_ui::tick`); when the
 //! active layer moved, the reveal waits in `PhotocraftApp::pending_reveal` until the panel next
 //! draws and applies it, so a hidden panel reveals the layer when it is shown again.
 //!

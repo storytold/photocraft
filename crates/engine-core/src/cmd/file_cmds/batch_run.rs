@@ -475,7 +475,7 @@ fn process_outputs<'a>(
             rename: None,
             check_before_open: true,
         };
-        let r = process_one(raw_ppi, path, &out, save, options, &run);
+        let r = process_one(raw_ppi, path, &out, save.clone(), options, &run);
         opening_notices.extend(notices.into_inner());
         match r {
             Ok(Some(PublishedOutput { path: out, warning })) => {
@@ -516,7 +516,7 @@ pub(super) fn process_document_copies(
     let mut written = OutputClaims::default();
     for state in documents {
         // Export resolves stored links against this source, including non-active documents.
-        let _document = crate::doc_path::scope(state.path.as_deref().map(std::path::Path::new));
+        let _document = crate::doc_path::scope(state.link_path().map(std::path::Path::new));
         // An untitled document's name is a label, not a path: keep it as one portable component.
         let path = state.path.clone().unwrap_or_else(|| format!("{}.psd", sanitize(&state.doc.name)));
         let ext = if format == "same" { same_format(&path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
@@ -530,6 +530,9 @@ pub(super) fn process_document_copies(
             scratch.authorize = s.authorize;
             scratch.prefs.edit(|prefs| *prefs = s.prefs().clone());
             scratch.add_document(state.doc.as_ref().clone(), state.path.clone());
+            if let Some(copy) = scratch.active_mut() {
+                copy.link_base = state.link_base.clone();
+            }
             // The moved selection belongs to the displayed image; commit it only in the copy.
             if let Some(floating) = crate::float_cmds::floating(state).cloned() {
                 let copy = scratch.active_mut().ok_or(EngineError::NoDocument)?;
@@ -550,7 +553,7 @@ pub(super) fn process_document_copies(
             rename: None,
             check_before_open: true,
         };
-        match process_one(f64::from(s.prefs().raw_defaults.resolution), &path, &out, save, options, &run) {
+        match process_one(f64::from(s.prefs().raw_defaults.resolution), &path, &out, save.clone(), options, &run) {
             Ok(_) => {
                 written.record(&out, &path);
                 files.push(out);
@@ -948,7 +951,7 @@ fn process_batch_outputs_with(
                     // A name that can't be made is reported once the input has opened.
                     check_before_open: shifted.is_none_or(|shifted| matches!(shifted(input_index), Ok(None))),
                 };
-                let result = process_one(raw_ppi, input_path, output, save, options, f);
+                let result = process_one(raw_ppi, input_path, output, save.clone(), options, f);
                 (Some(renamed.take().unwrap_or_else(|| output.clone())), result)
             }
             Err(_) => (None, Err(EngineError::Other(format!("batch input path must be valid UTF-8: {path}")).into())),
@@ -1351,6 +1354,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     if save_and_close {
         save.tiff_layers = save_close_tiff_layers;
         save.preserve_alpha = true;
+        save.document_save = true;
     }
     // Scratch sessions answer to the caller's gate, or to the kept gate of an action automation
     // wrote: a gate can only be added here, never removed.
@@ -1426,6 +1430,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 let _ = check_folder_format;
                 if quiet_profiles || quiet_raw {
                     scratch.prefs = prefs.clone();
+                    // Batch opens its inputs upright whichever of its options are on (#25913).
+                    scratch.prefs.edit(|p| p.file_handling.ignore_rotation_metadata = false);
                     scratch.color_mut().settings = color_settings.clone();
                     if quiet_profiles {
                         scratch.color_mut().settings.ask_on_mismatch = false;
@@ -1612,7 +1618,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     match saved {
                         Some(doc) if scratch.active().is_none_or(|d| d.doc.id != doc.id) => {
                             validate_result(scratch, &doc)?;
-                            let warnings = save_batch_doc(&doc, out, &encode_format, save, ctx)?;
+                            let warnings = save_batch_doc(&doc, out, &encode_format, save.clone(), ctx)?;
                             record_export_warnings(scratch, out, export_notice_sources.then_some(source_path.as_str()), warnings);
                             Ok(true)
                         }
@@ -1647,7 +1653,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 BatchRun {
                     raw_ppi,
                     format: &format,
-                    save,
+                    save: save.clone(),
                     policy: &policy,
                     input: Some(&input),
                     check_duplicates,
@@ -1874,12 +1880,16 @@ impl Session {
 struct OpenedBatch {
     originals: Vec<(u64, String, String)>,
     previous: Option<u64>,
+    /// `previous` when another run was only visiting it as this one started: it stays uncounted at the end.
+    previous_visited: Option<u64>,
     planned: Option<Vec<String>>,
     format: String,
     policy: BatchPolicy,
     save: SaveOpts,
     files: Vec<String>,
     errors: Vec<Value>,
+    /// What the written files could not hold, as the folder run lists it.
+    notices: Vec<Value>,
     done: usize,
     /// Each document whose own copy this run wrote, with the revision that copy holds.
     closed: Vec<(u64, u64)>,
@@ -1901,6 +1911,7 @@ impl OpenedBatch {
             return Err(EngineError::NoDocument);
         }
         let previous = s.active().map(|state| state.doc.id.0);
+        let previous_visited = s.visited_active().map(|id| id.0);
         let virtual_inputs: Vec<BatchInput> = originals.iter().map(|(_, _, path)| BatchInput { path: path.clone(), rel_dir: String::new() }).collect();
         let planned = if output.is_empty() {
             None
@@ -1927,12 +1938,14 @@ impl OpenedBatch {
         Ok(Self {
             originals,
             previous,
+            previous_visited,
             planned,
             format: format.to_owned(),
             policy: policy.clone(),
             save,
             files: Vec::new(),
             errors: Vec::new(),
+            notices: Vec::new(),
             done: 0,
             closed: Vec::new(),
             written: OutputClaims::default(),
@@ -1949,8 +1962,16 @@ impl OpenedBatch {
         None
     }
 
-    /// Executes one original document. A later call starts at the next identity.
+    /// Executes one original document. A later call starts at the next identity. The documents the
+    /// turn activates do not count as used; what the user activates between turns does.
     fn advance(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<std::result::Result<(), (String, String)>> {
+        let used = s.use_order();
+        let turn = self.turn(s, steps);
+        s.keep_use_order(used);
+        turn
+    }
+
+    fn turn(&mut self, s: &mut Session, steps: &[(String, Value)]) -> Option<std::result::Result<(), (String, String)>> {
         let index = self.done;
         let (id, name, path) = self.originals.get(index)?;
         self.done += 1;
@@ -2014,7 +2035,10 @@ impl OpenedBatch {
             };
             ensure_opened_output_does_not_replace_another_document(s, *id, out)?;
             let ext = if self.format == "same" { same_format(path) } else { self.format.trim_start_matches('.').to_ascii_lowercase() };
-            save_doc_as(&doc, out, &ext, self.save)?;
+            let warnings = save_doc_as(&doc, out, &ext, self.save.clone())?;
+            if !warnings.is_empty() {
+                self.notices.push(json!({"file": out, "warnings": warnings}));
+            }
             wrote = Some((doc.id.0, revision));
             self.written.record(out, path);
             self.files.push(out.clone());
@@ -2067,6 +2091,9 @@ impl OpenedBatch {
         )
         .err()
         .map(|error| error.to_string());
+        // The tab from before the run comes back first, so that closing it goes to the document used before
+        // it, not to one the run visited. A closed starting tab gives way to the last used one.
+        s.return_from_visits(self.previous.map(photocraft_doc::DocId), self.previous_visited.map(photocraft_doc::DocId));
         // Closing waits for the end of the run: a step that picks a tab by index still sees the tabs
         // it was recorded against, and a step that closed the document itself leaves nothing to close.
         for (id, revision) in &self.closed {
@@ -2086,11 +2113,6 @@ impl OpenedBatch {
                 s.close_and_release(position);
             }
         }
-        if let Some(id) = self.previous
-            && let Some(position) = s.documents().iter().position(|state| state.doc.id.0 == id)
-        {
-            s.set_active(position);
-        }
         let log_failure = log_validation_failure.or_else(|| error_log_failure(self.policy.error_log.as_deref(), &self.errors));
         let skipped = self.originals.iter().skip(self.done).map(|(_, name, _)| name.clone()).collect();
         let mut result =
@@ -2102,6 +2124,9 @@ impl OpenedBatch {
         // matching the folder-source report of the plan checked by the log guard.
         if let Some(paths) = &self.planned {
             result["plannedOutputs"] = json!(paths);
+        }
+        if !self.notices.is_empty() {
+            result["notices"] = json!(self.notices);
         }
         result["documents"] = json!(self.originals.len());
         mark_script_limit(s, &mut result);
@@ -2222,17 +2247,17 @@ mod output_encoding_tests {
         let save = SaveOpts::default();
         // Without a pending stop, the format error arrives before the final write checkpoint.
         let format = "not-a-supported-output-format";
-        assert!(matches!(save_batch_doc(&doc, path, format, save, &JobCtx::new()), Err(EngineError::Other(_))));
+        assert!(matches!(save_batch_doc(&doc, path, format, save.clone(), &JobCtx::new()), Err(EngineError::Other(_))));
 
         let esc = JobCtx::new();
         assert!(esc.request_batch_interrupt());
-        assert!(matches!(save_batch_doc(&doc, path, format, save, &esc), Err(EngineError::Cancelled)));
+        assert!(matches!(save_batch_doc(&doc, path, format, save.clone(), &esc), Err(EngineError::Cancelled)));
         assert!(esc.batch_take_interrupt());
         assert!(!esc.cancelled());
 
         let job = JobCtx::new();
         job.cancel();
-        assert!(matches!(save_batch_doc(&doc, path, format, save, &job), Err(EngineError::Cancelled)));
+        assert!(matches!(save_batch_doc(&doc, path, format, save.clone(), &job), Err(EngineError::Cancelled)));
         assert!(!output.exists());
     }
 }
