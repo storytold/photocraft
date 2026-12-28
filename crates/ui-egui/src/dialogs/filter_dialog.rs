@@ -2427,6 +2427,15 @@ fn whole_slider_row(command: &str, p: Param) -> Param {
     if whole_slider(command) == Some(p.key.as_str()) { p.decimals(0).arrow_step(1.0) } else { p }
 }
 
+/// Match the displayed value even for a fraction saved before the slider used integer stops.
+fn apply_whole_slider(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if let Some(key) = whole_slider(command)
+        && let Some(value) = fields.number(key)
+    {
+        params.insert(key.into(), json!(value.round_ties_even()));
+    }
+}
+
 /// These sliders display whole percentages or pixels.
 fn whole_slider(command: &str) -> Option<&'static str> {
     match command {
@@ -2552,12 +2561,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_whole_crystallize_size(command, fields, &mut map);
-    // Match the displayed value even for a fraction saved before the slider used integer stops.
-    if let Some(key) = whole_slider(command)
-        && let Some(value) = fields.number(key)
-    {
-        map.insert(key.into(), json!(value.round_ties_even()));
-    }
+    apply_whole_slider(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
