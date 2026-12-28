@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use craft::behavior::geometry::Constraint;
 use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
@@ -10,6 +11,8 @@ use craft::ui::contract::PlainData;
 
 use super::tool::Tool;
 use super::{Deserialize, Serialize};
+
+mod stroke_memory;
 
 /// Object Selection › gear › Object Finder Mode (#12857).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
@@ -341,12 +344,101 @@ pub const REMOVE_OVERLAY_COLOR: [f32; 3] = [236.0 / 255.0, 90.0 / 255.0, 170.0 /
 /// The Remove tool's overlay opacity on a fresh start, in percent (measured, #17078).
 pub const REMOVE_OVERLAY_OPACITY: f32 = 50.0;
 
+/// A marquee's Style with its Width and Height. The Rectangular and the Elliptical Marquee each keep their own (#33536).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
+#[serde(default)]
+pub struct MarqueeOptions {
+    /// "normal" | "fixedRatio" | "fixedSize", with the ratio or size in `width` and `height`.
+    pub style: String,
+    pub width: f32,
+    pub height: f32,
+    /// The Width and Height Fixed Ratio and Fixed Size each keep while the other Style (or Normal)
+    /// is picked: switching back shows them again, with no conversion (#18144).
+    pub ratio: [f32; 2],
+    pub size: [f32; 2],
+    /// The unit Fixed Size's Width shows (a [`photocraft_engine::prefs::Unit`] name, picked by
+    /// right-clicking it); the size itself stays in pixels (#7910).
+    pub unit: String,
+    /// Height's own unit (#18145); `None` (settings saved when both fields shared one) is Width's.
+    /// Read it through [`Self::height_unit`].
+    pub height_unit: Option<String>,
+}
+
+impl Default for MarqueeOptions {
+    /// Normal, with 1 : 1 and 64 x 64 px kept for the other Styles.
+    fn default() -> Self {
+        Self { style: default_marquee_style(), width: 1.0, height: 1.0, ratio: [1.0, 1.0], size: [64.0, 64.0], unit: "pixels".into(), height_unit: None }
+    }
+}
+
+impl MarqueeOptions {
+    /// Picks the Style: the Width and Height of the Style left are kept for it, and a
+    /// Fixed Ratio or Fixed Size picked shows the pair it kept (Normal shows 1 and 1) (#18144).
+    pub(crate) fn set_style(&mut self, style: &str) {
+        if style == self.style {
+            return;
+        }
+        let held = [self.width, self.height];
+        match self.style.as_str() {
+            "fixedRatio" => self.ratio = held,
+            "fixedSize" => self.size = held,
+            _ => {}
+        }
+        [self.width, self.height] = match style {
+            "fixedRatio" => self.ratio,
+            "fixedSize" => self.size,
+            _ => [1.0, 1.0],
+        };
+        self.style = style.into();
+    }
+
+    /// The Style, Width and Height as a drag's constraint.
+    pub(crate) fn constraint(&self) -> Constraint {
+        let (w, h) = (f64::from(self.width), f64::from(self.height));
+        match self.style.as_str() {
+            "fixedRatio" => Constraint::Ratio(w, h),
+            "fixedSize" => Constraint::Size(w, h),
+            _ => Constraint::Free,
+        }
+    }
+
+    /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
+    pub fn height_unit(&self) -> &str {
+        self.height_unit.as_deref().unwrap_or(&self.unit)
+    }
+}
+
+/// A colour of new type set by a tool preset (#31825). It holds while the foreground colour is the one it was set
+/// over: a new foreground colour is the colour of new type again.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, PlainData)]
+pub struct TypeColor {
+    pub color: [f32; 4],
+    pub foreground: [f32; 4],
+}
+
 /// Options-bar state for tools (Photoshop keeps these per tool).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
 #[serde(default)]
 pub struct ToolOptions {
-    pub tolerance: f32,
-    pub contiguous: bool,
+    /// Magic Wand: its own Tolerance, Contiguous and Anti-alias (#27099). The Paint Bucket and the
+    /// Magic Eraser have theirs below. Older settings shared one `tolerance`, `contiguous` and
+    /// `anti_alias`; `tool_memory::upgrade` hands those to every tool that used them.
+    pub magic_wand_tolerance: f32,
+    pub magic_wand_contiguous: bool,
+    pub magic_wand_anti_alias: bool,
+    /// Paint Bucket: its own Tolerance, Contiguous and Anti-alias (#27099).
+    pub bucket_tolerance: f32,
+    pub bucket_contiguous: bool,
+    pub bucket_anti_alias: bool,
+    /// Magic Eraser: its own Tolerance, Contiguous and Anti-alias (#27099).
+    pub magic_eraser_tolerance: f32,
+    pub magic_eraser_contiguous: bool,
+    pub magic_eraser_anti_alias: bool,
+    /// Anti-alias of Outline Fill, and of the selections of the tools whose bars don't offer it (Patch,
+    /// Content-Aware Move). The marquees and lassos have their own ([`Self::selection_anti_alias`]).
+    /// Stored under a new key, so the `anti_alias` or `selection_anti_alias` of an older file is known
+    /// to be from when the marquees and lassos shared it.
+    #[serde(rename = "shared_anti_alias")]
     pub anti_alias: bool,
     /// Sample All Layers, kept per tool as in Photoshop (#5524). Stored under a new key, so the
     /// single shared `sample_all_layers` of older preferences is ignored on load.
@@ -354,6 +446,12 @@ pub struct ToolOptions {
     /// Non-default selection operations by stable tool ID. Missing entries start in New mode.
     #[plain_data(assume = "a map of owned tool names and integers has no interior mutability")]
     pub(crate) selection_modes: BTreeMap<String, u8>,
+    /// The marquees' and lassos' own Feather by stable tool ID. Missing entries are 0 px.
+    #[plain_data(assume = "a map of owned tool names and numbers has no interior mutability")]
+    pub(crate) selection_feather: BTreeMap<String, f32>,
+    /// The marquees' and lassos' own Anti-alias by stable tool ID. Missing entries are on.
+    #[plain_data(assume = "a map of owned tool names and booleans has no interior mutability")]
+    pub(crate) selection_anti_aliases: BTreeMap<String, bool>,
     /// Object Selection › Object Finder: hovering highlights the object a click selects (#4087).
     pub object_finder: bool,
     /// Object Selection › gear › Object Subtract; stored only, today's subtract behaviour is unchanged (#12857).
@@ -416,7 +514,6 @@ pub struct ToolOptions {
     /// adjustment layer sets it once and a pick in the dropdown sticks.
     #[serde(skip)]
     pub adjustment_brush_followed: Option<u64>,
-    pub feather: f32,
     /// linear | radial | angle | reflected | diamond
     pub gradient_style: String,
     pub gradient_reverse: bool,
@@ -488,6 +585,8 @@ pub struct ToolOptions {
     #[serde(default)]
     #[plain_data(assume = "a JSON map of owned values: no interior mutability")]
     pub type_style_defaults: serde_json::Map<String, serde_json::Value>,
+    /// Type tool: the colour of new type a tool preset set; `None`: the foreground colour.
+    pub type_color: Option<TypeColor>,
     /// Type tool: paragraph direction of new type, "auto" (from the first strong character),
     /// "ltr" or "rtl" (TYPE-218-2).
     pub type_direction: String,
@@ -524,6 +623,8 @@ pub struct ToolOptions {
     pub healing_pattern: String,
     /// Spot Healing: contentAware | createTexture | proximityMatch
     pub spot_type: String,
+    /// Spot Healing blend mode, including Replace. Passed to the stroke as a tool option.
+    pub spot_mode: String,
     /// Patch: source (repair the selection) | destination (repair where it is dragged).
     pub patch_mode: String,
     /// Normal Patch option; the pixel operation is unchanged until its effect is measured.
@@ -552,8 +653,15 @@ pub struct ToolOptions {
     #[serde(default = "fifty")]
     pub sponge_flow: f32,
     pub vibrance: bool,
-    /// Blur/Sharpen/Smudge strength %, Sharpen protect detail, Smudge finger painting.
+    /// Blur › Strength % (#33405). Sharpen and Smudge have their own. Stored under a new key, so the `strength`
+    /// of an older file is known to be from when the three shared it (`tool_memory::upgrade`).
+    #[serde(rename = "blur_strength")]
     pub strength: f32,
+    /// Sharpen › Strength % (#33405).
+    pub sharpen_strength: f32,
+    /// Smudge › Strength % (#33405).
+    pub smudge_strength: f32,
+    /// Sharpen protect detail, Smudge finger painting.
     pub protect_detail: bool,
     pub finger_painting: bool,
     /// Blur �?� Mode (#12642): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
@@ -608,6 +716,9 @@ pub struct ToolOptions {
     /// tab) instead of the foreground / background colour; `None` = the colour.
     pub shape_fill_gradient: Option<photocraft_doc::Fill>,
     pub shape_stroke_gradient: Option<photocraft_doc::Fill>,
+    /// The stroke of the group (the Pen tools, or all other tools) that is not active.
+    /// `None`: settings from a build with one stroke for all tools, kept until a shape tool is reset.
+    pub(crate) shape_stroke_memory: Option<stroke_memory::StrokeMemory>,
     pub corner_radius: f32,
     /// The unit the Shape bar's stroke width shows, picked from its units menu or named by a typed length (#16812);
     /// the width itself stays in pixels.
@@ -661,27 +772,16 @@ pub struct ToolOptions {
     /// path colour and the line thickness.
     #[serde(default)]
     pub path_options: PathOptionsSettings,
-    /// Marquee options bar: "normal" | "fixedRatio" | "fixedSize", with the ratio or size.
-    #[serde(default = "default_marquee_style")]
-    pub marquee_style: String,
-    #[serde(default = "one")]
-    pub marquee_width: f32,
-    #[serde(default = "one")]
-    pub marquee_height: f32,
-    /// The Width and Height Fixed Ratio and Fixed Size each keep while the other Style (or Normal)
-    /// is picked: switching back shows them again, with no conversion (#18144).
-    #[serde(default = "ratio_start")]
-    pub marquee_ratio: [f32; 2],
-    #[serde(default = "size_start")]
-    pub marquee_size: [f32; 2],
-    /// The unit Fixed Size's Width shows (a [`photocraft_engine::prefs::Unit`] name, picked by
-    /// right-clicking it); the size itself stays in pixels (#7910).
-    #[serde(default = "default_marquee_unit")]
-    pub marquee_unit: String,
-    /// Height's own unit (#18145); `None` (settings saved when both fields shared one) is Width's.
-    /// Read it through [`Self::marquee_height_unit`].
+    /// Path Selection › Constrain Path Dragging, off by default (#13279). Reset Tool clears it. It
+    /// only stores its value: what it changes while dragging was not measured.
     #[serde(default)]
-    pub marquee_height_unit: Option<String>,
+    pub path_constrain_dragging: bool,
+    /// The Rectangular and the Elliptical Marquee's own Style, Width and Height (#33536); read them through
+    /// [`Self::marquee`].
+    #[serde(default)]
+    pub rect_marquee: MarqueeOptions,
+    #[serde(default)]
+    pub ellipse_marquee: MarqueeOptions,
     /// Slice tool options bar: the same Styles as the marquee's, with the ratio or the size in px
     /// (#8360).
     #[serde(default = "default_marquee_style")]
@@ -699,7 +799,17 @@ pub struct ToolOptions {
     pub move_target: String,
     #[serde(default)]
     pub move_show_transform: bool,
-    /// Path Selection's Select: All Layers (true, today's picking) or Active Layers (#13272). Reset Tool keeps it.
+    /// Move tool and Properties › Align To: Canvas aligns the selected layers to the canvas;
+    /// off (Selection) to their own bounds, or an active selection's (#10337).
+    #[serde(default)]
+    pub move_align_to_canvas: bool,
+    /// Content-Aware Scale: Amount, the Protect channel (by name) and Protect Skin Tones, as the last session left
+    /// them, also after Cancel (#30921). The W/H link is not one of them: it is on at every start.
+    pub content_aware_amount: f32,
+    pub content_aware_protect: Option<String>,
+    pub content_aware_skin_tones: bool,
+    /// Path Selection's and Direct Selection's Select: All Layers (true) or Active Layers (#13272, #33164). Reset Tool
+    /// keeps it.
     #[serde(default = "yes")]
     pub path_select_all_layers: bool,
     /// Move tool options bar, gear menu (#11381), all on by default: outline the layer under the
@@ -731,8 +841,8 @@ pub struct ToolOptions {
     /// Perspective Crop's Show Grid.
     #[serde(default = "yes")]
     pub perspective_crop_grid: bool,
-    /// Magic Eraser opacity % (tolerance, anti-alias and contiguous are shared with the Magic Wand
-    /// and Paint Bucket).
+    /// Magic Eraser opacity %. Its Tolerance, Contiguous and Anti-alias are the `magic_eraser_*`
+    /// fields above.
     pub magic_eraser_opacity: f32,
     /// Background Eraser: sampling (continuous | once | backgroundSwatch), limits (discontiguous |
     /// contiguous | findEdges), tolerance % and Protect Foreground Color.
@@ -856,22 +966,8 @@ fn default_marquee_style() -> String {
     "normal".into()
 }
 
-fn default_marquee_unit() -> String {
-    "pixels".into()
-}
-
 fn one() -> f32 {
     1.0
-}
-
-/// Fixed Ratio's pair after a tool reset: 1 : 1.
-fn ratio_start() -> [f32; 2] {
-    [1.0, 1.0]
-}
-
-/// Fixed Size's pair after a tool reset: 64 x 64 px.
-fn size_start() -> [f32; 2] {
-    [64.0, 64.0]
 }
 
 fn fifty() -> f32 {
@@ -971,26 +1067,6 @@ impl SampleAllLayers {
 }
 
 impl ToolOptions {
-    /// Picks the marquee's Style: the Width and Height of the Style left are kept for it, and a
-    /// Fixed Ratio or Fixed Size picked shows the pair it kept (Normal shows 1 and 1) (#18144).
-    pub(crate) fn set_marquee_style(&mut self, style: &str) {
-        if style == self.marquee_style {
-            return;
-        }
-        let held = [self.marquee_width, self.marquee_height];
-        match self.marquee_style.as_str() {
-            "fixedRatio" => self.marquee_ratio = held,
-            "fixedSize" => self.marquee_size = held,
-            _ => {}
-        }
-        [self.marquee_width, self.marquee_height] = match style {
-            "fixedRatio" => self.marquee_ratio,
-            "fixedSize" => self.marquee_size,
-            _ => [1.0, 1.0],
-        };
-        self.marquee_style = style.into();
-    }
-
     /// Tools whose options bars offer New, Add, Subtract and Intersect.
     pub(crate) fn has_selection_mode(tool: Tool) -> bool {
         matches!(
@@ -1022,20 +1098,79 @@ impl ToolOptions {
         }
     }
 
-    /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
-    pub fn marquee_height_unit(&self) -> &str {
-        self.marquee_height_unit.as_deref().unwrap_or(&self.marquee_unit)
+    /// Tools whose options bars offer Feather.
+    pub(crate) fn has_feather(tool: Tool) -> bool {
+        matches!(tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee) || Self::has_selection_anti_alias(tool)
+    }
+
+    /// Tools that keep an Anti-alias of their own. The single-line marquees are never anti-aliased.
+    pub(crate) fn has_selection_anti_alias(tool: Tool) -> bool {
+        matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso)
+    }
+
+    /// The tool's Feather in px; 0 for a tool without the field.
+    pub(crate) fn feather(&self, tool: Tool) -> f32 {
+        if Self::has_feather(tool) { self.selection_feather.get(tool.id()).copied().unwrap_or_default() } else { 0.0 }
+    }
+
+    pub(crate) fn set_feather(&mut self, tool: Tool, feather: f32) {
+        if feather == 0.0 || !Self::has_feather(tool) {
+            self.selection_feather.remove(tool.id());
+        } else {
+            self.selection_feather.insert(tool.id().into(), feather);
+        }
+    }
+
+    /// The tool's Anti-alias: its own for the marquees and lassos, else the shared one.
+    pub(crate) fn selection_anti_alias(&self, tool: Tool) -> bool {
+        if Self::has_selection_anti_alias(tool) { self.selection_anti_aliases.get(tool.id()).copied().unwrap_or(true) } else { self.anti_alias }
+    }
+
+    pub(crate) fn set_selection_anti_alias(&mut self, tool: Tool, on: bool) {
+        if !Self::has_selection_anti_alias(tool) {
+            self.anti_alias = on;
+        } else if on {
+            self.selection_anti_aliases.remove(tool.id());
+        } else {
+            self.selection_anti_aliases.insert(tool.id().into(), false);
+        }
+    }
+
+    /// `tool`'s Style, Width and Height, or `None` for a tool without them (the single-line marquees too).
+    pub(crate) fn marquee(&self, tool: Tool) -> Option<&MarqueeOptions> {
+        match tool {
+            Tool::RectMarquee => Some(&self.rect_marquee),
+            Tool::EllipseMarquee => Some(&self.ellipse_marquee),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn marquee_mut(&mut self, tool: Tool) -> Option<&mut MarqueeOptions> {
+        match tool {
+            Tool::RectMarquee => Some(&mut self.rect_marquee),
+            Tool::EllipseMarquee => Some(&mut self.ellipse_marquee),
+            _ => None,
+        }
     }
 }
 
 impl Default for ToolOptions {
     fn default() -> Self {
         Self {
-            tolerance: 32.0,
-            contiguous: true,
+            magic_wand_tolerance: 32.0,
+            magic_wand_contiguous: true,
+            magic_wand_anti_alias: true,
+            bucket_tolerance: 32.0,
+            bucket_contiguous: true,
+            bucket_anti_alias: true,
+            magic_eraser_tolerance: 32.0,
+            magic_eraser_contiguous: true,
+            magic_eraser_anti_alias: true,
             anti_alias: true,
             sample_all: SampleAllLayers::default(),
             selection_modes: BTreeMap::new(),
+            selection_feather: BTreeMap::new(),
+            selection_anti_aliases: BTreeMap::new(),
             object_finder: true,
             object_subtract: true,
             object_finder_mode: ObjectFinderMode::Auto,
@@ -1058,7 +1193,6 @@ impl Default for ToolOptions {
             adjustment_brush_overlay: false,
             adjustment_brush_choose_object: false,
             adjustment_brush_followed: None,
-            feather: 0.0,
             gradient_style: "linear".into(),
             gradient_reverse: false,
             gradient_dither: true,
@@ -1090,6 +1224,7 @@ impl Default for ToolOptions {
             type_aa: "sharp".into(),
             type_align: "left".into(),
             type_style_defaults: serde_json::Map::new(),
+            type_color: None,
             type_direction: "auto".into(),
             clone_aligned: true,
             healing_aligned: false,
@@ -1104,6 +1239,7 @@ impl Default for ToolOptions {
             healing_source: "sampled".into(),
             healing_pattern: String::new(),
             spot_type: "contentAware".into(),
+            spot_mode: "normal".into(),
             patch_mode: "source".into(),
             patch_transparent: false,
             patch_diffusion: 5.0,
@@ -1121,6 +1257,8 @@ impl Default for ToolOptions {
             sponge_flow: 50.0,
             vibrance: true,
             strength: 50.0,
+            sharpen_strength: 50.0,
+            smudge_strength: 50.0,
             protect_detail: true,
             finger_painting: false,
             blur_mode: photocraft_color::BlendMode::Normal,
@@ -1135,13 +1273,14 @@ impl Default for ToolOptions {
             shape_mode: VectorMode::Shape,
             shape_fill: true,
             shape_fill_color: [0.0, 0.0, 0.0, 1.0],
-            stroke_width: 0.0,
-            shape_stroke_color: [1.0, 1.0, 1.0, 1.0],
+            stroke_width: 1.0,
+            shape_stroke_color: [0.0, 0.0, 0.0, 1.0],
             shape_fill_cmyk: None,
             shape_stroke_cmyk: None,
             shape_stroke: Default::default(),
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
+            shape_stroke_memory: Some(Default::default()),
             corner_radius: 0.0,
             shape_stroke_width_unit: UnitKind::Pixels,
             shape_radius_unit: UnitKind::Pixels,
@@ -1165,19 +1304,19 @@ impl Default for ToolOptions {
             curve_fit: default_curve_fit(),
             pen_auto_add_delete: true,
             path_options: PathOptionsSettings::default(),
-            marquee_style: default_marquee_style(),
-            marquee_width: 1.0,
-            marquee_height: 1.0,
-            marquee_ratio: ratio_start(),
-            marquee_size: size_start(),
-            marquee_unit: default_marquee_unit(),
-            marquee_height_unit: None,
+            path_constrain_dragging: false,
+            rect_marquee: MarqueeOptions::default(),
+            ellipse_marquee: MarqueeOptions::default(),
             slice_style: default_marquee_style(),
             slice_width: 1.0,
             slice_height: 1.0,
             move_auto_select: true,
             move_target: default_move_target(),
             move_show_transform: false,
+            move_align_to_canvas: false,
+            content_aware_amount: 100.0,
+            content_aware_protect: None,
+            content_aware_skin_tones: false,
             path_select_all_layers: true,
             move_show_hover_bounds: true,
             move_expand_group_on_click: true,

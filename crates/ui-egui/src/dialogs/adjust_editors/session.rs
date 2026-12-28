@@ -18,7 +18,7 @@ use super::{
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
 use crate::theme::Tokens;
-use crate::tone::{self, HistSource};
+use crate::tone;
 
 /// What the Properties editor keeps for the layer it shows; built anew when another layer shows.
 pub(crate) struct PropertiesAdjust {
@@ -81,9 +81,16 @@ fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
 
 /// The Properties panel's Reset for an adjustment layer: the `layer.setAdjustment` params.
 /// Color Balance resets all three tones and selects Midtones, keeping Preserve Luminosity.
+/// Vibrance first returns to the settings the panel found, within the edit's history step (#28971).
 /// Other kinds go to the defaults for the document's mode.
 pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Value {
     let kind = photocraft_engine::commands::adjustment_kind(adj);
+    if let Some(found) = crate::adjustment_bottom_row::vibrance_found(app, id, adj) {
+        let mut params = adjust_params::to_params(found);
+        params["layer"] = json!(id.0);
+        params["coalesce"] = json!(layer_key(app, id, kind));
+        return params;
+    }
     let mode = app.session.active().map_or(ColorMode::Rgb, |s| s.doc.mode);
     let mut params = if kind == "gradientMap"
         && mode == ColorMode::Rgb
@@ -247,7 +254,11 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     let setup = EditorSetup {
         channels: values::tone_channels(space, gray, None),
         histograms: if has_histogram(kind) {
-            values::panel_histograms(&tone::histograms(app, HistSource::BelowLayer(id), space), space, gray, None)
+            match tone::input_histograms(app, ui.ctx(), id, space) {
+                // Levels' Auto measures the histogram: it has none, and is off, until the count lands.
+                (_, false) if kind == "levels" => Vec::new(),
+                (counted, _) => values::panel_histograms(&counted, space, gray, None),
+            }
         } else {
             Vec::new()
         },
@@ -257,6 +268,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         white_balance: (kind == "vibrance" && app.session.active().is_some_and(|st| adjust_params::white_balance_applies(&st.doc)))
             .then(|| crate::layer_picker::white_balance_armed(app) == Some(id)),
         curve_field_levels: curve_field_levels(depth),
+        depth,
         ..Default::default()
     };
     let armed = crate::layer_picker::armed(app).filter(|(layer, _)| *layer == id).map(|(_, picker)| picker);

@@ -32,7 +32,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 | G10 | Missing and partial file formats | file format | medium | 120–220 h | [file-format-parity](file-format-parity.md) |
 | G11 | Actions and scripting | ecosystem | medium | 120–200 h | [target-app-parity](target-app-parity.md) |
 | G12 | Pen tablets and display hardware | hardware | medium | 80–150 h | [hardware-parity](hardware-parity.md) |
-| G13 | Languages: Hindi, Arabic, Vietnamese, RTL, engine messages | localization | medium | 80–140 h + human | [localization-parity](localization-parity.md) |
+| G13 | Languages: Arabic, Vietnamese, RTL, engine messages, Hindi review | localization | medium | 80–140 h + human | [localization-parity](localization-parity.md) |
 | G14 | Camera Raw depth | features, formats | medium | 120–200 h | [file-format-parity](file-format-parity.md#camera-raw) |
 | G15 | AI and generative features | AI | medium (high for some users) | 300–600 h + human | [target-app-parity](target-app-parity.md) |
 | G16 | Plug-in compatibility (.8BF, UXP) | ecosystem | medium | 250–450 h + human | [target-app-parity](target-app-parity.md) |
@@ -434,7 +434,7 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 - **Progress (2026-10-26):** Embedded SVG/PDF-compatible AI/PDF/EPS smart objects can be edited in VectorCraft, including nested PSD payloads. AI/PDF/EPS working copies retain their format with a separate source-bound SVG display preview; native bytes and previews persist through .pcraft and PSD/PSB saves. This does not add standalone EPS/DCS import or establish lossless Adobe round-trip compatibility. See [workflow and limits](embedded-vector-editing.md); estimates and parity percentages are unchanged.
 - **Missing:** JPEG Options' Matte and progressive Scans (FILE-215-19 partial), TIFF Options' JPEG compression, Pixel Order and Byte Order (the rest landed 2026-11-02, #8827), Photoshop PDF read and its vector/text/multi-page
   write (FILE-215-10, #2541; a single flattened page now saves via Save As / Save a Copy / CLI,
-  2026-10-11, #3401), AVIF read (#463) and default-build AVIF write, JPEG XL, JPEG 2000 (#1047),
+  2026-10-11, #3401, and as PDF/X-1a, PDF/X-3 or PDF/X-4 for print), AVIF read (#463) and default-build AVIF write, JPEG XL, JPEG 2000 (#1047),
   DICOM, Photoshop EPS write and DCS (generic EPS and AI read since #11631), Pixar, WBMP, MPO/JPS, PICT, Scitex CT, Photoshop
   Raw; spot plates beyond PSD, TIFF and PDF: the spot ink preview's ink order at overlaps and its
   look at solidity 0.5 and 1 against reference files (FILE-215-17); .atn,
@@ -474,8 +474,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
 
 ## Localization gaps
 
-### G13. Hindi, Arabic, Vietnamese, RTL and engine messages
-- **Missing:** catalogs for Hindi, Arabic and Vietnamese (3 of the 12 key languages); right-to-
+### G13. Arabic, Vietnamese, RTL, engine messages and Hindi review
+- **Missing:** catalogs for Arabic and Vietnamese (2 of the 12 key languages); right-to-
   left UI layout; Devanagari fallback fonts (Thai #1909 and Khmer, Lao and Myanmar #3259 landed); engine error and status messages in
   English in every language; browser-locale detection and CJK fonts on the web; Japanese IME on
   Windows (#590); installed Japanese fonts missing from the font list (#2330); Arabic layer names
@@ -486,6 +486,8 @@ without recalibration using subsequent merged PRs. **Human** marks what an agent
   had (filter and adjustment parameters, Camera Raw, lighting, History/Layers/paths menus,
   metadata, System Info, status templates, dialogs), with a terminology note
   ([localization-ru](localization-ru.md)); engine errors remain English. This does not close G13.
+- **Evidence (2026-12-24):** the Hindi catalog has 3,348 of 3,357 measured keys, AI-assisted and not
+  reviewed by a native speaker. This does not close G13.
 - **Detail:** [`localization-parity.md`](localization-parity.md).
 - **Estimate:** 80–140 h. **Human:** native-speaker review of every catalog (none is recorded).
 
