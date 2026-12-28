@@ -268,14 +268,14 @@ fn unit_key(unit: UnitKind) -> &'static str {
     }
 }
 
-/// The settings as `document.presets.save` and `document.recent.add` take them: what `file.new` takes (but the name and
-/// the artboard, which the engine's settings do not hold) plus the display units.
+/// The settings as `document.presets.save` and `document.recent.add` take them: what `file.new` takes (but the name)
+/// plus the Pixel Aspect Ratio and the display units.
 pub(crate) fn to_settings(options: &DocumentOptions) -> Value {
     let mut settings = create_params(options);
     if let Some(fields) = settings.as_object_mut() {
         fields.remove("name");
-        fields.remove("artboard");
     }
+    settings["pixelAspect"] = json!(options.pixel_aspect);
     settings["unit"] = json!(unit_key(options.unit));
     settings["resolutionUnit"] = json!(if options.resolution_unit == UnitKind::PixelsPerCentimetre { "cm" } else { "in" });
     settings
@@ -311,6 +311,10 @@ pub(crate) fn to_options(settings: &DocumentSettings) -> DocumentOptions {
         _ => BitDepth::Eight,
     };
     options.profile.clone_from(&settings.profile);
+    options.artboard = settings.artboard;
+    if let Some(ratio) = &settings.pixel_aspect {
+        options.pixel_aspect.clone_from(ratio);
+    }
     options.background = match settings.background.as_str() {
         "black" => BackgroundContents::Black,
         "transparent" => BackgroundContents::Transparent,
@@ -323,6 +327,9 @@ pub(crate) fn to_options(settings: &DocumentSettings) -> DocumentOptions {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod saved_artboard_aspect_tests;
 
 #[cfg(test)]
 mod saved_tab_tests;

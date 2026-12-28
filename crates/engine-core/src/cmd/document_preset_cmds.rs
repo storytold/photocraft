@@ -112,6 +112,10 @@ pub(crate) fn validate_new_params(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSettings {
@@ -127,6 +131,14 @@ pub struct DocumentSettings {
     /// working space, as in presets saved before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The New Document dialog's Artboards switch (#28329). `file.new` takes it as `artboard`; absent is off, as in
+    /// presets saved before it was kept.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub artboard: bool,
+    /// The dialog's Pixel Aspect Ratio, as its id (a built-in ratio or `custom:<ratio>:<name>`). Not a `file.new`
+    /// param: the dialog sets it on the view of the new document. Absent is Square Pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_aspect: Option<String>,
     /// Display units only; width/height are always pixels and resolution is always ppi.
     pub unit: String,
     pub resolution_unit: String,
@@ -161,6 +173,9 @@ impl DocumentSettings {
         }
         if self.profile.as_deref().is_some_and(|p| p.trim().is_empty()) {
             return Err("A saved Color Profile needs a profile id or path".into());
+        }
+        if self.pixel_aspect.as_deref().is_some_and(|id| id.trim().is_empty()) {
+            return Err("A saved Pixel Aspect Ratio needs a ratio id".into());
         }
         if !matches!(self.unit.as_str(), "px" | "in" | "cm" | "mm" | "pt" | "pica") || !matches!(self.resolution_unit.as_str(), "in" | "cm") {
             return Err("Unknown dimension or resolution display unit".into());
@@ -209,6 +224,9 @@ impl DocumentSettings {
         }
         if let Some(profile) = &self.profile {
             p["profile"] = json!(profile);
+        }
+        if self.artboard {
+            p["artboard"] = json!(true);
         }
         p
     }
@@ -355,7 +373,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Document Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str (trimmed, ASCII case-insensitive unique, 1..255 characters),"settings":{"width":px,"height":px,"resolution":ppi=72,"mode":"bitmap|rgb|gray|cmyk|lab"="rgb","depth":8|16|32=8 (bitmap: 1),"background":"white|black|transparent|backgroundColor|#rrggbb"="white" (bitmap: not transparent),"backgroundColor":[r,g,b]?,"unit":"px|in|cm|mm|pt|pica"="px","resolutionUnit":"in|cm"="in"}}"##,
+            params: r##"{"name":str (trimmed, ASCII case-insensitive unique, 1..255 characters),"settings":{"width":px,"height":px,"resolution":ppi=72,"mode":"bitmap|rgb|gray|cmyk|lab"="rgb","depth":8|16|32=8 (bitmap: 1),"background":"white|black|transparent|backgroundColor|#rrggbb"="white" (bitmap: not transparent),"backgroundColor":[r,g,b]?,"unit":"px|in|cm|mm|pt|pica"="px","resolutionUnit":"in|cm"="in","artboard":bool=false,"pixelAspect":"<ratio id>"? (default Square Pixels; `document.presets.get`'s `params` hold `artboard` but not `pixelAspect`, which `file.new` does not take)}}"##,
             enabled: always,
             run: save,
             journal: true,
