@@ -394,6 +394,9 @@ fn defaults_the_settings_dialog_adds_do_not_stop_an_edited_step_saving_as_flame(
 /// Done when 7: a Flame step that can't be written exactly saves as it does today.
 #[test]
 fn flame_steps_that_cant_be_written_exactly_save_as_today() {
+    // Saving PhotoCraft's own event checks the command against the installed registry, so this
+    // test installs it rather than rely on another test in the process having done so.
+    crate::install().unwrap();
     // A step recorded in PhotoCraft has no recorded script path: PhotoCraft's own event, as before.
     for p in [json!({}), json!({"length": 200, "flameType": "candleLight"})] {
         let action = Action::new("Native", vec![ActionStep::new("filter.render.flame", p.clone())]);
@@ -407,6 +410,7 @@ fn flame_steps_that_cant_be_written_exactly_save_as_today() {
 /// An imported step given a seed its text can't hold also saves as PhotoCraft's own event, not as an error.
 #[test]
 fn an_imported_step_with_a_seed_saves_as_photocraft_event() {
+    crate::install().unwrap();
     let mut loaded = import(&file(flame(PATH, DEFAULT_TEXT))).unwrap();
     loaded.actions[0].steps[0].params["seed"] = json!(5);
     let bytes = export("S", &[&loaded.actions[0]], &[], false).unwrap().0;
