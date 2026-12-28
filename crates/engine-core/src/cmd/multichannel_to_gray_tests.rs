@@ -33,6 +33,12 @@ fn gray_uses_the_first_plate_and_keeps_the_other_two() {
     assert_eq!(restored.target, view.target);
     assert_eq!(restored.all_inks, view.all_inks);
     assert_eq!(restored.alpha_visible, view.alpha_visible);
+    // An eye switched off after the undo stays off on the plate that survives the redo.
+    s.execute("channel.setVisible", json!({"channel": "Magenta", "visible": false})).unwrap();
+    assert!(s.redo());
+    let redone = &s.active().unwrap().channel_view;
+    assert_eq!(redone.alpha_visible.as_slice(), [false, view.alpha_visible[2]]);
+    assert!(s.undo());
     s.execute("image.mode.rgb", json!({})).unwrap();
     let rgb = s.active().unwrap().doc.layers[0].surface().unwrap();
     assert_eq!(rgb.rgba(2, 2)[..3], [1.0, 0.0, 0.0]);

@@ -305,8 +305,10 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         Ok(if reinterpret { "channels" } else { "appearance" })
     })?;
     remap_view(s, &view, &map);
-    if first_as_gray && let Some(after) = s.active().map(|st| Box::new(st.channel_view.clone())) {
-        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::Whole(after));
+    if first_as_gray {
+        // The first plate leaves the channels as Delete Channel does: redo makes that change to the
+        // view the user has then, so an eye set after the undo stays on a plate that survives.
+        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::DeleteAlpha(0));
     }
     Ok(json!({ "mode": format!("{mode:?}").to_lowercase(), "from": "multichannel", "converted": how }))
 }
