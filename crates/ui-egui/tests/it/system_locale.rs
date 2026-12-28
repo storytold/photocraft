@@ -25,6 +25,7 @@ fn native_first_launch_follows_os_ui_preferences() {
                 // The menus are native there; the in-window bar shows the title read below.
                 craft::ui::testing::windows::set_os(&cc.egui_ctx, craft::host::target::Os::Linux);
             }
+            crate::longer_scratch_wait();
             PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
         });
         h.run_steps(4);

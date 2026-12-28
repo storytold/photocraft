@@ -631,14 +631,20 @@ fn change_path(app: &mut PhotocraftApp, change: &PathEdit, refs: &[PathRef], too
             }
             command_ask(app, r, tool, "path.moveAnchors", params);
         }
-        // An ⌥ drag on a segment (#13211), or on an anchor with Add Anchor Point (#33085): a copy of the subpath moves,
-        // the source stays. The reference names the two steps differently.
-        PathEdit::DuplicateSubpath { subpath, by, grabbed, .. } if moved(by.x, by.y) => {
+        // An ⌥ drag on a segment (#13211; Convert Point's too, #12742), or on an anchor with Add Anchor Point (#33085): a
+        // copy of the subpath moves, the source stays. The reference names the two steps differently.
+        PathEdit::DuplicateSubpath { subpath, by, grabbed, .. } => {
             let knots = super::path_of(app, &r).and_then(|path| path.subpaths.get(*subpath).map(|sub| sub.knots.len())).unwrap_or(0);
             let anchors: Vec<[usize; 2]> = (0..knots).map(|k| [*subpath, k]).collect();
             let step = if grabbed.is_some() { "Duplicate Paths" } else { "Drag Path" };
-            let params = json!({"anchors": anchors, "move": [by.x, by.y], "duplicate": true, "stepName": step});
-            command_ask_selecting(app, r, tool, "path.moveAnchors", params, release.copy);
+            let params = json!({"anchors": &anchors, "move": [by.x, by.y], "duplicate": true, "stepName": step});
+            let copied = moved(by.x, by.y) && command_ask_selecting(app, r, tool, "path.moveAnchors", params, release.copy).is_some();
+            // The overlay selected the copy and shows only its anchors: without one the source stays selected.
+            // It chose so at the press, so ⌘ pressed since then does not matter here.
+            if tool == Tool::ConvertPoint && !copied {
+                app.ui.direct_selection.anchors = anchors;
+                app.ui.direct_selection.shown = Some(vec![*subpath]);
+            }
         }
         PathEdit::MoveCurvature { anchors, by, .. } if moved(by.x, by.y) => {
             command(app, r, "path.moveAnchors", json!({"anchors": ids(anchors), "move": [by.x, by.y], "curvature": true}));

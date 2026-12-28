@@ -93,6 +93,11 @@ fn a_grip_drag_floats_the_bar_and_only_the_band_under_the_menu_bar_docks_it() {
     // #32017: the bar landed its own height above the pointer.
     assert!(floated.y_range().contains(to.y), "the grip is at the height it was released: {floated:?}, {to:?}");
 
+    // Half a bar below the menu bar it still floats (#31319).
+    drag_grip(&mut h, Pos2::new(docked.center().x, docked.center().y));
+    let floating = place(&h);
+    assert!(floating.floating, "only the edge under the menu bar docks the bar");
+
     // A release in the band under the menu bar docks it again.
     drag_grip(&mut h, Pos2::new(docked.center().x, docked.top() + docked.height() / 4.0));
     assert!(!place(&h).floating, "the band under the menu bar docks the bar");
