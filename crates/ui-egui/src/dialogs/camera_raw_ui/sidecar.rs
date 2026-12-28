@@ -76,12 +76,12 @@ pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     store_sidecar(app, raw, params);
 }
 
-/// `marks` as the dialog's tile holds them (`filmstrip::film_item`): a label is one of its colours
-/// or none.
+/// `marks` as the dialog's tile holds them (`filmstrip::film_item`) and the sidecar can keep them: a
+/// label is one of its colours or none, and a rejected photo has no stars.
 fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::camera_raw_xmp::Marks {
     use craft::imaging::ui::raw_develop::RawLabel;
     let label = marks.label.as_deref().and_then(RawLabel::from_xmp).map(|label| label.xmp_name().to_owned());
-    photocraft_io::camera_raw_xmp::Marks { rating: marks.rating.min(5), label }
+    photocraft_io::camera_raw_xmp::Marks { rating: if marks.rejected { 0 } else { marks.rating.min(5) }, rejected: marks.rejected, label }
 }
 
 /// What [`store_sidecar`] did.
@@ -89,7 +89,7 @@ fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::c
 pub(super) enum Stored {
     /// Written: the sidecar's name.
     Written(String),
-    /// Nothing to keep: default settings, no rating or label, and no sidecar of ours to update.
+    /// Nothing to keep: default settings, no rating, rejection or label, and no sidecar of ours to update.
     Defaults,
     /// This raw can't keep a sidecar here: an automation request, a DNG or a raw without a path,
     /// another application's sidecar, or no file writer.
