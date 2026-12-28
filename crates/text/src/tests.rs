@@ -5204,8 +5204,10 @@ fn kerned_line_that_exactly_fills_the_box_keeps_its_alignment() {
     }
 }
 
-/// Trailing spaces hang outside right-to-left point text and the last line of justify-right and
-/// justify-centre text: the ink stays on its edge or centre however many there are.
+/// Trailing spaces hang outside the last line of right-to-left justify-right and justify-centre
+/// text, and right-aligned right-to-left point text, whose spaces sit on its left, keeps its ink
+/// on the anchor: the ink stays on its edge or centre however many there are. Centred point text
+/// centres its spaces with it, so its ink moves right by half their advance (#27425).
 #[test]
 fn rtl_trailing_spaces_keep_point_and_justified_last_lines_on_their_edge() {
     let mut e = TextEngine::new();
@@ -5232,13 +5234,15 @@ fn rtl_trailing_spaces_keep_point_and_justified_last_lines_on_their_edge() {
             let l = e.layout(&with_para(t, ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
             let (x0, x1) = ink(&l);
             let at = x0 + (x1 - x0) * factor;
+            let edge = if align == TextAlign::Center { edge + blanks_of(&l, &text, 0) / 2.0 } else { edge };
             assert!((at - edge).abs() < 0.05, "{align:?} spaces={spaces}: at {at}, ink {x0}..{x1}");
         }
     }
 }
 
-/// A trailing space followed by an invisible joiner hangs like a plain trailing space, so centred
-/// and right-aligned point text keeps its anchor, at 100% and reduced horizontal scale (#12326).
+/// A trailing space followed by an invisible joiner counts like a plain trailing space, so centred
+/// and right-aligned point text sits where it does without the joiner, at 100% and reduced
+/// horizontal scale (#12326, #27425).
 /// A joiner shaped into a visible glyph's ligature keeps that advance inside the line.
 #[test]
 fn trailing_space_before_a_joiner_keeps_point_text_alignment() {
@@ -5250,9 +5254,8 @@ fn trailing_space_before_a_joiner_keeps_point_text_alignment() {
                 e.layout(&with_para(styled(text, style), ParagraphStyle { align, ..Default::default() }), 72.0)
             };
             let b_end = |l: &crate::TextLayout| l.clusters.iter().find(|c| c.range.start == 1).map(|c| c.x + c.advance).unwrap();
-            let plain = lay("ab ");
-            for text in ["ab \u{200D}", "ab  \u{200D}"] {
-                let joined = lay(text);
+            for (text, plain) in [("ab \u{200D}", "ab "), ("ab  \u{200D}", "ab  ")] {
+                let (joined, plain) = (lay(text), lay(plain));
                 let (p, j) = (&plain.lines[0], &joined.lines[0]);
                 assert!((j.x0 - p.x0).abs() < 0.01 && (j.x1 - p.x1).abs() < 0.01, "{hs} {align:?} {text:?}: {j:?} vs {p:?}");
                 assert!((b_end(&joined) - b_end(&plain)).abs() < 0.01, "{hs} {align:?} {text:?}: b moved");
@@ -5548,20 +5551,22 @@ fn tysh_rebuild_bounds_the_kept_keys_copied_into_each_run() {
 }
 
 /// #5608: with fractional widths off, the line's extent is the sum of its whole-pixel character
-/// spacings, so a centred line still centres on its anchor and its trailing space stays outside
-/// its extent.
+/// spacings, so a centred line with its trailing space (#27425) still centres on its anchor and
+/// that space stays outside its extent.
 #[test]
 fn whole_pixel_spacing_keeps_alignment_and_the_line_extent() {
     let mut e = TextEngine::new();
     let mut centred = |fractional_widths: bool| {
         let t = TextLayer { fractional_widths, ..with_para(point("Wavy type, 1:1 ", 13.0), ParagraphStyle { align: TextAlign::Center, ..Default::default() }) };
-        e.layout(&t, 72.0).lines[0].clone()
+        let l = e.layout(&t, 72.0);
+        let space = l.clusters.iter().find(|c| c.range.start == 14).map_or(0.0, |c| c.advance);
+        (l.lines[0].clone(), space)
     };
-    let (exact, snapped) = (centred(true), centred(false));
+    let ((exact, _), (snapped, space)) = (centred(true), centred(false));
     let whole = |v: f32| (v - v.round()).abs() < 1e-3;
     assert!(!whole(exact.x1 - exact.x0), "the sample needs a fractional width: {exact:?}");
     assert!(whole(snapped.x1 - snapped.x0), "{snapped:?}");
-    assert!((snapped.x0 + snapped.x1).abs() < 0.01, "centred on the anchor: {snapped:?}");
+    assert!(space > 1.0 && (snapped.x0 + snapped.x1 + space).abs() < 0.01, "centred on the anchor: {snapped:?} + {space}");
     // 14 characters before the trailing space, each moved by at most half a pixel.
     assert!(((snapped.x1 - snapped.x0) - (exact.x1 - exact.x0)).abs() <= 7.0, "{exact:?} vs {snapped:?}");
 }
@@ -6063,6 +6068,7 @@ fn scaled_text_on_an_open_ended_path_keeps_its_start() {
 }
 
 /// #27106: kerning on the space that hangs left of a right-to-left line does not move the line.
+/// Centred point text centres the space, kerning included, with it (#27425).
 #[test]
 fn kerned_hanging_space_keeps_a_right_to_left_line_in_place() {
     let mut e = TextEngine::new();
@@ -6077,7 +6083,8 @@ fn kerned_hanging_space_keeps_a_right_to_left_line_in_place() {
             let l = e.layout(&with_para(t, ParagraphStyle { align, direction: TextDirection::Rtl, ..Default::default() }), 72.0);
             let word = l.clusters.iter().filter(|c| c.advance > 0.0 && text.get(c.range.clone()) != Some(" "));
             let (x0, x1) = word.fold((f32::MAX, f32::MIN), |(x0, x1), c| (x0.min(c.x), x1.max(c.x + c.advance)));
-            assert!((x0 + (x1 - x0) * factor - width * factor).abs() < 0.01, "{shape:?} {align:?}: ink {x0}..{x1}");
+            let shift = if shape == TextShape::Point && align == TextAlign::Center { blanks_of(&l, text, 0) / 2.0 } else { 0.0 };
+            assert!((x0 + (x1 - x0) * factor - width * factor - shift).abs() < 0.01, "{shape:?} {align:?}: ink {x0}..{x1}");
         }
     }
 }
@@ -6086,6 +6093,12 @@ fn kerned_hanging_space_keeps_a_right_to_left_line_in_place() {
 fn letters_of(l: &crate::TextLayout, text: &str, li: usize) -> (f32, f32) {
     let ink = l.clusters.iter().filter(|c| c.line == li && text.get(c.range.clone()).is_some_and(|s| s.chars().all(char::is_alphabetic)));
     ink.fold((f32::MAX, f32::MIN), |(x0, x1), c| (x0.min(c.x), x1.max(c.x + c.advance)))
+}
+
+/// The advance of line `li`'s blank clusters (its spaces, kerning included).
+fn blanks_of(l: &crate::TextLayout, text: &str, li: usize) -> f32 {
+    let blank = |c: &&crate::ClusterInfo| c.line == li && text.get(c.range.clone()).is_some_and(|s| !s.is_empty() && s.chars().all(char::is_whitespace));
+    l.clusters.iter().filter(blank).map(|c| c.advance).sum()
 }
 
 fn right_to_left_box(text: &str, style: CharStyle, align: TextAlign, width: f32) -> TextLayer {
@@ -6187,6 +6200,7 @@ fn justified_line_ending_in_a_tab_fills_the_box_beside_scaled_text() {
 }
 
 /// #29473: a right-to-left line's trailing spaces hang off it when they share a run with its word.
+/// Centred point text centres them with it instead (#27425).
 #[test]
 fn right_to_left_trailing_spaces_in_the_words_run_hang() {
     let mut e = TextEngine::new();
@@ -6198,8 +6212,10 @@ fn right_to_left_trailing_spaces_in_the_words_run_hang() {
             let boxed = right_to_left_box(&text, style.clone(), align, 300.0);
             let point = TextLayer { shape: TextShape::Point, ..boxed.clone() };
             for (t, width) in [(boxed, 300.0), (point, 0.0)] {
-                let (x0, x1) = letters_of(&e.layout(&t, 72.0), &text, 0);
-                assert!((x0 + (x1 - x0) * factor - width * factor).abs() < 0.05, "{align:?} spaces={spaces} width={width}: ink {x0}..{x1}");
+                let l = e.layout(&t, 72.0);
+                let (x0, x1) = letters_of(&l, &text, 0);
+                let shift = if width == 0.0 && align == TextAlign::Center { blanks_of(&l, &text, 0) / 2.0 } else { 0.0 };
+                assert!((x0 + (x1 - x0) * factor - width * factor - shift).abs() < 0.05, "{align:?} spaces={spaces} width={width}: ink {x0}..{x1}");
             }
         }
     }

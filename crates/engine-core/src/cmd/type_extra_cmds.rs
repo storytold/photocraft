@@ -537,7 +537,7 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32, hang_lists: bool) -> Val
     let width = (((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0)).max(if listed > 0.0 { listed + size_px } else { 0.0 });
     let text_height = (y1 - y0).max(1.0);
     let probe_height = text_height + size_px * 0.5;
-    let x = match ps.align {
+    let mut x = match ps.align {
         TextAlign::Center | TextAlign::JustifyCenter => -width / 2.0,
         TextAlign::Right | TextAlign::JustifyRight => -width,
         _ => 0.0,
@@ -547,6 +547,14 @@ pub(crate) fn point_to_box(t: &mut TextLayer, dpi: f32, hang_lists: bool) -> Val
     // Box text puts the first baseline at the box top plus the ascender height: measure it and
     // shift the box so that baseline stays at the point-text anchor (y = 0).
     let boxed = layout_at(dpi, &probe);
+    // Right-aligned and centred point text counts its trailing spaces, which box text hangs (#27425): when every line
+    // moves by the same amount, as a single line does, move the box by it so the text stays where it is.
+    if boxed.lines.len() == l.lines.len() {
+        let moved: Vec<f32> = l.lines.iter().zip(&boxed.lines).map(|(a, b)| a.x0 - b.x0).collect();
+        if let Some(&d) = moved.first().filter(|d| d.abs() > 0.01 && moved.iter().all(|m| (m - **d).abs() < 0.01)) {
+            x += d;
+        }
+    }
     let b0 = boxed.lines.first().map_or(0.0, |ln| ln.baseline);
     let mut height = text_height;
     if t.text.is_empty() || l.lines.is_empty() {
@@ -626,12 +634,23 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
                 replace_text(t, *at, *at, "\n");
             }
         }
-        let ax = match first_align(t) {
+        let mut ax = match first_align(t) {
             TextAlign::Center | TextAlign::JustifyCenter => x + width / 2.0,
             TextAlign::Right | TextAlign::JustifyRight => x + width,
             _ => x,
         };
         t.shape = TextShape::Point;
+        // Right-aligned and centred point text counts the trailing spaces the box hung (#27425): when every line moves
+        // by the same amount, as a single line does, move the anchor by it so the text stays where it is.
+        if !l.vertical {
+            let point = layout_at(dpi, t);
+            if point.lines.len() == l.lines.len() {
+                let moved: Vec<f32> = l.lines.iter().zip(&point.lines).map(|(b, p)| b.x0 - ax - p.x0).collect();
+                if let Some(&d) = moved.first().filter(|d| d.abs() > 0.01 && moved.iter().all(|m| (m - **d).abs() < 0.01)) {
+                    ax += d;
+                }
+            }
+        }
         // `baseline` is in line space (it already includes the box edge).
         let (tx, ty) = l.to_text(ax, baseline);
         t.transform = then_translate(&t.transform, f64::from(tx), f64::from(ty));

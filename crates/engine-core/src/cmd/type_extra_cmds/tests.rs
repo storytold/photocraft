@@ -73,7 +73,9 @@ fn point_and_paragraph_conversion_keep_the_text_in_place() {
     }
 }
 
-/// #9945: trailing spaces must reserve room in the new box for subsequent typing.
+/// #9945: trailing spaces must reserve room in the new box for subsequent typing. A right-aligned or
+/// centred line counts its trailing spaces as point text and hangs them in a box, so the box moves by
+/// them to keep the text in place (#27425).
 #[test]
 fn point_to_paragraph_keeps_trailing_space_extent() {
     for depth in [8, 16, 32] {
@@ -93,6 +95,11 @@ fn point_to_paragraph_keeps_trailing_space_extent() {
                 assert_eq!(text(&s, id), &point);
                 assert!(s.redo());
                 assert_eq!(text(&s, id), &paragraph);
+                // And back: the point text is where it was.
+                s.execute("type.convertToPointText", json!({"layer": id.0})).unwrap();
+                assert_eq!(ink(&s, id), before, "converting back moved the text: {depth}/{align}/{spaces}");
+                assert!(s.undo());
+                assert_eq!(text(&s, id), &paragraph);
 
                 let edited = format!("{original}I");
                 s.execute("type.edit", json!({"layer": id.0, "text": edited})).unwrap();
@@ -101,9 +108,17 @@ fn point_to_paragraph_keeps_trailing_space_extent() {
                 assert_eq!(l.lines.len(), 1, "unexpected wrap: {depth}/{align}/{spaces}");
                 assert_eq!(l.lines[0].range.end, edited.len(), "appended I is hidden: {depth}/{align}/{spaces}");
                 assert_eq!(text(&s, id).text, edited);
-                // Point text has no frame to clip the I: compare actual pixels with that control.
-                let mut visible = point.clone();
-                replace_text(&mut visible, original.len(), original.len(), "I");
+                // The same box made wider on its unaligned side cannot clip the I: compare actual pixels with that control.
+                let mut visible = text(&s, id).clone();
+                let TextShape::Box { x, y, width, height } = visible.shape else { panic!("box text") };
+                let wider = 400.0;
+                let x = x - wider
+                    * match align {
+                        "center" => 0.5,
+                        "right" => 1.0,
+                        _ => 0.0,
+                    };
+                visible.shape = TextShape::Box { x, y, width: width + wider, height };
                 refresh_at(st.doc.resolution_dpi, st.doc.pixel_format(), &mut visible);
                 let visible = visible.cache.as_ref().unwrap();
                 let edited_layer = text(&s, id).clone();
@@ -111,7 +126,7 @@ fn point_to_paragraph_keeps_trailing_space_extent() {
                 let region = visible.content_bounds().union(&edited_ink);
                 assert!(
                     edited_layer.cache.as_ref().unwrap().read_region(region) == visible.read_region(region),
-                    "rendering differs from the visible-I point-text control: {depth}/{align}/{spaces}"
+                    "rendering differs from the visible-I wider-box control: {depth}/{align}/{spaces}"
                 );
                 assert!(s.undo());
                 assert_eq!(text(&s, id), &paragraph);
@@ -133,7 +148,15 @@ fn point_to_paragraph_reserves_spaces_on_each_line() {
         let point = text(&s, id).clone();
         let before = ink(&s, id);
         s.execute("type.convertToParagraphText", json!({"layer": id.0})).unwrap();
-        assert_eq!(ink(&s, id), before, "conversion moved multiline text: {align}");
+        let after = ink(&s, id);
+        if align != "left" {
+            // Right-aligned and centred point text counts the first line's spaces, which the box hangs (#27425): one box
+            // cannot keep both lines, so it keeps its anchor, the second line stays and the first moves right by them
+            // (by half of them when centred).
+            assert!(after.x1 == before.x1 && after.x0 > before.x0 && (after.y0, after.y1) == (before.y0, before.y1), "{before:?} → {after:?}");
+        } else {
+            assert_eq!(after, before, "conversion moved multiline text: {align}");
+        }
         s.execute("type.edit", json!({"layer": id.0, "text": "H    I\nHH"})).unwrap();
         let st = s.active().unwrap();
         let l = layout(&st.doc, text(&s, id));

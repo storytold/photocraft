@@ -1070,13 +1070,21 @@ impl Para<'_> {
         let span = LineSpan::new(&slots, &kern_px, &hangs);
         // Text on a path keeps parley's measure of its trailing whitespace, and without an end to
         // the path it is aligned without the growth.
-        let (lead, width, placed) = if env.on_path {
+        let (lead, width, placed, ink_from) = if env.on_path {
             let adv = m.advance - Self::trailing_blank(&slots, m.trailing_whitespace);
             let kerned = adv + kern_px.iter().sum::<f32>() - trailing_tabs;
             let width = kerned + slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth;
-            (0.0, width, if env.path_range.is_some() { width } else { kerned })
+            (0.0, width, if env.path_range.is_some() { width } else { kerned }, 0.0)
+        } else if env.point && matches!(self.ps.align, TextAlign::Right | TextAlign::Center) {
+            // Right-aligned and centred point text aligns its trailing whitespace with it, at its full advance
+            // (horizontal scale included), as the reference does: a right-aligned line ends its spaces at the
+            // anchor, a centred one centres them, and a right-to-left line, whose spaces sit on its left, the same
+            // mirrored (#27425). Box text hangs them; left-aligned and justified point text was not measured.
+            // The line's extent stays the text without them.
+            let all = LineSpan::new(&slots, &kern_px, &vec![false; slots.len()]);
+            (all.lead, span.width, all.width, span.lead - all.lead)
         } else {
-            (span.lead, span.width, span.width)
+            (span.lead, span.width, span.width, 0.0)
         };
         // The text between the hanging marks is what is aligned.
         let x0 = self.line_start(f, placed - f.hang.0 - f.hang.1, span.kerning) - f.hang.0;
@@ -1131,7 +1139,7 @@ impl Para<'_> {
             rotate_to_text_space(&mut out.glyphs[g0..], &state.vinfo, f.baseline);
         }
         let lr = line.text_range();
-        let x0 = x0 + rtl_shift;
+        let x0 = x0 + rtl_shift + ink_from;
         out.lines.push(LineInfo {
             range: self.map_offset(lr.start)..self.map_offset(lr.end).min(self.content_end),
             baseline: f.baseline,
