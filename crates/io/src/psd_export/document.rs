@@ -111,7 +111,9 @@ fn export_supported_document(
         .map(|d| d.psd_raw.as_deref().map_or_else(|| crate::duotone_map::write(d), <[u8]>::to_vec));
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
-    super::merged::check_planes_fit(doc, &fmt)?;
+    // Before encoding layers, charge only the planes already known to be required.
+    let must_render = opts.maximize_compatibility || doc.layers.is_empty() || duotone_inks.is_some();
+    super::merged::check_planes_fit(doc, &fmt, must_render)?;
     let big = doc.size.width > 30_000 || doc.size.height > 30_000;
     let version = psd_version(doc, opts.force_psb);
     let mut ex = Ex {
@@ -161,7 +163,7 @@ fn export_supported_document(
     photocraft_color::convert::with_cmyk_space(space.as_ref(), || ex.emit(&doc.layers, &mut tick));
     ctl.progress(layers_share);
 
-    let merged = prepare_merged_planes(doc, &mut ex, opts, ctl, fmt, duotone_inks.is_some(), layers_share);
+    let merged = prepare_merged_planes(doc, &mut ex, opts, ctl, fmt, duotone_inks.is_some(), layers_share)?;
     let MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged } = merged;
 
     // Resources.
@@ -384,16 +386,18 @@ fn prepare_merged_planes<'a>(
     fmt: PixelFormat,
     duotone: bool,
     layers_share: f32,
-) -> MergedExport<'a> {
+) -> Result<MergedExport<'a>, crate::IoError> {
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
     let real_merged = opts.maximize_compatibility || ex.records.is_empty() || duotone;
+    // Layer records are now resident. Recheck available memory with the final policy.
+    super::merged::check_planes_fit(doc, &fmt, real_merged)?;
     if real_merged
         && opts.keep_opened_merged
         && let Some(kept) = kept_merged_image(doc, ex, fmt)
     {
         ctl.progress(1.0);
-        return kept;
+        return Ok(kept);
     }
     let (mut planes, has_alpha) = merged_image(doc, opts, ctl, &fmt, real_merged, layers_share);
     if !has_alpha {
@@ -414,7 +418,7 @@ fn prepare_merged_planes<'a>(
         None => image_data,
     };
     ctl.progress(1.0);
-    MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged }
+    Ok(MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged })
 }
 
 /// The merged image of the file the document was opened from, written back as it was stored

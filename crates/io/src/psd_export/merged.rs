@@ -11,15 +11,30 @@ const MAX_PLANES_BYTES: u64 = 64 << 30;
 /// Refuses a save whose dense merged image and extra-channel planes (one `canvas` per channel)
 /// could not be held, before any layer or plane is built: a sparse document with a huge canvas
 /// stores little, but its merged image is dense.
-pub(super) fn check_planes_fit(doc: &Document, fmt: &PixelFormat) -> Result<(), crate::IoError> {
-    check_planes_with(doc, fmt, crate::memory::available())
+pub(super) fn check_planes_fit(doc: &Document, fmt: &PixelFormat, real_merged: bool) -> Result<(), crate::IoError> {
+    check_planes_with(doc, fmt, real_merged, crate::memory::available())
 }
 
-fn check_planes_with(doc: &Document, fmt: &PixelFormat, available: Option<u64>) -> Result<(), crate::IoError> {
+fn check_planes_with(doc: &Document, fmt: &PixelFormat, real_merged: bool, available: Option<u64>) -> Result<(), crate::IoError> {
     let extra = doc.channels.len().saturating_add(usize::from(doc.quick_mask.is_some()));
-    let planes = (fmt.mode.color_channels() + 1).saturating_add(extra).min(56) as u64;
+    let planes = (fmt.mode.color_channels() + usize::from(real_merged)).saturating_add(extra).min(56) as u64;
     let needed = doc.size.area().saturating_mul(fmt.sample.bytes() as u64).saturating_mul(planes);
-    check_dense(doc, needed, available)
+    // A real render holds the output band plus the tiles being composited.
+    // CMYK collects every tile before copying it into its five-float band.
+    let working = if real_merged {
+        let width = doc.size.width;
+        let requested = if cmyk_of(fmt) { 0 } else { merged_band_rows(width, MERGED_BAND_PIXELS) };
+        let rows = photocraft_compose::band_rows_for(width, requested) as u64;
+        let pixels = u64::from(width).saturating_mul(rows.min(u64::from(doc.size.height)));
+        pixels.saturating_mul(if cmyk_of(fmt) { 40 } else { 32 })
+    } else {
+        0
+    };
+    check_dense(doc, needed, working, available)
+}
+
+fn merged_band_rows(width: u32, pixels: u64) -> i32 {
+    i32::try_from((pixels / u64::from(width.max(1))).max(1)).unwrap_or(i32::MAX)
 }
 
 /// Palette and ink exports build their own planes before the ordinary merged
@@ -37,10 +52,10 @@ pub(super) fn check_layerless_fit(doc: &Document, available: Option<u64>) -> Res
         }
         _ => return Ok(()),
     };
-    check_dense(doc, needed, available)
+    check_dense(doc, needed, 0, available)
 }
 
-fn check_dense(doc: &Document, needed: u64, available: Option<u64>) -> Result<(), crate::IoError> {
+fn check_dense(doc: &Document, needed: u64, working: u64, available: Option<u64>) -> Result<(), crate::IoError> {
     if needed > MAX_PLANES_BYTES {
         return Err(crate::IoError::Unsupported(format!(
             "this {} × {} px document's merged image needs about {:.0} GB, more than a save writes",
@@ -49,14 +64,20 @@ fn check_dense(doc: &Document, needed: u64, available: Option<u64>) -> Result<()
             needed as f64 / 1e9
         )));
     }
-    check_save_memory(needed, available)
+    check_save_memory_with(needed, working, available)
 }
 
 /// Reserve up to another buffer for encoding, capped at the usual headroom.
 /// A small save should not depend on hundreds of MiB of free memory.
 pub(super) fn check_save_memory(needed: u64, available: Option<u64>) -> Result<(), crate::IoError> {
+    check_save_memory_with(needed, 0, available)
+}
+
+fn check_save_memory_with(needed: u64, working: u64, available: Option<u64>) -> Result<(), crate::IoError> {
+    // Rendering and encoding occur in sequence, while the dense planes stay live.
+    let reserve = working.max(needed.min(crate::memory::RESERVE));
     if let Some(free) = available
-        && needed.saturating_add(needed.min(crate::memory::RESERVE)) > free
+        && needed.saturating_add(reserve) > free
     {
         return Err(crate::IoError::Unsupported(format!("not enough memory to save this image: {needed} bytes needed plus working space, {free} bytes free")));
     }
@@ -95,7 +116,7 @@ fn merged_planes_in_bands(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: 
     let space = photocraft_compose::cmyk_space(doc);
     let lab16 = fmt.mode == ColorMode::Lab && sample == SampleType::U16;
     let rows = canvas.height().max(1) as f32;
-    let band_rows = i32::try_from((band_pixels / u64::from(canvas.width().max(1))).max(1)).unwrap_or(i32::MAX);
+    let band_rows = merged_band_rows(canvas.width(), band_pixels);
     let _ = photocraft_compose::render_bands(doc, canvas, band_rows, |band| -> Result<(), ()> {
         if ctl.cancelled() {
             return Err(());
@@ -272,15 +293,21 @@ mod tests {
     #[test]
     fn a_canvas_too_large_for_dense_planes_is_refused_before_any_is_allocated() {
         let doc = Document::new("big", photocraft_geom::Size::new(300_000, 300_000), ColorMode::Rgb, SampleType::U8);
-        let e = check_planes_fit(&doc, &doc.pixel_format()).unwrap_err().to_string();
+        let e = check_planes_fit(&doc, &doc.pixel_format(), true).unwrap_err().to_string();
         assert!(e.contains("more than a save writes"), "{e}");
         let small = Document::new("small", photocraft_geom::Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
-        assert!(check_planes_with(&small, &small.pixel_format(), Some(1 << 20)).is_ok());
-        assert!(check_planes_with(&small, &small.pixel_format(), Some(1024)).is_err());
+        assert!(check_planes_with(&small, &small.pixel_format(), true, Some(1 << 20)).is_ok());
+        assert!(check_planes_with(&small, &small.pixel_format(), true, Some(1024)).is_err());
         let mut masked = Document::new("quick mask", photocraft_geom::Size::new(120_000, 120_000), ColorMode::Rgb, SampleType::U8);
-        assert!(check_planes_with(&masked, &masked.pixel_format(), None).is_ok());
+        assert!(check_planes_with(&masked, &masked.pixel_format(), true, None).is_ok());
         masked.quick_mask = Some(photocraft_doc::AlphaChannel::new("Quick Mask", Surface::new(PixelFormat::GRAY8)));
-        assert!(check_planes_with(&masked, &masked.pixel_format(), None).is_err());
+        assert!(check_planes_with(&masked, &masked.pixel_format(), true, None).is_err());
+        let rgb = Document::new("band", photocraft_geom::Size::new(1024, 1024), ColorMode::Rgb, SampleType::U8);
+        assert!(check_planes_with(&rgb, &rgb.pixel_format(), true, Some(8 << 20)).is_err());
+        assert!(check_planes_with(&rgb, &rgb.pixel_format(), false, Some(8 << 20)).is_ok());
+        let placeholder = Document::new("placeholder", photocraft_geom::Size::new(150_000, 130_000), ColorMode::Rgb, SampleType::U8);
+        assert!(check_planes_with(&placeholder, &placeholder.pixel_format(), false, None).is_ok());
+        assert!(check_planes_with(&placeholder, &placeholder.pixel_format(), true, None).is_err());
         let mut huge = doc;
         huge.mode = ColorMode::Indexed;
         assert!(check_layerless_fit(&huge, None).is_err());
