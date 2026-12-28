@@ -53,20 +53,17 @@ fn fresh_scales_open_on_custom_and_typing_replaces_the_selected_pixel_length() {
 }
 
 #[test]
-fn the_presets_list_offers_custom_and_omits_default() {
-    let mut h = open(None);
-    h.get_by_role(Role::ComboBox).click();
-    h.run_steps(4);
-    assert!(h.query_by_role_and_label(Role::ListBoxOption, "Custom").is_some());
-    assert!(h.query_by_role_and_label(Role::ListBoxOption, "Default").is_none());
-}
-
-#[test]
 fn an_existing_scale_opens_editable_and_ok_keeps_it_without_a_history_step() {
     let mut h = open(Some(json!({"pixelLength": 125.0, "logicalLength": 3.5, "units": "cm"})));
     let f = fields(&h);
     assert_eq!((f.text("preset"), f.number("pixelLength"), f.number("logicalLength"), f.text("units")), (Some("custom"), Some(125.0), Some(3.5), Some("cm")));
     assert!(pixel_length_has_focus(&h));
+    // The presets list offers Custom and no Default; picking Custom keeps the values.
+    h.get_by_role(Role::ComboBox).click();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "Default").is_none());
+    h.get_by_role_and_label(Role::ListBoxOption, "Custom").click();
+    h.run_steps(4);
     let steps = h.state().session.active().unwrap().history.past_len();
     h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_steps(4);

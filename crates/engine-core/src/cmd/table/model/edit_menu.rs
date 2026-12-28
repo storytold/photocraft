@@ -7,7 +7,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Clear",
         ["Edit"],
         None,
-        r##"{"target":"mask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active} (a targeted mask, channel or Quick Mask is cleared alone)"##,
+        r##"{"target":"mask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active,"wholeLayer":bool?=false} (without a selection a layer's pixels are cleared only with wholeLayer, which a selection still limits; a targeted mask, channel or Quick Mask is cleared alone)"##,
         has_pixel_or_channel,
         |s, p| {
             let bg = s.tools.background;
@@ -20,6 +20,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 None
             };
             if let Some(t) = channel {
+                let ink = s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, &t));
+                let bg = if ink { crate::channel_cmds::multichannel_grey(s, bg) } else { bg };
                 s.edit("Clear", |doc, _| crate::channel_cmds::clear_channel(doc, &t, bg))?;
                 return Ok(Value::Null);
             }

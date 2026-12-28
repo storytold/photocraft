@@ -6,7 +6,7 @@
 
 use craft::host::{Picked, ScriptedFiles};
 use craft::ui::runtime::commands::CommandRef;
-use photocraft_engine::presets::tools::{builtin, print_size_set, type_set};
+use photocraft_engine::presets::tools::{ToolPreset, builtin, print_size_set, type_set};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -125,12 +125,15 @@ fn reset_asks_to_replace_and_then_to_save_first() {
     assert_eq!(presets(&app), builtin(), "OK, then No: the defaults");
 
     let mut app = self::app(&files);
+    tool_presets::remember_selection(&mut app, "Mine crop");
     pick(&mut app, ToolPresetsCommand::ResetPresets.into());
     answer::<ReplaceQuestion>(&mut app, "alternate");
     assert!(alerts::prompt_tagged::<SaveQuestion>(&app).is_none(), "Append asks nothing more");
     let after = presets(&app);
     assert_eq!(after[..mine().len()], mine()[..], "Append keeps the list");
     assert_eq!(after.len(), mine().len() + builtin().len(), "and adds the defaults after it");
+    assert_eq!(app.ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Mine crop"));
+    assert!(tool_presets::selection_is_current(&app), "Append preserves the selected row identity");
 }
 
 #[test]
@@ -165,6 +168,11 @@ fn yes_saves_every_preset_lists_the_file_and_then_replaces() {
             _ => None,
         })
         .expect("the saved set is listed at once");
+    // `ui.inspect` names the file too: every saved set has the same command id (#31470).
+    crate::panel_docking::show_panel(&mut app, "toolPresets", Some(true)).unwrap();
+    let menus = crate::control::inspect(&app, app.ctx())["panelMenus"].clone();
+    let listed = menus["toolPresets"].as_array().unwrap().iter().find(|row| row["label"] == "Before reset").expect("ui.inspect lists the saved set");
+    assert_eq!((&listed["id"], &listed["params"]), (&json!(row.id), &json!({"path": path})));
     pick(&mut app, row);
     answer::<ReplaceQuestion>(&mut app, "alternate");
     assert_eq!(presets(&app), [print_size_set(), mine()].concat());
