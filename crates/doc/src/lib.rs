@@ -677,15 +677,23 @@ pub struct SmartObject {
     /// The smart filter mask (one per smart object, as in Photoshop): where the
     /// filter stack's result shows over the unfiltered content.
     pub filter_mask: Option<LayerMask>,
+    /// The filter mask was deleted from these smart filters, rather than never painted (a mask is stored only once it
+    /// is painted). Erase to History reads it from its source. Not saved: a reopened document reads as never painted.
+    pub filter_mask_deleted: bool,
     /// Edit › Transform › Warp on the smart object, in source-image coordinates; applied before
     /// `transform` when re-rendering from the source, so warping stays lossless.
     pub warp: Option<photocraft_geom::warp::Warp>,
     /// Layer › Smart Objects › Stack Mode: when set, the source's top-level layers are combined
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
-    /// Explicit resampling choice for the placement. An imported PSD has no saved sampler,
-    /// so its original filter cache can be reused until a sampler is chosen.
+    /// Explicit resampling choice for the placement (the Properties panel's Interpolation menu). It wins over
+    /// General › Image Interpolation. An imported PSD has no saved sampler, so its original filter cache can be
+    /// reused until a sampler is chosen or the placement is drawn anew.
     pub interpolation: Option<photocraft_geom::Interpolation>,
+    /// The Image Interpolation preference the placement was last drawn anew with (a transform, a move, saved
+    /// contents). Redraws that keep the placement, such as adding a smart filter, repeat it, so a later change of
+    /// the preference leaves the pixels alone. `None` until the first of those.
+    pub drawn_interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
     /// `transform`, which then holds its affine approximation at the source origin.
@@ -707,16 +715,25 @@ impl SmartObject {
             psd_raw: None,
             filters_enabled: true,
             filter_mask: None,
+            filter_mask_deleted: false,
             warp: None,
             stack_mode: None,
             interpolation: None,
+            drawn_interpolation: None,
             perspective: None,
         }
     }
 
-    /// Resampling used to render the placement, including imported PSDs with no known sampler.
+    /// Drops the filter mask, noting the deletion while the object still has the smart filters it belonged to.
+    pub fn drop_filter_mask(&mut self) {
+        let had = self.filter_mask.take().is_some();
+        self.filter_mask_deleted = !self.smart_filters.is_empty() && (had || self.filter_mask_deleted);
+    }
+
+    /// Resampling used to render the placement: the explicit choice, else the preference it was last drawn with,
+    /// else Bicubic (including imported PSDs with no known sampler).
     pub fn sampling(&self) -> photocraft_geom::Interpolation {
-        self.interpolation.unwrap_or_default()
+        self.interpolation.or(self.drawn_interpolation).unwrap_or_default()
     }
 
     /// Where the placed source lands (transform, perspective and warp), as JSON: the placement a
@@ -1026,6 +1043,10 @@ pub enum ColorIndicates {
     SelectedAreas,
 }
 
+/// The most channels a document can have: colour, alpha and spot channels and the Quick Mask
+/// together. Transparency does not count (#29077).
+pub const MAX_CHANNELS: usize = 56;
+
 /// An extra (alpha or spot) channel, also used for the temporary Quick Mask channel.
 ///
 /// The surface is grayscale at the document depth. A saved alpha channel stores the gray it shows:
@@ -1117,6 +1138,15 @@ pub struct Metadata {
     pub psd_merged: Option<Arc<PsdMergedImage>>,
 }
 
+/// See [`Document::gray_before_linear`].
+#[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
+pub struct GrayBeforeLinear {
+    /// The linear gray tag widening wrote.
+    pub linear: Arc<Vec<u8>>,
+    /// The gray profile the document held before.
+    pub own: Arc<Vec<u8>>,
+}
+
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct Document {
     pub id: DocId,
@@ -1126,6 +1156,11 @@ pub struct Document {
     pub mode: ColorMode,
     pub depth: SampleType,
     pub icc_profile: Option<Arc<Vec<u8>>>,
+    /// A gray document widened to 32 bits: the linear tag widening wrote and the gray profile the
+    /// document held before, so narrowing can convert the colours the model holds (still in that
+    /// gray's encoding) like the pixels. Used only while `icc_profile` is still that linear tag.
+    /// Not saved: a reopened 32-bit document has no record of it.
+    pub gray_before_linear: Option<GrayBeforeLinear>,
     /// Bottom-to-top.
     pub layers: layer_tree::LayerTree,
     pub channels: Vec<AlphaChannel>,
@@ -1188,10 +1223,26 @@ pub struct Document {
     /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
     /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
+    /// Content Credentials are on for this document (Preferences › History & Content Credentials, #16838): File ›
+    /// New starts a document with them on when the preference says so. Saving one cannot attach them yet (#1050).
+    pub content_credentials: bool,
     /// Top-level layers of a temporary document (Merge Group, export) that were taken out of an
     /// artboard. The render still lays their effects out as inside one (see
     /// [`Document::in_artboard`]). Empty in a document being edited.
     pub from_artboard: Vec<LayerId>,
+    /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
+    pub canvas_state: CanvasState,
+}
+
+/// Names the canvas changes a document has had since it was opened, 0 for none; the session that has it open keeps what
+/// they were. Not saved, and not content: documents that differ only here are equal.
+#[derive(Clone, Copy, Debug, Default, craft_ui_macros::PlainData)]
+pub struct CanvasState(pub u32);
+
+impl PartialEq for CanvasState {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
@@ -1242,6 +1293,7 @@ impl Document {
             mode,
             depth,
             icc_profile: None,
+            gray_before_linear: None,
             layers: Default::default(),
             channels: Vec::new(),
             guides: Guides::default(),
@@ -1269,7 +1321,9 @@ impl Document {
             variables: Variables::default(),
             timeline: None,
             file_encoding: FileEncoding::default(),
+            content_credentials: false,
             from_artboard: Vec::new(),
+            canvas_state: CanvasState::default(),
         }
     }
 
@@ -1579,6 +1633,24 @@ impl Document {
         true
     }
 
+    /// "`base` N" with N one above the highest number among all layer names in the document
+    /// (groups and their contents included) that are exactly "`base` <number>", or 1 when there
+    /// is none (#25812, #25801). Only plain decimal numbers count: "`base` 05", "`base` +5",
+    /// "`base` 3 copy" and numbers too large for u64 are skipped. If the highest is u64::MAX,
+    /// falls back to [`Self::next_layer_name`] so the name stays unique.
+    pub fn next_numbered_layer_name(&self, base: &str) -> String {
+        let number = |name: &str| {
+            let digits = name.strip_prefix(base)?.strip_prefix(' ')?;
+            let n = digits.parse::<u64>().ok()?;
+            (n.to_string() == digits).then_some(n)
+        };
+        let highest = self.walk().into_iter().filter_map(|(_, _, l)| number(&l.name)).max().unwrap_or(0);
+        match highest.checked_add(1) {
+            Some(n) => format!("{base} {n}"),
+            None => self.next_layer_name(base),
+        }
+    }
+
     /// Next unused "Layer N" name.
     pub fn next_layer_name(&self, base: &str) -> String {
         let names: std::collections::HashSet<&str> = self.walk().into_iter().map(|(_, _, l)| l.name.as_str()).collect();
@@ -1587,39 +1659,53 @@ impl Document {
     }
 
     /// The "Layer N" a new plain layer is suggested: one above the highest parsed number among
-    /// root layer names and direct children of top-level artboards (#17366, #19650), or 1.
-    /// Plain-group contents stay excluded, including groups inside artboards: their numbering
-    /// was not measured. A group node itself still counts at either eligible position.
-    /// Only Layer > New > Layer and its dialog use this; other callers keep
-    /// [`Self::next_layer_name`]. Parsing and saturation retain the top-level rule: names must
-    /// have the exact "Layer " prefix, and a number too large for u64 is not counted.
+    /// the names of every layer and group in the document, at any depth (#17366, #19650,
+    /// #22446), or 1. Layer > New > Layer, its dialog and New Video Layer from File use this;
+    /// other callers keep [`Self::next_layer_name`]. Names must have the exact "Layer " prefix,
+    /// and a number too large for u64 is not counted.
     pub fn next_layer_suggestion(&self) -> String {
-        let layers = self.layers.iter().flat_map(|layer| {
-            let children = match &layer.content {
-                LayerContent::Group(group) if group.artboard.is_some() => group.children.as_slice(),
-                _ => &[],
-            };
-            std::iter::once(layer).chain(children)
-        });
-        let highest = layers.filter_map(|layer| layer.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
-        format!("Layer {}", highest.unwrap_or(0).saturating_add(1))
+        fn highest(layers: &[Layer]) -> Option<u64> {
+            layers
+                .iter()
+                .flat_map(|layer| {
+                    let own = layer.name.strip_prefix("Layer ").and_then(|digits| digits.parse::<u64>().ok());
+                    let inner = match &layer.content {
+                        LayerContent::Group(group) => highest(&group.children),
+                        _ => None,
+                    };
+                    own.into_iter().chain(inner)
+                })
+                .max()
+        }
+        format!("Layer {}", highest(&self.layers).unwrap_or(0).saturating_add(1))
     }
 
     /// Name for a copy of a layer named `name`, unique in the document: "Layer 1 copy", then
-    /// "Layer 1 copy 2", "Layer 1 copy 3"… A name that already ends in "copy" (or "copy N") is
-    /// numbered from its root rather than growing another "copy".
+    /// "Layer 1 copy 2", "Layer 1 copy 3"… A name that already ends in "copy" is numbered from its
+    /// root rather than growing another "copy", and one that ends in "copy N" counts on from N, also
+    /// when a lower number is free (#32914).
     pub fn copy_name(&self, name: &str) -> String {
-        let root = match name.rsplit_once(" copy") {
-            Some((root, rest)) if rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => root,
-            _ => name,
+        let (root, number) = match name.rsplit_once(" copy") {
+            Some((root, "")) => (root, None),
+            Some((root, rest)) => match rest.strip_prefix(' ') {
+                Some(n) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (root, n.parse::<u64>().ok()),
+                _ => (name, None),
+            },
+            None => (name, None),
         };
         let names: std::collections::HashSet<&str> = self.walk().into_iter().map(|(_, _, l)| l.name.as_str()).collect();
         let first = format!("{root} copy");
+        // At most `names.len() + 1` candidates are needed, fewer only where the numbers run out at `u64::MAX`.
+        let free = |from: u64| (from..=from.saturating_add(names.len() as u64)).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str()));
+        if let Some(counted_on) = number.and_then(|n| n.checked_add(1)).and_then(free) {
+            return counted_on;
+        }
+        // No number to count on from, or none left above it: start over at "copy".
         if !names.contains(first.as_str()) {
             return first;
         }
-        // At most `names.len() + 1` candidates are needed, so the search always succeeds.
-        (2..=names.len() + 2).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str())).unwrap_or(first)
+        // The search from 2 has all its candidates, so it always succeeds.
+        free(2).unwrap_or(first)
     }
 
     /// Top-most layer id, useful as the default active layer.

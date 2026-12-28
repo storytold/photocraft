@@ -11,7 +11,7 @@
 //!
 //! Script fallback: the manifest's `scripts` field says which scripts a font is for. The first
 //! served family listed for a script the bundled fonts don't cover (Arabic, Hebrew, Devanagari,
-//! Thai, Khmer, Lao, Burmese, Georgian, Japanese, Chinese, Korean) is that script's fallback: text in that script asks for it
+//! Gujarati, Odia, Kannada, Malayalam, Thai, Khmer, Lao, Burmese, Georgian, Japanese, Chinese, Korean) is that script's fallback: text in that script asks for it
 //! ([`request_for_text`], from layout), the font database puts it in the fallback stack once it
 //! arrives, and the web shell asks up front for the scripts of the browser's languages
 //! ([`request_for_languages`]). The manifest's SHA-256 becomes the fetch's Subresource Integrity
@@ -98,7 +98,8 @@ pub fn is_relative_path(p: &str) -> bool {
 
 /// The scripts a served font can be the fallback for: those the bundled fonts (Inter, which covers
 /// Latin, Greek and Cyrillic) lack, as ISO 15924 codes.
-const FALLBACK_SCRIPTS: &[&str] = &["Arab", "Hebr", "Deva", "Thai", "Khmr", "Laoo", "Mymr", "Geor", "Jpan", "Hans", "Hant", "Kore"];
+const FALLBACK_SCRIPTS: &[&str] =
+    &["Arab", "Hebr", "Deva", "Gujr", "Orya", "Knda", "Mlym", "Thai", "Khmr", "Laoo", "Mymr", "Geor", "Jpan", "Hans", "Hant", "Kore"];
 
 /// The script fallbacks in `fonts`: for each script in [`FALLBACK_SCRIPTS`], the first family in
 /// manifest order that lists it, as `(script, family)` in order of first appearance.
@@ -130,6 +131,10 @@ pub fn script_of(c: char, order: &[crate::cjk::CjkScript; 4]) -> Option<&'static
         0x0590..=0x05FF | 0xFB1D..=0xFB4F => "Hebr",
         0x0600..=0x06FF | 0x0750..=0x077F | 0x0870..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF | 0x1EE00..=0x1EEFF => "Arab",
         0x0900..=0x097F | 0xA8E0..=0xA8FF => "Deva",
+        0x0A80..=0x0AFF => "Gujr",
+        0x0B00..=0x0B7F => "Orya",
+        0x0C80..=0x0CFF => "Knda",
+        0x0D00..=0x0D7F => "Mlym",
         0x0E00..=0x0E7F => "Thai",
         0x1780..=0x17FF | 0x19E0..=0x19FF => "Khmr",
         0x0E80..=0x0EFF => "Laoo",
@@ -150,6 +155,10 @@ pub fn language_script(tag: &str) -> Option<&'static str> {
         "ar" | "fa" | "ur" | "ps" | "ckb" | "sd" | "ug" => "Arab",
         "he" | "iw" | "yi" => "Hebr",
         "hi" | "mr" | "ne" | "sa" => "Deva",
+        "gu" => "Gujr",
+        "or" => "Orya",
+        "kn" => "Knda",
+        "ml" => "Mlym",
         "th" => "Thai",
         "km" => "Khmr",
         "lo" => "Laoo",
@@ -458,6 +467,10 @@ mod tests {
             ('ﻻ', Some("Arab")),
             ('ש', Some("Hebr")),
             ('क', Some("Deva")),
+            ('ગ', Some("Gujr")),
+            ('ଓ', Some("Orya")),
+            ('ಕ', Some("Knda")),
+            ('മ', Some("Mlym")),
             ('ก', Some("Thai")),
             ('ខ', Some("Khmr")),
             ('ៗ', Some("Khmr")),
@@ -484,6 +497,10 @@ mod tests {
             ("ar-EG", Some("Arab")),
             ("fa-IR", Some("Arab")),
             ("he", Some("Hebr")),
+            ("gu-IN", Some("Gujr")),
+            ("or-IN", Some("Orya")),
+            ("kn-IN", Some("Knda")),
+            ("ml-IN", Some("Mlym")),
             ("km-KH", Some("Khmr")),
             ("lo", Some("Laoo")),
             ("my-MM", Some("Mymr")),

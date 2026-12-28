@@ -508,7 +508,10 @@ fn composite_clipped(clipped: &[Layer], base: &mut CmykBuffer, cx: &Ctx) {
         }
         apply_mask(c, &mut content, cx);
         // A split shape's interior has already taken Fill inside layer_content.
-        let opacity = if crate::split_layer_fill(c) { c.opacity } else { c.opacity * c.fill_opacity };
+        let fill = if crate::split_layer_fill(c) { 1.0 } else { c.fill_opacity };
+        if fill <= 0.0 {
+            continue;
+        }
         let gamma = super::text_gamma(c);
         let rect = base.rect;
         let w = (rect.width() as usize).max(1);
@@ -522,12 +525,13 @@ fn composite_clipped(clipped: &[Layer], base: &mut CmykBuffer, cx: &Ctx) {
                 // the clipped layer fully or not at all, by the same noise.
                 let x = rect.x0.saturating_add((i % w) as i32);
                 let y = rect.y0.saturating_add((i / w) as i32);
-                if super::dissolve_noise(x, y) < s[4] * opacity {
+                if super::dissolve_noise(x, y) < s[4] * (c.opacity * fill) {
                     *p = [s[0], s[1], s[2], s[3], alpha];
                 }
                 continue;
             }
-            let r = composite_ink(c.blend, [p[0], p[1], p[2], p[3], 1.0], *s, opacity, gamma);
+            // As on the split route, the special eight apply Fill before mixing coverage.
+            let r = composite_ink_fill(c.blend, [p[0], p[1], p[2], p[3], 1.0], *s, c.opacity, fill, gamma);
             *p = [r[0], r[1], r[2], r[3], alpha];
         }
     }
@@ -729,11 +733,11 @@ pub fn render_display(doc: &Document, rect: Rect) -> Option<super::Buffer> {
     // Rows of tiles at a time, on every core (the profile is set per worker thread).
     let chunk = (rect.width() as usize).max(1) * RENDER_TILE as usize;
     #[cfg(not(target_arch = "wasm32"))]
-    let px: Vec<[f32; 4]> = {
+    if super::multithreaded() {
         use rayon::prelude::*;
-        inks.px.par_chunks(chunk).flat_map_iter(show).collect()
-    };
-    #[cfg(target_arch = "wasm32")]
+        let px = inks.px.par_chunks(chunk).flat_map_iter(show).collect();
+        return Some(super::Buffer { rect, px });
+    }
     let px: Vec<[f32; 4]> = inks.px.chunks(chunk).flat_map(show).collect();
     Some(super::Buffer { rect, px })
 }
@@ -788,13 +792,7 @@ fn render_with(rect: Rect, tile: i32, render_tile: impl Fn(Rect) -> CmykBuffer +
         }
         y = y1;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let parts: Vec<CmykBuffer> = {
-        use rayon::prelude::*;
-        tiles.par_iter().map(|t| render_tile(*t)).collect()
-    };
-    #[cfg(target_arch = "wasm32")]
-    let parts: Vec<CmykBuffer> = tiles.iter().map(|t| render_tile(*t)).collect();
+    let parts = super::par::map(&tiles, |t| render_tile(*t));
     for part in &parts {
         place(&mut out, part);
     }
