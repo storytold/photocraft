@@ -1129,6 +1129,13 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             }
             crate::color_range_ui::open(app).map(dialog_reply).map_err(EngineError::Other)
         }
+        // Select › Grow / Similar from the menu use the Magic Wand's Tolerance and Sample All Layers, whichever tool is
+        // active (#31851); with params (a script, an action, the wand's own menu) the command runs as given.
+        "select.grow" | "select.similar" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            let o = &app.ui.tool_options;
+            let wand = json!({"tolerance": o.magic_wand_tolerance, "sampleAllLayers": o.sample_all.magic_wand});
+            app.run_typed(id, wand)
+        }
         // Layer › New Fill Layer › Pattern… from the menu: the Pattern Fill dialog (with params:
         // the engine directly).
         photocraft_engine::pattern_fill_cmds::CREATE if params.as_object().is_none_or(|o| o.is_empty()) => {
@@ -1987,6 +1994,10 @@ mod frame_convert_dialog_tests;
 #[cfg(test)]
 #[path = "transform_presets_on_path_tests.rs"]
 mod transform_presets_on_path_tests;
+
+#[cfg(test)]
+#[path = "grow_similar_options_tests.rs"]
+mod grow_similar_options_tests;
 
 #[cfg(test)]
 #[path = "type_edit_paste_automation_tests.rs"]
