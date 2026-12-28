@@ -650,6 +650,8 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.render.differenceClouds"
             | "filter.render.lensFlare"
             | "filter.sharpen.unsharpMask"
+            | "filter.stylize.findEdges"
+            | "filter.stylize.solarize"
             | "filter.stylize.tiles"
             | "filter.stylize.wind"
             | "filter.video.ntscColors"
