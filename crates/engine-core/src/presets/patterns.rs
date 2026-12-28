@@ -177,7 +177,8 @@ fn drop_at(doc: &Document, x: i32, y: i32) -> Option<(LayerId, Drop)> {
 
 /// Asks the session's authorization hook for the command that makes the edit `pattern.presets.apply` with `p` would make
 /// on a drop inside the canvas, before a floating selection is placed: a refused drop then leaves the piece floating and
-/// adds no History step. `apply` asks again for the layer it finds once the piece is placed.
+/// adds no History step. The layer is the one the drop finds with the piece placed, as `apply` finds it, not the one in the
+/// document under the piece. `apply` asks again once the piece is placed.
 pub(crate) fn authorize_drop(s: &Session, id: &str, p: &Value) -> Result<()> {
     let Some(gate) = s.authorize.filter(|_| id == APPLY) else { return Ok(()) };
     let Some(at) = p.get("at").filter(|at| !at.is_null()) else { return Ok(()) };
@@ -187,7 +188,8 @@ pub(crate) fn authorize_drop(s: &Session, id: &str, p: &Value) -> Result<()> {
     }
     let mut q = p.clone();
     q["pattern"] = json!(pat.id);
-    match drop_at(&st.doc, x, y) {
+    let placed = crate::float_cmds::displayed(st, (0, 0));
+    match drop_at(placed.as_ref().unwrap_or(&st.doc), x, y) {
         Some((layer, effect)) => {
             q["layer"] = json!(layer.0);
             gate(effect.command(), &q)

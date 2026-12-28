@@ -205,6 +205,53 @@ fn a_denied_drop_leaves_a_floating_selection_floating() {
     }
 }
 
+/// A shape under a pixel layer whose only pixels are the 20 x 20 square at `(x, 10)`, selected and floated by `dx`: the
+/// ids of the shape and the pixel layer.
+fn floating_piece_over_a_shape(app: &mut PhotocraftApp, x: i32, dx: i32) -> (LayerId, LayerId) {
+    let shape = made(app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#ff0000"})).unwrap());
+    app.run("layer.new.layer", json!({})).unwrap();
+    let pixels = active(app);
+    app.session
+        .edit("paint", |doc, _| {
+            doc.layer_mut(pixels).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(x, 10, 20, 20), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.run("select.rect", json!({"x": x, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.run("select.float", json!({"dx": dx, "dy": 0})).unwrap();
+    (shape, pixels)
+}
+
+/// The edit a drop makes is the one on the layer it finds with the piece placed: a refusal that follows from the piece
+/// covering a shape comes before the piece is placed, and one that would follow from the layer under the piece does not
+/// come at all where the piece leaves it.
+#[test]
+fn the_authorization_of_a_drop_follows_the_layer_found_with_the_floating_piece_placed() {
+    fn shape_edits_only(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if matches!(id, "pattern.presets.apply" | "shape.edit") { Ok(()) } else { Err(photocraft_engine::EngineError::Other(format!("`{id}` is denied"))) }
+    }
+    // The piece comes over the shape: the drop then makes a fill layer, which is refused, with the piece still floating.
+    let mut covered = app();
+    floating_piece_over_a_shape(&mut covered, 100, -80);
+    covered.session.authorize = Some(shape_edits_only);
+    let steps = covered.session.active().unwrap().history.past_len();
+    let before = covered.session.active().unwrap().doc.clone();
+    assert!(covered.session.execute("pattern.presets.apply", json!({"pattern": "Dots", "at": [30, 20]})).is_err());
+    let state = covered.session.active().unwrap();
+    assert!(state.floating.is_some(), "the piece was placed");
+    assert_eq!(state.history.past_len(), steps);
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &before));
+
+    // The piece leaves the shape uncovered: the drop fills the shape, which is allowed.
+    let mut uncovered = app();
+    let (shape, _) = floating_piece_over_a_shape(&mut uncovered, 20, 100);
+    uncovered.session.authorize = Some(shape_edits_only);
+    let reply = uncovered.session.execute("pattern.presets.apply", json!({"pattern": "Dots", "at": [30, 20]})).unwrap();
+    assert_eq!(made(reply), shape);
+    let LayerContent::Shape(filled) = &layer(&uncovered, shape).content else { panic!("not a shape") };
+    assert!(pattern_name(filled.fill.as_ref()).is_some());
+}
+
 /// A shape with Fill 0 % draws nothing, so the drop goes to what shows there.
 #[test]
 fn a_drop_passes_through_a_shape_that_does_not_show() {
