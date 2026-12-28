@@ -69,6 +69,16 @@ fn the_dialog_opens_with_the_values_of_a_scripted_run() {
 }
 
 #[test]
+fn a_value_outside_the_dialogs_range_is_remembered_as_the_run_used_it() {
+    let mut app = app();
+    ok(&mut app, &confirmed());
+    app.run(COMMAND, json!({"generators": 2000, "amplitudeMax": 5000})).unwrap();
+    assert_opens_with(&mut app, &json!({"generators": 999, "amplitudeMax": 999}), "after a run above the range");
+    app.run(COMMAND, json!({"generators": 0})).unwrap();
+    assert_opens_with(&mut app, &json!({"generators": 1}), "after a run below the range");
+}
+
+#[test]
 fn a_run_in_the_background_counts_when_it_has_finished() {
     let mut app = app();
     ok(&mut app, &confirmed());

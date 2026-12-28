@@ -128,4 +128,9 @@ fn a_scripted_curve_leaves_amount_as_it_was() {
     ok(&mut app, &confirmed());
     app.run(COMMAND, json!({"points": [[0.0, 0.0], [0.5, 0.3], [1.0, 0.0]]})).unwrap();
     assert_opens_with(&mut app, &confirmed(), "after a run with points");
+    // The curve shapes the result, so an Amount passed with it did not, and a run that Amount shapes is remembered.
+    app.run(COMMAND, json!({"points": [[0.0, 0.0], [0.5, 0.3], [1.0, 0.0]], "amount": 30, "undefinedAreas": "wrap"})).unwrap();
+    assert_opens_with(&mut app, &json!({"amount": 50, "undefinedAreas": "wrap"}), "after a run with points and an amount");
+    app.run(COMMAND, scripted()).unwrap();
+    assert_opens_with(&mut app, &scripted(), "after a run with an amount only");
 }
