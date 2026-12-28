@@ -388,6 +388,35 @@ fn a_place_recorded_from_an_artboard_plays_in_another_document() {
 }
 
 #[test]
+fn recorded_close_after_the_save_prompt_follows_the_active_document() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Finish image"})).unwrap();
+    // The desktop confirms a close by passing the position of the tab it asked about.
+    s.execute("file.close", json!({"document": 0})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let keep = s.active().unwrap().doc.id;
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Finish image"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.documents().len(), 1);
+    assert_eq!(s.active().unwrap().doc.id, keep, "playback closed the unrelated tab at the recorded position");
+}
+
+#[test]
+fn recorded_close_of_a_background_tab_keeps_its_target_and_save_policy() {
+    let mut s = session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.execute("actions.record", json!({"name": "Close background"})).unwrap();
+    let close = json!({"document": 0, "save": "discard"});
+    s.execute("file.close", close.clone()).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = s.execute("actions.get", json!({"action": "Close background"})).unwrap();
+    assert_eq!(action["steps"][0][1], close);
+}
+
+#[test]
 fn content_credentials_switched_on_the_active_document_follow_the_active_document_at_replay() {
     let mut s = session();
     s.execute("actions.record", json!({"name": "Credentials on"})).unwrap();

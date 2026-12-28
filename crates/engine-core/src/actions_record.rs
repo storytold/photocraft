@@ -77,6 +77,9 @@ impl PartialEq<&str> for PlaybackFrame {
 pub struct ActionRecording {
     /// Journal length when recording started, and the action index being recorded into.
     pub target: Option<(usize, usize)>,
+    /// While resuming a desktop Close, its current tab index and whether it was active when requested.
+    /// A save or a hook can change focus before the command reaches the recorder.
+    pub deferred_close: Option<(usize, bool)>,
     /// Painting-tool strokes are recorded only when the user enables them for this session.
     pub record_tools: bool,
     /// Bumped by each `actions.record`, so a background job knows whether the recording it was
@@ -112,6 +115,7 @@ pub struct ActionRecording {
 #[derive(Clone, Default)]
 pub(crate) struct Before {
     doc: Option<Arc<Document>>,
+    active_index: Option<usize>,
     active_layer: Option<LayerId>,
     /// Every selected layer: a `layer` that is one of several stays explicit, because without it
     /// a layer command acts on the whole selection ([`crate::layer_multi_cmds::targets`]).
@@ -121,7 +125,9 @@ pub(crate) struct Before {
 impl Before {
     pub(crate) fn capture(s: &Session) -> Self {
         match s.active() {
-            Some(st) => Self { doc: Some(st.doc.clone()), active_layer: st.active_layer, selected: st.selected_layers().to_vec() },
+            Some(st) => {
+                Self { doc: Some(st.doc.clone()), active_index: s.active_index(), active_layer: st.active_layer, selected: st.selected_layers().to_vec() }
+            }
             None => Self::default(),
         }
     }
@@ -163,11 +169,14 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         object.remove("center");
     }
     let Some(doc) = before.doc.as_deref() else { return params };
-    // The tab menu always names the document by its position; on the active document the step follows whichever is
-    // active at replay (#27779).
-    if id == crate::file_cmds::SET_CONTENT_CREDENTIALS
+    // The tab menu and the confirmed Close prompt name a document by its position. Follow the active
+    // tab on replay, but keep a background target. After Close the original tab is already gone.
+    if (id == crate::file_cmds::SET_CONTENT_CREDENTIALS || (id == "file.close" && s.recording.target.is_some()))
         && let Some(index) = params.get("document").and_then(Value::as_u64)
-        && s.documents().iter().position(|st| st.doc.id == doc.id).is_some_and(|active| active as u64 == index)
+        && match (id, s.recording.deferred_close) {
+            ("file.close", Some((target, was_active))) if target as u64 == index => was_active,
+            _ => before.active_index.is_some_and(|active| active as u64 == index),
+        }
         && let Some(object) = params.as_object_mut()
     {
         object.remove("document");
