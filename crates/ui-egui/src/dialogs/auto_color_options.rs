@@ -26,8 +26,9 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::adjust_editors::EditorSetup;
 
-/// The key the saved defaults are kept under in the preferences' dialog values.
-const DEFAULTS: &str = "ui.autoColorOptions";
+/// The key the saved defaults are kept under in the preferences' dialog values. The entry stays there at the start of
+/// the app (`dialogs::move_memories` skips it), because only [`saved`] reads it.
+pub(crate) const DEFAULTS: &str = "ui.autoColorOptions";
 /// The share of the samples each end leaves out, in percent, when nothing else is saved (measured, #25743).
 const DEFAULT_CLIP: f64 = 0.1;
 /// The Clip fields' range in percent. The reference application's range was not measured (#25743); below 10 % the

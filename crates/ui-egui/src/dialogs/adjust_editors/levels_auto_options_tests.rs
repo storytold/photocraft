@@ -3,7 +3,7 @@
 //! documents are built (their darkest and brightest strips), not from the analysis.
 
 use craft::imaging::ui::adjust::Levels;
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{DialogId, StackDialog as _};
 use egui::accesskit::{Role, Toggled};
 use egui::{Key, Pos2};
 use egui_kittest::Harness;
@@ -278,6 +278,35 @@ fn save_as_defaults_keeps_the_options_for_the_next_opening() {
     open_options(&mut h);
     assert!(chosen(&h, PER_CHANNEL));
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Save as defaults").accesskit_node().toggled(), Some(Toggled::False), "the box itself is not kept");
+}
+
+#[test]
+fn saved_defaults_outlive_a_restart() {
+    let (mut h, _) = levels_dialog("rgb", 8, low_contrast);
+    open_options(&mut h);
+    let child = h.state().framework.dialogs.stack().top().expect("the options dialog is on top");
+    let ctx = h.ctx.clone();
+    for (field, value) in [("algorithm", json!("perChannel")), ("clipShadows", json!(0.5)), ("clipHighlights", json!(2.25)), ("saveAsDefaults", json!(true))] {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, child, field, value).unwrap();
+    }
+    press(&mut h, Key::Enter);
+    assert!(!options_open(&h));
+    let prefs = h.state().session.prefs().clone();
+
+    // The next start loads the preferences and runs `move_memories` before the first frame.
+    let (mut restarted, _) = levels_dialog("rgb", 8, low_contrast);
+    {
+        let app = restarted.state_mut();
+        app.session.edit_prefs(|p| *p = prefs);
+        app.framework.move_memories(&mut app.session);
+        assert!(app.session.prefs().dialogs.contains_key(dialogs::auto_color_options::DEFAULTS), "the entry stays in the preferences");
+    }
+    open_options(&mut restarted);
+    let opened = restarted.state().framework.dialogs.get::<AutoOptionsDialog>().unwrap().json_fields().unwrap();
+    assert_eq!(opened["algorithm"], json!("perChannel"));
+    assert_eq!(opened["clipShadows"], json!(0.5));
+    assert_eq!(opened["clipHighlights"], json!(2.25));
+    assert_eq!(opened["saveAsDefaults"], json!(false), "the box itself is not kept");
 }
 
 fn has_label(h: &H, text: &str) -> bool {
