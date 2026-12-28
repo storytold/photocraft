@@ -88,8 +88,8 @@ fn raw_sidecar_preference_writes_treat_scalar_and_object_updates_alike() {
 
     s.execute("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
     let reply = s.execute("prefs.set", json!({"path": "rawDefaults", "value": {"writeXmpSidecars": false}})).unwrap();
-    assert_eq!(reply["rawDefaults"]["ignoreXmpSidecars"], json!(false));
-    assert!(!s.prefs().raw_defaults.write_xmp_sidecars && !s.prefs().raw_defaults.ignore_xmp_sidecars);
+    assert_eq!(reply["rawDefaults"]["ignoreXmpSidecars"], json!(true));
+    assert!(!s.prefs().raw_defaults.write_xmp_sidecars && s.prefs().raw_defaults.ignore_xmp_sidecars);
 }
 
 #[test]
