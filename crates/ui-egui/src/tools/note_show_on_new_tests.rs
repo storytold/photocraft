@@ -44,7 +44,7 @@ fn a_new_note_turns_show_notes_and_the_panel_on() {
     assert_eq!(notes[1].position, [130.0, 70.0]);
     assert_eq!(notes[1].author, "QA");
     assert_eq!(notes[1].color.to_rgb(), [0.25, 0.5, 1.0]);
-    assert_eq!(app.ui.analysis.note_selected, Some(1));
+    assert_eq!(crate::analysis::selected_note(&app), Some(1));
     assert!(crate::panel_docking::is_shown(&app, "notes") && app.ui.view.shows(app.ui.view.show.notes));
 
     // The menu can hide them again.
@@ -68,7 +68,7 @@ fn refused_creation_changes_nothing() {
     app.run("notes.add", json!({"x": 20, "y": 20})).unwrap();
     app.run("notes.add", json!({"x": 70, "y": 20})).unwrap();
     gesture(&mut app, [72.0, 22.0], [72.0, 22.0]);
-    assert_eq!(app.ui.analysis.note_selected, Some(1));
+    assert_eq!(crate::analysis::selected_note(&app), Some(1));
     app.ui.view.show.notes = false;
     app.ui.view.extras = false;
     let panel_before = crate::panel_docking::is_shown(&app, "notes");
@@ -78,7 +78,7 @@ fn refused_creation_changes_nothing() {
     app.services.automation_command = Some(Box::new(move |id, _| {
         if id == "notes.add" {
             observed_denials.set(observed_denials.get() + 1);
-            return Err("note creation denied".into());
+            return Err(photocraft_engine::EngineError::Other("note creation denied".into()));
         }
         Ok(())
     }));
@@ -90,7 +90,7 @@ fn refused_creation_changes_nothing() {
     assert_eq!(denials.get(), 1);
     assert!(!app.ui.view.show.notes && !app.ui.view.extras);
     assert_eq!(crate::panel_docking::is_shown(&app, "notes"), panel_before);
-    assert_eq!(app.ui.analysis.note_selected, Some(1));
+    assert_eq!(crate::analysis::selected_note(&app), Some(1));
     assert_eq!(app.session.active().unwrap().doc.notes.len(), 2);
 }
 
@@ -103,7 +103,7 @@ fn selecting_and_dragging_an_existing_note_preserve_hidden_notes() {
 
     gesture(&mut app, [32.0, 42.0], [32.0, 42.0]);
     assert!(!app.ui.view.show.notes);
-    assert_eq!(app.ui.analysis.note_selected, Some(0));
+    assert_eq!(crate::analysis::selected_note(&app), Some(0));
     assert_eq!(app.ui.analysis.note_author, "QA");
 
     gesture(&mut app, [32.0, 42.0], [62.0, 52.0]);

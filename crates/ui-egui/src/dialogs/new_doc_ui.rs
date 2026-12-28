@@ -12,7 +12,10 @@ use craft::ui::patterns::form_dialogs::{
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::env::UnitKind;
 use photocraft_color::ColorMode;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::document_preset_cmds::DocumentSettings;
+use photocraft_engine::prefs::PresetResolutionUnit;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -22,6 +25,9 @@ pub(crate) const LAST_CREATED: SaveKey = SaveKey::new("photocraft.file.new");
 
 /// The SAVED-tier key of the dialog's place and size.
 const WINDOW: SaveKey = SaveKey::new("photocraft.file.new.window");
+
+/// The Color Profile entry Don't Color Manage (#14032): the `profile` that makes `file.new` create an untagged document.
+pub(crate) const UNMANAGED: &str = "none";
 
 /// The colour modes the dialog offers, with the engine's mode of each.
 const MODES: [(ColorMode, DialogMode); 5] = [
@@ -34,7 +40,7 @@ const MODES: [(ColorMode, DialogMode); 5] = [
 
 /// Opens File › New on the last created settings and returns the dialog's id.
 pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
-    let options = app.new_document_options();
+    let mut options = app.new_document_options();
     // An image on the clipboard is offered as the Clipboard preset; the dialog opens on it, at its size.
     let clipboard = app.new_document_clipboard();
     let background = app.session.tools.background;
@@ -42,15 +48,24 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     let units = app.session.prefs().units_and_rulers.clone();
     // A resolution that is not a positive finite number leaves the dialog's own default.
     let usable = |ppi: f64| Some(ppi).filter(|ppi| ppi.is_finite() && *ppi > 0.0);
-    let (print, screen) = (usable(units.print_resolution), usable(units.screen_resolution));
+    let print = usable(units.print_resolution_unit.to_ppi(units.print_resolution));
+    let screen = usable(units.screen_resolution_unit.to_ppi(units.screen_resolution));
+    let (print_unit, screen_unit) = (shown_unit(units.print_resolution_unit), shown_unit(units.screen_resolution_unit));
     let profiles = profiles(app);
     let custom = custom_pixel_aspects(app);
+    options.pixel_aspect = listed_pixel_aspect(&custom, &options.pixel_aspect);
     let dialog = HostedNewDocument::new(app.ctx(), options, move |options| {
         let mut dialog = NewDocumentDialog::new(Bind::bound(options))
             .background_color(background)
             .profiles(profiles.clone())
+            .unmanaged_profile(UNMANAGED)
             .custom_pixel_aspects(custom.clone())
             .app_name("PhotoCraft")
+            .print_resolution_unit(print_unit)
+            .screen_resolution_unit(screen_unit)
+            // Saved is the second tab, and Create (Enter too) is greyed while it holds no presets (#14037).
+            .saved_after_recent(true)
+            .grey_create_on_empty_saved(true)
             .remember(WINDOW);
         if let Some(size) = clipboard {
             dialog = dialog.clipboard(size);
@@ -64,8 +79,16 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
         dialog
     })
     .saved(saved_library(app))
-    .recent(app.session.presets.recent_documents.iter().map(to_options).collect());
+    .recent(app.session.presets().recent_documents.iter().map(to_options).collect());
     app.framework.dialogs.open(dialog)
+}
+
+/// The dialog's unit for a preset resolution's unit in Preferences › Units & Rulers.
+fn shown_unit(unit: PresetResolutionUnit) -> UnitKind {
+    match unit {
+        PresetResolutionUnit::PixelsPerInch => UnitKind::PixelsPerInch,
+        PresetResolutionUnit::PixelsPerCentimeter => UnitKind::PixelsPerCentimetre,
+    }
 }
 
 /// The dialog's pump (a `TAKERS` row). Each call carries only what the dialog queued since the last one: a colour
@@ -119,7 +142,7 @@ fn store_preset_events(app: &mut PhotocraftApp) {
 
 /// Creates the document from what Create answered. Only a created document updates the last created settings, the
 /// recent list and the pixel aspect ratio, so a failed Create changes none of them.
-fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
+pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
     if let Err(error) = app.run("file.new", create_params(options)) {
         app.ui.status = error;
         return;
@@ -129,7 +152,8 @@ fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
     }
     // The new document gets the picked ratio, Square Pixels included, whatever View › Pixel Aspect Ratio held before
     // (#14034). The ratio is app-wide, so this sets the view's.
-    app.ui.view.pixel_aspect = listed_pixel_aspect(app, &options.pixel_aspect);
+    let ratio = listed_pixel_aspect(&custom_pixel_aspects(app), &options.pixel_aspect);
+    crate::view_cmds::choose_pixel_aspect(app, ratio);
     let mut kept = options.clone();
     kept.name.clear();
     craft::ui::runtime::memory::set_saved_value(app.ctx(), &LAST_CREATED, Some(kept));
@@ -138,22 +162,34 @@ fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
 }
 
 /// View › Pixel Aspect Ratio's saved custom ratios as the dialog's own entries: `(id, name)` with the view's
-/// `custom:<ratio>:<name>` ids, in the view menu's order. The names are the user's.
-fn custom_pixel_aspects(app: &PhotocraftApp) -> Vec<(String, String)> {
-    app.ui.shell.custom_pars.iter().map(|c| (format!("custom:{}:{}", c.ratio, c.name), c.name.clone())).collect()
+/// `custom:<ratio>:<name>` ids, in the view menu's order. The names are the user's; one that
+/// several have gets the factor too (#27908).
+pub(crate) fn custom_pixel_aspects(app: &PhotocraftApp) -> Vec<(String, String)> {
+    let pars = &app.ui.shell.custom_pars;
+    let label = |c: &crate::workspace_ui::CustomPar| {
+        let shared = pars.iter().filter(|other| other.name == c.name).count() > 1;
+        let factor = || crate::workspace_ui::label_factor(&c.name, c.ratio, pars.iter().map(|other| (other.name.as_str(), other.ratio)));
+        if shared { format!("{} ({})", c.name, factor()) } else { c.name.clone() }
+    };
+    pars.iter().map(|c| (format!("custom:{}:{}", c.ratio, c.name), label(c))).collect()
 }
 
-/// `id` while the dialog lists it, else Square Pixels: the dialog shows an id it no longer lists (a custom ratio
-/// deleted since it was remembered) as Square Pixels, and Create gives what it showed.
-fn listed_pixel_aspect(app: &PhotocraftApp, id: &str) -> String {
-    let listed = PIXEL_ASPECTS.iter().any(|(known, _)| *known == id) || custom_pixel_aspects(app).iter().any(|(custom, _)| custom == id);
-    if listed { id.to_owned() } else { SQUARE_PIXELS.to_owned() }
+/// `id` as the dialog lists it now, with `custom` from [`custom_pixel_aspects`]. A custom ratio renamed since it was
+/// remembered is the saved one with its factor, which the list is keyed by (#27908). One that is gone is Square Pixels:
+/// the dialog shows an id it no longer lists that way, and Create gives what it showed.
+pub(crate) fn listed_pixel_aspect(custom: &[(String, String)], id: &str) -> String {
+    if PIXEL_ASPECTS.iter().any(|(known, _)| *known == id) {
+        return id.to_owned();
+    }
+    let factor = |id: &str| id.strip_prefix("custom:").and_then(|rest| rest.split_once(':')).map(|(factor, _)| factor.to_owned());
+    let same_factor = || factor(id).and_then(|wanted| custom.iter().find(|(listed, _)| factor(listed).as_ref() == Some(&wanted)));
+    custom.iter().find(|(listed, _)| listed == id).or_else(same_factor).map_or_else(|| SQUARE_PIXELS.to_owned(), |(listed, _)| listed.clone())
 }
 
 /// The engine's saved document presets as the dialog's library, in the engine's order.
 fn saved_library(app: &PhotocraftApp) -> PresetLibrary<DocumentOptions> {
     let mut library = PresetLibrary::new();
-    for preset in &app.session.presets.documents {
+    for preset in &app.session.presets().documents {
         let mut options = to_options(&preset.settings);
         options.name.clone_from(&preset.name);
         if library.add(&GroupPath::root(), &preset.name, options).is_err() {
@@ -174,7 +210,7 @@ pub(crate) fn profiles(app: &PhotocraftApp) -> Vec<ColorProfiles> {
             let space = photocraft_engine::color_cmds::mode_space(*mode);
             let mut others: Vec<String> = craft::cms::Builtin::ALL.iter().filter(|b| b.profile().color_space == space).map(|b| b.id().to_string()).collect();
             others.extend(installed.iter().filter(|i| i.is_destination() && i.color_space == space).map(|i| i.path.clone()));
-            ColorProfiles::new(*dialog_mode, app.session.color.working(*mode).description.clone(), others)
+            ColorProfiles::new(*dialog_mode, app.session.color().working(*mode).description.clone(), others)
         })
         .collect()
 }
@@ -287,3 +323,6 @@ pub(crate) fn to_options(settings: &DocumentSettings) -> DocumentOptions {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod saved_tab_tests;

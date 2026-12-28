@@ -266,7 +266,7 @@ impl Markers {
     /// The markers' inputs for the active layer, or `None` when no markers show: no path text under a
     /// path tool, Target Path hidden, or a path with no usable range.
     fn of(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Self> {
-        if !app.ui.view.shows(app.ui.view.show.target_path) {
+        if !app.ui.view.shows(app.active_show().target_path) {
             return None;
         }
         let text = active_text(app)?;
@@ -544,12 +544,12 @@ mod tests {
                         paragraphs: vec![photocraft_doc::text::ParagraphRun { len: 3, style: ParagraphStyle { align, ..Default::default() } }],
                         ..Default::default()
                     };
-                    text.shape = TextShape::Path { path: path.clone(), start: 200.0, end: None, flip };
+                    text.shape = TextShape::Path { path: path.clone(), start: 200.0, end: None, flip, lower_half: false };
                     let old = engine.layout(&text, 72.0);
                     let old_warp = Warp::on_path_with_text_start(&text.shape, f64::from(old.lines[0].x0)).unwrap();
                     let geometry = PathGeometry::new(&path, flip).unwrap();
                     let range = effective_range(&text, &geometry).unwrap();
-                    text.shape = TextShape::Path { path, start: range[0] as f32, end: Some(range[1] as f32), flip };
+                    text.shape = TextShape::Path { path, start: range[0] as f32, end: Some(range[1] as f32), flip, lower_half: false };
                     let new = engine.layout(&text, 72.0);
                     let new_warp = Warp::on_path_with_text_start(&text.shape, f64::from(new.lines[0].x0)).unwrap();
                     assert_eq!(old.glyphs.len(), new.glyphs.len());
@@ -739,7 +739,7 @@ mod tests {
         propose(&mut app, Some(range(30.0, 100.0)));
         assert!(display_doc(&mut app, 0).is_some());
         let st = app.session.active_mut().unwrap();
-        st.doc = Arc::new((*st.doc).clone());
+        *st.doc_mut() = Arc::new((*st.doc).clone());
         assert!(display_doc(&mut app, 0).is_none());
     }
 
@@ -749,13 +749,14 @@ mod tests {
         let mut app = app(Tool::PathSelection);
         let st = app.session.active_mut().unwrap();
         let id = st.active_layer.unwrap();
-        let layer = Arc::make_mut(&mut st.doc).layer_mut(id).unwrap();
+        let layer = Arc::make_mut(st.doc_mut()).layer_mut(id).unwrap();
         let LayerContent::Text(text) = &mut layer.content else { panic!("expected text") };
         text.shape = TextShape::Path {
             path: photocraft_doc::vector::Subpath::polygon(&[(20.0, 20.0), (180.0, 20.0), (180.0, 180.0), (20.0, 180.0)]),
             start: 20.0,
             end: Some(700.0),
             flip: false,
+            lower_half: false,
         };
         let before = shape(&app);
         let count = steps(&app);
@@ -812,7 +813,7 @@ mod tests {
         let layer_id = st.active_layer.unwrap();
         let LayerContent::Text(t) = &mut modified.layer_mut(layer_id).unwrap().content else { panic!("expected text") };
         t.text = "A very long sentence on a path that is guaranteed to overflow the assigned span".into();
-        st.doc = Arc::new(modified);
+        *st.doc_mut() = Arc::new(modified);
         assert_eq!(st.doc.id, doc_id);
         assert_eq!(st.revision, revision);
         assert!(!Arc::ptr_eq(&st.doc, &original_arc));
@@ -829,7 +830,7 @@ mod tests {
         t.text = "ABC".into();
         let TextShape::Path { end, .. } = &mut t.shape else { panic!("expected path") };
         *end = Some(21.0);
-        st.doc = Arc::new(modified);
+        *st.doc_mut() = Arc::new(modified);
         assert_eq!(st.doc.id, doc_id);
         assert_eq!(st.revision, revision);
         assert!(!Arc::ptr_eq(&st.doc, &prev_arc));
@@ -845,7 +846,7 @@ mod tests {
         let LayerContent::Text(t) = &mut modified.layer_mut(layer_id).unwrap().content else { panic!("expected text") };
         let TextShape::Path { end, .. } = &mut t.shape else { panic!("expected path") };
         *end = Some(180.0);
-        st.doc = Arc::new(modified);
+        *st.doc_mut() = Arc::new(modified);
         assert_eq!(st.doc.id, doc_id);
         assert_eq!(st.revision, revision);
 
@@ -911,7 +912,7 @@ mod tests {
 
         let st = app.session.active_mut().unwrap();
         let cloned_doc = (*st.doc).clone();
-        st.doc = Arc::new(cloned_doc);
+        *st.doc_mut() = Arc::new(cloned_doc);
         let geom_doc_replaced = active_path_geometry(&app, &text).expect("recomputed geometry");
         assert!(!Arc::ptr_eq(&geom1, &geom_doc_replaced));
 
@@ -985,7 +986,7 @@ mod tests {
         app.session
             .edit("shorten path beyond start", |doc, _| {
                 let LayerContent::Text(text) = &mut doc.layer_mut(id).unwrap().content else { panic!("expected text") };
-                text.shape = TextShape::Path { path: shortened, start: 50.0, end: Some(80.0), flip: false };
+                text.shape = TextShape::Path { path: shortened, start: 50.0, end: Some(80.0), flip: false, lower_half: false };
                 Ok(())
             })
             .unwrap();
@@ -1023,7 +1024,7 @@ mod tests {
         let geometry = PathGeometry::new(&path, false).unwrap();
         let make_text = |start: f32, end: Option<f32>| TextLayer {
             text: "ABC".into(),
-            shape: TextShape::Path { path: path.clone(), start, end, flip: false },
+            shape: TextShape::Path { path: path.clone(), start, end, flip: false, lower_half: false },
             ..Default::default()
         };
 
