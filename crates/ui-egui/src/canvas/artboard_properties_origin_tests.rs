@@ -117,6 +117,31 @@ fn pixel_layers_and_the_command_keep_canvas_coordinates() {
     assert_eq!(board(&h, first).y0, 120);
 }
 
+/// The canvas also grows to the left and the top when another board or a pixel layer is moved past its corner, or a new
+/// board is put there: the board shown keeps its position.
+#[test]
+fn growth_for_something_else_leaves_the_value() {
+    let grow = |h: &mut Page, [first, other, pixels]: [LayerId; 3], what: usize| {
+        let past = |layer: LayerId, by: i32| json!({"layer": layer.0, "dx": 0, "dy": by});
+        match what {
+            0 => h.state_mut().run("layer.translate", past(other, -400)),
+            1 => h.state_mut().run("layer.translate", past(pixels, -900)),
+            2 => h.state_mut().run("layer.new.artboard", json!({"rect": [0, -300, 100, 100]})),
+            _ => h.state_mut().run("layer.artboard.addBeside", json!({"layer": first.0, "side": "top"})),
+        }
+        .unwrap();
+        h.run_steps(3);
+    };
+    for what in 0..4 {
+        let (mut h, ids) = page();
+        type_into(&mut h, "Y", "-50");
+        let (at, height) = (board(&h, ids[0]).y0, doc(&h).size.height);
+        grow(&mut h, ids, what);
+        assert!(board(&h, ids[0]).y0 > at && doc(&h).size.height > height, "{what}: the canvas grew at the top");
+        assert_eq!(shown(&h, "Y"), -50.0, "{what}");
+    }
+}
+
 /// Scaling or turning the whole document was not measured: a board counts from the canvas corner then, as before.
 #[test]
 fn a_resized_or_turned_document_counts_from_the_canvas_corner() {
