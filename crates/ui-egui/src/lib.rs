@@ -1369,6 +1369,9 @@ mod displace_scripted_values_tests;
 mod profile_open_tests;
 
 #[cfg(test)]
+mod file_drop_contours_tests;
+
+#[cfg(test)]
 mod type_missing_font_brackets_tests;
 #[cfg(test)]
 mod type_missing_font_edit_alert_tests;

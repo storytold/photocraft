@@ -28,6 +28,29 @@ pub fn is_preset_file(name: &str) -> bool {
     PRESET_EXTS.contains(&ext(name).as_str())
 }
 
+/// Is `name` a contour file (`.shc`)? Only a drop on the tab strip loads one (#30931); File › Open and the other drops
+/// keep treating it as an unknown file.
+pub(crate) fn is_contour_file(name: &str) -> bool {
+    ext(name) == "shc"
+}
+
+/// A contour file dropped on the tab strip: its contours join the user's contour list, after the ones already there.
+/// The document and its history stay as they are. `path` is read when it is absolute, else `bytes`.
+pub(crate) fn add_dropped_contours(app: &mut PhotocraftApp, name: &str, path: Option<&std::path::Path>, bytes: Option<&[u8]>) -> Result<(), String> {
+    let params = match (path.filter(|p| p.is_absolute()), bytes) {
+        (Some(path), _) => json!({"path": path.to_string_lossy()}),
+        (None, Some(bytes)) => json!({"data": photocraft_engine::paint::tile::b64_encode(bytes)}),
+        (None, None) => return Err(tl!("couldn't read the file").to_string()),
+    };
+    let r = app.run("layer.layerStyle.contours.load", params)?;
+    let n = r.get("loaded").and_then(Value::as_array).map_or(0, Vec::len) as u64;
+    app.ui.status_error = false;
+    let file = crate::file_open::display_name(name);
+    app.ui.status =
+        crate::i18n::fmt(&crate::i18n::trn(crate::i18n::current(), n, "Added {n} contour from {file}", "Added {n} contours from {file}"), &[("file", &file)]);
+    Ok(())
+}
+
 /// Image files Import Brushes… offers besides `.abr`: each becomes a sampled brush tip.
 pub const BRUSH_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "psd", "psb", "bmp", "gif", "webp", "tga"];
 
