@@ -47,6 +47,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["File"], "Package…", None, "file.package"),
     (&["File"], "---", None, "---"),
     (&["File", "Automate"], "Batch…", None, "file.automate.batch"),
+    (&["File", "Automate"], "PDF Presentation…", None, "file.automate.pdfPresentation"),
     (&["File", "Automate"], "Create Droplet…", None, "file.automate.createDroplet"),
     (&["File", "Automate", "Generator Plug-Ins"], "Image Assets", None, "file.generate.imageAssets"),
     (&["File", "Automate"], "---", None, "---"),

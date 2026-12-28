@@ -1665,7 +1665,7 @@ fn jpeg_page(one: &Document, quality: Option<f64>, cmd: &str) -> Result<Vec<u8>>
 
 /// What [`jpeg_page_masked`] writes and in which colours.
 #[derive(Clone, Copy, PartialEq)]
-enum PageColours {
+pub(crate) enum PageColours {
     /// A JPEG of the composite's samples as they are.
     Jpeg,
     /// The page's exact 8-bit RGB samples as a zlib stream (#13651).
@@ -1677,7 +1677,13 @@ enum PageColours {
 
 /// [`jpeg_page`], or the page as `colours` asks, and, when `masked`, the page's [`soft_mask`] taken from the composite
 /// before it goes over white.
-fn jpeg_page_masked(one: &Document, save: crate::file_cmds::SaveOpts, colours: PageColours, masked: bool, cmd: &str) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+pub(crate) fn jpeg_page_masked(
+    one: &Document,
+    save: crate::file_cmds::SaveOpts,
+    colours: PageColours,
+    masked: bool,
+    cmd: &str,
+) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
     crate::file_cmds::check_flattenable(one, cmd)?;
     let composite = photocraft_compose::flatten(one);
     let mask = if masked { soft_mask(&composite.px)? } else { None };
