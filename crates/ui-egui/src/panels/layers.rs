@@ -55,7 +55,13 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let reveal = app.pending_reveal;
     let ctx = ui.ctx().clone();
     // A press here commits a pending crop before the rows are built, so it acts on the cropped document (#17660).
+    let shown_doc = app.session.active().map(|st| st.doc.id);
     let holds_menu = crate::crop_ui::commit_on_panel_press(app, ui);
+    // A paused action the commit resumed can make another document active: this press stops here, not on that one.
+    if app.session.active().map(|st| st.doc.id) != shown_doc {
+        ctx.request_repaint();
+        return;
+    }
     let compared = crate::canvas::compare_split::holds_panel(app, ui);
     // Thumbnail Contents is the clip preference alone, so the panel reads it each pass.
     app.ui.layers_settings.options.thumbnail_contents = crate::layers_panel_ui::thumbnail_contents(app);
