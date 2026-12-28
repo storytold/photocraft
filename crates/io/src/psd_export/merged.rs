@@ -12,8 +12,35 @@ const MAX_PLANES_BYTES: u64 = 64 << 30;
 /// could not be held, before any layer or plane is built: a sparse document with a huge canvas
 /// stores little, but its merged image is dense.
 pub(super) fn check_planes_fit(doc: &Document, fmt: &PixelFormat) -> Result<(), crate::IoError> {
-    let planes = (fmt.mode.color_channels() + 1 + doc.channels.len()) as u64;
+    check_planes_with(doc, fmt, crate::memory::available())
+}
+
+fn check_planes_with(doc: &Document, fmt: &PixelFormat, available: Option<u64>) -> Result<(), crate::IoError> {
+    let extra = doc.channels.len().saturating_add(usize::from(doc.quick_mask.is_some()));
+    let planes = (fmt.mode.color_channels() + 1).saturating_add(extra).min(56) as u64;
     let needed = doc.size.area().saturating_mul(fmt.sample.bytes() as u64).saturating_mul(planes);
+    check_dense(doc, needed, available)
+}
+
+/// Palette and ink exports build their own planes before the ordinary merged
+/// path. If the palette cannot be used the ordinary path checks its own size too.
+pub(super) fn check_layerless_fit(doc: &Document, available: Option<u64>) -> Result<(), crate::IoError> {
+    let area = doc.size.area();
+    let needed = match doc.mode {
+        ColorMode::Bitmap => u64::from(doc.size.width.div_ceil(8)) * u64::from(doc.size.height),
+        ColorMode::Indexed => area.saturating_mul(1 + u64::from(doc.quick_mask.is_some())),
+        ColorMode::Multichannel => {
+            let depth = doc.depth.bytes().min(2) as u64;
+            let samples = doc.channels.iter().take(56).map(|ch| ch.surface.channels() as u64).max().unwrap_or(0);
+            // The current channel's interleaved float samples live beside the planes.
+            area.saturating_mul(depth * doc.channels.len().clamp(1, 56) as u64 + 4 * samples)
+        }
+        _ => return Ok(()),
+    };
+    check_dense(doc, needed, available)
+}
+
+fn check_dense(doc: &Document, needed: u64, available: Option<u64>) -> Result<(), crate::IoError> {
     if needed > MAX_PLANES_BYTES {
         return Err(crate::IoError::Unsupported(format!(
             "this {} × {} px document's merged image needs about {:.0} GB, more than a save writes",
@@ -22,7 +49,18 @@ pub(super) fn check_planes_fit(doc: &Document, fmt: &PixelFormat) -> Result<(), 
             needed as f64 / 1e9
         )));
     }
-    crate::memory::check_fits(doc.size.width, doc.size.height, needed, crate::memory::available())
+    check_save_memory(needed, available)
+}
+
+/// Reserve up to another buffer for encoding, capped at the usual headroom.
+/// A small save should not depend on hundreds of MiB of free memory.
+pub(super) fn check_save_memory(needed: u64, available: Option<u64>) -> Result<(), crate::IoError> {
+    if let Some(free) = available
+        && needed.saturating_add(needed.min(crate::memory::RESERVE)) > free
+    {
+        return Err(crate::IoError::Unsupported(format!("not enough memory to save this image: {needed} bytes needed plus working space, {free} bytes free")));
+    }
+    Ok(())
 }
 
 /// The merged image's planes (colour channels, then alpha), big-endian, matted against white
@@ -237,7 +275,19 @@ mod tests {
         let e = check_planes_fit(&doc, &doc.pixel_format()).unwrap_err().to_string();
         assert!(e.contains("more than a save writes"), "{e}");
         let small = Document::new("small", photocraft_geom::Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
-        assert!(check_planes_fit(&small, &small.pixel_format()).is_ok());
+        assert!(check_planes_with(&small, &small.pixel_format(), Some(1 << 20)).is_ok());
+        assert!(check_planes_with(&small, &small.pixel_format(), Some(1024)).is_err());
+        let mut masked = Document::new("quick mask", photocraft_geom::Size::new(120_000, 120_000), ColorMode::Rgb, SampleType::U8);
+        assert!(check_planes_with(&masked, &masked.pixel_format(), None).is_ok());
+        masked.quick_mask = Some(photocraft_doc::AlphaChannel::new("Quick Mask", Surface::new(PixelFormat::GRAY8)));
+        assert!(check_planes_with(&masked, &masked.pixel_format(), None).is_err());
+        let mut huge = doc;
+        huge.mode = ColorMode::Indexed;
+        assert!(check_layerless_fit(&huge, None).is_err());
+        huge.mode = ColorMode::Multichannel;
+        assert!(check_layerless_fit(&huge, None).is_err());
+        huge.mode = ColorMode::Bitmap;
+        assert!(check_layerless_fit(&huge, None).is_ok());
     }
     use photocraft_raster::Surface;
 

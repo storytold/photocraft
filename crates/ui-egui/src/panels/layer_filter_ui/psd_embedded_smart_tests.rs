@@ -24,7 +24,7 @@ fn reopened_psd() -> Document {
         let id = s.active().unwrap().active_layer.unwrap().0;
         s.execute("layer.setProps", json!({"layer": id, "name": name})).unwrap();
     }
-    let options = photocraft_io::ExportOptions { read_linked_files: true, ..Default::default() };
+    let options = photocraft_io::ExportOptions { read_linked_files: true, document_path: Some(directory.path().join("reopened.psd")), ..Default::default() };
     let out = photocraft_io::export(&s.active().unwrap().doc, "psd", &options).unwrap();
     photocraft_io::import("reopened.psd", &out.bytes).unwrap().document
 }

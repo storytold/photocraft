@@ -124,6 +124,8 @@ pub struct PsdExportOptions {
 #[derive(Debug, Clone, Default)]
 pub(super) struct NestedWork {
     pub(super) ancestors: Vec<[u8; 32]>,
+    /// Bytes reserved for copies of linked records throughout this save.
+    copied: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(super) spent: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -254,7 +256,7 @@ fn inside_document_folder(file: &std::path::Path, document: Option<&std::path::P
 fn fill_working_bytes(canvas: photocraft_geom::Rect, fmt: PixelFormat) -> u64 {
     let area = u64::from(canvas.width()).saturating_mul(u64::from(canvas.height()));
     let channels = fmt.channels() as u64;
-    area.saturating_mul(20 + 4 * channels + fmt.sample.bytes() as u64 * channels)
+    area.saturating_mul(20 + 4 * channels).saturating_add(photocraft_raster::tile_storage_bytes(canvas, &fmt))
 }
 
 fn h_of(r: photocraft_geom::Rect) -> usize {
@@ -1231,17 +1233,20 @@ impl Ex<'_> {
                             .find_map(|(sig, k, data)| {
                                 LINK_KEYS
                                     .contains(&k)
-                                    .then(|| crate::linked::copy_item(data, path, &uuid))
+                                    .then(|| {
+                                        crate::linked::copy_item_within(data, path, &uuid, |bytes| {
+                                            use std::sync::atomic::Ordering::Relaxed;
+                                            self.nested
+                                                .copied
+                                                .try_update(Relaxed, Relaxed, |n| n.checked_add(bytes).filter(|&sum| sum <= LINKED_COPY_BUDGET))
+                                                .is_ok()
+                                        })
+                                    })
                                     .flatten()
-                                    .map(|data| (*sig, *k, std::sync::Arc::new(data)))
+                                    .map(|copy| copy.map(|data| (*sig, *k, std::sync::Arc::new(data))))
                             })
-                            .ok_or_else(|| format!("the linked source {path} has no readable record to copy independently"))?;
-                        // Each copy is kept and written out again: bound what all of them add up to.
-                        let copied = self.smart.copied.saturating_add(copy.2.len() as u64);
-                        if copied > LINKED_COPY_BUDGET {
-                            return Err(format!("the linked source {path} is shared by more smart objects than a save can copy it for"));
-                        }
-                        self.smart.copied = copied;
+                            .ok_or_else(|| format!("the linked source {path} has no readable record to copy independently"))?
+                            .ok_or_else(|| format!("the linked source {path} is shared by more smart objects than a save can copy it for"))?;
                         self.smart.linked_copies.insert(key, copy);
                     }
                     uuid
@@ -1330,7 +1335,7 @@ impl Ex<'_> {
 
     /// Reuse conversion only for the same contents identity, actual-byte digest and linked-file policy.
     fn embed_hashed(&mut self, contents_id: SmartContentsId, file_name: &str, bytes: &[u8], linked: bool, hash: [u8; 32]) -> Result<Source, String> {
-        let key = (contents_id, hash, linked);
+        let key = (contents_id, hash, linked, file_name.to_owned());
         if let Some(r) = self.smart.converted.get(&key) {
             return r.clone();
         }
@@ -1359,7 +1364,7 @@ impl Ex<'_> {
                 &doc,
                 &PsdExportOptions { force_psb: true, document_path: self.document.clone(), read_linked_files: self.read_linked_files, ..Default::default() },
                 self.smart.depth + 1,
-                &self.ctl,
+                &Interrupt::cancel_only(&|| self.ctl.cancelled()),
                 nested,
             )
             .map_err(|e| format!("its annotations cannot be written: {e}"))?;
@@ -1372,12 +1377,13 @@ impl Ex<'_> {
             // Embedded formats we can't decode (vector PDF/AI…) are kept; their size comes from the
             // layer. A linked file we can't decode is not embedded.
             // Once per distinct source: objects that share bytes would each import them again.
-            let geometry = match self.smart.geometry_of_bytes.get(&hash) {
+            let input = (hash, file_name.to_owned());
+            let geometry = match self.smart.geometry_of_bytes.get(&input) {
                 Some(g) => g.clone(),
                 None => {
                     let g = crate::linked::source_geometry(file_name, bytes, &self.ctl);
                     if !self.ctl.cancelled() {
-                        self.smart.geometry_of_bytes.insert(hash, g.clone());
+                        self.smart.geometry_of_bytes.insert(input, g.clone());
                     }
                     g
                 }
@@ -1412,11 +1418,9 @@ impl Ex<'_> {
         // machine is written without pixels (its fill definition stays, and readers render it),
         // with a warning, rather than exhausting memory.
         let needed = fill_working_bytes(self.canvas, self.fmt);
-        if let Err(e) = crate::memory::check_fits(self.canvas.width(), self.canvas.height(), needed.min(FILL_RENDER_BUDGET + 1), crate::memory::available())
-            .and_then(
-                |()| if needed > FILL_RENDER_BUDGET { Err(crate::IoError::Unsupported("it is larger than a fill is rendered at".into())) } else { Ok(()) },
-            )
-        {
+        if let Err(e) = merged::check_save_memory(needed.min(FILL_RENDER_BUDGET + 1), crate::memory::available()).and_then(|()| {
+            if needed > FILL_RENDER_BUDGET { Err(crate::IoError::Unsupported("it is larger than a fill is rendered at".into())) } else { Ok(()) }
+        }) {
             self.warnings.push(format!("layer \"{}\": its fill was saved without pixels ({e})", l.name));
             return Surface::new(self.fmt);
         }

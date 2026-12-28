@@ -1301,6 +1301,8 @@ fn linked_files_are_embedded_only_from_the_document_folder() {
 /// canvas size is allocated.
 #[test]
 fn a_fill_over_a_huge_canvas_is_not_rendered() {
+    let narrow = photocraft_geom::Rect::new(0, 0, 1, 300_000);
+    assert!(fill_working_bytes(narrow, PixelFormat::RGBA32F) > 1 << 30);
     let mut doc = document(300_000, 300_000);
     let fill = photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0));
     let layer = Layer::new("Fill", LayerContent::Fill(fill.clone()));

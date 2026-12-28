@@ -12,8 +12,8 @@ use serde_json::json;
 use super::tests::{filter, listed_app};
 use crate::PhotocraftApp;
 
-fn save_and_open(doc: &Document) -> Document {
-    let options = photocraft_io::ExportOptions { read_linked_files: true, ..Default::default() };
+fn save_and_open(doc: &Document, directory: &tempfile::TempDir) -> Document {
+    let options = photocraft_io::ExportOptions { read_linked_files: true, document_path: Some(directory.path().join("reopened.psd")), ..Default::default() };
     let out = photocraft_io::export(doc, "psd", &options).unwrap();
     photocraft_io::import("reopened.psd", &out.bytes).unwrap().document
 }
@@ -33,7 +33,7 @@ fn reopened_psd() -> Document {
         let id = s.active().unwrap().active_layer.unwrap().0;
         s.execute("layer.setProps", json!({"layer": id, "name": name})).unwrap();
     }
-    let mut doc = save_and_open(&s.active().unwrap().doc);
+    let mut doc = save_and_open(&s.active().unwrap().doc, &directory);
     let link = LibraryLink {
         element_reference: "cloud-asset://library.example/assets/0f1e2d3c-graphic".into(),
         name: "Logo".into(),
@@ -54,7 +54,7 @@ fn reopened_psd() -> Document {
     let mut bytes = photocraft_io::linked::rebuild_block(&bytes, &|u: &str| u != library.as_str(), &[]).expect("the embedded item is dropped");
     bytes.extend(encode_library_linked_file(&library, "Logo.png", &link));
     *data = Arc::new(bytes);
-    save_and_open(&doc)
+    save_and_open(&doc, &directory)
 }
 
 fn uuid(doc: &Document, name: &str) -> String {

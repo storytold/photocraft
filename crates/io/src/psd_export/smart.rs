@@ -48,7 +48,7 @@ pub(super) struct SmartOut {
     pub(super) add: Vec<crate::linked::LinkedFile>,
     /// Sources converted so far, by contents identity, bytes and whether they were read from a
     /// link (`Err` = can't be embedded).
-    pub(super) converted: std::collections::HashMap<(SmartContentsId, [u8; 32], bool), Result<Source, String>>,
+    pub(super) converted: std::collections::HashMap<(SmartContentsId, [u8; 32], bool, String), Result<Source, String>>,
     /// Only immutable embedded owners are memoized for this export; pinning prevents address reuse.
     pub(super) embedded_hashes: std::collections::HashMap<usize, OwnedSourceHash>,
     /// Each placed layer has its own id, even when it duplicates an imported layer.
@@ -77,10 +77,8 @@ pub(super) struct SmartOut {
     /// Size and resolution of each preserved linked source read for a smart object, by uuid: the
     /// objects that share one source read it once (`None` = unreadable).
     pub(super) geometry: std::collections::HashMap<String, Option<Geometry>>,
-    /// The same for sources read from bytes, by digest.
-    pub(super) geometry_of_bytes: std::collections::HashMap<[u8; 32], Result<Geometry, String>>,
-    /// Bytes of preserved linked-source records copied for independent smart objects so far.
-    pub(super) copied: u64,
+    /// The same for sources read from bytes, by digest and the name used to select an importer.
+    pub(super) geometry_of_bytes: std::collections::HashMap<([u8; 32], String), Result<Geometry, String>>,
     /// Source-bound previews shared by private blocks and smart-filter source documents.
     pub(super) vector_previews: crate::vector_preview::ExportCache,
 }

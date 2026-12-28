@@ -399,8 +399,20 @@ pub fn contains_item(data: &[u8], record: &[u8]) -> bool {
 }
 
 /// Preserve the app's historical lossy-ID lookup; raw payload is never rewritten.
+#[cfg(test)]
 pub(crate) fn copy_item(data: &[u8], uuid: &str, new_uuid: &str) -> Option<Vec<u8>> {
-    craft_psd::smart::iter_linked_records(data).find(|record| record.uuid.is_some_and(|id| String::from_utf8_lossy(id) == uuid))?.copy_with_uuid(new_uuid)
+    copy_item_within(data, uuid, new_uuid, |_| true).flatten()
+}
+
+/// No match, a refused copy, or the copied record. Admit its exact framed size
+/// while the payload is still borrowed, before constructing either owned buffer.
+pub(crate) fn copy_item_within(data: &[u8], uuid: &str, new_uuid: &str, admit: impl FnOnce(u64) -> bool) -> Option<Option<Vec<u8>>> {
+    let record = craft_psd::smart::iter_linked_records(data).find(|record| record.uuid.is_some_and(|id| String::from_utf8_lossy(id) == uuid))?;
+    let len = record.item()?.len().checked_sub(record.uuid?.len())?.checked_add(new_uuid.len())?.checked_add(8)?.checked_next_multiple_of(4)?;
+    if !admit(len as u64) {
+        return Some(None);
+    }
+    record.copy_with_uuid(new_uuid).map(Some)
 }
 
 #[cfg(test)]
@@ -513,6 +525,13 @@ mod tests {
         let mut raw = encode_linked_file(&LinkedFile { uuid: "old".into(), file_name: "missing.psb".into(), bytes: vec![7; 5] });
         raw[8..12].copy_from_slice(b"liFE");
         let copy = copy_item(&raw, "old", "independent-copy").unwrap();
+        assert_eq!(
+            copy_item_within(&raw, "old", "independent-copy", |bytes| {
+                assert_eq!(bytes, copy.len() as u64);
+                false
+            }),
+            Some(None)
+        );
         assert_eq!(block_uuids(&copy), vec!["independent-copy"]);
         let original_len = u64::from_be_bytes(raw[..8].try_into().unwrap()) as usize;
         let copied_len = u64::from_be_bytes(copy[..8].try_into().unwrap()) as usize;

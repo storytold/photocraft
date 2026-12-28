@@ -75,6 +75,9 @@ fn document_to_psd_sized_with_patterns(
     nested: NestedWork,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     let layerless_limit = opts.size_limit_psb.then_some(size_limit);
+    if matches!(doc.mode, ColorMode::Multichannel | ColorMode::Indexed | ColorMode::Bitmap) {
+        super::merged::check_layerless_fit(doc, crate::memory::available())?;
+    }
     if doc.mode == ColorMode::Multichannel {
         return crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns);
     }
