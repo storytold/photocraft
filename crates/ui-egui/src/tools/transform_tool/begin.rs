@@ -7,8 +7,8 @@ use super::commit::{DEGENERATE_BOX, STILL_APPLYING, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{
-    Above, AbovePlan, LayerPreview, Prepared, bare_texels, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview, prepare_layer,
-    prepare_lone, prepare_several, shows_smart_filters, warp_preview_image,
+    Above, AbovePlan, LayerPreview, Prepared, bare_texels, covers_of, drawn_in, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview,
+    prepare_layer, prepare_lone, prepare_several, shows_smart_filters, view_of, warp_preview_image,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LINKED_LOCKED, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview,
@@ -464,13 +464,16 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
+    // Under View › Show Active Layer Only (#9705) the layers covering the moving one are the ones the canvas draws.
+    let covers = app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc));
+    let view = app.session.active().and_then(view_of);
     // Commands keep the size threshold and progress window. Background Frame handles use the
     // pending path so covering bounds are prepared after the box opens.
     // Frame and Controls do not need a size estimate before opening their session. In particular,
     // Frame's covering bounds can require scanning uncached raster content.
     let (plan, big) = match entry {
         Entry::Command | Entry::Scaling | Entry::Rotating | Entry::Warp | Entry::Distorting => {
-            let plan = AbovePlan::new(&doc, id);
+            let plan = AbovePlan::new(&covers, id).in_view(view);
             let clipping_area = super::clip::ClipPreview::area(&doc, id);
             let big = plan.area().saturating_add(moving_area).saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX;
             (Some(plan), big)
@@ -479,7 +482,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
     };
     let fill = photocraft_engine::transform_cmds::Vacated::of(&doc, id, app.session.tools.background);
     let prepare = move |canceled: &dyn Fn() -> bool| {
-        let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
+        let plan = plan.unwrap_or_else(|| AbovePlan::new(&covers, id).in_view(view));
         let mode = if frame_only {
             LayerPreview::Frame
         } else if fit_unfiltered_pixels {
@@ -488,7 +491,7 @@ fn begin_on(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry, path: Op
             LayerPreview::Cached(fill)
         };
         photocraft_engine::smart_cmds::with_source_context(document_path.as_deref(), authorize, || {
-            prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize))
+            prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize).with_view(view))
         })
     };
     // A small rectangular Frame at the top of the root stack has a bounded source frame and no
@@ -611,7 +614,7 @@ fn video_layer(app: &PhotocraftApp) -> Option<(DocId, u64, LayerId)> {
 /// (16 MP: about a 4096 × 4096 layer, a few tenths of a second to read and composite).
 const PREPARE_IN_BACKGROUND_PX: u64 = 16 << 20;
 
-fn texture_limit(app: &PhotocraftApp, ctx: &egui::Context) -> usize {
+pub(super) fn texture_limit(app: &PhotocraftApp, ctx: &egui::Context) -> usize {
     ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()))
 }
 
@@ -671,7 +674,9 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let path = app.session.active().and_then(|state| state.link_path().map(str::to_string));
     let authorize = super::preview_authorization(app);
     let filtered = ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && shows_smart_filters(l)));
-    let top = *ids.last().ok_or("no layer")?;
+    if ids.is_empty() {
+        return Err("no layer".into());
+    }
     if b.is_empty() && !filtered {
         return Err("Could not transform: the layers are empty".into());
     }
@@ -699,9 +704,11 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
+    let covers = app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc));
+    let view = app.session.active().and_then(view_of);
     let prepare = move |canceled: &dyn Fn() -> bool| {
         photocraft_engine::smart_cmds::with_source_context(path.as_deref(), authorize, || {
-            prepare_several(&source, ids, top, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize))
+            prepare_several(&source, &covers, ids, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize).with_view(view))
         })
     };
     // Filtered pixels can cover far less than the source, even no pixels at all. Every source
@@ -852,6 +859,9 @@ pub(crate) fn begin_content_aware(
     crate::type_tool::commit(app);
     let rect = [region.x0 as f64, region.y0 as f64, region.x1 as f64, region.y1 as f64];
     let session = app.ui.alloc_id();
+    // The last session's Amount, Protect channel and skin tones (#30921); the link is on at every start (#30922).
+    let channels: Vec<String> = doc.channels.iter().map(|c| c.name.clone()).collect();
+    let options = crate::state::ContentAwareOptions::remembered(&app.ui.tool_options, &channels);
     // The command vacates the area before writing the result, as Delete does: transparent, or on
     // the Background the background colour (a layer without transparency otherwise keeps it).
     let background = doc.is_background(id).then_some(app.session.tools.background);
@@ -870,14 +880,14 @@ pub(crate) fn begin_content_aware(
         s.prune();
     }
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
-    let above = Above::new(&doc, id, max_side);
+    let above = Above::new(&app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc)), id, max_side);
     above.hide_in(&mut pd.layers);
     let pixels = super::preview::read_surface(surf, region, max_side, photocraft_compose::cmyk_space(&doc).as_ref());
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), pixels);
     app.transform_preview = Some(OpenPreview {
         opacity: layer.opacity * layer.fill_opacity,
         above: Some(above),
-        follow: Some(Follow { revision, hidden: Vec::new(), selected: None }),
+        follow: Some(Follow { revision, hidden: Vec::new(), selected: None, view: app.session.active().and_then(view_of) }),
         content_aware: Some(live),
         ..OpenPreview::new(session, Arc::new(pd), textures, app.ui.tool)
     });
@@ -892,7 +902,7 @@ pub(crate) fn begin_content_aware(
         target: None,
         path: None,
         made: None,
-        content_aware: Some(Default::default()),
+        content_aware: Some(options),
         placed: None,
         free_transform_warp: false,
         drag: None,
@@ -1496,7 +1506,7 @@ pub fn warps_active_layer(app: &PhotocraftApp) -> bool {
 /// missing linked file): the texels keep the warp, so the caller must not adopt it.
 fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [f64; 4]) -> bool {
     let (Some(t), Some(st)) = (app.ui.transform.as_ref(), app.session.active()) else { return false };
-    let (id, session) = (LayerId(t.layer), t.id);
+    let (id, session, view) = (LayerId(t.layer), t.id, view_of(st));
     let doc = st.doc.clone();
     let authorize = app.transform_preview.as_ref().and_then(|pv| pv.source_authorize).or_else(|| super::preview_authorization(app));
     let Some(plain) = without_smart_warp(&doc, id, st.link_path(), authorize) else { return false };
@@ -1507,7 +1517,7 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let Some(pv) = app.transform_preview.as_mut() else { return false };
     let bare = pv.styled.is_some() && bare_texels(&plain, id, pv.clip.as_ref());
-    let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare);
+    let (image, uv) = warp_preview_image(&drawn_in(&plain, view), id, b, max_side, bare);
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
     pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None, stored_warp: true, stale: false });
     true
@@ -1585,7 +1595,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         finish_preview(app, ctx, true);
     }
     let (Some(t), Some(st)) = (app.ui.transform.as_ref(), app.session.active()) else { return Ok(()) };
-    let (id, session) = (LayerId(t.layer), t.id);
+    let (id, session, view) = (LayerId(t.layer), t.id, view_of(st));
     let doc = st.doc.clone();
     let Some(LayerContent::Text(text)) = doc.layer(id).map(|l| &l.content) else { return Ok(()) };
     let current = text.warp.clone();
@@ -1612,7 +1622,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         let bare = pv.styled.is_some() && bare_texels(&plain, id, pv.clip.as_ref());
         // The type is read in full, also when it or its groups are hidden: the opacity hides the preview.
         super::clip::show_with_ancestors(&mut plain, id);
-        let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare);
+        let (image, uv) = warp_preview_image(&drawn_in(&plain, view), id, b, max_side, bare);
         let warped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
         let wide = std::mem::replace(&mut pv.textures, warped);
         let texture_rect = pv.texture_rect.take();

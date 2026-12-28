@@ -46,6 +46,8 @@ pub struct DocState {
     /// Original filename supplied when this document was admitted from bytes, when it has no path.
     /// Transient session metadata, not part of the document or its history.
     pub source_filename: Option<String>,
+    /// Original native RAW file buffer, taken once by interactive open completion before development.
+    pub opening_raw_source: Option<Arc<Vec<u8>>>,
     /// The file an Edit Contents document's contents were embedded from, when it has no `path` of
     /// its own: relative links inside resolve against it (#12239). It is not a Save path.
     pub link_base: Option<String>,
@@ -55,6 +57,8 @@ pub struct DocState {
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
     pub saved_revision: u64,
+    /// The saved and spot channels in the file: File › Revert reads the same channels again.
+    pub(crate) saved_channels: Vec<photocraft_doc::ChannelId>,
     /// Whether another document's save may have written over this one's file, which is not known yet. Until it is, the
     /// document reads as unsaved and [`Self::file_to_save`] is `None`; `path` and `saved_revision` stay as they are.
     pub file_in_question: bool,
@@ -91,6 +95,11 @@ pub struct DocState {
     /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
     /// turned on and those made since (#27799), which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
+    /// View › Show Active Layer Only (#9705): the canvas draws only the active layer, the groups
+    /// that hold it and its clipping base ([`crate::select_extra_cmds::active_layer_only`]). View
+    /// state: no layer's visibility changes, no history, not saved, and the Layers panel lists
+    /// every layer.
+    pub active_layer_only: bool,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
     /// The layers that left [`Self::isolated_layers`] because the document no longer held them: an undo or redo that
@@ -109,6 +118,9 @@ pub struct DocState {
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
     pub show_only: Option<ShowOnly>,
+    /// The Layer Comps panel's trash button left no comp selected; applying or selecting one ends it (#30484).
+    /// View state, not history.
+    pub no_comp_selected: bool,
     /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
     /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
     /// state before it and the one it left, and the layer id it renamed. View state, not history.
@@ -330,11 +342,13 @@ impl DocState {
         let mut history = History::default();
         let target = LayerTarget { active: active_layer, selected: active_layer.into_iter().collect() };
         history.set_current_layers(target.clone());
+        let saved_channels = doc.channel_ids();
         // Spot channels open visible, printing over the composite; alpha channels open hidden. The
         // only ink of a Multichannel document is its picture, so it opens visible too.
         let lone_ink = channel_cmds::is_lone_ink(&doc);
         let channel_view = channel_cmds::ChannelView {
             alpha_visible: (0..doc.channels.len()).map(|i| lone_ink || photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
+            channels: saved_channels.clone(),
             ..Default::default()
         };
         let mask_overlay = doc.mask_overlay.unwrap_or_default();
@@ -354,10 +368,12 @@ impl DocState {
             layer_anchor: active_layer,
             path,
             source_filename: None,
+            opening_raw_source: None,
             link_base: None,
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
+            saved_channels,
             file_in_question: false,
             view_revision: 0,
             last_damage: None,
@@ -370,12 +386,14 @@ impl DocState {
             state_symmetry: Vec::new(),
             edit_from: None,
             isolated_layers: Vec::new(),
+            active_layer_only: false,
             isolated_removed: Vec::new(),
             symmetry,
             last_symmetry: None,
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
+            no_comp_selected: false,
             undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),

@@ -25,6 +25,7 @@ mod editing;
 mod fonts;
 mod glyph_alternates;
 mod host;
+pub(crate) mod hyphenation_dialog;
 pub(crate) mod insertion_style;
 mod keyboard_return;
 pub(crate) mod language_options;
@@ -56,8 +57,9 @@ pub(crate) use editing::remember_history_step;
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
     WindowKeypadEnter, active_edit, clear_editor_keyboard, commit_before_reading, commit_before_selecting, commit_removes_layer, drop_ctrl_shift_deletes,
-    end_empty_mask_before, end_find_match, end_undone_mask, focus_editor, keypad_enter_commits, mask_editing, name_edit_history, note_editor_keyboard,
-    note_mask_layer, note_text_edit_open, open_mask, paste_from_menu, run_keeping_caret_style, step_bare_caret_size, tell_edited_layer, typing_mask_rows,
+    edit_is_elsewhere, end_empty_mask_before, end_find_match, end_undone_mask, focus_editor, keypad_enter_commits, mask_editing, name_edit_history,
+    note_editor_keyboard, note_mask_layer, note_text_edit_open, open_mask, paste_from_menu, run_keeping_caret_style, step_bare_caret_size, tell_edited_layer,
+    typing_mask_rows,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
@@ -182,6 +184,8 @@ mod paragraph_panel_caret_scope_tests;
 mod paragraph_panel_commit_key_tests;
 #[cfg(test)]
 mod paragraph_panel_list_buttons_tests;
+#[cfg(test)]
+mod paragraph_panel_negative_space_tests;
 
 #[cfg(test)]
 mod hit_nearest_layer_tests;

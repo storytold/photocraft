@@ -230,7 +230,7 @@ pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
 }
 
 /// [`check_size_tracking`] without the paragraph values, for character-only parameters.
-fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
+pub(crate) fn check_char_metrics(p: &Value) -> std::result::Result<(), String> {
     if let Some(v) = p.get("size") {
         match v.as_f64() {
             Some(size) if type_size_in_range(size) => {}
@@ -2081,7 +2081,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             id: "type.rasterize",
             label: "Rasterize Type",
-            menu: &["Layer", "Rasterize"],
+            menu: &[], // Layer › Rasterize has its own Type entry, `layer.rasterize.type` (#30594)
             shortcut: None,
             params: r##"{"layer":id?}"##,
             enabled: has_doc,

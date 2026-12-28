@@ -61,6 +61,7 @@ impl PhotocraftApp {
             raster_logs: HashMap::new(),
             navigator_textures: HashMap::new(),
             display_memo: HashMap::new(),
+            active_only_memo: HashMap::new(),
             navigator_gpu: HashMap::new(),
             navigator_plain: std::collections::HashSet::new(),
             streams: HashMap::new(),
@@ -296,6 +297,7 @@ impl PhotocraftApp {
             held_memory_prompts: Default::default(),
             prompt_order: Default::default(),
             held_record_again: None,
+            convert_smart_reply: None,
             held_insert_menu: None,
             allow_close: false,
             framework,
@@ -321,7 +323,11 @@ impl PhotocraftApp {
             live_tokens: theme::live::LiveTokens::from_env(),
         };
         #[cfg(all(test, not(target_arch = "wasm32")))]
-        photocraft_raster::spill::use_test_volume_space();
+        {
+            photocraft_raster::spill::use_test_volume_space();
+            // A slow runner must not pause spilling and put the disk warning into `ui.status`.
+            photocraft_raster::spill::use_test_setup_wait(true);
+        }
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
         prefs_ui::load(&mut app);
         paint_mouse::initialize_new_brush(&mut app);
