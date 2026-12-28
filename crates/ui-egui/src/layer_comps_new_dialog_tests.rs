@@ -268,14 +268,19 @@ fn a_long_name_is_kept_whole_by_the_command() {
     assert_eq!(comps(&h)[0].name, long);
 }
 
-/// Not measured (a length limit of the name field): the dialog adds none either.
+/// Not measured (a length limit of the name field): the dialog adds none either, also past the 1024 characters a
+/// single-line field keeps by default.
 #[test]
 fn a_long_name_is_kept_whole_by_the_dialog() {
     let mut h = harness();
-    let long = "Ä".repeat(300);
+    let long = "Ä".repeat(2000);
     click_create(&mut h);
     assert!(dialog_fields(&mut h).is_some());
-    set(&mut h, "name", json!(long));
+    h.run_steps(2);
+    // Typed over the Name field's text, which the dialog opens focused and selected: the field's own limit applies.
+    h.event(egui::Event::Text(long.clone()));
+    h.run_steps(2);
+    assert_eq!(dialog_fields(&mut h).expect("the dialog")["name"].as_str().map(|n| n.chars().count()), Some(2000), "the field keeps every character");
     ok(&mut h).unwrap();
     assert_eq!(comps(&h)[0].name, long);
 }
@@ -318,4 +323,38 @@ fn the_default_name_after_the_largest_number_is_not_a_duplicate() {
     h.state_mut().run("layerComp.new", json!({})).unwrap();
     let names: Vec<String> = comps(&h).iter().map(|c| c.name.clone()).collect();
     assert_eq!(names, [format!("Layer Comp {}", u32::MAX), "Layer Comp 1".to_string()]);
+}
+
+/// A job or a smart-object update that visits another document and puts the user's back doesn't refuse OK: the dialog
+/// checks which document is active, and the comp is made in the one it opened on.
+#[test]
+fn another_document_activated_and_left_again_does_not_refuse_ok() {
+    let mut h = harness();
+    click_create(&mut h);
+    assert!(dialog_fields(&mut h).is_some());
+    h.state_mut().run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    h.state_mut().session.set_active(0);
+    ok(&mut h).expect("OK is accepted on the document the dialog opened on");
+    assert_eq!(comps(&h).iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Layer Comp 1"]);
+    h.state_mut().session.set_active(1);
+    assert!(comps(&h).is_empty(), "the other document gets no comp");
+}
+
+/// An undone comp is still in the history's redo states: the next default name doesn't use its number.
+#[test]
+fn the_default_name_skips_an_undone_comps_number() {
+    let mut h = harness();
+    h.state_mut().run("layerComp.new", json!({})).unwrap();
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert!(comps(&h).is_empty(), "the comp is undone");
+    click_create(&mut h);
+    assert_eq!(dialog_fields(&mut h).expect("the dialog")["name"], json!("Layer Comp 2"));
+}
+
+/// Today's behaviour, kept: a named `layerComp.new` without a document is refused, not run.
+#[test]
+fn a_named_comp_without_a_document_is_refused() {
+    let mut s = photocraft_engine::Session::new();
+    assert!(s.execute("layerComp.new", json!({"name": "Named"})).is_err());
+    assert!(s.execute("layerComp.new", json!({})).is_err());
 }

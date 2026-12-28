@@ -61,11 +61,12 @@ pub fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let name = photocraft_engine::comps_cmds::default_name(&app.session)?;
     let doc = app.session.active()?.doc.id;
     let boxes = recorded(app.ctx());
-    // The document activation that opened it: OK makes the comp there or nowhere.
-    let captured = json!({"gen": app.session.active_generation(), "document": doc.0});
+    // The document it opened on: OK makes the comp there or nowhere.
+    let captured = json!({"document": doc.0});
     Some(params::open_param_unsaved(app, KIND, DialogFields::new(), captured, move |fields: &mut DialogFields| {
         let rows = vec![
-            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())),
+            // No length limit (a single-line field keeps 1024 characters by default), as New Layer.
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX),
             Param::section(tl!("Apply To Layers:")),
             Param::new("visibility", tl!("Visibility"), ParamKind::bool(boxes.visibility)),
             Param::new("position", tl!("Position"), ParamKind::bool(boxes.position)),
@@ -94,10 +95,14 @@ pub(crate) fn document(captured: &Value) -> Option<DocId> {
     captured.get("document").and_then(Value::as_u64).map(DocId)
 }
 
-/// Refuses OK once another document has been activated since the dialog opened.
+/// Refuses OK while another document than the one the dialog opened on is active. A job or a smart-object update
+/// that visits another document and puts this one back doesn't refuse it.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
-    let captured = params::captured(app, &result.key);
-    if captured.get("gen").and_then(Value::as_u64) != Some(app.session.active_generation()) {
+    same_document(app, &params::captured(app, &result.key))
+}
+
+fn same_document(app: &PhotocraftApp, captured: &Value) -> Result<(), Label> {
+    if document(captured).is_none() || document(captured) != app.session.active().map(|st| st.doc.id) {
         return Err(Label::from(tl!("The document changed. Open New Layer Comp again.")));
     }
     Ok(())
@@ -129,6 +134,11 @@ fn select_new(app: &mut PhotocraftApp, result: &Value) {
 /// OK: makes the comp, selects it and keeps the boxes for the next dialog; an engine refusal goes to the status
 /// line and keeps nothing.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+    // Checked again right before the edit, so OK never makes the comp in another document.
+    if let Err(e) = same_document(app, &params::captured(app, &result.key)) {
+        crate::dialogs::alerts::report_error(app, e.as_str());
+        return;
+    }
     let (params, boxes) = command(&result.fields);
     match app.run(COMMAND, params) {
         Ok(done) => {
