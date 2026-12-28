@@ -14,7 +14,7 @@ fn entry(app: &PhotocraftApp) -> (String, bool) {
 fn the_delete_entry_follows_the_selection() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    assert_eq!(entry(&app), ("Layer".into(), true), "the Background");
+    assert_eq!(entry(&app), ("Layer".into(), false), "the lone Background cannot be deleted (#30492)");
     let mut new = |id: &str| app.run(id, json!({})).unwrap()["layer"].clone();
     let layer: Value = new("layer.new.layer");
     let first = new("layer.new.group");
