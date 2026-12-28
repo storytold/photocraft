@@ -400,12 +400,6 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
     {
         return Some(command);
     }
-    // Yes on the question before a workspace is deleted is judged as that deletion.
-    if !answers_cancel(app, id)
-        && let Some(command) = crate::workspace_ui::delete_question_command(app, id)
-    {
-        return Some(command);
-    }
     // Yes on the menu's Delete Layer / Delete Hidden Layers question is judged as the delete command it runs.
     if !answers_cancel(app, id)
         && let Some(command) = crate::dialogs::delete_layer_prompt::held_command(app, id)
