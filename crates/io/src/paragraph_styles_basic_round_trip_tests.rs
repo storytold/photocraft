@@ -121,3 +121,40 @@ fn an_unchanged_basic_paragraph_stays_without_attributes() {
     opened.text_styles = TextStyles::default();
     assert_eq!(reopened(&opened).text_styles, TextStyles::default());
 }
+
+/// #34439: PSD stores scaled sizes cut to 5 decimals; 11 pt at 300 ppi is 45.83333, which used to
+/// read back as 10.9999992 pt, so text that only follows Basic Paragraph showed an override after
+/// reopening and a named 11 pt style drifted. Reading rounds back to 1/10000 pt.
+#[test]
+fn values_round_back_so_a_following_text_has_no_override_after_reopen() {
+    let mut styles = TextStyles::default();
+    styles.basic.char_attrs = attrs(json!({"size_pt": 11.0}));
+    styles.basic.para_attrs = attrs(json!({"space_after_pt": 6.5}));
+    styles.paragraph.push(ParagraphStyleDef { id: 1, name: "Eleven".into(), char_attrs: attrs(json!({"size_pt": 11.0})), ..Default::default() });
+    let base = styles.resolve_char(None, None, "Inter");
+    let mut t = TextLayer { text: "text".into(), runs: vec![TextRun { len: 4, style: base.clone() }], ..Default::default() };
+    t.paragraphs = vec![ParagraphRun { len: 4, style: styles.resolve_para(None) }];
+    t.sync_summary();
+    let mut doc = Document::new("t", Size::new(400, 200), ColorMode::Rgb, SampleType::U8);
+    doc.resolution_dpi = 300.0;
+    doc.text_styles = styles;
+    doc.layers.push(Layer::new("text", LayerContent::Text(t)));
+    let once = reopened(&doc);
+    let LayerContent::Text(back) = &once.layers[0].content else { panic!("a type layer") };
+    assert_eq!(back.runs[0].style.size_pt, 11.0, "the size reads back exactly 11 pt after one save");
+    assert_eq!(back.paragraphs[0].style.space_after_pt, 6.5, "the space after reads back exactly 6.5 pt");
+    // The PostScript face name is always added from the file's font list; ignore it here.
+    let mut run = back.runs[0].style.clone();
+    run.postscript_name = None;
+    let chr = once.text_styles.char_overrides(&run, None, "Inter");
+    assert!(chr.is_empty(), "no character override: {chr:?}");
+    assert!(
+        once.text_styles.para_overrides(&back.paragraphs[0].style).is_empty(),
+        "no paragraph override: {:?}",
+        once.text_styles.para_overrides(&back.paragraphs[0].style)
+    );
+    // A named 11 pt style still says 11 pt after two saves.
+    let twice = reopened(&once);
+    let eleven = twice.text_styles.paragraph.iter().find(|d| d.name == "Eleven").expect("the named style");
+    assert_eq!(eleven.char_attrs, attrs(json!({"size_pt": 11.0})), "the named style stays 11 pt: {:?}", eleven.char_attrs);
+}
