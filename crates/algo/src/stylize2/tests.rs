@@ -209,7 +209,7 @@ fn storage_selection_and_tile_sizes_match_original_kernels() {
             for p in cases {
                 let halo = match p {
                     FilterParams::Extrude { .. } => 70,
-                    _ => 40,
+                    _ => 50, // Blast can read a source 50 pixels upwind (#32457).
                 };
                 let src = Image::read_clamped(&s, area.inflate(halo), bounds);
                 let mut raw = match p {

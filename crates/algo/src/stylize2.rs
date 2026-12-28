@@ -447,7 +447,7 @@ pub(crate) fn trace_contour(src: &Image, out: Rect, ctx: &Ctx, level: f32, upper
 pub(crate) fn wind_reach(method: WindMethod) -> f32 {
     match method {
         WindMethod::Wind => 16.0,
-        WindMethod::Blast => 40.0,
+        WindMethod::Blast => 50.0,
         WindMethod::Stagger => 0.0,
     }
 }
@@ -482,13 +482,13 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
         for k in 1..=lmax {
             let s = x - d * k;
             // Each source pixel starts a streak of random length; only drops start visible ones.
-            let len = (hash01(s, y, 44, seed).powi(2) * lmax as f32).max(1.0);
+            let len = wind::length(method, s, y, seed);
             if (k as f32) > len {
                 continue;
             }
             let bright = lum(s, y, &mut tmp);
             let edge = wind::edge_strength(ctx.mode, method, bright, lum(s + d, y, &mut tmp2));
-            let wgt = edge * (1.0 - k as f32 / (len + 1.0));
+            let wgt = wind::weight(method, edge, len, k);
             let gain = wgt * (bright - target);
             if gain > best.0 {
                 best = (gain, wgt, s);
@@ -496,9 +496,7 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
         }
         if best.0 > 0.0 {
             read_px(src, best.2, y, &mut tmp[..n]);
-            for c in 0..n {
-                px[c] += (tmp[c] - px[c]) * best.1;
-            }
+            wind::carry(px, &tmp[..n], best.1);
         }
     }
     res
