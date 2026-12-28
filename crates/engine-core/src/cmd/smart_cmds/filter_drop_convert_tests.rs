@@ -203,6 +203,30 @@ fn a_refused_drop_leaves_a_floating_piece_floating() {
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_none(), "an accepted drop places the piece first");
 }
 
+/// The edit's re-render can refuse a drop that the checks accept: moving the filters of a linked smart object whose
+/// file is missing leaves it with nothing to render. With a piece floating, that is found before the piece drops, so
+/// the piece still floats and no Move step is added.
+#[test]
+fn a_drop_refused_by_the_re_render_leaves_a_floating_piece_floating() {
+    let (mut s, a) = filtered_smart();
+    let target = painted_layer(&mut s);
+    s.edit("setup", |doc, _| {
+        smart_mut(doc, a)?.source = SmartSource::Linked { path: "no-such-linked-file.png".into() };
+        Ok(())
+    })
+    .unwrap();
+    let before = filters(&s, a);
+    s.execute("select.rect", json!({"x": 2, "y": 8, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 3, "dy": 0})).unwrap();
+    let steps_before = steps(&s);
+
+    s.execute("layer.smartFilter.transfer", json!({"from": a.0, "to": target.0})).unwrap_err();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+    assert_eq!(steps(&s), steps_before, "no Move step");
+    assert_eq!(filters(&s, a), before, "no filter moved");
+    assert!(s.active().unwrap().doc.layer(target).is_some_and(|l| !matches!(l.content, LayerContent::Smart(_))), "not converted");
+}
+
 /// A mockup cycle through two layers is refused before a floating piece drops, as the one through the target alone is:
 /// Smart A's mockup filter reads smart object B, and B's reads the target, so the filter on the target would read itself.
 #[test]

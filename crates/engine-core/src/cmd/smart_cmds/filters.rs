@@ -505,18 +505,31 @@ fn place_filters(
     Ok(to)
 }
 
+/// Re-renders what a transfer changed, as its edit does: the target (the source too when the filters move) and every
+/// mockup that reads them, the mockups last. Fails when a render gives no pixels (a source that cannot be read, a
+/// filter that cannot apply). `to` is the smart object that holds the filters.
+fn refresh_transfer(doc: &mut Document, from: LayerId, to: LayerId, copy: bool, ctx: &crate::jobs::JobCtx) -> Result<()> {
+    let changed = if copy { vec![to] } else { vec![from, to] };
+    let mockups = crate::layer_multi_cmds::affected_mockups(doc, &changed, false);
+    for &id in changed.iter().filter(|id| !mockups.contains(id)).chain(mockups.iter()) {
+        refresh_or_fail_in(doc, id, ctx)?;
+    }
+    Ok(())
+}
+
 /// The transfer's refusals, given before a floating selection drops (`Session::admit`), so a refused drop leaves the
-/// piece floating: no drop, no History step. The empty-layer and mockup-cycle refusals need the layers as the drop
-/// leaves them: while a piece floats, the edit is tried (up to its re-render) on the document as shown with the piece
-/// dropped, so an empty target and a longer mockup cycle are refused too. Without a piece, the command's own edit
-/// refuses them and changes nothing.
+/// piece floating: no drop, no History step. The empty-layer, mockup-cycle and re-render refusals need the layers as
+/// the drop leaves them: while a piece floats, the whole edit, re-render included, is tried on the document as shown
+/// with the piece dropped, so an empty target, a longer mockup cycle and a source or filter that renders nothing are
+/// refused too. Without a piece, the command's own edit refuses them and changes nothing.
 pub(crate) fn admit_transfer(s: &Session, id: &str, p: &Value) -> Result<()> {
     match s.active() {
         Some(st) if id == TRANSFER => {
             let t = check_transfer(&st.doc, p)?;
             if let Some(mut shown) = crate::float_cmds::displayed(st, (0, 0)) {
                 let (filters, mask) = moved_filters(t.src, t.plan.index);
-                place_filters(&mut shown, &mut None, t.plan, filters, mask)?;
+                let to = place_filters(&mut shown, &mut None, t.plan, filters, mask)?;
+                refresh_transfer(&mut shown, t.plan.from, to, t.plan.copy, &crate::jobs::JobCtx::new())?;
             }
             Ok(())
         }
@@ -550,11 +563,7 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
         label,
         move |doc, active, ctx| {
             let to = place_filters(doc, active, plan, filters, mask)?;
-            let changed = if copy { vec![to] } else { vec![from, to] };
-            let mockups = crate::layer_multi_cmds::affected_mockups(doc, &changed, false);
-            for &id in changed.iter().filter(|id| !mockups.contains(id)).chain(mockups.iter()) {
-                refresh_or_fail_in(doc, id, ctx)?;
-            }
+            refresh_transfer(doc, from, to, copy, ctx)?;
             Ok(to)
         },
         move |s, target| {
