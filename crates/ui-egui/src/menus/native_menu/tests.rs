@@ -182,6 +182,23 @@ fn type_text(app: &PhotocraftApp, id: photocraft_doc::LayerId) -> String {
     }
 }
 
+/// #30760: macOS reports a key equivalent pressed while text has the keyboard as a menu click, which would open the
+/// Lock Layers dialog. The row has no key equivalent then, so the press reaches egui and toggles Lock All.
+#[test]
+fn lock_layers_gives_up_its_key_equivalent_while_text_is_typed() {
+    let (mut h, synced, _) = harness(true);
+    let row = |synced: &Synced| {
+        let bar = synced.borrow().last().cloned().expect("menus synced");
+        bar.find(&CommandRef::new("layer.lockLayers")).expect("the item is in the menu").shortcut
+    };
+    h.run_steps(3);
+    assert!(row(&synced).is_some());
+    let ctx = h.ctx.clone();
+    type_layer(h.state_mut(), &ctx);
+    h.run_steps(3);
+    assert_eq!(row(&synced), None);
+}
+
 /// Edit › Cut while editing type cuts the editor's selection (#1355): the click is fired `edit.cut`
 /// and the focused editor takes it.
 #[test]

@@ -1597,10 +1597,10 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     }
     if delete && command.id == crate::fill_ui::COMMAND {
         // Delete on the Background opens Fill with its own starting values (#18438).
-        crate::fill_ui::opened_by_delete_key(ctx, || dispatch_as(app, ctx, &command, f.alt_variant));
+        crate::fill_ui::opened_by_delete_key(ctx, || dispatch_as(app, ctx, &command, f.alt_variant, f.source == FireSource::Key));
         return;
     }
-    dispatch_as(app, ctx, &command, f.alt_variant);
+    dispatch_as(app, ctx, &command, f.alt_variant, f.source == FireSource::Key);
 }
 
 /// Whether `f` is ⌥⌘V while it is Paste Text Attributes. The filter's menu row still opens the filter.
@@ -1648,14 +1648,14 @@ pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, decl
                 }
                 continue;
             }
-            dispatch_as(app, ctx, &command, f.alt_variant);
+            dispatch_as(app, ctx, &command, f.alt_variant, f.source == FireSource::Key);
         }
     }
 }
 
 /// Run a shortcut's command like its menu item (dialogs included), or say why it can't run.
 pub fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
-    dispatch_as(app, ctx, &CommandRef::new(id), false);
+    dispatch_as(app, ctx, &CommandRef::new(id), false, false);
 }
 
 /// A keyboard Paste on Home opens a document only when a valid image is actually on the OS clipboard.
@@ -1686,8 +1686,9 @@ fn text_input_owns_focus(ctx: &egui::Context) -> bool {
 const NOTHING_TO_SAVE: &str = "the document has no unsaved changes";
 
 /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
-/// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
-fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {
+/// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog. A menu pick
+/// is fired too; `from_key` tells a key press from one.
+fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool, from_key: bool) {
     let id = command.id.as_str();
     let action =
         id.starts_with(crate::actions::SHORTCUT_PREFIX).then(|| photocraft_engine::actions_cmds::play_shortcut_row(app.session.actions().list.actions(), id));
@@ -1771,7 +1772,8 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
                 if commits {
                     crate::type_tool::commit(app);
                 }
-                crate::menus::invoke(app, ctx, id, params)
+                // Ctrl+/ toggles Lock All at once; only the menu item opens the Lock Layers dialog (#30760).
+                if from_key && id == "layer.lockLayers" { app.run(id, params) } else { crate::menus::invoke(app, ctx, id, params) }
             })
         };
         match r {

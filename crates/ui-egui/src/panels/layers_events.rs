@@ -856,14 +856,19 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
 fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<LayerId>, command: &str, actions: &mut Vec<Action>) {
     let layer = target.row.as_ref().map(|r| *r.layer());
     // Lock Layers… in a layer or multi-selection menu opens the Lock Layers dialog, as the panel menu's entry does;
-    // only a lone group's Lock Group locks at once. Cmd+/ and the Layer menu keep the direct command.
+    // only a lone group's Lock Group locks at once. It names the value, as the command without one asks in a dialog.
     if command == "layer.lockLayers" {
-        let lone_group =
-            !target.on_selection && app.session.active().and_then(|st| layer.and_then(|id| st.doc.layer(id))).is_some_and(crate::layer_menu_ui::plain_group);
-        if !lone_group {
-            crate::layers_panel_ui::open_lock_layers(app);
-            return;
+        let group = (!target.on_selection)
+            .then(|| app.session.active().and_then(|st| layer.and_then(|id| st.doc.layer(id))))
+            .flatten()
+            .filter(|layer| crate::layer_menu_ui::plain_group(layer));
+        match group {
+            Some(group) => actions.push((command.to_string(), json!({"all": !group.locks.all}))),
+            None => {
+                crate::layers_panel_ui::open_lock_layers(app);
+            }
         }
+        return;
     }
     if command == layers_tree::RENAME {
         // On a multi-selection one rename names every selected layer, as Layer › Rename Layer does (#11828).

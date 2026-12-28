@@ -943,6 +943,11 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return frame_convert_dialog(app, id);
     }
+    // Layer > Lock Layers... asks which locks to set (#30760). A control client or a played script has no one to answer,
+    // so there the command without values keeps toggling Lock All, as Ctrl+/ does (see the shortcut dispatch).
+    if id == "layer.lockLayers" && params.as_object().is_none_or(|o| o.is_empty()) && !app.control_invoked && !app.programmatic_playback {
+        return Ok(dialog_reply(crate::panels::layers_panel_ui::open_lock_layers(app)));
+    }
     // Artboard from Group from the menu makes the Artboard tool current, its bar showing the new board, as in Photoshop
     // (#14563). Run through the engine, an action or the control channel's command, the tool stays.
     if id == "layer.new.artboardFromGroup" {
