@@ -155,6 +155,10 @@ fn feed_id() -> egui::Id {
     egui::Id::unique("photocraft::stylus::feed")
 }
 
+/// How long before a tap's release its pressure may already be falling because the pen lifts, in milliseconds: a few
+/// frames of readings at 60 a second.
+const LIFT_MS: f64 = 100.0;
+
 /// Per-app stylus state.
 #[derive(Clone, Debug)]
 pub struct Stylus {
@@ -176,6 +180,9 @@ pub struct Stylus {
     time_ms: f64,
     /// The highest pen pressure (before the curve) since the drag began, for a tap's one dab.
     peak: f32,
+    /// The latest pen readings of the drag, each with its time in milliseconds and its pressure before the curve: those
+    /// of the last [`LIFT_MS`] and the one in effect when that time began, for [`Self::tap_end_pressure`].
+    recent: Vec<(f64, f32)>,
     /// The pen's touch contacts in the raw input, so a held pen is no press-and-hold right click.
     pub(crate) pen_contacts: PenContacts,
     /// Pen presses made with the barrel button become right presses (`pen_barrel`).
@@ -189,6 +196,12 @@ pub struct Stylus {
     /// Time in milliseconds of each point of the current drag (parallel to its points), from the
     /// pointers' times. Speed spacing, airbrush build-up and smoothing catch-up use it.
     pub(crate) times: Vec<f64>,
+    /// Tilt X, tilt Y where the last stroke ended (0, 0 for a mouse), recorded with `PhotocraftApp::last_stroke_end`
+    /// and read only while that holds a point.
+    pub(crate) stroke_end_tilt: [f32; 2],
+    /// The pressure an Eraser tap ended with, when the last stroke was one: only a line that erases starts from it
+    /// (#28526). Recorded and read as [`Self::stroke_end_tilt`] is.
+    pub(crate) stroke_end_tap_pressure: Option<f64>,
 }
 
 impl Default for Stylus {
@@ -210,12 +223,15 @@ impl Stylus {
             pose: None,
             time_ms: 0.0,
             peak: 0.0,
+            recent: Vec::new(),
             pen_contacts: PenContacts::default(),
             barrel: Default::default(),
             stroke: Vec::new(),
             pressure_present: Vec::new(),
             rotation_available: Vec::new(),
             times: Vec::new(),
+            stroke_end_tilt: [0.0; 2],
+            stroke_end_tap_pressure: None,
         }
     }
 }
@@ -230,8 +246,13 @@ impl Stylus {
         self.pose = sample.map(PenSample::of_pointer);
         if let Some(p) = self.pose {
             self.peak = self.peak.max(p.pressure);
-            // Automation's simulated pen reaches the app only here; a mouse reads as full pressure with no tilt.
-            if p.pressure < 1.0 || p.tilt_x != 0.0 || p.tilt_y != 0.0 || p.rotation != 0.0 {
+            self.recent.push((time_ms, p.pressure));
+            let old = self.recent.iter().take_while(|(time, _)| *time <= time_ms - LIFT_MS).count();
+            self.recent.drain(..old.saturating_sub(1));
+            // Automation's simulated pen reaches the app only here; a mouse reads as full pressure with no tilt and
+            // no rotation report, so a pen also shows by a confirmed rotation reading (a zero reading included).
+            // `Some(false)` says only that the producer gave no rotation, which says nothing about a pen.
+            if p.pressure < 1.0 || p.tilt_x != 0.0 || p.tilt_y != 0.0 || p.rotation != 0.0 || p.rotation_available == Some(true) {
                 self.feed.seen.store(true, Ordering::Relaxed);
             }
         }
@@ -287,7 +308,7 @@ impl Stylus {
         match app.stylus.take_end_flip(platform_end) {
             Some(true) if app.ui.tool != Tool::Eraser => {
                 app.stylus.tool_before_eraser = Some(app.ui.tool);
-                app.ui.tool = Tool::Eraser;
+                crate::tool_memory::set_tool_and_sync_stroke(app, Tool::Eraser);
                 // A tool switch forgets the Shift-click stroke anchor (#17669).
                 app.last_stroke_end = None;
                 // A tool switch like any other: Add New Artboard's placing mode ends (#11386).
@@ -296,7 +317,7 @@ impl Stylus {
             }
             Some(false) => match app.stylus.tool_before_eraser.take() {
                 Some(t) if app.ui.tool == Tool::Eraser => {
-                    app.ui.tool = t;
+                    crate::tool_memory::set_tool_and_sync_stroke(app, t);
                     app.last_stroke_end = None;
                     true
                 }
@@ -357,11 +378,24 @@ impl Stylus {
         if self.peak > 0.0 { peak.max(s.pressure) } else { s.pressure }
     }
 
+    /// The pressure a tap ended with (through the pressure curve), read at its release: where the next Shift-click line
+    /// starts (#28526). A pen's pressure falls to nothing while it lifts, so this is the highest pressure of the last
+    /// [`LIFT_MS`] before the release, the one held when that time began included. The release's own reading is no
+    /// contact and does not count. 1 for a mouse.
+    pub(crate) fn tap_end_pressure(&self) -> f32 {
+        let Some(s) = self.sample() else { return 1.0 };
+        let contact = self.recent.split_last().map_or(&[][..], |(_, contact)| contact);
+        let Some(end) = contact.iter().map(|(_, pressure)| *pressure).reduce(f32::max) else { return s.pressure };
+        self.pressure_curve.as_ref().map_or(end, |curve| curve.eval(end))
+    }
+
     /// Start recording a drag's tilt/rotation, from the press's pointer ([`Self::record_pointer`]
     /// is called for it first). The tap peak restarts at that pointer's pressure, so a new stroke
     /// never starts from an earlier stroke's.
     pub(crate) fn begin_stroke(&mut self) {
         self.peak = self.pose.map_or(0.0, |p| p.pressure);
+        self.recent.clear();
+        self.recent.extend(self.pose.map(|p| (self.time_ms, p.pressure)));
         self.stroke.clear();
         self.pressure_present.clear();
         self.rotation_available.clear();
@@ -377,6 +411,15 @@ impl Stylus {
         let s = sample.unwrap_or_default();
         self.stroke.push([s.tilt_x, s.tilt_y, s.rotation]);
         self.times.push(self.time_ms);
+    }
+
+    /// Records the click of a ⇧-click line after [`Self::begin_stroke`]. The line starts at the last stroke's end, with
+    /// the tilt the pen had there, so the tilt runs along it as the pressure does (#28524); rotation stays the click's.
+    pub(crate) fn connect_line(&mut self) {
+        if let Some([tilt_x, tilt_y, _]) = self.stroke.first_mut() {
+            [*tilt_x, *tilt_y] = self.stroke_end_tilt;
+        }
+        self.record_point();
     }
 
     /// Record a point the held pen repeats at `time_ms` (the pose stays the last pointer's).

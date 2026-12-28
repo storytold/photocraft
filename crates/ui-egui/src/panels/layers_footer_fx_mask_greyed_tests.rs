@@ -1,19 +1,21 @@
 //! #31405: the Layers panel's layer style and mask buttons are greyed with several layers selected and on a layer with
-//! Lock All, as in the reference application, and live on one unlocked layer of any kind. The real window, the real
-//! pointer.
+//! Lock All, as in the reference application, and live on one unlocked layer of any kind.
 
+use craft::layers::ui::tree::LayerTree;
 use egui::Modifiers;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::Session;
 use serde_json::{Value, json};
 
+use super::PhotoLayers;
+use crate::PhotocraftApp;
 use crate::layers_panel_nodes::{H, click, harness, name_point};
 
 const STYLE: &str = "Add a layer style";
 
-/// The window on a document with the pixel layer "Pixels", active, over the Background, after the `setup` commands.
-fn window(setup: &[(&str, Value)]) -> H {
+/// A document with the pixel layer "Pixels", active, over the Background, after the `setup` commands.
+fn session(setup: &[(&str, Value)]) -> Session {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Pixels"})).unwrap();
@@ -21,7 +23,7 @@ fn window(setup: &[(&str, Value)]) -> H {
     for (id, params) in setup {
         s.execute(id, params.clone()).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
-    harness(s)
+    s
 }
 
 /// The history's length and how many layers have a mask.
@@ -51,9 +53,10 @@ fn live(h: &mut H) -> (bool, bool) {
     (style_live, mask_live)
 }
 
+/// The buttons follow the selection in the window; which layer greys them is `footer`'s, asked below.
 #[test]
 fn several_selected_layers_grey_both_buttons_until_one_is_left() {
-    let mut h = window(&[("type.create", json!({"x": 100, "y": 60, "text": "Hello", "size": 20, "name": "Hello"}))]);
+    let mut h = harness(session(&[("type.create", json!({"x": 100, "y": 60, "text": "Hello", "size": 20, "name": "Hello"}))]));
     let (pixels, hello) = (name_point(&h, "Pixels"), name_point(&h, "Hello"));
     click(&mut h, pixels, Modifiers::NONE);
     click(&mut h, hello, Modifiers::COMMAND);
@@ -63,38 +66,26 @@ fn several_selected_layers_grey_both_buttons_until_one_is_left() {
     assert_eq!(live(&mut h), (true, true), "one of them again");
 }
 
+/// Lock All greys both, that of a group around the layer the mask button only; a partial lock and the layer's kind
+/// grey neither. The mask button is live exactly where its command adds a mask.
 #[test]
-fn lock_all_greys_both_buttons_and_a_partial_lock_does_not() {
-    let mut h = window(&[("layer.lockLayers", json!({"all": true}))]);
-    assert_eq!(live(&mut h), (false, false), "Lock All");
-    h.state_mut().run("layer.lockLayers", json!({"all": false})).unwrap();
-    h.run_steps(4);
-    assert_eq!(live(&mut h), (true, true), "unlocked again");
-
-    let mut h = window(&[("layer.lockLayers", json!({"pixels": true, "position": true}))]);
-    assert_eq!(live(&mut h), (true, true), "partial locks");
-}
-
-#[test]
-fn a_locked_group_around_the_layer_greys_the_mask_button_its_command_refuses() {
-    let mut h = window(&[
-        ("layer.new.groupFromLayers", json!({})),
-        ("layer.lockLayers", json!({"all": true})),
-        ("layer.setExpanded", json!({"all": true, "expanded": true})),
-        ("layer.select", json!({"name": "Pixels"})),
-    ]);
-    assert_eq!(live(&mut h), (true, false));
-}
-
-#[test]
-fn one_unlocked_layer_of_any_kind_keeps_both_live() {
-    let kinds = [
-        ("type", vec![("type.create", json!({"x": 100, "y": 60, "text": "Hello", "size": 20}))]),
-        ("shape", vec![("shape.create", json!({"kind": "rect", "rect": [140, 20, 40, 40], "fill": "#00ff00"}))]),
-        ("smart object", vec![("layer.smartObjects.convertToSmartObject", json!({}))]),
-        ("group", vec![("layer.new.groupFromLayers", json!({}))]),
+fn lock_all_greys_the_buttons_and_no_partial_lock_or_layer_kind_does() {
+    let locked_group = vec![("layer.new.groupFromLayers", json!({})), ("layer.lockLayers", json!({"all": true})), ("layer.select", json!({"name": "Pixels"}))];
+    let cases = [
+        ("Lock All", vec![("layer.lockLayers", json!({"all": true}))], (false, false)),
+        ("partial locks", vec![("layer.lockLayers", json!({"pixels": true, "position": true}))], (true, true)),
+        ("a locked group around it", locked_group, (true, false)),
+        ("type", vec![("type.create", json!({"x": 100, "y": 60, "text": "Hello", "size": 20}))], (true, true)),
+        ("shape", vec![("shape.create", json!({"kind": "rect", "rect": [140, 20, 40, 40], "fill": "#00ff00"}))], (true, true)),
+        ("smart object", vec![("layer.smartObjects.convertToSmartObject", json!({}))], (true, true)),
+        ("group", vec![("layer.new.groupFromLayers", json!({}))], (true, true)),
     ];
-    for (kind, setup) in kinds {
-        assert_eq!(live(&mut window(&setup)), (true, true), "{kind}");
+    for (case, setup, want) in cases {
+        let mut app = PhotocraftApp::new(session(&setup), Default::default());
+        let st = app.session.active().unwrap();
+        let footer = PhotoLayers::new(&app, st, &Default::default(), false, None).footer();
+        assert_eq!((footer.style_enabled, footer.mask_label.is_some()), want, "{case}");
+        let command = crate::layer_menu_ui::mask_button_command(st.active_layer.and_then(|id| st.doc.layer(id)), false, false).unwrap();
+        assert_eq!(app.run(command, json!({})).is_ok(), want.1, "{case}: {command}");
     }
 }

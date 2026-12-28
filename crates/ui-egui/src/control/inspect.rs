@@ -1,6 +1,9 @@
 use super::{PhotocraftApp, Tool, Value, json};
+use crate::app::framework::SourceStates;
 use crate::canvas_tool_menu::{CanvasToolMenu, MenuKind};
 use craft::ui::contract::Entry;
+use craft::ui::dialog::{StackDialog as _, StandardPrompt};
+use craft::ui::menu::PanelRow;
 
 /// One row of a menu as `ui.inspect` lists it: a separator, a heading, or an item with its id.
 fn entry_json(entry: &Entry<String>) -> Value {
@@ -11,6 +14,75 @@ fn entry_json(entry: &Entry<String>) -> Value {
     } else {
         json!({"label": entry.label().as_str(), "id": entry.value(), "enabled": entry.is_enabled(), "checked": entry.is_checked()})
     }
+}
+
+/// The menu rows of a panel as they show: without the ones the user hid and the separators that would then stand at an
+/// end or twice in a row. `ui.menu.invoke` runs a command row's `id`, with its `params` when it has some; its title, check
+/// and enabled state come from `states`, which a command run in the same batch has already changed, else from the last
+/// frame; a row is also not enabled while the gate, an open dialog's modal rule or its instance's liveness refuses it. A submenu row has `entries`, and the `key` that names it in Edit › Menus when it has one.
+fn panel_rows_json(app: &PhotocraftApp, states: &SourceStates, rows: &[PanelRow]) -> Vec<Value> {
+    fn row_json(app: &PhotocraftApp, states: &SourceStates, row: &PanelRow) -> Option<Value> {
+        let ctx = app.ctx();
+        let submenu =
+            |label: &str, enabled: bool, rows: &[PanelRow]| json!({"label": label, "enabled": enabled, "entries": panel_rows_json(app, states, rows)});
+        match row {
+            PanelRow::Hidden(_) => None,
+            PanelRow::Tinted(_, row) => row_json(app, states, row),
+            PanelRow::Keyed(key, row) => {
+                let mut json = row_json(app, states, row)?;
+                if let Some(json) = json.as_object_mut().filter(|json| json.contains_key("entries")) {
+                    json.insert("key".to_owned(), json!(&**key));
+                }
+                Some(json)
+            }
+            PanelRow::Separator => Some(json!({"separator": true})),
+            PanelRow::Submenu(label, rows) => Some(submenu(label.as_str(), true, rows)),
+            PanelRow::SubmenuEnabled(label, enabled, rows) => Some(submenu(label.as_str(), *enabled, rows)),
+            _ => {
+                let command = crate::panel_docking::panel_row_command(row)?;
+                let shown = craft::ui::runtime::commands::resolve(ctx, command.clone());
+                let now = states.iter().find(|(of, _)| of == command).map(|(_, state)| state);
+                let title = now.and_then(|state| state.title_ref()).unwrap_or(&shown.label);
+                let label = if let PanelRow::Labelled(label, _) = row { label.as_str() } else { &**title };
+                // A fresh state's check is shown at once; its enabled flag still answers to what the last frame's resolution
+                // refused besides the state (the runtime's modal rule, the instance's liveness: the last published state
+                // was enabled and the command resolves disabled) and to the app's gate as it is now, for the commands it
+                // judges.
+                let (enabled, checked) = now.map_or((shown.enabled, shown.checked), |state| {
+                    let published = app.framework.held_states.states.get(command).is_none_or(|published| published.is_enabled());
+                    let refused_besides_state = published && !shown.enabled;
+                    (state.is_enabled() && !refused_besides_state && crate::menus::allows(app, command), state.is_checked())
+                });
+                let mut json = json!({"label": label, "id": command.id.as_str(), "enabled": enabled, "checked": checked});
+                if command.params.as_object().is_some_and(|params| !params.is_empty()) {
+                    json["params"] = command.params.clone();
+                }
+                Some(json)
+            }
+        }
+    }
+    let is_separator = |row: &Value| row.get("separator").is_some();
+    let mut shown: Vec<Value> = Vec::new();
+    for row in rows.iter().filter_map(|row| row_json(app, states, row)) {
+        if !is_separator(&row) || shown.last().is_some_and(|last| !is_separator(last)) {
+            shown.push(row);
+        }
+    }
+    if shown.last().is_some_and(is_separator) {
+        shown.pop();
+    }
+    shown
+}
+
+/// The panel menu of each panel in front in the dock's layout that has rows of its own, by panel id (#31470), also while
+/// Tab hides the panels. The rows the dock adds (Tab Group, Close …, Show All Menu Items) are not listed.
+fn panel_menus(app: &PhotocraftApp) -> Value {
+    let front = crate::panels::registry::PANELS.iter().filter(|panel| crate::panel_docking::is_front(app, panel.id));
+    let menus = front.map(|panel| {
+        let states = (panel.states)(app, panel.id);
+        (panel.id.to_owned(), Value::Array(panel_rows_json(app, &states, &crate::panel_docking::customized_rows(app, panel.id))))
+    });
+    Value::Object(menus.filter(|(_, rows)| rows.as_array().is_some_and(|rows| !rows.is_empty())).collect())
 }
 
 /// The agent link for `ui.inspect`: its status (`port`, `launchFlags`, `error`), the suite's
@@ -87,6 +159,17 @@ fn notices(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     Value::Array(all)
 }
 
+/// Adds the open prompt's `title`, `message` and `paragraphs`, as it shows them, to its entry in `dialogs`.
+fn describe_prompt(app: &PhotocraftApp, dialogs: &mut Value) {
+    let Some(prompt) = app.framework.dialogs.get::<StandardPrompt>() else { return };
+    let id = prompt.id().value().to_string();
+    let Some(entry) = dialogs.as_array_mut().and_then(|list| list.iter_mut().find(|dialog| dialog["id"] == id.as_str())) else { return };
+    let host = app.framework.host();
+    entry["title"] = json!(prompt.shown_title(host));
+    entry["message"] = json!(prompt.shown_message(host));
+    entry["paragraphs"] = json!(prompt.shown_paragraphs(host));
+}
+
 /// Snapshot of everything on screen, addressable by id.
 pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     let screen = ctx.content_rect();
@@ -97,6 +180,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // The framework host's dialogs in their one stack order (top last).
     let mut dialogs = craft::automation::dialogs::inspect(&app.framework.dialogs);
     crate::layer_style::describe_params(app, &mut dialogs);
+    describe_prompt(app, &mut dialogs);
     crate::discard_ui::describe(app, &mut dialogs);
     if let (Some(find), Some(dialogs)) = (crate::dialogs::find_replace_ui::inspect(app), dialogs.as_array_mut()) {
         dialogs.insert(0, find);
@@ -123,14 +207,18 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         crate::state::TaskBarContext::Selection { .. } => crate::tools::selection_task_bar::eligible(app),
         _ => crop || text || image || crate::tools::selection_task_bar::eligible(app),
     };
+    // The comparison draws no task bar but the box of a dropped patch's, so the rect that a bar drew before it began is
+    // not one on screen now (`contextual_task_bar`).
+    let comparing = crate::canvas::compare_split::on(app);
+    let dropped_patch = app.ui.transform.is_none() && crate::cam_transform::active(app);
     let task_bar_rect = app
         .ui
         .task_bar_shown
-        .filter(|_| still)
-        .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()))
-        .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()))
-        .or_else(|| crate::tools::gradient_task_bar::shown_rect(app, app.ctx()));
-    let frame_bar = if task_bar_rect.is_none() { crate::frame_tool::task_bar::shown(app, ctx) } else { None };
+        .filter(|_| still && !comparing)
+        .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing || dropped_patch))
+        .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing))
+        .or_else(|| crate::tools::gradient_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing));
+    let frame_bar = if task_bar_rect.is_none() && !comparing { crate::frame_tool::task_bar::shown(app, ctx) } else { None };
     let task_bar_rect = task_bar_rect.or_else(|| frame_bar.as_ref().map(|(rect, _)| [rect.min.x, rect.min.y, rect.max.x, rect.max.y]));
     // The contextual task bar's visibility, screen points, and saved location (#10890).
     let mut task_bar = json!({
@@ -168,6 +256,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "scratch": photocraft_raster::spill::stats(),
         "memory": photocraft_raster::memory::stats(),
         "tool": app.ui.tool,
+        "compareSplit": crate::canvas::compare_split::report(app),
         "selectionMode": app.ui.selection_mode(),
         "toolOptions": tool_options,
         "artboardTool": app.ui.artboard_tool,
@@ -274,6 +363,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // The active document's Layers panel filter (#10877) and its switch (#18186).
     out["layerFilter"] = json!(app.ui.layer_filter);
     out["layerFilter"]["on"] = json!(!app.ui.layer_filter_off);
+    out["panelMenus"] = panel_menus(app);
     out
 }
 
