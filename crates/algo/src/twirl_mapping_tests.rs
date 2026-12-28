@@ -116,6 +116,21 @@ fn angle_zero_leaves_every_pixel_exactly() {
     }
 }
 
+/// The middle and the pixels outside the ellipse are given back as they are, soft and clear ones too.
+#[test]
+fn the_pixels_that_stay_keep_their_exact_colour() {
+    let area = Rect::new(0, 0, 26, 26);
+    let mut surface = Surface::new(PixelFormat::RGBA32F);
+    for (x, y) in pixels(area) {
+        surface.write_pixel(x, y, &[0.8, x as f32 / 30.0, y as f32 / 30.0, (x + y) as f32 / 50.0]);
+    }
+    let out = apply_tiled(&surface, &FilterParams::Twirl { angle: 100.0 }, area, area, None, 256, Some(area));
+    // The middle, a corner and the middle of an edge.
+    for (x, y) in [(13, 13), (0, 0), (25, 25), (0, 13)] {
+        assert_eq!(out.pixel(x, y), surface.pixel(x, y), "({x}, {y})");
+    }
+}
+
 /// The square of the issue on a transparent layer: its alpha moves with its colour.
 #[test]
 fn the_outline_of_a_layer_turns_with_it() {
