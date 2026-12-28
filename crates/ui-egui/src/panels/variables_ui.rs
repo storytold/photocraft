@@ -12,17 +12,20 @@ use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Politeness, Props as _, Show as _, ShowCollection as _, ShowContainer as _, announce};
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, ChildDialog, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Label, with_env};
+use craft::ui::runtime::focus::{FocusRequest, is_focused};
+use craft::ui::runtime::measure;
 use craft::ui::sections::GroupBox;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::TextField;
 use egui::{Rect, Stroke, StrokeKind, Vec2, vec2};
+use photocraft_engine::variables_cmds::{DATA_SET_NAME_MAX, DataSetNameProblem, data_set_name_problem};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -31,6 +34,8 @@ use crate::PhotocraftApp;
 
 #[cfg(test)]
 mod default_name_tests;
+#[cfg(test)]
+mod name_rules_tests;
 #[cfg(test)]
 #[path = "variables_description_tests.rs"]
 mod variables_description_tests;
@@ -240,11 +245,87 @@ pub struct VariablesDialog {
     apply: Option<usize>,
     /// The values the dialog opened with, which Alt+Reset restores; handed to the form on its first pass.
     opening: Option<VariablesState>,
+    /// The check of the data set names (#26699).
+    names: NameCheck,
+}
+
+/// Where the check of a data set's name stands (#26699): a name is checked when the focus leaves the Name field, and
+/// every name at OK and Apply. A refused name opens an alert over the dialog; after it, the Name field has the focus
+/// with its text selected.
+#[derive(Default)]
+struct NameCheck {
+    /// The data set whose Name field holds the focus, and its name when the focus arrived.
+    held: Option<(usize, String)>,
+    /// The message of an alert to open.
+    alert: Option<String>,
+    /// Whether an alert of the check is open, or about to open.
+    alerted: bool,
+    /// Whether the Name field is to take the focus.
+    refocus: bool,
+}
+
+impl NameCheck {
+    /// Refuses with `problem`: the alert opens, and the Name field takes the focus after it.
+    fn refuse(&mut self, problem: &DataSetNameProblem) {
+        self.alert = Some(match problem {
+            DataSetNameProblem::Empty { .. } => tl!("Data set names cannot be empty.").to_string(),
+            DataSetNameProblem::InUse { name, .. } => {
+                crate::i18n::fmt(tl!("The data set name “{name}” is already in use. Please choose a different name."), &[("name", name)])
+            }
+        });
+        self.alerted = true;
+        self.held = None;
+    }
+
+    /// Checks every name, as OK and Apply do. A refusal shows the set to rename on the Data Sets page.
+    fn check_all(&mut self, state: &mut VariablesState) -> bool {
+        let Some(problem) = data_set_name_problem(state.data_sets.iter().map(|set| set.name.as_str())) else { return true };
+        state.cur = problem.index();
+        state.page = Page::DataSets;
+        self.refuse(&problem);
+        false
+    }
+
+    /// Follows the Name field's focus through one drawn pass: `focused` says whether the field holds it now, and
+    /// `before` is the page as the pass found it. A rename that is refused when the focus leaves puts `before` back
+    /// with the set's old name, so whatever took the focus (New, an arrow) changed nothing.
+    fn follow(&mut self, state: &mut VariablesState, before: (usize, Vec<DataSetRow>), focused: bool) -> bool {
+        let Some((row, old)) = self.held.take() else {
+            if focused && let Some(set) = before.1.get(before.0) {
+                self.held = Some((before.0, set.name.clone()));
+            }
+            return true;
+        };
+        // Delete removed the set that was being renamed.
+        let deleted = state.data_sets.len() < before.1.len();
+        if focused && row == state.cur && !deleted {
+            self.held = Some((row, old));
+            return true;
+        }
+        // New only adds a set at the end, so the renamed set is still at `row`. An unchanged name is not checked.
+        let name = state.data_sets.get(row).map(|set| set.name.as_str()).filter(|name| !deleted && *name != old);
+        let problem = name.and_then(|name| {
+            if name.is_empty() {
+                Some(DataSetNameProblem::Empty { index: row })
+            } else if state.data_sets.iter().enumerate().any(|(at, set)| at != row && set.name == name) {
+                Some(DataSetNameProblem::InUse { index: row, name: name.to_string() })
+            } else {
+                None
+            }
+        });
+        let Some(problem) = problem else { return true };
+        state.data_sets = before.1;
+        state.data_sets[row].name = old;
+        state.cur = row;
+        state.page = Page::DataSets;
+        self.refuse(&problem);
+        false
+    }
 }
 
 impl VariablesDialog {
     fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None }
+        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, names: NameCheck::default() }
     }
 }
 
@@ -409,8 +490,9 @@ fn default_data_set_name(sets: &[DataSetRow]) -> String {
     }
 }
 
-/// Edits one data set; returns the row an Apply click asked for.
-fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize> {
+/// Edits one data set; returns the row an Apply click asked for. `refocus` asks the Name field to take the focus with
+/// its text selected, until it has; `name_focused` is set to whether the field holds the focus, in a drawn pass.
+fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, refocus: &mut bool, name_focused: &mut Option<bool>) -> Option<usize> {
     if state.defs.is_empty() {
         Text::new(label(tl!("Define at least one variable first."))).show(ui);
         return None;
@@ -444,7 +526,17 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
     let cur = state.cur;
     let defs = state.defs.clone();
     let set = state.data_sets.get_mut(cur)?;
-    TextField::new(label(tl!("Name")), Bind::bound(&mut set.name)).show(ui);
+    // A name holds 255 characters (#26699).
+    let field = TextField::new(label(tl!("Name")), Bind::bound(&mut set.name)).limit(DATA_SET_NAME_MAX);
+    // A measuring run draws the field too but moves no focus.
+    let drawn = !ui.is_sizing_pass() && !measure::active(ui.ctx());
+    let take = drawn && *refocus;
+    let name = if take { field.request_focus(FocusRequest::Take).select_all(true) } else { field }.show(ui);
+    if drawn {
+        let focused = is_focused(ui.ctx(), name.response.id);
+        *refocus &= !focused;
+        *name_focused = Some(focused);
+    }
     for (i, def) in defs.iter().enumerate() {
         let Some(value) = set.values.iter_mut().find(|v| v.variable == def.name) else { continue };
         with_env(
@@ -477,13 +569,23 @@ impl StackDialog for VariablesDialog {
 
     /// An Apply click files its row in `apply` for [`take`]. A click is the pass's own input, so a second pass
     /// of the frame does not file it again.
-    fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, apply, opening } = self;
-        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state));
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
+        let id = self.id();
+        let VariablesDialog { state, layers, apply, opening, names } = self;
+        // The alert of a refused name closed: the Name field takes the focus back.
+        if names.alerted && names.alert.is_none() && stack.is_top(id) {
+            names.alerted = false;
+            names.refocus = true;
+        }
+        let before = (state.cur, state.data_sets.clone());
+        // OK stays open so that a refused name can keep the dialog; an accepted OK closes it below.
+        let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(&mut *state)).accept_stays_open(true);
         if let Some(opening) = opening.take() {
             form = form.opening(opening);
         }
         let mut asked = None;
+        let mut name_focused = None;
+        let refocus = &mut names.refocus;
         let shown = form.show(ui, |ui, _form, state| {
             let mut page = if state.page == Page::Define { 0 } else { 1 };
             let strip = TabStrip::new(label(tl!("Variables")))
@@ -503,22 +605,35 @@ impl StackDialog for VariablesDialog {
             } else if state.page == Page::Define {
                 define_page(ui, layers, state);
             } else {
-                asked = data_sets_page(ui, state);
+                asked = data_sets_page(ui, state, refocus, &mut name_focused);
             }
             true
         });
-        if asked.is_some() {
+        if shown.closed.is_some() {
+            return Some(DialogResult::Cancel);
+        }
+        if ui.is_sizing_pass() || measure::active(ui.ctx()) {
+            return None;
+        }
+        // A rename refused in this pass also holds back the OK or Apply that took the focus.
+        if !names.follow(state, before, name_focused.unwrap_or(false)) {
+            return None;
+        }
+        if asked.is_some() && names.check_all(state) {
             *apply = asked;
         }
-        match (shown.accepted, shown.closed) {
-            (Some(state), _) => Some(DialogResult::Ok(VariablesAnswer { state })),
-            (None, Some(_)) => Some(DialogResult::Cancel),
-            (None, None) => None,
-        }
+        (shown.picked == Some(0) && names.check_all(state)).then(|| DialogResult::Ok(VariablesAnswer { state: state.clone() }))
     }
 
+    fn take_child(&mut self) -> Option<ChildDialog> {
+        let message = self.names.alert.take()?;
+        // The tone line names the error icon's inline notice in the accessibility tree.
+        Some(ChildDialog::new(HostedAlert::new(Alert::new(tl!("Variables"), message).tone(Tone::Bad, tl!("Error")))))
+    }
+
+    /// OK without a click: a refused name opens its alert and gives no answer, as the button does.
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<VariablesAnswer> {
-        Some(VariablesAnswer { state: self.state.clone() })
+        self.names.check_all(&mut self.state).then(|| VariablesAnswer { state: self.state.clone() })
     }
 
     fn json_fields(&self) -> Option<Value> {
@@ -529,7 +644,11 @@ impl StackDialog for VariablesDialog {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
         match field {
             "defs" => self.state.defs = serde_json::from_value(value).map_err(bad)?,
-            "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
+            "dataSets" => {
+                self.state.data_sets = serde_json::from_value(value).map_err(bad)?;
+                // The list was rewritten under the Name field: its rename is over, and OK checks the new names.
+                self.names.held = None;
+            }
             "page" => self.state.page = serde_json::from_value(value).map_err(bad)?,
             "cur" => self.state.cur = usize::try_from(serde_json::from_value::<u64>(value).map_err(bad)?).unwrap_or(usize::MAX),
             _ => return Err(format!("the Variables dialog has no field `{field}`")),
