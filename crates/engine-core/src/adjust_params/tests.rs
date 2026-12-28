@@ -1,7 +1,8 @@
 use super::*;
 
-const KINDS: [&str; 15] = [
+const KINDS: [&str; 18] = [
     "invert",
+    "light",
     "brightnessContrast",
     "threshold",
     "posterize",
@@ -16,6 +17,8 @@ const KINDS: [&str; 15] = [
     "channelMixer",
     "gradientMap",
     "selectiveColor",
+    "clarityDehaze",
+    "grain",
 ];
 
 /// A non-default parameter set per kind (RGB channel keys for Levels/Curves).
@@ -37,6 +40,9 @@ pub(crate) fn sample(kind: &str) -> Value {
         "channelMixer" => json!({"red": [80, 30, -10, 5], "blue": [0, 10, 90, 0]}),
         "gradientMap" => json!({"stops": [[0, "#000000"], [0.5, "#ff0000"], [1, [1, 1, 1]]], "reverse": true, "dither": true}),
         "selectiveColor" => json!({"method": "absolute", "reds": [10, 0, -20, 5]}),
+        "light" => json!({"exposure": 1.25, "contrast": 25, "highlights": -40, "shadows": 60, "whites": 10, "blacks": -10}),
+        "clarityDehaze" => json!({"clarity": 35, "dehaze": -20}),
+        "grain" => json!({"amount": 60, "size": 10, "roughness": 80}),
         _ => json!({}),
     }
 }
@@ -59,6 +65,27 @@ fn every_kind_round_trips_through_params() {
             assert_eq!(again, a, "{kind} {mode:?}");
         }
     }
+}
+
+/// #18836: `vibrance` takes `temperature` and `tint` at -100..100, default 0. A typed value
+/// outside the range clamps silently (no error), and a partial update keeps what it doesn't name.
+#[test]
+fn vibrance_temperature_and_tint_keys_clamp_silently() {
+    let a = from_params("vibrance", &json!({"temperature": 50, "tint": -25}), None, ColorMode::Rgb).unwrap();
+    assert!(matches!(a, Adjustment::Vibrance { vibrance: 0.0, saturation: 0.0, temperature: 50.0, tint: -25.0, .. }), "{a:?}");
+    for (typed, want) in [(999.0, 100.0), (-999.0, -100.0), (100.0, 100.0), (-100.0, -100.0)] {
+        let c = from_params("vibrance", &json!({"temperature": typed, "tint": typed}), None, ColorMode::Rgb).unwrap();
+        assert!(matches!(c, Adjustment::Vibrance { temperature: t, tint: n, .. } if t == want && n == want), "{typed} -> {c:?}");
+    }
+    // Both default to 0, and the keys round-trip through to_params.
+    let d = default_for("vibrance", ColorMode::Rgb).unwrap();
+    assert!(matches!(d, Adjustment::Vibrance { temperature: 0.0, tint: 0.0, .. }), "{d:?}");
+    assert_eq!(to_params(&a)["temperature"], json!(50.0));
+    assert_eq!(to_params(&a)["tint"], json!(-25.0));
+    assert_eq!(from_params("vibrance", &to_params(&a), None, ColorMode::Rgb).unwrap(), a);
+    // A script edit that names only Vibrance keeps the layer's Temperature and Tint.
+    let kept = from_params("vibrance", &json!({"vibrance": 40}), Some(&a), ColorMode::Rgb).unwrap();
+    assert!(matches!(kept, Adjustment::Vibrance { vibrance: 40.0, temperature: 50.0, tint: -25.0, .. }), "{kept:?}");
 }
 
 /// A Channel Mixer made in a CMYK document has Photoshop's four ink outputs, starting at
@@ -205,8 +232,9 @@ fn bad_params_are_errors_not_panics() {
     // Out-of-range numbers clamp.
     let a = from_params("hueSaturation", &json!({"hue": 1e9, "saturation": -1e9}), None, ColorMode::Rgb).unwrap();
     assert!(matches!(a, Adjustment::HueSaturation { hue: 180.0, saturation: -100.0, .. }));
-    let a = from_params("levels", &json!({"inBlack": 250, "inWhite": 10}), None, ColorMode::Rgb).unwrap();
-    assert!(matches!(a, Adjustment::Levels { master, .. } if master.in_white > master.in_black));
+    // (Input black at or above white is a threshold instead, #25750.)
+    let a = from_params("levels", &json!({"inBlack": -50, "inWhite": 1e9}), None, ColorMode::Rgb).unwrap();
+    assert!(matches!(a, Adjustment::Levels { master, .. } if master.in_black == 0.0 && master.in_white == 1.0));
 }
 
 #[test]
@@ -520,4 +548,24 @@ fn color_balance_tones_round_to_whole_numbers() {
     let Adjustment::ColorBalance { midtones, highlights, .. } = a else { panic!("wrong kind") };
     assert_eq!(midtones, [13.0, 0.0, 100.0], "12.7 to 13, -0.4 to 0, 100.4 rounds into the clamp");
     assert_eq!(highlights, [-100.0, 0.0, 0.0], "-100.4 to -100");
+}
+
+#[test]
+fn color_of_rejects_plus_signs_in_hex() {
+    for s in ["#+f+f+f", "#+0+0+0", "#f+f+f+", "#zzzzzz"] {
+        assert!(color_of("photoFilter", "color", &json!(s)).is_err(), "{s} must be rejected");
+    }
+    let ok = color_of("photoFilter", "color", &json!("#ff8000")).unwrap();
+    assert_eq!(ok, [1.0, 128.0 / 255.0, 0.0]);
+}
+
+/// A PSD can hold fractional Light settings: editing one leaves the others as they were, while a setting that is
+/// given a new value is still a whole number.
+#[test]
+fn editing_one_light_setting_keeps_the_fractions_of_the_others() {
+    let imported = Adjustment::Light { exposure: 0.35, contrast: 12.5, highlights: -3.25, shadows: 40.5, whites: 7.75, blacks: -0.5 };
+    let edited = from_params("light", &json!({"exposure": 1.0}), Some(&imported), ColorMode::Rgb).unwrap();
+    assert_eq!(edited, Adjustment::Light { exposure: 1.0, contrast: 12.5, highlights: -3.25, shadows: 40.5, whites: 7.75, blacks: -0.5 });
+    let given_back = from_params("light", &json!({"contrast": 12.5, "shadows": 30.4}), Some(&imported), ColorMode::Rgb).unwrap();
+    assert_eq!(given_back, Adjustment::Light { exposure: 0.35, contrast: 12.5, highlights: -3.25, shadows: 30.0, whites: 7.75, blacks: -0.5 });
 }

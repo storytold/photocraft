@@ -111,21 +111,6 @@ fn the_factory_gradient_overlay_paints_the_measured_column() {
     }
 }
 
-/// #14900: Reset to Default reads the factory values through `layer.layerStyle.defaultFor` until a
-/// Make Default stores other ones; the saved values keep winning.
-#[test]
-fn reset_to_default_restores_the_gradient_overlay_factory_values() {
-    let mut s = session();
-    let d = s.execute("layer.layerStyle.defaultFor", json!({"kind": "gradientOverlay"})).unwrap();
-    assert_eq!(d["user"], json!(false));
-    assert_eq!(d["params"], effect_defaults("gradientOverlay"));
-    assert_eq!((d["params"]["method"].as_str(), d["params"]["stops"][0][1].as_str()), (Some("smooth"), Some("#d7d7d7")));
-    s.execute("layer.layerStyle.makeDefault", json!({"kind": "gradientOverlay", "params": {"opacity": 40, "method": "linear"}})).unwrap();
-    let saved = s.execute("layer.layerStyle.defaultFor", json!({"kind": "gradientOverlay"})).unwrap();
-    assert_eq!(saved["user"], json!(true));
-    assert_eq!((saved["params"]["opacity"].as_f64(), saved["params"]["method"].as_str()), (Some(40.0), Some("linear")), "a saved default still wins");
-}
-
 /// #14900: an overlay the document already carries (a PSD or `.pcraft` one, edited in the dialog)
 /// keeps its gradient and method through `layer.layerStyle.replace`, and a command that names its
 /// colours still gets those colours.

@@ -68,10 +68,11 @@ fn a_new_layer_joins_the_clipping_mask_it_lands_in() {
     select(&mut s, base);
     let l = id(s.execute("layer.new.layer", json!({"position": "below"})).unwrap());
     assert!(!clipped(&s, l));
-    // A group joins as well (Photoshop clips groups too), and so do the other new layers.
+    // A plain New Group does not split the stack (#25796): from the base it goes above the top
+    // clipped layer, outside the mask. The other new layers still join it.
     select(&mut s, base);
     let l = id(s.execute("layer.new.group", json!({})).unwrap());
-    assert!(clipped(&s, l));
+    assert!(!clipped(&s, l));
     select(&mut s, base);
     let l = id(s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap());
     assert!(clipped(&s, l));
@@ -95,10 +96,10 @@ fn a_pasted_layer_goes_into_an_open_group() {
     assert_eq!(children(&s, into), vec![pasted]);
 }
 
-/// Any lock on an open group still lets New Layer, New Group and new adjustment and fill layers in,
-/// as in Photoshop (checked with Lock All). A layer that is edited right after it is made (Type,
-/// Shape, Paste, Render…) goes above a group whose lock would refuse that edit,
-/// so it never comes out locked.
+/// Any lock on an open group still lets New Layer and new adjustment and fill layers in, as in
+/// Photoshop (checked with Lock All); New Group goes directly above an open group (#25794). A layer
+/// that is edited right after it is made (Type, Shape, Paste, Render…) goes above a group whose
+/// lock would refuse that edit, so it never comes out locked.
 #[test]
 fn locked_groups_take_new_layers_but_not_the_ones_edited_at_once() {
     for locks in [json!({"all": true}), json!({"pixels": true}), json!({"transparency": true}), json!({"position": true})] {
@@ -110,12 +111,9 @@ fn locked_groups_take_new_layers_but_not_the_ones_edited_at_once() {
         s.execute("select.deselect", json!({})).unwrap();
         let g = id(s.execute("layer.new.group", json!({})).unwrap());
         s.execute("layer.setProps", json!({"layer": g.0, "locks": locks})).unwrap();
-        for (cmd, p) in [
-            ("layer.new.layer", json!({})),
-            ("layer.new.group", json!({})),
-            ("layer.newAdjustmentLayer.invert", json!({})),
-            ("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})),
-        ] {
+        for (cmd, p) in
+            [("layer.new.layer", json!({})), ("layer.newAdjustmentLayer.invert", json!({})), ("layer.newFillLayer.solidColor", json!({"color": "#ff0000"}))]
+        {
             select(&mut s, g);
             let l = id(s.execute(cmd, p).unwrap());
             assert_eq!(children(&s, g).last(), Some(&l), "{cmd} goes inside the group locked with {locks}");
@@ -136,12 +134,17 @@ fn locked_groups_take_new_layers_but_not_the_ones_edited_at_once() {
                 assert!(doc(&s).layer(l).unwrap().surface().unwrap().tile_count() > 0, "Render drew the tree with {locks}");
             }
         }
+        select(&mut s, g);
+        let l = id(s.execute("layer.new.group", json!({})).unwrap());
+        let pos = |layer: LayerId| top(&s).iter().position(|x| *x == layer);
+        assert_eq!(pos(l), pos(g).map(|i| i + 1), "New Group directly above the group locked with {locks}");
     }
     // An open group inside a locked one still takes New Layer (the lock reaches it through the outer group).
     let (mut s, _, b) = session();
     select(&mut s, b);
     let outer = id(s.execute("layer.new.group", json!({})).unwrap());
     let inner = id(s.execute("layer.new.group", json!({})).unwrap());
+    s.execute("layer.moveTo", json!({"layer": inner.0, "target": outer.0, "position": "into"})).unwrap();
     assert_eq!(children(&s, outer), vec![inner]);
     s.execute("layer.setProps", json!({"layer": outer.0, "locks": {"pixels": true}})).unwrap();
     select(&mut s, inner);

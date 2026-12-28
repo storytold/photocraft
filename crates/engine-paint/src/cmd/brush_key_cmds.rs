@@ -10,18 +10,22 @@
 //! other things with other tools, so the shell gives them to it only for the painting tools
 //! (the tool host's `ToolKey::Nudge` route, `move_mods::arrow_key`).
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
+use crate::brush_preset_cmds::{nth_index, occurrence_of};
 use crate::commands::{CommandSpec, always};
 use crate::{EngineError, Result, Session};
 
 /// Photoshop's largest brush diameter, in pixels.
 pub const MAX_SIZE: f32 = 5000.0;
 
-/// `[` / `]`: the next diameter in the key's direction, following the measured size table
-/// through 1500 px (#12936), then continuing in 100 px steps to the maximum. Intermediate
-/// sizes snap in that direction, and the 1 px endpoint stays reachable (#3229).
+/// `[` / `]`: round the diameter to the nearest whole pixel, then step to the strictly
+/// smaller or larger entry in the measured size table through 1500 px (#12936).
+/// The table continues in 100 px steps to the maximum, and 1 px stays reachable (#3229).
 fn size_step(size: f32, up: bool) -> f32 {
+    let size = size.round();
     let mut steps = [
         1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 125.0, 150.0, 175.0,
         200.0, 250.0, 300.0,
@@ -52,47 +56,50 @@ pub const UNGROUPED: &str = "My Brushes";
 /// Brush preset indices in the Brushes panel's order: groups in order of first appearance (no
 /// group is [`UNGROUPED`]), and in each group its folders where their first preset is, depth first
 /// (as the Brushes panel's rows, `brushes::preset_rows`, list them). Every preset is placed; the
-/// panel lists all of them, and [`panel_order`] filters this order for stepping.
+/// panel lists all of them in this order, and stepping follows it.
 pub fn panel_layout(presets: &[photocraft_paint::BrushPreset]) -> Vec<usize> {
     fn path(p: &photocraft_paint::BrushPreset) -> &[String] {
         p.folder.get(..p.folder.len().min(crate::brush_preset_cmds::MAX_FOLDER_DEPTH)).unwrap_or_default()
     }
     fn flatten(presets: &[photocraft_paint::BrushPreset], items: &[usize], depth: usize, out: &mut Vec<usize>) {
-        let mut seen: Vec<&str> = Vec::new();
+        let mut folders: HashMap<&str, Vec<usize>> = HashMap::new();
         for &i in items {
-            let Some(p) = presets.get(i) else { continue };
-            match path(p).get(depth) {
+            if let Some(name) = path(&presets[i]).get(depth) {
+                folders.entry(name).or_default().push(i);
+            }
+        }
+        if folders.is_empty() {
+            out.extend_from_slice(items);
+            return;
+        }
+        // Emit each folder at its first preset, preserving the leaves between folders.
+        for &i in items {
+            match path(&presets[i]).get(depth) {
                 None => out.push(i),
-                Some(name) if !seen.contains(&name.as_str()) => {
-                    seen.push(name);
-                    let inside: Vec<usize> = items.iter().copied().filter(|&j| presets.get(j).is_some_and(|q| path(q).get(depth) == Some(name))).collect();
-                    flatten(presets, &inside, depth + 1, out);
+                Some(name) => {
+                    if let Some(inside) = folders.remove(name.as_str()) {
+                        flatten(presets, &inside, depth + 1, out);
+                    }
                 }
-                Some(_) => {}
             }
         }
     }
-    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+
+    let mut group_slots = HashMap::new();
+    let mut groups = Vec::new();
     for (i, p) in presets.iter().enumerate() {
         let group = if p.group.is_empty() { UNGROUPED } else { p.group.as_str() };
-        match groups.iter_mut().find(|(g, _)| *g == group) {
-            Some((_, v)) => v.push(i),
-            None => groups.push((group, vec![i])),
-        }
+        let slot = *group_slots.entry(group).or_insert_with(|| {
+            let next = groups.len();
+            groups.push(Vec::new());
+            next
+        });
+        groups[slot].push(i);
     }
     let mut out = Vec::with_capacity(presets.len());
-    for (_, items) in &groups {
+    for items in &groups {
         flatten(presets, items, 0, &mut out);
     }
-    out
-}
-
-/// [`panel_layout`] without the presets their name can't select (an earlier one has the same name
-/// up to case, and `tools.setBrush` picks that one), so stepping never gets stuck. Groups and
-/// folders are placed by every preset first, as the panel places them.
-fn panel_order(presets: &[photocraft_paint::BrushPreset]) -> Vec<usize> {
-    let mut out = panel_layout(presets);
-    out.retain(|&i| presets.get(i).is_some_and(|p| photocraft_paint::presets::find(presets, &p.name).is_some_and(|q| std::ptr::eq(q, p))));
     out
 }
 
@@ -112,12 +119,13 @@ fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
     if s.tools.current_preset.is_none() && matches!(step, Step::Previous | Step::Next) {
         return Ok(json!({ "unchanged": true }));
     }
-    let order = panel_order(&s.tools.presets);
+    let order = panel_layout(&s.tools.presets);
     let n = order.len();
     if n == 0 {
         return Err(EngineError::Other("there are no brush presets".into()));
     }
-    let at = s.tools.current_preset.as_deref().and_then(|c| order.iter().position(|&i| s.tools.presets.get(i).is_some_and(|p| p.name.eq_ignore_ascii_case(c))));
+    let current = s.tools.current_preset_index().or_else(|| s.tools.current_preset.as_deref().and_then(|c| nth_index(&s.tools.presets, c, 0)));
+    let at = current.and_then(|c| order.iter().position(|&i| i == c));
     let k = match (step, at) {
         (Step::First, _) | (Step::Next, None) => 0,
         (Step::Last, _) | (Step::Previous, None) => n - 1,
@@ -125,8 +133,11 @@ fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
         (Step::Previous, Some(k)) if k > 0 => k - 1,
         (Step::Next | Step::Previous, Some(_)) => return Ok(json!({ "preset": s.tools.current_preset.clone(), "unchanged": true })),
     };
-    let name = order.get(k).and_then(|&i| s.tools.presets.get(i)).map(|p| p.name.clone()).ok_or_else(|| EngineError::Other("no such brush preset".into()))?;
-    crate::brush_cmds::set_brush(s, &json!({ "preset": name }))?;
+    let (name, occurrence) = order
+        .get(k)
+        .and_then(|&i| s.tools.presets.get(i).map(|p| (p.name.clone(), occurrence_of(&s.tools.presets, i))))
+        .ok_or_else(|| EngineError::Other("no such brush preset".into()))?;
+    crate::brush_cmds::set_brush(s, &json!({ "preset": name, "presetOccurrence": occurrence }))?;
     Ok(json!({ "preset": name }))
 }
 
@@ -207,6 +218,10 @@ mod hardness_snap_tests;
 mod brush_preset_keys_no_current_tests;
 
 #[cfg(test)]
+#[path = "brush_size_keys_fractional_tests.rs"]
+mod brush_size_keys_fractional_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -267,24 +282,41 @@ mod tests {
             preset("f", "G1", &["F", "Sub"], 6.0),
             preset("g", "G1", &["F"], 7.0),
         ];
-        let names: Vec<&str> = panel_order(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
+        let names: Vec<&str> = panel_layout(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
         // G1: a, folder F (c, e, then Sub's f where its first preset is, g), d; then G2: b.
         assert_eq!(names, ["a", "c", "e", "f", "g", "d", "b"]);
         // No group is the panel's "My Brushes": one group with presets named into it.
         let presets = vec![preset("x", "", &[], 1.0), preset("y", UNGROUPED, &[], 1.0), preset("z", "", &[], 1.0), preset("w", "G", &[], 1.0)];
-        let names: Vec<&str> = panel_order(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
+        let names: Vec<&str> = panel_layout(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
         assert_eq!(names, ["x", "y", "z", "w"]);
-        // A name only a case apart from an earlier one can't be picked by name: skipped.
+        // Presets sharing a name up to case are each listed and stepped to (#20690).
         let presets = vec![preset("Foo", "", &[], 1.0), preset("foo", "", &[], 1.0), preset("Bar", "", &[], 1.0)];
-        let names: Vec<&str> = panel_order(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
-        assert_eq!(names, ["Foo", "Bar"]);
-        // A skipped duplicate still places its group where the panel does: G2 (from `foo`) comes
-        // before G3, so the panel's Foo, foo, Baz, Bar steps as Foo, Baz, Bar.
+        let names: Vec<&str> = panel_layout(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
+        assert_eq!(names, ["Foo", "foo", "Bar"]);
+        // A namesake places its group too: G2 (from `foo`) comes before G3.
         let presets = vec![preset("Foo", "G1", &[], 1.0), preset("foo", "G2", &[], 1.0), preset("Bar", "G3", &[], 1.0), preset("Baz", "G2", &[], 1.0)];
-        let names: Vec<&str> = panel_order(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
-        assert_eq!(names, ["Foo", "Baz", "Bar"]);
-        // The panel lists the skipped duplicate; stepping does not.
-        assert_eq!(panel_layout(&presets).len(), panel_order(&presets).len() + 1);
+        let names: Vec<&str> = panel_layout(&presets).into_iter().map(|i| presets[i].name.as_str()).collect();
+        assert_eq!(names, ["Foo", "foo", "Baz", "Bar"]);
+    }
+
+    #[test]
+    fn panel_layout_keeps_first_folder_positions_with_interleaved_groups() {
+        let presets = [
+            preset("alpha nested", "Alpha", &["Shared", "Inner"], 1.0),
+            preset("beta folder", "Beta", &["Shared"], 1.0),
+            preset("alpha top", "Alpha", &[], 1.0),
+            preset("alpha folder", "Alpha", &["Shared"], 1.0),
+            preset("ungrouped folder", "", &["Shared"], 1.0),
+            preset("alpha other folder", "Alpha", &["Other"], 1.0),
+            preset("my brushes nested", UNGROUPED, &["Shared", "Inner"], 1.0),
+            preset("alpha nested later", "Alpha", &["Shared", "Inner"], 1.0),
+            preset("beta top", "Beta", &[], 1.0),
+            preset("alpha other nested", "Alpha", &["Other", "Inner"], 1.0),
+            preset("ungrouped top", "", &[], 1.0),
+            preset("my brushes folder", UNGROUPED, &["Shared"], 1.0),
+            preset("alpha top later", "Alpha", &[], 1.0),
+        ];
+        assert_eq!(panel_layout(&presets), [0, 7, 3, 2, 5, 9, 12, 1, 8, 4, 6, 11, 10]);
     }
 
     #[test]

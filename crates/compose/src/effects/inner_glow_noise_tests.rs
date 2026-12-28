@@ -110,7 +110,7 @@ fn the_same_noise_renders_identically_twice() {
 }
 
 /// Noise that is not a positive number leaves the glow exactly as Noise 0 does, and the inner
-/// strength does not reach the Outer Glow, whose band was measured on the shared law (#14952).
+/// strength does not reach the Outer Glow, which uses its own bounded additive law (#24914).
 #[test]
 fn odd_noise_values_and_outer_glows_keep_the_shared_law() {
     let plain = map(0.0);
@@ -120,8 +120,8 @@ fn odd_noise_values_and_outer_glows_keep_the_shared_law() {
     let shape = document_shape();
     let outer = glow_map(&shape, &glow(0.0), false, (0, 0));
     let mut by_law = outer.clone();
-    noise(&mut by_law, 0.5, 0, 0);
-    assert_eq!(glow_map(&shape, &glow(0.5), false, (0, 0)).v, by_law.v, "the outer glow left the shared law");
+    outer_glow_noise(&mut by_law, 0.5, (0, 0));
+    assert_eq!(glow_map(&shape, &glow(0.5), false, (0, 0)).v, by_law.v, "the outer glow left its own law");
 }
 
 /// A hash over every coverage value of a map: the map is bit-for-bit unchanged iff this is.
@@ -155,4 +155,17 @@ fn unmeasured_centre_and_precise_inner_glows_keep_the_shared_law() {
             assert_eq!(glow_map(&shape, &make(amount), true, (0, 0)).v, by_law.v, "{name}, Noise {amount}: left the shared law");
         }
     }
+}
+
+/// #17438, done when: Noise 50 on row y 75, x 110..=289, is a mix of full and partial glow like
+/// the reference row (x 110..129: `64 0 0 0 77 0 44 31 61 0 0 64 2 0 11 0 67 2 8 14`, 8 of 20 at
+/// G 0, 7 at G 30 or lighter) instead of G 0 almost everywhere.
+#[test]
+fn noise_fifty_edge_row_mixes_full_and_partial_glow() {
+    let m = map(0.5);
+    let row: Vec<u8> = (110..=289).map(|x| g_u8(m.get(x, 75))).collect();
+    let full = row.iter().filter(|v| **v == 0).count();
+    let light = row.iter().filter(|v| **v >= 30).count();
+    assert!((45..=117).contains(&full), "Noise 50, row y 75: {full} of 180 pixels at G 0, want 45..117 (reference: 8 of 20)");
+    assert!(light >= 27, "Noise 50, row y 75: {light} of 180 pixels at G 30 or lighter, want at least 27 (reference: 7 of 20)");
 }

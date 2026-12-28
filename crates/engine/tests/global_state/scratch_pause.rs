@@ -39,8 +39,7 @@ fn paused_scratch_disk_restores_the_history_limit() {
 
     // The disk "fills up": a size limit below what eviction needs pauses spilling.
     spill::set_size_cap(Some(1));
-    spill::configure(Some(&dir), 1).unwrap_or_default();
-    spill::settle();
+    spill::evict_all_for_tests();
     assert!(spill::paused() && !spill::enabled(), "{:?}", spill::stats());
     let limit = session.prefs().performance.history_budget_bytes();
     assert!(limit > 0);

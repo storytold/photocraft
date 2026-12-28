@@ -2,10 +2,11 @@
 //! reference application. Measured on a 1000 × 800 document with pixel layers A 100,100 to 300,260, C 400,100 to
 //! 500,200 and B 600,400 to 750,520, Snap To Guides, Layers and Document Bounds on: a drag from 104,300 to 298,387 keeps
 //! 104 and 298, one ending at 996,796 is not pulled to the canvas corner, and a vertical guide pulls the start
-//! and the end with every shape tool unless View › Snap is off. The grid and the canvas centre were not measured and
-//! keep snapping.
+//! and the end with every shape tool unless View › Snap is off. The canvas centre does not pull either (measured with the
+//! Rectangle, and with the Ellipse with only Document Bounds on). The grid was not measured and keeps snapping.
 
-use photocraft_doc::LayerContent;
+use photocraft_doc::{LayerContent, LayerId};
+use photocraft_geom::Rect;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -18,13 +19,25 @@ const TOOLS: [Tool; 7] = [Tool::Rectangle, Tool::EllipseShape, Tool::Triangle, T
 fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
-    app.sync_views();
-    for (name, [x, y, w, h]) in [("A", [100, 100, 200, 160]), ("C", [400, 100, 100, 100]), ("B", [600, 400, 150, 120])] {
-        app.run("layer.new.layer", json!({"name": name})).unwrap();
-        app.run("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
-        app.run("edit.fill", json!({"color": "#808080"})).unwrap();
-    }
-    app.run("select.deselect", json!({})).unwrap();
+    crate::canvas::testing::open_fitted(&mut app);
+    let neighbors = [("A", Rect::from_xywh(100, 100, 200, 160)), ("C", Rect::from_xywh(400, 100, 100, 100)), ("B", Rect::from_xywh(600, 400, 150, 120))].map(
+        |(name, bounds)| {
+            let layer = app.run("layer.new.layer", json!({"name": name})).unwrap();
+            (LayerId(layer["layer"].as_u64().unwrap()), bounds)
+        },
+    );
+    // Snap targets depend on the opaque bounds. Write the fixture pixels without running a Fill command for each neighbor.
+    let gray = 128.0 / 255.0;
+    app.session
+        .edit("Set up snap targets", |doc, _| {
+            for (layer, bounds) in neighbors {
+                let surface = doc.layer_mut(layer).unwrap().surface_mut().unwrap();
+                surface.fill_rect(bounds, &[gray, gray, gray, 1.0]);
+                assert_eq!(surface.content_bounds(), bounds);
+            }
+            Ok(())
+        })
+        .unwrap();
     app.ui.extras.snap = true;
     app.ui.extras.guides = true;
     app.ui.view.snap_to.guides = true;
@@ -106,11 +119,12 @@ fn snap_off_leaves_each_shape_drag_off_the_guide() {
     }
 }
 
-/// The canvas centre (not measured) still pulls a drag's end, as before.
+/// A drag starting or ending 4 px from the canvas centre is not pulled onto the centre lines (#32904).
 #[test]
-fn the_canvas_centre_still_pulls() {
+fn a_drag_near_the_canvas_centre_keeps_its_points() {
     for tool in TOOLS {
-        let snapped = drawn(tool, [300.0, 600.0], [497.0, 700.0], true, None);
-        assert_eq!(snapped, drawn(tool, [300.0, 600.0], [500.0, 700.0], false, None), "{tool:?}: the end on the centre");
+        for (from, to) in [([504.0, 404.0], [700.0, 600.0]), ([300.0, 250.0], [496.0, 396.0])] {
+            assert_eq!(drawn(tool, from, to, true, None), drawn(tool, from, to, false, None), "{tool:?}: Snap on draws as Snap off");
+        }
     }
 }

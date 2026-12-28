@@ -78,7 +78,7 @@ fn inspect_reports_the_rendered_empty_and_filled_frame_task_bar() {
     h.state_mut().run("layer.frame.setContent", json!({"layer": frame, "content": content})).unwrap();
     assert_hidden(&mut h);
     h.run_steps(6);
-    assert_frame_bar(&mut h, "filled", &["Replace Image…", "Fit Content to Frame", "More options"]);
+    assert_frame_bar(&mut h, "filled", &["Replace Image…", "Decide how the frame and its content fit in relation to each other", "More options"]);
 }
 
 #[test]

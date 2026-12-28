@@ -55,11 +55,119 @@ fn each_preset_event_runs_its_edit_command_for_every_prefix() {
     }
 }
 
+#[test]
+fn delete_group_event_runs_once_before_its_menu_command_report() {
+    use craft::ui::patterns::presets::PresetItemCommands;
+    use craft::ui::runtime::commands::{CommandRef, CommandSet, FirePhase, FireSource, Fired};
+
+    let mut app = app();
+    let name = app.run("gradient.presets.edit", json!({"action": "newGroup", "name": "Menu route test"})).unwrap()["group"]
+        .as_str()
+        .expect("the new group has a target")
+        .to_owned();
+    let before = app.session.presets().gradients.len();
+    let ctx = app.ctx().clone();
+
+    apply(&mut app, &ctx, GRADIENTS, &[], &[], vec![PresetEvent::Delete(group(&name))]);
+    assert_eq!(app.session.presets().gradients.len(), before - 1, "the browser event executes the group deletion");
+    assert!(!app.session.presets().gradients.iter().any(|entry| entry.name == name));
+
+    let fired = Fired::new(CommandRef::new(PresetItemCommands::DeleteGroup.id()), FireSource::Menu, FirePhase::Press, 0.0);
+    crate::shortcut_dispatch::run_fired(&mut app, &ctx, &[fired]);
+    assert_eq!(app.session.presets().gradients.len(), before - 1, "the browser's companion command does not execute it again");
+    assert!(!app.ui.status_error, "the handled menu command does not report an unavailable-command error");
+}
+
+/// After a successful move the panel's selection follows the preset into its new folder, qualified
+/// key and all, so the footer Delete still reaches the preset where it now stands.
+#[test]
+fn after_a_move_the_selection_follows_the_preset() {
+    let panel = PresetPanel { id: "gradients", label: "Gradients", prefix: "gradient.presets", new_params: || json!({"name": "New"}), rename_new: true };
+    let ctx = egui::Context::default();
+    let gold = format!("Legacy Gradients{SUBGROUP_SEP}Metals{SUBGROUP_SEP}Gold");
+    let rows = [group("A"), item("a1"), item("a2"), group("B"), item("b1")];
+
+    let mut app1 = app();
+    app1.ui.presets_ui.selected.insert(panel.id.into(), gold.clone());
+    let event = PresetEvent::move_to(item(&gold), group(&format!("Legacy Gradients{SUBGROUP_SEP}Photographic Toning")));
+    after(&mut app1, &ctx, panel, &event, &json!({}), &rows);
+    assert_eq!(
+        app1.ui.presets_ui.selected.get(panel.id).map(String::as_str),
+        Some(format!("Legacy Gradients{SUBGROUP_SEP}Photographic Toning{SUBGROUP_SEP}Gold").as_str()),
+        "the selection rebuilds from the destination subgroup"
+    );
+
+    // A reorder into another subgroup rebuilds the key the same way.
+    let sub_rows = [
+        group("Legacy Gradients"),
+        group(&format!("Legacy Gradients{SUBGROUP_SEP}Metals")),
+        item(&gold),
+        group(&format!("Legacy Gradients{SUBGROUP_SEP}Pastels")),
+        item(&format!("Legacy Gradients{SUBGROUP_SEP}Pastels{SUBGROUP_SEP}Pink")),
+    ];
+    let mut app2 = app();
+    app2.ui.presets_ui.selected.insert(panel.id.into(), gold.clone());
+    after(&mut app2, &ctx, panel, &reorder(item(&gold), 4), &json!({}), &sub_rows);
+    assert_eq!(
+        app2.ui.presets_ui.selected.get(panel.id).map(String::as_str),
+        Some(format!("Legacy Gradients{SUBGROUP_SEP}Pastels{SUBGROUP_SEP}Gold").as_str()),
+        "the selection follows a reorder into Pastels"
+    );
+
+    // A top-level move keeps the bare name.
+    let mut app3 = app();
+    app3.ui.presets_ui.selected.insert(panel.id.into(), "a1".into());
+    after(&mut app3, &ctx, panel, &PresetEvent::move_to(item("a1"), group("B")), &json!({}), &rows);
+    assert_eq!(app3.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("a1"));
+}
+
+/// After a subgroup is renamed, a selected preset inside it keeps a key that still resolves: the
+/// folder path prefix is rewritten with the new name.
+#[test]
+fn after_a_subgroup_rename_the_selection_follows() {
+    let panel = PresetPanel { id: "gradients", label: "Gradients", prefix: "gradient.presets", new_params: || json!({"name": "New"}), rename_new: true };
+    let ctx = egui::Context::default();
+    let gold = format!("Legacy Gradients{SUBGROUP_SEP}Metals{SUBGROUP_SEP}Gold");
+    let subgroup = format!("Legacy Gradients{SUBGROUP_SEP}Metals");
+
+    let mut app1 = app();
+    app1.ui.presets_ui.selected.insert(panel.id.into(), gold.clone());
+    after(&mut app1, &ctx, panel, &PresetEvent::rename(group(&subgroup), "Shiny Metals"), &json!({}), &[]);
+    assert_eq!(
+        app1.ui.presets_ui.selected.get(panel.id).map(String::as_str),
+        Some(format!("Legacy Gradients{SUBGROUP_SEP}Shiny Metals{SUBGROUP_SEP}Gold").as_str()),
+        "the selection's subgroup path follows the rename"
+    );
+
+    // A preset outside the renamed subgroup is untouched.
+    let mut app2 = app();
+    app2.ui.presets_ui.selected.insert(panel.id.into(), "Spectrum".into());
+    after(&mut app2, &ctx, panel, &PresetEvent::rename(group(&subgroup), "Shiny Metals"), &json!({}), &[]);
+    assert_eq!(app2.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("Spectrum"));
+
+    // A top-level preset named like the renamed group is a preset, not the folder: it keeps its key.
+    let mut app3 = app();
+    app3.ui.presets_ui.selected.insert(panel.id.into(), "Foreground to Background".into());
+    after(&mut app3, &ctx, panel, &PresetEvent::rename(group("Foreground to Background"), "Black, White"), &json!({}), &[]);
+    assert_eq!(app3.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("Foreground to Background"));
+}
+
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.sync_views();
     app
+}
+
+/// Shows the 64 x 48 document at 100 % with its centre (32, 24) at the centre of the view, set by hand: Overscroll is
+/// on, so no clamp moves it. A drop at the centre of the canvas's content rect lands on (32, 24).
+fn known_view(app: &mut PhotocraftApp) {
+    app.session.prefs.edit(|prefs| prefs.tools.overscroll = true);
+    crate::canvas::testing::frame(app);
+    let view = &mut app.ui.views[0];
+    (view.zoom, view.center) = (1.0, [32.0, 24.0]);
+    view.clear_pending();
+    crate::canvas::testing::frame(app);
 }
 
 /// The events that use a preset: Patterns select on a click and fill on a double click or a drop; Styles apply,
@@ -68,21 +176,19 @@ fn app() -> Box<PhotocraftApp> {
 #[test]
 fn each_panel_uses_a_preset_its_own_way() {
     let mut app = app();
-    crate::canvas::testing::frame(&mut app);
+    known_view(&mut app);
     let shift = Mods { shift: true, ..Mods::default() };
     let none = Mods::default();
     let at = pos2(10.0, 20.0);
     let cases: Vec<(PresetPanel, PresetEvent<PresetKey>, Option<Act>)> = vec![
         (PATTERNS, PresetEvent::select(item("p"), none), run("pattern.presets.select", json!({"pattern": "p"}))),
-        (PATTERNS, PresetEvent::activate(item("p"), none), run("pattern.presets.apply", json!({"pattern": "p"}))),
-        (PATTERNS, PresetEvent::drop_at(item("p"), at, none), run("pattern.presets.apply", json!({"pattern": "p"}))),
+        (PATTERNS, PresetEvent::activate(item("p"), none), Some(Act::Rename("p".into()))),
         (STYLES, PresetEvent::select(item("s"), none), run("style.presets.apply", json!({"preset": "s", "add": false}))),
         (STYLES, PresetEvent::select(item("s"), shift), run("style.presets.apply", json!({"preset": "s", "add": true}))),
         (STYLES, PresetEvent::drop_at(item("s"), at, shift), run("style.presets.apply", json!({"preset": "s"}))),
         (STYLES, PresetEvent::select(group("G"), none), None),
-        (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g"}))),
+        (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g", "presetPath": ["g"]}))),
         (GRADIENTS, PresetEvent::activate(item("g"), none), Some(Act::Rename("g".into()))),
-        (GRADIENTS, PresetEvent::drop_at(item("g"), at, none), run("gradient.presets.apply", json!({"preset": "g"}))),
         (SHAPES, PresetEvent::select(item("Star"), none), Some(Act::CustomShapeTool)),
         (
             SHAPES,
@@ -96,12 +202,54 @@ fn each_panel_uses_a_preset_its_own_way() {
     for (panel, event, expected) in cases {
         assert_eq!(panel_act(&app, panel, &event), expected, "{}: {event:?}", panel.id);
     }
-    // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side.
+    let gradient_drop = canvas_drop_rect(&app).center();
+    let point = crate::canvas::document_display::doc_point_at(&app, gradient_drop).expect("the drop is on the canvas");
+    assert_eq!(
+        panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), gradient_drop, none)),
+        run("gradient.presets.apply", json!({"preset": "g", "presetPath": ["g"], "at": [point.x.floor() as i32, point.y.floor() as i32]}))
+    );
+    assert_eq!(
+        panel_act(&app, PATTERNS, &PresetEvent::drop_at(item("p"), gradient_drop, none)),
+        run("pattern.presets.apply", json!({"pattern": "p", "at": [point.x.floor() as i32, point.y.floor() as i32]}))
+    );
+    let canvas = canvas_drop_rect(&app).shrink(2.0);
+    let bounds = app.session.active().unwrap().doc.bounds();
+    let pasteboard = [canvas.left_top(), canvas.right_top(), canvas.left_bottom(), canvas.right_bottom()]
+        .into_iter()
+        .find(|p| crate::canvas::document_display::doc_point_at(&app, *p).is_some_and(|doc| !bounds.contains(doc.x.floor() as i32, doc.y.floor() as i32)))
+        .expect("the canvas shows pasteboard around the small document");
+    assert_eq!(panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), pasteboard, none)), None);
+    assert_eq!(panel_act(&app, PATTERNS, &PresetEvent::drop_at(item("p"), pasteboard, none)), None);
+    // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side, as one
+    // "Make Shape from Path" step (#31961).
     let drop = canvas_drop_rect(&app).center();
-    let c = crate::canvas::document_display::doc_point_at(&app, drop).expect("the drop is on the canvas");
+    let c = craft::behavior::kurbo::Point::new(32.0, 24.0);
     let side = (48.0_f64 * 0.3).max(8.0);
-    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side]});
+    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side], "historyName": "Make Shape from Path"});
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
+}
+
+/// #31574 (measured): a pick in the Patterns panel sets the Pattern Stamp's own choice (#12868) whatever tool is active,
+/// also with no document open, and the shared selection follows it. A pick in another tool's options bar leaves it alone.
+#[test]
+fn a_pattern_panel_pick_sets_the_pattern_stamps_choice_with_any_tool() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let other = app.session.patterns.items.iter().find(|p| p.name == "Bricks").unwrap().id.clone();
+    let held = app.session.patterns.items.iter().find(|p| p.name == "Checkerboard").unwrap().id.clone();
+    let event = PresetEvent::select(item(&other), Mods::default());
+    let ctx = app.ctx().clone();
+    for tool in [Tool::Move, Tool::PaintBucket, Tool::PatternStamp] {
+        app.ui.tool = tool;
+        app.run("pattern.presets.select", json!({"pattern": held, "applyToLayer": false})).unwrap();
+        app.ui.tool_options.pattern_stamp_pattern = Some(held.clone());
+        apply(&mut app, &ctx, PATTERNS, &[], &[], vec![event.clone()]);
+        assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(other.as_str()), "{tool:?}");
+        assert_eq!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.id.as_str()), Some(other.as_str()), "{tool:?}");
+    }
+    // What the options bars of the other tools run.
+    app.ui.tool = Tool::PaintBucket;
+    app.run("pattern.presets.select", json!({"pattern": held, "applyToLayer": false})).unwrap();
+    assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(other.as_str()));
 }
 
 /// Regression: preset drops mapped the pointer through the raw widget rect, ignoring the rulers' inset — a dropped
@@ -111,13 +259,13 @@ fn each_panel_uses_a_preset_its_own_way() {
 fn preset_drops_map_through_the_ruler_inset() {
     let mut app = app();
     app.ui.extras.rulers = true;
-    crate::canvas::testing::frame(&mut app);
+    known_view(&mut app);
     let rect = canvas_drop_rect(&app);
     let centre = rect.center();
     assert!(rect.contains(centre));
     assert!(!rect.contains(pos2(rect.left() - 4.0, centre.y)), "the ruler strip is no drop target");
     let doc = crate::canvas::document_display::doc_point_at(&app, centre).expect("the canvas centre is on the document");
-    assert!((doc.x - 32.0).abs() < 1.0 && (doc.y - 24.0).abs() < 1.0, "the canvas centre is the document centre: {doc:?}");
+    assert!((doc.x - 32.0).abs() < 1.0 && (doc.y - 24.0).abs() < 1.0, "the centre of the rect inside the rulers is the view's centre: {doc:?}");
 }
 
 /// Runs one egui pass of `ctx` with `f`.
@@ -251,4 +399,82 @@ fn the_patterns_are_held_until_the_library_changes() {
     let grown = held_patterns(&mut app);
     assert!(!Arc::ptr_eq(&first, &grown));
     assert!(grown.iter().any(|pattern| pattern.id == "held-test-extra"));
+}
+
+#[test]
+fn selecting_a_shape_preset_commits_the_displayed_background_bucket_mode() {
+    for behind in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+        app.ui.tool = Tool::PaintBucket;
+        app.ui.tool_options.bucket_clear = !behind;
+        app.ui.tool_options.bucket_behind = behind;
+        let ctx = app.ctx().clone();
+        apply(&mut app, &ctx, SHAPES, &[], &[item("Star")], vec![PresetEvent::select(item("Star"), Mods::NONE)]);
+        assert_eq!(app.ui.tool, Tool::CustomShape);
+        assert_eq!(app.ui.presets_ui.custom_shape, "Star");
+        assert_eq!(app.ui.presets_ui.selected.get(SHAPES.id).map(String::as_str), Some("Star"));
+        assert!(!app.ui.tool_options.bucket_clear && !app.ui.tool_options.bucket_behind);
+    }
+}
+
+/// #9176 review: a shape placed from the Shapes panel takes the tool's own fill with its alpha,
+/// as one drawn with the Shape tool does, not the foreground colour (#6695).
+#[test]
+fn a_shapes_panel_preset_keeps_the_tool_fill_alpha() {
+    let mut app = app();
+    app.ui.tool_options.shape_fill = true;
+    app.ui.tool_options.shape_fill_color = [1.0, 0.0, 0.0, 0.5];
+    let fill = shape_fill(&app);
+    app.run("shape.presets.place", json!({"preset": "Heart", "rect": [10, 10, 30, 20], "fill": fill})).unwrap();
+    let d = app.session.active().unwrap();
+    let photocraft_doc::LayerContent::Shape(sh) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
+    assert_eq!(sh.fill, Some(photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(1.0, 0.0, 0.0, 0.5))));
+}
+
+#[test]
+fn inline_tool_rename_updates_both_selection_stores() {
+    use super::*;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = egui::Context::default();
+    let created = app.run("tool.presets.new", json!({"name": "Inline Test", "tool": "brush", "options": {}})).unwrap();
+    let name = created["name"].as_str().unwrap();
+    tool_presets::remember_selection(&mut app, name);
+    let renamed = app.run("tool.presets.edit", json!({"action": "rename", "preset": name, "name": "Inline Renamed"})).unwrap();
+    after(&mut app, &ctx, TOOL_PRESETS, &PresetEvent::rename(PresetKey::Item(name.into()), "Inline Renamed"), &renamed, &[]);
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Inline Renamed"));
+    assert!(tool_presets::selection_is_current(&app));
+}
+
+/// #32118: New in the Styles panel adds the style after all groups, at the left edge, and selects it. It can be dragged
+/// into a group; a drop below it is in no group, so nothing moves.
+#[test]
+fn a_new_style_stands_after_the_groups_and_can_be_dragged_into_one() {
+    let mut app = app();
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    let rows = |app: &PhotocraftApp| {
+        let inputs = PanelInputs::new(&app.ui.presets_ui, STYLES, style_folders(app), ()).top(styles_outside(app));
+        panel_rows(&inputs, &Env::of_root(app.ctx()))
+    };
+    let folders = rows(&app).len();
+    let names = names_of(&style_folders(&app));
+    for _ in 0..2 {
+        apply(&mut app, &ctx, STYLES, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+    }
+    let shown = rows(&app);
+    let outside = styles_outside(&app);
+    assert_eq!(names_of(&style_folders(&app)), names, "no folder is added");
+    assert_eq!(shown.len(), folders + 2);
+    assert_eq!(shown[folders..].iter().map(|row| (row.key.clone(), row.depth)).collect::<Vec<_>>(), [(item(&outside[0].0), 0), (item(&outside[1].0), 0)]);
+    assert_eq!(app.ui.presets_ui.selected.get(STYLES.id), Some(&outside[1].0));
+
+    let keys: Vec<PresetKey> = shown.iter().map(|row| row.key.clone()).collect();
+    assert!(drops_outside(&reorder(keys[1].clone(), folders), &keys, &outside), "below the first of them");
+    let into = reorder(keys[folders].clone(), 1);
+    assert!(!drops_outside(&into, &keys, &outside));
+    apply(&mut app, &ctx, STYLES, &names, &keys, vec![into]);
+    assert_eq!(app.session.presets().styles[0].items[0].name, outside[0].0);
+    assert_eq!(styles_outside(&app), outside[1..]);
 }

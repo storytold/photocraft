@@ -1,6 +1,6 @@
 //! #12554: a Remove stroke on a hidden active layer does nothing, as in the reference
 //! application: no message, no alert, no stroke overlay, no job, no History state. The other
-//! painting tools keep their alert or status-bar error, and the unmeasured cases keep today's.
+//! painting tools keep their alert, and the unmeasured cases keep today's.
 
 use egui::Modifiers;
 use serde_json::json;
@@ -52,14 +52,8 @@ fn the_other_tools_keep_their_message() {
     refused(&mut hidden(Tool::Healing), "Could not use the healing brush because the target layer is hidden.");
     refused(&mut hidden(Tool::CloneStamp), "Could not use the clone stamp tool because the target layer is hidden.");
     // The Spot Healing Brush has its own alert since #12581.
-    for tool in [Tool::Pencil, Tool::Eraser] {
-        let mut app = hidden(tool);
-        let before = steps(&app);
-        stroke(&mut app);
-        assert_eq!((app.ui.status.as_str(), app.ui.status_error), (ERROR, true), "{tool:?}");
-        assert!(alerts(&app).is_empty(), "{tool:?}: {:?}", alerts(&app));
-        assert_eq!(steps(&app), before, "{tool:?}");
-    }
+    refused(&mut hidden(Tool::Eraser), "Could not use the eraser because the target layer is hidden.");
+    refused(&mut hidden(Tool::Pencil), "Could not use the pencil because the target layer is hidden.");
 }
 
 /// Not measured: a hidden layer inside a hidden group, a hidden layer with its mask targeted,

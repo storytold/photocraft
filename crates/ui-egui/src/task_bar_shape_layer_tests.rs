@@ -93,7 +93,7 @@ fn bar_controls_come_in_the_reference_order_with_their_names() {
 }
 
 #[test]
-fn no_bar_for_crop_transform_several_layers_other_layers_or_unmeasured_shapes() {
+fn no_bar_for_crop_transform_several_layers_or_other_layers() {
     let (mut h, _) = harness(Tool::Crop);
     h.run_steps(2);
     assert!(bar(&h).is_none() && !super::eligible(h.state()), "the Crop tool has its own bar");
@@ -104,11 +104,6 @@ fn no_bar_for_crop_transform_several_layers_other_layers_or_unmeasured_shapes() 
     h.state_mut().run("layer.select", json!({"layer": other, "mode": "add"})).unwrap();
     h.run_steps(3);
     assert!(!super::eligible(h.state()), "two layers selected: no bar");
-
-    let (mut h, _) = harness(Tool::Move);
-    h.state_mut().run("shape.create", json!({"kind": "ellipse", "rect": [10, 10, 60, 40], "fill": "#00ff00"})).unwrap();
-    h.run_steps(3);
-    assert!(!super::eligible(h.state()), "an ellipse was not measured: no bar");
 
     let (mut h, _) = harness(Tool::Move);
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
@@ -235,7 +230,7 @@ fn fill_and_stroke_edit_the_layer_as_the_options_bar_does() {
     };
     let before = history(&h);
     let ctx = h.ctx.clone();
-    super::apply(h.state_mut(), &ctx, &t, [0.0; 4], &gradients, vec![super::Change::Fill(set(blue.clone())), super::Change::Stroke(set(blue))]);
+    super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], vec![super::Change::Fill(set(blue.clone())), super::Change::Stroke(set(blue))]);
     let sh = layer(&h);
     assert_eq!(crate::shape_paint_ui::color_of(sh.fill.as_ref().unwrap()), Some([0.0, 0.0, 1.0, 1.0]), "the fill is blue");
     let stroke = sh.stroke.expect("a stroke was added");
@@ -243,7 +238,7 @@ fn fill_and_stroke_edit_the_layer_as_the_options_bar_does() {
     assert!(stroke.width > 0.0, "the stroke shows: {}", stroke.width);
     assert_eq!(history(&h), before + 2, "one step per change");
     let t = super::target(h.state()).unwrap();
-    super::apply(h.state_mut(), &ctx, &t, [0.0; 4], &gradients, vec![super::Change::Stroke(set(craft::color_ui::ui::Paint::None))]);
+    super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], vec![super::Change::Stroke(set(craft::color_ui::ui::Paint::None))]);
     assert!(layer(&h).stroke.is_none(), "No Color removes the stroke");
 }
 
@@ -262,7 +257,7 @@ fn stroke_width_cell_edits_the_layer() {
     let before = history(&h);
     let t = super::target(h.state()).unwrap();
     let width = set(ShapeChange::StrokeWidth(0.0), ShapeChange::StrokeWidth(5.0));
-    super::apply(h.state_mut(), &ctx, &t, [0.0; 4], &gradients, vec![super::Change::Cells(width)]);
+    super::apply(h.state_mut(), &ctx, &t, &gradients, [None; 2], vec![super::Change::Cells(width)]);
     assert_eq!(stroke(&h).map(|s| s.width), Some(5.0), "the width cell gives the shape a 5 px stroke");
     assert_eq!(history(&h), before + 1, "one step");
 }
@@ -276,4 +271,101 @@ fn hide_bar_from_the_more_menu_turns_the_bar_off() {
     h.run_steps(4);
     assert!(!h.state().ui.panels.context_task_bar, "Hide bar unticks Window > Contextual Task Bar");
     assert!(bar(&h).is_none());
+}
+
+/// [`harness`] with the shape layer `shape.create` makes from `params` selected instead of the rectangle.
+fn with_shape(params: serde_json::Value) -> (AppHarness, LayerId) {
+    let (mut h, _) = harness(Tool::Move);
+    let id = h.state_mut().run("shape.create", params).unwrap()["layer"].as_u64().unwrap();
+    h.run_steps(4);
+    (h, LayerId(id))
+}
+
+/// A closed path with no live geometry, as the Custom Shape tool leaves it.
+fn custom_shape() -> serde_json::Value {
+    let knots: Vec<_> = [[60.0, 60.0], [140.0, 60.0], [100.0, 120.0]].map(|p| json!({"anchor": p, "in": p, "out": p})).into();
+    json!({"kind": "path", "path": {"subpaths": [{"closed": true, "knots": knots}]}, "fill": "#00ff00"})
+}
+
+/// #29033: every kind of shape layer shows the bar, with Corner radius only where the shape has corners to round.
+#[test]
+fn every_shape_kind_shows_the_bar_with_corner_radius_only_for_shapes_with_corners() {
+    let rect = json!([60, 60, 120, 80]);
+    let cases = [
+        ("ellipse", json!({"kind": "ellipse", "rect": rect}), false),
+        ("line", json!({"kind": "line", "from": [60, 60], "to": [180, 140], "weight": 4}), false),
+        ("arrow", json!({"kind": "line", "from": [60, 60], "to": [180, 140], "weight": 4, "arrowEnd": true}), false),
+        ("custom shape", custom_shape(), false),
+        ("triangle", json!({"kind": "triangle", "rect": rect}), true),
+        ("polygon", json!({"kind": "polygon", "rect": rect, "sides": 6}), true),
+        ("star", json!({"kind": "star", "rect": rect}), true),
+    ];
+    for (name, params, rounded) in cases {
+        let (mut h, _) = with_shape(params);
+        assert_eq!(inspect_task_bar(&mut h)["visible"], json!(true), "{name}: the bar shows");
+        let mut order = vec!["Fill", "Stroke", "Stroke width", "Stroke style"];
+        order.extend(rounded.then_some("Corner radius"));
+        order.extend(["Duplicate layer", "More properties", "More options"]);
+        let xs: Vec<f32> = order.iter().map(|label| left(&h, label)).collect();
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "{name}: left to right {order:?}: {xs:?}");
+        assert_eq!(h.query_by_label("Corner radius").is_some(), rounded, "{name}: Corner radius");
+    }
+}
+
+#[test]
+fn corner_radius_of_a_triangle_and_a_polygon_is_one_field_and_one_step() {
+    for kind in ["triangle", "polygon"] {
+        let (mut h, id) = with_shape(json!({"kind": kind, "rect": [60, 60, 120, 80]}));
+        h.get_by_label("Corner radius").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Top Left").is_none(), "{kind}: no field per corner");
+        let before = history(&h);
+        type_radius(&mut h, "Corner radius", "12");
+        let LayerContent::Shape(shape) = &h.state().session.active().unwrap().doc.layer(id).unwrap().content else { panic!("{kind}: not a shape") };
+        let radius = match shape.live {
+            Some(LiveShape::Triangle { corner_radius, .. } | LiveShape::Polygon { corner_radius, .. }) => corner_radius,
+            ref other => panic!("{kind}: the live shape is lost: {other:?}"),
+        };
+        assert_eq!(radius, 12.0, "{kind}");
+        assert_eq!(history(&h), before + 1, "{kind}: one step");
+    }
+}
+
+#[test]
+fn an_open_corner_radius_popover_stays_closed_after_a_shape_without_corners() {
+    let (mut h, rect) = harness(Tool::Move);
+    let ellipse = h.state_mut().run("shape.create", json!({"kind": "ellipse", "rect": [60, 60, 120, 80]})).unwrap()["layer"].clone();
+    let select = |h: &mut AppHarness, layer: serde_json::Value| {
+        h.state_mut().run("layer.select", json!({"layer": layer})).unwrap();
+        h.run_steps(4);
+    };
+    select(&mut h, json!(rect.0));
+    h.get_by_label("Corner radius").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Top Left").is_some(), "the popover is open");
+    select(&mut h, ellipse);
+    assert!(bar(&h).is_some() && h.query_by_label("Corner radius").is_none(), "the ellipse's bar has no Corner radius");
+    select(&mut h, json!(rect.0));
+    assert!(h.query_by_label("Corner radius").is_some(), "the rectangle's bar is back");
+    assert!(h.query_by_label("Top Left").is_none(), "the popover does not open by itself");
+}
+
+#[test]
+fn a_selection_and_an_open_pen_draft_keep_the_bar_of_other_shapes_away() {
+    let (mut h, _) = with_shape(json!({"kind": "ellipse", "rect": [60, 60, 120, 80]}));
+    h.state_mut().run("select.rect", json!({"x": 20, "y": 20, "width": 50, "height": 50})).unwrap();
+    h.run_steps(3);
+    assert!(!super::eligible(h.state()), "the shape's bar gives way");
+    assert!(crate::tools::selection_task_bar::eligible(h.state()), "to the selection's");
+    h.state_mut().run("select.transformSelection", json!({"dx": -300, "dy": 0})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the selection is kept off the canvas");
+    assert!(super::eligible(h.state()), "a selection off the canvas has no bar to give way to");
+
+    let (mut h, _) = with_shape(custom_shape());
+    assert!(super::eligible(h.state()));
+    h.state_mut().ui.pen = Some(crate::vector_ui::PenPath::corners(&[[60.0, 60.0], [140.0, 60.0]], None));
+    assert!(super::eligible(h.state()), "a refused draft that waits under another tool hides nothing");
+    h.state_mut().ui.tool = Tool::Pen;
+    assert!(!super::eligible(h.state()), "no bar in the way of the path being drawn");
 }

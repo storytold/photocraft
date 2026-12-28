@@ -55,15 +55,32 @@ impl Image {
         let src = Self::read(s, inner);
         let mut img = Self::new(rect, src.ch);
         let ch = src.ch;
-        let w = rect.width() as usize;
-        for y in rect.y0..rect.y1 {
-            let sy = y.clamp(inner.y0, inner.y1 - 1);
-            let row = (y - rect.y0) as usize * w * ch;
-            for x in rect.x0..rect.x1 {
-                let sx = x.clamp(inner.x0, inner.x1 - 1);
-                let d = row + (x - rect.x0) as usize * ch;
-                img.data[d..d + ch].copy_from_slice(src.px(sx, sy));
+        if ch == 0 {
+            return img;
+        }
+        let stride = rect.width() as usize * ch;
+        let left = inner.x0.abs_diff(rect.x0) as usize * ch;
+        let inner_stride = inner.width() as usize * ch;
+        let top = inner.y0.abs_diff(rect.y0) as usize * stride;
+        let (above, rest) = img.data.split_at_mut(top);
+        let (middle, below) = rest.split_at_mut(inner.height() as usize * stride);
+        for (out, src) in middle.chunks_exact_mut(stride).zip(src.data.chunks_exact(inner_stride)) {
+            let (before, rest) = out.split_at_mut(left);
+            let (center, after) = rest.split_at_mut(inner_stride);
+            center.copy_from_slice(src);
+            for pixel in before.chunks_exact_mut(ch) {
+                pixel.copy_from_slice(&src[..ch]);
             }
+            for pixel in after.chunks_exact_mut(ch) {
+                pixel.copy_from_slice(&src[inner_stride - ch..]);
+            }
+        }
+        // Repeated rows include the already extended left and right corners.
+        for row in above.chunks_exact_mut(stride) {
+            row.copy_from_slice(&middle[..stride]);
+        }
+        for row in below.chunks_exact_mut(stride) {
+            row.copy_from_slice(&middle[middle.len() - stride..]);
         }
         img
     }

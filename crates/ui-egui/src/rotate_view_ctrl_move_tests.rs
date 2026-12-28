@@ -18,6 +18,8 @@ fn command_drag_uses_move_marquee_and_returns_to_rotate_view() {
     let first = with_layer(&mut h);
     let second = with_layer(&mut h);
     h.state_mut().run("layer.translate", json!({"dx": 80, "dy": 0})).unwrap();
+    // The ⌘ that summons the Move tool takes Auto-Select as set (#9619): on, the press over nothing starts the marquee.
+    h.state_mut().ui.tool_options.move_auto_select = true;
     let bounds_before = [bounds(&h, first), bounds(&h, second)];
     let history_before = h.state().session.active().unwrap().history.past_len();
     let angle_before = rotation(&h);
@@ -26,7 +28,8 @@ fn command_drag_uses_move_marquee_and_returns_to_rotate_view() {
     h.event(Event::PointerMoved(start));
     h.run_steps(2);
     let rotate_cursor = cursor(&h);
-    assert_eq!(rotate_cursor, Some(Cursor::Painted(PaintedCursor::Hand)));
+    // Rotate View's own cursor (storytold/craft-libs#4699, #18743).
+    assert_eq!(rotate_cursor, Some(Cursor::Painted(PaintedCursor::RotateView)));
 
     hold_mods(&mut h, Modifiers::COMMAND);
     let move_cursor = PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move));
@@ -64,11 +67,13 @@ fn command_click_keeps_the_selected_layer() {
 
 #[test]
 fn plain_shift_alt_and_command_alt_drags_keep_rotating() {
+    let mut h = harness(Tool::RotateView);
     for mods in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND | Modifiers::ALT] {
-        let mut h = harness(Tool::RotateView);
+        h.state_mut().ui.views[0].rotation = 0.0;
+        h.run_steps(1);
         let angle_before = rotation(&h);
         let start = screen(&h, 130.0, 120.0);
-        let end = screen(&h, 250.0, 90.0);
+        let end = start + egui::vec2(120.0, -30.0);
         hold_mods(&mut h, mods);
         h.event(Event::PointerMoved(start));
         h.run_steps(1);
@@ -77,5 +82,6 @@ fn plain_shift_alt_and_command_alt_drags_keep_rotating() {
         h.run_steps(2);
         button(&mut h, end, false, mods);
         assert_ne!(rotation(&h), angle_before, "{mods:?} drag should rotate");
+        hold_mods(&mut h, Modifiers::NONE);
     }
 }

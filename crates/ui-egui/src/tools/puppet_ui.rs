@@ -22,7 +22,6 @@ use craft::imaging::ui::{PreviewMap, TransformPreview};
 use craft::ui::contract::overlay::{Anchor, Trigger};
 use craft::ui::contract::{Bind, Entry, Outcome as _, Show as _};
 use craft::ui::menu::Menu;
-use craft::ui::runtime::memory::{self, SaveKey};
 use photocraft_algo::puppet::{ITERATIONS, PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetSolver, PuppetWarp, build_mesh};
 use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_geom::Rect;
@@ -31,11 +30,12 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
-/// Where Mode, Density, Expansion and Show Mesh are remembered between runs.
-const SETTINGS_KEY: SaveKey = SaveKey::new("photocraft.puppetWarp");
-
 /// The text of a remesh that leaves no pixels to move.
 const NO_PIXELS: &str = "Could not use Puppet Warp: no opaque pixels at this density and expansion";
+
+/// The texts of a session that cannot open: no pixels at all, or none opaque enough for a mesh.
+const EMPTY_LAYER: &str = "Could not use Puppet Warp: the layer is empty";
+const EMPTY_MESH: &str = "Could not use Puppet Warp: no opaque pixels";
 
 fn point(v: [f64; 2]) -> Point {
     Point::new(v[0], v[1])
@@ -179,15 +179,18 @@ pub struct PuppetSession {
     pub layer: LayerId,
     /// Command to commit with (`edit.puppetWarp` or `layer.smartObjects.puppetWarp`).
     command: String,
-    /// The document without the layer: what the canvas shows under the preview.
+    /// The document without the pixels being warped (the layer, or its selected pixels): what the canvas shows under
+    /// the preview.
     pub preview_doc: Arc<Document>,
+    /// The document's selection when the session opened: the one the mesh and preview were built from.
+    selection: Option<Surface>,
     /// The layer's opacity times its fill.
     opacity: f32,
-    /// The layer's content bounds: the preview's source frame.
+    /// The content bounds of the pixels being warped: the preview's source frame.
     bounds: Rect,
     /// The pins, selection, options and undo steps.
     pub warp: PinWarpSession,
-    solver: PuppetPinSolver,
+    pub(crate) solver: PuppetPinSolver,
     textures: PreviewTextures,
     /// The text of the last refused edit, shown by the bar until the next edit.
     notice: Option<String>,
@@ -267,17 +270,11 @@ fn menu_json(rows: &[Entry<String>]) -> Value {
     Value::Array(rows.iter().map(row).collect())
 }
 
-/// Runs `f` on the open session and saves the settings when it changed them, so every path that changes one (the
-/// canvas, the bar, the control channel, undo) saves it once. `None` without a session.
+/// Runs `f` on the open session. `None` without a session. Nothing is remembered between sessions except Show Mesh,
+/// which lives in View > Show > Mesh (#31126).
 fn update<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut PuppetSession) -> R) -> Option<R> {
     let s = app.distort.puppet.as_mut()?;
-    let before = s.warp.settings();
-    let out = f(s);
-    let after = s.warp.settings();
-    if after != before {
-        memory::set_saved_value(app.ctx(), &SETTINGS_KEY, after);
-    }
-    Some(out)
+    Some(f(s))
 }
 
 /// Applies one edit to the session. An `Err` (a refused remesh) is also kept as the bar's notice; any other edit
@@ -453,8 +450,22 @@ pub fn redo(app: &mut PhotocraftApp) -> bool {
     update(app, |s| s.warp.redo(&mut s.solver)).unwrap_or(false)
 }
 
+/// [`begin`]'s refusal of a layer with these pixels under the options every session starts with: an empty one, or one
+/// without opaque pixels to mesh (#29675). Its other refusals are about the layer and the app, not the pixels.
+pub(crate) fn check_pixels(surface: &Surface) -> Result<(), String> {
+    let bounds = surface.content_bounds();
+    if bounds.is_empty() {
+        return Err(EMPTY_LAYER.into());
+    }
+    let options = PinWarpSettings::default().options;
+    if build_mesh(surface, bounds, density_of(options.density), options.expansion).tris.is_empty() {
+        return Err(EMPTY_MESH.into());
+    }
+    Ok(())
+}
+
 /// Starts Puppet Warp on the active layer.
-pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Result<(), String> {
+pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Result<(), String> {
     if let Some(why) = app.session.disabled_reason(command) {
         return Err(why);
     }
@@ -464,42 +475,54 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     let (layer, mut surface, smart) = crate::distort_ui::active_pixels(app)?;
     let st = app.session.active().ok_or("no document")?;
     let l = st.doc.layer(layer).ok_or("no layer")?;
-    let mut rest = None;
-    if !smart && l.mask.as_ref().is_some_and(|m| m.linked && m.enabled) {
-        if let Some(selection) = &st.doc.selection {
-            let (moving, stationary) = photocraft_engine::transform_cmds::split_selected(&surface, selection).map_err(|e| e.to_string())?;
-            surface = moving;
-            rest = Some(stationary);
+    // With a selection the commit moves the selected pixels only, so the mesh is theirs and the preview keeps the rest
+    // of the layer in place (#29674). The Background shows the vacated area transparent, as the commit leaves it.
+    let mut preview_doc = None;
+    // The session ends when this changes (see `end_if_selection_changed`): the commit reads the selection again, for a
+    // smart object too, where it becomes the new smart filter's mask.
+    let opened_selection = st.doc.selection.clone();
+    if let Some(selection) = st.doc.selection.as_ref().filter(|_| !smart) {
+        let (lifted, rest) = photocraft_engine::transform_cmds::split_layer_pixels(&surface, selection, st.doc.bounds()).map_err(|e| e.to_string())?;
+        if lifted.content_bounds().is_empty() {
+            return Err("Could not use Puppet Warp because the selected area is empty.".into());
         }
-        surface = photocraft_engine::distort_cmds::puppet_masked_source(&surface, l).map_err(|e| e.to_string())?;
+        surface = lifted;
+        let mut doc = (*st.doc).clone();
+        photocraft_engine::extra_cmds::background_to_layer(&mut doc, layer);
+        if let Some(l) = doc.layer_mut(layer) {
+            // The mesh is drawn without the layer's effects and blend mode, so the rest is too: one look on both sides
+            // of the selection's edge.
+            l.effects.enabled = false;
+            l.blend = photocraft_color::BlendMode::Normal;
+            if let Some(pixels) = l.surface_mut() {
+                *pixels = rest;
+            }
+        }
+        preview_doc = Some(Arc::new(doc));
+    }
+    if !smart && l.mask.as_ref().is_some_and(|mask| mask.linked && mask.enabled) {
+        surface = photocraft_engine::distort_cmds::puppet_masked_source(&surface, l).map_err(|error| error.to_string())?;
         if surface.content_bounds().is_empty() {
             return Err(tl!("Could not use Puppet Warp: the linked mask leaves no visible pixels to warp").to_string());
         }
     }
     let bounds = surface.content_bounds();
     if bounds.is_empty() {
-        return Err("Could not use Puppet Warp: the layer is empty".into());
+        return Err(EMPTY_LAYER.into());
     }
     let opacity = l.opacity * l.fill_opacity;
-    let preview_doc = if let Some(rest) = rest {
-        let mut doc = st.doc.clone();
-        if let Some(target) = std::sync::Arc::make_mut(&mut doc).layer_mut(layer).and_then(photocraft_doc::Layer::surface_mut) {
-            *target = rest;
-        }
-        doc
-    } else {
-        crate::distort_ui::without_layer(&st.doc, layer)
-    };
+    let preview_doc = preview_doc.unwrap_or_else(|| crate::distort_ui::without_layer(&st.doc, layer));
     let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
     let document = st.doc.id;
     let key = app.ui.alloc_id();
-    let mut settings: PinWarpSettings = memory::saved_value(ctx, &SETTINGS_KEY);
+    // Every session starts at Normal, Normal and 2 px (#31126); only Show Mesh carries over.
+    let mut settings = PinWarpSettings::default();
     // Mesh shares View › Show › Mesh so the menu and the options bar stay one setting (#18535).
     settings.show_mesh = app.ui.view.show.mesh;
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("puppet-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
     let solver = PuppetPinSolver::new(surface, bounds, &settings.options);
     if solver.is_empty() {
-        return Err("Could not use Puppet Warp: no opaque pixels".into());
+        return Err(EMPTY_MESH.into());
     }
     app.distort.puppet = Some(PuppetSession {
         key,
@@ -507,6 +530,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
         layer,
         command: command.to_string(),
         preview_doc,
+        selection: opened_selection,
         opacity,
         bounds,
         warp: PinWarpSession::new(&settings),
@@ -518,8 +542,43 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     Ok(())
 }
 
-/// Commits the session: one `edit.puppetWarp` step. Pins that all sit where they attached run no command.
+/// Whether `now` is the selection the session opened with: both none, or the same tiles and default. The tiles compare
+/// by pointer, so the check is cheap enough for every frame; the session holds its selection, so a changed selection
+/// never reuses a tile. A selection rebuilt to the same pixels counts as changed, which only ends the session early.
+fn same_selection(opened: Option<&Surface>, now: Option<&Surface>) -> bool {
+    match (opened, now) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.tile_count() == b.tile_count()
+                && a.default_pixel() == b.default_pixel()
+                && a.tiles().all(|(coord, tile)| b.tile(*coord).is_some_and(|other| Arc::ptr_eq(tile, other)))
+        }
+        _ => false,
+    }
+}
+
+/// Ends the session when the document's selection is no longer the one it was opened with, and says so: the mesh and
+/// the preview are those of the opened selection, and the commit reads the selection of its own moment, so it would move
+/// pixels the user did not see move. A smart object's session too: its command masks the new smart filter by the
+/// selection of that moment. The text of the notice when it ended the session.
+fn end_if_selection_changed(app: &mut PhotocraftApp) -> Option<String> {
+    let s = app.distort.puppet.as_ref()?;
+    let now = app.session.active().and_then(|st| st.doc.selection.as_ref());
+    if same_selection(s.selection.as_ref(), now) {
+        return None;
+    }
+    app.distort.puppet = None;
+    let why = tl!("Puppet Warp ended because the selection changed; start it again on the new selection").to_string();
+    crate::notices::error(app, why.clone());
+    Some(why)
+}
+
+/// Commits the session: one `edit.puppetWarp` step. Pins that all sit where they attached run no command. A session
+/// whose selection changed since it opened ends with a notice instead, and runs nothing.
 pub fn commit(app: &mut PhotocraftApp) {
+    if end_if_selection_changed(app).is_some() {
+        return;
+    }
     let Some(s) = app.distort.puppet.take() else { return };
     let Some(pins) = s.warp.result() else { return };
     let mut params = serde_json::to_value(warp_of(pins, s.warp.options())).unwrap_or_default();
@@ -531,6 +590,9 @@ pub fn commit(app: &mut PhotocraftApp) {
 pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     let flag = |key: &str| ui.get(key).and_then(Value::as_bool) == Some(true);
     if flag("commit") {
+        if let Some(why) = end_if_selection_changed(app) {
+            return Err(why);
+        }
         commit(app);
         return Ok(json!({"committed": true}));
     }
@@ -579,6 +641,9 @@ pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
 /// pointer and key input produced, so a second pass in one frame applies nothing the first did; Enter commits and
 /// Escape with no drag cancels.
 pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
+    if end_if_selection_changed(app).is_some() {
+        return;
+    }
     sync_show_mesh_from_view(app);
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return };
     let Some(s) = app.distort.puppet.as_ref() else { return };
@@ -617,6 +682,9 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
 /// The options bar: Mode, Density, Expansion, Show Mesh, the selected pin's depth and rotation, Remove All Pins,
 /// commit and cancel.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    if end_if_selection_changed(app).is_some() {
+        return;
+    }
     sync_show_mesh_from_view(app);
     let Some(s) = app.distort.puppet.as_ref() else { return };
     let output = PinWarpBar::new(&s.warp).notice(s.notice.as_deref()).show(ui);
@@ -635,3 +703,6 @@ mod tests;
 
 #[cfg(test)]
 mod context_menu_tests;
+
+#[cfg(test)]
+mod options_reset_tests;
