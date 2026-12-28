@@ -2,9 +2,10 @@
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, ColumnSpec, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::list::ListRow;
+use craft::ui::menu::Menu;
 use craft::ui::runtime::env::Label;
 use craft::ui::table::Table;
 use photocraft_engine::analysis_cmds;
@@ -39,7 +40,15 @@ impl DisplayOrder<u64> for Rows<'_> {
 
 impl ItemSource<u64> for Rows<'_> {}
 
-fn cell_text(value: Option<&Value>) -> String {
+/// The log's Histogram column: its key, and the check mark a row that recorded a histogram shows in it.
+const HISTOGRAM: &str = "histogram";
+const CHECK_MARK: &str = "\u{2713}";
+
+fn cell_text(key: &str, value: Option<&Value>) -> String {
+    if key == HISTOGRAM {
+        // The recorded levels stay in the log; the cell only says there are some. Ruler and count rows hold none.
+        return if value.and_then(Value::as_array).is_some_and(|channels| !channels.is_empty()) { CHECK_MARK.to_owned() } else { String::new() };
+    }
     match value {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Null) | None => String::new(),
@@ -51,17 +60,17 @@ fn cell_text(value: Option<&Value>) -> String {
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let log = &app.session.analysis.log;
     // The column keys are the static ones of `COLUMNS`, which the engine's own column list names.
-    let columns: Vec<(&'static str, &'static str)> = analysis_cmds::log_columns(log)
-        .into_iter()
-        .filter(|c| *c != "histogram")
-        .filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1)))
+    let columns: Vec<(&'static str, &'static str)> =
+        analysis_cmds::log_columns(log).into_iter().filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1))).collect();
+    let rows: Vec<Row> = log
+        .iter()
+        .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect() })
         .collect();
-    let rows: Vec<Row> =
-        log.iter().map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(r.values.get(*key)))).collect() }).collect();
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
     LayoutRow::new().show(ui, |ui, _| {
-        if Button::new(Label::from(tl!("Record Measurements"))).show(ui).clicked() {
+        let can_record = crate::menus::is_enabled(app, "image.analysis.recordMeasurements");
+        if Button::new(Label::from(tl!("Record Measurements"))).enabled(can_record).show(ui).clicked() {
             let ctx = ui.ctx().clone();
             let _ = crate::menus::invoke(app, &ctx, "image.analysis.recordMeasurements", json!({}));
         }
@@ -72,10 +81,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             app.ui.analysis.log_selected = Selection::default();
         }
         let selected = app.ui.analysis.log_selected.items.clone();
-        if IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete selected measurements"))).enabled(!selected.is_empty()).show(ui).clicked()
-            && app.run("measurementLog.delete", json!({"rows": selected})).is_ok()
-        {
-            app.ui.analysis.log_selected = Selection::default();
+        if IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete selected measurements"))).enabled(!selected.is_empty()).show(ui).clicked() {
+            super::ask_delete_measurements(app, selected);
         }
         if IconButton::new(IconId::new("file")).label(Label::from(tl!("Export selected measurements (CSV)"))).show(ui).clicked() {
             // PLAN: assumed `export_log(app, rows: Option<Vec<u64>>) -> Result<Value, String>`.
@@ -84,23 +91,64 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 && e != "cancelled"
             {
                 app.ui.status = e;
+                app.ui.status_error = true;
             }
         }
     });
 
     let specs: Vec<ColumnSpec> = columns.iter().map(|(key, name)| ColumnSpec::new(ColumnKey::new(key), tl!(name), ColumnWidth::Content).resizable()).collect();
     // PLAN: assumed `AnalysisUi::log_selected` is a `Selection<u64>`.
-    Table::<u64>::new("Measurement Log", specs).striped(true).selection(Bind::bound(&mut app.ui.analysis.log_selected)).show_items(
-        ui,
-        &Rows(&rows),
-        &mut |key, icx| {
+    let out = Table::<u64>::new("Measurement Log", specs)
+        .striped(true)
+        .selection(Bind::bound(&mut app.ui.analysis.log_selected))
+        .column_layout(Bind::bound(&mut app.ui.analysis.log_columns))
+        .show_items(ui, &Rows(&rows), &mut |key, icx| {
             let mut row = ListRow::new(String::new()).cells(icx.cells()).striped(icx.row.striped);
             if let Some(r) = rows.iter().find(|r| r.id == *key) {
                 for (column, text) in &r.cells {
                     row = row.cell(column.clone(), text.clone());
+                    // By column too: another cell can read the same, e.g. a document named "✓".
+                    if *column == ColumnKey::new(HISTOGRAM) && text == CHECK_MARK {
+                        row = row.cell_tip(column.clone(), tl!("Has a histogram"));
+                    }
                 }
             }
             row
-        },
-    );
+        });
+    row_menu(app, ui, &out);
+}
+
+const MENU_EXPORT: &str = "export";
+const MENU_DELETE: &str = "delete";
+
+/// The row menu: a right-click, or the keyboard's menu key, on a row makes it the only selected row and opens Export…
+/// and Delete for it. The empty area below the rows asks for no row menu.
+fn row_menu<E>(app: &mut PhotocraftApp, ui: &mut egui::Ui, out: &craft::ui::contract::CollectionResponse<u64, E>) {
+    for event in &out.events {
+        if let CollectionEvent::ContextMenu(request) = event {
+            let id = request.key;
+            app.ui.analysis.log_selected = Selection::new(vec![id], Some(id), Some(id));
+        }
+    }
+    let Some(row) = out.menu.as_ref().map(|request| request.key) else { return };
+    let entries = [Entry::new(MENU_EXPORT.to_owned(), tl!("Export…").to_string()), Entry::new(MENU_DELETE.to_owned(), tl!("Delete").to_string())];
+    match Menu::context(tl!("Measurement"), &out.response).pick(ui, &entries).picked.as_deref() {
+        Some(MENU_EXPORT) => {
+            if let Err(e) = export_log(app, Some(vec![row]))
+                && e != "cancelled"
+            {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+        }
+        Some(MENU_DELETE) => delete_row(app, row),
+        _ => {}
+    }
+}
+
+/// Delete for one row: it goes and nothing stays selected.
+fn delete_row(app: &mut PhotocraftApp, row: u64) {
+    if app.run("measurementLog.delete", json!({"rows": [row]})).is_ok() {
+        app.ui.analysis.log_selected = Selection::default();
+    }
 }

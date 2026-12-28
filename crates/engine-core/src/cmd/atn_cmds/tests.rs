@@ -1017,6 +1017,21 @@ fn bits32_discard_choice_is_not_exported_as_a_plain_depth() {
     assert!(export_item("image.mode.bits32", &json!({}), "S").is_some());
 }
 
+/// The Bitmap event has no field for a Diffusion Dither step's own grain seed, so saving names the step instead of
+/// losing the seed. The other methods ignore the key.
+#[test]
+fn a_bitmap_step_with_a_grain_seed_is_not_saved_without_it() {
+    let save = |method: &str, skip: bool| {
+        let step = ActionStep::new("image.mode.bitmap", json!({"method": method, "seed": 37}));
+        let mut s = crate::session();
+        s.actions_mut().list.push(Action::new("Dither", vec![step])).unwrap();
+        s.execute("actions.save", json!({"action": "Dither", "skipUnsupported": skip}))
+    };
+    assert!(save("diffusion", false).unwrap_err().to_string().contains("image.mode.bitmap"));
+    assert_eq!(save("diffusion", true).unwrap()["skipped"][0]["id"], json!("image.mode.bitmap"));
+    assert_eq!(save("threshold", false).unwrap()["skipped"], json!([]));
+}
+
 #[test]
 /// Each mapped command retains its parameters through its corresponding ATN descriptor.
 fn every_mapped_command_exports_and_imports_back() {
@@ -3331,6 +3346,23 @@ fn duplicate_in_place_is_not_exported_as_plain_duplicate() {
         assert!(skipped.is_empty());
         let imported = import(&bytes).unwrap();
         assert_eq!(imported.actions[0].steps, vec![ActionStep::new("layer.duplicate", json!({}))]);
+    }
+}
+
+/// A Paste step in the file has no field for where the copy lands: a paste that keeps its origin (recorded by Edit >
+/// Paste in a view of a part of the canvas) must not export as a plain Paste, which replays centred on the canvas.
+#[test]
+fn paste_that_keeps_its_position_is_not_exported_as_plain_paste() {
+    let kept = Action { name: "Probe".into(), steps: vec![ActionStep::new("edit.paste", json!({"keepPosition": true}))], ..Default::default() };
+    assert!(export("Audit6", &[&kept], &[], false).is_err());
+    let (_, skipped) = export("Audit6", &[&kept], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "edit.paste".into() }]);
+    for params in [json!({}), json!({"keepPosition": false})] {
+        let plain = Action { name: "Plain".into(), steps: vec![ActionStep::new("edit.paste", params)], ..Default::default() };
+        let (bytes, skipped) = export("Audit6", &[&plain], &[], false).unwrap();
+        assert!(skipped.is_empty());
+        let imported = import(&bytes).unwrap();
+        assert_eq!(imported.actions[0].steps, vec![ActionStep::new("edit.paste", json!({}))]);
     }
 }
 
@@ -5975,8 +6007,9 @@ fn video_other_and_matting_steps_load_play_and_save_back() {
     // Missing keys are Photoshop's defaults.
     let Mapped::Steps(steps) = other_step("Dntr", desc("null")) else { panic!("kept") };
     assert_eq!(steps[0].1, json!({"eliminate": "oddFields", "createBy": "interpolation"}));
+    // HSB/HSL without settings changes no pixel (#30245): see `hsb_hsl_empty_step_tests`.
     let Mapped::Steps(steps) = other_step("HsbP", desc("null")) else { panic!("kept") };
-    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "hsb"}));
+    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "rgb"}));
 }
 
 /// A step the commands cannot play keeps the Photoshop step: a Custom matrix that is not 5 × 5,
@@ -6446,7 +6479,8 @@ fn distort_filter_steps_with_a_wrong_typed_setting_are_kept() {
 }
 
 /// An integer outside the range Photoshop clamps the key to refuses the step: written as is, it
-/// would load back clamped, as another value (#10605).
+/// would load back clamped, as another value (#10605). Wave is written with the closest allowed
+/// value instead (#32483).
 #[test]
 fn distort_filter_steps_outside_photoshops_range_are_refused() {
     for (id, params) in [
@@ -6455,8 +6489,6 @@ fn distort_filter_steps_outside_photoshops_range_are_refused() {
         ("filter.distort.twirl", json!({"angle": 1000})),
         ("filter.distort.zigZag", json!({"ridges": 21})),
         ("filter.distort.zigZag", json!({"ridges": -1})),
-        ("filter.distort.wave", json!({"generators": 0})),
-        ("filter.distort.wave", json!({"amplitudeMax": 1000})),
     ] {
         assert!(export_item(id, &params, "S").is_none(), "{id} {params} exported");
     }
@@ -6527,17 +6559,13 @@ fn distort_filter_steps_with_an_enumeration_of_another_type_are_kept() {
 
 /// Photoshop clamps Wave's wavelengths and amplitudes to 1..999, but `filter.distort.wave`
 /// takes a minimum wavelength of 1..998, a maximum of 2..999 and a minimum amplitude of 1..998.
-/// A value the command rejects keeps the Photoshop step on import and refuses it on export,
-/// rather than mapping a step that fails when it plays; a minimum above its maximum, which the
-/// command takes, maps and plays (#10605).
+/// A value past those keeps the Photoshop step on import, rather than mapping a step that plays
+/// with another value; a minimum above its maximum, which the command takes, maps and plays (#10605).
 #[test]
-fn wave_values_the_command_rejects_are_kept_or_refused() {
+fn wave_values_past_the_commands_range_are_kept() {
     let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
     for (key, n) in [("WLMn", 999), ("WLMn", 5000), ("WLMx", 1), ("WLMx", 0), ("AmMn", 999), ("AmMn", 1200)] {
         assert!(kept(distort("Wave", desc("null").with(key, D::Integer(n)))), "{key} {n} was mapped");
-    }
-    for (param, n) in [("wavelengthMin", 999), ("wavelengthMax", 1), ("amplitudeMin", 999)] {
-        assert!(export_item("filter.distort.wave", &json!({ param: n }), "S").is_none(), "{param} {n} exported");
     }
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
@@ -7710,4 +7738,13 @@ fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {
     let (_, overridden) = group_round_trip(id, &p).unwrap();
     assert_eq!(overridden["hue"], 200.0);
     assert_eq!(overridden["saturation"], 0.0);
+}
+
+/// An ATN step can't say "the whole layer", so such a step is left out instead of replaying as a refused one (#29608).
+#[test]
+fn a_whole_layer_cut_or_clear_is_not_written() {
+    for command in ["edit.cut", "edit.clear"] {
+        assert!(export_item(command, &json!({}), "S").is_some(), "{command}");
+        assert!(export_item(command, &json!({"wholeLayer": true}), "S").is_none(), "{command}");
+    }
 }

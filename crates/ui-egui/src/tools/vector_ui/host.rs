@@ -18,7 +18,7 @@ use serde_json::json;
 use super::freeform::{Admit, FreeformPenTool, freeform_locked_shape};
 use super::path_ops::{PathSelectionEvent, PathSelectionPass, PathSelectionTool};
 use super::pen::{self, pen_path};
-use super::pen_resume::{current_doc, draft_before_finish, remember_finish};
+use super::pen_resume::{current_doc, draft_before_finish, pen_resume_on_undo, remember_finish};
 use super::{PenPath, PhotocraftApp, VectorOwner, cancel_stale_pen, capture_pen_owner};
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
@@ -37,6 +37,10 @@ pub(crate) struct VectorTools {
     pub(crate) path_selection: PathSelectionTool,
     /// The modifiers held at the last press, which can pick a Shape-tool drag's path operation (#13320).
     pub(crate) press_mods: Mods,
+    /// The active shape layer whose anchors a path tool has drawn (`direct_select::undrawn_shape`). Kept apart from the
+    /// anchor selection, which an undo drops. Its document is kept as an instance, so a document reopened under the
+    /// same id does not take it.
+    pub(crate) drawn_shape: Option<(crate::view_cmds::DocInstance, u64)>,
 }
 
 impl Default for VectorTools {
@@ -47,6 +51,7 @@ impl Default for VectorTools {
             freeform: FreeformPenTool::default(),
             path_selection: Default::default(),
             press_mods: Mods::default(),
+            drawn_shape: None,
         }
     }
 }
@@ -80,9 +85,10 @@ impl VectorTools {
     }
 }
 
-/// The View › Snap To kinds a Shape-tool drag snaps to: guides, the grid and the canvas centre, not other layers' edges
-/// and centres (#16864), the canvas edges (#19816) or the selection (#32891), as in the reference application.
-const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Selection);
+/// The View › Snap To kinds a Shape-tool drag snaps to: guides and the grid, not other layers' edges and centres
+/// (#16864), the canvas edges (#19816), the canvas centre (#32904) or the selection (#32891), as in the reference
+/// application.
+const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Center).without(SnapKind::Selection);
 
 /// Which of the family's tools a pass runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -170,13 +176,13 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
-        Which::Anchors(PathTool::DirectSelection) => {
-            Box::new(DirectSelectionPass { scope, anchors: AnchorTool::new(PathTool::DirectSelection).draft(&mut state.pen) })
+        Which::Anchors(tool @ (PathTool::DirectSelection | PathTool::DeleteAnchor)) => {
+            Box::new(AnchorsPass { scope, tool, anchors: AnchorTool::new(tool).draft(&mut state.pen) })
         }
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
         Which::Freeform => {
-            scope.with_app(|app| state.freeform.work_path_ends(app, host.idx));
+            scope.with_app(|app| state.freeform.path_ends(app, host.idx));
             Box::new(&mut state.freeform)
         }
         Which::PathSelection => Box::new(PathSelectionPass { scope, tool: &mut state.path_selection }),
@@ -191,14 +197,16 @@ struct PenPass<'a> {
     pressed: bool,
 }
 
-/// Direct Selection for one pass: the framework's anchor tool, with the cursor it shows off the overlay's parts
-/// replaced by `cursor_policy::direct_selection_cursor` (#13220).
-struct DirectSelectionPass<'a> {
+/// Direct Selection or Delete Anchor Point for one pass: the framework's anchor tool, plus the bare ↩ that puts the
+/// targeted saved path away. Direct Selection's cursor off the overlay's parts is
+/// `cursor_policy::direct_selection_cursor` (#13220).
+struct AnchorsPass<'a> {
     scope: &'a ToolScope<'a>,
+    tool: PathTool,
     anchors: AnchorTool<'a>,
 }
 
-impl CanvasTool for DirectSelectionPass<'_> {
+impl CanvasTool for AnchorsPass<'_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.anchors.each_pass(cx);
     }
@@ -230,17 +238,22 @@ impl CanvasTool for DirectSelectionPass<'_> {
         if !matches!(key, ToolKey::Submit) || cx.mods != Mods::NONE || cx.gesture_id().is_some() {
             return false;
         }
+        if self.tool == PathTool::DeleteAnchor {
+            return self.scope.with_app(put_targeted_path_away);
+        }
         self.scope.with_app(|app| {
             let selection = &app.ui.direct_selection;
             // A transform or an overlay drag owns its confirmation; Enter here only ends an idle anchor selection.
             if app.ui.transform.is_some() || selection.editing.is_some() || selection.anchors.is_empty() || !crate::direct_select::still_valid(app, selection) {
                 return false;
             }
-            let Some((index, _)) = super::selected_saved_path_index(app) else { return false };
-            if selection.target != Some(PathRef::Saved(index)) {
-                return false;
-            }
-            let Some(name) = app.ui.selected_path.clone() else { return false };
+            let name = match selection.target {
+                // The Work Path goes too, selected in the Paths panel or only shown (#33499).
+                Some(PathRef::Work) => Some("work".to_owned()),
+                Some(PathRef::Saved(target)) if super::selected_saved_path_index(app).is_some_and(|(index, _)| index == target) => app.ui.selected_path.clone(),
+                _ => None,
+            };
+            let Some(name) = name else { return false };
             crate::path_components::deselect_components(app);
             super::path_ops::deselect_loaded_path(app, &name);
             true
@@ -250,7 +263,10 @@ impl CanvasTool for DirectSelectionPass<'_> {
         self.anchors.paint(draw, cx);
     }
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        crate::canvas::cursor_policy::direct_selection_cursor(cx.mods, cx.precise())
+        match self.tool {
+            PathTool::DirectSelection => crate::canvas::cursor_policy::direct_selection_cursor(cx.mods, cx.precise()),
+            _ => self.anchors.cursor(cx),
+        }
     }
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         self.anchors.takes(button, mods)
@@ -275,10 +291,27 @@ impl CanvasTool for DirectSelectionPass<'_> {
     }
 }
 
+/// #33466: Delete Anchor Point's bare ↩ deselects the saved path targeted in the Paths panel, with anchors selected or
+/// not: its outline goes, a shown Work Path's too, and no History step is added. With no saved path targeted, the Work
+/// Path and a layer's own path are left alone: not measured. The Paths panel calls it too, for the ↩ its list gets while
+/// it holds the keyboard after a click on the path's row.
+pub(super) fn put_targeted_path_away(app: &mut PhotocraftApp) -> bool {
+    // A path being drawn or a transform owns its confirmation.
+    let drawing = app.ui.pen.as_ref().is_some_and(|pen| !pen.draft.knots.is_empty());
+    let busy = drawing || app.ui.transform.is_some() || app.ui.symmetry_transform.is_some() || app.ui.direct_selection.editing.is_some();
+    if busy || super::selected_saved_path_index(app).is_none() {
+        return false;
+    }
+    let Some(name) = app.ui.selected_path.clone() else { return false };
+    crate::path_components::deselect_components(app);
+    super::path_ops::deselect_loaded_path(app, &name);
+    true
+}
+
 /// #17301: the Pen's bare ↩ with nothing being drawn and the Work Path selected (after Esc ended the path) deselects
 /// it, as ↩ while drawing does (#12892): still listed in the Paths panel, but not drawn, the Make buttons greyed, no
 /// History step, and the next path replaces it. A saved path, a shape layer's path, a vector mask and the Curvature
-/// Pen (which keeps its Work Path selected on ↩ while drawing) are left alone: not measured.
+/// Pen (whose ↩ is measured only while drawing, #33412) are left alone: not measured.
 fn deselect_idle_work_path(app: &mut PhotocraftApp) -> bool {
     let idle = app.ui.pen.as_ref().is_none_or(|p| p.draft.knots.is_empty());
     let has_work_path = app.session.active().is_some_and(|st| st.doc.work_path.is_some());
@@ -409,8 +442,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     if let Some((points, straight, owner, target)) = state.freeform.take_finished()
         && target.is_none_or(|t| t.valid(app))
     {
-        if let Some(subpath) = state.freeform.take_continuation() {
-            pen::freeform_finish_continued(app, &points, &straight, owner, Some(subpath));
+        if let Some(end) = state.freeform.take_continuation() {
+            pen::freeform_finish_continued(app, &points, &straight, owner, Some(end));
         } else {
             pen::freeform_finish_owned(app, &points, &straight, owner);
         }
@@ -428,6 +461,17 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 // a hole is no shape pressed, so both keep the saved path.
                 let lent = crate::direct_select::lender(app.ui.tool);
                 let hit = app.session.active().and_then(|st| super::pick_shape_at(&st.doc, at, tol));
+                state.path_selection.press_deselects = false;
+                state.path_selection.press_restores = None;
+                if !lent {
+                    // Before the saved path is untargeted: with one targeted the click was not measured (#27735).
+                    let before = app.ui.unselected_shape_path.clone().map(|owner| (owner, app.ui.direct_selection.clone()));
+                    state.path_selection.press_deselects = super::path_ops::press_shape_path(app, at, tol, shift);
+                    // A press on the active shape selects its path at once; a cancelled press puts the state back.
+                    if app.ui.unselected_shape_path.is_none() {
+                        state.path_selection.press_restores = before;
+                    }
+                }
                 if lent {
                     let inked = |app: &PhotocraftApp, id| app.session.active().is_some_and(|st| super::path_ops::shape_inked_at_point(&st.doc, id, at, tol));
                     if hit.is_some_and(|id| crate::direct_select::writable(app, &PathRef::Layer(id.0)) && inked(app, id)) {
@@ -450,12 +494,26 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                     state.path_selection.owned_by(owner);
                 }
             }
-            PathSelectionEvent::Release { start, end, snap, shift, locked, owner, duplicate } => {
+            PathSelectionEvent::Cancel => {
+                // The press also selected the component it landed on, which would end the state again.
+                if let Some((owner, selection)) = state.path_selection.press_restores.take()
+                    && app.ui.unselected_shape_path.is_none()
+                {
+                    app.ui.unselected_shape_path = Some(owner);
+                    app.ui.direct_selection = selection;
+                }
+            }
+            PathSelectionEvent::Release { start, end, snap, shift, locked, owner, duplicate, dragged } => {
+                state.path_selection.press_restores = None;
                 // Nor does its release move the whole path, as Path Selection's own does; a click still selects.
                 let nothing_pressed =
                     crate::direct_select::lender(app.ui.tool) && !app.ui.direct_selection.lent && super::path_ops::path_selection_offset(start, end).is_some();
                 if !nothing_pressed && owner.is_none_or(|o| o.valid(app)) {
                     super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, locked, duplicate);
+                    // An ⌥-click was not measured, nor is a drag that came back to the press.
+                    if state.path_selection.press_deselects && !duplicate && !dragged && super::path_ops::path_selection_offset(start, end).is_none() {
+                        super::path_ops::deselect_shape_path(app);
+                    }
                 }
             }
         }
@@ -471,7 +529,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
 
 /// Gives back the open draft's last anchor (Edit › Undo while a draft is open). A resumed path's own anchors are not
 /// the draft's to take back: undoing past the ones added since drawing resumed drops the draft and leaves the path as it
-/// was (#6593). `false` with no draft.
+/// was (#6593). The anchors a save put into the document are still the draft's: Undo takes the save's step back first,
+/// which gives the Pen the path as it was at the save (#33131). `false` with no draft.
 pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
     if cancel_stale_pen(app) || !super::cancel_stale(app) {
         return false;
@@ -503,7 +562,22 @@ pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
         }
         return undone;
     }
-    if pen.resumes.as_ref().is_some_and(|r| pen.draft.knots.len() <= r.was.knots.len()) {
+    if pen.saved {
+        if pen::in_document(app, pen) {
+            let draft = app.ui.pen.take();
+            match pen_resume_on_undo(app) {
+                Ok(true) if app.ui.pen.is_some() => return remove_last(app),
+                Ok(_) => drop_draft(app),
+                Err(e) => {
+                    // History refused (the save still runs): the Pen keeps its path.
+                    app.ui.pen = draft;
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+            }
+            return true;
+        }
+    } else if pen.resumes.as_ref().is_some_and(|r| pen.draft.knots.len() <= r.was.knots.len()) {
         drop_draft(app);
         return true;
     }
@@ -597,6 +671,26 @@ pub(crate) fn drop_draft(app: &mut PhotocraftApp) {
     release_draft(app);
 }
 
+/// Drops a draft whose anchors are gone: what a save put of it into the document goes too, by taking back the save's
+/// step (#33131).
+fn drop_removed(app: &mut PhotocraftApp) {
+    while app.ui.pen.as_ref().is_some_and(|p| p.saved) {
+        drop_draft(app);
+        match pen_resume_on_undo(app) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(e) => {
+                // The draft is gone, but the finish it left is remembered: Undo once History is free takes the path back.
+                app.ui.status =
+                    crate::i18n::fmt(tl!("{error} The path a save wrote stays in the document: Edit › Undo, once it can, takes it back."), &[("error", &e)]);
+                app.ui.status_error = true;
+                break;
+            }
+        }
+    }
+    drop_draft(app);
+}
+
 /// Ends the Pen's open run once the app has finished or dropped the draft itself (a commit, a menu command, a stale
 /// owner): the Pen keeps the draft it is drawing until its run ends, so the next press would otherwise carry on the
 /// ended draft. Inside a pass the app holds stand-in tools and this does nothing; there the Pen reported the end
@@ -620,14 +714,14 @@ fn edit_draft(app: &mut PhotocraftApp, edit: EditEvent<EditSubpath>) -> bool {
         EditEvent::Commit { after, .. } => {
             // An empty commit removes the path a resumed draft held: nothing is left to commit.
             if after.knots.is_empty() {
-                drop_draft(app);
+                drop_removed(app);
                 return false;
             }
             set_draft(app, after);
             true
         }
         EditEvent::Cancel { .. } => {
-            drop_draft(app);
+            drop_removed(app);
             false
         }
         _ => false,
@@ -717,14 +811,12 @@ fn end_for_other_tool(app: &mut PhotocraftApp) {
 
 /// ↩ with a Pen path in progress: finish it as an open path. Photoshop then deselects the Work Path it went into: still
 /// listed in the Paths panel, but not drawn, and the next path replaces it instead of joining it (#12892). Esc
-/// ([`end_keeping`]) keeps it selected. The Curvature Pen, which shares the draft, keeps its Work Path selected.
+/// ([`end_keeping`]) keeps it selected. The Curvature Pen, which shares the draft, does the same (#33412).
 fn submit(app: &mut PhotocraftApp) {
-    let work_path = |app: &PhotocraftApp| app.session.active().and_then(|st| st.doc.work_path.clone());
-    let curvature = app.ui.pen.as_ref().is_some_and(|p| p.curvature);
-    // A live Work Path (#12890) already holds the finished path: ↩ adds no step, so the change to compare with is none.
-    let live = app.ui.pen.as_ref().is_some_and(|p| p.live_path);
-    let before = work_path(app);
-    if pen::pen_commit(app, false) && !curvature && (live || work_path(app) != before) {
+    // A live Work Path (#12890) already holds the finished path, down to a single anchor the commit does not write.
+    let live = app.ui.pen.as_ref().is_some_and(|p| p.live_path || p.saved);
+    // `None`: a stale draft was dropped or went to another document, so this one's Work Path stays selected.
+    if pen::try_pen_commit(app, false).is_ok_and(|finished| finished.is_some_and(|into_work_path| live || into_work_path)) {
         pen::deselect_finished_work_path(app);
     }
 }
