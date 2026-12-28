@@ -2941,6 +2941,10 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
 #[path = "../define_brush_empty_area_tests.rs"]
 mod define_brush_empty_area_tests;
 
+#[cfg(test)]
+#[path = "filter_refusal_notice_tests.rs"]
+mod filter_refusal_notice_tests;
+
 /// The `ParamFamily::run` of the generic filter family: runs the confirmed dialog under its own key
 /// and shows a notice or a command-specific alert if it fails.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
@@ -2957,7 +2961,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             app.ui.status_error = false;
             crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
         } else if !auto_align_no_match(app, &command, &error) {
-            crate::notices::error(app, error);
+            crate::notices::error(app, crate::app::translated_refusal(&error).unwrap_or(error));
         }
     }
 }
