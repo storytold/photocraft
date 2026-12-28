@@ -10,6 +10,83 @@ use photocraft_raster::{Surface, Tile};
 use std::ops::Range;
 use std::sync::Arc;
 
+/// Render just the document pixels under the centres of `area`'s work pixels. Where every
+/// layer works pixel by pixel, sampling its inputs first gives the same result as sampling
+/// the full composite. Keep the original document coordinates for layout-dependent stacks
+/// by returning `None` there, or when the sampled layers would exceed the scratch budget.
+pub fn render_centres(doc: &Document, area: Rect, scale: f64) -> Option<crate::Buffer> {
+    if !(scale > 0.0 && scale <= 0.5) || area.is_empty() || area.size().area() > crate::BAND_PIXELS {
+        return None;
+    }
+    // Charge whole output tiles before starting any work, at most one RGBA band.
+    crate::uniform::UniformAreas::new(doc)?
+        .surfaces
+        .iter()
+        .filter(|s| s.tile_count() != 0)
+        .try_fold(crate::BAND_PIXELS * 16, |left, s| left.checked_sub(photocraft_raster::tile_storage_bytes(area, &s.format())))?;
+    let source = |v: i32| ((f64::from(v) + 0.5) / scale).floor() as i32;
+    let xs: Vec<_> = (area.x0..area.x1).map(source).collect();
+    let ys: Vec<_> = (area.y0..area.y1).map(source).collect();
+    let sample = |s: &mut Surface| {
+        if s.tile_count() != 0 {
+            *s = sample_grid(s, area, &xs, &ys);
+        }
+    };
+    fn visit(layers: &mut [Layer], sample: &impl Fn(&mut Surface)) {
+        for l in layers.iter_mut().filter(|l| l.visible) {
+            if let Some(m) = l.mask.as_mut().filter(|m| m.enabled) {
+                sample(&mut m.surface);
+            }
+            match &mut l.content {
+                LayerContent::Raster(s) => sample(s),
+                LayerContent::Group(g) => visit(&mut g.children, sample),
+                _ => {}
+            }
+        }
+    }
+    let mut proxy = doc.clone();
+    visit(&mut proxy.layers, &sample);
+    Some(crate::render(&proxy, area))
+}
+
+/// Copy the selected samples as stored, taking each source tile once per output tile.
+/// Missing tiles keep the surface default, including the white outside a layer mask.
+fn sample_grid(s: &Surface, area: Rect, xs: &[i32], ys: &[i32]) -> Surface {
+    let mut out = Surface::with_default(s.format(), &s.default_pixel());
+    let bpp = s.format().bytes_per_pixel();
+    let same_tile = |a: &i32, b: &i32| a.div_euclid(TILE_SIZE) == b.div_euclid(TILE_SIZE);
+    let at = |x: i32, y: i32| (y.rem_euclid(TILE_SIZE) * TILE_SIZE + x.rem_euclid(TILE_SIZE)) as usize * bpp;
+    let tiles = super::par::map(&area.tiles().collect::<Vec<_>>(), |&tc| {
+        let r = tc.rect().intersect(&area);
+        let cols = &xs[(r.x0 - area.x0) as usize..(r.x1 - area.x0) as usize];
+        let rows = &ys[(r.y0 - area.y0) as usize..(r.y1 - area.y0) as usize];
+        let tile = out.filled_tile(|dst| {
+            let mut y = r.y0;
+            for yy in rows.chunk_by(same_tile) {
+                let mut x = r.x0;
+                for xx in cols.chunk_by(same_tile) {
+                    if let Some(tile) = s.tile(TileCoord::containing(xx[0], yy[0])) {
+                        let bytes = tile.bytes();
+                        for (dy, &sy) in (y..).zip(yy) {
+                            let mut to = at(x, dy);
+                            for &sx in xx {
+                                let from = at(sx, sy);
+                                dst[to..to + bpp].copy_from_slice(&bytes[from..from + bpp]);
+                                to += bpp;
+                            }
+                        }
+                    }
+                    x += xx.len() as i32;
+                }
+                y += yy.len() as i32;
+            }
+        });
+        (tc, tile)
+    });
+    out.put_tiles(tiles);
+    out
+}
+
 /// Nearest-neighbour downsample of a surface by integer factor `k` (document coordinates / k).
 pub fn downsample(s: &Surface, k: u32) -> Surface {
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
@@ -343,6 +420,32 @@ mod tests {
     use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
     use photocraft_doc::vector::{Knot, Path, Subpath, VectorMask};
     use photocraft_doc::{Fill, FxCommon, GradientStyle, LayerMask};
+
+    #[test]
+    fn centre_samples_match_the_composite_across_tiles_and_mask_edges() {
+        let mut doc = two_colors(Size::new(860, 96), SampleType::U16);
+        let top = &mut doc.layers[1];
+        top.blend = BlendMode::Multiply;
+        top.surface_mut().unwrap().fill_rect(Rect::new(-12, 4, 761, 66), &[0.8, 0.7, 0.5, 0.4]);
+        let mut mask = Surface::with_default(PixelFormat::GRAY8, &[1.0]);
+        mask.fill_rect(Rect::new(-5, -4, 270, 60), &[0.3]);
+        top.mask = Some(LayerMask { surface: mask, enabled: true, density: 0.8, linked: true, feather: 0.0 });
+        let top = doc.layers.pop().unwrap();
+        doc.layers.push(Layer::group("group", vec![top]));
+        let area = Rect::new(-9, -2, 290, 31);
+        let scale = 0.37;
+        let small = render_centres(&doc, area, scale).expect("pointwise blend");
+        let full = crate::render(&doc, Rect::new(-30, -10, 800, 90));
+        let centre = |p: i32| ((f64::from(p) + 0.5) / scale).floor() as i32;
+        for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
+                assert_eq!(small.get(x, y), full.get(centre(x), centre(y)), "{x}, {y}");
+            }
+        }
+        assert!(render_centres(&doc, Rect::new(0, 0, 100_000, 1), scale).is_none(), "whole tiles exceed the budget");
+        doc.layers[0].blend = BlendMode::Dissolve;
+        assert!(render_centres(&doc, area, scale).is_none(), "Dissolve needs the original coordinates");
+    }
 
     fn two_colors(size: Size, depth: SampleType) -> Document {
         let mut doc = Document::new("mask", size, ColorMode::Rgb, depth);
