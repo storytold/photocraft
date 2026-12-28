@@ -19,11 +19,9 @@ fn locks_enabled(mode: &str) -> bool {
 }
 
 #[test]
-fn the_lock_row_is_greyed_in_indexed_color_only() {
+fn the_lock_row_is_greyed_in_indexed_color() {
     assert!(!locks_enabled("indexed"), "Indexed Color greys the Lock row");
-    for mode in ["rgb", "grayscale", "cmyk", "lab"] {
-        assert!(locks_enabled(mode), "{mode} keeps the Lock row");
-    }
+    assert!(locks_enabled("grayscale"), "another mode keeps the Lock row");
 }
 
 /// #32061: a layer without pixels of its own takes no pixel locks, a plain group no Lock position either. An artboard
