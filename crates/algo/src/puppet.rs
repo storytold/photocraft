@@ -17,7 +17,9 @@
 //!   Normal fits rotation × √scale, in between. A pin's rotation fixes `R` on the triangles
 //!   around it. Mesh components without a pin stay where they are.
 //! * **Rendering.** Triangles are rasterized with [`crate::warp::warp_triangles`] (tile-parallel,
-//!   premultiplied, bilinear/bicubic), back to front by the depth of their nearest pin.
+//!   premultiplied, bilinear/bicubic), back to front by the depth of their nearest pin. Where the
+//!   deformed mesh overlaps itself (a fold, or a loop that crosses itself), equally deep
+//!   triangles are grouped by their nearest pin.
 
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
@@ -1285,18 +1287,21 @@ impl PuppetSolver {
         self.deformed_draw_order(depths, pin_src, &self.mesh.verts)
     }
 
-    /// Keep mesh order for equal depths unless a triangle turns over. In a fold,
-    /// group the triangles by pin to keep the two sides from interleaving (#31163).
+    /// Keep mesh order for equal depths unless the deformed mesh overlaps itself: a triangle
+    /// turns over (a fold), or two triangles that share no vertex cover the same spot (a loop
+    /// that crosses itself). Then group the triangles by pin to keep the two sides from
+    /// interleaving (#31163).
     pub fn deformed_draw_order(&self, depths: &[i32], pin_src: &[[f64; 2]], deformed: &[[f64; 2]]) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.mesh.tris.len()).collect();
         if pin_src.len() < 2 {
             return order;
         }
-        let folded = deformed.len() == self.mesh.verts.len() && self.mesh.tris.iter().any(|t| {
-            let [a, b, c] = t.map(|i| self.mesh.verts[i]);
-            let [x, y, z] = t.map(|i| deformed[i]);
-            orient(a, b, c) * orient(x, y, z) < 0.0
-        });
+        let folded = deformed.len() == self.mesh.verts.len()
+            && (self.mesh.tris.iter().any(|t| {
+                let [a, b, c] = t.map(|i| self.mesh.verts[i]);
+                let [x, y, z] = t.map(|i| deformed[i]);
+                orient(a, b, c) * orient(x, y, z) < 0.0
+            }) || crosses_itself(&self.mesh.tris, deformed));
         if !folded && depths.iter().all(|d| *d == 0) {
             return order;
         }
@@ -1307,6 +1312,62 @@ impl PuppetSolver {
         });
         order
     }
+}
+
+/// Whether two triangles of `tris` that share no vertex overlap once their vertices move to
+/// `pts`: a loop of the mesh crosses itself. Triangles that only touch don't count. The
+/// triangles' boxes are swept along the longer side of the mesh's box.
+fn crosses_itself(tris: &[[usize; 3]], pts: &[[f64; 2]]) -> bool {
+    if tris.iter().flatten().any(|&i| i >= pts.len()) || pts.iter().any(|p| !(p[0].is_finite() && p[1].is_finite())) {
+        return false;
+    }
+    let boxes: Vec<[f64; 4]> = tris
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| pts[i]);
+            [a[0].min(b[0]).min(c[0]), a[1].min(b[1]).min(c[1]), a[0].max(b[0]).max(c[0]), a[1].max(b[1]).max(c[1])]
+        })
+        .collect();
+    let (lo, hi) = boxes.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), b| ([lo[0].min(b[0]), lo[1].min(b[1])], [hi[0].max(b[2]), hi[1].max(b[3])]));
+    let (along, across) = if hi[0] - lo[0] >= hi[1] - lo[1] { (0, 1) } else { (1, 0) };
+    let mut swept: Vec<usize> = (0..tris.len()).collect();
+    swept.sort_by(|&a, &b| boxes[a][along].total_cmp(&boxes[b][along]));
+    for (k, &s) in swept.iter().enumerate() {
+        for &t in &swept[k + 1..] {
+            if boxes[t][along] >= boxes[s][along + 2] {
+                break;
+            }
+            if boxes[t][across] >= boxes[s][across + 2] || boxes[s][across] >= boxes[t][across + 2] || tris[s].iter().any(|v| tris[t].contains(v)) {
+                continue;
+            }
+            if triangles_overlap(tris[s].map(|i| pts[i]), tris[t].map(|i| pts[i])) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether the interiors of two triangles overlap: no edge normal of either separates them.
+/// A triangle without area overlaps nothing.
+fn triangles_overlap(p: [[f64; 2]; 3], q: [[f64; 2]; 3]) -> bool {
+    if orient(p[0], p[1], p[2]) == 0.0 || orient(q[0], q[1], q[2]) == 0.0 {
+        return false;
+    }
+    [p, q].iter().all(|tri| {
+        (0..3).all(|k| {
+            let (a, b) = (tri[k], tri[(k + 1) % 3]);
+            let n = [a[1] - b[1], b[0] - a[0]];
+            let span = |t: &[[f64; 2]; 3]| {
+                t.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| {
+                    let d = v[0] * n[0] + v[1] * n[1];
+                    (lo.min(d), hi.max(d))
+                })
+            };
+            let ((p0, p1), (q0, q1)) = (span(&p), span(&q));
+            p1.min(q1) - p0.max(q0) > 1e-6 * n[0].hypot(n[1])
+        })
+    })
 }
 
 /// Number of local/global rounds used by the command.
@@ -2065,5 +2126,86 @@ mod tests {
         // Before and after the solve, at least one tile, and the render's final check.
         assert!(calls.load(SeqCst) >= 4, "{}", calls.load(SeqCst));
         assert_eq!(reported.load(SeqCst), 0, "no tile was drawn");
+    }
+
+    /// A 20 px strip at rest along x (from 10 to 10 + length, y 10..30) in scattered mesh order,
+    /// and its vertices bent round a circle of `radius` about (200, 200) without turning any
+    /// triangle over: the strip's length over the radius is the angle it turns.
+    fn bent_strip(length: f64, radius: f64) -> (PuppetMesh, Vec<[f64; 2]>) {
+        let (cols, rows) = (96, 4);
+        let mut verts = Vec::new();
+        let mut bent = Vec::new();
+        for i in 0..=cols {
+            for j in 0..=rows {
+                let (x, y) = (10.0 + length * i as f64 / cols as f64, 10.0 + 20.0 * j as f64 / rows as f64);
+                let (angle, r) = ((x - 10.0) / radius, radius - (y - 20.0));
+                verts.push([x, y]);
+                bent.push([200.0 + r * angle.cos(), 200.0 + r * angle.sin()]);
+            }
+        }
+        let v = |i: usize, j: usize| i * (rows + 1) + j;
+        let quads = cols * rows;
+        let tris = (0..quads)
+            .map(|q| (q * 37) % quads)
+            .flat_map(|q| {
+                let (i, j) = (q / rows, q % rows);
+                [[v(i, j), v(i + 1, j), v(i + 1, j + 1)], [v(i, j), v(i + 1, j + 1), v(i, j + 1)]]
+            })
+            .collect();
+        (PuppetMesh { verts, tris, spacing: length / cols as f64 }, bent)
+    }
+
+    #[test]
+    fn a_loop_that_crosses_itself_keeps_each_end_together() {
+        // A turn and a quarter: the strip's end lies over its start without any triangle turning over.
+        let length = 2.5 * std::f64::consts::PI * 60.0;
+        let (mesh, bent) = bent_strip(length, 60.0);
+        for t in &mesh.tris {
+            assert!(orient(mesh.verts[t[0]], mesh.verts[t[1]], mesh.verts[t[2]]) * orient(bent[t[0]], bent[t[1]], bent[t[2]]) > 0.0);
+        }
+        let middle = 10.0 + length / 2.0;
+        let mut src = Surface::new(PixelFormat::RGBA8);
+        src.fill_rect(Rect::new(0, 0, middle as i32, 40), &[1.0, 0.0, 0.0, 1.0]);
+        src.fill_rect(Rect::new(middle as i32, 0, length as i32 + 20, 40), &[0.0, 0.0, 1.0, 1.0]);
+        let bounds = Rect::new(10, 10, length.ceil() as i32 + 10, 30);
+        let pins = [[10.0, 20.0], [10.0 + length, 20.0]];
+        let solver = PuppetSolver::new(mesh.clone(), &pins, &[false; 2]);
+        let order = solver.deformed_draw_order(&[0, 0], &pins, &bent);
+        let draw = |tris: &[usize]| render(&src, bounds, &mesh, &bent, tris, Interp::Bilinear).read_region(Rect::new(120, 120, 280, 280));
+        let half = |end: bool| -> Vec<usize> {
+            (0..mesh.tris.len())
+                .filter(|&t| {
+                    let c = mesh.tris[t].iter().fold(0.0, |a, &i| a + mesh.verts[i][0] / 3.0);
+                    (c > middle) == end
+                })
+                .collect()
+        };
+        let (start, end) = (draw(&half(false)), draw(&half(true)));
+        let (grouped, scattered) = (draw(&order), draw(&(0..mesh.tris.len()).collect::<Vec<_>>()));
+        let mut crossed = 0;
+        let mut mixed = false;
+        for (((s, e), g), m) in
+            start.as_chunks::<4>().0.iter().zip(end.as_chunks::<4>().0.iter()).zip(grouped.as_chunks::<4>().0.iter()).zip(scattered.as_chunks::<4>().0.iter())
+        {
+            if s[3] > 0.99 && e[3] > 0.99 {
+                crossed += 1;
+                assert!(g[2] > 0.99 && g[0] < 0.01, "the start shows through the end: {g:?}");
+                mixed |= m[0] > 0.99;
+            }
+        }
+        assert!(crossed > 100, "the strip should lie over itself");
+        // The scattered mesh order alone lets the start through, so the grouping is what keeps the end whole.
+        assert!(mixed);
+    }
+
+    #[test]
+    fn a_bent_strip_that_does_not_cross_itself_keeps_mesh_order() {
+        // Three quarters of a turn: the strip bends without reaching its start.
+        let length = 2.5 * std::f64::consts::PI * 60.0;
+        let (mesh, bent) = bent_strip(length, length / (1.5 * std::f64::consts::PI));
+        let pins = [[10.0, 20.0], [10.0 + length, 20.0]];
+        let solver = PuppetSolver::new(mesh, &pins, &[false; 2]);
+        let order = solver.deformed_draw_order(&[0, 0], &pins, &bent);
+        assert_eq!(order, (0..solver.mesh.tris.len()).collect::<Vec<_>>());
     }
 }
