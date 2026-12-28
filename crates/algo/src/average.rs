@@ -75,6 +75,12 @@ fn native_white(mode: photocraft_color::ColorMode) -> [f32; 4] {
     }
 }
 
+/// Whether `pixel` is empty (#30041): it has alpha, its alpha is 0 and it stores nothing but the surface's default. Average
+/// counts such a pixel as white and leaves it as it is; a transparent pixel that stores a colour counts with that colour.
+fn is_empty(format: &photocraft_color::PixelFormat, pixel: &[f32], default: &[f32]) -> bool {
+    format.alpha && pixel.last() == Some(&0.) && pixel == default
+}
+
 /// Translate interruption into the shared checked native-filter cancellation error.
 fn check(ctl: &Interrupt) -> Result<(), Error> {
     ctl.check().map_err(|_| Error::Cancelled)
@@ -156,10 +162,9 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
                 if pixel.iter().any(|v| !v.is_finite()) {
                     return Err(Error::NonFiniteSample);
                 }
-                // An empty pixel (no alpha, stored as the surface's default) counts as white, not as the stored zeros.
-                let empty = surface.format().alpha && pixel.get(colours).is_some_and(|a| *a == 0.) && pixel.get(..colours) == default.get(..colours);
+                // An empty pixel counts as white, not as the stored zeros.
                 let mut colour = white;
-                if !empty {
+                if !is_empty(&surface.format(), pixel, &default) {
                     colour[..colours].copy_from_slice(pixel.get(..colours).ok_or(Error::InvalidGeometry)?);
                 }
                 native_mean.push(colour, k);
@@ -168,12 +173,15 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
                 }
                 continue;
             }
-            let p = to_rgba(&surface.format(), pixel);
+            let mut p = to_rgba(&surface.format(), pixel);
             let k = selection_coverage(selection, x, y)?;
             if p.into_iter().any(|v| !v.is_finite()) {
                 return Err(Error::NonFiniteSample);
             }
             if preserve_alpha {
+                if is_empty(&surface.format(), pixel, &default) {
+                    p = [1., 1., 1., p[3]];
+                }
                 mean.push_colour(p, k);
                 if k >= 0.5 {
                     selected.push_colour(p, 1.);
@@ -184,7 +192,7 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
         }
     }
     if native {
-        return average_native(surface, area, selection, ctl, native_selected.mean().or_else(|| native_mean.mean()), colours);
+        return average_native(surface, area, selection, ctl, native_selected.mean().or_else(|| native_mean.mean()), colours, &default);
     }
     let Some(avg) = selected.rgba().or_else(|| mean.rgba()) else { return Ok(surface.clone()) };
     if avg.into_iter().any(|v| !v.is_finite()) {
@@ -196,7 +204,7 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
         surface.read_region_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
         for (x, dst) in (area.x0..area.x1).zip(row.chunks_exact_mut(n)) {
             let k = selection_coverage(selection, x, y)?;
-            if k == 0. {
+            if k == 0. || (preserve_alpha && is_empty(&surface.format(), dst, &default)) {
                 continue;
             }
             let original_alpha = dst.last().copied();
@@ -252,7 +260,7 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
 }
 
 /// Writes the native mean `avg` over the selected part of `area`, as the RGB path mixes its mean: by coverage, leaving
-/// every alpha and every unselected pixel as stored.
+/// every alpha, every empty pixel and every unselected pixel as stored.
 fn average_native(
     surface: &Surface,
     area: Rect,
@@ -260,6 +268,7 @@ fn average_native(
     ctl: &Interrupt,
     avg: Option<[f32; 4]>,
     colours: usize,
+    default: &[f32],
 ) -> Result<Surface, Error> {
     let Some(avg) = avg else { return Ok(surface.clone()) };
     if avg.into_iter().any(|v| !v.is_finite()) {
@@ -275,7 +284,7 @@ fn average_native(
         surface.read_region_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
         for (x, dst) in (area.x0..area.x1).zip(row.chunks_exact_mut(n)) {
             let k = selection_coverage(selection, x, y)?;
-            if k == 0. {
+            if k == 0. || is_empty(&surface.format(), dst, default) {
                 continue;
             }
             for (v, b) in dst.iter_mut().zip(avg).take(colours) {

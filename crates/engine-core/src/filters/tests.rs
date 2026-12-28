@@ -127,8 +127,12 @@ fn average_uses_the_colours_of_a_small_pixel_layer() {
             for x in [12, 13] {
                 let index = (8 * 48 + x) * 4;
                 let p = &after[index..index + 4];
-                assert!((p[0] - 0.5).abs() <= tolerance && (p[2] - 0.5).abs() <= tolerance, "{depth}-bit, smart={smart}: {p:?}");
-                assert_eq!(p[1], 0.0);
+                // The 1534 empty pixels of the canvas count as white (#30041): the two pixels and 1534 white ones.
+                let (red, green) = (1535.0 / 1536.0, 1534.0 / 1536.0);
+                assert!(
+                    (p[0] - red).abs() <= tolerance && (p[1] - green).abs() <= tolerance && (p[2] - red).abs() <= tolerance,
+                    "{depth}-bit, smart={smart}: {p:?}"
+                );
                 assert_eq!(p[3], before[index + 3]);
             }
             assert_eq!(&after[..(8 * 48 + 12) * 4], &before[..(8 * 48 + 12) * 4]);
@@ -157,8 +161,10 @@ fn average_intersects_the_selection_with_the_layer_and_keeps_hidden_colour() {
     let start = (8 * 48 + 12) * 4;
     let end = start + 8;
     for (pixel, original) in after[start..end].as_chunks::<4>().0.iter().zip(before[start..end].as_chunks::<4>().0) {
-        assert!((pixel[0] - 0.5).abs() <= 1.0 / 255.0 && (pixel[2] - 0.5).abs() <= 1.0 / 255.0, "{pixel:?}");
-        assert_eq!(pixel[1], 0.0);
+        // The selection holds the red pixel, the transparent blue one that stores its colour and 38 empty pixels,
+        // which count as white (#30041): red and blue 39/40, green 38/40.
+        assert!((pixel[0] - 39.0 / 40.0).abs() <= 1.0 / 255.0 && (pixel[2] - 39.0 / 40.0).abs() <= 1.0 / 255.0, "{pixel:?}");
+        assert!((pixel[1] - 38.0 / 40.0).abs() <= 1.0 / 255.0, "{pixel:?}");
         assert_eq!(pixel[3], original[3]);
     }
     assert_eq!(&after[..start], &before[..start]);

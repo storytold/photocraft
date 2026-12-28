@@ -345,11 +345,11 @@ fn auto_levels(kind: algo::tone::auto_levels::Kind, surf: &Surface, bounds: Rect
     Ok(out)
 }
 
-/// Average uses the layer's pixel rectangle inside the canvas or selection. The implicit
-/// transparent black beyond it would dilute the mean and write colour into empty padding.
+/// Average on a layer whose empty pixels are transparent black takes the whole canvas or selection: its empty pixels
+/// count as white, inside the layer's rectangle and outside it, and the algorithm leaves them empty (#30041).
 fn pixel_filter_area(surf: &Surface, params: &FilterParams, content: Rect, bounds: Rect, selection: Option<Rect>) -> Rect {
     let bounds = if matches!(params, FilterParams::Average) && surf.format().alpha && surf.default_pixel().iter().all(|&sample| sample == 0.0) {
-        bounds.intersect(&content)
+        bounds
     } else if turns_rows(params) && selection.is_none_or(|s| s.is_empty()) {
         bounds.union(&content)
     } else {
