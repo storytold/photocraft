@@ -1,6 +1,6 @@
-//! Filter › Stylize › Emboss's Angle row (#29756): a dial over one turn beside a field that takes whole degrees from
+//! The Angle row of Filter › Stylize › Emboss (#29756) and Oil Paint (#31306): a dial over one turn beside a field that takes whole degrees from
 //! -360 to 360. The framework's angle row with that range points its dial at the closest angle to the current one, so a
-//! click could give 225 for -135, or 360 for 0, which Emboss draws as 180. Here a click always gives -180 to 180.
+//! click could give 225 for -135, or 360 for 0, which Emboss draws as 180 and Oil Paint as 0. Here a click always gives -180 to 180.
 
 use craft::behavior::NumberCodec;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -15,16 +15,26 @@ use craft::ui::value_drag::AngleDial;
 use crate::PhotocraftApp;
 
 pub(super) const COMMAND: &str = "filter.stylize.emboss";
+const OIL_PAINT: &str = "filter.stylize.oilPaint";
 const KEY: &str = "angle";
 
-/// The Angle row labelled `label`, over the schema's `min` to `max`.
-pub(super) fn param(label: Label, min: f64, max: f64, default: f64) -> Param {
+/// Whether the filter `command` has this Angle row.
+pub(super) fn draws(command: &str) -> bool {
+    matches!(command, COMMAND | OIL_PAINT)
+}
+
+/// The Angle row of `command` labelled `label`, over the schema's `min` to `max`.
+pub(super) fn param(command: &str, label: Label, min: f64, max: f64, default: f64) -> Param {
+    let emboss = command == COMMAND;
+    // The direction a whole turn either way is drawn in.
+    let whole_turn = if emboss { 180.0 } else { 0.0 };
     Param::custom(KEY, label.clone(), move |ui, fields, cx| {
         let value = fields.number(KEY).filter(|v| v.is_finite()).unwrap_or(default).clamp(min, max);
         let field_name = Env::of(ui).words::<ParamWords>().angle_field.fill(&[("name", label.as_str())]);
         let session = text_session(ui, fields);
         let row = Row::new().show(ui, |ui, _| {
-            let dial = AngleDial::new(Bind::given(one_turn(value)).reset(one_turn(default))).label(label.clone()).id_salt("dial").show(ui);
+            let dial =
+                AngleDial::new(Bind::given(one_turn(value, whole_turn)).reset(one_turn(default, whole_turn))).label(label.clone()).id_salt("dial").show(ui);
             cx.gesture(&dial.events);
             let codec = NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Degrees)), 0);
             let field = NumberField::new(field_name.clone(), Bind::given(Some(value)).reset(Some(default)))
@@ -37,8 +47,8 @@ pub(super) fn param(label: Label, min: f64, max: f64, default: f64) -> Param {
             cx.gesture(&field.edit.events);
             cx.unparsed(field.edit.unparsed);
             if let Some(alert) = field.out_of_range.clone() {
-                ui.ctx().data_mut(|d| d.insert_temp(alert_id(), Some((alert, Env::of(ui)))));
-                // The Enter that left the field raises the alert and does not also confirm Emboss.
+                ui.ctx().data_mut(|d| d.insert_temp(alert_id(), Some((emboss, alert, Env::of(ui)))));
+                // The Enter that left the field raises the alert and does not also confirm the dialog.
                 cx.unparsed(true);
             }
             if let Some(v) = dial.value().copied().or(field.edit.value().copied().flatten()) {
@@ -76,10 +86,10 @@ fn text_session(ui: &egui::Ui, fields: &DialogFields) -> u64 {
     })
 }
 
-/// `angle` as the dial shows it: the direction Emboss draws, within half a turn. A whole turn either way is 180.
-fn one_turn(angle: f64) -> f64 {
+/// `angle` as the dial shows it: the direction the filter draws, within half a turn. A whole turn either way is `whole_turn`.
+fn one_turn(angle: f64, whole_turn: f64) -> f64 {
     if angle.abs() == 360.0 {
-        180.0
+        whole_turn
     } else if angle > 180.0 {
         angle - 360.0
     } else if angle < -180.0 {
@@ -96,13 +106,13 @@ fn set(fields: &mut DialogFields, key: &str, value: serde_json::Value) -> Result
     Ok(())
 }
 
-/// The Angle of the last confirmed Emboss dialog `command` (Emboss or its New Filter Layer), which that dialog opens with.
+/// The Angle of the last confirmed dialog `command` (Emboss, Oil Paint or a New Filter Layer of one), which that dialog opens with.
 pub(super) fn remembered(ctx: &egui::Context, command: &str) -> Option<f64> {
     let key = SaveKey::named(crate::dialogs::params::memory_scope(command));
     MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key)?.number(KEY).filter(|v| (-360.0..=360.0).contains(v))
 }
 
-/// Keeps the Angle of a confirmed Emboss dialog `command` beside the dialog's other saved values: the framework's memory leaves out the
+/// Keeps the Angle of a confirmed dialog `command` beside the dialog's other saved values: the framework's memory leaves out the
 /// rows an app draws.
 pub(super) fn remember(ctx: &egui::Context, command: &str, fields: &DialogFields) {
     let Some(angle) = fields.number(KEY) else { return };
@@ -119,6 +129,7 @@ fn alert_id() -> egui::Id {
 
 /// Opens the Angle field's range alert, titled as the dialog.
 pub(crate) fn show_alert(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some((alert, env)) = ctx.data_mut(|d| d.remove_temp::<Option<(RangeAlert, Env)>>(alert_id())).flatten() else { return };
-    let _ = crate::dialogs::alerts::show(app, Alert::range(tl!("Emboss"), &alert, &env));
+    let Some((emboss, alert, env)) = ctx.data_mut(|d| d.remove_temp::<Option<(bool, RangeAlert, Env)>>(alert_id())).flatten() else { return };
+    let title = if emboss { tl!("Emboss") } else { tl!("Oil Paint") };
+    let _ = crate::dialogs::alerts::show(app, Alert::range(title, &alert, &env));
 }

@@ -1349,7 +1349,7 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
-    if filter_of(command) == emboss_angle::COMMAND {
+    if emboss_angle::draws(&filter_of(command)) {
         emboss_angle::remember(ctx, command, &result.fields);
     }
     if command == MATCH_COLOR {
@@ -2138,8 +2138,8 @@ fn open_as(
     {
         fields.set("opacity", opacity);
     }
-    // Emboss opens with the last confirmed Angle; Reset gives the default, as for its other rows.
-    if filter_of(command) == emboss_angle::COMMAND
+    // Emboss and Oil Paint open with the last confirmed Angle; Reset gives the default, as for its other rows.
+    if emboss_angle::draws(&filter_of(command))
         && let Some(angle) = emboss_angle::remembered(app.ctx(), command)
     {
         fields.set("angle", angle);
@@ -2941,8 +2941,8 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 /// o'clock): a light or a blur direction, edited on a dial as in Photoshop's Motion Blur, Emboss
 /// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
 /// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
-/// Emboss draws its own dial and field ([`emboss_angle`]).
-const ANGLE_DIAL: &[&str] = &[MOTION_BLUR, "filter.stylize.oilPaint", "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight"];
+/// Emboss and Oil Paint draw their own dial and field ([`emboss_angle`]).
+const ANGLE_DIAL: &[&str] = &[MOTION_BLUR, "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight"];
 
 fn uses_angle_dial(command: &str, key: &str) -> bool {
     key == "angle" && ANGLE_DIAL.contains(&command)
@@ -2951,8 +2951,8 @@ fn uses_angle_dial(command: &str, key: &str) -> bool {
 /// `p` with its dial when it is a direction angle.
 fn angle_row(command: &str, p: Param) -> Param {
     let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
-    if command == emboss_angle::COMMAND && p.key == "angle" {
-        return emboss_angle::param(p.label, min, max, default);
+    if emboss_angle::draws(command) && p.key == "angle" {
+        return emboss_angle::param(command, p.label, min, max, default);
     }
     if !uses_angle_dial(command, &p.key) {
         return p;
@@ -3901,6 +3901,8 @@ mod global_light_preview_tests;
 mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
+#[cfg(test)]
+mod oil_paint_angle_range_tests;
 #[cfg(test)]
 #[path = "smooth_selection_labels_tests.rs"]
 mod smooth_selection_labels_tests;
