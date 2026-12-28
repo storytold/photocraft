@@ -253,9 +253,9 @@ pub struct MatchColor {
     /// lighter a pixel is, and white keeps its colour; otherwise the Lab a* and b* means are set to 0
     /// ([`match_color`]).
     pub neutralize: bool,
-    /// The pixels, and those of a picked source, come from 8-bit RGB documents, the only format
-    /// Neutralize's measured path applies to. Not an option of the dialog: the caller sets it from
-    /// the documents.
+    /// The pixels, and those of a picked source, come from 8-bit RGB documents, the only format the
+    /// measured paths of Neutralize and of Luminance alone apply to. Not an option of the dialog: the
+    /// caller sets it from the documents.
     #[serde(default)]
     pub eight_bit_rgb: bool,
 }
@@ -342,13 +342,22 @@ fn match_color_intensity(px: &mut [[f32; 4]], intensity: f32) {
 ///
 /// Color Intensity follows the reference application's measured results (#25759); use
 /// [`match_color_unmeasured`] for the cases those results do not cover.
+///
+/// Luminance alone in an 8-bit RGB document (no source, Color Intensity 100, Neutralize off) follows
+/// the reference application's results (#25758): the colour times `(Luminance / 100)^(1/√3)` in
+/// linear light, the gain [`match_color_to_source`] gives it, cut off at the white point like there.
+/// This case reads no statistics, so a pixel's result does not depend on the other pixels. Luminance
+/// together with another Color Intensity or Neutralize, in another bit depth or colour mode, or
+/// with a source given to this function, still multiplies L*. That is much stronger, so the result
+/// steps where one of those begins: between Color Intensity 100 and 101, for one.
 pub fn match_color(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabStats>, o: &MatchColor) {
     match_color_with(px, target, source, o, true);
 }
 
 /// [`match_color`] with Color Intensity as a plain multiply of Lab a* and b*, for what the
 /// reference application was not measured in (#25759): a selection in the target or the source,
-/// and anything but the composite pixels of an 8-bit RGB document. Neutralize goes by [`MatchColor::eight_bit_rgb`] in both.
+/// and anything but the composite pixels of an 8-bit RGB document. Neutralize and Luminance alone go
+/// by [`MatchColor::eight_bit_rgb`] in both.
 pub fn match_color_unmeasured(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabStats>, o: &MatchColor) {
     match_color_with(px, target, source, o, false);
 }
@@ -358,6 +367,17 @@ fn match_color_with(px: &mut [[f32; 4]], target: &LabStats, source: Option<&LabS
     let lum = o.luminance / 100.0;
     let fade = if source.is_some() { (o.fade / 100.0).clamp(0.0, 1.0) } else { 0.0 };
     if fade == 1.0 {
+        return;
+    }
+    // Luminance alone, as measured on the reference application (#25758): the lift the source
+    // transfer adds to `l`, on the pixel's own colour.
+    if o.eight_bit_rgb && source.is_none() && o.intensity == 100.0 && !o.neutralize && o.luminance != 100.0 {
+        let lift = lum.max(0.01).ln();
+        for q in px.iter_mut().filter(|q| q[3] > 0.0) {
+            let mut v = to_opponent([q[0], q[1], q[2]]);
+            v[0] += lift;
+            q[..3].copy_from_slice(&from_opponent(v));
+        }
         return;
     }
     // Color Intensity as measured on the reference application (#25759): Luminance 100, Fade 0,
@@ -909,3 +929,7 @@ mod match_color_neutralize_tests;
 #[cfg(test)]
 #[path = "tone_match_color_intensity_tests.rs"]
 mod match_color_intensity_tests;
+
+#[cfg(test)]
+#[path = "tone_match_color_luminance_tests.rs"]
+mod match_color_luminance_tests;

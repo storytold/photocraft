@@ -1108,6 +1108,8 @@ mod menu_new_adjustment_layer_tests;
 #[cfg(test)]
 mod motion_blur_angle_fold_tests;
 #[cfg(test)]
+mod oil_paint_lighting_rows_tests;
+#[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
 mod paint_bucket_pattern_picker_tests;
@@ -1909,6 +1911,8 @@ mod artboards_include_name_dialog_tests;
 
 #[cfg(test)]
 mod doc_tab_menu_tests;
+#[cfg(test)]
+mod guides_menu_no_document_tests;
 #[cfg(test)]
 mod image_adjustments_menu_separator_tests;
 #[cfg(test)]
