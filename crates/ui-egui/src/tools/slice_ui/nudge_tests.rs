@@ -144,7 +144,10 @@ fn with_two_views_of_the_document_the_arrow_goes_by_the_front_view() {
         let [before] = rects(&app)[..] else { panic!("one slice") };
         testing::key(&mut app, Key::ArrowRight, Modifiers::NONE);
         let [after] = rects(&app)[..] else { panic!("one slice") };
-        assert!(after.x0 > before.x0, "view {front} in front: ArrowRight moves the slice right, {before:?} to {after:?}");
-        assert_eq!((after.y0, after.y1), (before.y0, before.y1), "view {front} in front: and not along the rotated view's axis");
+        assert_eq!(
+            after,
+            Rect::new(before.x0 + 1, before.y0, before.x1 + 1, before.y1),
+            "view {front} in front: ArrowRight moves the slice exactly 1 px right and not along the rotated view's axis"
+        );
     }
 }
