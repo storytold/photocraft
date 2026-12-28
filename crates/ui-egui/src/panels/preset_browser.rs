@@ -1432,7 +1432,12 @@ pub fn finish_custom_shape(
     stroke: Value,
     add_to: Option<(photocraft_doc::LayerId, &'static str)>,
 ) {
-    let key = app.ui.presets_ui.shape().to_string();
+    // The shape the tool draws by the key the commands take: its bare name while no other shape has it, so a recorded
+    // action finds it by name when it is played back on other shapes (#30929).
+    let key = {
+        let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+        picker_shape_key(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), app.ui.presets_ui.shape())
+    };
     let name = shape_name(&key);
     let mut params = json!({"rect": rect, "keepAspect": keep, "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": "Custom Shape Tool"});
     if let Some((target, op)) = add_to {
@@ -2474,11 +2479,14 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             if panel.id != TOOL_PRESETS.id {
                 app.ui.presets_ui.selected.insert(panel.id.into(), key.clone());
             }
-            // The Custom Shape tool draws the shape the panel last used.
+            // The Custom Shape tool draws the shape the panel last used. The panel's selection takes the same key, so a
+            // library shape that later gets a defined shape's name neither takes its row nor its Delete (#30929).
             if panel.id == SHAPES.id {
                 let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
                 let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
-                app.ui.presets_ui.custom_shape = chosen_tool_key(&groups, has_custom, key);
+                let chosen = chosen_tool_key(&groups, has_custom, key);
+                app.ui.presets_ui.selected.insert(panel.id.into(), chosen.clone());
+                app.ui.presets_ui.custom_shape = chosen;
             }
         }
         match act {
@@ -2621,9 +2629,10 @@ pub(crate) fn shapes_before_manager_edit(app: &PhotocraftApp, deleted: Option<us
 }
 
 /// After a Shapes panel rename or delete, the selection and the Custom Shape tool's shape, at `chosen` before it
-/// ([`shapes_before_edit`]), get their shapes' keys now: a name that became shared is keyed by group and position, one
-/// no longer shared by the name alone, and a shape a delete or a move put in another place by its new position, so each
-/// stays on its shape and the panel still shows it (#14291). A selection whose group was deleted is cleared, and a tool
+/// ([`shapes_before_edit`]), get their shapes' keys now ([`tool_shape_key`]): a defined custom shape by group and position also
+/// while its name is unique, any other shape by its [`shape_keys`] key (a name that became shared with group and position,
+/// one no longer shared by the name alone), and a shape a delete or a move put in another place by its new position, so
+/// each stays on its shape and the panel still shows it (#14291, #30929). A selection whose group was deleted is cleared, and a tool
 /// whose shape (or its group) was deleted goes back to its default shape.
 pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) {
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
@@ -2662,7 +2671,6 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
         Some(custom) if gi == custom => (groups.len().saturating_sub(1), ii),
         _ => (gi, ii),
     };
-    let key = |(gi, ii): (usize, usize)| keys.get(gi)?.get(ii).cloned();
     let tool_key = |(gi, ii): (usize, usize)| tool_shape_key(&groups, has_custom, &keys, gi, ii);
     let ui = &mut app.ui.presets_ui;
     let moved = |at| after_delete(after_move(after_new(at)));
@@ -2671,7 +2679,7 @@ pub(crate) fn keep_chosen_shapes(app: &mut PhotocraftApp, chosen: ChosenShapes) 
             ui.selected.remove(SHAPES.id);
         }
         Some(Some(at)) => {
-            if let Some(new) = key(at) {
+            if let Some(new) = tool_key(at) {
                 ui.selected.insert(SHAPES.id.into(), new);
             }
         }

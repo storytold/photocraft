@@ -217,6 +217,42 @@ fn a_chosen_defined_shape_is_kept_when_a_library_shape_gets_its_name() {
     assert_eq!(draw(h.state_mut()).0, 3);
 }
 
+/// A drag with a defined custom shape the tool stores by group and position journals `shape.presets.place` by the bare
+/// name while no other shape has it, so a recorded action does not depend on the shape's place in the list.
+#[test]
+fn a_drag_with_a_uniquely_named_defined_shape_journals_its_name_alone() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "Tent"})).unwrap();
+    let ctx = egui::Context::default();
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::select(PresetKey::Item("Tent".into()), craft::keymap::Mods::NONE)]);
+    assert!(app.ui.presets_ui.custom_shape != "Tent", "the tool stores a defined shape by group and position");
+    draw(app);
+    let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "shape.presets.place").cloned().expect("the drag is journaled");
+    assert_eq!(params["preset"], "Tent");
+    assert!(params.get("position").is_none() && params.get("group").is_none(), "the name alone names the shape: {params}");
+}
+
+/// The Shapes panel's selection of a defined custom shape stays on it when a library shape gets its name.
+#[test]
+fn the_shapes_panel_selection_of_a_defined_shape_stays_on_it_when_a_library_shape_gets_its_name() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "Tent"})).unwrap();
+    let ctx = egui::Context::default();
+    apply(&mut app, &ctx, SHAPES, &[], &[], vec![PresetEvent::select(PresetKey::Item("Tent".into()), craft::keymap::Mods::NONE)]);
+    let square = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)])]);
+    app.run("shape.presets.new", json!({"name": "Tent", "path": photocraft_engine::vector_cmds::path_json(&square)})).unwrap();
+    let groups = all_groups(&app.session);
+    let has_custom = has_custom_shapes(&app.session);
+    let stored = app.ui.presets_ui.selected.get(SHAPES.id).cloned().unwrap();
+    let (gi, ii) = super::shape_at(&groups, has_custom, &stored).unwrap();
+    assert_eq!(gi, groups.len() - 1, "the selection is the defined Tent, not the library one");
+    assert_eq!(knots(&groups[gi].items[ii].path), 3);
+}
+
 /// The Shapes panel's selected row after an append: the stored `Diamond` is a name two rows share now, so the panel
 /// frames the first Diamond's row by that row's own key.
 #[test]
