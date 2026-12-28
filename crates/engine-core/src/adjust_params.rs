@@ -180,9 +180,10 @@ pub fn default_for(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     from_params(kind, &json!({}), None, mode)
 }
 
-/// The persistent pixel swatches used by destructive Gradient Map, even while a mask has its own colors.
+/// The persistent pixel swatches used by destructive Gradient Map, even while a mask, an alpha
+/// channel, a spot channel or an ink has its own colors.
 pub fn gradient_map_swatches(tools: &ToolState) -> [[f32; 3]; 2] {
-    let pair = if tools.mask_targeted { tools.other_colors } else { tools.outer_pair().0 };
+    let pair = if tools.mask_swatches_active() { tools.other_colors } else { tools.outer_pair().0 };
     pair.map(|[r, g, b, _]| [r, g, b])
 }
 
