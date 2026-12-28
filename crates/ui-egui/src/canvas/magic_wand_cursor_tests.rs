@@ -70,6 +70,27 @@ fn precise_other_cursors_and_caps_lock_give_the_crosshair() {
     assert_eq!(cursor_with(&mut h, Modifiers::NONE), crosshair, "Caps Lock: the crosshair");
 }
 
+/// #27202: a Bitmap document refuses the wand's click, so a plain press on a floating piece drags the outline: the
+/// cursor over the piece is the marquee's move cursor, not the wand icon.
+#[test]
+fn over_a_floating_piece_in_a_bitmap_document_the_wand_shows_the_move_cursor() {
+    let mut h = harness(Tool::MagicWand);
+    for (command, params) in [
+        ("image.mode.grayscale", json!({})),
+        ("image.mode.bitmap", json!({"method": "threshold"})),
+        ("select.rect", json!({"x": 50, "y": 100, "width": 100, "height": 100})),
+        ("select.float", json!({"dx": 4, "dy": 4})),
+    ] {
+        h.state_mut().run(command, params).unwrap();
+    }
+    h.state_mut().ui.panels.context_task_bar = false;
+    let wand = cursor_at(&mut h, AT, Modifiers::NONE);
+    h.state_mut().ui.tool = Tool::RectMarquee;
+    let marquee = cursor_at(&mut h, AT, Modifiers::NONE);
+    assert_eq!(wand, marquee, "the same move cursor as the marquee over its selection");
+    assert!(!matches!(wand, Some(Cursor::Painted(PaintedCursor::Tool { .. }))), "not the wand icon, got {wand:?}");
+}
+
 #[test]
 fn inside_the_selection_the_wand_keeps_the_marquees_move_cursor() {
     let mut h = harness(Tool::MagicWand);

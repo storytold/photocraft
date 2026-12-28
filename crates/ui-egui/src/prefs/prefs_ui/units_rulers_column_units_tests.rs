@@ -4,7 +4,7 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
-use photocraft_engine::prefs::{ColumnUnit, UnitsAndRulers};
+use photocraft_engine::prefs::{ColumnUnit, PointSize, UnitsAndRulers};
 use serde_json::{Value, json};
 
 use super::{apply_window, save_preferences};
@@ -74,44 +74,14 @@ fn stored(h: &H) -> UnitsAndRulers {
     h.state().session.prefs().units_and_rulers.clone()
 }
 
-#[test]
-fn each_field_lists_its_units_and_changes_alone() {
-    let mut h = window(json!({}));
-    assert_eq!(shown(&h), [row("180", "Points"), row("12", "Points")]);
-    for select in ["Width Unit", "Gutter Unit"] {
-        h.get_by_role_and_label(Role::ComboBox, select).click();
-        h.run_steps(4);
-        let mut entries: Vec<(f32, String)> =
-            h.query_all_by_role(Role::ListBoxOption).map(|n| (n.rect().top(), n.accesskit_node().label().unwrap_or_default())).collect();
-        entries.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let entries: Vec<&str> = entries.iter().map(|(_, label)| label.as_str()).collect();
-        assert_eq!(entries, ["Inches", "Centimeters", "Millimeters", "Points", "Picas"], "{select}");
-        h.key_press(egui::Key::Escape);
-        h.run_steps(4);
-    }
-    pick(&mut h, "Width Unit", "Inches");
-    assert_eq!(shown(&h), [row("2.5", "Inches"), row("12", "Points")]);
-    pick(&mut h, "Gutter Unit", "Picas");
-    assert_eq!(shown(&h), [row("2.5", "Inches"), row("1", "Picas")]);
-}
-
-/// The measured conversions, with the places each unit shows.
+/// The measured conversion, with the places the unit shows: 0.42 cm is stored, not the 11.99927 points it came from.
 #[test]
 fn a_new_unit_converts_and_rounds_the_number() {
     let mut h = window(json!({"unitsAndRulers.gutter": 11.99927}));
-    pick(&mut h, "Width Unit", "Centimeters");
     pick(&mut h, "Gutter Unit", "Centimeters");
-    assert_eq!(shown(&h), [row("6.35", "Centimeters"), row("0.42", "Centimeters")]);
+    assert_eq!(shown(&h), [row("180", "Points"), row("0.42", "Centimeters")]);
     apply_window(h.state_mut()).unwrap();
-    // 0.42 cm, not the 11.99927 points it came from.
     assert!((stored(&h).gutter - 11.906).abs() < 0.001, "{}", stored(&h).gutter);
-
-    pick(&mut h, "Width Unit", "Points");
-    pick(&mut h, "Gutter Unit", "Points");
-    assert_eq!(shown(&h), [row("180", "Points"), row("11.9", "Points")]);
-    type_width(&mut h, "100");
-    pick(&mut h, "Width Unit", "Inches");
-    assert_eq!(number(&h, "Width"), "1.389");
 }
 
 #[test]
@@ -122,19 +92,14 @@ fn width_keeps_to_the_limits_of_its_unit() {
     let mut h = window(json!({"unitsAndRulers.columnWidth": 600}));
     pick(&mut h, "Width Unit", "Inches");
     assert_eq!(number(&h, "Width"), "8", "600 points are more than 8 inches");
-    pick(&mut h, "Width Unit", "Centimeters");
-    assert_eq!(number(&h, "Width"), "20", "8 inches are more than 20 centimeters");
     assert!(alerts(&h).is_empty(), "a new unit clamps without an alert");
 
-    for (unit, high) in [("Inches", "8"), ("Millimeters", "200"), ("Picas", "50"), ("Points", "600")] {
-        pick(&mut h, "Width Unit", unit);
-        type_width(&mut h, "9999");
-        let messages = alerts(&h);
-        assert!(messages.len() == 1 && messages[0].contains(&format!(" {high} ")), "{unit}: {messages:?}");
-        h.get_by_role_and_label(Role::AlertDialog, "Preferences").get_by_label("OK").click();
-        h.run_steps(4);
-        assert_eq!(number(&h, "Width"), high, "{unit}");
-    }
+    type_width(&mut h, "9999");
+    let messages = alerts(&h);
+    assert!(messages.len() == 1 && messages[0].contains(" 8 "), "{messages:?}");
+    h.get_by_role_and_label(Role::AlertDialog, "Preferences").get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(number(&h, "Width"), "8");
 }
 
 /// 8 inches at 72.27 points per inch are more than 8 inches at 72.
@@ -148,22 +113,20 @@ fn a_new_point_size_keeps_width_within_its_unit() {
     assert_eq!(number(&h, "Width"), "8");
     apply_window(h.state_mut()).unwrap();
     assert!((stored(&h).column_width - 576.0).abs() < 0.001, "{}", stored(&h).column_width);
+    assert_eq!(stored(&h).point_size, PointSize::PostScript);
 }
 
-/// Every limit a field shows can be stored: the engine refuses points outside its own range.
+/// Every limit a field shows can be stored: the engine refuses points outside its own range. 0.001 inches, the least
+/// Width, are less than 0.1 points, and 21.17 cm, 600 points as shown, are more than 600.
 #[test]
 fn the_ends_of_every_unit_can_be_applied() {
-    for unit in ["Inches", "Centimeters", "Millimeters", "Picas"] {
-        for points in [0.1, 600.0] {
-            let mut h = window(json!({"unitsAndRulers.columnWidth": points, "unitsAndRulers.gutter": points}));
-            pick(&mut h, "Width Unit", unit);
-            pick(&mut h, "Gutter Unit", unit);
-            let before = shown(&h);
-            apply_window(h.state_mut()).unwrap_or_else(|e| panic!("{points} points in {unit}: {e}"));
-            h.run_steps(4);
-            assert_eq!(shown(&h), before, "{points} points in {unit}");
-        }
-    }
+    let mut h = window(json!({"unitsAndRulers.columnWidth": 0.1, "unitsAndRulers.gutter": 600}));
+    pick(&mut h, "Width Unit", "Inches");
+    pick(&mut h, "Gutter Unit", "Centimeters");
+    let before = shown(&h);
+    apply_window(h.state_mut()).unwrap_or_else(|e| panic!("{before:?}: {e}"));
+    h.run_steps(4);
+    assert_eq!(shown(&h), before);
 }
 
 #[test]

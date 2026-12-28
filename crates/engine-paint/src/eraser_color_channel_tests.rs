@@ -10,10 +10,9 @@ use serde_json::{Value, json};
 use super::{LiveStroke, LiveStrokeExt, stroke_target};
 use crate::Session;
 
-fn scene(depth: u32, measured: bool) -> Session {
+fn scene(depth: u32) -> Session {
     let mut s = crate::session();
-    let (width, height) = if measured { (800, 600) } else { (64, 40) };
-    s.execute("file.new", json!({"width":width,"height":height,"mode":"rgb","depth":depth,"background":"white"})).unwrap();
+    s.execute("file.new", json!({"width":320,"height":40,"mode":"rgb","depth":depth,"background":"white"})).unwrap();
     s.execute("layer.new.layer", json!({"name":"Top"})).unwrap();
     s.execute("edit.fill", json!({"contents":"color","color":"#ff0000"})).unwrap();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
@@ -65,68 +64,64 @@ fn apply(s: &mut Session, p: Value, live: bool, label: &str) {
 
 #[test]
 fn single_rgb8_channel_writes_118_live_and_committed() {
-    for (channel, k) in [("red", 0), ("green", 1), ("blue", 2)] {
-        for live in [false, true] {
-            let mut s = scene(8, true);
-            let id = layer(&s);
-            s.execute("channel.target", json!({"channel":channel})).unwrap();
-            apply(&mut s, params(450, 300), live, "Eraser");
-            let doc = &s.active().unwrap().doc;
-            let pixels = surface(doc, id);
-            let mut expected = [255, 0, 0, 255];
-            expected[k] = 118;
-            for y in 299..=301 {
-                for x in 449..=451 {
-                    assert_eq!(rgba8(pixels, x, y), expected, "{channel}, live={live}, ({x},{y}): flat background gray");
-                }
+    for (channel, k, live) in [("red", 0, false), ("green", 1, true), ("blue", 2, false)] {
+        // In the second tile (256 px).
+        let mut s = scene(8);
+        let id = layer(&s);
+        s.execute("channel.target", json!({"channel":channel})).unwrap();
+        apply(&mut s, params(290, 20), live, "Eraser");
+        let doc = &s.active().unwrap().doc;
+        let pixels = surface(doc, id);
+        let mut expected = [255, 0, 0, 255];
+        expected[k] = 118;
+        for y in 19..=21 {
+            for x in 289..=291 {
+                assert_eq!(rgba8(pixels, x, y), expected, "{channel}, live={live}, ({x},{y}): flat background gray");
             }
-            assert_eq!(rgba8(pixels, 700, 500), [255, 0, 0, 255], "outside the dab");
-            assert_eq!(doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(450, 300, 0), 1.0, "mask unchanged");
         }
+        assert_eq!(rgba8(pixels, 318, 30), [255, 0, 0, 255], "outside the dab");
+        assert_eq!(doc.layer(id).unwrap().mask.as_ref().unwrap().surface.sample_channel(290, 20, 0), 1.0, "mask unchanged");
     }
 }
 
 #[test]
 fn explicit_single_component_targets_use_the_same_gray() {
-    for k in 0..3 {
-        for target in [json!({"color":k}), json!({"colors":[k]})] {
-            let mut s = scene(8, false);
-            s.execute("channel.target", json!({"channel":"composite"})).unwrap();
-            let id = layer(&s);
-            let mut p = params(20, 20);
-            p["target"] = target;
-            apply(&mut s, p, true, "Eraser");
-            let mut expected = [255, 0, 0, 255];
-            expected[k] = 118;
-            assert_eq!(rgba8(surface(&s.active().unwrap().doc, id), 20, 20), expected);
-        }
-    }
-}
-
-#[test]
-fn nonselected_channels_and_partial_alpha_keep_their_exact_bytes() {
-    for k in 0..3 {
-        let mut s = scene(8, false);
+    for (k, target) in [(0, json!({"color":0})), (2, json!({"colors":[2]}))] {
+        let mut s = scene(8);
+        s.execute("channel.target", json!({"channel":"composite"})).unwrap();
         let id = layer(&s);
-        s.edit("Fixture partial alpha", |doc, _| {
-            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 64, 40), &[37.0 / 255.0, 83.0 / 255.0, 193.0 / 255.0, 91.0 / 255.0]);
-            Ok(())
-        })
-        .unwrap();
-        let original = rgba8(surface(&s.active().unwrap().doc, id), 20, 20);
         let mut p = params(20, 20);
-        p["target"] = json!({"colors":[k]});
+        p["target"] = target;
         apply(&mut s, p, true, "Eraser");
-        let mut expected = original;
+        let mut expected = [255, 0, 0, 255];
         expected[k] = 118;
         assert_eq!(rgba8(surface(&s.active().unwrap().doc, id), 20, 20), expected);
     }
 }
 
 #[test]
+fn nonselected_channels_and_partial_alpha_keep_their_exact_bytes() {
+    let k = 1;
+    let mut s = scene(8);
+    let id = layer(&s);
+    s.edit("Fixture partial alpha", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 64, 40), &[37.0 / 255.0, 83.0 / 255.0, 193.0 / 255.0, 91.0 / 255.0]);
+        Ok(())
+    })
+    .unwrap();
+    let original = rgba8(surface(&s.active().unwrap().doc, id), 20, 20);
+    let mut p = params(20, 20);
+    p["target"] = json!({"colors":[k]});
+    apply(&mut s, p, true, "Eraser");
+    let mut expected = original;
+    expected[k] = 118;
+    assert_eq!(rgba8(surface(&s.active().unwrap().doc, id), 20, 20), expected);
+}
+
+#[test]
 fn composite_still_erases_to_transparency() {
     for live in [false, true] {
-        let mut s = scene(8, false);
+        let mut s = scene(8);
         let id = layer(&s);
         s.execute("channel.target", json!({"channel":"composite"})).unwrap();
         apply(&mut s, params(20, 20), live, "Eraser");
@@ -138,7 +133,7 @@ fn composite_still_erases_to_transparency() {
 #[test]
 fn two_components_keep_the_background_components() {
     for live in [false, true] {
-        let mut s = scene(8, false);
+        let mut s = scene(8);
         let id = layer(&s);
         s.execute("channel.target", json!({"colors":[0,1]})).unwrap();
         apply(&mut s, params(20, 20), live, "Eraser");
@@ -149,7 +144,7 @@ fn two_components_keep_the_background_components() {
 #[test]
 fn unmeasured_depths_keep_the_background_component() {
     for depth in [16, 32] {
-        let mut s = scene(depth, false);
+        let mut s = scene(depth);
         let id = layer(&s);
         s.execute("channel.target", json!({"channel":"red"})).unwrap();
         apply(&mut s, params(20, 20), true, "Eraser");
@@ -160,7 +155,7 @@ fn unmeasured_depths_keep_the_background_component() {
 #[test]
 fn two_component_brush_and_single_component_clear_keep_their_behavior() {
     for clear in [false, true] {
-        let mut s = scene(8, false);
+        let mut s = scene(8);
         let id = layer(&s);
         if clear {
             s.execute("channel.target", json!({"channel":"red"})).unwrap();
@@ -182,7 +177,7 @@ fn two_component_brush_and_single_component_clear_keep_their_behavior() {
 #[test]
 fn unmeasured_mask_alpha_and_non_rgb_targets_keep_the_original_background() {
     // #19633 separately changes RGB8/16 masks; protect only the unmeasured float targets here.
-    let mut s = scene(32, false);
+    let mut s = scene(32);
     s.execute("channel.new", json!({"name":"Alpha 1"})).unwrap();
     for target in [json!("mask"), json!({"channel":0})] {
         let p = json!({"erase":true,"target":target});

@@ -1,4 +1,4 @@
-//! Type panels: the Style Options editor of the Character Styles and Paragraph Styles panels, the colour picker
+//! Type panels: the Style Options of the Character Styles panel (a dialog) and the Paragraph Styles panel, the colour picker
 //! of a style's text colour, and the shared view state ([`TypePanelsUi`]).
 //!
 //! Everything acts through engine commands (`type.characterStyle.*`, `type.paragraphStyle.*`,
@@ -14,10 +14,13 @@ use crate::PhotocraftApp;
 pub(crate) mod character_styles_load;
 pub(crate) mod color_picker;
 pub(crate) mod glyphs;
+pub(crate) mod options_dialog;
 pub(crate) mod spelling;
 pub(crate) mod style_options;
 pub(crate) mod styles;
 
+#[cfg(test)]
+mod glyphs_first_open_tests;
 #[cfg(test)]
 pub(crate) use spelling::close_spelling;
 pub use spelling::{SPELLING, SpellDialog, open_spelling};
@@ -26,13 +29,22 @@ pub use spelling::{SPELLING, SpellDialog, open_spelling};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TypePanelsUi {
-    /// Style Options editor open for (paragraph?, id).
+    /// Style Options editor open for (paragraph?, id) under the Paragraph Styles list; a character style's options
+    /// are the dialog of `options_dialog`.
     pub options: Option<(bool, u32)>,
-    /// The selected row of the Character Styles list (0) and of the Paragraph Styles list (1).
+    /// The selected rows of the Character Styles list (0) and of the Paragraph Styles list (1).
     #[serde(skip)]
     pub style_selection: [Selection<u64>; 2],
-    /// The Glyphs panel's own family and style; `None` follows the type selection.
-    pub glyph_face: Option<(String, String)>,
+    /// The tracked source of the document each selection of `style_selection` was made in. A file closed and opened again keeps
+    /// its document id, not its source.
+    #[serde(skip)]
+    pub(crate) style_selection_document: [Option<u64>; 2],
+    /// The frame of the root window that the Character Styles document changed in: a name field left open closes in it, for style ids repeat across documents.
+    #[serde(skip)]
+    pub(crate) character_styles_switched: u64,
+    /// The family and style chosen in the Glyphs panel during a text edit, with that edit's session.
+    #[serde(skip)]
+    pub(crate) glyph_edit_face: Option<(String, (String, String))>,
     /// The Glyphs panel's category, zoom and recent glyphs. Saved with the UI state because PhotoCraft's runtime
     /// has no craft-host `Host` to hold a setting.
     pub glyph_settings: craft::font_manager::glyphs::GlyphsPanelSettings,
@@ -49,8 +61,9 @@ pub struct TypePanelsUi {
 }
 
 /// Edit › Check Spelling… (opens the dialog when run without an `action`), and Character/Paragraph Styles with an
-/// `options` param (opens the panel on that style's Style Options). Every other panel id is a panel id of
-/// `panel_docking::command`.
+/// `options` param (opens the panel and that style's Style Options). Every other panel id is a panel id of
+/// `panel_docking::command`, and so is a style panel's with `show` (or `on`) false or not a boolean: it hides the panel
+/// or is refused, and `options` is not read.
 pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id == "edit.checkSpelling" && params.get("action").is_none() && params.get("ui").is_none_or(|u| u.as_bool() != Some(false)) {
         // A document without any type layer opens no dialog and shows nothing, as in the reference (#14172).
@@ -73,10 +86,38 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         "type.panels.paragraphStyles" | "window.panel.paragraphStyles" => true,
         _ => return None,
     };
-    let style = params.get("options").and_then(Value::as_u64)?;
-    app.ui.type_panels.options = Some((paragraph, style as u32));
-    let panel = if paragraph { "paragraphStyles" } else { "characterStyles" };
-    Some(crate::panel_docking::show_panel(app, panel, Some(true)).map(|visible| json!({ "visible": visible })))
+    let style = params.get("options").filter(|value| !value.is_null())?;
+    if !matches!(crate::panel_docking::show_param(params), Ok(None | Some(true))) {
+        return None;
+    }
+    let Some(style) = style.as_u64() else { return Some(Err("options must be the id of a style".into())) };
+    if !paragraph {
+        let was_open = options_dialog::current(app).is_some();
+        let opened = u32::try_from(style).map_err(|_| "no such character style".to_string()).and_then(|style| options_dialog::open(app, style));
+        return Some(opened.and_then(|dialog| {
+            match crate::panel_docking::show_panel(app, "characterStyles", Some(true)) {
+                Ok(visible) => Ok(json!({ "visible": visible, "dialog": dialog.value().to_string() })),
+                Err(error) => {
+                    // The reply names no dialog, so a dialog this call opened does not stay open behind the error.
+                    if !was_open {
+                        options_dialog::abandon(app);
+                    }
+                    Err(error)
+                }
+            }
+        }));
+    }
+    let known = |id: &u32| app.session.active().is_some_and(|st| st.doc.text_styles.para_style(*id).is_some());
+    let Some(style) = u32::try_from(style).ok().filter(known) else {
+        return Some(Err("no such paragraph style".into()));
+    };
+    let before = app.ui.type_panels.options.replace((paragraph, style));
+    let shown = crate::panel_docking::show_panel(app, "paragraphStyles", Some(true));
+    if shown.is_err() {
+        // A refused reveal leaves the editor as it was.
+        app.ui.type_panels.options = before;
+    }
+    Some(shown.map(|visible| json!({ "visible": visible })))
 }
 
 fn run(app: &mut PhotocraftApp, id: &str, p: Value) -> Option<Value> {
