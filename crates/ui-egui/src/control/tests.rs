@@ -2421,3 +2421,21 @@ fn shift_right_menu_choose_rejects_bad_choices_and_sets_the_tool() {
     shift_right(&mut app, &ctx, "magicEraser");
     assert!(inspect(&app, &ctx)["brushModeMenu"].is_null());
 }
+
+/// The Open SVG dialog's file and measured size are fixed when it opens: `ui.dialog.set` can change
+/// its Width and Height, but not the file a person's OK would then open.
+#[test]
+fn automation_cannot_retarget_an_open_svg_dialog() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let fields = json!({"__svgOpen": true, "__command": "file.open", "__label": "Open SVG", "path": "/a/icon.svg", "__natural": [20.0, 10.0], "width": 20.0, "height": 10.0});
+    let id = app.ui.open_dialog(DialogKind::Command, fields.as_object().cloned().unwrap());
+    for (field, value) in [("path", json!("/b/other.svg")), ("__natural", json!([1.0, 1.0]))] {
+        let r = call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": field, "value": value}));
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("fixed when it opens")), "{field}: {r}");
+    }
+    let r = call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "width", "value": 40.0}));
+    assert!(r.get("error").is_none(), "{r}");
+    let d = app.ui.dialogs.iter().find(|d| d.id == id).unwrap();
+    assert_eq!((d.fields["path"].as_str(), d.fields["width"].as_f64()), (Some("/a/icon.svg"), Some(40.0)));
+}

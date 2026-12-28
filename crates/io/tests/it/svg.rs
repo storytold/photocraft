@@ -735,3 +735,24 @@ fn a_drawing_under_one_pixel_is_measured_at_one_pixel() {
     let big = format!("<svg {NS} width=\"20\" height=\"10\"/>");
     assert_eq!(svg::drawing_size(big.as_bytes()).unwrap(), (20.0, 10.0));
 }
+
+/// #8910 review: a non-square drawing past the element limit, asked for too large, is fitted with
+/// both sides scaled alike, and the one pixel layer holds the drawing (left half red, right blue).
+#[test]
+fn a_non_square_one_layer_drawing_is_fitted_with_its_proportions_and_content() {
+    let many = format!(
+        "<svg {NS} width=\"200\" height=\"50\"><rect width=\"100\" height=\"50\" fill=\"red\"/><rect x=\"100\" width=\"100\" height=\"50\" fill=\"blue\"/>{}</svg>",
+        "<rect x=\"199\" y=\"49\" width=\"1\" height=\"1\" fill=\"#00ff00\"/>".repeat(2_000)
+    );
+    let r = svg::import_svg_scaled("wide", many.as_bytes(), 64, 50.0).unwrap();
+    let size = r.document.size;
+    assert!(u64::from(size.width) * u64::from(size.height) <= 24_000_000, "{size:?}");
+    assert!(size.width < 10_000 && size.width > 9_000, "fitted down from 10000, not far: {size:?}");
+    assert!(size.width.abs_diff(4 * size.height) <= 4, "still 4:1: {size:?}");
+    assert_eq!(r.document.layers.len(), 1, "{:?}", r.warnings);
+    assert!(matches!(r.document.layers[0].content, LayerContent::Raster(_)));
+    assert!(r.warnings.iter().any(|w| w.contains("renders at most 24 MP")), "{:?}", r.warnings);
+    let (w, h) = (size.width as i32, size.height as i32);
+    assert!(close(px(&r.document, w / 4, h / 2), [1.0, 0.0, 0.0, 1.0]), "{:?}", px(&r.document, w / 4, h / 2));
+    assert!(close(px(&r.document, 3 * w / 4, h / 2), [0.0, 0.0, 1.0, 1.0]), "{:?}", px(&r.document, 3 * w / 4, h / 2));
+}

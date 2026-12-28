@@ -1747,7 +1747,7 @@ fn an_svg_asks_for_its_size_when_picked_but_not_from_a_script() {
     assert_eq!(size(&app), Some((20, 10)));
     menus::invoke(&mut app, &ctx, "file.open", json!({"path": paths[2], "svgScale": 2.5})).unwrap();
     assert_eq!(size(&app), Some((50, 25)));
-    for bad in [json!(-1), json!("x"), json!(null)] {
+    for bad in [json!(-1), json!("x"), json!(null), json!(0), json!(1e-50), json!(1e300)] {
         assert!(menus::invoke(&mut app, &ctx, "file.open", json!({"path": paths[3], "svgScale": bad})).is_err(), "{bad}");
     }
     // Dropped on the tabs with background jobs: the size is read on a worker, then the dialog

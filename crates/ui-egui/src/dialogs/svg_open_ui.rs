@@ -125,25 +125,28 @@ fn natural(f: &Map<String, Value>) -> Option<(f32, f32)> {
 }
 
 /// The other side of the drawing for one side of `side` px: kept in proportion, a whole pixel and
-/// at least 1 px. The one rule the dialog fills the other field in by and [`scale`] checks by.
+/// at least 1 px: how the dialog fills the other field in.
 fn derived(side: f32, n_other: f32, n_this: f32) -> f32 {
     (side * n_other / n_this).round().max(1.0)
 }
 
-/// The scale the dialog's Width and Height ask for. They must be sizes of at least 1 px, one of
-/// them the other derived as the dialog does ([`derived`], within half a pixel). The scale is that
-/// of the side the derivation started from, so the drawing opens at the sizes shown.
+/// The scale the dialog's Width and Height ask for. They must be sizes of at least 1 px that some
+/// scale opens the drawing at (each side rounded to a whole pixel, as the import does), so the
+/// dialog's own defaults and the other side it fills in are always accepted. The scale is the one
+/// of Width or Height when it gives both sizes, else one in the middle of the scales that do.
 fn scale(f: &Map<String, Value>) -> Result<f32, String> {
     let (nw, nh) = natural(f).ok_or("the drawing's size is unknown")?;
-    let side = |k: &str| f.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 1.0).map(|v| v as f32);
+    let side = |k: &str| f.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 1.0).map(|v| v.round() as f32);
     let (w, h) = side("width").zip(side("height")).ok_or_else(|| tl!("Width and Height must be at least 1 px").to_string())?;
-    if (h - derived(w, nh, nw)).abs() <= 0.5 {
-        Ok(w / nw)
-    } else if (w - derived(h, nw, nh)).abs() <= 0.5 {
-        Ok(h / nh)
-    } else {
-        Err(tl!("Width and Height must keep the drawing's proportions").to_string())
-    }
+    // The canvas side the import makes of a drawing side `n` at scale `k`.
+    let opens = |k: f32| k.is_finite() && k > 0.0 && (nw * k).round().max(1.0) == w && (nh * k).round().max(1.0) == h;
+    // The scales whose rounding gives each side; a side of 1 px is also the floor of smaller ones.
+    let range = |s: f32, n: f32| (if s <= 1.0 { 0.0 } else { (s - 0.5) / n }, (s + 0.5) / n);
+    let ((lw, hw), (lh, hh)) = (range(w, nw), range(h, nh));
+    [w / nw, h / nh, (lw.max(lh) + hw.min(hh)) / 2.0]
+        .into_iter()
+        .find(|&k| opens(k))
+        .ok_or_else(|| tl!("Width and Height must keep the drawing's proportions").to_string())
 }
 
 pub fn body(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
@@ -230,6 +233,14 @@ mod tests {
         by_height.insert("height".into(), json!(10.0));
         let k = scale(&by_height).unwrap();
         assert_eq!(((3.0 * k).round(), (7.0 * k).round()), (4.0, 10.0));
+        // The defaults of a drawing with fractional sides open it as it is: 640.49 × 640.51 shows
+        // 640 × 641, which scale 1 gives and neither side's own scale does.
+        let mut frac = Map::new();
+        frac.insert(NATURAL.into(), json!([640.49, 640.51]));
+        frac.insert("width".into(), json!(640.0));
+        frac.insert("height".into(), json!(641.0));
+        let k = scale(&frac).unwrap();
+        assert_eq!(((640.49 * k).round(), (640.51 * k).round()), (640.0, 641.0));
         assert!(scale(&Map::new()).is_err());
         assert_eq!(asks("/a/Icon.SVG"), cfg!(not(target_arch = "wasm32")));
         assert!(!asks("/a/icon.png"));
