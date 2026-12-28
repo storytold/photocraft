@@ -761,6 +761,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::type_panels_ui::character_styles_load::answer,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
+    crate::panels::variables_ui::answer_use_existing,
     contact_sheet_ui::answer,
     content_credentials_prompt::answer,
     crate::jobs_ui::answer,

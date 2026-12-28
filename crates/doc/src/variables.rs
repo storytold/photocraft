@@ -1,7 +1,8 @@
 //! Data-driven graphics: Image › Variables and Data Sets.
 //!
-//! A *variable* binds a named data slot to one layer, driving its visibility, its text, or its
-//! pixel content. A *data set* is a named row of values, one per variable. Applying a data set
+//! A *variable* binds a named data slot to a layer, driving its visibility, its text, or its
+//! pixel content. One variable can drive several layers: it has one [`VariableDef`] per layer, all
+//! with its name and its type (#26719). A *data set* is a named row of values, one per variable. Applying a data set
 //! mutates the document so a single template renders many variations — ideal for batch generation
 //! (`file.export.dataSetsAsFiles`) and agents driving the CLI/MCP.
 //!
@@ -26,10 +27,12 @@ pub struct Variables {
     pub active: Option<usize>,
 }
 
-/// One named variable bound to a layer.
+/// One named variable bound to a layer. A variable shared by several layers has one of these per layer, with the
+/// same name and the same type; the saved file holds them the same way, so a one-layer variable reads as before.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct VariableDef {
-    /// Unique variable name (matched by data-set values and CSV headers).
+    /// The variable's name (matched by data-set values and CSV headers). Only definitions of the same type on
+    /// other layers share it.
     pub name: String,
     /// The layer this variable drives.
     pub layer: LayerId,
@@ -124,9 +127,26 @@ impl Variables {
         self.defs.is_empty() && self.data_sets.is_empty()
     }
 
-    /// Find a definition by variable name.
+    /// Find a definition by variable name: the first one of a variable shared by several layers, which has the
+    /// variable's type. [`defs_named`](Self::defs_named) gives every layer's.
     pub fn def(&self, name: &str) -> Option<&VariableDef> {
         self.defs.iter().find(|d| d.name == name)
+    }
+
+    /// The definitions of the variable `name`, one per layer it drives, in the order they were defined.
+    pub fn defs_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a VariableDef> + 'a {
+        self.defs.iter().filter(move |d| d.name == name)
+    }
+
+    /// The variables' names in the order they were first defined, a shared variable once.
+    pub fn names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for d in &self.defs {
+            if !names.contains(&d.name.as_str()) {
+                names.push(&d.name);
+            }
+        }
+        names
     }
 
     /// Find a data set by name.
@@ -137,6 +157,14 @@ impl Variables {
     /// Index of a data set by name.
     pub fn data_set_index(&self, name: &str) -> Option<usize> {
         self.data_sets.iter().position(|s| s.name == name)
+    }
+}
+
+impl VarKind {
+    /// Whether `other` is the same variable type (visibility, text or pixels), whatever its options: the layers of one
+    /// variable all have its type.
+    pub fn same_type(&self, other: &VarKind) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 }
 
