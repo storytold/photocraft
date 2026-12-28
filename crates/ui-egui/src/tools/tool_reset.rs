@@ -205,7 +205,8 @@ fn reset_session_brush(app: &mut PhotocraftApp) {
 
 /// The fields of [`option_keys`] that Reset Tool leaves as they are, as the reference app does
 /// (Zoom Out, #12066; Patch Structure and Color, #12127; Content-Aware Move Mode, #12183).
-/// They stay in [`option_keys`], so a tool preset still stores them; Reset All Tools keeps
+/// They stay in [`option_keys`], so a tool preset still stores them (unless tool presets leave them out, as
+/// Content-Aware Scale's remembered options under Move); Reset All Tools keeps
 /// `zoom_in` (#18191) and still resets the rest (not measured for Reset All Tools).
 fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
     match tool {
