@@ -1217,9 +1217,10 @@ def ready(out, rev, now=None):
 def review(out, effort, model, settle=True):
     ch = Change(Src(out))
     rules = check(ch)
-    res, found, cost, only, dirs = [], [], {}, None, []
+    res, found, cost, only, dirs, partly = [], [], {}, None, [], []
     for k in range(1, PARTS + 1):
         text = SYSTEM + pack(ch, rules, only)
+        partly += [x for x in ch.partly if x not in partly]  # each pack lists only its own cuts: keep those of the earlier ones
         dirs.append(out if k == 1 else os.path.join(out, f"part{k}"))
         os.makedirs(dirs[-1], exist_ok=True)
         with open(os.path.join(dirs[-1], "pack.md"), "w", encoding="utf-8", newline="\n") as f:
@@ -1227,6 +1228,7 @@ def review(out, effort, model, settle=True):
         if not ch.unread or set(ch.unread) == only:
             break
         only = set(ch.unread)
+    ch.partly = partly
     print(f"{len(dirs)} pack{'s' * (len(dirs) > 1)} built", flush=True)
     with cf.ThreadPoolExecutor(2) as ex:
         parts = list(ex.map(lambda d: one_part(ch, d, effort, model, settle), dirs))
