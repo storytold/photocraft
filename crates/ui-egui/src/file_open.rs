@@ -111,6 +111,9 @@ pub enum CanvasDropTarget {
     /// Place on this artboard, the active one when the files were dropped, centred on it. As in the
     /// reference application, the board under the pointer and the drop point don't matter (#22469).
     Artboard(photocraft_doc::LayerId),
+    /// Centre on the selection, as File › Place Embedded does (#30958): one file dropped on its own on a document
+    /// with a selection and without artboards.
+    Selection,
 }
 
 impl CanvasDropTarget {
@@ -119,6 +122,7 @@ impl CanvasDropTarget {
             Self::Canvas => serde_json::json!({"frame": false}),
             Self::Frame(id) => serde_json::json!({"frame": id.0}),
             Self::Artboard(id) => serde_json::json!({"frame": false, "artboard": id.0}),
+            Self::Selection => serde_json::json!({"frame": false, "centerOnSelection": true}),
         }
     }
 }
@@ -655,7 +659,8 @@ impl PhotocraftApp {
         // The log tells a drop that never reached the app (the operating system, or an elevated
         // process, refused it) from one the app routed (#10492). File names stay out of it.
         log::info!("{} file(s) dropped on the window: {to:?}", files.len());
-        let target = self.canvas_drop_target(to);
+        let placed = files.iter().filter(|(name, _)| to.route(name) == DropRoute::Place).count();
+        let target = self.canvas_drop_target(to, placed);
         let mut slot = match to {
             DropTo::Slot(slot) => Some(slot),
             DropTo::Canvas { .. } | DropTo::Window => None,
@@ -736,18 +741,19 @@ impl PhotocraftApp {
             crate::transform_tool::end_if_left(self);
             to = self.drop_to(ctx, at);
         }
-        let target = self.canvas_drop_target(to);
-        // `Canvas` stays `None`: bytes tagged with it come from the Place dialog and are not split into pages.
-        let destination = (target != CanvasDropTarget::Canvas).then_some(target);
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
+        let target = self.canvas_drop_target(to, places.iter().filter(|p| **p).count());
+        // `Canvas` stays `None`: bytes tagged with it come from the Place dialog and are not split into pages.
+        let destination = (target != CanvasDropTarget::Canvas).then_some(target);
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
             crate::transform_tool::commit(self);
         }
         (places, destination)
     }
 
-    fn canvas_drop_target(&self, to: DropTo) -> CanvasDropTarget {
+    /// Where a drop of `files` files to place goes.
+    fn canvas_drop_target(&self, to: DropTo, files: usize) -> CanvasDropTarget {
         let DropTo::Canvas { at } = to else { return CanvasDropTarget::Canvas };
         if let Some(id) = at.and_then(|p| crate::frame_tool::frame_at(self, p)) {
             return CanvasDropTarget::Frame(id);
@@ -756,7 +762,12 @@ impl PhotocraftApp {
             let id = st.doc.artboard_of(st.active_layer?)?;
             st.doc.layer(id).filter(|board| board.visible).map(|_| id)
         });
-        board.map_or(CanvasDropTarget::Canvas, CanvasDropTarget::Artboard)
+        if let Some(id) = board {
+            return CanvasDropTarget::Artboard(id);
+        }
+        // Several files at once and documents with artboards weren't measured with a selection.
+        let on_selection = files == 1 && self.session.active().is_some_and(|st| st.doc.selection.is_some() && st.doc.artboards().is_empty());
+        if on_selection { CanvasDropTarget::Selection } else { CanvasDropTarget::Canvas }
     }
 
     /// Whether a drop at the pointer ([`cursor_pos`](Self::cursor_pos)) lands on the document tab strip, as of the last
@@ -865,22 +876,28 @@ impl PhotocraftApp {
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {
                 return;
             };
-            let (next, target) = match next {
+            let (next, mut target) = match next {
                 DropPlace::At { source, target } => (*source, Some(target)),
                 next => (next, None),
             };
-            let params = target.map_or_else(|| serde_json::json!({}), CanvasDropTarget::place_params);
             // Split PDF drops into pages, keeping every page on the same artboard.
             // A frame takes a single image. Bytes tagged Canvas came from the Place dialog.
             let canvas_drop = match &next {
                 DropPlace::File(_) => !matches!(target, Some(CanvasDropTarget::Frame(_))),
-                DropPlace::Bytes(..) => matches!(target, None | Some(CanvasDropTarget::Artboard(_))),
+                DropPlace::Bytes(..) => matches!(target, None | Some(CanvasDropTarget::Artboard(_) | CanvasDropTarget::Selection)),
                 _ => false,
             };
             let next = match canvas_drop.then(|| self.dropped_pdf_pages(&next)).flatten() {
-                Some(pages) => DropPlace::Pages { source: Box::new(next), pages },
+                Some(pages) => {
+                    // Several pages on a selection weren't measured: each is placed as without one.
+                    if pages.len() > 1 && target == Some(CanvasDropTarget::Selection) {
+                        target = Some(CanvasDropTarget::Canvas);
+                    }
+                    DropPlace::Pages { source: Box::new(next), pages }
+                }
                 None => next,
             };
+            let params = target.map_or_else(|| serde_json::json!({}), CanvasDropTarget::place_params);
             let (name, placed) = match next {
                 DropPlace::At { .. } => {
                     self.failed(tl!("Invalid nested file drop").into());
@@ -1245,6 +1262,9 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
 mod auto_update_tests;
 #[cfg(test)]
 mod dialog_order_tests;
+#[cfg(test)]
+#[path = "file_drop_selection_tests.rs"]
+mod file_drop_selection_tests;
 #[cfg(test)]
 #[path = "place_multiple_files_tests.rs"]
 mod place_multiple_files_tests;
