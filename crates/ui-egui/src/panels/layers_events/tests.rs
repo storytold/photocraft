@@ -776,6 +776,9 @@ fn activate_and_fx_events_open_the_right_editor() {
     let mut app = app_of(s);
     let ctx = app.ctx().clone();
     assert_eq!(active(&app), Some(LayerId(c)));
+    // Offset sits above Gaussian Blur: the notice about the filters above has its "Don't show again" ticked, so
+    // the dialog opens alone (#26617).
+    crate::dialogs::alerts::remember_skip(&mut app, crate::smart_filter_dialog::FILTERS_ABOVE_PREF);
 
     // Blending Options opens the blending dialog and picks the smart object.
     let blur_row = LayerRowKey::Filters(LayerId(a), Some(filter_row(&app, a, BLUR)));

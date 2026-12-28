@@ -1,5 +1,7 @@
 //! View › Compare with Original (#28252): the opened image ("before") left of a line across the canvas, the current
-//! image right of it. The line keeps its place on screen while the view moves under it.
+//! image right of it. The line keeps its place on screen while the view moves under it. The options bar's View
+//! dropdown (#28253) puts "before" above a level line instead, or shows it alone ([`CompareView`]); that choice and the
+//! one between Hand and Zoom are kept in the preferences for the next use ([`Remembered`]), the line's place is not.
 //!
 //! The mode only shows: it stands on the Hand and Zoom tools, holds every command that edits back ([`blocks`]) and
 //! adds no history state. It ends by the menu entry, the options bar's button, Enter, Esc, another tool, another
@@ -20,16 +22,18 @@ use craft::behavior::{CancelReason, CanvasView, CursorIcon, HitLevel, HitPriorit
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::canvas::{PixelRect, RasterDisplay, RasterSource};
 use craft::ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, PaintUi, PartsCx, Pointer as _, Props as _,
-    Role, Show as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, MeasureCx, Name, Numeric, PaintUi, PartsCx, Pointer as _,
+    Props as _, Role, Show as _,
 };
 use craft::ui::display::Divider;
+use craft::ui::pickers::Select;
 use craft::ui::primitives::{PaintShape, Revision, StrokeWidth};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, KeyUse};
 use craft::ui::runtime::keys::{Intent, with_canvas_window_intents};
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
+use egui::accesskit::Action;
 use egui::{Color32, ColorImage, Pos2, Rect, UiBuilder, Vec2};
 use photocraft_engine::display_color::CanvasDisplay;
 use serde::{Deserialize, Serialize};
@@ -51,6 +55,61 @@ const LINE_ID: &str = "pc-compare-line-widget";
 /// How far to each side of the line a press takes it, in points.
 const REACH: f32 = 8.0;
 
+/// How the mode shows the opened image, in the order of the View dropdown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CompareView {
+    /// The opened image left of an upright line.
+    #[default]
+    LeftRight,
+    /// The opened image above a level line.
+    TopBottom,
+    /// The opened image alone, without a line.
+    Single,
+}
+
+impl CompareView {
+    const ALL: [CompareView; 3] = [CompareView::LeftRight, CompareView::TopBottom, CompareView::Single];
+
+    fn label(self) -> &'static str {
+        match self {
+            CompareView::LeftRight => tl!("Split Left/Right"),
+            CompareView::TopBottom => tl!("Split Top/Bottom"),
+            CompareView::Single => tl!("Original Only"),
+        }
+    }
+
+    /// Whether the line lies level.
+    fn level(self) -> bool {
+        self == CompareView::TopBottom
+    }
+}
+
+/// What the mode keeps for its next use, as `Preferences::compare_view` holds it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Remembered {
+    view: CompareView,
+    /// The Zoom tool instead of the Hand.
+    zoom: bool,
+}
+
+impl Remembered {
+    /// The stored choice. A missing or unknown value reads as its default, each by itself.
+    fn of(app: &PhotocraftApp) -> Self {
+        let stored = &app.session.prefs().compare_view;
+        Remembered {
+            view: stored.get("view").and_then(|view| CompareView::deserialize(view).ok()).unwrap_or_default(),
+            zoom: stored.get("zoom").and_then(Value::as_bool).unwrap_or_default(),
+        }
+    }
+
+    fn store(self, app: &mut PhotocraftApp) {
+        if self != Remembered::of(app) {
+            app.session.prefs.remember(|prefs| prefs.compare_view = json!({"view": self.view, "zoom": self.zoom}));
+        }
+    }
+}
+
 /// The mode while it is on. It is never restored from settings.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,8 +118,10 @@ pub struct CompareSplit {
     document: DocInstance,
     /// The tool the mode gives back.
     tool_before: Tool,
-    /// Where the line is, as a share of the canvas's width from its left edge; `None` until a canvas has shown the
-    /// document, which puts it at the image's centre.
+    /// The view `position` belongs to. The view shown is the remembered one, which a preference write also changes.
+    view: CompareView,
+    /// Where the line is, as a share of the canvas's width from its left edge, or of its height from its top for a
+    /// level line; `None` until a canvas has shown the document, which puts it at the image's centre.
     position: Option<f64>,
 }
 
@@ -76,17 +137,31 @@ pub(crate) fn on(app: &PhotocraftApp) -> bool {
     shown(app).is_some()
 }
 
+/// The view the mode shows, while it is on.
+pub(crate) fn view(app: &PhotocraftApp) -> Option<CompareView> {
+    on(app).then(|| Remembered::of(app).view)
+}
+
 /// Where the opened document is in memory, 0 once the history released it: the canvas then draws again, which ends the
 /// mode with the reason.
 fn opened_address(state: &photocraft_engine::DocState) -> usize {
     state.opened_document().map_or(0, |opened| Arc::as_ptr(opened) as usize)
 }
 
-/// The part of the canvas's version the mode holds: whether it shows, where its line is, and the opened document, which
-/// a late font draws again without a change of the current one.
-pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(Option<u64>, usize)> {
+/// The part of the canvas's version the mode holds: whether it shows, how, where its line is, and the opened document,
+/// which a late font draws again without a change of the current one.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(CompareView, Option<u64>, usize)> {
     let opened = opened_address(app.session.active()?);
-    shown(app).map(|compare| (compare.position.map(f64::to_bits), opened))
+    shown(app).map(|compare| (Remembered::of(app).view, compare.position.map(f64::to_bits), opened))
+}
+
+/// Drops the place of a line of another view than the remembered one, so that the new view's line starts at the centre.
+fn follow_view(app: &mut PhotocraftApp) {
+    let view = Remembered::of(app).view;
+    if let Some(compare) = app.ui.compare_split.as_mut().filter(|compare| compare.view != view) {
+        compare.view = view;
+        compare.position = None;
+    }
 }
 
 /// The tool to remember while the mode has the Hand or Zoom tool: the one it gives back.
@@ -116,47 +191,89 @@ pub(crate) fn available(app: &PhotocraftApp) -> bool {
         && !super::tools::in_gesture(app)
 }
 
-/// The share of `view`'s width where the centre of an image of `size` lies, kept on the canvas.
-fn image_centre(view: &CanvasView, size: photocraft_doc::Size) -> f64 {
-    let centre = view.to_screen(Point::new(f64::from(size.width) / 2.0, f64::from(size.height) / 2.0));
-    share(view.rect, centre.x)
+/// Where the centre of an image of `size` lies on screen.
+fn image_centre(view: &CanvasView, size: photocraft_doc::Size) -> Pos2 {
+    view.to_screen(Point::new(f64::from(size.width) / 2.0, f64::from(size.height) / 2.0))
 }
 
-/// The screen coordinate `x` as a share of `rect`'s width, kept inside it.
-fn share(rect: Rect, x: f32) -> f64 {
-    let at = f64::from(x - rect.left()) / f64::from(rect.width().max(1.0));
+/// The screen point `at` as a share of `rect`'s width, or of its height for a `level` line, kept inside it.
+fn share(rect: Rect, at: Pos2, level: bool) -> f64 {
+    let (from, length) = if level { (at.y - rect.top(), rect.height()) } else { (at.x - rect.left(), rect.width()) };
+    let at = f64::from(from) / f64::from(length.max(1.0));
     if at.is_finite() { at.clamp(0.0, 1.0) } else { 0.5 }
 }
 
-/// Runs [`COMMAND`]: `on` starts or ends the mode (without it the command toggles) and `position` moves the line, a
-/// share of the canvas's width from 0 (its left edge) to 1, starting the mode when it is off. Answers with both.
+/// Runs [`COMMAND`]: `on` starts or ends the mode (without it the command toggles), `view` picks how it shows the
+/// opened image and `position` moves the line, a share of the canvas's width from 0 (its left edge) to 1, or of its
+/// height from its top. Either of the two starts the mode when it is off. Answers with all three.
 pub(crate) fn command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     let given = |key: &str| params.get(key).filter(|value| !value.is_null());
     let position =
         given("position").map(|value| value.as_f64().filter(|at| (0.0..=1.0).contains(at)).ok_or("position must be a number from 0 to 1")).transpose()?;
+    let view = given("view").map(|value| CompareView::deserialize(value).map_err(|_| "view must be \"leftRight\", \"topBottom\" or \"single\"")).transpose()?;
     let want = match given("on") {
         Some(value) => value.as_bool().ok_or("on must be a boolean")?,
-        None => position.is_some() || !on(app),
+        None => position.is_some() || view.is_some() || !on(app),
     };
+    if position.is_some() && view.unwrap_or(Remembered::of(app).view) == CompareView::Single {
+        return Err("the view \"single\" has no line to put at a position".into());
+    }
     if want && !on(app) {
         start(app)?;
     } else if !want {
         end(app);
     }
+    if let Some(view) = view {
+        show_as(app, view);
+    }
+    follow_view(app);
     if let (Some(at), Some(compare)) = (position, app.ui.compare_split.as_mut()) {
         compare.position = Some(at);
     }
     Ok(report(app))
 }
 
-/// Whether the mode is on and where its line is, as the command answers and `ui.inspect` lists it.
+/// Whether the mode is on, where its line is, and the view it shows or starts with next, as the command answers and
+/// `ui.inspect` lists it.
 pub(crate) fn report(app: &PhotocraftApp) -> Value {
-    json!({"on": on(app), "position": shown(app).and_then(|compare| compare.position)})
+    let view = Remembered::of(app).view;
+    let position = shown(app).filter(|compare| view != CompareView::Single && compare.view == view).and_then(|compare| compare.position);
+    json!({"on": on(app), "position": position, "view": view})
+}
+
+/// Shows and remembers `view`. Another view's line starts at the image's centre.
+fn show_as(app: &mut PhotocraftApp, view: CompareView) {
+    let now = Remembered::of(app);
+    if now.view == view {
+        return;
+    }
+    Remembered { view, ..now }.store(app);
+    let position = centre_share(app, view);
+    if let Some(compare) = app.ui.compare_split.as_mut() {
+        compare.view = view;
+        compare.position = position;
+    }
+    // The regions that ran before the change show it in the next pass.
+    app.commands_run += 1;
+    app.ctx().request_repaint();
+}
+
+/// The place of a line of `view` through the centre of the active document's image, once a canvas has shown it.
+fn centre_share(app: &PhotocraftApp, view: CompareView) -> Option<f64> {
+    let size = app.session.active()?.doc.size;
+    super::document_display::active_view(app).map(|canvas| share(canvas.rect, image_centre(&canvas, size), view.level()))
+}
+
+/// Remembers which of the mode's two tools is in use. A held letter's tool goes when the letter does.
+fn remember_tool(app: &mut PhotocraftApp) {
+    if matches!(app.ui.tool, Tool::Hand | Tool::Zoom) && app.ui.spring.is_none() {
+        Remembered { zoom: app.ui.tool == Tool::Zoom, ..Remembered::of(app) }.store(app);
+    }
 }
 
 fn start(app: &mut PhotocraftApp) -> Result<(), String> {
-    let document = app.session.active().and_then(|st| Some((crate::view_cmds::doc_instance(app, st.doc.id)?, st.doc.size)));
-    let Some((document, size)) = document else { return Err("no document open".into()) };
+    let document = app.session.active().and_then(|st| crate::view_cmds::doc_instance(app, st.doc.id));
+    let Some(document) = document else { return Err("no document open".into()) };
     if !available(app) {
         return Err("Compare with Original is not available for a document with artboards, while an edit is open or while a task runs on it".into());
     }
@@ -165,16 +282,20 @@ fn start(app: &mut PhotocraftApp) -> Result<(), String> {
     // A left-over of a mode another tool or document ended goes first.
     settle(app);
     let tool_before = crate::tool_memory::selected(app);
-    let position = super::document_display::active_view(app).map(|view| image_centre(&view, size));
+    let Remembered { view, zoom } = Remembered::of(app);
+    let position = centre_share(app, view);
     // Before the switch, which would else take the Hand for a new choice and drop the tool preset's highlight.
-    app.ui.compare_split = Some(CompareSplit { document, tool_before, position });
-    crate::tool_memory::select(app, Tool::Hand);
+    app.ui.compare_split = Some(CompareSplit { document, tool_before, view, position });
+    crate::tool_memory::select(app, if zoom { Tool::Zoom } else { Tool::Hand });
     changed(app, tl!("Comparing with the original image."));
     Ok(())
 }
 
 /// Ends the mode and gives the earlier tool back, unless another tool than the mode's two was picked.
 pub(crate) fn end(app: &mut PhotocraftApp) {
+    if app.ui.compare_split.is_some() {
+        remember_tool(app);
+    }
     let Some(compare) = app.ui.compare_split.take() else { return };
     // The Duotone copy of the opened image would else stay held after the mode, also past its document's close.
     forget_duotone(app.ctx());
@@ -190,9 +311,11 @@ pub(crate) fn end(app: &mut PhotocraftApp) {
     changed(app, tl!("Comparison closed."));
 }
 
-/// Ends a mode another tool or document took the canvas from. Runs once a frame.
+/// Ends a mode another tool or document took the canvas from, else remembers its tool. Runs once a frame.
 pub(crate) fn settle(app: &mut PhotocraftApp) {
-    if app.ui.compare_split.is_some() && !on(app) {
+    if on(app) {
+        remember_tool(app);
+    } else if app.ui.compare_split.is_some() {
         end(app);
     }
 }
@@ -347,8 +470,39 @@ pub(crate) fn enter_key(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Esc ends the mode before it straightens a turned view, leaves a full screen mode or deselects.
+/// The View dropdown, whether it had the keyboard when the last pass ended, and the window it is in.
+#[derive(Clone, Copy)]
+struct ViewFocus(egui::Id, bool, egui::ViewportId);
+
+fn view_focus_key() -> egui::Id {
+    egui::Id::unique("pc-compare-view-focus")
+}
+
+/// Whether the View dropdown had the keyboard before this pass, whose Esc egui itself already took the focus for. A
+/// document's own window has a focus of its own, which says nothing about the dropdown.
+fn view_had_focus(ctx: &egui::Context) -> bool {
+    let Some(ViewFocus(id, had, window)) = ctx.data(|data| data.get_temp(view_focus_key())) else { return false };
+    if ctx.viewport_id() != window {
+        return false;
+    }
+    let has = focus::has(ctx, id);
+    if has != had {
+        ctx.data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(id, has, window)));
+    }
+    had
+}
+
+/// Esc ends the mode before it straightens a turned view, leaves a full screen mode or deselects. With the View
+/// dropdown focused, the first Esc only takes the focus away.
 pub(crate) fn escape_key(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
+    if on(app) && view_had_focus(ctx) && idle(app, ctx) && crate::window_keys::take_escape(ctx) {
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        return true;
+    }
     let ends = on(app) && idle(app, ctx) && !super::tools::in_gesture(app) && crate::window_keys::take_escape(ctx);
     if ends {
         end(app);
@@ -367,11 +521,18 @@ fn idle(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
     !(app.dialog_open() || ctx.any_popup_open() || app.ui.palette.open || app.ui.canvas_tool_menu.is_some())
 }
 
-/// The options bar's members while the mode is on: Zoom, Hand and the button that ends it. Returns whether it is.
+/// The options bar's members while the mode is on: the View dropdown, Zoom, Hand and the button that ends it.
+/// Returns whether it is.
 pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
-    if !on(app) {
-        return false;
-    }
+    let Some(mut picked) = view(app) else { return false };
+    let views = CompareView::ALL.map(|view| Entry::new(view, view.label().to_owned()));
+    let select =
+        Select::new(tl!("View").to_owned(), Bind::bound(&mut picked), &views).tooltip(tl!("Choose how the original image is shown").to_owned()).show(ui);
+    let had = ui.ctx().data(|data| data.get_temp(view_focus_key())).is_some_and(|ViewFocus(_, had, _)| had);
+    let window = ui.ctx().viewport_id();
+    ui.ctx().data_mut(|data| data.insert_temp(view_focus_key(), ViewFocus(select.response.id, had, window)));
+    show_as(app, picked);
+    Divider::vertical().show(ui);
     for tool in [Tool::Zoom, Tool::Hand] {
         let label = tl!(tool.label());
         let button =
@@ -491,12 +652,15 @@ pub(crate) struct CompareCanvas<'a> {
     pub scroll_bar: f32,
 }
 
-/// The opened image left of the line, and the line, over the picture of the active document's own canvas. `frame` gives
-/// the display the canvas picture's grid and edge.
+/// The opened image left of the line or above it, and the line, over the picture of the active document's own canvas; in
+/// the single view the opened image alone. `frame` gives the display the canvas picture's grid and edge.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareCanvas<'_>, frame: impl for<'d> Fn(RasterDisplay<'d>) -> RasterDisplay<'d>) {
+    follow_view(app);
     let Some(compare) = shown(app).copied().filter(|_| canvas.shows) else { return };
     let Some(state) = app.session.active() else { return };
-    let position = compare.position.unwrap_or_else(|| image_centre(canvas.view, state.doc.size));
+    let view = Remembered::of(app).view;
+    let centre = image_centre(canvas.view, state.doc.size);
+    let position = compare.position.unwrap_or_else(|| share(canvas.rect, centre, view.level()));
     let before = match app.session.before_image() {
         Ok(before) => before,
         Err(error) => {
@@ -520,16 +684,25 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     let views = (look.as_ref().map(|look| look.key), overlay.as_ref().map(|overlay| overlay.key), canvas.checker);
     let revision = Revision::of(&(made, display_key, sampled, on_white, views));
     let picture = BeforePicture { doc, display, revision, sampled, on_white, checker: canvas.checker, look, overlay };
-    let mut left = canvas.rect;
-    left.max.x = line_x(canvas.rect, position, canvas.scroll_bar);
+    let mut opened = canvas.rect;
+    match view {
+        CompareView::LeftRight => opened.max.x = line_at(canvas.rect, position, false, canvas.scroll_bar),
+        CompareView::TopBottom => opened.max.y = line_at(canvas.rect, position, true, canvas.scroll_bar),
+        CompareView::Single => {}
+    }
     ui.scope_builder(UiBuilder::new().max_rect(canvas.rect).id_salt("pc-compare-before"), |ui| {
-        ui.shrink_clip_rect(left);
+        ui.shrink_clip_rect(opened);
         let name = format!("{} {}", canvas.label, tl!("Original"));
         let picture = RasterDisplay::new(name, &picture as &dyn RasterSource).id_salt("pc-compare-before").unfiltered(sampled);
         frame(picture).show_at(ui, canvas.rect);
     });
+    if view == CompareView::Single {
+        return;
+    }
     let mut next = position;
-    let line = CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next)).clear_of(canvas.scroll_bar).show_at(ui, canvas.rect);
+    let line = CompareLine::new(tl!("Comparison Line").to_owned(), Bind::bound(&mut next)).clear_of(canvas.scroll_bar);
+    let line = if view.level() { line.level(centre.x) } else { line };
+    let line = line.show_at(ui, canvas.rect);
     ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(LINE_ID), line.response.id));
     if compare.position != Some(next)
         && let Some(compare) = app.ui.compare_split.as_mut()
@@ -539,11 +712,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     }
 }
 
-/// The screen coordinate of a line at the share `position` of `rect`'s width, kept clear of the vertical scroll bar
-/// `bar` points thick along `rect`'s right edge, which a press there would take, and of the band the line is grabbed by.
-fn line_x(rect: Rect, position: f64, bar: f32) -> f32 {
-    let x = rect.left() + rect.width() * position as f32;
-    x.min(rect.right() - bar - REACH).max(rect.left())
+/// The screen coordinate of a line at the share `position` of `rect`'s width, or of its height for a `level` line. It is
+/// kept clear of the scroll bar `bar` points thick along `rect`'s right or bottom edge, which a press there would take,
+/// and of the band the line is grabbed by.
+fn line_at(rect: Rect, position: f64, level: bool, bar: f32) -> f32 {
+    let (from, to) = if level { (rect.top(), rect.bottom()) } else { (rect.left(), rect.right()) };
+    let at = from + (to - from) * position as f32;
+    at.min(to - bar - REACH).max(from)
 }
 
 const LINE: PartKey = PartKey::new("line");
@@ -562,9 +737,10 @@ pub struct CompareLineStyle {
     focus: StyleColor,
 }
 
-/// The comparison's line: a splitter down the whole canvas with a round handle, whose value is the share of the
-/// canvas's width left of it. It is where a pointer drags it on screen, also in a right-to-left interface. It stops short
-/// of the vertical scroll bar at the right edge, so a press on it never lands on the bar.
+/// The comparison's line: a splitter down or across the whole canvas with a round handle, whose value is the share of
+/// the canvas's width left of it, or of its height above it. It is where a pointer drags it on screen, also in a
+/// right-to-left interface. It stops short of the scroll bar at the right or bottom edge, so a press on it never lands
+/// on the bar.
 #[derive(craft::ui::contract::Component)]
 #[component(canvas_control)]
 pub struct CompareLine<'a> {
@@ -573,25 +749,42 @@ pub struct CompareLine<'a> {
     position: Bind<'a, f64>,
     /// Where it was given: the clipped picture under it shows this place, so the line does too until the next pass.
     given: f64,
-    /// The thickness of the scroll bar along the right edge, which the line keeps clear of.
+    /// The line lies level, with its handle at this screen x.
+    level: Option<f32>,
+    /// The thickness of the scroll bars along the right and bottom edges, which the line keeps clear of.
     bar: f32,
 }
 
 impl<'a> CompareLine<'a> {
-    /// One arrow press and one Shift arrow or Page key, as shares of the width.
+    /// One arrow press and one Shift arrow or Page key, as shares of the width or height.
     const STEPS: (f64, f64) = (0.01, 0.1);
 
     /// A line named `label` at the share `position` of the canvas's width.
     pub fn new(label: impl Into<Label>, mut position: Bind<'a, f64>) -> Self {
         let given = position.reborrow().get().and_then(|value| value.same().copied()).unwrap_or(0.5);
-        CompareLine { common: Common::new(), position, given, bar: 0.0 }.label(label)
+        CompareLine { common: Common::new(), position, given, level: None, bar: 0.0 }.label(label)
     }
 
-    /// Keeps the line, and the band it is grabbed by, clear of a vertical scroll bar `bar` points thick at the right edge.
+    /// The line across the canvas, at the share of its height, with its handle at the screen coordinate `handle_x`.
+    #[must_use]
+    pub fn level(mut self, handle_x: f32) -> Self {
+        self.level = Some(handle_x);
+        self
+    }
+
+    /// Keeps the line, and the band it is grabbed by, clear of scroll bars `bar` points thick at the right and bottom edge.
     #[must_use]
     pub fn clear_of(mut self, bar: f32) -> Self {
         self.bar = bar;
         self
+    }
+
+    /// The middle of the handle.
+    fn handle(&self, rect: Rect) -> Pos2 {
+        match self.level {
+            Some(x) => Pos2::new(x, line_at(rect, self.given, true, self.bar)),
+            None => Pos2::new(line_at(rect, self.given, false, self.bar), rect.center().y),
+        }
     }
 }
 
@@ -623,60 +816,80 @@ impl Component for CompareLine<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let x = line_x(rect, self.given, self.bar);
-        let band = Rect::from_x_y_ranges(x - REACH..=x + REACH, rect.y_range()).intersect(rect);
-        cx.part(LINE, HitShape::Rect(band))
-            .sense(Sense::DRAG | Sense::TAKE_FOCUS)
-            .priority(HitPriority::new(HitLevel::Handle, 0))
-            .cursor(CursorIcon::ResizeHorizontal)
-            .focusable();
+        let at = line_at(rect, self.given, self.level.is_some(), self.bar);
+        let (band, cursor) = if self.level.is_some() {
+            (Rect::from_x_y_ranges(rect.x_range(), at - REACH..=at + REACH), CursorIcon::ResizeVertical)
+        } else {
+            (Rect::from_x_y_ranges(at - REACH..=at + REACH, rect.y_range()), CursorIcon::ResizeHorizontal)
+        };
+        let band = band.intersect(rect);
+        cx.part(LINE, HitShape::Rect(band)).sense(Sense::DRAG | Sense::TAKE_FOCUS).priority(HitPriority::new(HitLevel::Handle, 0)).cursor(cursor).focusable();
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let rect = cx.rect;
+        let (rect, level) = (cx.rect, self.level.is_some());
         match cx.part(LINE).press.phase {
             PressPhase::DragStart { pos, .. } => {
                 cx.begin();
-                cx.propose(share(rect, pos.x));
+                cx.propose(share(rect, pos, level));
             }
-            PressPhase::Drag { pos, .. } => cx.propose(share(rect, pos.x)),
+            PressPhase::Drag { pos, .. } => cx.propose(share(rect, pos, level)),
             PressPhase::Release { click: false, .. } => cx.commit(),
             PressPhase::Cancel { .. } => cx.cancel(CancelReason::Escape),
             _ => {}
         }
         if let Some(set) = cx.intents().take_set_value_at(LINE) {
             cx.set(set.clamp(0.0, 1.0));
+        } else if let Some(request) = cx.intents().take_access() {
+            // Before the moves, which would read Increment as Forward: no move of a level line, and the way back of an
+            // upright one in a right-to-left interface.
+            match request.action {
+                Action::Increment => cx.set((self.given + Self::STEPS.0).min(1.0)),
+                Action::Decrement => cx.set((self.given - Self::STEPS.0).max(0.0)),
+                _ => {}
+            }
         } else if cx.active_part().is_some_and(|part| part.key == LINE)
             && let Some((step, mods)) = cx.intents().take_move()
         {
             // The line is a place on screen: an arrow moves it the way it points in a right-to-left interface too.
+            // The value grows downwards, so Down and Page Down raise a level line's.
             let step = match step {
+                NavMove::Up if level => NavMove::Down,
+                NavMove::Down if level => NavMove::Up,
+                NavMove::PageUp if level => NavMove::PageDown,
+                NavMove::PageDown if level => NavMove::PageUp,
                 NavMove::Forward if cx.flow.is_rtl() => NavMove::Back,
                 NavMove::Back if cx.flow.is_rtl() => NavMove::Forward,
                 step => step,
             };
             let (small, large) = Self::STEPS;
-            if let StepResult::Set(next) = step_value(&ValueSteps::new(self.given, 0.0, 1.0, small, large), ValueAxes::Horizontal, step, mods) {
+            let axes = if level { ValueAxes::Vertical } else { ValueAxes::Horizontal };
+            if let StepResult::Set(next) = step_value(&ValueSteps::new(self.given, 0.0, 1.0, small, large), axes, step, mods) {
                 cx.set(next);
             }
         }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (rect, style, x) = (cx.rect, cx.style, line_x(cx.rect, self.given, self.bar));
+        let (rect, style, centre) = (cx.rect, cx.style, self.handle(cx.rect));
         let draw = ui.draw();
         draw.clipped(rect, |draw| {
-            let line = PaintShape::Path(vec![Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())]);
+            let ends = if self.level.is_some() {
+                [Pos2::new(rect.left(), centre.y), Pos2::new(rect.right(), centre.y)]
+            } else {
+                [Pos2::new(centre.x, rect.top()), Pos2::new(centre.x, rect.bottom())]
+            };
+            let line = PaintShape::Path(ends.to_vec());
             draw.stroke(&line, StrokeWidth::Heavy, style.halo);
             draw.stroke(&line, StrokeWidth::Medium, if cx.focus_visible() { style.focus } else { style.line });
-            let centre = Pos2::new(x, rect.center().y);
             let handle = PaintShape::Circle(centre, style.radius);
             draw.fill(&handle, style.face);
             draw.stroke(&handle, StrokeWidth::Thin, style.rim);
             // Two arrow heads that point away from the line.
             let (near, far) = (style.radius * 0.25, style.radius * 0.6);
             for side in [-1.0, 1.0] {
-                let head = [(near, -near), (far, 0.0), (near, near)].map(|(dx, dy)| centre + Vec2::new(side * dx, dy));
+                let head = [(near, -near), (far, 0.0), (near, near)]
+                    .map(|(away, along)| centre + if self.level.is_some() { Vec2::new(along, side * away) } else { Vec2::new(side * away, along) });
                 draw.stroke(&PaintShape::Path(head.to_vec()), StrokeWidth::Medium, style.rim);
             }
             if cx.focus_visible() {

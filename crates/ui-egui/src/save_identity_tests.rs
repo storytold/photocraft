@@ -80,6 +80,21 @@ fn new_document_psd_and_subsequent_save_as_adopt_the_written_file_name() {
     }
 }
 
+/// It opens with a linear profile, which the file cannot hold but its samples imply. Any other profile would be lost.
+#[test]
+fn an_opened_float_map_saves_over_its_own_file() {
+    for (magic, channels) in [("PF", 3), ("Pf", 1)] {
+        let mut app = app();
+        let samples = [0.25f32, 1.5].repeat(2 * channels);
+        let file = [format!("{magic}\n2 2\n-1.0\n").into_bytes(), samples.iter().flat_map(|v| v.to_le_bytes()).collect()].concat();
+        app.open_bytes("map.pfm", &file).unwrap();
+        let mut doc = photocraft_doc::Document::clone(&app.session.active().unwrap().doc);
+        assert!(doc.icc_profile.is_some() && crate::saves_flat_in_place(&doc, "map.pfm"), "{magic}");
+        doc.icc_profile = doc.icc_profile.map(|profile| std::sync::Arc::new([profile.as_slice(), &[0]].concat()));
+        assert!(!crate::saves_flat_in_place(&doc, "map.pfm"), "{magic}: another profile");
+    }
+}
+
 #[test]
 fn byte_opened_renamed_native_file_records_its_suggested_name_portably() {
     let mut app = app();

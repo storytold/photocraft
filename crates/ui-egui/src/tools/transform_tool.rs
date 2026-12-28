@@ -673,6 +673,10 @@ pub(crate) fn settings(app: &PhotocraftApp) -> TransformSettings {
     let mut settings = app.ui.tool_options.transform.clone();
     settings.legacy = app.session.prefs().general.use_legacy_free_transform;
     settings.show_reference_point = app.session.prefs().tools.show_reference_point;
+    // A Content-Aware Scale session has a link of its own (#30922).
+    if let Some(options) = app.ui.transform.as_ref().and_then(|t| t.content_aware.as_ref()) {
+        settings.aspect_linked = options.aspect_linked;
+    }
     settings
 }
 
@@ -750,6 +754,9 @@ mod smart_object_reopen_bar_tests;
 
 #[cfg(test)]
 mod position_decimals_tests;
+
+#[cfg(test)]
+mod distorted_box_fields_tests;
 
 #[cfg(test)]
 mod distorted_box_position_tests;
