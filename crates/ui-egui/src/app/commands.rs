@@ -105,6 +105,9 @@ impl PhotocraftApp {
         if gate.is_some() {
             self.session.authorize = gate;
         }
+        // Undoing a note deletion selects the restored note (#31274).
+        crate::tools::analysis::retire_closed_note_records(self);
+        let notes_before = crate::tools::analysis::note_count(self);
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
@@ -134,6 +137,9 @@ impl PhotocraftApp {
         }
         if let Some(color) = extension.filter(|_| result.is_ok()) {
             crate::sizing::note_canvas_extension(self, color);
+        }
+        if result.is_ok() {
+            crate::tools::analysis::reselect_restored_note(self, notes_before);
         }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
@@ -179,6 +185,17 @@ impl PhotocraftApp {
             && let Ok(reply) = &result
         {
             notices::io_result_warnings(self, reply, tl!("Updated the Smart Object contents"));
+        }
+        // SVG contents become layers here, and some of their shapes only pixels.
+        if id == "layer.smartObjects.editContents"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Edit Contents"));
+        }
+        if id == "layer.smartObjects.convertToLayers"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Convert to Layers"));
         }
         if id == "layer.smartObjects.saveContents"
             && let Ok(reply) = &result
@@ -869,8 +886,10 @@ impl PhotocraftApp {
         {
             self.reveal_selection_edges();
         }
-        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is still shown.
         if let Ok(result) = result {
+            self.target_added_filter_mask(id, result);
+            // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does if its document is
+            // still shown.
             crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
@@ -1290,9 +1309,11 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::edit_cmds::{EMPTY_AREA_COPY, EMPTY_AREA_CUT};
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::filters::BOX_BLUR_EMPTY;
+    use photocraft_engine::filters::DIFFUSE_EMPTY;
     use photocraft_engine::filters::SELECTED_AREA_EMPTY;
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
+    use photocraft_engine::render_cmds::PICTURE_FRAME_TOO_SMALL;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
     use photocraft_engine::type_extra_cmds::{WARP_TEXT_LOCKED, WARP_TEXT_ONE_LOCKED};
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
@@ -1309,6 +1330,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     [
         BRIGHTNESS_CONTRAST_UNAVAILABLE,
         BRIGHTNESS_CONTRAST_EMPTY,
+        DIFFUSE_EMPTY,
         BOX_BLUR_EMPTY,
         GLOBAL_LIGHT_BACKGROUND_ONLY,
         LAYER_LOCKED,
@@ -1323,6 +1345,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         WARP_TEXT_ONE_LOCKED,
         EMPTY_AREA_COPY,
         EMPTY_AREA_CUT,
+        PICTURE_FRAME_TOO_SMALL,
     ]
     .into_iter()
     .find_map(|reason| {

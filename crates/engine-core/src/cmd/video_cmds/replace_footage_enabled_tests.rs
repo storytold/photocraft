@@ -12,7 +12,7 @@ fn replace_footage_requires_one_video_layer_before_reading_a_path() {
     for (first, active) in [(&pixel, &video), (&video, &pixel)] {
         s.execute("layer.select", json!({"layer":first})).unwrap();
         s.execute("layer.select", json!({"layer":active, "mode":"add"})).unwrap();
-        assert_eq!(s.is_enabled("layer.videoLayers.duplicateFrame"), active == &video);
+        assert_eq!(s.is_enabled("layer.videoLayers.interpretFootage"), active == &video);
         assert!(!s.is_enabled(REPLACE));
         let reason = (crate::commands::find(REPLACE).unwrap().enabled)(&s).unwrap_err();
         assert!(!reason.is_empty());

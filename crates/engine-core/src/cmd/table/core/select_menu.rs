@@ -38,7 +38,10 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("select.inverse", "Inverse", ["Select"], Some("Cmd+Shift+I"), "{}", has_selection, |s, _| {
             s.edit("Select Inverse", |doc, _| {
                 let old = doc.selection.take().unwrap_or_else(|| Surface::new(photocraft_color::PixelFormat::GRAY8));
-                doc.selection = Some(photocraft_algo::selection::inverse_surface(&old, doc.bounds()));
+                let inverted = photocraft_algo::selection::inverse_surface(&old, doc.bounds());
+                // Nothing left selected (the inverse of the whole canvas): leave no selection,
+                // not an invisible empty one that keeps Deselect and Grow enabled (#31842).
+                doc.selection = if has_on_canvas_pixels(&inverted, doc.bounds()) { Some(inverted) } else { None };
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -179,6 +182,9 @@ pub(crate) fn no_pixels_above_half(mask: &Surface, canvas: Rect) -> bool {
     nonempty
 }
 
+#[cfg(test)]
+#[path = "../../../select_inverse_empty_tests.rs"]
+mod select_inverse_empty_tests;
 #[cfg(test)]
 #[path = "../../../select_inverse_history_name_tests.rs"]
 mod select_inverse_history_name_tests;

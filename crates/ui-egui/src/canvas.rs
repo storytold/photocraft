@@ -150,6 +150,7 @@ pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
 pub(crate) use transform_controls::on_edge_line as on_transform_controls_line;
+pub(crate) use transform_controls::{MeasuredBands, session_bands};
 
 /// One document view's cached display state.
 #[derive(Default)]
@@ -930,3 +931,7 @@ mod define_brush_preset_eraser_block_tests;
 #[cfg(test)]
 #[path = "canvas/delete_anchor_cursor_tests.rs"]
 mod delete_anchor_cursor_tests;
+
+#[cfg(test)]
+#[path = "canvas/slice_select_cursor_tests.rs"]
+mod slice_select_cursor_tests;
