@@ -53,10 +53,12 @@ mod filmstrip;
 mod menu;
 mod open;
 pub(crate) mod proxy;
+pub(crate) mod resident;
 mod save_images;
 mod sidecar;
 
 pub use filmstrip::HeldRaw;
+pub(crate) use filmstrip::{AfterOpen, show_carried};
 pub use menu::menu;
 pub use open::{
     REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
@@ -66,6 +68,7 @@ use open::{Target, non_defaults};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
+pub(crate) use sidecar::settle_interrupted;
 
 /// The end of one of RAW Develop's jobs (an open-time re-develop or its final step, a Save Images): handled. `false`
 /// for any other job.
@@ -658,6 +661,9 @@ pub(crate) struct RawSession {
     pub(crate) target: Target,
     /// Set for the open-time dialog ([`Target::OpenRaw`]).
     pub(crate) raw_open: Option<RawOpen>,
+    /// How many tiles the open-time dialog's filmstrip got: the first places of the shelf. Kept here, as the workspace
+    /// is already gone when a Cancel is acted on.
+    pub(crate) tiles: usize,
     /// Settings when the dialog opened (stored settings of an edited smart filter): what OK validates against.
     pub(crate) original: CameraRaw,
     /// The develop the workspace reads.
@@ -766,6 +772,8 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
         "detailError": detail.error,
         "scope": scope,
         "hasScopeSelection": source.selection.is_some(),
+        "openedStillMarked": filmstrip::carried(app).iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+        "openedStillMarkedPhotos": filmstrip::carried(app).iter().map(|m| json!({"docId": m.document.0, "name": m.name, "path": m.path})).collect::<Vec<_>>(),
     });
     drop(detail);
     // The vectorscope's counts for the Before/region pair; the workspace's own fields carry the pointer readout and the samplers' readouts.
@@ -797,15 +805,41 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
     // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for raws
     // still opening in the background: raws opened together share one filmstrip (#23540).
-    if app.raw.is_none()
-        && !app.raw_shelf.is_empty()
-        && !raw_still_opening(app)
-        && let Err(e) = filmstrip::open_held(app, ctx, 0)
-    {
-        // The document stays open, developed with the defaults.
-        app.raw_shelf.remove(0);
-        app.ui.status = e;
-        app.ui.status_error = true;
+    if app.raw.is_none() && !app.raw_shelf.is_empty() && !raw_still_opening(app) {
+        // The dialog opens on the first raw that can be shown. One that let its develop go and can't be developed
+        // again now (its file is away) keeps its place when it holds an edit or a mark, and the next one is tried:
+        // a review that returns after a failed Open loses nothing to it.
+        let mut at = 0;
+        while at < app.raw_shelf.len() {
+            if resident::stalled(app, at) {
+                at += 1;
+                continue;
+            }
+            let seen = resident::at_path(app, at);
+            let Err(e) = filmstrip::open_held(app, ctx, at) else { break };
+            if resident::stall(app, at, seen) {
+                // Said where it stays when another raw shows, or none does.
+                crate::notices::error(app, e.clone());
+                app.ui.status = e;
+                app.ui.status_error = true;
+                at += 1;
+                continue;
+            }
+            // The document stays open, developed with the defaults.
+            let held = app.raw_shelf.remove(at);
+            // Without its develop it has nothing to show as a document.
+            resident::close_released(app, held.raw.document);
+            if held.raw.trash {
+                filmstrip::report_dropped_marks(app, vec![held.raw.clone()], filmstrip::Dropped::NotShown);
+            }
+            // No dialog is left to list the marks of a failed Open: their files stay.
+            if app.raw_shelf.is_empty() {
+                filmstrip::drop_marks(app);
+            }
+            app.ui.status = e;
+            app.ui.status_error = true;
+            break;
+        }
     }
     let events = hosted_mut(app).map(Hosted::take_events).unwrap_or_default();
     for event in events {
@@ -902,7 +936,7 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             // Apply Previous Settings, in this window and the next, gives a raw the settings of the raw
             // shown at a Done, or at an Open once that raw has opened (`open_all`).
             if result.finish == RawFinish::Done {
-                let reply = filmstrip::done(app, settings, &raw, &original);
+                let reply = filmstrip::done(app, settings, &raw, &original, &result.selected);
                 // Keep the workspace and every raw open when Done cannot save the edits.
                 if reply.get("done").and_then(Value::as_bool) == Some(false) {
                     return Err(app.ui.status.clone());
@@ -974,3 +1008,11 @@ mod apply_previous_tests;
 
 #[cfg(test)]
 mod save_images_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod contract_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod resident_tests;
