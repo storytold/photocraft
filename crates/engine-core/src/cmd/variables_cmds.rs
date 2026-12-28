@@ -175,6 +175,23 @@ fn drop_values_of(vars: &mut Variables, mut gone: HashSet<String>) {
     }
 }
 
+/// The value a variable of `kind` bound to `layer` has in the document now: what a new data set starts from. The
+/// Variables dialog and its tests share it, and it is open to Rust callers of the engine (no command returns it).
+/// Visibility is whether the layer shows, Text Replacement is a text layer's text with its line breaks, and Pixel
+/// Replacement names no file (Do Not Replace). A layer the document lacks reads as visible, and anything but a text
+/// layer has no text.
+pub fn current_value(doc: &Document, layer: LayerId, kind: &VarKind) -> VarValue {
+    let layer = doc.layer(layer);
+    match kind {
+        VarKind::Visibility => VarValue::Visibility(layer.is_none_or(|l| l.visible)),
+        VarKind::TextReplacement => VarValue::Text(match layer.map(|l| &l.content) {
+            Some(LayerContent::Text(t)) => t.text.clone(),
+            _ => String::new(),
+        }),
+        VarKind::PixelReplacement { .. } => VarValue::Pixels(String::new()),
+    }
+}
+
 // --------------------------------------------------------------------------- commands
 
 fn define(s: &mut Session, p: &Value) -> Result<Value> {

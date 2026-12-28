@@ -1,6 +1,6 @@
 //! The Define page follows the pointer without changing the definitions or moving focus.
 
-use super::{FRAME, PHOTO, PhotocraftApp, VarDef, VariablesState, define_page, method_example};
+use super::{FRAME, HashSet, PHOTO, PhotocraftApp, VarDef, VariablesState, define_page, method_example};
 use craft::ui::runtime::frame::take_output;
 use egui::{accesskit::Role, vec2};
 use egui_kittest::Harness;
@@ -16,7 +16,7 @@ fn page(ty: &str) -> H {
     let mut h = Harness::builder()
         .with_context(ctx)
         .with_size(vec2(1400.0, 420.0))
-        .build_ui_state(move |ui, state| define_page(ui, &layers, state), VariablesState { defs: vec![def], ..Default::default() });
+        .build_ui_state(move |ui, state| define_page(ui, &layers, state, &mut HashSet::new()), VariablesState { defs: vec![def], ..Default::default() });
     h.run_steps(3);
     h
 }
