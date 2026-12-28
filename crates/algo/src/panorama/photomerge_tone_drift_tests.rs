@@ -47,23 +47,64 @@ fn verified_features_do_not_force_a_shift_when_the_overlap_disagrees() {
     assert!(align_translated_crops(&inputs, &feats, &matches, &options).is_none());
 }
 
+/// The offset a correspondence at `x` has when image B is `scale` times larger than A, with
+/// corners stored on whole pixels in each image.
+fn offset_at(x: f64, scale: f64) -> f64 {
+    (1100.0 + scale * x).round() - x
+}
+
 #[test]
 fn a_dominant_integer_offset_does_not_hide_scale_in_a_narrow_overlap() {
-    let pts_b: Vec<_> = (0..16).map(|i| [(if i < 10 { i * 3 } else { 45 + (i - 10) * 10 }) as f64, (i * 47 % 160) as f64]).collect();
-    assert!(scaled_pair_is_translated(pts_b).is_none());
+    let points: Vec<_> = (0..16)
+        .map(|i| {
+            let x = if i < 10 { i * 3 } else { 45 + (i - 10) * 10 } as f64;
+            ([x, (i * 47 % 160) as f64], offset_at(x, 1.015))
+        })
+        .collect();
+    assert!(pair_alignment(1.015, points).is_none());
 }
 
 #[test]
 fn clustered_agreement_does_not_discard_far_correspondences_that_show_scale() {
     // Eighteen correspondences agree on the offset within a short span; the two that follow the
     // scale lie beyond it, where the quarter-wise majorities still pass.
-    let pts_b: Vec<_> = (0..20).map(|i| [(if i < 18 { i } else { 70 + (i - 18) * 10 }) as f64, (i * 47 % 160) as f64]).collect();
-    assert!(scaled_pair_is_translated(pts_b).is_none());
+    let points: Vec<_> = (0..20)
+        .map(|i| {
+            let x = if i < 18 { i } else { 70 + (i - 18) * 10 } as f64;
+            ([x, (i * 47 % 160) as f64], offset_at(x, 1.015))
+        })
+        .collect();
+    assert!(pair_alignment(1.015, points).is_none());
 }
 
-fn scaled_pair_is_translated(pts_b: Vec<[f64; 2]>) -> Option<Alignment> {
+#[test]
+fn an_agreeing_far_correspondence_does_not_hide_scale_among_rounded_offsets() {
+    // Whole-pixel corners round the drift either way while it is under a pixel, so agreeing and
+    // displaced matches mix; the offset still grows with position.
+    let points: Vec<_> = (0..20)
+        .map(|i| {
+            let (x, offset) = match i {
+                0..=16 => (i as f64, 1100.0),
+                17 => (50.0, 1100.0),
+                _ => (40.0 + (i - 18) as f64 * 5.0, 1101.0),
+            };
+            ([x, (i * 47 % 160) as f64], offset)
+        })
+        .collect();
+    assert!(pair_alignment(1.015, points).is_none());
+}
+
+#[test]
+fn one_pixel_off_correspondence_at_the_edge_keeps_a_straight_shift() {
+    let points: Vec<_> = (0..100).map(|i| ([i as f64, (i * 47 % 160) as f64], if i == 99 { 1101.0 } else { 1100.0 })).collect();
+    assert!(pair_alignment(1.0, points).is_some());
+}
+
+/// Aligns image A with image B, `scale` times larger and `1100` px to the right, from
+/// correspondences given as B's position and the offset to A's.
+fn pair_alignment(scale: f64, points: Vec<([f64; 2], f64)>) -> Option<Alignment> {
     let (width, height) = (1200, 160);
-    let (shift, scale) = (1100.0, 1.015);
+    let shift = 1100.0;
     let image = |shift: f64, scale: f64| {
         let pixels = (0..height)
             .flat_map(|y| {
@@ -79,7 +120,8 @@ fn scaled_pair_is_translated(pts_b: Vec<[f64; 2]>) -> Option<Alignment> {
     let images = [image(0.0, 1.0), image(shift, scale)];
     assert!(confirms_translation(&images[0], &images[1], shift as i32, 0));
 
-    let pts_a = pts_b.iter().map(|&[x, y]| [(shift + scale * x).round(), y]).collect();
+    let pts_a = points.iter().map(|&([x, y], offset)| [x + offset, y]).collect();
+    let pts_b = points.iter().map(|&(p, _)| p).collect();
     let pair = PairMatch { a: 0, b: 1, pts_a, pts_b, homography: Homography([scale, 0.0, shift, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]) };
     let feats = [ImageFeatures { w: width, h: height, ..Default::default() }, ImageFeatures { w: width, h: height, ..Default::default() }];
     let options = AlignOptions { layout: Layout::Auto, focal: None, reference: None, geometric: false };

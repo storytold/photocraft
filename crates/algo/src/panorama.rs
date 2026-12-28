@@ -418,8 +418,8 @@ pub fn match_pairs(feats: &[ImageFeatures]) -> Vec<PairMatch> {
 
 /// Keep the planar Auto layout for crops that share an integer translation. The feature fit
 /// proposes the displacement, and the pixels confirm it independently of gain and offset.
-/// If any verified pair disagrees, or a correspondence that disagrees with the offset lies
-/// beyond the extent of those that agree, keep the ordinary projective fit.
+/// If any verified pair disagrees, or its correspondences show the offset changing across the
+/// image (scale, rotation or shear), keep the ordinary projective fit.
 pub fn align_translated_crops(imgs: &[PreparedImage], feats: &[ImageFeatures], matches: &[PairMatch], opts: &AlignOptions) -> Option<Alignment> {
     if opts.layout != Layout::Auto || opts.geometric || imgs.len() != feats.len() {
         return None;
@@ -455,22 +455,7 @@ pub fn align_translated_crops(imgs: &[PreparedImage], feats: &[ImageFeatures], m
                 }
             }
         }
-        // Dropping correspondences that disagree is only safe where the kept ones cover the
-        // same ground. A disagreeing one beyond their extent may be the only evidence of a
-        // scale change, so leave it to the ordinary registration.
-        let mut extent: Option<[[f64; 2]; 2]> = None;
-        for (_, p) in pair.pts_a.iter().zip(&pair.pts_b).filter(|(a, b)| supports(a, b)) {
-            let [lo, hi] = extent.get_or_insert([*p, *p]);
-            for axis in [0, 1] {
-                lo[axis] = lo[axis].min(p[axis]);
-                hi[axis] = hi[axis].max(p[axis]);
-            }
-        }
-        let beyond_support = pair.pts_a.iter().zip(&pair.pts_b).any(|(pa, pb)| {
-            let offset = ((pa[0] - pb[0]).round() as i32, (pa[1] - pb[1]).round() as i32);
-            offset != (dx, dy) && extent.is_none_or(|[lo, hi]| (0..2).any(|axis| pb[axis] < lo[axis] || pb[axis] > hi[axis]))
-        });
-        if beyond_support || !confirms_translation(a, b, dx, dy) {
+        if offset_drift(pair, (dx, dy), (b.0, b.1)) > MAX_TRANSLATION_DRIFT || !confirms_translation(a, b, dx, dy) {
             return None;
         }
         let (pts_a, pts_b) = pair.pts_a.iter().zip(&pair.pts_b).filter(|(a, b)| supports(a, b)).map(|(&a, &b)| (a, b)).unzip();
@@ -479,6 +464,53 @@ pub fn align_translated_crops(imgs: &[PreparedImage], feats: &[ImageFeatures], m
     let a = align(feats, &translated, &AlignOptions { layout: Layout::Reposition, ..opts.clone() })?;
     // Contradictory offsets around a loop or disconnected images still need the original path.
     (a.rms < 1e-6 && a.placements.iter().all(Option::is_some)).then_some(Alignment { layout: Layout::Perspective, ..a })
+}
+
+/// Largest change of the offset (px) a translation may hide across the whole image.
+const MAX_TRANSLATION_DRIFT: f64 = 2.0;
+
+/// A correspondence's position in image B and how far its offset is from the chosen one.
+type Residual = ([f64; 2], [f64; 2]);
+
+/// How far the offset between a pair's correspondences would change across an image of `size`
+/// if it followed their trend: the least-squares slope of each offset component against each
+/// position, times the image extent, summed over both positions and taken as the larger of the
+/// two components. Corners sit on whole pixels in each image, so a correspondence within a pixel of
+/// `offset` is rounding noise that cancels in the fit. One that is further is a mismatch the
+/// caller discards. Exact translations have no trend, and a few noisy matches at the edge of the
+/// overlap move it little; a scale change shows even when the displaced matches are among
+/// agreeing ones, because it lines up with position. Without spread in either position there is
+/// no trend to measure along it.
+fn offset_drift(pair: &PairMatch, offset: (i32, i32), size: (usize, usize)) -> f64 {
+    let offset = [f64::from(offset.0), f64::from(offset.1)];
+    let points: Vec<Residual> = pair
+        .pts_a
+        .iter()
+        .zip(&pair.pts_b)
+        .map(|(a, b)| (*b, [a[0] - b[0] - offset[0], a[1] - b[1] - offset[1]]))
+        .filter(|(_, o)| o.iter().all(|v| v.abs() <= 1.0))
+        .collect();
+    let n = points.len() as f64;
+    if n == 0.0 {
+        return 0.0;
+    }
+    let mean = |f: &dyn Fn(&Residual) -> f64| points.iter().map(f).sum::<f64>() / n;
+    let extent = [size.0 as f64, size.1 as f64];
+    let mut worst = 0.0f64;
+    for component in 0..2 {
+        let mean_o = mean(&|p| p.1[component]);
+        let mut total = 0.0;
+        for (axis, extent) in extent.iter().enumerate() {
+            let mean_p = mean(&|p| p.0[axis]);
+            let spread = points.iter().map(|p| (p.0[axis] - mean_p).powi(2)).sum::<f64>();
+            if spread > 0.0 {
+                let cross = points.iter().map(|p| (p.0[axis] - mean_p) * (p.1[component] - mean_o)).sum::<f64>();
+                total += (cross / spread).abs() * extent;
+            }
+        }
+        worst = worst.max(total);
+    }
+    worst
 }
 
 /// Check four separate regions of the overlap. A mistaken shift on a largely flat image can
