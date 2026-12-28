@@ -99,12 +99,13 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
     if command.id != RESET {
         return false;
     }
-    if let Some((id, _)) = vibrance_layer(app) {
-        if let Err(err) = app.run(RESET, json!({"layer": id.0})) {
-            app.ui.status = err;
-        }
-        app.live_adjust = None;
+    // With no Vibrance layer shown, the command is not the menu's: it goes on to the engine dispatch.
+    let Some((id, _)) = vibrance_layer(app) else { return false };
+    if let Err(err) = app.run(RESET, json!({"layer": id.0})) {
+        app.ui.status = err;
+        app.ui.status_error = true;
     }
+    app.live_adjust = None;
     true
 }
 
@@ -119,14 +120,25 @@ pub(crate) fn widget_mark(ui: &egui::Ui) -> usize {
     ui.ctx().viewport(|vp| vp.this_pass.widgets.get_layer(layer).count())
 }
 
+/// Marks the session's current active-layer change as answered without moving the focus: the selection happened while
+/// the panel showed no Vibrance editor (a mask, the document, another kind, or no panel at all), so a later editor
+/// must not act on it.
+pub(crate) fn answer_selection(app: &PhotocraftApp, ctx: &egui::Context) {
+    let changes = app.session.active_layer_changes();
+    ctx.data_mut(|d| d.insert_temp(answered_id(), changes));
+}
+
 /// Auto-Select Parameter: when the layer was just selected (the session's active layer changed since the last answer)
 /// and the option is on, the first field the editor drew after `mark` (Vibrance's Vibrance) takes the keyboard focus.
-/// Off, no field takes it. A pass that can't move the focus (a measuring run) leaves the selection unanswered.
+/// Off, the selection is answered with no focus move; another kind's editor answers it too (`answer_selection`). A
+/// pass that draws no enabled field, or can't move the focus (a measuring run), leaves the selection unanswered for the
+/// pass that does: a later pass of the same editor may draw the field, and answering early would lose the focus move.
 pub(crate) fn auto_select_field(app: &PhotocraftApp, ui: &egui::Ui, adj: &Adjustment, mark: usize) {
+    let ctx = ui.ctx();
     if !matches!(adj, Adjustment::Vibrance { .. }) {
+        answer_selection(app, ctx);
         return;
     }
-    let ctx = ui.ctx();
     let changes = app.session.active_layer_changes();
     if ctx.data(|d| d.get_temp::<u64>(answered_id())) == Some(changes) {
         return;

@@ -94,7 +94,16 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // runs none of its content.
     if !body(app, ui) {
         app.properties_hidden = app.properties_hidden.saturating_add(2);
+        // A selection made while a mask, the document or another layer kind shows is not Auto-Select Parameter's to
+        // answer later, when a Vibrance editor next draws (#19661).
+        adjustments::answer_selection(app, ui.ctx());
     }
+}
+
+/// The Properties panel is not shown this frame (another tab is in front, or Home): a selection made now is answered
+/// without a focus move, as a later reopening of the panel is not a selection (#19661).
+pub(crate) fn hidden(app: &PhotocraftApp, ctx: &egui::Context) {
+    adjustments::answer_selection(app, ctx);
 }
 
 /// The panel's inspector; whether it shows an adjustment layer's controls.
