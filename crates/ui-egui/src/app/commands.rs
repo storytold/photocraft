@@ -171,43 +171,49 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, label);
         }
+        self.report_reply(id, &result);
+        result
+    }
+
+    /// Reports what a successful reply to `id` says: the warnings of an export or a Smart Object command, and the
+    /// result of a batch.
+    fn report_reply(&mut self, id: &str, result: &EngineResult<Value>) {
         if id == "file.export.colorLookupTables"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Exported the lookup table"));
         }
         if id == "layer.smartObjects.embedAllLinked"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
         }
         if matches!(id, "layer.smartObjects.updateModifiedContent" | "layer.smartObjects.updateAllModifiedContent")
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Updated the Smart Object contents"));
         }
         // SVG contents become layers here, and some of their shapes only pixels.
         if id == "layer.smartObjects.editContents"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Edit Contents"));
         }
         if id == "layer.smartObjects.convertToLayers"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Convert to Layers"));
         }
         if id == "layer.smartObjects.saveContents"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             notices::io_result_warnings(self, reply, tl!("Saved the Smart Object contents"));
         }
         if id == "file.automate.batch"
-            && let Ok(reply) = &result
+            && let Ok(reply) = result
         {
             crate::dialogs::batch_result(self, reply);
         }
-        result
     }
 
     /// What a warning in the reply to `id` is about: the adjustment the command makes, or the kind of the layer
