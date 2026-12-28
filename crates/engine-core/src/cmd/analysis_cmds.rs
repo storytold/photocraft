@@ -523,9 +523,11 @@ fn gray_histogram_bin(gray: f64, hdr_gray: bool) -> usize {
     (gray.clamp(0.0, 1.0) * 255.0).round() as usize
 }
 
-/// A 16-bit gray sample (`range` 32768) rounded to Photoshop's integer levels, as a 0..1 fraction.
-fn quantise_gray(raw: f64, range: f64) -> f64 {
-    if range == 32768.0 { (raw.clamp(0.0, 1.0) * 32768.0).round() / 32768.0 } else { raw }
+/// A 16-bit sample (`range` 32768) or an 8-bit Grayscale one rounded to its stored integer level,
+/// as a 0..1 fraction; other samples come back unchanged.
+fn quantise_gray(raw: f64, mode: ColorMode, range: f64) -> f64 {
+    let whole_levels = range == gray_range(SampleType::U16) || (mode == ColorMode::Grayscale && range == gray_range(SampleType::U8));
+    if whole_levels { (raw.clamp(0.0, 1.0) * range).round() / range } else { raw }
 }
 
 /// The integer scale the median of a document of this gray `range` is taken at.
@@ -719,9 +721,6 @@ fn measure_features_impl(
         })
         .collect();
     let mut sums = vec![0.0f64; n];
-    // Sum stored 8-bit levels exactly. Summing normalized f32 samples first
-    // can leave a fractional density even on a flat patch.
-    let byte_gray = mode == ColorMode::Grayscale && range == gray_range(SampleType::U8);
     let median_scale = median_scale(range);
     let mut values: Vec<Vec<u16>> = vec![Vec::new(); n];
     let mut float_values: Vec<Vec<f32>> = vec![Vec::new(); n];
@@ -741,10 +740,12 @@ fn measure_features_impl(
             if let Some(gray) = gray {
                 let raw = f64::from(gray[y * w + x]);
                 // Photoshop stores 16-bit channels as integer levels in 0..=32768 (#16518).
-                let g = quantise_gray(raw, range);
+                // Composited 8-bit grayscale can fall between levels, so it is rounded too.
+                let g = quantise_gray(raw, mode, range);
                 f.gray_min = f.gray_min.min(g);
                 f.gray_max = f.gray_max.max(g);
-                sums[l as usize] += if byte_gray { (g * range).round() } else { g };
+                // Sum levels, not fractions: a flat 8-bit patch must total a whole number.
+                sums[l as usize] += g * range;
                 // The histogram bins the raw sample, not the quantised level.
                 if levels.is_none()
                     && let Some(hist) = f.histograms.first_mut()
@@ -767,9 +768,6 @@ fn measure_features_impl(
     for (i, f) in feats.iter_mut().enumerate() {
         f.perimeter = per[i];
         f.gray_mean = sums[i] / f.area.max(1.0);
-        if !byte_gray {
-            f.gray_mean *= range;
-        }
         f.gray_min *= range;
         f.gray_max *= range;
         f.gray_median = if exact { median_f32(&mut float_values[i]) } else { median(&mut values[i], median_scale) * range };
@@ -1015,7 +1013,8 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool, histogram:
         median_f32(&mut selected().collect::<Vec<f32>>())
     } else {
         let scale = median_scale(range);
-        median(&mut selected().map(|g| (f64::from(g.clamp(0.0, 1.0)) * scale).round() as u16).collect::<Vec<u16>>(), scale) * range
+        let level = |g: f32| (quantise_gray(f64::from(g), d.mode, range).clamp(0.0, 1.0) * scale).round() as u16;
+        median(&mut selected().map(level).collect::<Vec<u16>>(), scale) * range
     };
     Ok(Some((summary(&feats, med), feats)))
 }
@@ -2017,9 +2016,9 @@ mod scale_marker_names_tests;
 mod scale_marker_selection_tests;
 
 #[cfg(test)]
-mod scale_marker_modes_tests;
-#[cfg(test)]
 #[path = "analysis_cmds/grayscale_density_tests.rs"]
 mod grayscale_density_tests;
+#[cfg(test)]
+mod scale_marker_modes_tests;
 #[cfg(test)]
 mod tests;
