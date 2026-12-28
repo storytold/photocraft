@@ -171,6 +171,7 @@ pub use cmd::type_dynamic_cmds;
 pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_match_font_cmds;
+pub use cmd::type_restyle;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
 pub use cmd::vector_cmds;
@@ -289,10 +290,6 @@ pub struct Session {
     /// The coalescing key of every command run while it is set, whatever key its params name: their
     /// edits are one history step, named after the last of them (`filters::one_step`).
     pub(crate) shared_step: Option<String>,
-    /// Set by Paste Into and Paste Outside only around their `edit.paste`: it takes the pixels of a clip that
-    /// holds one pixel layer whole, not the layer (#29629). A flag, not a change of [`Self::clipboard`], whose
-    /// revision every mutable borrow moves and so marks the pixels as copied anew.
-    pub(crate) paste_pixel_layer_as_pixels: bool,
     /// Set by the Type tools only while their gesture makes the layer a typing session edits
     /// (#17921). `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but
     /// the tools still edit and show their text on that working layer there, and their commit
@@ -307,6 +304,13 @@ pub struct Session {
     /// The hidden layer an open Type Mask of the active document works on, which is no type layer of the document. The
     /// UI sets it before each command it runs.
     pub type_mask_layer: Option<LayerId>,
+    /// The layer of the active document whose text is open for editing. Like [`Self::type_mask_layer`], the UI sets it
+    /// before each command it runs; no command, action, script or automation request does.
+    pub edited_text_layer: Option<LayerId>,
+    /// The new layer a Type tool is deleting because it keeps nothing of it (nothing typed, or a Type Mask cancelled).
+    /// Set by the app only around that `layer.delete`, which no Lock All, the layer's own or a group's, then stops (#30489). No command, action, script or automation
+    /// request sets it.
+    pub type_tool_dropping_layer: Option<LayerId>,
     /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
     type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.
@@ -469,6 +473,8 @@ mod actions_record_purge_tests;
 #[cfg(test)]
 mod add_noise_lab_tests;
 #[cfg(test)]
+mod alpha_channel_default_name_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
@@ -483,6 +489,10 @@ mod clone_source_closed_document_tests;
 #[cfg(test)]
 mod compare_before_image_tests;
 #[cfg(test)]
+mod deinterlace_modes_tests;
+#[cfg(test)]
+mod difference_clouds_lab_tests;
+#[cfg(test)]
 mod diffuse_lock_transparency_tests;
 #[cfg(test)]
 mod displace_map_depth_tests;
@@ -496,6 +506,8 @@ mod embed_all_linked_tests;
 mod fill_layer_mode_tests;
 #[cfg(test)]
 mod fill_quick_mask_opacity_rounding_tests;
+#[cfg(test)]
+mod filter_document_modes_tests;
 #[cfg(test)]
 mod filters_adjustment_mask_tests;
 #[cfg(test)]
@@ -558,7 +570,13 @@ mod crystallize_last_size_tests;
 #[cfg(test)]
 mod extrude_script_values_tests;
 #[cfg(test)]
+mod hsb_hsl_target_tests;
+#[cfg(test)]
+mod ntsc_colors_channel_target_tests;
+#[cfg(test)]
 mod raw_develop_list_range_tests;
+#[cfg(test)]
+mod reduce_noise_modes_tests;
 #[cfg(test)]
 mod second_keys_zoom_actions_tests;
 #[cfg(test)]
@@ -604,6 +622,8 @@ mod maximum_radius_clamp_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
+#[cfg(test)]
+mod high_pass_lab16_channel_target_tests;
 #[cfg(test)]
 mod solarize_lab_tests;
 #[cfg(test)]

@@ -125,7 +125,7 @@ pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp, parent: Option<
 
 /// Asks before the reset on quit, over the open Preferences window `parent` as [`ask_reset_warning_dialogs`].
 pub(crate) fn ask_reset_preferences_on_quit(app: &mut PhotocraftApp, parent: Option<DialogId>) {
-    let prompt = StandardPrompt::custom(tl!("Reset preferences when you next quit PhotoCraft?"))
+    let prompt = StandardPrompt::custom(tl!("Are you sure you want to reset preferences when quitting PhotoCraft?"))
         .title(tl!("Preferences"))
         .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("OK"))
@@ -151,6 +151,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(convert_layers_prompt::PREF)
     } else if prompt.tag_as::<delete_layer_prompt::PendingDelete>().is_some() {
         Some(delete_layer_prompt::PREF)
+    } else if prompt.tag_as::<delete_layer_prompt::MenuDelete>().is_some() {
+        Some(delete_layer_prompt::MENU_PREF)
     } else if prompt.tag_as::<super::delete_character_styles_prompt::DeleteStyles>().is_some() {
         Some(super::delete_character_styles_prompt::PREF)
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
@@ -163,6 +165,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(assign_profile_layers_alert::PREF)
     } else if prompt.tag_as::<convert_layers_filters_prompt::ConvertLayersFilters>().is_some() {
         Some(convert_layers_filters_prompt::PREF)
+    } else if prompt.tag_as::<super::convert_smart_filters_info::ConvertInfo>().is_some() {
+        Some(super::convert_smart_filters_info::PREF)
     } else if prompt.tag_as::<super::flatten_hidden_alert::FlattenHidden>().is_some() {
         Some(super::flatten_hidden_alert::PREF)
     } else if prompt.tag_as::<super::purge_prompt::PurgeAsk>().is_some() {

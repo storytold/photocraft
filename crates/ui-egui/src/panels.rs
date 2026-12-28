@@ -95,6 +95,9 @@ mod narrow_options_bar_icons_tests;
 mod navigator;
 pub(crate) mod options_bar;
 pub(super) mod panel_docking;
+pub(crate) mod plugins_panel;
+#[cfg(test)]
+mod plugins_panel_tests;
 pub(crate) mod preset_browser;
 pub mod preset_panels;
 mod properties;
@@ -324,7 +327,14 @@ mod properties_transform_session_edit_tests;
 mod history_panel_select_tests;
 
 #[cfg(test)]
+mod history_buttons_disabled_tests;
+
+#[cfg(test)]
+mod histogram_compact_source_tests;
+#[cfg(test)]
 mod histogram_readout_clear_tests;
+#[cfg(test)]
+mod histogram_source_fallback_tests;
 
 #[cfg(test)]
 mod layers_alt_drag_only_layer_tests;

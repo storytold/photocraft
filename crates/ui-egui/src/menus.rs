@@ -22,8 +22,12 @@ pub(crate) mod invoke;
 mod items;
 pub mod native_menu;
 pub mod parity;
+#[cfg(test)]
+mod plugin_manage_tests;
 pub mod plugin_ui;
 mod state;
+#[cfg(test)]
+mod type_anti_alias_locked_alert_tests;
 #[cfg(test)]
 mod type_convert_editing_greyed_tests;
 #[cfg(test)]
@@ -44,7 +48,7 @@ pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_pat
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
-pub(crate) use state::{can_run, is_enabled_after_transform};
+pub(crate) use state::{can_run, is_enabled_after_transform, nothing_to_save, own_file_moved_on};
 pub use state::{fade_label, is_enabled};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
@@ -174,8 +178,8 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
 }
 
 pub(crate) use state::{
-    clipboard_kinds, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, type_edit_paste_enabled, zoom_in_at_maximum,
-    zoom_out_at_minimum,
+    clipboard_kinds, clipboard_purged, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, note_clipboard_exported,
+    note_clipboard_purged, os_clipboard_may_be_newer, type_edit_paste_enabled, zoom_in_at_maximum, zoom_out_at_minimum,
 };
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
@@ -197,7 +201,7 @@ fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
 }
 
 /// Top-level menus in Photoshop order.
-pub const TOP_MENUS: [&str; 10] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Window", "Help"];
+pub const TOP_MENUS: [&str; 11] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Plugins", "Window", "Help"];
 
 /// UI-level commands (handled by the shell rather than the engine): id, label, menu, shortcut.
 /// The table is the engine's ([`photocraft_engine::shell_commands::SHELL_COMMANDS`]), so the
@@ -225,6 +229,15 @@ mod layer_mask_block_order_tests;
 
 #[cfg(test)]
 mod rasterize_layers_label_tests;
+
+#[cfg(test)]
+mod altered_video_label_tests;
+
+#[cfg(test)]
+mod equalize_label_tests;
+
+#[cfg(test)]
+mod language_options_text_entries_tests;
 
 #[cfg(test)]
 mod layer_style_check_marks_tests;

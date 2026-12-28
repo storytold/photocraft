@@ -1688,8 +1688,10 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
             let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
             vec![
-                choice("channel", tl!("Channel"), channels(&load), &first),
-                Param::new("invert", tl!("Invert"), ParamKind::bool(false)),
+                // Nothing is remembered: every opening starts on the first channel with Invert off and New
+                // Selection, as in the reference application (#30739).
+                choice("channel", tl!("Channel"), channels(&load), &first).not_remembered(),
+                Param::new("invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
                 // Four radio buttons with the full names, as in the reference application (#30741); the values stay.
                 Param::new(
                     "operation",
@@ -1703,7 +1705,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
                         ]),
                         Some("new".to_owned()),
                     ),
-                ),
+                )
+                .not_remembered(),
             ]
         }
         "image.applyImage" => {
@@ -3028,14 +3031,10 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     write(path, &bytes)?;
     app.detach_others_from_file(path, doc.id);
     app.restamp_own_file(doc.id, path);
-    // Over the document's own file, Revert goes back to the canvas that was written, not to the live one.
-    let written = doc.canvas_state;
-    let _ = app.with_document(doc.id, |app| {
-        if let Some(st) = app.session.active_mut() {
-            st.copied_to(path, written);
-        }
-        Ok(())
-    });
+    if let Some(st) = app.session.document_mut(doc.id) {
+        // Over the document's own file, Revert goes back to the canvas that was written, not to the live one.
+        st.copied_to(path, doc.canvas_state);
+    }
     let template = "Saved a copy as {path}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path)]);
     app.ui.status_error = false;

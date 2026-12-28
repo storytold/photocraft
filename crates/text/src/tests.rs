@@ -5280,8 +5280,8 @@ fn rebuilt_engine_data(layer: &TextLayer) -> crate::engine_data::Value {
     crate::psd::engine_data(&crate::psd::parse_tysh(&crate::psd::build_tysh(layer, 72.0, None).unwrap()).unwrap().text).unwrap()
 }
 
-/// #6129: an edit rebuilds the paragraph runs from the model, which has no word spacing,
-/// kinsoku order, composer or leading type. Each paragraph keeps the file's values
+/// #6129: an edit rebuilds the paragraph runs from the model, which has no kinsoku order,
+/// composer or leading type. Each paragraph keeps the file's values
 /// for those, while the keys the model holds take the edited values.
 #[test]
 fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
@@ -5319,7 +5319,8 @@ fn tysh_rebuild_keeps_paragraph_keys_the_model_does_not_hold() {
         assert_eq!(p.get("KinsokuOrder").and_then(E::as_i64), Some(30 + i as i64), "paragraph {i} keeps its own kinsoku order");
         assert_eq!(p.get("LeadingType").and_then(E::as_i64), Some(1));
         assert_eq!(p.get("EveryLineComposer").and_then(E::as_bool), Some(true));
-        assert_eq!(p.get("WordSpacing").and_then(E::as_array).map(<[E]>::len), Some(3));
+        let word: Vec<f32> = p.get("WordSpacing").and_then(E::as_array).unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+        assert_eq!(word, [0.8, 1.0, 1.33], "the model holds the spacing: its values are written");
     }
     let justification = |i: usize| runs[i].path(&["ParagraphSheet", "Properties", "Justification"]).and_then(E::as_i64);
     assert_eq!(justification(0), Some(2), "the edited alignment is written");
@@ -6202,4 +6203,177 @@ fn right_to_left_trailing_spaces_in_the_words_run_hang() {
             }
         }
     }
+}
+
+/// A layer of `text` whose paragraphs (`(byte length, word spacing desired)`) have the given word spacing.
+fn spaced_layer(text: &str, words: &[(usize, f32)]) -> TextLayer {
+    use photocraft_doc::text::{Kerning, SpacingRange};
+    let style = CharStyle { kerning: Kerning::Metrics, ..Default::default() };
+    let paragraphs = words
+        .iter()
+        .map(|&(len, desired)| ParagraphRun { len, style: ParagraphStyle { word_spacing: SpacingRange::new(desired, desired, desired), ..Default::default() } })
+        .collect();
+    TextLayer { paragraphs, ..styled(text, style) }
+}
+
+/// A block with the numbered objects `models` (one object each, at its own slot) and nothing else.
+fn numbered_block(models: Vec<crate::engine_data::Value>) -> Vec<u8> {
+    use crate::engine_data::Value as E;
+    let objects = models.into_iter().map(|m| E::Dict(vec![("0".into(), m)])).collect();
+    crate::engine_data::write_bare(&[
+        ("98".into(), E::Dict(vec![("0".into(), E::Int(14))])),
+        ("0".into(), E::dict()),
+        ("1".into(), E::Dict(vec![("1".into(), E::Array(objects))])),
+    ])
+}
+
+/// The word spacing (`/17`) of each paragraph run of the numbered object at slot 0 of `block`: its length and desired value.
+fn numbered_word_spacing(block: &[u8]) -> Vec<(i64, Option<f64>)> {
+    use crate::engine_data::Value as E;
+    let block = crate::psd::parse_txt2(block).unwrap();
+    let runs = block.path(&["1", "1"]).and_then(E::as_array).and_then(<[E]>::first).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array).unwrap();
+    runs.iter()
+        .map(|r| {
+            let desired = r.path(&["0", "0", "5", "17"]).and_then(E::as_array).and_then(|a| a.get(1)).and_then(E::as_f64);
+            (r.get("1").and_then(E::as_i64).unwrap(), desired)
+        })
+        .collect()
+}
+
+/// A block that is kept holds the layers' spacing in the older Photoshop's objects too, and in a numbered object that
+/// has no paragraph runs or whose run has no settings; an older-only block is no longer left with the old values.
+#[test]
+fn a_kept_block_gets_the_current_spacing_in_both_forms() {
+    use crate::engine_data::Value as E;
+    let layer = spaced_layer("One\nTwo", &[(4, 2.0), (3, 1.0)]);
+    // The older form: runs that hold the settings of before the edit.
+    let mut objects = photoshop_era_objects(&["One\rTwo"]);
+    let model = objects.get_mut("TextObjects").and_then(|o| if let E::Array(a) = o { a.first_mut() } else { None }).and_then(|e| e.get_mut("Model")).unwrap();
+    let sheet = E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("Features".into(), E::Dict(vec![]))]))]);
+    let run = |len: i64| E::Dict(vec![("RunData".into(), sheet.clone()), ("Length".into(), E::Int(len))]);
+    model.set("ParagraphRun", E::Dict(vec![("RunArray".into(), E::Array(vec![run(8)]))]));
+    let prev =
+        crate::engine_data::write_bare(&[("98".into(), E::Dict(vec![("0".into(), E::Int(14))])), ("0".into(), E::dict()), ("DocumentObjects".into(), objects)]);
+    let kept = crate::psd::parse_txt2(&crate::psd::keep_txt2(&[(0, &layer)], Some(&prev))).unwrap();
+    let runs = kept
+        .path(&["DocumentObjects", "TextObjects"])
+        .and_then(E::as_array)
+        .and_then(<[E]>::first)
+        .and_then(|e| e.path(&["Model", "ParagraphRun", "RunArray"]));
+    let desired = |r: &E| r.path(&["RunData", "ParagraphSheet", "Features", "WordSpacing"]).and_then(E::as_array).and_then(|a| a.get(1)).and_then(E::as_f64);
+    let runs = runs.and_then(E::as_array).unwrap();
+    assert_eq!(runs.iter().map(|r| r.get("Length").and_then(E::as_i64)).collect::<Vec<_>>(), [Some(4), Some(4)]);
+    assert_eq!(runs.iter().map(desired).collect::<Vec<_>>(), [Some(2.0), Some(1.0)]);
+    // An entry whose text is no longer the layer's is left as it is.
+    let other = spaced_layer("Other", &[(5, 2.0)]);
+    assert!(crate::psd::keep_txt2(&[(0, &other)], Some(&prev)) == prev);
+    // The numbered form: no paragraph runs, and a run without settings.
+    for model in [
+        E::Dict(vec![("0".into(), E::String("One\rTwo\r".into()))]),
+        E::Dict(vec![
+            ("0".into(), E::String("One\rTwo\r".into())),
+            ("5".into(), E::Dict(vec![("0".into(), E::Array(vec![E::Dict(vec![("1".into(), E::Int(8))])]))])),
+        ]),
+    ] {
+        let kept = crate::psd::keep_txt2(&[(0, &layer)], Some(&numbered_block(vec![model])));
+        assert_eq!(numbered_word_spacing(&kept), [(4, Some(2.0)), (4, Some(1.0))]);
+    }
+}
+
+/// An older run without a `Features` dictionary says nothing about the spacing, which the layer's EngineData holds:
+/// a save without an edit still writes the block back as it was, whatever the layer's spacing.
+#[test]
+fn an_older_run_without_settings_keeps_an_unedited_block_as_it_was() {
+    let prev = photoshop_era_txt2(&["One"]);
+    let layer = spaced_layer("One", &[(3, 2.0)]);
+    let out = crate::psd::build_txt2(&[(0, &layer)], Some(&prev));
+    assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
+    // One such run over two paragraphs with different spacing is not split.
+    // (The fixture makes a run per paragraph: one run is made to cover the whole text here.)
+    let mut objects = photoshop_era_objects(&["A\rB"]);
+    if let crate::engine_data::Value::Array(entries) = objects.get_mut("TextObjects").unwrap() {
+        let model = entries[0].get_mut("Model").unwrap();
+        let one = model.path(&["ParagraphRun", "RunArray"]).and_then(crate::engine_data::Value::as_array).unwrap()[0].clone();
+        let mut one = one;
+        one.set("Length", crate::engine_data::Value::Int(4));
+        model.set("ParagraphRun", crate::engine_data::Value::Dict(vec![("RunArray".into(), crate::engine_data::Value::Array(vec![one]))]));
+    }
+    let prev = crate::engine_data::write_bare(&[
+        ("98".into(), crate::engine_data::Value::Dict(vec![("0".into(), crate::engine_data::Value::Int(14))])),
+        ("0".into(), crate::engine_data::Value::dict()),
+        ("DocumentObjects".into(), objects),
+    ]);
+    let layer = spaced_layer("A\nB", &[(2, 2.0), (1, 1.0)]);
+    let out = crate::psd::build_txt2(&[(0, &layer)], Some(&prev));
+    assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
+    // Nor does an entry without paragraph runs make the numbered list necessary.
+    let mut objects = photoshop_era_objects(&["One"]);
+    if let crate::engine_data::Value::Array(entries) = objects.get_mut("TextObjects").unwrap() {
+        entries[0].get_mut("Model").unwrap().set("ParagraphRun", crate::engine_data::Value::dict());
+    }
+    let prev = crate::engine_data::write_bare(&[
+        ("98".into(), crate::engine_data::Value::Dict(vec![("0".into(), crate::engine_data::Value::Int(14))])),
+        ("0".into(), crate::engine_data::Value::dict()),
+        ("DocumentObjects".into(), objects),
+    ]);
+    let layer = spaced_layer("One", &[(3, 2.0)]);
+    let out = crate::psd::build_txt2(&[(0, &layer)], Some(&prev));
+    assert!(out == prev, "the block changed:\n{}", String::from_utf8_lossy(&out));
+}
+
+/// The runs after a split count against the number of runs the import reads: the spacing of a paragraph is not
+/// carried past it, so the run that would be split loses the spacing instead.
+#[test]
+fn a_split_never_leaves_more_runs_than_the_import_reads() {
+    use crate::engine_data::Value as E;
+    const MOST: usize = 65_536;
+    let layer = spaced_layer("A\nB", &[(2, 2.0), (1, 1.0)]);
+    let run = |len: i64, props: E| E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("5".into(), props)]))])), ("1".into(), E::Int(len))]);
+    // The first run holds the spacing from before the edit, and a key that is not spacing.
+    let stale = E::Dict(vec![
+        ("17".into(), E::Array(vec![E::Real(0.5), E::Real(1.0), E::Real(1.5)])),
+        ("18".into(), E::Array(vec![E::Real(0.0); 3])),
+        ("19".into(), E::Array(vec![E::Real(1.0); 3])),
+        ("6".into(), E::Int(1)),
+    ]);
+    let mut runs = vec![run(4, stale)];
+    runs.extend((1..MOST).map(|_| run(0, E::dict())));
+    let model = E::Dict(vec![("0".into(), E::String("A\rB\r".into())), ("5".into(), E::Dict(vec![("0".into(), E::Array(runs))]))]);
+    let kept = crate::psd::keep_txt2(&[(0, &layer)], Some(&numbered_block(vec![model])));
+    let spaced = numbered_word_spacing(&kept);
+    assert_eq!(spaced.len(), MOST, "no run was added");
+    assert_eq!(spaced[0], (4, None), "the run that could not be split holds no spacing");
+    let block = crate::psd::parse_txt2(&kept).unwrap();
+    let props = block.path(&["1", "1"]).and_then(E::as_array).and_then(<[E]>::first).and_then(|o| o.path(&["0", "5", "0"])).and_then(E::as_array).unwrap()[0]
+        .path(&["0", "0", "5"])
+        .cloned()
+        .unwrap();
+    assert!(["17", "18", "19"].iter().all(|k| props.get(k).is_none()), "the old spacing is taken out");
+    assert_eq!(props.get("6").and_then(E::as_i64), Some(1), "the other keys stay");
+}
+
+/// The copies of the runs split for spacing count together: many large runs that each fit alone do not, once they have
+/// used the allowance, copy more. The runs left whole hold no spacing, as a run too large to split alone does.
+#[test]
+fn the_copies_of_split_runs_share_one_allowance() {
+    use crate::engine_data::Value as E;
+    const RUNS: usize = 60;
+    let text = "A\nB\n".repeat(RUNS).trim_end().to_string();
+    let words: Vec<(usize, f32)> = (0..RUNS * 2).map(|i| (if i + 1 == RUNS * 2 { 1 } else { 2 }, if i % 2 == 0 { 2.0 } else { 1.0 })).collect();
+    let layer = spaced_layer(&text, &words);
+    // Each run covers two paragraphs and holds a large value: 60 of them fit the allowance once, 120 copies do not.
+    let big = E::Array(vec![E::Int(1); 50_000]);
+    let run = || {
+        let props = E::Dict(vec![("99".into(), big.clone())]);
+        E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("5".into(), props)]))])), ("1".into(), E::Int(4))])
+    };
+    let model = E::Dict(vec![
+        ("0".into(), E::String(format!("{}\r", text.replace('\n', "\r")))),
+        ("5".into(), E::Dict(vec![("0".into(), E::Array((0..RUNS).map(|_| run()).collect()))])),
+    ]);
+    let kept = crate::psd::keep_txt2(&[(0, &layer)], Some(&numbered_block(vec![model])));
+    let runs = numbered_word_spacing(&kept);
+    let split = runs.iter().filter(|r| r.1.is_some()).count();
+    assert!(runs.len() > RUNS && runs.len() < RUNS * 2, "some runs were split and some were not: {} runs", runs.len());
+    assert_eq!(split, 2 * (runs.len() - RUNS), "a run is split in two or left whole, holding no spacing");
 }

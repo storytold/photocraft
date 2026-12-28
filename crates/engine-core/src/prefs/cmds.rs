@@ -17,6 +17,7 @@ pub const PIXEL_ASPECT_RATIOS_COPY_SECTION: &str = "photocraft.pixel-aspect-rati
 /// Preference entries used by the app's "Don't show again" warnings.
 pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.delete.confirmation",
+    "layer.delete.menuConfirmation",
     "path.deleteAnchor.liveShape",
     "edit.assignProfile.layers",
     "edit.freeTransform.videoLayer",
@@ -32,11 +33,13 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "rectMarquee.noPixelsSelected",
     "lineMarquee.noPixelsSelected",
     "polygonLasso.noPixelsSelected",
+    "lasso.noPixelsSelected",
     "magicWand.noPixelsSelected",
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
     "layer.flattenImage.hiddenLayers",
+    "filter.convertForSmartFilters.info",
     "edit.purge.confirmation",
     "view.screenMode.fullScreen.notice",
     "view.pixelAspectRatioCorrection.note",
