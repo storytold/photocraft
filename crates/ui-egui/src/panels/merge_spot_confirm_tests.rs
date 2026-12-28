@@ -67,8 +67,10 @@ fn ok_flattens_and_merges_in_one_step() {
     let (before, n) = ((layers(&app), channels(&app)), steps(&app));
     merge(&mut app, &ctx);
     let id = question(&app).unwrap();
+    let _ = crate::panels::history::take(&mut app);
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     assert!(question(&app).is_none());
+    assert!(crate::panels::history::take(&mut app).is_some(), "the History panel shows the new step");
     assert_eq!(layers(&app), ["Background"], "the layers are flattened");
     assert_eq!(channels(&app), ["Alpha 1"], "the spot channel is merged, the alpha kept");
     assert_eq!(steps(&app), n + 1, "one step");

@@ -47,7 +47,13 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         alerts::report_error(app, tl!("The document changed. Choose Merge Spot Channel again."));
         return true;
     }
-    if let Err(error) = app.run(COMMAND, json!({ "channel": ask.channel })) {
+    // As the menu runs it: the Layers and History panels show the new layer and step.
+    let revealed = crate::layer_reveal::mark(app);
+    let history = crate::panels::history::mark(app);
+    let result = app.run(COMMAND, json!({ "channel": ask.channel }));
+    crate::layer_reveal::file(app, revealed);
+    crate::panels::history::file(app, history);
+    if let Err(error) = result {
         alerts::report_error(app, error);
     }
     true
