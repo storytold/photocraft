@@ -155,26 +155,7 @@ impl Manifest {
         if self.overlap > MAX_OVERLAP {
             return Err(Error::Manifest(format!("`overlap` {} exceeds {MAX_OVERLAP}", self.overlap)));
         }
-        for (k, spec) in &self.params {
-            if !valid_key(k) {
-                return Err(Error::Manifest(format!("invalid parameter name {k:?}")));
-            }
-            match spec {
-                ParamSpec::Number { min, max, default, .. } if !(min.is_finite() && max.is_finite() && default.is_finite()) || min > max => {
-                    return Err(Error::Manifest(format!("parameter `{k}`: bad range")));
-                }
-                ParamSpec::Int { min, max, .. } if min > max => return Err(Error::Manifest(format!("parameter `{k}`: bad range"))),
-                ParamSpec::Choice { options, default } => {
-                    if options.is_empty() || options.len() > 64 || options.iter().any(|o| o.is_empty() || o.contains(['|', '"'])) {
-                        return Err(Error::Manifest(format!("parameter `{k}`: choices must be 1-64 non-empty strings without | or \"")));
-                    }
-                    if default.as_ref().is_some_and(|d| !options.contains(d)) {
-                        return Err(Error::Manifest(format!("parameter `{k}`: default is not one of the options")));
-                    }
-                }
-                _ => {}
-            }
-        }
+        validate_params(&self.params)?;
         Ok(())
     }
 
@@ -305,7 +286,7 @@ impl Manifest {
 }
 
 /// Reads the `params` object keeping its key order (serde_json's `Map` would sort it).
-fn ordered_params<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<(String, ParamSpec)>, D::Error> {
+pub fn ordered_params<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<(String, ParamSpec)>, D::Error> {
     struct V;
     impl<'de> serde::de::Visitor<'de> for V {
         type Value = Vec<(String, ParamSpec)>;
@@ -342,6 +323,33 @@ fn params_as_object<S: serde::Serializer>(p: &[(String, ParamSpec)], s: S) -> st
         m.serialize_entry(k, v)?;
     }
     m.end()
+}
+
+/// Validates a declared parameter list: names and specs must be sound. The `params` part of
+/// [`Manifest::validate`], shared with manifest-driven external editors so both reject the same
+/// broken declarations at load time.
+pub fn validate_params(params: &[(String, ParamSpec)]) -> Result<()> {
+    for (k, spec) in params {
+        if !valid_key(k) {
+            return Err(Error::Manifest(format!("invalid parameter name {k:?}")));
+        }
+        match spec {
+            ParamSpec::Number { min, max, default, .. } if !(min.is_finite() && max.is_finite() && default.is_finite()) || min > max => {
+                return Err(Error::Manifest(format!("parameter `{k}`: bad range")));
+            }
+            ParamSpec::Int { min, max, .. } if min > max => return Err(Error::Manifest(format!("parameter `{k}`: bad range"))),
+            ParamSpec::Choice { options, default } => {
+                if options.is_empty() || options.len() > 64 || options.iter().any(|o| o.is_empty() || o.contains(['|', '"'])) {
+                    return Err(Error::Manifest(format!("parameter `{k}`: choices must be 1-64 non-empty strings without | or \"")));
+                }
+                if default.as_ref().is_some_and(|d| !options.contains(d)) {
+                    return Err(Error::Manifest(format!("parameter `{k}`: default is not one of the options")));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// `[A-Za-z0-9._-]{1,64}`.

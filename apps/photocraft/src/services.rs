@@ -1400,6 +1400,7 @@ pub fn native(
             })
         }),
         open_external_svg: Some(Box::new(crate::external_svg::open)),
+        external_editor: crate::external_editor::service(),
         clipboard_get_image: Some({
             let clip = clip.clone();
             let unreadable = clip_unreadable.clone();

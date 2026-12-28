@@ -24,6 +24,7 @@ pub fn is_live(id: &str) -> bool {
     static UI_IDS: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
     photocraft_engine::commands::find(id).is_some()
         || UI_IDS.get_or_init(|| UI_COMMANDS.iter().map(|c| c.0).collect()).contains(id)
+        || id.starts_with(crate::external_editors::COMMAND_PREFIX)
         || id.starts_with(super::DOCUMENT_ITEM)
         || id.starts_with(SHOW_ALL_ITEM)
         || id == "view.proofSetup.custom"
@@ -343,6 +344,20 @@ fn name_last_filter_row(app: &PhotocraftApp, rows: &mut [Row]) {
 
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
+/// The menu rows of the manifest-driven external editors: one row per local manifest, so a new
+/// plug-in needs no compiled-in table edit.
+fn manifest_editor_rows(app: &PhotocraftApp) -> Vec<Row> {
+    crate::external_editors::load()
+        .iter()
+        .map(|m| {
+            let path: Vec<String> = m.menu_path();
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            let command = m.command_id();
+            Row::new(&path, command.as_str(), m.name.as_str()).enabled(is_enabled(app, command.as_str()))
+        })
+        .collect()
+}
+
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // 1) Photoshop's full menu tree, in Photoshop order; live where we implement the command.
     let perspective_crop = crate::perspective_crop_ui::menu_document(app).is_some();
@@ -379,6 +394,8 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         }
         extra.push(row);
     }
+    // Manifest-driven external editors: one row per local manifest.
+    extra.extend(manifest_editor_rows(app));
     for mut e in extra {
         let dup = rows.iter().any(|i| i.command.id == e.command.id || (i.path == e.path && i.label.trim_end_matches('…') == e.label.trim_end_matches('…')));
         if !dup {

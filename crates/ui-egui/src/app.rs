@@ -288,6 +288,7 @@ impl PhotocraftApp {
             close_from_tab_menu: false,
             save_all: None,
             parked_save: None,
+            external_editor_bridge: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
             other_files: Default::default(),

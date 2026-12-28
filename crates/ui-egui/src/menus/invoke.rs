@@ -937,6 +937,15 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if let Some(result) = before_save(app, id, &params) {
         return result.map_err(EngineError::Other);
     }
+    if let Some(tool) = crate::external_editor_bridge::tool_for_command(id) {
+        // Manifest tools with parameters open a parameter dialog first; tools without parameters
+        // run directly.
+        if !tool.manifest.params.is_empty() {
+            let dialog = crate::filter_dialog::open_with_spec(app, id, tool.name, &tool.manifest.params_notation(), serde_json::Map::new());
+            return Ok(dialog_reply(dialog));
+        }
+        return crate::external_editor_bridge::begin(app, ctx, tool).map_err(EngineError::Other);
+    }
     if let Some(result) = crate::smart_svg_ui::intercept(app, id, &params) {
         return result.map_err(EngineError::Other);
     }

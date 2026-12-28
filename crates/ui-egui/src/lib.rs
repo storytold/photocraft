@@ -39,6 +39,8 @@ pub mod control;
 pub mod dialogs;
 #[cfg(not(target_arch = "wasm32"))]
 mod doc_watch;
+pub mod external_editors;
+mod external_editor_bridge;
 pub mod dock;
 pub(crate) mod edit_session;
 pub mod file_dialog;
@@ -304,7 +306,7 @@ pub(crate) use services::saved_revision_after_write;
 pub use services::{
     AdoptAutosaveFn, AppendTextFn, AutomationAuthorizeFn, AutomationCommandFn, AutomationLocateFn, AutomationOpenPcraftFn, AutomationReadFn,
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
-    CommandDownFn, CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource,
+    CommandDownFn, CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalEditorFn, ExternalEditorSession, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource,
     FileStamp, FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn, PhotoshopShortcutsFn,
     PlaceInbox, PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn,
     TabletPollFn, TrashFn, TypeClipboard, WindowFrameFn, WriteFn,
@@ -944,6 +946,7 @@ pub struct PhotocraftApp {
     /// A save parked behind a format's options prompt (TIFF, Targa, JPEG, DDS), run when the
     /// prompt closes (`format_prompts`).
     pub(crate) parked_save: Option<format_prompts::ParkedSave>,
+    external_editor_bridge: Option<external_editor_bridge::Pending>,
     /// Where each document was last saved or exported to through a dialog (#1826): its next Save
     /// As or export dialog starts there rather than beside the document. Session-only.
     pub(crate) save_dirs: HashMap<photocraft_doc::DocId, std::path::PathBuf>,

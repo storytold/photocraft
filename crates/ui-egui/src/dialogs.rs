@@ -294,6 +294,10 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(filter_dialog::offers_profile_load, filter_dialog::run)
         },
+        // Manifest-driven external editors: their command ids are not engine commands, so they
+        // need their own family to open the parameter dialog and run the tool on OK. Listed before
+        // the generic filter family, which owns only engine commands.
+        ParamFamily::new(crate::external_editor_bridge::owns_manifest, crate::external_editor_bridge::run_manifest),
         ParamFamily { check: Some(filter_dialog::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(filter_dialog::owns, filter_dialog::run) },
     ];
 
