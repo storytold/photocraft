@@ -310,7 +310,16 @@ fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain
         // (scratch disk, effect cache, multithreading, missing glyphs) over the user's.
         s.prefs.edit(|p| p.dialogs.insert(LAYERS_PANEL_OPTIONS.into(), options));
     }
-    s.add_document((*st.doc).clone(), None);
+    // OK drops a floating piece before the command runs: the copy starts from the document with the piece placed and
+    // the selection moved with it, as `float_cmds::drop_floating` leaves them. The session keeps the piece for Cancel.
+    let mut doc = photocraft_engine::float_cmds::displayed(st, (0, 0)).unwrap_or_else(|| (*st.doc).clone());
+    if photocraft_engine::float_cmds::floating(st).is_some() {
+        doc.selection = photocraft_engine::float_cmds::selection_after_drop(st).map(std::borrow::Cow::into_owned);
+    }
+    // Added without the linked-file stamps: a document that has them gets its linked files stat'ed when it is added,
+    // which the picker must not wait for. The Layers panel's copy gets them back below.
+    let stamps = std::mem::take(&mut doc.metadata.linked_stamps);
+    s.add_document(doc, None);
     s.set_active_layer(st.active_layer);
     // The params `confirm_new` runs with the picker unchanged, with the path selected in the Paths panel as `app.run`
     // adds it.
@@ -321,6 +330,7 @@ fn build_creation(app: &PhotocraftApp, dialog: DialogId, document: DocId, domain
     let LayerContent::Fill(Fill::Solid(start)) = made.doc.layer(layer)?.content else { return None };
     let mut listed = DocState::clone(&**st);
     *listed.doc_mut() = made.doc.clone();
+    Arc::make_mut(listed.doc_mut()).metadata.linked_stamps = stamps;
     listed.set_active_layer(made.active_layer);
     *listed.selection_mut() = made.selection().to_vec();
     // A real creation adds the new layer to the isolated set while Isolate Layers is on (`isolate_new_layers`).

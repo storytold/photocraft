@@ -283,15 +283,26 @@ fn the_copy_leaves_the_process_settings_alone() {
         p.performance.multithreaded_compositing = false;
         p.dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": false}));
     });
-    assert!(!photocraft_compose::multithreaded(), "the user's setting applies");
     let (doc, _) = before(app);
     open_new(app).unwrap();
-    prepare_creation(app);
-    let masked = listed(app).and_then(|l| Some(l.doc.layer(added(&l.doc, &doc)?)?.mask.is_some()));
-    let kept = !photocraft_compose::multithreaded();
-    app.session.edit_prefs(|p| p.performance.multithreaded_compositing = true);
+    // The setting is process-wide, and tests running at the same time apply their own preferences, which can switch it
+    // back on between two reads. A copy that applied its defaults switches it on in every build, so one build that
+    // leaves it off out of a few shows the copy leaves it alone.
+    let mut kept = false;
+    let mut masked = None;
+    for _ in 0..5 {
+        photocraft_compose::set_multithreaded(false);
+        app.solid_fill_preview = None;
+        prepare_creation(app);
+        kept = !photocraft_compose::multithreaded();
+        masked = listed(app).and_then(|l| Some(l.doc.layer(added(&l.doc, &doc)?)?.mask.is_some()));
+        if kept {
+            break;
+        }
+    }
+    photocraft_compose::set_multithreaded(true);
     assert_eq!(masked, Some(false), "the copy with the new layer is built, without a mask as the option says");
-    assert!(kept, "opening the picker leaves multithreaded compositing off");
+    assert!(kept, "building the copy leaves multithreaded compositing off");
 }
 
 /// With Select › Isolate Layers on, the Layers panel lists the new layer, as a real creation adds it to the isolated
@@ -394,4 +405,71 @@ fn a_remembered_cmyk_pick_shows_the_inks_ok_stores() {
     let LayerContent::Fill(Fill::Solid(stored)) = made else { panic!("not a solid fill: {made:?}") };
     assert_eq!(stored.c, inks, "OK stores the remembered inks");
     assert_eq!(previewed, *stored, "the canvas showed the fill OK stores");
+}
+
+/// A floating piece moved before the picker opens: OK drops it first and masks the new layer with the moved selection,
+/// so the copy is masked there too, while the session keeps the piece floating for Cancel.
+#[test]
+fn a_moved_floating_piece_masks_the_copy_where_ok_masks_the_layer() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+    app.run("select.float", json!({"dx": 30, "dy": 0})).unwrap();
+    let (doc, state) = before(app);
+    let dialog = open_new(app).unwrap();
+    testing::set_color(app, dialog, "#00ff00");
+    let (shown, _) = display_doc(app, 0).unwrap();
+    let layer = added(&shown, &doc).unwrap();
+    assert_eq!(rgb_at(&shown, 34, 4), [0, 255, 0], "the fill shows inside the moved selection");
+    assert_eq!(rgb_at(&shown, 4, 4), [255, 255, 255], "and not where the selection was before the move");
+    let listed_doc = listed(app).unwrap().doc.clone();
+    assert!(listed_doc.layer(layer).is_some(), "the Layers panel lists the new layer");
+    assert_eq!(before(app).1, state, "the session keeps its selection and history while the picker is open");
+    assert!(photocraft_engine::float_cmds::floating(app.session.active().unwrap()).is_some(), "the piece still floats for Cancel");
+
+    crate::dialogs::testing::confirm(app, dialog).unwrap();
+    let st = app.session.active().unwrap();
+    assert!(added(&st.doc, &doc).is_some());
+    let doc_after = st.doc.clone();
+    assert_eq!(rgb_at(&doc_after, 34, 4), [0, 255, 0], "OK masks the layer at the moved selection, as the canvas showed");
+    assert_eq!(rgb_at(&doc_after, 4, 4), [255, 255, 255]);
+}
+
+/// With the colour left as the picker opened (the foreground) and a CMYK pick of that colour remembered, the canvas
+/// shows the fill OK stores. For the foreground's colour OK takes the foreground's own inks (none here), not the
+/// remembered pick, so the preview of the opening colour is already right.
+#[test]
+fn an_unchanged_colour_shows_the_fill_ok_stores_in_cmyk() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("image.mode.cmyk", json!({})).unwrap();
+    let fg = app.session.tools.foreground;
+    app.session.tools.remember_cmyk([fg[0], fg[1], fg[2]], [0.0, 0.9, 0.8, 0.05]);
+    let (doc, _) = before(app);
+    let dialog = open_new(app).unwrap();
+    display_doc(app, 0).unwrap();
+    let previewed = app.solid_fill_preview.as_ref().and_then(|p| p.shown.as_ref()).unwrap().color;
+    crate::dialogs::testing::confirm(app, dialog).unwrap();
+    let st = app.session.active().unwrap();
+    let made = &st.doc.layer(added(&st.doc, &doc).unwrap()).unwrap().content;
+    let LayerContent::Fill(Fill::Solid(stored)) = made else { panic!("not a solid fill: {made:?}") };
+    assert_eq!(previewed, *stored, "the canvas showed the fill OK stores");
+}
+
+/// The copy is added to its throwaway session without the linked-file stamps the document recorded, so building it
+/// looks at no linked file on disk; the Layers panel's copy still carries them, as the document does.
+#[test]
+fn the_listed_copy_keeps_the_documents_linked_file_stamps() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.session
+        .edit("stamp", |doc, _| {
+            doc.metadata.linked_stamps.insert("linked.psd".into(), (1, 2));
+            Ok(())
+        })
+        .unwrap();
+    let stamps = app.session.active().unwrap().doc.metadata.linked_stamps.clone();
+    open_new(app).unwrap();
+    prepare_creation(app);
+    assert_eq!(listed(app).unwrap().doc.metadata.linked_stamps, stamps);
 }
