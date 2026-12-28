@@ -289,3 +289,59 @@ fn a_generative_layer_is_refused_before_a_floating_selection_drops() {
     assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
     assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
 }
+
+/// Only the displayed frame of a video layer would be baked, so it is refused.
+#[test]
+fn a_video_layer_is_refused() {
+    let (mut s, id) = setup("rgb", 8);
+    let l = Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap();
+    let frame = l.surface().unwrap().clone();
+    l.video = Some(photocraft_doc::VideoData::new(vec![frame.clone(), frame], 24.0));
+    refused(&mut s, json!({}), "video layer");
+}
+
+/// The coverage is built over the canvas and the pixels, across the path's whole reach: a path far
+/// larger than the pixels is refused by the budget, with the document unchanged.
+#[test]
+fn a_path_far_larger_than_the_pixels_is_refused_by_the_budget() {
+    let (mut s, id) = setup("rgb", 8);
+    s.execute("layer.vectorMask.edit", json!({"path": {"subpaths": [{"knots": [[0, 0], [100001, 0], [100001, 100001], [0, 100001]]}]}})).unwrap();
+    let l = Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap();
+    let fmt = l.surface().unwrap().format();
+    let mut surface = photocraft_raster::Surface::new(fmt);
+    surface.write_region(photocraft_geom::Rect::new(100_000, 100_000, 100_001, 100_001), &[1.0, 0.0, 0.0, 1.0]);
+    l.content = LayerContent::Raster(surface);
+    refused(&mut s, json!({}), "working memory");
+}
+
+/// A piece floated far away makes the layer's bounds too large for Apply: judged on the document as
+/// the drop leaves it, so the refusal comes before the drop and the piece still floats.
+#[test]
+fn a_budget_refusal_after_the_drop_leaves_a_floating_selection_floating() {
+    let (mut s, _) = setup("rgb", 8);
+    s.execute("select.rect", json!({"x": 12, "y": 12, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"copy": true, "dx": 100_000, "dy": 100_000})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute(APPLY, json!({})).unwrap_err().to_string();
+    assert!(err.contains("working memory"), "{err}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+}
+
+/// Past the canvas, the vector mask keeps covering a layer that is opaque through its default pixel:
+/// the area it reaches is baked, not only the canvas, so enlarging the canvas shows no hole.
+#[test]
+fn a_mask_reaching_past_the_canvas_keeps_covering_a_default_opaque_layer() {
+    let (mut s, id) = setup("rgb", 8);
+    s.execute("layer.vectorMask.edit", json!({"path": {"subpaths": [{"knots": [[60, 10], [100, 10], [100, 40], [60, 40]]}]}})).unwrap();
+    let l = Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap();
+    let fmt = l.surface().unwrap().format();
+    l.content = LayerContent::Raster(photocraft_raster::Surface::with_default(fmt, &[0.2, 0.4, 0.6, 1.0]));
+    s.execute(APPLY, json!({})).unwrap();
+    let surf = doc(&s).layer(id).unwrap().surface().unwrap();
+    for (x, y, shown) in [(70, 20, true), (90, 20, true), (90, 50, false), (30, 20, false), (200, 20, false)] {
+        let a = surf.sample_channel(x, y, 3);
+        assert_eq!(a > 0.5, shown, "alpha {a} at {x},{y}");
+    }
+}

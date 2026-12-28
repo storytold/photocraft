@@ -277,6 +277,11 @@ fn apply_refusal(layer: &photocraft_doc::Layer) -> Result<()> {
     if layer.frame.is_some() {
         return Err(EngineError::Other("the vector mask of a frame cannot be applied".into()));
     }
+    // Only the displayed frame would be baked: the others keep their pixels, and show them unmasked
+    // once the playhead moves and the mask is gone.
+    if layer.video.is_some() {
+        return Err(EngineError::Other("the vector mask of a video layer cannot be applied".into()));
+    }
     let vm = layer.vector_mask.as_ref().ok_or_else(|| EngineError::Other("layer has no vector mask".into()))?;
     if !vm.enabled {
         return Err(EngineError::Other("the vector mask is disabled".into()));
@@ -308,43 +313,59 @@ fn apply_refusal(layer: &photocraft_doc::Layer) -> Result<()> {
     Ok(())
 }
 
-/// The pixels Apply scales (checked against the dense budget): where the surface differs from its
-/// default pixel, plus the canvas when that default is not clear and so shows everywhere.
+/// The pixels Apply scales, checked against the dense budget: where the surface differs from its
+/// default pixel and, when that default is not clear and so shows everywhere, the canvas and the
+/// whole area the vector mask can differ from its outside value in (the new default pixel takes
+/// that value, so nothing the mask covers may stay outside the scaled pixels). The coverage built
+/// over the canvas and these pixels is checked too: a path far larger than the pixels is built
+/// across its whole extent.
 fn apply_area(doc: &Document, layer: &photocraft_doc::Layer) -> Result<Rect> {
+    let support = layer
+        .vector_mask
+        .as_ref()
+        .filter(|vm| vm.enabled)
+        .map_or(Rect::EMPTY, |vm| vector::feather::path_area(&vm.path, photocraft_compose::masks::feather_sigma(vm.feather)));
     let r = layer.surface().map_or(Rect::EMPTY, |surf| {
         let bounds = surf.content_bounds();
-        if surf.default_is_clear() { bounds } else { bounds.union(&doc.bounds()) }
+        if surf.default_is_clear() { bounds } else { bounds.union(&doc.bounds()).union(&support) }
     });
     let n = layer.surface().map_or(4, |surf| surf.channels() as u64);
     // Native samples and the mask's coverage over the area.
     crate::allocation::check_dense(r, n.saturating_mul(4).saturating_add(8), "applying the vector mask")?;
+    // The coverage's planes over the part of the path's reach that lies in what it is built over.
+    crate::allocation::check_dense(support.intersect(&doc.bounds().union(&r)), 12, "applying the vector mask")?;
     Ok(r)
 }
 
 /// What refuses Apply for the layer the call targets, asked before dispatch drops a floating
 /// selection: a refused Apply leaves the piece floating, with no Move step (#13169). Besides
 /// [`apply_refusal`], the pixel locks the layer is under (its own, its group's) and the dense
-/// budget, which the command meets later. The drop may still change the pixels' bounds a little,
-/// so the command checks the budget again.
+/// budget, which the command meets later. Judged on the document as it is once the piece is
+/// placed ([`crate::float_cmds::displayed`]), as the command will see it.
 pub(crate) fn vector_mask_apply_refusal(s: &Session, p: &Value) -> Result<()> {
     let Some(st) = s.active() else { return Ok(()) };
     let id = layer_id(s, p)?;
-    let Some(layer) = st.doc.layer(id) else { return Ok(()) };
+    let dropped = crate::float_cmds::displayed(st, (0, 0));
+    let doc: &Document = dropped.as_ref().unwrap_or(&st.doc);
+    let Some(layer) = doc.layer(id) else { return Ok(()) };
     apply_refusal(layer)?;
-    crate::commands::check_pixels_unlocked(&st.doc, id)?;
-    apply_area(&st.doc, layer).map(|_| ())
+    crate::commands::check_pixels_unlocked(doc, id)?;
+    apply_area(doc, layer).map(|_| ())
 }
 
 /// Apply Vector Mask: multiplies the pixels' alpha by the vector mask as the compositor shows it,
 /// density and feather included, then removes the vector mask in one step. A layer mask stays as
 /// it was. Measured in the reference on pixel layers; every other kind of layer, a frame, a
-/// disabled vector mask, the layer's own Lock All, a generative layer, a surface without transparency, a mask that hides the layer's effects and an
-/// aligned Gradient Overlay are refused with a reason (#31380).
+/// disabled vector mask, the layer's own Lock All, a generative or video layer, a surface without
+/// transparency, a mask that hides the layer's effects and an aligned Gradient Overlay are refused
+/// with a reason (#31380).
 pub(super) fn vector_mask_apply(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_id(s, p)?;
     s.edit("Apply Vector Mask", |doc, _| {
         let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         apply_refusal(layer)?;
+        // Before any coverage is built: a locked layer is refused without that work.
+        crate::commands::check_pixels_unlocked(doc, id)?;
         let r = apply_area(doc, layer)?;
         // The vector mask alone (a layer mask stays on the layer), over the canvas and any
         // off-canvas pixels: outside its area the result is only the mask's outside value.
