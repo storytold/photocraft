@@ -432,16 +432,40 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolid
 /// modified mark shows unsaved changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     let scaled = if app.ui.view.display_aspect() == 1.0 { String::new() } else { format!(" {}", tl!("[scaled]")) };
-    title_with(app, i, zoom, &scaled)
+    title_with(app, i, zoom, &scaled, true)
 }
 
-/// [`tab_title_at`] without "[scaled]", for a place that does not show the stretched view: Print's label.
+/// [`tab_title_at`] without "[scaled]" and without the proof's name, for a place that does not show the view: Print's
+/// label.
 pub(crate) fn unscaled_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
-    title_with(app, i, zoom, "")
+    title_with(app, i, zoom, "", false)
 }
 
-/// The title of [`tab_title_at`] with `scaled` after the mode part, before a save's progress.
-fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str) -> String {
+/// The short name View › Proof Setup adds to the title while Proof Colors is on, "/Cyan" without the slash: "CMYK" for
+/// Working CMYK, a plate's ink, "CMY", "Macintosh", the colour blindness type, else the proof profile's description
+/// (Custom…). Internet Standard RGB and Monitor RGB show the profile's description until the choice is remembered
+/// (#27959). `None` with Proof Colors off.
+fn proof_name(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<String> {
+    use photocraft_engine::color_cmds::ColorExt as _;
+    use photocraft_engine::proof_sim::ProofKind;
+    let view = app.session.color().proof_ref(doc).filter(|view| view.enabled)?;
+    Some(match view.setup.kind {
+        ProofKind::Plate(0) => tl!("Cyan").to_string(),
+        ProofKind::Plate(1) => tl!("Magenta").to_string(),
+        ProofKind::Plate(2) => tl!("Yellow").to_string(),
+        ProofKind::Plate(_) => tl!("Black").to_string(),
+        ProofKind::CmyPlate => tl!("CMY").to_string(),
+        ProofKind::LegacyMacintoshRgb => tl!("Macintosh").to_string(),
+        ProofKind::Protanopia => tl!("Protanopia").to_string(),
+        ProofKind::Deuteranopia => tl!("Deuteranopia").to_string(),
+        ProofKind::Profile if matches!(view.setup.name.as_str(), "working-cmyk" | "workingCmyk") => tl!("CMYK").to_string(),
+        ProofKind::Profile => view.setup.profile.description.clone(),
+    })
+}
+
+/// The title of [`tab_title_at`] with `scaled` after the mode part, before a save's progress; `proof` adds the proof's
+/// name after the mode and depth.
+fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str, proof: bool) -> String {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
     let Some(st) = app.session.documents().get(i) else { return String::new() };
@@ -497,7 +521,11 @@ fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str) -> String 
     } else {
         String::new()
     };
-    format!("{} @ {}% ({layer}{mode}{mark}{preview}){scaled}{saving}", titled_name(app, st), fmt_zoom(zoom))
+    // The name follows the plain composite title only: a mask, a channel, Quick Mask, a pending crop and the Convert to
+    // Profile preview keep their titles (not measured, #27962).
+    let plain = !quick_mask && !mask && !filter_mask_target && !crop_preview && preview.is_empty() && st.channel_view.target == ChannelTarget::Composite;
+    let proof = proof.then(|| proof_name(app, st.doc.id)).flatten().filter(|_| plain).map(|name| format!("/{name}")).unwrap_or_default();
+    format!("{} @ {}% ({layer}{mode}{mark}{proof}{preview}){scaled}{saving}", titled_name(app, st), fmt_zoom(zoom))
 }
 
 /// Whether the tab marks `st`'s profile as other than the working space: a tagged 8- or 16-bit RGB document whose
@@ -607,6 +635,10 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
         None => document_count.saturating_sub(1),
     }
 }
+
+#[cfg(test)]
+#[path = "proof_title_tests.rs"]
+mod proof_title_tests;
 
 #[cfg(test)]
 #[path = "../canvas_scaled_title_tests.rs"]

@@ -517,7 +517,7 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 _ => None,
             }
         }
-        // Shape Blur and Displace are not in that table.
+        // The INK_FILTERS outside that table (Shape Blur, Displace, Shear, ZigZag, Facet, Fragment, Trace Contour).
         Target::Alpha(i) if INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
         _ => None,
     }
@@ -715,8 +715,11 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
     PAINT_IDS.contains(&id) && id != "paint.artHistoryBrush" && !erases_every_ink(id, params) || filters_every_ink(s, id, params)
 }
 
-/// The filters measured to run in a Multichannel document without a channel picked first (#27246).
-pub const INK_FILTERS: [&str; 8] = [
+/// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
+/// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
+/// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
+/// #30823 #29597).
+pub const INK_FILTERS: [&str; 25] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -725,6 +728,23 @@ pub const INK_FILTERS: [&str; 8] = [
     "filter.blur.surfaceBlur",
     "filter.distort.displace",
     "filter.distort.pinch",
+    "filter.distort.ripple",
+    "filter.distort.shear",
+    "filter.distort.spherize",
+    "filter.distort.twirl",
+    "filter.distort.wave",
+    "filter.distort.zigZag",
+    "filter.other.offset",
+    "filter.pixelate.facet",
+    "filter.pixelate.fragment",
+    "filter.pixelate.mosaic",
+    "filter.sharpen.unsharpMask",
+    "filter.stylize.emboss",
+    "filter.stylize.traceContour",
+    "filter.noise.dustAndScratches",
+    "filter.noise.median",
+    "filter.other.maximum",
+    "filter.other.minimum",
 ];
 
 /// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
@@ -935,6 +955,11 @@ pub fn edits_channel(s: &Session) -> bool {
 /// Target the active layer's mask, as clicking its thumbnail does.
 pub fn target_layer_mask(s: &mut Session) {
     target(s, ChannelTarget::LayerMask);
+}
+
+/// Target the layers and show every colour channel, as clicking the composite row does.
+pub fn target_composite(s: &mut Session) {
+    target(s, ChannelTarget::Composite);
 }
 
 /// Make `t` the edit target and show it the way Photoshop does when its row is clicked.

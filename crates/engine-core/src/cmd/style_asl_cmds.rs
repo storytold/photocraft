@@ -1,9 +1,9 @@
 //! Styles panel › Import Styles… / Export Styles…: Photoshop layer style libraries (`.asl`).
 //!
 //! - `style.presets.importAsl` adds every style of an `.asl` file to the Styles library as one
-//!   group (named after the file), and the patterns embedded in the file to the pattern library so
-//!   the styles' Pattern Overlays, pattern strokes and bevel textures render. A malformed file
-//!   changes nothing.
+//!   group (named after the file; a group of that name stays and the new one is numbered
+//!   "<name> 2"), and the patterns embedded in the file to the pattern library so the styles'
+//!   Pattern Overlays, pattern strokes and bevel textures render. A malformed file changes nothing.
 //! - `style.presets.exportAsl` writes styles (all, one group or named ones) as an `.asl`, with the
 //!   patterns their effects use.
 //!
@@ -43,12 +43,17 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         None => "Imported Styles".to_string(),
     };
     let replace = match p.get("replace") {
-        None => true,
+        None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad(IMPORT, "`replace` must be a boolean"))?,
     };
     // A file named like a built-in group ("Basics.asl") goes to "Basics 2": built-ins are never replaced.
+    // A group of the same name that is not built in stays as it is and the file's styles come as
+    // "<group> 2", "<group> 3"… at the end of the list, unless `replace` drops it (#30935; as for gradients and brushes).
     let builtin: Vec<String> = crate::presets::styles::builtin().into_iter().map(|g| g.name).collect();
-    let group = if builtin.contains(&group) { (2..).map(|i| format!("{group} {i}")).find(|g| !builtin.contains(g)).unwrap_or(group) } else { group };
+    let group = {
+        let taken = |n: &str| builtin.iter().any(|b| b == n) || (!replace && s.presets().styles.iter().any(|g| g.name == n));
+        crate::presets::unique_name_by(&group, taken)
+    };
     let imp = asl_map::read_asl(&bytes).map_err(|e| bad(IMPORT, e))?;
     if imp.styles.is_empty() {
         return Err(bad(IMPORT, "the file holds no styles"));
@@ -72,7 +77,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         // Agents address styles by name: keep names unique across the library.
         let name = unique_name(styles, &st.name);
         names.push(name.clone());
-        let preset = StylePreset { name, effects: st.effects, blend: st.blend, fill_opacity: st.fill_opacity, opacity: st.opacity };
+        let preset = StylePreset { name, effects: st.effects, blend: st.blend, fill_opacity: st.fill_opacity, opacity: st.opacity, builtin_reset: false };
         if let Some(g) = styles.get_mut(gi) {
             g.items.push(preset);
         }
@@ -143,7 +148,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Import Styles…",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".asl file"?,"data":base64 bytes?,"group":string?=file name (a built-in group's name becomes "<name> 2": built-ins are never replaced),"replace":bool=true (replace a group of the same name)} → {group, imported, count, patterns (ids added to the pattern library), warnings}"##,
+            params: r##"{"path":".asl file"?,"data":base64 bytes?,"group":string?=file name (a built-in group's name becomes "<name> 2": built-ins are never replaced),"replace":bool=false (true: first delete the group of the same name; false: the styles come as a new group "<group> 2" beside it, and the existing group stays as it is)} → {group, imported, count, patterns (ids added to the pattern library), warnings}"##,
             enabled: always,
             run: import,
             journal: true,
@@ -195,9 +200,9 @@ mod tests {
         s.execute("style.presets.apply", json!({"preset": back[0].name})).unwrap();
         let fx = &s.active().unwrap().doc.layers.last().unwrap().effects.items;
         assert_eq!(fx.len(), orig[0].effects.len());
-        // Re-import replaces the group instead of adding another.
+        // Re-import with `replace` replaces the group instead of adding another.
         let groups = s.presets().styles.len();
-        s.execute(IMPORT, json!({"data": data, "group": "Back"})).unwrap();
+        s.execute(IMPORT, json!({"data": data, "group": "Back", "replace": true})).unwrap();
         assert_eq!(s.presets().styles.len(), groups);
     }
 
@@ -207,11 +212,11 @@ mod tests {
         let basics = s.presets().styles.iter().find(|g| g.name == "Basics").unwrap().items.clone();
         let data = s.execute(EXPORT, json!({"group": "Text Effects"})).unwrap()["data"].as_str().unwrap().to_string();
         for _ in 0..2 {
-            let r = s.execute(IMPORT, json!({"data": data, "group": "Basics"})).unwrap();
+            let r = s.execute(IMPORT, json!({"data": data, "group": "Basics", "replace": true})).unwrap();
             assert_eq!(r["group"], "Basics 2");
         }
         assert_eq!(s.presets().styles.iter().find(|g| g.name == "Basics").unwrap().items, basics);
-        // Re-importing replaces the copy instead of adding another.
+        // Re-importing with `replace` replaces the copy instead of adding another.
         assert_eq!(s.presets().styles.iter().filter(|g| g.name.starts_with("Basics")).count(), 2);
     }
 

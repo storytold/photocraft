@@ -136,6 +136,7 @@ pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
                     .or_else(|| raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)).and_then(|(_, report, _)| report.crop))
             };
             let mut input = RawSaveInput::new(raw.name.clone(), raw.path.clone(), settings, demosaic).crop(crop);
+            input.camera_matching = raw.camera_matching;
             if let Some(bytes) = raw.bytes.clone() {
                 input = input.bytes(bytes);
             }
