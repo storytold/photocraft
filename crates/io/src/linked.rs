@@ -71,7 +71,14 @@ pub fn external_item_path(meta: &Metadata, uuid: &str) -> Option<String> {
         .filter(|(_, k, _)| craft_psd::smart::is_linked_layer_key(k))
         .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
         .filter(|record| record.uuid == Some(uuid.as_bytes()))
-        .find_map(|record| external_link_descriptor(record.item()?)?.get_text("fullPath"))
+        .find_map(|record| {
+            let link = external_link_descriptor(record.item()?)?;
+            // A library link (as `library_link_in_item` tells it) names no file, whatever else its descriptor holds.
+            if link.get_text("elementReference").is_some_and(|reference| !reference.is_empty()) {
+                return None;
+            }
+            link.get_text("fullPath")
+        })
         .map(|path| path.trim_end_matches('\0').to_owned())
         .filter(|path| !path.is_empty())
 }
@@ -564,10 +571,17 @@ mod tests {
             &LibraryLink { element_reference: "cloud-asset://x".into(), name: "n".into(), library_name: "l".into(), date_modified: None },
         ));
         data.extend(encode_linked_file(&LinkedFile { uuid: "emb".into(), file_name: "in.png".into(), bytes: vec![1; 3] }));
+        {
+            // A library link that also records a path is still a library link.
+            use craft_psd::descriptor::{Descriptor, UnicodeString, Value};
+            let text = |s: &str| Value::Text(UnicodeString::new_nul(s));
+            let both = Descriptor::new("ExternalFileLink").with("elementReference", text("cloud-asset://x")).with("fullPath", text("/art/lib.png"));
+            data.extend(encode_external_item("both", "lib.png", &both));
+        }
         let mut meta = Metadata::default();
         meta.psd_global_blocks.push((*b"8BIM", *b"lnk2", Arc::new(data)));
         assert_eq!(external_item_path(&meta, "ext").as_deref(), Some("/art/logo.png"));
-        for uuid in ["bare", "lib", "emb", "missing", ""] {
+        for uuid in ["bare", "lib", "both", "emb", "missing", ""] {
             assert_eq!(external_item_path(&meta, uuid), None, "{uuid:?}");
         }
         assert_eq!(external_item_name(&meta, "bare").as_deref(), Some("bare.png"));
