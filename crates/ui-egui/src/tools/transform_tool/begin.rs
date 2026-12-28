@@ -859,6 +859,9 @@ pub(crate) fn begin_content_aware(
     crate::type_tool::commit(app);
     let rect = [region.x0 as f64, region.y0 as f64, region.x1 as f64, region.y1 as f64];
     let session = app.ui.alloc_id();
+    // The last session's Amount, Protect channel and skin tones (#30921); the link is on at every start (#30922).
+    let channels: Vec<String> = doc.channels.iter().map(|c| c.name.clone()).collect();
+    let options = crate::state::ContentAwareOptions::remembered(&app.ui.tool_options, &channels);
     // The command vacates the area before writing the result, as Delete does: transparent, or on
     // the Background the background colour (a layer without transparency otherwise keeps it).
     let background = doc.is_background(id).then_some(app.session.tools.background);
@@ -899,7 +902,7 @@ pub(crate) fn begin_content_aware(
         target: None,
         path: None,
         made: None,
-        content_aware: Some(Default::default()),
+        content_aware: Some(options),
         placed: None,
         free_transform_warp: false,
         drag: None,
