@@ -704,6 +704,9 @@ fn keeps_floating(id: &str) -> bool {
             // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
             // Drop the piece for it once a service can take the job.
             | "layer.blendIntoScene"
+            // They read their file once, refuse what they must and then drop the piece themselves (#31490).
+            | "type.characterStyle.load"
+            | "type.paragraphStyle.load"
     ) || ["window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 

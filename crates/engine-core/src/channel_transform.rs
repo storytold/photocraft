@@ -540,6 +540,12 @@ pub fn bounds(doc: &Document, layer: Option<LayerId>, plane: &Surface, p: &Value
     })
 }
 
+/// A component edit would change only the displayed variation, unlike a
+/// whole-layer transform that maps all variations together (#28187).
+fn colour_edit_refusal(doc: &Document, id: LayerId) -> Option<&'static str> {
+    doc.layer(id)?.generative.as_ref().map(|_| crate::generative_cmds::PAINT_REFUSAL)
+}
+
 /// Check geometric/pixel locks without interpreting a Background's structural lock as a user lock.
 pub fn check_locks(doc: &Document, layer: Option<LayerId>, p: &Value) -> Result<()> {
     if !is_color(p) && !crate::commands::is_mask_target(p) {
@@ -555,6 +561,9 @@ pub fn check_locks(doc: &Document, layer: Option<LayerId>, p: &Value) -> Result<
     let linked_mask = doc.layer(id).and_then(|layer| layer.mask.as_ref()).is_some_and(|mask| mask.linked);
     if locks.all || (locks.position && (color || linked_mask)) || (color && locks.pixels) {
         return Err(bad("the target layer is locked"));
+    }
+    if color && let Some(reason) = colour_edit_refusal(doc, id) {
+        return Err(EngineError::Other(reason.into()));
     }
     Ok(())
 }

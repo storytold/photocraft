@@ -341,21 +341,42 @@ fn selected_linked_mask_target_transforms_alone() {
 }
 
 #[test]
-fn free_transform_a_copy_of_a_path_keeps_priority_over_a_hidden_colour() {
+fn a_path_takes_free_transform_but_a_copy_uses_the_channel_and_checks_its_eye() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [30, 10], [30, 20], [10, 20]]}]}})).unwrap();
     app.ui.tool = Tool::PathSelection;
     app.run("channel.target", json!({"channel": "red"})).unwrap();
+    // Outside a transform, hiding the last visible colour restores the composite.
+    app.run("channel.setVisible", json!({"channel": "green", "visible": true})).unwrap();
     app.run("channel.setVisible", json!({"channel": "red", "visible": false})).unwrap();
     let before = app.session.active().unwrap().doc.clone();
     let eyes = app.session.active().unwrap().channel_view.clone();
-    begin_copy(&mut app, &egui::Context::default()).unwrap();
+    assert!(!eyes.color_visible(0));
+    // A copy belongs to its new layer, even with a path selected (#29673).
+    // Only the ordinary command can open the path over a hidden colour.
+    let ctx = egui::Context::default();
+    let steps = app.session.active().unwrap().history.past_len();
+    assert_eq!(begin_copy(&mut app, &ctx).unwrap_err(), photocraft_engine::channel_transform::HIDDEN);
+    assert!(app.ui.transform.is_none());
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+    assert_eq!(app.session.active().unwrap().doc.layers, before.layers);
+    begin(&mut app, &ctx).unwrap();
     assert_eq!(app.ui.transform.as_ref().unwrap().path, Some(json!({"name": "work"})));
     assert_eq!(app.session.active().unwrap().channel_view, eyes);
     cancel(&mut app);
     assert_eq!(app.session.active().unwrap().doc.layers, before.layers);
     assert_eq!(app.session.active().unwrap().doc.work_path, before.work_path);
     assert_eq!(app.session.active().unwrap().channel_view, eyes);
+    app.run("channel.setVisible", json!({"channel":"red","visible":true})).unwrap();
+    let host = app.session.active().unwrap().active_layer;
+    begin_copy(&mut app, &ctx).unwrap();
+    let t = app.ui.transform.as_ref().unwrap();
+    assert!(t.path.is_none());
+    assert_eq!(t.target, Some(json!({"color":0})));
+    assert_ne!(app.session.active().unwrap().active_layer, host);
+    cancel(&mut app);
+    assert_eq!(app.session.active().unwrap().doc.layers, before.layers);
+    assert_eq!(app.session.active().unwrap().doc.work_path, before.work_path);
 }
 
 #[test]

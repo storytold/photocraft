@@ -478,7 +478,8 @@ fn boards_span(doc: &photocraft_doc::Document) -> Option<photocraft_geom::Rect> 
 
 /// Whether a document point lands on pixels of a layer the box doesn't move: the frontmost hit
 /// there, skipping the moved layers and fully locked ones as Auto-Select does, is a visible
-/// top-level layer that is not the Background. As measured in the reference application
+/// top-level layer that is not the Background (visible as the canvas draws it: under View › Show
+/// Active Layer Only the layers the view hides have no pixels there). As measured in the reference application
 /// (#11100, #8208), a click there commits a layer transform and leaves the selection as it was;
 /// a second click picks that layer. Not measured, so the box stays open as before: Transform
 /// Selection, a path or mask target, and hidden, locked or grouped layers (also when a grouped
@@ -497,8 +498,11 @@ fn on_other_layer(app: &PhotocraftApp, t: &FreeTransform, p: [f64; 2]) -> bool {
     // layer linked after the box opened counts as moved too.
     let moved = photocraft_engine::transform_cmds::box_targets(doc, &moving_layers(t));
     let moved = |id: photocraft_doc::LayerId| id.0 == t.layer || moved.contains(&id);
+    // Under View › Show Active Layer Only (#9705) only the pixels the canvas draws count: a click where only a layer the
+    // view hides has pixels is a click on the empty canvas.
+    let drawn = super::preview::covers_of(st, doc);
     // `as` saturates out-of-range floats; `layers_at` returns nothing off the canvas.
-    photocraft_engine::pick_cmds::layers_at(doc, p[0].floor() as i32, p[1].floor() as i32)
+    photocraft_engine::pick_cmds::layers_at(&drawn, p[0].floor() as i32, p[1].floor() as i32)
         .into_iter()
         .find(|id| !moved(*id) && !doc.effective_locks(*id).all)
         .is_some_and(|id| !doc.is_background(id) && doc.layers.iter().any(|l| l.id == id && l.artboard().is_none()))
@@ -799,12 +803,18 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         crate::notices::error(app, error);
     }
     let authorize = super::preview_authorization(app);
+    let max_side = super::begin::texture_limit(app, app.ctx());
     let (Some(t), Some(pv)) = (&app.ui.transform, app.transform_preview.as_mut()) else { return };
     if !pv.ready() {
         return;
     }
     let Some(follow) = pv.follow.as_mut() else { return };
-    let Some(st) = app.session.active().filter(|st| st.doc.id == pv.doc.id && st.revision != follow.revision) else { return };
+    let Some(st) = app.session.active().filter(|st| st.doc.id == pv.doc.id && (st.revision != follow.revision || super::preview::view_of(st) != follow.view))
+    else {
+        return;
+    };
+    let view = super::preview::view_of(st);
+    let view_changed = view != follow.view;
     let ids = moving_layers(t);
     let mut pd = (*st.doc).clone();
     for id in &ids {
@@ -815,7 +825,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         }
     }
     if let (Some(a), Some(top)) = (pv.above.as_mut(), ids.last()) {
-        a.rebuild(&st.doc, *top);
+        a.rebuild(&super::preview::covers_of(st, &st.doc), *top);
         a.hide_in(&mut pd.layers);
     }
     // A clipping mask made or released while the box is open changes the group it previews with,
@@ -879,12 +889,46 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         let authorize = pv.source_authorize.or(authorize);
         reread_texels(&mut app.texture_serials, pv, t.session.warp().is_some(), st, authorize, LayerId(t.layer), (b, max_side));
     }
+    // View › Show Active Layer Only turned on or off under the box, or showing another layer: the adjustments over the
+    // moving layer that its texels take are the ones the view draws (#9705). Texels read bare take none. In Warp, the
+    // box's texels are kept for leaving it and Warp draws them with the unlinked masks applied
+    // (`keep_placed_masks_in_warp` in begin.rs): both are made again.
+    if view_changed
+        && bare.is_none()
+        && !pv.bare
+        && let Some(frame) = pv.clip.as_ref().map(super::clip::ClipPreview::frame)
+        && pv.doc.layer(LayerId(t.layer)).is_some_and(|l| !matches!(l.content, LayerContent::Smart(_)))
+        && super::preview::adjusts(&st.doc, LayerId(t.layer))
+    {
+        let authorize = pv.source_authorize.or(authorize);
+        reread_texels(&mut app.texture_serials, pv, t.session.warp().is_some(), st, authorize, LayerId(t.layer), frame);
+    }
+    // The same for the pixels a selection lifted out of a pixel layer: read them again from the document, as the box
+    // read them when it opened (`prepare_layer`), with the adjustments the view draws now.
+    if view_changed
+        && pv.clip.is_none()
+        && pv.several.is_none()
+        && t.layers.is_empty()
+        && t.target.is_none()
+        && t.path.is_none()
+        && let Some(layer) = st.doc.layer(LayerId(t.layer)).filter(|l| !photocraft_engine::transform_cmds::moves_whole(l))
+        && let (Some(sel), Some(surf)) = (st.doc.selection.as_ref(), layer.surface())
+        && super::preview::adjusts(&st.doc, layer.id)
+        && let Ok((part, _)) = photocraft_engine::transform_cmds::split_selected(surf, sel)
+    {
+        let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &[layer.id]);
+        let how = super::preview::Texels { view, ..super::preview::Texels::flat(super::preview::Flat::box_phase(false)) };
+        let ((image, uv), _) = super::preview::moving_preview_image(&st.doc, layer.id, Some(&part), b, max_side, how, &[]);
+        let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
+        pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
+    }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
-    // again when an edit changed how they look.
+    // again when an edit changed how they look, or View › Show Active Layer Only changed which of them it draws.
     if let Some(sv) = pv.several.as_mut() {
         let authorize = pv.source_authorize.or(authorize);
+        let shown = super::preview::covers_of(st, &st.doc);
         let now =
-            photocraft_engine::smart_cmds::with_source_context(st.link_path(), authorize, || Several::shown(&st.doc, &sv.ids, &sv.lifted, &mut sv.unfiltered));
+            photocraft_engine::smart_cmds::with_source_context(st.link_path(), authorize, || Several::shown(&shown, &sv.ids, &sv.lifted, &mut sv.unfiltered));
         let blended = sv.stack.is_none() && ids.last().is_some_and(|top| super::has_uncovered_over(&st.doc, *top));
         if blended {
             sv.stack = Some(Vec::new());
@@ -914,6 +958,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     }
     if let Some(follow) = pv.follow.as_mut() {
         follow.revision = st.revision;
+        follow.view = view;
     }
     pv.doc = Arc::new(pd);
 }
@@ -937,7 +982,7 @@ fn reread_texels(
     }
     // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
     super::clip::show_with_ancestors(&mut doc, id);
-    let (session, bare_now) = (pv.session, pv.bare);
+    let (session, bare_now, view) = (pv.session, pv.bare, super::preview::view_of(st));
     // Letters outside a text box stay in the texels, which keep the area they are drawn over.
     // Smart objects stay without their smart filters. Those that go back into their place in the stack have
     // no groups around them in their texels.
@@ -953,7 +998,15 @@ fn reread_texels(
         Some(o) if in_warp => o.texture_rect,
         _ => pv.texture_rect,
     };
-    let ((image, uv), bounds) = super::preview::moving_preview_image(&doc, id, None, box_rect.unwrap_or(b), max_side, flat, &pv.unfiltered);
+    let ((image, uv), bounds) = super::preview::moving_preview_image(
+        &doc,
+        id,
+        None,
+        box_rect.unwrap_or(b),
+        max_side,
+        super::preview::Texels { view, ..super::preview::Texels::flat(flat) },
+        &pv.unfiltered,
+    );
     let warp_read = if !(in_warp || paired) {
         None
     } else if stored_warp {
@@ -962,13 +1015,13 @@ fn reread_texels(
         let bounds = doc.layer(id).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space).map(|w| w.bounds);
         bounds.zip(super::begin::without_smart_warp(&doc, id, st.link_path(), authorize)).and_then(|(r, plain)| {
             let area = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
-            (!area.is_empty()).then(|| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now))
+            (!area.is_empty()).then(|| super::preview::warp_preview_image(&super::preview::drawn_in(&plain, view), id, area, max_side, bare_now))
         })
     } else if matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Text(_))) {
         // Type without its Warp Text, over the bounds that one bends.
         let plain = super::begin::without_type_warp(&doc, id);
         let area = plain.layer(id).map(|l| photocraft_engine::transform_cmds::transform_bounds(&plain, l)).filter(|area| !area.is_empty());
-        area.map(|area| super::preview::warp_preview_image(&plain, id, area, max_side, bare_now))
+        area.map(|area| super::preview::warp_preview_image(&super::preview::drawn_in(&plain, view), id, area, max_side, bare_now))
     } else {
         // An ordinary Warp goes on with the box's texels (a stored warp and smart filters as the box shows
         // them), the masks it leaves in place in them.
@@ -1162,7 +1215,7 @@ pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
 /// Flip turn the box itself, as in Photoshop, instead of the layer under it; committing stays
 /// with ↩ and the options bar.
 /// The commands the open box answers itself ([`is_enabled`], [`intercept`]).
-fn box_command(id: &str) -> bool {
+pub(super) fn box_command(id: &str) -> bool {
     matches!(
         id,
         "edit.undo"
@@ -1179,6 +1232,12 @@ fn box_command(id: &str) -> bool {
             | SHARE_MENU
             | SHARE
     ) || preset_for_command(id).is_some()
+        || is_image_rotation(id)
+}
+
+/// Image > Image Rotation: the canvas turns and flips.
+fn is_image_rotation(id: &str) -> bool {
+    id.starts_with("image.imageRotation.")
 }
 
 /// `None` for other commands or when not transforming.
@@ -1203,6 +1262,9 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) 
         | COPY_SVG
         | SHARE_MENU
         | SHARE => Some(Err("Commit or cancel the transform first".into())),
+        // Image Rotation would turn the canvas under the box, which would stay where it was (#30410). The items stay
+        // enabled, as in the reference application, and a click changes nothing.
+        _ if is_image_rotation(id) && transform_document(app) == app.active_doc_id().ok() => Some(Err("Commit or cancel the transform first".into())),
         _ => {
             let preset = preset_for_command(id)?;
             if warping {

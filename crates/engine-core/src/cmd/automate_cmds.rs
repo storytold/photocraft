@@ -275,16 +275,27 @@ fn script_events(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"enabled": ev.enabled, "bindings": ev.bindings, "events": events}))
 }
 
+/// The bindings [`fire_event`] runs for `event`: none while Script Events are off.
+fn bindings_for(s: &Session, event: &str) -> Vec<ScriptBinding> {
+    let ev = &s.prefs().script_events;
+    if !ev.enabled {
+        return Vec::new();
+    }
+    ev.bindings.iter().filter(|b| b.event == event || b.event == "everything").cloned().collect()
+}
+
+/// Whether [`fire_event`] would run a script for `event` now. A shell that holds the document still while it shows it
+/// (the comparison with the opened image) asks before it fires an event whose scripts can edit.
+pub fn event_has_scripts(s: &Session, event: &str) -> bool {
+    !s.file_menu.firing && !bindings_for(s, event).is_empty()
+}
+
 /// Runs the scripts bound to `event` (when Script Events are enabled). Returns how many ran.
 pub fn fire_event(s: &mut Session, event: &str) -> usize {
     if s.file_menu.firing {
         return 0;
     }
-    let ev = &s.prefs().script_events;
-    if !ev.enabled {
-        return 0;
-    }
-    let jobs: Vec<ScriptBinding> = ev.bindings.iter().filter(|b| b.event == event || b.event == "everything").cloned().collect();
+    let jobs = bindings_for(s, event);
     if jobs.is_empty() {
         return 0;
     }

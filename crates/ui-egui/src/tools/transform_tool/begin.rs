@@ -7,8 +7,8 @@ use super::commit::{DEGENERATE_BOX, STILL_APPLYING, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{
-    Above, AbovePlan, LayerPreview, Prepared, bare_texels, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview, prepare_layer,
-    prepare_lone, prepare_several, shows_smart_filters, warp_preview_image,
+    Above, AbovePlan, LayerPreview, Prepared, bare_texels, covers_of, drawn_in, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview,
+    prepare_layer, prepare_lone, prepare_several, shows_smart_filters, view_of, warp_preview_image,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LINKED_LOCKED, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview,
@@ -30,30 +30,41 @@ fn type_allow(typed: bool) -> BoxAllow {
 /// The session over the source frame `rect`: the stored settings, the interpolation default and the nudge pause.
 /// `warp_ok` is false for frames, groups, several whole layers and Content-Aware Scale.
 fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
-    configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok)
+    configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok, None)
 }
 
 /// The Interpolation entries the active document's depth lists greyed (#17881): Bicubic, Smoother and Sharper on a
-/// 32-bit RGB document, as the reference does there. Type, shape and smart object layers, and other colour modes at 32 bit, keep every entry
-/// (not measured).
-pub(crate) fn depth_unavailable_interpolations(app: &PhotocraftApp) -> &'static [Interpolation] {
+/// 32-bit RGB or Grayscale document, as the reference does there. Type, shape and smart object layers keep every entry
+/// when the box moves the layer itself (not measured); a box over a targeted layer mask or alpha channel (`target`, the
+/// session's `target` value) is sampled by the document's rule whatever the active layer is.
+pub(crate) fn depth_unavailable_interpolations(app: &PhotocraftApp, target: Option<&serde_json::Value>) -> &'static [Interpolation] {
+    use photocraft_engine::channel_cmds::{Target, target_of};
+    let on_mask_or_channel = target.is_some_and(|t| matches!(target_of(&json!({ "target": t })), Target::Mask | Target::Alpha(_) | Target::QuickMask));
     let limited = app.session.active().is_some_and(|st| {
-        st.doc.mode == photocraft_color::ColorMode::Rgb
+        matches!(st.doc.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale)
             && st.doc.depth == photocraft_color::SampleType::F32
-            && st
-                .active_layer
-                .and_then(|id| st.doc.layer(id))
-                .is_none_or(|l| !matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_)))
+            && (on_mask_or_channel
+                || st
+                    .active_layer
+                    .and_then(|id| st.doc.layer(id))
+                    .is_none_or(|l| !matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))))
     });
     if limited { &[Interpolation::Bicubic, Interpolation::BicubicSmoother, Interpolation::BicubicSharper] } else { &[] }
 }
 
 /// `session` with what [`open_session`] gives every session. A stored interpolation the document's depth cannot use
-/// opens as Bilinear for this session only; the stored choice stays for the next document (#17881).
-fn configured(app: &PhotocraftApp, session: TransformSession<SessionWarp>, allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
+/// opens as Bilinear for this session only; the stored choice stays for the next document (#17881). `target` is the
+/// session's `target` value, when it has one.
+fn configured(
+    app: &PhotocraftApp,
+    session: TransformSession<SessionWarp>,
+    allow: BoxAllow,
+    warp_ok: bool,
+    target: Option<&serde_json::Value>,
+) -> TransformSession<SessionWarp> {
     let mut stored = settings(app);
     let default = default_interpolation(app);
-    if depth_unavailable_interpolations(app).contains(&stored.interpolation.unwrap_or(default)) {
+    if depth_unavailable_interpolations(app, target).contains(&stored.interpolation.unwrap_or(default)) {
         stored.interpolation = Some(Interpolation::Bilinear);
     }
     // Two same-way quarter turns read W and H -100 % at 0° instead of 180°, as the reference does (#19623).
@@ -68,7 +79,7 @@ pub(super) fn frame_empty_box(app: &mut PhotocraftApp, frame: Rect) {
     if t.layers.is_empty() && (old.width() <= 0.0 || old.height() <= 0.0) {
         // The new box refuses what the content still cannot do: a group does not warp.
         let allow = t.session.allows();
-        let session = configured(app, TransformSession::new(frame), allow, allow.warp).placement_menu(t.session.has_placement_menu());
+        let session = configured(app, TransformSession::new(frame), allow, allow.warp, t.target.as_ref()).placement_menu(t.session.has_placement_menu());
         if let Some(t) = app.ui.transform.as_mut() {
             t.session = session;
         }
@@ -87,7 +98,7 @@ fn placed_of(doc: &Document, layer: &photocraft_doc::Layer, b: photocraft_geom::
 
 /// The session over a smart object's own bounds, starting on the box its placement gives them.
 fn placed_session(app: &PhotocraftApp, source: [f64; 4], quad: [[f64; 2]; 4], allow: BoxAllow) -> TransformSession<SessionWarp> {
-    configured(app, TransformSession::with_state(frame_of(source), placed_state(quad)), allow, true)
+    configured(app, TransformSession::with_state(frame_of(source), placed_state(quad)), allow, true, None)
 }
 
 /// The "Don't show again" preference of the smart-filter notice.
@@ -157,7 +168,7 @@ pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// The Frame tool's entry: [`begin`] with the session marked to commit when the press that opened it is released.
 pub fn begin_from_frame(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    begin_with_params(app, ctx, json!({}), Entry::Frame)?;
+    begin_with(app, ctx, Entry::Frame)?;
     // Only a box open during the press commits on release. A box still preparing needs an explicit commit.
     app.ui.frame_tool.auto_transform = app.ui.transform.is_some();
     Ok(())
@@ -166,7 +177,7 @@ pub fn begin_from_frame(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<
 /// Start Free Transform on the active layer or selection, or on the targeted colour channels,
 /// raster layer mask, alpha channel or Quick Mask.
 pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    begin_with_params(app, ctx, json!({}), Entry::Command)
+    begin_with(app, ctx, Entry::Command)
 }
 
 pub(crate) fn resolved_params(app: &PhotocraftApp, params: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -188,23 +199,23 @@ pub(crate) fn resolved_params(app: &PhotocraftApp, params: &serde_json::Value) -
 /// with the "Could not transform ..." alert, as the reference does (#28316, #28317). Another locked layer keeps Free
 /// Transform's text.
 pub fn begin_scaling(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    begin_with_params(app, ctx, json!({}), Entry::Scaling)
+    begin_with(app, ctx, Entry::Scaling)
 }
 
 /// [`begin_scaling`] for Edit > Transform > Rotate, which was not measured with a link to the Background: it still
 /// opens the box over the selected layer.
 pub fn begin_rotating(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    begin_with_params(app, ctx, json!({}), Entry::Rotating)
+    begin_with(app, ctx, Entry::Rotating)
 }
 
 /// [`begin`] for Edit > Transform > Skew, Distort and Perspective: a locked layer among several selected
 /// ones is refused with the "Could not transform ..." alert, as the reference does.
 pub fn begin_distorting(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    begin_with_params(app, ctx, json!({}), Entry::Distorting)
+    begin_with(app, ctx, Entry::Distorting)
 }
 
 pub(crate) fn begin_from_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
-    begin_with_params(app, ctx, json!({}), Entry::Controls)
+    begin_with(app, ctx, Entry::Controls)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -273,7 +284,30 @@ pub(crate) fn refuses_linked(app: &PhotocraftApp, command: &str) -> bool {
     resolved_params(app, &serde_json::Value::Null).is_ok_and(|params| params["target"] == "pixels") && linked_refusal(app, entry).is_some()
 }
 
-fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde_json::Value, entry: Entry) -> Result<(), String> {
+fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Result<(), String> {
+    let path = match entry {
+        // A press on the layer's own handles: the path selected in the Paths panel doesn't take it (#29673).
+        Entry::Controls | Entry::Frame => crate::vector_ui::tool_free_transform_path(app),
+        _ => crate::vector_ui::free_transform_path(app),
+    };
+    begin_on(app, ctx, entry, path, json!({}))
+}
+
+/// [`begin`] for a layer just made to be transformed (a copy, a placed file): the box is that layer's, not the one of
+/// the targeted path (#29673).
+fn begin_made(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde_json::Value) -> Result<(), String> {
+    begin_on(app, ctx, Entry::Command, None, params)
+}
+
+/// Opens the box over `path` (`path.transform`'s params and the path they name), or without one over the layer, mask or
+/// channel.
+fn begin_on(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    entry: Entry,
+    path: Option<(serde_json::Value, photocraft_doc::vector::Path)>,
+    params: serde_json::Value,
+) -> Result<(), String> {
     if app.transform_preparing.is_some() {
         return Err("Free Transform is still preparing the layer".into());
     }
@@ -298,9 +332,7 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
         if crate::move_ui::channel_piece_bounds(app, f).is_none_or(|b| b.is_empty()) {
             return Err("Could not transform: nothing is selected".into());
         }
-    } else if params.get("layer").is_none()
-        && let Some((params, path)) = crate::vector_ui::free_transform_path(app)
-    {
+    } else if let Some((params, path)) = path {
         return begin_path(app, params, path);
     }
     // Refused before the box opens rather than when it is committed (#2585), and before a floating selection drops,
@@ -471,13 +503,16 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
+    // Under View › Show Active Layer Only (#9705) the layers covering the moving one are the ones the canvas draws.
+    let covers = app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc));
+    let view = app.session.active().and_then(view_of);
     // Commands keep the size threshold and progress window. Background Frame handles use the
     // pending path so covering bounds are prepared after the box opens.
     // Frame and Controls do not need a size estimate before opening their session. In particular,
     // Frame's covering bounds can require scanning uncached raster content.
     let (plan, big) = match entry {
         Entry::Command | Entry::Scaling | Entry::Rotating | Entry::Warp | Entry::Distorting => {
-            let plan = AbovePlan::new(&doc, id);
+            let plan = AbovePlan::new(&covers, id).in_view(view);
             let clipping_area = super::clip::ClipPreview::area(&doc, id);
             let big = plan.area().saturating_add(moving_area).saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX;
             (Some(plan), big)
@@ -486,7 +521,7 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
     };
     let fill = photocraft_engine::transform_cmds::Vacated::of(&doc, id, app.session.tools.background);
     let prepare = move |canceled: &dyn Fn() -> bool| {
-        let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
+        let plan = plan.unwrap_or_else(|| AbovePlan::new(&covers, id).in_view(view));
         let mode = if frame_only {
             LayerPreview::Frame
         } else if fit_unfiltered_pixels {
@@ -495,7 +530,7 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
             LayerPreview::Cached(fill)
         };
         photocraft_engine::smart_cmds::with_source_context(document_path.as_deref(), authorize, || {
-            prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize))
+            prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize).with_view(view))
         })
     };
     // A small rectangular Frame at the top of the root stack has a bounded source frame and no
@@ -583,7 +618,8 @@ fn prepare_command(
 /// frame, so the grip a drag took stays under the pointer. Not measured, so the content's box stays: an empty frame,
 /// several or linked layers, a selection, and loaded footage, whose own size the layer does not keep.
 pub(crate) fn video_canvas_frame(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
-    let (_, _, id) = video_layer_to_convert(app)?;
+    // The layer's own controls: the path selected in the Paths panel doesn't take them (#29673).
+    let (_, _, id) = video_layer(app).filter(|_| crate::vector_ui::tool_free_transform_path(app).is_none())?;
     let st = app.session.active()?;
     let layer = st.doc.layer(id)?;
     let blank = layer.video.as_ref().is_some_and(|video| video.source == photocraft_doc::VideoSource::Blank);
@@ -593,6 +629,11 @@ pub(crate) fn video_canvas_frame(app: &PhotocraftApp) -> Option<photocraft_geom:
 
 /// A single video layer whose content the Edit transform command would put in the box.
 pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64, LayerId)> {
+    video_layer(app).filter(|_| crate::vector_ui::free_transform_path(app).is_none())
+}
+
+/// The lone video layer a transform box would open on; the caller checks whether a path takes the box instead.
+fn video_layer(app: &PhotocraftApp) -> Option<(DocId, u64, LayerId)> {
     if app.ui.transform.is_some() || app.transform_preparing.is_some() {
         return None;
     }
@@ -601,7 +642,6 @@ pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64,
     if state.doc.layer(layer)?.video.is_none()
         || photocraft_engine::transform_cmds::locked_for_transform(&state.doc, layer)
         || resolved_params(app, &serde_json::Value::Null).ok()?["target"] != "pixels"
-        || crate::vector_ui::free_transform_path(app).is_some()
     {
         return None;
     }
@@ -613,7 +653,7 @@ pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64,
 /// (16 MP: about a 4096 × 4096 layer, a few tenths of a second to read and composite).
 const PREPARE_IN_BACKGROUND_PX: u64 = 16 << 20;
 
-fn texture_limit(app: &PhotocraftApp, ctx: &egui::Context) -> usize {
+pub(super) fn texture_limit(app: &PhotocraftApp, ctx: &egui::Context) -> usize {
     ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()))
 }
 
@@ -677,7 +717,9 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let path = app.session.active().and_then(|state| state.link_path().map(str::to_string));
     let authorize = super::preview_authorization(app);
     let filtered = ids.iter().any(|&id| doc.layer(id).is_some_and(|l| l.visible && shows_smart_filters(l)));
-    let top = *ids.last().ok_or("no layer")?;
+    if ids.is_empty() {
+        return Err("no layer".into());
+    }
     if b.is_empty() && !filtered {
         return Err("Could not transform: the layers are empty".into());
     }
@@ -705,9 +747,11 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
+    let covers = app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc));
+    let view = app.session.active().and_then(view_of);
     let prepare = move |canceled: &dyn Fn() -> bool| {
         photocraft_engine::smart_cmds::with_source_context(path.as_deref(), authorize, || {
-            prepare_several(&source, ids, top, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize))
+            prepare_several(&source, &covers, ids, b, session, max_side, canceled).map(|prepared| prepared.with_authorization(authorize).with_view(view))
         })
     };
     // Filtered pixels can cover far less than the source, even no pixels at all. Every source
@@ -787,11 +831,10 @@ pub(super) fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     }
 }
 
-/// Refuse frame clips and whole groups before preparing a transform box, which can run as a job.
-fn warp_refusal_before_box(app: &PhotocraftApp) -> Option<&'static str> {
-    if crate::vector_ui::free_transform_path(app).is_some() {
-        return None;
-    }
+/// Reject unsupported boxes before a deferred command can report success. Lone masks or
+/// channels take precedence over the layer selection in [`begin_on`], and so does a path,
+/// for which this is not asked.
+fn opening_warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     let st = app.session.active()?;
     let id = st.active_layer?;
     let layer = st.doc.layer(id)?;
@@ -814,7 +857,7 @@ pub(super) fn unsupported_copy_target(app: &PhotocraftApp) -> bool {
         // would lift unrelated pixels and clear the channel's selection.
         return !matches!(f.parts.as_ref(), FloatingParts::Channel {target: MoveTarget::Color(_, colors),..} if colors.len() == 1);
     }
-    crate::canvas::multiple_color_target(app) && crate::vector_ui::free_transform_path(app).is_none()
+    crate::canvas::multiple_color_target(app)
 }
 
 /// Free Transform on a copy (⌥⌘T, no menu item): duplicates the active layer (with a selection,
@@ -823,10 +866,9 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if unsupported_copy_target(app) {
         return Err("Free Transform a Copy requires the composite or one colour channel".into());
     }
-    let mut params = resolved_params(app, &serde_json::Value::Null)?;
+    let params = resolved_params(app, &serde_json::Value::Null)?;
     let floating_colour = crate::move_ui::floating_channel(app).is_some();
-    let path_target = !floating_colour && crate::vector_ui::free_transform_path(app).is_some();
-    if !path_target && !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
+    if !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
         return Err(photocraft_engine::channel_transform::HIDDEN.into());
     }
     let viewed = app.session.active().and_then(photocraft_engine::mask_view_cmds::current);
@@ -841,7 +883,7 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
                 || photocraft_engine::transform_cmds::linked_background(&st.doc, &targets).is_some()
         });
     if linked {
-        return begin_with_params(app, ctx, params, Entry::Command);
+        return begin_made(app, ctx, params);
     }
     // An overlay shown after a colour lift is only a view of the host.
     let copy_mask_host = !floating_colour && (viewed.is_some() || params["target"] == "mask");
@@ -854,12 +896,7 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
         app.run(if selected { "layer.new.layerViaCopy" } else { "layer.duplicate" }, copy_params)?;
     }
     let made = app.session.active().and_then(|st| st.active_layer.map(|layer| (st.doc.id, layer)));
-    // Layer via Copy dropped the floating colour. Keep its priority over
-    // a selected work path by naming the new receiver explicitly.
-    if floating_colour && let Some((_, layer)) = made {
-        params["layer"] = json!(layer.0);
-    }
-    if let Err(e) = begin_with_params(app, ctx, params, Entry::Command) {
+    if let Err(e) = begin_made(app, ctx, params) {
         if let Some((document, layer)) = made {
             take_back_made(app, document, layer, true);
         }
@@ -877,7 +914,7 @@ pub fn begin_placed(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), 
         return Ok(());
     }
     let layer = app.session.active().and_then(|st| st.active_layer).ok_or("no active layer")?;
-    begin_with_params(app, ctx, json!({"layer":layer.0}), Entry::Command)?;
+    begin_made(app, ctx, json!({"layer":layer.0}))?;
     mark_made(app, MadeLayer::Place);
     Ok(())
 }
@@ -922,14 +959,14 @@ pub(crate) fn begin_content_aware(
         s.prune();
     }
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
-    let above = Above::new(&doc, id, max_side);
+    let above = Above::new(&app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc)), id, max_side);
     above.hide_in(&mut pd.layers);
     let pixels = super::preview::read_surface(surf, region, max_side, photocraft_compose::cmyk_space(&doc).as_ref());
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), pixels);
     app.transform_preview = Some(OpenPreview {
         opacity: layer.opacity * layer.fill_opacity,
         above: Some(above),
-        follow: Some(Follow { revision, hidden: Vec::new(), selected: None }),
+        follow: Some(Follow { revision, hidden: Vec::new(), selected: None, view: app.session.active().and_then(view_of) }),
         content_aware: Some(live),
         ..OpenPreview::new(session, Arc::new(pd), textures, app.ui.tool)
     });
@@ -1059,7 +1096,7 @@ fn begin_lone(app: &mut PhotocraftApp, ctx: &egui::Context, b: photocraft_geom::
     let session = app.ui.alloc_id();
     let transform = FreeTransform {
         warp_opening: None,
-        session: open_session(app, rect, BoxAllow::default(), true),
+        session: configured(app, TransformSession::new(frame_of(rect)), BoxAllow::default(), true, Some(&target)),
         id: session,
         layer,
         layers: Vec::new(),
@@ -1158,10 +1195,11 @@ fn open_path_box(
     let rect = [bx0, by0, bx1, by1];
     let mut start = BoxState::from_rect(frame_of(rect));
     start.pivot = Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    // First: committing typed text replaces the document the preview is drawn from.
+    crate::type_tool::commit(app);
     let st = app.session.active().ok_or("no document")?;
     let doc = st.doc.clone();
     let layer = st.active_layer.or_else(|| doc.layers.first().map(|l| l.id)).ok_or("no layer")?;
-    crate::type_tool::commit(app);
     let session = app.ui.alloc_id();
     let textures = PreviewTextures::new(
         &mut app.texture_serials,
@@ -1306,15 +1344,32 @@ fn stored_session_warp(doc: &Document, layer: &photocraft_doc::Layer) -> Option<
 
 /// Start (or switch an active Free Transform into) Warp mode.
 pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    let path = crate::vector_ui::free_transform_path(app);
+    begin_warp_on(app, ctx, path)
+}
+
+/// [`begin_warp`] for Layer › Smart Objects › Warp, which warps the layer also while a path is targeted
+/// (#29673).
+pub(crate) fn begin_layer_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    begin_warp_on(app, ctx, None)
+}
+
+fn begin_warp_on(app: &mut PhotocraftApp, ctx: &egui::Context, path: Option<(serde_json::Value, photocraft_doc::vector::Path)>) -> Result<(), String> {
     if app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()) {
         return Err(CAS_ONLY_SCALES.into());
     }
-    let refusal = if app.ui.transform.is_some() { warp_refusal(app) } else { warp_refusal_before_box(app) };
+    let refusal = if app.ui.transform.is_some() {
+        warp_refusal(app)
+    } else if path.is_none() {
+        opening_warp_refusal(app)
+    } else {
+        None
+    };
     if let Some(why) = refusal {
         return Err(tl!(why).into());
     }
     if app.ui.transform.is_none() {
-        begin_with_params(app, ctx, json!({}), Entry::Warp)?;
+        begin_on(app, ctx, Entry::Warp, path, json!({}))?;
         if let Some(preparing) = app.transform_preparing.as_mut() {
             preparing.warp = true;
             return Ok(());
@@ -1577,7 +1632,7 @@ pub fn warps_active_layer(app: &PhotocraftApp) -> bool {
 /// missing linked file): the texels keep the warp, so the caller must not adopt it.
 fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [f64; 4]) -> bool {
     let (Some(t), Some(st)) = (app.ui.transform.as_ref(), app.session.active()) else { return false };
-    let (id, session) = (LayerId(t.layer), t.id);
+    let (id, session, view) = (LayerId(t.layer), t.id, view_of(st));
     let doc = st.doc.clone();
     let authorize = super::source_authorization(app);
     let Some(plain) = without_smart_warp(&doc, id, st.link_path(), authorize) else { return false };
@@ -1588,7 +1643,7 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let Some(pv) = app.transform_preview.as_mut() else { return false };
     let bare = pv.styled.is_some() && bare_texels(&plain, id, pv.clip.as_ref());
-    let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare);
+    let (image, uv) = warp_preview_image(&drawn_in(&plain, view), id, b, max_side, bare);
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
     pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None, stored_warp: true, stale: false });
     true
@@ -1656,7 +1711,8 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
             // and has not answered yet.
             return Err(if committing(app).is_some() { STILL_APPLYING.into() } else { app.ui.status.clone() });
         }
-        if let Err(e) = begin_with_params(app, ctx, json!({}), Entry::Warp) {
+        // The same type layer again, not the path selected in the Paths panel (#29673).
+        if let Err(e) = begin_on(app, ctx, Entry::Warp, None, json!({})) {
             app.ui.status = e.clone();
             return Err(e);
         }
@@ -1665,7 +1721,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         finish_preview(app, ctx, true);
     }
     let (Some(t), Some(st)) = (app.ui.transform.as_ref(), app.session.active()) else { return Ok(()) };
-    let (id, session) = (LayerId(t.layer), t.id);
+    let (id, session, view) = (LayerId(t.layer), t.id, view_of(st));
     let doc = st.doc.clone();
     let Some(LayerContent::Text(text)) = doc.layer(id).map(|l| &l.content) else { return Ok(()) };
     let current = text.warp.clone();
@@ -1692,7 +1748,7 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         let bare = pv.styled.is_some() && bare_texels(&plain, id, pv.clip.as_ref());
         // The type is read in full, also when it or its groups are hidden: the opacity hides the preview.
         super::clip::show_with_ancestors(&mut plain, id);
-        let (image, uv) = warp_preview_image(&plain, id, b, max_side, bare);
+        let (image, uv) = warp_preview_image(&drawn_in(&plain, view), id, b, max_side, bare);
         let warped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
         let wide = std::mem::replace(&mut pv.textures, warped);
         let texture_rect = pv.texture_rect.take();

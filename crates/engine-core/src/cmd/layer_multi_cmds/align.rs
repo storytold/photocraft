@@ -1,6 +1,6 @@
 use photocraft_doc::Layer;
 
-use super::moves::{move_layers, with_links};
+use super::moves::{move_layers, move_locks, with_links};
 use super::selection::{selected, top_level};
 use super::{Document, EngineError, LayerId, Rect, Result, Session, Value, bad, json};
 use crate::damage::align_bounds_with;
@@ -52,11 +52,12 @@ fn bounded_layers(doc: &Document, layers: Vec<LayerId>) -> Vec<(LayerId, Rect)> 
 
 /// The refusal for a selected or joining linked layer whose position is locked, naming it (#18443). `lock_all` counts Lock All as well:
 /// the command refuses it, while its menu state was not measured. The Background is locked in place by construction
-/// and still takes part. A locked layer together with a pixel selection was not measured either: there only
-/// `move_layers` refuses, when the layer would have to move.
+/// and still takes part. Lock Position on an artboard holds only the board, not the layers on it (#18157), as for a
+/// move. A locked layer together with a pixel selection was not measured either: there only `move_layers` refuses, when
+/// the layer would have to move.
 pub(super) fn position_locked(doc: &Document, sel: &[LayerId], lock_all: bool) -> Option<String> {
     let held = sel.iter().filter_map(|id| doc.layer(*id)).find(|l| {
-        let locks = doc.effective_locks(l.id);
+        let locks = move_locks(doc, l.id);
         (locks.position || (lock_all && locks.all)) && !doc.is_background(l.id)
     })?;
     let pixel_selection = doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty());
@@ -91,14 +92,10 @@ pub(super) fn distribute_partners(doc: &Document, sel: &[LayerId]) -> Option<Vec
     (links_join(doc, sel) && !sel.iter().any(in_linked_group)).then(|| joining_partners(doc, sel))
 }
 
-/// The layers whose position lock refuses a distribution because of a link: where links join (`partners` is `Some`, from
-/// [`distribute_partners`]), every layer taking part that is linked to another one, selected or not, so that selecting a
-/// partner as well changes nothing (#30479).
-pub(super) fn linked_taking_part(doc: &Document, sel: &[LayerId], partners: Option<&[LayerId]>) -> Vec<LayerId> {
-    let Some(partners) = partners else { return Vec::new() };
-    let all: Vec<LayerId> = sel.iter().chain(partners).copied().collect();
-    let group = |id: &LayerId| doc.layer(*id).and_then(|l| l.link_group);
-    all.iter().copied().filter(|id| group(id).is_some_and(|g| all.iter().filter(|other| group(other) == Some(g)).nth(1).is_some())).collect()
+/// The layers a distribution takes as items, whose position lock refuses it (#30481): the selected ones and the linked
+/// `partners` that join them (#30479). A layer inside a selected group is no item, it travels with the group.
+pub(super) fn distribute_items(doc: &Document, sel: &[LayerId], partners: &[LayerId]) -> Vec<LayerId> {
+    top_level(doc, sel).into_iter().chain(partners.iter().copied()).collect()
 }
 
 pub(super) fn align(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
@@ -240,13 +237,15 @@ pub(super) fn distribute(s: &mut Session, kind: &str) -> Result<Value> {
     let kind = kind.to_string();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     // Where links join (see `distribute_partners`), linked layers are distributed as if they were selected, each by its own
-    // move, and a position-locked one, selected or not, is refused before anything moves (#30479).
+    // move (#30479). A position-locked layer that takes part is refused before anything moves, also when it would stay
+    // where it is (#30481).
     let partners = distribute_partners(&before, &sel);
     let linked_join = partners.is_some();
-    if let Some(refusal) = position_locked(&before, &linked_taking_part(&before, &sel, partners.as_deref()), true) {
+    let partners = partners.unwrap_or_default();
+    if let Some(refusal) = position_locked(&before, &distribute_items(&before, &sel, &partners), true) {
         return Err(EngineError::Other(refusal));
     }
-    sel.extend(partners.unwrap_or_default());
+    sel.extend(partners);
     let name = match kind.as_str() {
         "topEdges" => "Distribute Top Edges",
         "verticalCenters" => "Distribute Vertical Centers",
@@ -351,6 +350,10 @@ mod align_linked_layers_tests;
 #[cfg(test)]
 #[path = "distribute_half_pixel_tests.rs"]
 mod distribute_half_pixel_tests;
+
+#[cfg(test)]
+#[path = "distribute_position_lock_enabled_tests.rs"]
+mod distribute_position_lock_enabled_tests;
 
 #[cfg(test)]
 #[path = "distribute_linked_layers_tests.rs"]

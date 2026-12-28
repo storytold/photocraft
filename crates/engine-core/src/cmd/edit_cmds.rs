@@ -818,8 +818,8 @@ pub(crate) fn clear_coverage(doc: &mut Document, id: LayerId, area: Rect, sel: O
 }
 
 /// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). A new raster layer is centred
-/// on the active selection, also when it was copied in this document (#21540). Explicit placement, an artboard
-/// shift and Paste in Place take priority.
+/// on the active selection, also when it was copied in this document (#21540), and without a selection on the
+/// canvas ([`canvas_centre_offset`]). Explicit placement, an artboard shift and Paste in Place take priority.
 fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     if !in_place && s.active().is_none() {
         return Err(EngineError::NoDocument);
@@ -864,10 +864,10 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let (dx, dy) = match shift {
         Some((dx, dy, _)) => (dx, dy),
         None if in_place => in_place_offset(&clip, &d.doc),
-        None => {
+        None => canvas_centre_offset(&clip, &d.doc, p).unwrap_or_else(|| {
             let painted = clip.source == Some(d.doc.id);
             paste_offset(&clip, d.doc.id, canvas, p, false, selection, painted)
-        }
+        }),
     };
     if mode.is_none()
         && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
@@ -897,17 +897,42 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
 /// The `lnk` records of `copies` that `dest` doesn't hold yet: what landing copied smart objects
 /// there must add so the ones naming a PSD-embedded linked file keep their contents (#3584, #16933).
 pub(crate) fn linked_to_land(dest: &Document, copies: &Document, verb: &str) -> Result<Vec<photocraft_doc::PsdGlobalBlock>> {
-    let mut linked = Vec::new();
-    for (signature, key, data) in copies.metadata.psd_global_blocks.iter().filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE")) {
-        if dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && std::sync::Arc::ptr_eq(dd, data)) {
-            continue;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Arc;
+
+    let is_lnk = |k: &[u8; 4]| matches!(k, b"lnk2" | b"lnk3" | b"lnkD" | b"lnkE");
+    let source = copies
+        .metadata
+        .psd_global_blocks
+        .iter()
+        .filter(|(_, k, data)| is_lnk(k) && !dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == k && Arc::ptr_eq(dd, data)));
+    let no_memory = || EngineError::Other(format!("not enough memory to {verb} smart-object source records"));
+    let mut lengths = HashSet::new();
+    // Only equally long raw records can match. In particular, a normal paste has no linked
+    // blocks and need not hash any destination file bytes.
+    for (_, _, data) in source.clone() {
+        for record in photocraft_io::linked::records(data) {
+            lengths.try_reserve(1).map_err(|_| no_memory())?;
+            lengths.insert(record.len());
         }
-        // The clipboard may contain a subset of a destination block. Compare complete records,
-        // so copying one layer in the same document does not duplicate large embedded files.
-        let missing = photocraft_io::linked::select_items(data, &|_, raw| {
-            !dest.metadata.psd_global_blocks.iter().any(|(_, dk, dd)| dk == key && photocraft_io::linked::contains_item(dd, raw))
-        })
-        .map_err(|e| EngineError::Other(format!("Could not {verb} smart-object contents: {e}; the document was not changed")))?;
+    }
+    let mut present: HashMap<[u8; 4], HashSet<&[u8]>> = HashMap::new();
+    if !lengths.is_empty() {
+        for (_, key, data) in dest.metadata.psd_global_blocks.iter().filter(|(_, k, _)| is_lnk(k)) {
+            present.try_reserve(1).map_err(|_| no_memory())?;
+            let set = present.entry(*key).or_default();
+            for record in photocraft_io::linked::records(data).filter(|r| lengths.contains(&r.len())) {
+                set.try_reserve(1).map_err(|_| no_memory())?;
+                set.insert(record);
+            }
+        }
+    }
+
+    let mut linked = Vec::new();
+    for (signature, key, data) in source {
+        // Compare complete records, not just IDs: bytes and block key must both match.
+        let missing = photocraft_io::linked::select_items(data, &|_, raw| !present.get(key).is_some_and(|set| set.contains(raw)))
+            .map_err(|e| EngineError::Other(format!("Could not {verb} smart-object contents: {e}; the document was not changed")))?;
         let missing = missing.map(std::sync::Arc::new).unwrap_or_else(|| data.clone());
         if !missing.is_empty() {
             linked.try_reserve(1).map_err(|_| EngineError::Other(format!("not enough memory to {verb} smart-object source records")))?;
@@ -978,7 +1003,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
 /// (#29308). An explicit `center`, Paste in Place and copied whole layers other than one pixel layer
 /// are placed without it.
 pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_place: bool) -> (i32, i32) {
-    let selection = if p.get("center").is_none() && !placed_as_layers(clip) && clip.svg.is_none() {
+    let selection = if !given(p, "center") && !placed_as_layers(clip) && clip.svg.is_none() {
         doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty())
     } else {
         None
@@ -986,8 +1011,61 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
     paste_offset(clip, doc.id, doc.bounds(), p, in_place, selection, true)
 }
 
-/// How far a paste moves the clipboard pixels: not at all in place (a mask or channel; layers go
-/// through [`in_place_offset`]), or when they lie on the
+/// The move that puts a new layer copied in this document on the middle of the canvas (#29661): its
+/// painted pixels, not the larger area they were copied with, an odd remainder going to the left and
+/// top. `None` leaves the placement to [`paste_offset`]: with an active selection, a given centre,
+/// `keepPosition`, artboards, or content larger than the canvas.
+fn canvas_centre_offset(clip: &Clip, doc: &Document, p: &Value) -> Option<(i32, i32)> {
+    let keep = p.get("keepPosition").and_then(Value::as_bool) == Some(true);
+    if keep || given(p, "center") || given(p, "viewportCenter") || clip.source != Some(doc.id) || doc.has_artboards() {
+        return None;
+    }
+    if doc.selection.as_ref().is_some_and(|m| !m.content_bounds().is_empty()) {
+        return None;
+    }
+    // One layer copied whole counts with what hangs over the canvas edge, which `surface` leaves out.
+    // A group, or one of several, counts as it shows.
+    let one = clip.layers.as_deref().filter(|_| p.get("as").is_none() && crate::layer_copy_cmds::layered(doc.mode));
+    let whole = one.and_then(|copied| match copied.layers.as_slice() {
+        [layer] if !layer.is_group() && layer.surface().is_none_or(Surface::default_is_clear) => Some(whole_layer_bounds(layer, copied)),
+        _ => None,
+    });
+    let painted = whole.filter(|b| !b.is_empty()).unwrap_or_else(|| clip.surface.covered_bounds());
+    let b = if painted.is_empty() { clip.bounds } else { painted };
+    let canvas = doc.bounds();
+    if b.width() > canvas.width() || b.height() > canvas.height() {
+        return None;
+    }
+    let shift = |b0: i32, b1: i32, c0: i32, c1: i32| {
+        let twice = i64::from(c0) + i64::from(c1) - i64::from(b0) - i64::from(b1);
+        i32::try_from(twice.div_euclid(2)).ok()
+    };
+    Some((shift(b.x0, b.x1, canvas.x0, canvas.x1)?, shift(b.y0, b.y1, canvas.y0, canvas.y1)?))
+}
+
+/// Whether `edit.paste` with the parameters `p` (as the engine receives them, the targeted mask or channel
+/// included) puts the clipboard as a new layer on the middle of the canvas, which `keepPosition` then
+/// prevents. It does not for a paste into a mask or channel, a vector paste, a document with artboards, an
+/// active selection, a given centre or content larger than the canvas: the flag changes nothing there, so a
+/// caller that records it only when this holds leaves those pastes as plain ones (#29661).
+pub fn paste_centres_on_canvas(s: &Session, p: &Value) -> bool {
+    let (Some(d), Some(clip)) = (s.active(), s.clipboard.as_ref()) else { return false };
+    if !matches!(super::vector_clipboard::mode(p), Ok(None)) || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return false;
+    }
+    match crate::color_channels::target(s, p) {
+        Ok(Some(colors)) if colors.len() > 1 || p.get("target").is_some() || clip.components.is_some() => return false,
+        Err(_) => return false,
+        _ => {}
+    }
+    if crate::channel_clip::paste_color_target(s, p).is_some() || board_shift(clip, &d.doc, d.active_layer, p, true).is_some() {
+        return false;
+    }
+    canvas_centre_offset(clip, &d.doc, p).is_some()
+}
+
+/// How far a paste that [`canvas_centre_offset`] does not place moves the clipboard pixels: not at
+/// all in place (a mask or channel; layers go through [`in_place_offset`]), or when they lie on the
 /// canvas and no `center` is given, else onto `center` (the view centre from the UI) or the
 /// canvas centre, then kept on the canvas as Photoshop keeps it: pixels that fit stay wholly
 /// inside, larger ones start at the canvas's top-left corner (#6759). `"clampToCanvas": false`
@@ -998,7 +1076,7 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
 /// pixels instead of the whole copied area.
 fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool, selection: Option<Rect>, painted: bool) -> (i32, i32) {
     let home = clip.source == Some(doc);
-    let unplaced = p.get("center").is_none() && p.get("viewportCenter").is_none() && selection.is_none();
+    let unplaced = !given(p, "center") && !given(p, "viewportCenter") && selection.is_none();
     if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && unplaced) {
         return (0, 0);
     }
@@ -1029,6 +1107,11 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
         return (dx as i32, dy as i32);
     }
     (clamp_shift(dx, b.x0, b.x1, canvas.x0, canvas.x1), clamp_shift(dy, b.y0, b.y1, canvas.y0, canvas.y1))
+}
+
+/// Whether the parameters `p` set `key`; null counts as left out.
+fn given(p: &Value, key: &str) -> bool {
+    p.get(key).is_some_and(|v| !v.is_null())
 }
 
 /// How far Paste in Place moves copied pixels or a copied layer: into a document of another size,
@@ -2169,7 +2252,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Edit"],
             Some("Cmd+V"),
             concat!(
-                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else keeps the original position when it fits the source document),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
+                r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default centres on the active selection, else on the canvas; copied in the same document, a paste into a mask or channel, a whole layer or an explicit mode pasted with a selection and a paste in a document with artboards keep the original position when it fits; content larger than the canvas is not centred),"keepPosition":bool=false (without a selection, center or viewportCenter, content copied in the same document keeps its original position when it fits),"viewportCenter":[x,y]? (fallback view center if there is no selection placement),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
                 "}"
             ),

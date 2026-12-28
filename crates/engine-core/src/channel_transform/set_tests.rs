@@ -270,6 +270,33 @@ fn colour_set_geometry_and_move_respect_position_pixel_and_all_locks() {
 }
 
 #[test]
+fn isolated_colour_edits_cannot_diverge_from_a_generative_variation() {
+    let mut s = session(ColorMode::Rgb, SampleType::U8);
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    s.edit("Variations", |doc, id| {
+        let layer = doc.layer_mut(id.unwrap()).unwrap();
+        let shown = layer.surface().unwrap().clone();
+        layer.generative = Some(std::sync::Arc::new(photocraft_doc::Generative::new("cloud", vec![shown])));
+        Ok(())
+    })
+    .unwrap();
+    selection(&mut s, 2);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    for target in [json!({"color":0}), json!({"colors":[0,2]})] {
+        for (command, mut params) in [geometry(0), geometry(6), ("select.float", json!({"dx":2,"copy":true}))] {
+            params["target"] = target.clone();
+            let err = s.execute(command, params).unwrap_err().to_string();
+            assert!(err.contains("must be rasterized"), "{command}: {err}");
+            let st = s.active().unwrap();
+            assert!(crate::float_cmds::floating(st).is_none());
+            assert!(std::sync::Arc::ptr_eq(&before, &st.doc));
+            assert_eq!(st.history.past_len(), steps);
+        }
+    }
+}
+
+#[test]
 fn colour_set_transforms_keep_native_surfaces_without_transparency() {
     for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {

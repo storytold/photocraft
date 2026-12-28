@@ -1306,8 +1306,8 @@ fn selection_brush_tint_wraps_with_a_floating_channel_before_drop() {
     let (mut app, _) = selected_pixels(16);
     app.ui.tool = Tool::SelectionBrush;
     app.run("select.float", json!({"target":{"color":0},"dx":54,"wrap":true})).unwrap();
-    assert_eq!(crate::canvas::document_display::selection_look(&app, 0, None), (None, true));
-    let (coverage, offset) = crate::canvas::document_display::selection_tint_source(&app, 0, None).unwrap();
+    assert_eq!(crate::canvas::document_display::selection_look(&app, crate::canvas::CanvasHost::main(0)), (None, true));
+    let (coverage, offset) = crate::canvas::document_display::selection_tint_source(&app, crate::canvas::CanvasHost::main(0)).unwrap();
     assert_eq!(offset, (0, 0));
     assert!(matches!(coverage, std::borrow::Cow::Borrowed(_)));
     assert_eq!(coverage.sample_channel(63, 12, 0), 1.);
@@ -1332,7 +1332,7 @@ fn pattern_preview_wraps_a_floated_channel_through_a_drag_and_nudge() {
     // as release. The selection crosses the seam at both stages.
     let preview_offset = wrapped_selection_offset(&app, 0);
     assert_eq!(preview_offset, Some((54, 0)));
-    let (coverage, tint_offset) = crate::canvas::document_display::selection_tint_source(&app, 0, None).unwrap();
+    let (coverage, tint_offset) = crate::canvas::document_display::selection_tint_source(&app, crate::canvas::CanvasHost::main(0)).unwrap();
     assert_eq!(tint_offset, (0, 0));
     assert_eq!(Some(coverage.as_ref()), shown.selection.as_ref());
     assert_eq!(shown.layer(layer).unwrap().surface().unwrap().sample_channel(62, 12, 0), 1.);

@@ -86,6 +86,8 @@ impl MoveTarget {
             Some("the target layer is position-locked")
         } else if matches!(self, Self::Color(..)) && locks.pixels {
             Some("the target layer is pixel-locked")
+        } else if matches!(self, Self::Color(..)) {
+            super::colour_edit_refusal(doc, id)
         } else {
             None
         }

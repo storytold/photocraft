@@ -1043,12 +1043,18 @@ fn transform_layer_with(
     apply_transform(lift, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
-/// The sampler Free Transform uses for raster pixels and masks at the document's depth.
-pub fn free_transform_raster_interpolation(doc: &Document, requested: Interp) -> Interp {
-    if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && requested != Interp::Nearest { Interp::Bilinear } else { requested }
+/// Whether Free Transform samples these pixels bilinearly for every smooth method: 32-bit RGB
+/// (#17880) and Grayscale.
+fn smooth_is_bilinear(mode: ColorMode, sample: SampleType) -> bool {
+    matches!(mode, ColorMode::Rgb | ColorMode::Grayscale) && sample == SampleType::F32
 }
 
-/// Free Transform uses bilinear for smooth sampling of 32-bit RGB pixels and masks.
+/// The sampler Free Transform uses for raster pixels and masks at the document's depth.
+pub fn free_transform_raster_interpolation(doc: &Document, requested: Interp) -> Interp {
+    if smooth_is_bilinear(doc.mode, doc.depth) && requested != Interp::Nearest { Interp::Bilinear } else { requested }
+}
+
+/// Free Transform uses bilinear for smooth sampling of 32-bit RGB and Grayscale pixels and masks.
 /// Other layer content and callers such as canvas rotation keep their chosen interpolation.
 #[derive(Clone, Copy)]
 struct LayerInterpolation {
@@ -1170,7 +1176,7 @@ fn apply_transform(
             }
             if let Some(surf) = l.surface_mut() {
                 let format = surf.format();
-                let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
+                let pixel_interp = if smooth_is_bilinear(format.mode, format.sample) { interp.pixels } else { interp.other };
                 // `lift`: the selection, unless the layer moves whole (a generative layer).
                 *surf = match lift {
                     // Only the selected pixels move: lift them, clear them, warp and paste back. The
@@ -1218,7 +1224,7 @@ fn refuse_locked(l: &Layer, locks: Locks, selected: bool) -> Result<()> {
 /// A pixel surface warped whole by `h`, sampled as [`apply_transform`] samples a pixel layer.
 fn warp_whole(surf: &Surface, h: &Homography, interp: LayerInterpolation, ctl: &Interrupt) -> Result<Surface> {
     let format = surf.format();
-    let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
+    let pixel_interp = if smooth_is_bilinear(format.mode, format.sample) { interp.pixels } else { interp.other };
     let filled;
     let (surf, src) = match interp.opaque.filter(|_| !surf.default_is_clear()) {
         Some(area) => {
@@ -2095,7 +2101,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name?,"layers":[id,…]? (several whole layers; mutually exclusive with layer or a channel target; default for pixels = selected layers; refused as locked when Background is among several),"withBackground":bool=false (when repeating a whole-layer transform without explicit layer ids, take a selected or linked Background along as a normal layer and drop the selection),"rect":[x0,y0,x1,y1]? (source frame; default = raster pixels: layer content intersected with selection; text: its text frame when available; group, shape or smart pixels: whole layer; mask or saved channel: selection bounds if present, otherwise target content; colour: native sample area intersected with selection. Relative reference points use this frame),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB layer pixels, raster masks and saved channels use Bilinear for smooth methods; does not apply to smart objects: they are always drawn with the preference, every bicubic alike, unless layer.smartObjects.setInterpolation gave them a method of their own),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (selected colour components share one geometry and selection outline; a colour component, alpha/spot channel, Quick Mask or unlinked mask transforms alone; a linked mask follows the layer unless a selection isolates it or it is the only movable mask of a lone adjustment layer; a filter mask moves its smart object; an explicit layer without target transforms the layer)}"##,
+        params: r##"{"layer":id|name?,"layers":[id,…]? (several whole layers; mutually exclusive with layer or a channel target; default for pixels = selected layers; refused as locked when Background is among several),"withBackground":bool=false (when repeating a whole-layer transform without explicit layer ids, take a selected or linked Background along as a normal layer and drop the selection),"rect":[x0,y0,x1,y1]? (source frame; default = raster pixels: layer content intersected with selection; text: its text frame when available; group, shape or smart pixels: whole layer; mask or saved channel: selection bounds if present, otherwise target content; colour: native sample area intersected with selection. Relative reference points use this frame),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB and Grayscale layer pixels, raster masks and saved channels use Bilinear for smooth methods; does not apply to smart objects: they are always drawn with the preference, every bicubic alike, unless layer.smartObjects.setInterpolation gave them a method of their own),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}|{"color":i}|{"colors":[i,…]}=Channels panel target (selected colour components share one geometry and selection outline; a colour component, alpha/spot channel, Quick Mask or unlinked mask transforms alone; a linked mask follows the layer unless a selection isolates it or it is the only movable mask of a lone adjustment layer; a filter mask moves its smart object; an explicit layer without target transforms the layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
