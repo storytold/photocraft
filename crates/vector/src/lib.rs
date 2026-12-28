@@ -232,7 +232,7 @@ fn band_tiles(band: Rect, data: &[f32], channels: usize, keep: impl Fn(&[f32]) -
 fn render_bands(surface: &mut Surface, r: Rect, f: &(dyn Fn(Rect) -> Vec<(Rect, Vec<f32>)> + Sync)) {
     let bands = tile_bands(r);
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if photocraft_raster::serial::parallel_allowed() {
         use rayon::prelude::*;
         let group = rayon::current_num_threads().max(1) * 2;
         for chunk in bands.chunks(group) {
@@ -241,8 +241,8 @@ fn render_bands(surface: &mut Surface, r: Rect, f: &(dyn Fn(Rect) -> Vec<(Rect, 
                 surface.write_region(tr, &v);
             }
         }
+        return;
     }
-    #[cfg(target_arch = "wasm32")]
     for b in bands {
         for (tr, v) in f(b) {
             surface.write_region(tr, &v);

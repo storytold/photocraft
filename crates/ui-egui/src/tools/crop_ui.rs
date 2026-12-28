@@ -19,11 +19,18 @@ pub(crate) mod bar;
 #[cfg(test)]
 mod bitmap_straighten_tests;
 
-/// The crop host kept at `app.canvas_tools.crop`: the framework tool and nothing else.
+/// The crop host kept at `app.canvas_tools.crop`: the framework tool, the hand-over of the key focus and the frames the
+/// options made.
 #[derive(Default)]
 pub(crate) struct CropHost {
     /// The Crop tool, with the pending frame and its history.
     pub(crate) tool: CropTool,
+    /// The frames a ratio, size or preset made from an unedited one, for [`edited`]: all that the box's Undo and Redo
+    /// can bring back.
+    chosen: Vec<CropBox>,
+    /// A ratio, a size or Selection was chosen with the pointer: the canvas takes the key focus from the control it left
+    /// it on, so the next Enter applies the crop instead of opening the list again (#27078).
+    pub(crate) canvas_focus_pending: bool,
 }
 
 /// What one pass of the Crop tool needs from the app, taken before the app is lent to the tool host.
@@ -64,16 +71,18 @@ pub(crate) fn delete_forced(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| photocraft_engine::image_cmds::crop_deletes_always(st.doc.mode))
 }
 
-/// Why the Fill select's Content-Aware Fill entry is greyed, `None` while it can be picked (#17686): it synthesises
-/// pixels on a plain pixel layer, or on the Background when that is the only layer. Any other active layer (a smart
-/// object, a shape, type or adjustment layer), or the Background with other layers, greys it. `None` without a
-/// document or an active layer and with several layers selected (not measured), which keep the entry as it is.
+/// Why the Fill select's Content-Aware Fill entry is greyed, `None` while it can be picked (#17686): it needs exactly
+/// one selected layer (#28492), and that layer is a plain pixel layer, or the Background when that is the only layer.
+/// Any other layer (a smart object, a shape, type or adjustment layer), the Background with other layers, several
+/// selected layers of any kind or no selected layer greys it. `None` without a document, which keeps the entry as it is.
 pub(crate) fn content_aware_unavailable(app: &PhotocraftApp) -> Option<String> {
     let st = app.session.active()?;
     if st.selected_layers().len() > 1 {
-        return None;
+        return Some("Content-Aware Fill is unavailable with more than one layer selected".to_string());
     }
-    let layer = st.doc.layer(st.active_layer()?)?;
+    let Some(layer) = st.active_layer().and_then(|id| st.doc.layer(id)) else {
+        return Some("Content-Aware Fill is unavailable with no layer selected".to_string());
+    };
     if !matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) {
         let kind = layer.content.kind_name().to_lowercase();
         return Some(format!("Content-Aware Fill is unavailable with {} {kind} layer active", layer.content.article()));
@@ -129,9 +138,14 @@ pub(crate) fn finish(app: &mut PhotocraftApp, tool: &mut CropTool, output: CropO
 /// Runs once per pass: while another tool is current, a drawn frame is cropped as leaving the tool does, and the view
 /// is upright after it.
 pub(crate) fn each_pass(app: &mut PhotocraftApp) {
+    // Without box history nothing can bring an earlier frame back.
+    if !app.canvas_tools.crop.tool.session().owns_undo() {
+        app.canvas_tools.crop.chosen.clear();
+    }
     if app.ui.tool == Tool::Crop {
         return;
     }
+    app.canvas_tools.crop.canvas_focus_pending = false;
     let Some(document) = document(app) else { return };
     let keeps_pending = app.stylus.tool_before_eraser == Some(Tool::Crop);
     let (settings, units) = (settings(app), units(app));
@@ -168,12 +182,73 @@ pub(crate) fn reset(app: &mut PhotocraftApp) {
     handle_event(app, event);
 }
 
-/// Fits the frame to the options after the ratio or W × H × Resolution changed; `editing` while a ratio field is scrubbed.
-pub(crate) fn refit(app: &mut PhotocraftApp, editing: bool) {
+/// Fits the frame to the options after the ratio or W × H × Resolution changed from `before`'s; `editing` while a ratio
+/// field is scrubbed. The fit makes even an untouched frame a pending crop, so any other change (an overlay, the same
+/// ratio again) leaves the frame alone.
+pub(crate) fn refit(app: &mut PhotocraftApp, before: &CropSettings, editing: bool) {
+    if same_ratio(app, before) {
+        return;
+    }
     let Some(document) = document(app) else { return };
     let (settings, units) = (settings(app), units(app));
-    let event = app.canvas_tools.crop.tool.refit(&settings, &document, &units, editing);
+    fit(app, |tool| tool.refit(&settings, &document, &units, editing));
+}
+
+/// The options still have the ratio, its fields and the size of `before`.
+fn same_ratio(app: &PhotocraftApp, before: &CropSettings) -> bool {
+    let now = &app.ui.tool_options.crop;
+    now.ratio == before.ratio && now.ratio_fields == before.ratio_fields && now.size == before.size
+}
+
+/// Runs a ratio or size choice of the tool, and keeps the frame it makes from an unedited one in [`CropHost::chosen`].
+fn fit(app: &mut PhotocraftApp, choose: impl FnOnce(&mut CropTool) -> Option<CropEvent>) {
+    let edited = edited(app);
+    let host = &mut app.canvas_tools.crop;
+    let event = choose(&mut host.tool);
+    if !edited
+        && event.is_some()
+        && let Some(frame) = host.tool.frame()
+        && !host.chosen.contains(&frame)
+    {
+        host.chosen.push(frame);
+    }
     handle_event(app, event);
+}
+
+/// Escape cancelled a scrub of a ratio field over the selection's frame: the tool counts the ratio and size just put back
+/// as the stored ones again, which do not shape that frame.
+fn cancel_refit(app: &mut PhotocraftApp) {
+    let Some(document) = document(app) else { return };
+    let settings = settings(app);
+    app.canvas_tools.crop.tool.cancel_refit(&settings, &document);
+}
+
+/// The options as the controls show them: no ratio or size while Selection is the chosen entry, so choosing the stored
+/// one again is a change that [`refit`] fits the frame to.
+pub(crate) fn shown_options(app: &PhotocraftApp) -> CropSettings {
+    let mut shown = app.ui.tool_options.crop.clone();
+    if app.canvas_tools.crop.tool.shows_selection_entry(&shown) {
+        shown.clear();
+    }
+    shown
+}
+
+/// Turns the frame, or fits it to the canvas anew, after the bar's swap button swapped the two sides of `before`'s ratio
+/// or size (#32929). Two equal sides stay as they are, and so does the frame: also when the options changed only in how
+/// they name the ratio (Original on a square document becomes the 1 : 1 sides), as long as both give the same number.
+fn swap_frame(app: &mut PhotocraftApp, before: &CropSettings) {
+    if same_ratio(app, before) {
+        return;
+    }
+    let Some(document) = document(app) else { return };
+    let (settings, units) = (settings(app), units(app));
+    // A pair that gives no ratio (Free, half typed) reaches the tool.
+    if let (Some(was), Some(now)) = (before.ratio_value(&document, &units), settings.ratio_value(&document, &units))
+        && (was - now).abs() <= 1e-9 * was.abs().max(now.abs())
+    {
+        return;
+    }
+    fit(app, |tool| tool.swap_frame(&settings, &document, &units));
 }
 
 /// The Straighten button.
@@ -210,12 +285,17 @@ pub(super) fn handle_event(app: &mut PhotocraftApp, event: impl Into<Option<Crop
     }
 }
 
+/// The whole pixels a crop to the frame `rect` keeps, as x, y, width and height.
+pub(crate) fn kept_pixels(rect: Rect) -> [f64; 4] {
+    [rect.x0.round(), rect.y0.round(), rect.width().round().max(1.0), rect.height().round().max(1.0)]
+}
+
 /// Runs `image.crop` for `commit` and returns whether the document accepted it.
 fn apply_commit(app: &mut PhotocraftApp, commit: &CropCommit) -> bool {
-    let rect = commit.frame.rect;
+    let [x, y, width, height] = kept_pixels(commit.frame.rect);
     let px = |v: f64| v.round().max(1.0) as u64;
     let mut params = json!({
-        "x": rect.x0.round(), "y": rect.y0.round(), "width": px(rect.width()), "height": px(rect.height()),
+        "x": x, "y": y, "width": px(width), "height": px(height),
         "deleteCroppedPixels": commit.delete_pixels,
     });
     if commit.fill == CropFill::ContentAware {
@@ -263,6 +343,13 @@ fn upright_view(app: &mut PhotocraftApp, key: CropDocKey) {
 /// A crop is pending: a frame was drawn, moved, resized, turned or keyed, not just the untouched default one.
 pub fn pending(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && app.canvas_tools.crop.tool.session().pending()
+}
+
+/// A crop is pending and its frame was drawn or changed, not only fitted by a ratio, a size or a tool preset. Picking
+/// those starts the crop too, but the tool preset picker stays usable through it (#19790, #31225).
+pub(crate) fn edited(app: &PhotocraftApp) -> bool {
+    let host = &app.canvas_tools.crop;
+    pending(app) && host.tool.frame().is_some_and(|frame| !host.chosen.contains(&frame))
 }
 
 /// A pending crop in default mode: the document shows the Crop Preview layer in place of its layers, as Photoshop
@@ -379,13 +466,19 @@ pub(crate) fn shows_beyond_canvas(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && app.ui.tool_options.crop.image_mode() && app.canvas_tools.crop.tool.shows_beyond_canvas()
 }
 
-/// The colour the area a crop adds past the canvas previews in (`shows_beyond_canvas`), as the commit fills it: the
-/// background colour on a visible Background with Delete Cropped Pixels on and Fill: Background. `None` previews
-/// transparency (Delete off turns the Background into a layer; Content-Aware Fill makes its own pixels).
+/// The colour the area a crop adds past the canvas previews in (`shows_beyond_canvas`): the background colour on a
+/// visible Background with Delete Cropped Pixels on, whatever Fill is (Content-Aware Fill makes its pixels on commit,
+/// #28488). `None` previews transparency (Delete off turns the Background into a layer).
 pub(crate) fn grown_fill(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> Option<[f32; 4]> {
-    let crop = settings(app);
-    let fills = crop.delete_pixels && crop.fill == CropFill::Background && doc.background().is_some_and(|layer| layer.visible);
+    let fills = settings(app).delete_pixels && doc.background().is_some_and(|layer| layer.visible);
     fills.then_some(app.session.tools.background)
+}
+
+/// Whether the preview of `doc` past the canvas cuts the layers at the frame, as the commit does with Delete Cropped
+/// Pixels on. Not for Content-Aware Fill on a visible Background: that cut would fill the new area with a colour.
+pub(crate) fn preview_deletes(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> bool {
+    let crop = settings(app);
+    crop.delete_pixels && (crop.fill == CropFill::Background || !doc.background().is_some_and(|layer| layer.visible))
 }
 
 /// The active layer can't take Fill: Content-Aware Fill ([`content_aware_unavailable`] has a reason).
@@ -396,6 +489,15 @@ pub(crate) fn content_aware_fill_greyed(app: &PhotocraftApp) -> bool {
 /// Show Cropped Area is off with the Crop tool showing a frame: nothing outside it shows.
 pub(crate) fn hides_canvas_edge(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && frame(app).is_some() && !app.ui.tool_options.crop.shield.shows_cropped_area()
+}
+
+/// The selection's marching ants are hidden, as in the reference application: the untouched frame of the selection shows
+/// in their place, and a pending crop hides them until it ends. Classic Mode keeps them, and so does a document the frame
+/// was not made for (the first pass after a switch).
+pub(crate) fn hides_ants(app: &PhotocraftApp) -> bool {
+    let session = app.canvas_tools.crop.tool.session();
+    let own = session.frame_document().is_some_and(|key| app.session.active().is_some_and(|st| key == CropDocKey::new(st.doc.id.0)));
+    own && moves_view(app) && !session.dismissed() && (session.pending() || session.from_selection())
 }
 
 /// The gestures move and turn the image rather than the frame (default mode with the Crop tool).
@@ -461,13 +563,16 @@ pub fn holds_history(app: &PhotocraftApp, id: &str) -> bool {
     pending(app) && matches!(id, "history.selectState" | "history.selectSnapshot" | "history.stepBackward" | "history.stepForward" | "history.deleteState")
 }
 
+/// Why [`blocks`] greys a command (English; shown translated).
+pub(crate) const COMMIT_FIRST: &str = "commit or cancel the current crop first";
+
 /// Menu commands Photoshop greys out while a crop is pending, until it is committed or cancelled.
 pub fn blocks(app: &PhotocraftApp, id: &str) -> bool {
     pending(app) && !available_while_pending(id)
 }
 
 /// Whether command `id` still runs while a crop is pending: everything except Close, Save, Save As, Save a Copy; Undo,
-/// Redo, Toggle Last State, Search; Image › Crop; the View menu but Proof Setup, Pixel Aspect Ratio (Correction), 32-bit
+/// Redo, Toggle Last State, Search; Image › Crop; Manage Plugins…; the View menu but Proof Setup, Pixel Aspect Ratio (Correction), 32-bit
 /// Preview Options, Flip Horizontal and Screen Mode; the Window menu but Workspace and Adjustments; Help but System Info.
 pub(crate) fn available_while_pending(id: &str) -> bool {
     if id.starts_with("workspace.") {
@@ -495,6 +600,8 @@ pub(crate) fn available_while_pending(id: &str) -> bool {
             | "edit.toggleLastState"
             | "edit.search"
             | "image.crop"
+            | "plugin.manage"
+            | "updates.status"
     )
 }
 
@@ -515,3 +622,7 @@ mod tests;
 
 #[cfg(test)]
 mod delete_forced_tests;
+
+#[cfg(test)]
+#[path = "crop_ui_live_fill_tests.rs"]
+mod live_fill_tests;

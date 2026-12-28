@@ -204,7 +204,7 @@ impl Component for TileGrid<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: TileGridStyleKey) -> TileGridStyle {
-        TileGridStyle { metrics: Metrics::new(), label: cx.color(cx.tokens.color.text.on_strong), halo: cx.color(cx.tokens.color.overlay.halo) }
+        TileGridStyle { metrics: Metrics::new(), label: cx.color(cx.tokens.color.text.on_accent_fill), halo: cx.color(cx.tokens.color.overlay.halo) }
     }
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {

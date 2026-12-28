@@ -28,6 +28,7 @@ fn app_window() -> AppHarness {
     let theme = AppTheme::pro();
     let mut h = Harness::builder().with_size(SIZE).with_step_dt(STEP).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+        crate::canvas::testing::not_a_mac(&cc.egui_ctx);
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
         app.save_theme(&theme).unwrap();
         app
@@ -85,7 +86,10 @@ fn on_canvas() -> Pos2 {
 /// itself, so `key` is pressed only while the dock still shows.
 fn hidden(mode: &str, shift: bool) -> AppHarness {
     let mut h = app_window();
-    run(&mut h, "ui.menu.invoke", json!({"id": mode}));
+    let reply = run(&mut h, "ui.menu.invoke", json!({"id": mode}));
+    if let Some(dialog) = reply.get("dialog") {
+        run(&mut h, "ui.dialog.confirm", json!({"dialog": dialog}));
+    }
     h.run_steps(3);
     rest(&mut h, on_canvas(), 0.2);
     if dock_shown(&h) {

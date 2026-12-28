@@ -493,6 +493,19 @@ fn percent_encoded_svg_child_text_renders_without_outer_text() {
     assert_eq!(ink, [true, true], "glyph ink through ordinary import and bounded rendering");
 }
 
+/// `--no-system-fonts` draws SVG text in the bundled fonts, also in a build without the craft
+/// fonts, whatever family the file names (#27729).
+#[test]
+fn svg_text_is_drawn_with_the_installed_fonts_off() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><text x="5" y="32" font-family="Not Installed, sans-serif" font-size="30">HI</text></svg>"#;
+    let imported = on_svg_stack(|| import_parsed("off.svg", parse_with(svg, || font_database(true))?, MAX_GROUP_DEPTH, None, false)).unwrap();
+    assert!(photocraft_compose::flatten(&imported.document).px.iter().any(|pixel| pixel[3] > 0.5), "{:?}", imported.warnings);
+    let db = font_database(true);
+    for family in [photocraft_text::fonts::DEFAULT_FAMILY, photocraft_text::fonts::MONO_FAMILY] {
+        assert!(db.faces().any(|face| face.families.iter().any(|(name, _)| name == family)), "{family}");
+    }
+}
+
 #[test]
 fn svg_without_text_does_not_load_fonts() {
     fn unexpected_fonts() -> Arc<usvg::fontdb::Database> {
@@ -863,11 +876,18 @@ fn rgba8_renders_at_its_own_size_within_the_pixel_limit() {
     assert_eq!((w, h, px.len()), (40, 20, 40 * 20 * 4));
     assert_eq!(px[..4], [255, 0, 0, 255], "the rectangle");
     assert_eq!(px[(10 * 40 + 30) * 4..][..4], [0, 0, 0, 0], "transparent beside it");
-    for (side_w, side_h) in [(10_000u32, 5_000u32), (20_000, 20_000), (20_000, 2_000)] {
+    // Keep one render at the production limit. The same scale and rounding logic can
+    // check the other aspect ratios without allocating another two full-size pixmaps.
+    const SMALL_PIXEL_LIMIT: u64 = 240_000;
+    for (side_w, side_h, limit) in [(10_000, 5_000, SMALL_PIXEL_LIMIT), (20_000, 20_000, MAX_RASTER_PIXELS), (20_000, 2_000, SMALL_PIXEL_LIMIT)] {
         let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{side_w}\" height=\"{side_h}\"/>");
-        let (w, h, px) = rasterize_rgba8(svg.as_bytes()).unwrap();
+        let (w, h, px) = if limit == MAX_RASTER_PIXELS {
+            rasterize_rgba8(svg.as_bytes()).unwrap()
+        } else {
+            rasterize_rgba8_with_pixel_limit(svg.as_bytes(), limit).unwrap()
+        };
         let pixels = u64::from(w) * u64::from(h);
-        assert!(pixels <= MAX_RASTER_PIXELS && pixels > MAX_RASTER_PIXELS / 2, "{side_w} × {side_h} became {w} × {h}");
+        assert!(pixels <= limit && pixels > limit / 2, "{side_w} × {side_h} became {w} × {h}");
         assert!(w <= MAX_SIDE && h <= MAX_SIDE, "{w} × {h}");
         let (aspect, want) = (f64::from(w) / f64::from(h), f64::from(side_w) / f64::from(side_h));
         assert!((aspect / want - 1.0).abs() < 0.01, "{w} × {h} keeps {side_w} × {side_h}");

@@ -36,18 +36,28 @@ fn creation() -> Vec<CommandSpec> {
             "Group…",
             ["Layer", "New"],
             None,
-            r##"{"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent),"position":"above|below"="above" (below: the Layers panel's Cmd/Ctrl-click; never under the Background)} (above the active layer, or inside it when it is an open group; clipped when it lands inside a clipping mask)"##,
+            r##"{"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent),"position":"above|below"="above" (below: the active layer, never under the Background)} (above the top selected layer for non-group siblings, otherwise above the active layer, also when it is an open group; inside the group when the active layer is in one; above a clipping stack instead of splitting it)"##,
             crate::edit_cmds::layer_new_mode_enabled,
             |s, p| {
                 let opts = crate::group_options::GroupOptions::parse("layer.new.group", p)?;
                 let below = crate::group_options::below("layer.new.group", p)?;
-                let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::Auto };
+                let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::NewGroup };
+                let top = if below { None } else { s.active().and_then(|st| crate::layer_place::selected_siblings_top(&st.doc, st.selected_layers())) };
                 let id = s.edit("New Group", |doc, active| {
-                    let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
+                    let name = opts.name.clone().unwrap_or_else(|| doc.next_numbered_layer_name("Group"));
                     let mut group = Layer::group(name, vec![]);
                     opts.apply(&mut group, false);
                     let bg = crate::background_cmds::background_id(doc);
-                    let id = crate::layer_place::insert_new(doc, *active, group, place);
+                    // An expanded group (not an artboard) takes New Layer inside it, but a new group goes directly above it.
+                    let anchor = top.or(*active);
+                    let open_group =
+                        anchor.and_then(|a| doc.layer(a)).is_some_and(|l| l.artboard().is_none() && matches!(&l.content, LayerContent::Group(g) if g.expanded));
+                    let place = if open_group && matches!(place, crate::layer_place::Place::Auto | crate::layer_place::Place::NewGroup) {
+                        crate::layer_place::Place::Above
+                    } else {
+                        place
+                    };
+                    let id = crate::layer_place::insert_new(doc, anchor, group, place);
                     crate::background_cmds::keep_background_at_bottom(bg, doc)?;
                     *active = Some(id);
                     Ok(id)
@@ -67,6 +77,13 @@ fn creation() -> Vec<CommandSpec> {
     ]
 }
 
+/// Duplicate Layer needs an active layer, and is disabled in Bitmap, Indexed Color and Multichannel
+/// documents, as the Layer › New entries are (#27888).
+fn can_duplicate(s: &Session) -> std::result::Result<(), String> {
+    crate::edit_cmds::layer_new_mode_enabled(s)?;
+    has_layer(s)
+}
+
 /// Duplicate Layer, into the same document or a new one.
 fn duplication() -> Vec<CommandSpec> {
     vec![cmd!(
@@ -74,10 +91,17 @@ fn duplication() -> Vec<CommandSpec> {
         "Duplicate Layer…",
         ["Layer"],
         None,
-        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
-        has_layer,
+        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name; ignored for the Background copied with "document":"new", which keeps its own name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name),"artboard":str? (one layer that is not a group, in the same document: another artboard, by name, the topmost of that name: the copy goes on top of it, at its place relative to its own artboard, or to the canvas outside every artboard, centred when that puts it wholly off; the layer's own artboard changes nothing),"artboardId":int? (the same by layer id, instead of `artboard`: exact when several artboards share a name)} (no layer: every selected layer)"##,
+        can_duplicate,
         |s, p| {
             let with_links = p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
+            let to_board = ["artboard", "artboardId"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()));
+            if to_board && (with_links || p.get("document").and_then(Value::as_str) == Some("new") || crate::layer_multi_cmds::multi(s, p)) {
+                return Err(EngineError::BadParams {
+                    cmd: "layer.duplicate".into(),
+                    msg: "an artboard takes one layer of the same document, without `withLinks`".into(),
+                });
+            }
             if let Some(d) = p.get("document") {
                 if d.as_str() == Some("new") {
                     if with_links {
@@ -114,12 +138,17 @@ fn duplication() -> Vec<CommandSpec> {
             let mut typed = None;
             let mut shift = (0, 0);
             let nid = s.edit("Duplicate Layer", |doc, active| {
+                let board = crate::layer_copy_cmds::duplicate_board(doc, id, p)?;
                 let mut dup = layer_copy(doc, id, add_copy)?;
                 if let Some(name) = name.as_ref().filter(|n| **n != dup.name) {
                     dup.name.clone_from(name);
                     typed = Some(name.clone());
                 }
-                let nid = doc.insert_above(Some(id), dup);
+                let nid = match board {
+                    Some(board) => crate::layer_copy_cmds::insert_on_board(doc, id, dup, board)?,
+                    None => doc.insert_above(Some(id), dup),
+                };
+                crate::clip_group::release_above_copy(doc, nid);
                 // A lone copy joins its original's link group, as in the reference application (#11217).
                 crate::layer_multi_cmds::relink_copies(doc, &[nid])?;
                 if !in_place {
@@ -137,10 +166,26 @@ fn duplication() -> Vec<CommandSpec> {
     )]
 }
 
-/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
+/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361),
+/// an artboard's that goes with its contents Delete Artboard (#30866), and a group's with `deleteKey`
+/// Delete Layer, as the Delete key on the canvas asks (#30498).
 /// With `groupOnly` the group goes and its children take its place in the stack, the topmost
 /// one active; without it the group goes with its contents and the row below becomes active.
+/// A layer that was alone in its group leaves that group active (#32055).
+/// `targetColors` in Quick Mask, as the Delete key asks: the colour channels are active afterwards, not the Quick Mask.
 fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let target_colors = p.get("targetColors").and_then(Value::as_bool).unwrap_or(false)
+        && s.active().is_some_and(|st| st.doc.quick_mask.is_some() && st.doc.mode != ColorMode::Multichannel);
+    if !target_colors {
+        return remove_layers(s, p);
+    }
+    let before = crate::channel_cmds::view_before_step(s);
+    let reply = remove_layers(s, p)?;
+    crate::channel_cmds::activate_colors_after_delete(s, before);
+    Ok(reply)
+}
+
+fn remove_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let group_only = p.get("groupOnly").and_then(Value::as_bool).unwrap_or(false);
     if crate::layer_multi_cmds::multi(s, p) {
         if group_only {
@@ -149,13 +194,22 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
         return crate::layer_multi_cmds::delete_selected(s);
     }
     let id = layer_param(s, p)?;
-    let is_group = s.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Group(_)));
+    let layer = s.active().and_then(|st| st.doc.layer(id));
+    let is_group = layer.is_some_and(|l| matches!(l.content, LayerContent::Group(_)));
+    let is_artboard = layer.is_some_and(|l| l.artboard().is_some());
     if group_only && !is_group {
         return Err(EngineError::Other("groupOnly needs a group; this layer is not one".into()));
     }
-    s.edit(if is_group { "Delete Group" } else { "Delete Layer" }, |doc, active| {
+    let by_key = !group_only && p.get("deleteKey").and_then(Value::as_bool).unwrap_or(false);
+    let name = match (is_group && !by_key, is_artboard && !group_only) {
+        (_, true) => "Delete Artboard",
+        (true, false) => "Delete Group",
+        (false, false) => "Delete Layer",
+    };
+    s.edit(name, |doc, active| {
         let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
         let before = crate::clip_group::Before::read(doc, &[id]);
+        let bound = crate::variables_cmds::bound_layers(doc);
         let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
         let mut removed = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
         let mut top = None;
@@ -180,14 +234,52 @@ fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
         if doc.layers.is_empty() {
             return Err(EngineError::Other("a document must keep at least one layer".into()));
         }
+        crate::variables_cmds::drop_unbound(doc, &bound);
         if top.is_some() {
             *active = top;
         } else if active.is_some_and(|current| doc.layer(current).is_none()) {
-            *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
+            let emptied = path.split_last().and_then(|(_, parent)| doc.layer_at(parent)).filter(|g| g.children().is_some_and(|c| c.is_empty())).map(|g| g.id);
+            *active = emptied.or_else(|| neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some()));
         }
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// The enabled side of `layer.delete` for the menu, which passes no params.
+fn can_delete(s: &Session) -> std::result::Result<(), String> {
+    delete_refusal(s, &Value::Null)
+}
+
+/// Why `layer.delete` with `p` can't run: a target with Lock All, its own or a group's (#30489). A call that names its
+/// layer is judged on that layer alone. Without one it needs an active layer, and every selected layer counts, so one of
+/// them keeps the others too. Partial locks, the Background's among them, don't stop it. What was not measured is
+/// deleted as before: the Lock All of an artboard, an unlocked group that holds a locked layer, and a document in Quick
+/// Mask. No Lock All, its own or a group's, stops the Type tool deleting a new layer it keeps nothing of
+/// ([`Session::type_tool_dropping_layer`]); the same call from anywhere else is refused.
+pub fn delete_refusal(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let named = p.get("layer").is_some();
+    if p.get("layer").is_none_or(Value::is_null) {
+        has_layer(s)?;
+    }
+    let d = s.active().ok_or("no document open")?;
+    if d.doc.quick_mask.is_some() {
+        return Ok(());
+    }
+    // A named target that doesn't resolve is the command's own error.
+    let target = if named { layer_param(s, p).ok() } else { None };
+    let targets = if named { target.as_slice() } else { d.selected_layers() };
+    for &id in targets {
+        let Some(path) = d.doc.path_of(id) else { continue };
+        if s.type_tool_dropping_layer == Some(id) {
+            continue;
+        }
+        let locked = (1..=path.len()).filter_map(|n| d.doc.layer_at(path.get(..n)?)).any(|l| l.locks.all && l.artboard().is_none());
+        if locked {
+            crate::commands::check_all_unlocked(&d.doc, id).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 /// Deleting and selecting layers, and setting their properties.
@@ -198,8 +290,8 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Delete Layer",
             ["Layer", "Delete"],
             None,
-            r##"{"layer":id?,"groupOnly":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place)"##,
-            has_layer,
+            r##"{"layer":id?,"groupOnly":bool?=false,"targetColors":bool?=false,"deleteKey":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place; targetColors: in Quick Mask, make the colour channels active afterwards and hide the Quick Mask, as the Delete key does; deleteKey: delete one group with its contents without asking and name the step Delete Layer, as the Delete key on the canvas does; no effect on several layers or with groupOnly; refused while a target has Lock All, its own or its group's, but not in Quick Mask; an artboard's lock does not count)"##,
+            can_delete,
             delete_layer
         ),
         cmd!(
@@ -241,13 +333,13 @@ fn order_and_clipping() -> Vec<CommandSpec> {
         cmd!("layer.arrange.bringToFront", "Bring to Front", ["Layer", "Arrange"], Some("Cmd+Shift+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
-            "Bring to Front",
+            "Bring To Front",
             i32::MAX
         )),
         cmd!("layer.arrange.sendToBack", "Send to Back", ["Layer", "Arrange"], Some("Cmd+Shift+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
-            "Send to Back",
+            "Send To Back",
             i32::MIN
         )),
         cmd!(
@@ -308,7 +400,7 @@ fn masks() -> Vec<CommandSpec> {
                 set_mask_and_deselect(s, p, "Add Layer Mask", mask)
             }
         ),
-        cmd!("layer.layerMask.delete", "Delete", ["Layer", "Layer Mask"], None, r##"{"layer":id?}"##, has_layer, |s, p| set_mask(
+        cmd!("layer.layerMask.delete", "Delete", ["Layer", "Layer Mask"], None, r##"{"layer":id?}"##, crate::extra_cmds::has_mask, |s, p| set_mask(
             s,
             p,
             "Delete Layer Mask",
@@ -329,7 +421,7 @@ fn masks() -> Vec<CommandSpec> {
 /// Merge Down, Merge Group and Flatten Image.
 fn merging() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, has_layer, |s, p| {
+        cmd!("layer.mergeDown", "Merge Down", ["Layer"], None, r##"{"layer":id?}"##, crate::layer_multi_cmds::can_merge_down, |s, p| {
             let id = layer_param(s, p)?;
             merge_down(s, id)
         }),
@@ -353,12 +445,22 @@ fn merging() -> Vec<CommandSpec> {
                 }
                 *crate::pixels_mut(&mut bg)? = photocraft_compose::flatten_to_surface(doc, fmt, Some([1.0, 1.0, 1.0]));
                 *active = Some(bg.id);
+                crate::cmd::slice_cmds::keep_layer_slices(doc);
                 doc.layers = vec![bg].into();
                 Ok(())
             })?;
             Ok(Value::Null)
         }),
     ]
+}
+
+/// Unlike Layer › New › Group, Solid Color stays available in Multichannel (#26631).
+fn solid_color_enabled(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document open")?.doc.mode {
+        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
 }
 
 /// Solid color fill layer.
@@ -369,8 +471,9 @@ fn solid_color_fill() -> Vec<CommandSpec> {
         ["Layer", "New Fill Layer"],
         None,
         r##"{"color":"#rrggbb"=foreground,"cmyk":[c,m,y,k]? (inks 0..1 the colour was picked as: a CMYK document's fill holds exactly these; default the foreground's CMYK pick),"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask, making a shape; else the selection is the layer mask)}"##,
-        has_doc,
+        solid_color_enabled,
         |s, p| {
+            solid_color_enabled(s).map_err(|why| EngineError::Disabled("layer.newFillLayer.solidColor".into(), why))?;
             let c = color_param("layer.newFillLayer.solidColor", p, "color", s.tools.foreground)?;
             // The inks the colour was picked as, so CMYK 50/50/50/100 stays 50/50/50/100 instead
             // of what its sRGB stand-in converts back to through the document profile (#8568).
@@ -385,7 +488,8 @@ fn solid_color_fill() -> Vec<CommandSpec> {
                     Some(k) if doc.mode == ColorMode::Cmyk => Fill::Solid(Color { mode: ColorMode::Cmyk, c: k, alpha: c[3] }),
                     _ => Fill::Solid(Color::rgba(c[0], c[1], c[2], c[3])).in_mode(doc.mode),
                 };
-                let mut l = Layer::new(doc.next_layer_name("Color Fill"), LayerContent::Fill(fill));
+                // One above the highest "Color Fill N", as the reference names it (#26630).
+                let mut l = Layer::new(doc.next_numbered_layer_name("Color Fill"), LayerContent::Fill(fill));
                 mask_new_layer(doc, &mut l, p, "layer.newFillLayer.solidColor", default_mask)?;
                 let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
                 *active = Some(id);
@@ -403,7 +507,7 @@ fn adjustments() -> Vec<CommandSpec> {
         "Adjustment Properties",
         [],
         None,
-        r##"{"layer":id?, …params of that adjustment kind, "historyName":"Reset"? (History state "Reset <kind>" instead of "Modify <kind> Layer")} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only; Vibrance: "eyedropper":{"point":"whiteBalance","at"|"color",…} = the White balance button, sets Temperature and Tint so the sample turns neutral and keeps Vibrance and Saturation, 8- and 16-bit RGB only)"##,
+        r##"{"layer":id?, …params of that adjustment kind, "historyName":"Reset"? (History state "Reset <kind>" instead of "Modify <kind> Layer")} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer: Levels in RGB, CMYK, Grayscale (no gray) and Lab (no gray), Curves in RGB and Grayscale (no gray) only; Vibrance: "eyedropper":{"point":"whiteBalance","at"|"color",…} = the White balance button, sets Temperature and Tint so the sample turns neutral and keeps Vibrance and Saturation, 8- and 16-bit RGB only)"##,
         has_layer,
         |s, p| {
             // The Properties panel's Reset of a Vibrance layer is a state of its own, "Reset <kind>" (#19660).
@@ -418,6 +522,14 @@ fn adjustments() -> Vec<CommandSpec> {
             }
             let p = &rest;
             let id = layer_param(s, p)?;
+            // Remember a changed Color Balance checkbox after the edit succeeds. A reset that leaves the
+            // checkbox alone (or an unrelated tone edit on an older layer) doesn't replace the session choice.
+            let color_balance_choice = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(Adjustment::ColorBalance { preserve_luminosity, .. })) => {
+                    p.get("preserveLuminosity").and_then(Value::as_bool).filter(|choice| choice != preserve_luminosity)
+                }
+                _ => None,
+            };
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
@@ -426,7 +538,8 @@ fn adjustments() -> Vec<CommandSpec> {
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
             };
-            let warnings = s.edit(&label, |doc, _| {
+            let opening = s.active().ok_or(EngineError::NoDocument)?.opening;
+            let (warnings, photo_filter_preserve) = s.edit(&label, |doc, _| {
                 let mode = doc.mode;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 let LayerContent::Adjustment(adj) = &mut l.content else { return Err(EngineError::Other("not an adjustment layer".into())) };
@@ -442,12 +555,26 @@ fn adjustments() -> Vec<CommandSpec> {
                 *adj = if let Some(eyedropped) = eyedropped {
                     eyedropped
                 } else if crate::adjust_params::user_keys(p).is_empty() {
-                    crate::adjust_params::default_for(kind, mode)?
+                    crate::adjust_params::defaults_for_layer(kind, adj, mode)?
+                } else if matches!(adj, Adjustment::Grain { .. }) {
+                    crate::adjust_params::layer_from_params(kind, p, adj, mode, (opening, id))?
                 } else {
                     crate::adjust_params::from_command_params(kind, p, Some(adj), mode)?
                 };
-                Ok(crate::adjust_params::warnings(kind, p))
+                // Properties sends only changed keys. Other edits and new-layer overrides
+                // must leave the session's last checkbox choice alone.
+                let preserve = match adj {
+                    Adjustment::PhotoFilter { .. } => p.get("preserveLuminosity").and_then(Value::as_bool),
+                    _ => None,
+                };
+                Ok((crate::adjust_params::warnings(kind, p), preserve))
             })?;
+            if let Some(choice) = color_balance_choice {
+                s.edit_state.color_balance_preserve_luminosity = Some(choice);
+            }
+            if let Some(preserve) = photo_filter_preserve {
+                s.edit_state.photo_filter_preserve_luminosity = Some(preserve);
+            }
             Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
         }
     )]
@@ -470,7 +597,7 @@ fn placement() -> Vec<CommandSpec> {
             "Move Layer",
             [],
             None,
-            r##"{"layer":id?,"dx":i32,"dy":i32,"units":"px"|"pt"="px" (pt: points, whole pixels at the document's resolution),"target":"pixels"|"mask"|"vectorMask"="pixels","selection":bool=false,"wrap":bool=false,"nest":bool=false} → null | {nested:[id]} (no layer: every selected layer; linked layers follow; target mask: a layer whose mask is unlinked moves that mask alone, a linked mask moves with the layer; target vectorMask: the same for the vector mask; selection: the selection moves too, in the same step; wrap: View › Pattern Preview, pixels that leave the canvas come back on the opposite edge so the tile stays seamless; nest: auto-nesting as the Move tool does it, a layer whose bounds centre lands on another artboard joins it and one whose centre is off every artboard leaves for the top level; a clipping base takes the layers clipped to it along and a clipped layer goes only where its base goes; artboards, the Background, empty layers, layers whose board doesn't change, groups that would nest too deep and layers locked with Prevent Auto-Nesting (on the layer, a group around it or the destination board) stay put, with their whole clipping group; nested lists the layers that changed board)"##,
+            r##"{"layer":id?,"dx":i32,"dy":i32,"units":"px"|"pt"="px" (pt: points, whole pixels at the document's resolution),"target":"pixels"|"mask"|"vectorMask"="pixels","selection":bool=false,"wrap":bool=false,"nest":bool=false,"stepName":"Free Transform"? (History step name; Properties sends it for a smart object; default "Move"; any other value is refused)} → null | {nested:[id]} (no layer: every selected layer; linked layers follow; target mask: a layer whose mask is unlinked moves that mask alone, a linked mask moves with the layer; target vectorMask: the same for the vector mask; selection: the selection moves too, in the same step; wrap: View › Pattern Preview, pixels that leave the canvas come back on the opposite edge so the tile stays seamless; nest: auto-nesting as the Move tool does it, a layer whose bounds centre lands on another artboard joins it and one whose centre is off every artboard leaves for the top level; a clipping base takes the layers clipped to it along and a clipped layer goes only where its base goes; artboards, the Background, empty layers, layers whose board doesn't change, groups that would nest too deep and layers locked with Prevent Auto-Nesting (on the layer, a group around it or the destination board) stay put, with their whole clipping group; nested lists the layers that changed board; a smart object last drawn with another Image Interpolation preference is drawn anew with the current one, but keeps its pixels when `nest` is given, true or false, as moves by hand give it: Move and Frame tool drags and arrow keys, and the Properties panel's X / Y)"##,
             has_layer,
             crate::layer_multi_cmds::translate
         ),
@@ -479,11 +606,20 @@ fn placement() -> Vec<CommandSpec> {
             "Set Layer Position",
             [],
             None,
-            r##"{"layer":id?,"x":i32,"y":i32,"anchor":"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight"="topLeft"} → {bounds:[x,y,w,h]|null} (no layer: the active one; moves the layer so the anchor point of its bounds, as layer.list reports them, lands on document point x, y: center is the middle rounded down, right and bottom the far edges; bounds are the layer's pixels as stored, a group's those of its children, with layer effects, masks and a clipping base not applied, and a shape layer partly off the canvas is measured by its whole extent, as Align does, while the reply gives its render clipped to the canvas, as layer.list does; one Move step through layer.translate, so linked layers follow, a position lock (even when the layer is already there), a hidden layer or several targeted colour channels refuse it and an empty layer is an error; on a document with artboards canvas growth can shift the document's origin, so the reply's bounds are the final ones and may differ from x, y)"##,
+            r##"{"layer":id?,"x":i32,"y":i32,"anchor":"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight"="topLeft"} → {bounds:[x,y,w,h]|null} (no layer: the active one; moves the layer so the anchor point of its bounds, as layer.list reports them, lands on document point x, y: center is the middle rounded down, right and bottom the far edges; bounds are the layer's pixels as stored, a group's those of its children, with layer effects, masks and a clipping base not applied, and a shape layer partly off the canvas is measured by its whole extent, as Align does, while the reply gives its render clipped to the canvas, as layer.list does; a smart object that the move draws anew, as layer.translate does after a change of the Image Interpolation preference, is placed by its new bounds; one Move step through layer.translate, so linked layers follow, a position lock (even when the layer is already there), a hidden layer or several targeted colour channels refuse it and an empty layer is an error; on a document with artboards canvas growth can shift the document's origin, so the reply's bounds are the final ones and may differ from x, y)"##,
             has_layer,
             crate::layer_multi_cmds::set_position
         ),
     ]
+}
+
+/// Refuses a layer.setProps that would clip a filter layer, as Create Clipping Mask does (#32524).
+/// Dispatch also asks this before a floating selection drops, so a refusal changes nothing.
+pub(crate) fn clipping_refusal(s: &Session, p: &Value) -> Result<()> {
+    if p.get("clipped").and_then(Value::as_bool) == Some(true) {
+        crate::cmd::params::refuse_clipping_filter_layers(s, &prop_targets(s, p)?)?;
+    }
+    Ok(())
 }
 
 /// Applies layer.setProps to its target layers as one history step.
@@ -497,6 +633,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layer.setProps", "`name` renames one layer, not several"));
     }
     let (opacity, fill) = (unit_prop(p, "opacity")?, unit_prop(p, "fill")?);
+    clipping_refusal(s, p)?;
     let label = props_label(p);
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.
@@ -676,5 +813,13 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
 mod delete_group_only_clip_tests;
 
 #[cfg(test)]
+#[path = "../../../layer_delete_lock_all_tests.rs"]
+mod layer_delete_lock_all_tests;
+
+#[cfg(test)]
 #[path = "../../layer_indexed_lock_tests.rs"]
 mod layer_indexed_lock_tests;
+
+#[cfg(test)]
+#[path = "../../solid_fill_indexed_bitmap_tests.rs"]
+mod solid_fill_indexed_bitmap_tests;
