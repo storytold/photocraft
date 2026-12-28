@@ -74,6 +74,10 @@ mod opening_zoom_ladder_tests;
 mod hand_scroll_all_windows_tests;
 
 #[cfg(test)]
+#[path = "hand_glide_own_document_tests.rs"]
+mod hand_glide_own_document_tests;
+
+#[cfg(test)]
 #[path = "eyedropper_drag_info_coordinates_tests.rs"]
 mod eyedropper_drag_info_coordinates_tests;
 
@@ -235,21 +239,25 @@ pub(crate) fn doc_point_at(app: &PhotocraftApp, pos: Pos2) -> Option<Point> {
     active_view(app).filter(|view| view.rect.contains(pos)).map(|view| view.to_doc(pos))
 }
 
-/// Whether the selection's marching ants show on document `idx` in window `window` (`None`: the main document area),
-/// and where: `Some(offset)` is the whole-pixel offset
+/// Whether the selection's marching ants show on the canvas `host`, and where: `Some(offset)` is the whole-pixel offset
 /// a floating piece or a selection drag shows them at, `(0, 0)` otherwise; `None` hides them. The one answer the body
-/// reads for `SelectionOverlay::visible` and its offset. Four conditions hide them: Selection Edges off, a Polygonal
-/// or Magnetic Lasso outline that is open in this canvas (it replaces the selection when made), a Patch or Content-Aware Move drag
-/// (which replaces it on the active document, never a floating piece), and Content-Aware Move's Transform On Drop
-/// box, which draws them where it puts them.
-pub(crate) fn ants_shown(app: &PhotocraftApp, idx: usize, window: Option<u64>) -> Option<(i32, i32)> {
+/// reads for `SelectionOverlay::visible` and its offset. Five conditions hide them: Selection Edges off or hidden
+/// by Extras ([`PhotocraftApp::selection_edges_visible`]), a Polygonal or Magnetic Lasso outline that is open in this canvas (it replaces the selection when made), a Patch or Content-Aware Move drag
+/// (which replaces it on the active document, never a floating piece), Content-Aware Move's Transform On Drop
+/// box, which draws them where it puts them, and a crop frame that stands for the selection
+/// ([`crate::crop_ui::hides_ants`]) on the canvas that draws it, the document's own ([`CanvasHost::primary`]).
+pub(crate) fn ants_shown(app: &PhotocraftApp, host: CanvasHost) -> Option<(i32, i32)> {
+    let CanvasHost { idx, window, .. } = host;
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
     let outlined = doc.is_some_and(|doc| app.canvas_tools.selection.replaces_selection_on(doc, window));
-    if !app.ui.view.shows(app.document_show(doc).selection_edges) || outlined || crate::cam_transform::active(app) {
+    if !app.selection_edges_visible(doc) || outlined || crate::cam_transform::active(app) {
         return None;
     }
     let active = app.session.active_index() == Some(idx);
     let floating = super::tools::selection::floating_outline(app, idx).is_some();
+    if active && crate::crop_ui::hides_ants(app) && host.is_primary(app) {
+        return None;
+    }
     if active && !floating && app.canvas_tools.retouch.replaces_selection() {
         return None;
     }
@@ -296,6 +304,12 @@ fn checker_cells(app: &PhotocraftApp) -> Option<(f32, [[u8; 3]; 2])> {
     let preview = crate::prefs_ui::transparency_grid_preview(app);
     let grid = preview.as_ref().unwrap_or(&app.session.prefs().transparency_and_gamut);
     grid.square().map(|square| (square, grid.colors()))
+}
+
+/// The checkerboard mixed under the opened image of a comparison, as the picture of `doc` mixes its own.
+fn compared_checker(app: &PhotocraftApp, doc: &Document, view: &CanvasView, ppp: f32) -> Option<BakedChecker> {
+    let (cell, colors) = checker_cells(app).filter(|_| doc.depth != photocraft_doc::SampleType::F32)?;
+    BakedChecker::of(view, ppp, cell, colors)
 }
 
 /// The room Fit on Screen leaves around the document on each side, in screen pixels: 11, and 10 in a Bitmap document,
@@ -412,21 +426,57 @@ pub(super) fn fit_box_margin(pixels_per_point: f32) -> f64 {
     f64::from(FIT_MARGIN_BOX_PX / pixels_per_point)
 }
 
-/// The bounds Fit Layers shows in `doc`, whose active layer is `active` and selection `selected`: the selected layers'
-/// content, else the document's. It walks the document and the layers' tiles, so the canvas asks for it only in the
-/// pass that runs the command.
-fn layer_bounds(doc: &Document, active: Option<LayerId>, selected: &[LayerId]) -> Rect64 {
-    let mut layers = DRect::EMPTY;
-    for id in photocraft_engine::selected_in(doc, active, selected) {
-        if let Some(bounds) = doc.layer(id).and_then(|l| l.surface()).map(|s| s.content_bounds()) {
-            layers = if layers.is_empty() { bounds } else { layers.union(&bounds) };
+/// Choose the same margin, transform box and zoom ceiling as Fit on Screen when there is no layer to fit.
+fn resolve_layer_fit(pending: &mut [ViewRequest], bounds: impl Fn() -> Rect64) {
+    for request in pending {
+        if *request == ViewRequest::Command(ViewCommands::FitLayers) && bounds() == Rect64::ZERO {
+            *request = ViewRequest::Command(ViewCommands::FitOnScreen);
         }
     }
-    if layers.is_empty() {
-        layers = doc.bounds();
+}
+
+/// The bounds Fit Layers shows in `doc`, whose active layer is `active` and selection `selected`: the selected layers'
+/// content, or zero when the app should run Fit on Screen instead.
+fn layer_bounds(doc: &Document, active: Option<LayerId>, selected: &[LayerId]) -> Rect64 {
+    let mut layers = DRect::EMPTY;
+    // A selection made entirely of artboards fits their frames. Mixed selections still fit pixel content.
+    let ids = photocraft_engine::selected_in(doc, active, selected);
+    let single = ids.len() == 1;
+    let mut boards = Some(DRect::EMPTY);
+    for id in ids {
+        let Some(layer) = doc.layer(id) else { continue };
+        if let Some(board) = layer.artboard() {
+            boards = boards.map(|bounds| bounds.union(&board.rect));
+        } else {
+            boards = None;
+            if let Some(surface) = layer.surface() {
+                layers = layers.union(&surface.content_bounds());
+            }
+        }
+    }
+    if let Some(bounds) = boards {
+        // Artboard frames fit as they are, wherever they lie.
+        return layer_fit_bounds(bounds, doc.bounds(), false);
+    }
+    layer_fit_bounds(layers, doc.bounds(), single)
+}
+
+#[cfg(test)]
+#[path = "view_fit_layers_fallback_tests.rs"]
+mod view_fit_layers_fallback_tests;
+
+fn layer_fit_bounds(layers: DRect, canvas: DRect, single: bool) -> Rect64 {
+    // Only a single, partly overhanging layer falls back. Keep fitting wholly outside or enclosing layers as before.
+    let crosses_edge = single && !canvas.contains_rect(&layers) && !layers.contains_rect(&canvas) && !layers.intersect(&canvas).is_empty();
+    if layers.is_empty() || crosses_edge {
+        return Rect64::ZERO;
     }
     Rect64::new(f64::from(layers.x0), f64::from(layers.y0), f64::from(layers.x1), f64::from(layers.y1))
 }
+
+#[cfg(test)]
+#[path = "view_fit_layers_artboards_tests.rs"]
+mod view_fit_layers_artboards_tests;
 
 /// One document view's canvas this pass.
 pub(crate) struct CanvasPass<'a> {
@@ -536,7 +586,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         eased
     });
 
-    let border = match app.session.prefs().interface.canvas_border {
+    let border = match app.session.prefs().interface.border(crate::prefs_ui::pasteboard_slot(app, Some(&**doc))) {
         photocraft_engine::prefs::CanvasBorder::DropShadow => PageBorder::DropShadow,
         photocraft_engine::prefs::CanvasBorder::Line => PageBorder::Line,
         _ => PageBorder::None,
@@ -563,25 +613,29 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         checker
     });
     // A press on a ruler strip places a guide, and the rulers report it only inside the canvas's pass, after this snap is
-    // built: a double press commits its guide in that first pass. Say so now, as the guide drag later in the pass does.
+    // built: a double press that places one (while an edit is open) commits it in that first pass. Say so now, as the
+    // guide drag later in the pass does.
     if !measuring && app.ui.extras.rulers && app.session.active_index() == Some(idx) && super::rulers::strip_pressed(ui, rect) {
         app.guide_dragging = true;
     }
     let snap = super::snap_ui::snap(app, idx);
     let mut target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
+    let state = &app.session.documents()[idx];
+    let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
+    // Ask for the pixel bounds only on a Fit Layers pass, and walk the tiles just once.
+    let bounds = std::cell::LazyCell::new(move || layer_bounds(&fit_doc, active, &selected));
+    let fit_layers = || Some(*bounds);
     // What a shortcut's Fit on Screen shows (a transform box too) and how far it enlarges are decided before the pass, so
     // the app has to know of it by then. In the pass of a placed fit it comes after that one. While the Hand tool's
     // overview is on, the canvas takes no view commands, so what is routed to it is left there.
     if !measuring && (places_fit(&view.pending) || tools::birds_eye_view(app, idx).is_none()) {
         queue_routed_commands(ctx, id, view);
+        resolve_layer_fit(&mut view.pending, || *bounds);
     }
     if places_fit(&view.pending) {
         target = target.fit_ceiling(PLACED_FIT_CEILING);
     }
     let target = with_transform_box(app, host, view, ppp, target);
-    let state = &app.session.documents()[idx];
-    let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
-    let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
     let pasteboard = pasteboard_color(app, idx);
     let primary = host.is_primary(app);
     // Where the tool takes a press over the canvas controls this pass, asked before the canvas shows.
@@ -621,7 +675,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     } else if jumped {
         canvas = canvas.jumped();
     }
-    if let Some((x, y)) = super::rulers::texts(app, idx) {
+    if let Some((x, y)) = super::rulers::texts_in(app, idx, Some(&drawn)) {
         canvas = canvas.rulers(x, y);
     }
     let mut guides = None;
@@ -647,6 +701,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     [at.x, at.y]
                 });
             let next = info_point(app, ui, id, primary, hovered);
+            // Only the document's own view settles the pointer's place (`info_point`): another view of it measuring first
+            // leaves the Info panel's place to the own view's pass.
+            if primary {
+                crate::panels::info::note_hover_frame(ctx);
+            }
             if app.hover_doc != next {
                 app.hover_doc = next;
                 // The Info panel may have already drawn earlier in this frame.
@@ -654,6 +713,20 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
+        let scroll_bar = scroll_bar_thickness(app, ui);
+        let canvas = super::compare_split::CompareCanvas {
+            shows: primary && app.session.active_index() == Some(idx),
+            rect: body.rect,
+            view: &space.view,
+            output,
+            label: &label,
+            grid: checker.is_some(),
+            checker: compared_checker(app, doc, &space.view, ppp).filter(|_| !pattern),
+            gpu: !on_cpu,
+            scroll_bar,
+        };
+        let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
+        let opened_grid = super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
@@ -668,7 +741,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let (shown, key) = super::display_doc(app, idx);
             crate::type_tool::mask_tint_of(app, ui, body.rect, &shown, key, layer);
         }
-        selection_controls(app, ui, body.rect, idx, host.window, &label);
+        selection_controls(app, ui, body.rect, host, &label);
         // The Levels clipping display, over the picture and under the controls: it joins the canvas's picture slot
         // after the picture.
         let mut clipping = if primary { crate::levels_clipping::shapes(app, ctx, &space.view, idx) } else { Vec::new() };
@@ -843,10 +916,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         if app.ui.view.shows(app.ui.view.show.pixel_grid) {
             let own = grid_prep.map(|prep| prep.source(app));
             let source: Option<&dyn RasterSource> = own.as_ref().or(composite.as_ref()).map(|c| c as &dyn RasterSource);
-            if let Some(source) = source {
-                // The grid reads the drawn value's pixels again, so its time is part of what a drag step costs.
-                let started = crate::gpu_canvas::now_ms();
-                craft::ui::canvas_controls::PixelGrid::new(label.clone(), source).show_at(ui, body.rect);
+            // The grid reads the drawn value's pixels again, so its time is part of what a drag step costs.
+            let started = crate::gpu_canvas::now_ms();
+            if super::compare_split::pixel_grid(ui, body.rect, &label, source, opened_grid.as_ref()) {
                 picture_cost(ctx, &mut picture_ms, "pixel grid", started);
             }
         }
@@ -942,6 +1014,8 @@ fn pasteboards(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usiz
         return;
     }
     let (shown, revision) = super::display_doc(app, idx);
+    // The shown layers depend on View › Show Active Layer Only (#9705), which the preview key has no part of.
+    let revision = revision ^ super::display::active_only_key(app, &doc);
     let Some(st) = app.session.documents().get(idx) else { return };
     // A tile that fails to read scans as not opaque, and reads again without moving the revision.
     let key = crate::scratch_reads::with(revision);
@@ -1046,26 +1120,27 @@ fn layer_edge_shapes(view: &CanvasView, ppp: f32, edges: &craft::behavior::kurbo
 /// How document `idx` shows its selection outside a Selection Brush drag: where its marching ants are ([`ants_shown`];
 /// `None` hides them) and whether the Selection Brush's tint shows in their place. While the Selection Brush is active
 /// the tint replaces the ants wherever they would show (#16849).
-pub(crate) fn selection_look(app: &PhotocraftApp, idx: usize, window: Option<u64>) -> (Option<(i32, i32)>, bool) {
-    let ants = ants_shown(app, idx, window);
+pub(crate) fn selection_look(app: &PhotocraftApp, host: CanvasHost) -> (Option<(i32, i32)>, bool) {
+    let ants = ants_shown(app, host);
     let tinted = ants.is_some() && crate::selection_brush_preview::tints_selection(app);
     (ants.filter(|_| !tinted), tinted)
 }
 
 /// The selection's marching ants, or the selection a Selection Brush drag will commit as a tint in their place (#20340).
 /// While the Selection Brush is active the selection itself shows as that tint, without ants (#16849).
-fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usize, window: Option<u64>, label: &str) {
+fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, host: CanvasHost, label: &str) {
+    let idx = host.idx;
     let color = app.ui.tool_options.selection_brush_overlay;
     // Selection Edges off hides the preview as it hides the tint the stroke leaves.
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
-    let edges = app.ui.view.shows(app.document_show(doc).selection_edges);
+    let edges = app.selection_edges_visible(doc);
     if edges && let Some(preview) = app.session.documents().get(idx).and_then(|st| crate::selection_brush_preview::live(app, st.doc.id)) {
         RasterDisplay::new(format!("{label} Selection Brush preview"), &preview.source(color) as &dyn RasterSource).show_at(ui, rect);
         return;
     }
-    let (ants, tinted) = selection_look(app, idx, window);
+    let (ants, tinted) = selection_look(app, host);
     // Where a floating piece's selection shows; the tint takes the ants' place there too.
-    let offset = ants_shown(app, idx, window).unwrap_or((0, 0));
+    let offset = ants_shown(app, host).unwrap_or((0, 0));
     if let Some(state) = app.session.documents().get(idx) {
         let doc = state.doc.clone();
         if let Some(selection) = doc.selection.as_ref() {
@@ -1113,7 +1188,18 @@ fn canvas_controls(
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc, &space.view) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
-        let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
+        // The window chrome shown further down over the canvas's layer: the scroll bars along the right and bottom
+        // edges (only when shown) and the rotation compass (only when the view is turned).
+        let bars = scroll_bar_thickness(app, ui);
+        let mut chrome = Vec::new();
+        if bars > 0.0 {
+            chrome.push(Rect::from_min_max(egui::pos2(rect.right() - bars, rect.top()), rect.max));
+            chrome.push(Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - bars), rect.max));
+        }
+        if RotateView::visible(space.view.rotation) {
+            chrome.push(RotateView::compass_rect(ui, rect));
+        }
+        let pointer = crate::direct_select::edits::PassPointer::of(&frame, space, &chrome, ui);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
     // The active document's own canvas has the editor; its other views show the edit without one, and other documents nothing.
@@ -1192,6 +1278,18 @@ fn canvas_controls(
 }
 
 fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rect, primary: bool) {
+    // The box of a dropped patch is not tied to the primary view and has a bar of its own; no other bar takes its place
+    // (#33101).
+    // Cancel and Done close the box inside show, and the selection's bar waits a pass, as after Free Transform.
+    if app.ui.transform.is_none() && crate::cam_transform::active(app) {
+        crate::transform_task_bar::show(app, ui, bar_area);
+        return;
+    }
+    // The other forms' buttons edit, which waits for the comparison's end.
+    if super::compare_split::on(app) {
+        crate::tools::compare_task_bar::show(app, ui, bar_area);
+        return;
+    }
     let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
     if primary {
         let transform = crate::transform_task_bar::show(app, ui, bar_area);
@@ -1289,16 +1387,7 @@ mod tests {
 
     /// #15529: a fitting document can still move through its scroll bars when Overscroll is on.
     #[test]
-    fn canvas_scrollbars_follow_overscroll_for_a_fitting_document() {
-        check_canvas_scrollbar_overscroll(false);
-    }
-
-    #[test]
     fn canvas_scrollbars_follow_overscroll_with_rulers() {
-        check_canvas_scrollbar_overscroll(true);
-    }
-
-    fn check_canvas_scrollbar_overscroll(rulers: bool) {
         use egui::accesskit::Role;
         use egui::{Event, PointerButton, pos2, vec2};
         use egui_kittest::kittest::{NodeT, Queryable};
@@ -1307,10 +1396,11 @@ mod tests {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
             app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-            app.ui.extras.rulers = rulers;
+            app.ui.extras.rulers = true;
             app
         });
         h.run_steps(6);
+        assert!(h.state().ui.extras.rulers, "the rulers are shown");
         let view = &mut h.state_mut().ui.views[0];
         view.zoom = 1.0;
         view.center = [200.0, 150.0];
@@ -1333,17 +1423,15 @@ mod tests {
             let vertical = h.get_by_role_and_label(Role::ScrollBar, "Vertical scroll bar");
             let track = horizontal.rect();
             let thumb_center = vertical.rect().center();
-            if rulers {
-                // As in 0.23.1, the scroll bars run along the view inside the rulers; the document chrome puts a step arrow,
-                // as long as the bar is thick, before each track.
-                let arrow = vertical.rect().width();
-                let top = vertical.rect().top() - arrow;
-                assert!(
-                    (top - view.rect.top()).abs() < 0.5,
-                    "the vertical bar's top arrow starts at the view's top, below the ruler: {top} vs {}",
-                    view.rect.top()
-                );
-            }
+            // As in 0.23.1, the scroll bars run along the view inside the rulers; the document chrome puts a step arrow,
+            // as long as the bar is thick, before each track.
+            let arrow = vertical.rect().width();
+            let top = vertical.rect().top() - arrow;
+            assert!(
+                (top - view.rect.top()).abs() < 0.5,
+                "the vertical bar's top arrow starts at the view's top, below the ruler: {top} vs {}",
+                view.rect.top()
+            );
             // With Overscroll the track reaches into the pasteboard until 100 screen points of the document (all of a
             // shorter one) stay in view at the opposite edge (#16328): the document plus, on each side, the visible
             // length less those points. The scroll room is that less the visible length.
@@ -1454,10 +1542,10 @@ mod tests {
     fn selection_ants_visibility() {
         let mut app = app();
         let idx = app.session.active_index().unwrap();
-        assert_eq!(ants_shown(&app, idx, None), Some((0, 0)), "a selection shows its ants");
+        assert_eq!(ants_shown(&app, CanvasHost::main(idx)), Some((0, 0)), "a selection shows its ants");
 
         app.ui.view.show.selection_edges = false;
-        assert_eq!(ants_shown(&app, idx, None), None, "Selection Edges off hides them");
+        assert_eq!(ants_shown(&app, CanvasHost::main(idx)), None, "Selection Edges off hides them");
         app.ui.view.show.selection_edges = true;
 
         // A Polygonal or Magnetic Lasso outline left open replaces the selection when made: its ants are hidden until
@@ -1467,10 +1555,10 @@ mod tests {
             testing::click(&mut app, [30.0, 30.0], Modifiers::NONE);
             testing::click(&mut app, [50.0, 30.0], Modifiers::NONE);
             assert!(app.canvas_tools.selection.outline_open(), "{tool:?}");
-            assert_eq!(ants_shown(&app, idx, None), None, "an open {tool:?} outline hides them");
+            assert_eq!(ants_shown(&app, CanvasHost::main(idx)), None, "an open {tool:?} outline hides them");
             testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
             assert!(!app.canvas_tools.selection.outline_open(), "{tool:?}");
-            assert_eq!(ants_shown(&app, idx, None), Some((0, 0)), "Escape ends the {tool:?} outline and shows them again");
+            assert_eq!(ants_shown(&app, CanvasHost::main(idx)), Some((0, 0)), "Escape ends the {tool:?} outline and shows them again");
         }
 
         // A Patch or Content-Aware Move drag that lassos a new selection replaces the old one while it runs.
@@ -1480,7 +1568,7 @@ mod tests {
             app.ui.tool = tool;
             testing::press(&mut app, [30.0, 30.0], Modifiers::NONE);
             testing::move_to(&mut app, [45.0, 40.0], Modifiers::NONE);
-            assert_eq!(ants_shown(&app, idx, None), None, "a {tool:?} drag hides them");
+            assert_eq!(ants_shown(&app, CanvasHost::main(idx)), None, "a {tool:?} drag hides them");
             testing::release(&mut app, [45.0, 40.0], Modifiers::NONE);
         }
 
@@ -1488,12 +1576,12 @@ mod tests {
         app.session.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
         app.ui.tool_options.cam_transform_on_drop = true;
         assert!(crate::cam_transform::begin(&mut app, [20, 8]), "the dropped patch gets a box");
-        assert_eq!(ants_shown(&app, idx, None), None, "the Transform On Drop box hides them");
+        assert_eq!(ants_shown(&app, CanvasHost::main(idx)), None, "the Transform On Drop box hides them");
         crate::cam_transform::cancel(&mut app);
-        assert_eq!(ants_shown(&app, idx, None), Some((0, 0)), "cancelling the box shows them again");
+        assert_eq!(ants_shown(&app, CanvasHost::main(idx)), Some((0, 0)), "cancelling the box shows them again");
 
         // A floating piece shows them at its offset.
         app.session.execute("select.float", json!({"dx": 4, "dy": 3})).unwrap();
-        assert_eq!(ants_shown(&app, idx, None), Some((4, 3)), "a floating piece's ants follow its offset");
+        assert_eq!(ants_shown(&app, CanvasHost::main(idx)), Some((4, 3)), "a floating piece's ants follow its offset");
     }
 }

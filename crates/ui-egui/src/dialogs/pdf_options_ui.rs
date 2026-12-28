@@ -679,7 +679,7 @@ pub fn park(app: &mut PhotocraftApp, path: String, record: &'static str, waiting
         Some(copy) => dialog(app, copy, waiting.spot_plates),
         None => dialog(app, &app.session.active().ok_or("no document")?.doc, waiting.spot_plates),
     };
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Pdf(Box::new(waiting)) }, dialog)
+    format_prompts::park(app, ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Pdf(Box::new(waiting)) }, dialog)
 }
 
 /// Whether `id` is the open Save as PDF dialog.
@@ -707,7 +707,8 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     let mut settings = save.settings(app);
     let mut step = save.step();
     params.record(&mut step);
-    let ParkedSave { doc: id, path, copy, record, format } = save;
+    let copy = save.copy_now(app);
+    let ParkedSave { doc: id, path, record, format, .. } = save;
     let Parked { copy_of, spot_plates } = match format {
         ParkedFormat::Pdf(waiting) => *waiting,
         _ => Parked::default(),

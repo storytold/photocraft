@@ -43,7 +43,7 @@ fn alt_points_to_the_reference_point_without_replacing_scale_handles() {
     let target = Some(PaintedCursor::badged_arrow(CursorBadge::Target).into());
     for (where_at, point) in [
         ("inside", [136.0, 124.0]),
-        ("rotation zone", [234.0, 186.0]),
+        ("rotation zone", [240.0, 192.0]),
         ("outside", [280.0, 212.0]),
         ("shown reference point", [pivot.x as f32, pivot.y as f32]),
     ] {

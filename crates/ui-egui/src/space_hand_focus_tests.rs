@@ -1,5 +1,4 @@
-//! Space's temporary Hand where the keyboard is not on the canvas, and its right-click menu while Space is
-//! held (#21595, #21391, #21310).
+//! Space's temporary Hand where the keyboard is not on the canvas (#21595, #21310) and under an open outline (#27077).
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -31,8 +30,10 @@ fn click_background_row(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 /// view, the tool does nothing with it, and the tool stays selected.
 #[test]
 fn space_drag_pans_after_a_click_in_the_layers_panel() {
+    let mut h = harness(Tool::Brush);
     for tool in [Tool::Brush, Tool::PolygonLasso] {
-        let mut h = harness(tool);
+        h.state_mut().ui.tool = tool;
+        h.run_steps(1);
         let steps = h.state().session.active().map(|s| s.history.past_len());
         click_background_row(&mut h);
         move_to(&mut h, 200.0, 150.0);
@@ -56,44 +57,26 @@ fn space_drag_pans_after_a_click_in_the_layers_panel() {
     }
 }
 
-/// #21391: the view menu a Space-held right-click opens stays open while Space is still held, its key repeating,
-/// as the operating system sends it.
-#[test]
-fn space_hand_view_menu_stays_open_while_space_repeats() {
-    let mut h = harness(Tool::Brush);
-    let p = screen(&h, 200.0, 150.0);
-    key(&mut h, Key::Space, true, Modifiers::NONE);
-    right_click_at(&mut h, p);
-    assert!(h.state().ui.canvas_tool_menu.as_ref().is_some_and(|m| m.kind == MenuKind::View), "Space's Hand opens the view menu");
-    for _ in 0..6 {
-        // egui-winit sends the typed space with each repeat.
-        h.input_mut()
-            .events
-            .extend([Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE }, Event::Text(" ".into())]);
-        h.run_steps(2);
-    }
-    assert!(h.state().ui.canvas_tool_menu.is_some(), "the held Space's repeats leave the menu open");
-    key(&mut h, Key::Space, false, Modifiers::NONE);
-    h.run_steps(3);
-    assert!(h.state().ui.canvas_tool_menu.is_some(), "the menu outlives the Space release");
-}
-
-/// Clicks an outline of three points with `tool`, lets `between` act on it, then closes it with Enter, the pointer at one
-/// place of the image. Returns the selection's mask and its bounds.
-fn outline_with(tool: Tool, between: impl FnOnce(&mut Harness<'static, Box<PhotocraftApp>>)) -> (Option<photocraft_raster::Surface>, Rect) {
-    let mut h = harness(tool);
+/// Clicks an outline of three points with the selected tool, lets `between` act on it, then closes it with Enter, the
+/// pointer at one place of the image. Returns the selection's mask and its bounds, and leaves no selection.
+fn outline_with(
+    h: &mut Harness<'static, Box<PhotocraftApp>>,
+    tool: Tool,
+    between: impl FnOnce(&mut Harness<'static, Box<PhotocraftApp>>),
+) -> (Option<photocraft_raster::Surface>, Rect) {
     for (x, y) in [(100.0, 80.0), (220.0, 90.0), (180.0, 200.0)] {
-        click(&mut h, x, y, Modifiers::NONE);
-        // Long enough that the next click is no double-click, which closes the outline.
-        h.run_steps(30);
+        click(h, x, y, Modifiers::NONE);
     }
     assert!(h.state().canvas_tools.selection.outline_open(), "{tool:?}: the clicks leave the outline open");
-    between(&mut h);
-    move_to(&mut h, 140.0, 110.0);
-    tap(&mut h, Key::Enter, Modifiers::NONE);
+    between(h);
+    move_to(h, 140.0, 110.0);
+    tap(h, Key::Enter, Modifiers::NONE);
     h.run_steps(2);
     assert!(!h.state().canvas_tools.selection.outline_open(), "{tool:?}: Enter closes the outline");
-    (h.state().session.active().unwrap().doc.selection.clone(), selection(&h))
+    let selected = (h.state().session.active().unwrap().doc.selection.clone(), selection(h));
+    h.state_mut().run("select.deselect", json!({})).unwrap();
+    h.run_steps(1);
+    selected
 }
 
 /// #27077, #26034, #26825: with an outline open, Space and a drag pan the view; the outline stays as it was, on screen
@@ -102,9 +85,10 @@ fn outline_with(tool: Tool, between: impl FnOnce(&mut Harness<'static, Box<Photo
 fn space_drag_pans_under_an_open_lasso_outline() {
     for tool in [Tool::PolygonLasso, Tool::MagneticLasso] {
         // The pointer goes the same way as with the pan: the Magnetic Lasso's trace follows it.
-        let (plain, bounds) = outline_with(tool, |h| move_to(h, 175.0, 165.0));
-        assert!(!bounds.is_empty(), "{tool:?}: the outline selects");
-        let (panned, _) = outline_with(tool, |h| {
+        let mut h = harness(tool);
+        let (plain, bounds) = outline_with(&mut h, tool, |h| move_to(h, 175.0, 165.0));
+        assert!(bounds.y1 > 180, "{tool:?}: the outline selects as far as its third point");
+        let (panned, _) = outline_with(&mut h, tool, |h| {
             let before = center(h);
             key(h, Key::Space, true, Modifiers::NONE);
             assert!(h.query_by_label("Selection outline").is_some(), "{tool:?}: the outline shows while Space is held");

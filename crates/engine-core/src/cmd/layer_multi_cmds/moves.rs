@@ -194,6 +194,17 @@ pub fn split_move(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>) ->
     (alone, move_targets(doc, &rest))
 }
 
+/// `layer.translate`'s History step name: "Move", or the "Free Transform" Properties' X and Y name a smart object's move
+/// (#31368), the same move. Any other `stepName` is refused; `Session::admit` asks before a floating selection drops, so
+/// a refused call leaves it floating.
+pub(crate) fn translate_step_name(p: &Value) -> Result<&'static str> {
+    match p.get("stepName") {
+        None | Some(Value::Null) => Ok("Move"),
+        Some(Value::String(n)) if n == "Free Transform" => Ok("Free Transform"),
+        Some(_) => Err(bad("layer.translate", "`stepName` must be \"Free Transform\"")),
+    }
+}
+
 /// `layer.translate`: the explicit layer, or every selected layer, plus their linked layers.
 /// With `"target":"mask"` or `"vectorMask"` a layer whose mask of that kind is unlinked moves it
 /// alone.
@@ -228,6 +239,7 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
         None | Some(Value::Null) => Ok(false),
         Some(v) => v.as_bool().ok_or_else(|| bad("layer.translate", format!("`{key}` must be a boolean"))),
     };
+    let step_name = translate_step_name(p)?;
     let carry = flag("selection")?;
     let nest = flag("nest")?;
     // Moves by hand (Move and Frame tool drags and arrow keys, the Properties panel's X / Y) name `nest`, on or off.
@@ -270,7 +282,7 @@ fn translate_to(s: &mut Session, p: &Value, landing: Option<&Landing>) -> Result
     let sel_wraps = carry && tile.is_some() && carried_selection_wraps(&before, &roots, aim);
     let mut shift = (0, 0);
     let preference = photocraft_geom::Interpolation::parse(s.prefs().general.image_interpolation.name());
-    let nested = s.edit("Move", |doc, _| {
+    let nested = s.edit(step_name, |doc, _| {
         let (alone, mut ids) = split_move(doc, &roots, aim);
         if ids.is_empty() && alone.is_empty() {
             return Err(EngineError::NoLayer(roots[0]));
@@ -356,7 +368,7 @@ impl Landing {
 
 /// `layer.setPosition`: moves the layer (the named one, else the active one) so that the `anchor`
 /// point of its bounds lands on the document point (`x`, `y`) (#11265). The bounds are the layer's
-/// pixels as stored, measured as Align does ([`crate::damage::align_bounds`]: a shape partly off
+/// own pixels, measured as Align does ([`crate::damage::align_bounds`]: a shape partly off
 /// the canvas by its whole extent, not by its render clipped to the canvas), a group's the union
 /// of its children's, with layer effects, masks and a clipping base not applied. The delta is
 /// worked out here, from the document as it is now, and the move itself is [`translate`]'s, so
@@ -967,18 +979,25 @@ pub(crate) fn wrap_path(path: &photocraft_doc::Path, dx: i32, dy: i32, tile: pho
     }
     // Intersect/subtract/exclude copies would flatten into one Boolean and hide a seam. Keep
     // the raw delta; only Combine/Join can be unioned as wrap-zone copies.
-    let simple = !path.inverted && path.subpaths.iter().all(|s| matches!(s.op, photocraft_doc::PathOp::Combine | photocraft_doc::PathOp::Join));
+    // A first subpath stored as exclude (a traced selection outline) is applied as combine.
+    use photocraft_doc::PathOp::{Combine, Exclude, Join};
+    let simple = !path.inverted && path.subpaths.iter().enumerate().all(|(i, s)| matches!(s.op, Combine | Join) || (i == 0 && s.op == Exclude));
     if !simple {
         return path.transform(&a);
     }
     let mut outside = Vec::new();
     let mut inside = Vec::new();
-    for sub in &path.subpaths {
+    for (i, sub) in path.subpaths.iter().enumerate() {
         let one = photocraft_doc::Path { subpaths: vec![sub.clone()], fill_rule: path.fill_rule, inverted: false };
         if path_overlaps_tile(&one, tile) {
             inside.push(sub.clone());
         } else {
-            outside.push(sub.clone());
+            let mut sub = sub.clone();
+            // It moves behind the wrapped copies, where a stored exclude would start to count.
+            if i == 0 {
+                sub.op = Combine;
+            }
+            outside.push(sub);
         }
     }
     if inside.is_empty() {
