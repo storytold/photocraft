@@ -191,19 +191,30 @@ fn the_bin_deletes_the_highlighted_one_of_two_presets_with_the_same_name() {
     }
 }
 
-/// A delete shifts the occurrences of the later presets with that name, which their keys name them by.
+/// A delete shifts the occurrences of the later presets with that name, which their keys name them by. The question
+/// that several selected presets are deleted by (#27161) is answered in the whole app, which draws its dialogs.
 #[test]
 fn the_bin_deletes_each_selected_preset_of_several_with_the_same_name() {
-    let mut h = panel_over(PresetView::List, &["Twin", "Beta", "Twin", "Twin"]);
-    let presets = std::sync::Arc::make_mut(&mut *h.state_mut().session.tools.presets);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", serde_json::json!({"width": 200, "height": 150})).expect("a document");
+    let mut presets: Vec<BrushPreset> = ["Twin", "Beta", "Twin", "Twin"].iter().map(|name| kit(name)).collect();
     for (at, angle) in [(0, 10.0), (2, 20.0), (3, 30.0)] {
         presets[at].brush.angle = angle;
     }
-    h.run_steps(3);
+    *app.session.tools.presets = Arc::new(presets);
+    app.session.tools.current_preset = None;
+    app.ui.brushes_panel.view = PresetView::List;
+    app.run("window.panel.brushes", serde_json::json!({})).expect("the Brushes panel shows");
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    h.run_steps(4);
     click_row(&mut h, "Twin");
     let second = rows(&h, "Twin")[1];
     click_with(&mut h, second, PointerButton::Primary, Modifiers::COMMAND);
-    click_bin(&mut h);
+    let panel = crate::panel_docking::probe::group_rect(&h, "brushes").expect("the Brushes panel is drawn");
+    let bin =
+        h.query_all_by_role_and_label(Role::Button, "Delete").map(|node| node.rect()).find(|rect| panel.contains(rect.center())).expect("the bin").center();
+    click_with(&mut h, bin, PointerButton::Primary, Modifiers::NONE);
+    crate::input::shortcut_dispatch::tests::tap(&mut h, egui::Key::Enter, Modifiers::NONE);
     let twins: Vec<f32> = h.state().session.tools.presets.iter().filter(|p| p.name == "Twin").map(|p| p.brush.angle).collect();
     assert_eq!(twins, [30.0], "the one that was not selected stays");
     assert_eq!(names(&h), ["Beta", "Twin"], "Beta, between two selected ones, stays");
