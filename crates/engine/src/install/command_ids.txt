@@ -34,6 +34,7 @@ layer.newFillLayer.gradient
 layer.setAdjustment
 layer.setFilterLayer
 layer.replaceAdjustment
+layer.resetAdjustment
 layer.moveTo
 layer.translate
 layer.setPosition
