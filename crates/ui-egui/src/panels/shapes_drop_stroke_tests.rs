@@ -25,3 +25,18 @@ fn dropping_a_shape_keeps_the_tool_stroke_independent_of_fill() {
     assert!(params.get("stroke").is_none());
     assert!(!params["fill"].is_null());
 }
+
+#[test]
+fn a_stored_stroke_does_not_apply_to_path_or_pixels_drops() {
+    use craft::draw::ui::shape::VectorMode;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.ui.tool_options.stroke_width = 6.0;
+    let at = Some(egui::Pos2::ZERO);
+    for mode in [VectorMode::Path, VectorMode::Pixels] {
+        app.ui.tool_options.shape_mode = mode;
+        assert!(shape_place(&app, "Heart", at).get("stroke").is_none());
+    }
+    app.ui.tool_options.shape_mode = VectorMode::Shape;
+    assert_eq!(shape_place(&app, "Heart", at)["stroke"]["width"], 6.0);
+}

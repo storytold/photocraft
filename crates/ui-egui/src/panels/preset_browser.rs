@@ -1234,7 +1234,7 @@ fn shape_fill(app: &PhotocraftApp) -> Value {
 /// the drop at `at`.
 fn shape_place(app: &PhotocraftApp, key: &str, at: Option<Pos2>) -> Value {
     let mut params = merged(shape_ref(key, true), json!({"fill": shape_fill(app), "useAlignedRendering": app.ui.tool_options.align_edges}));
-    if at.is_some() {
+    if at.is_some() && app.ui.tool_options.shape_mode == craft::draw::ui::shape::VectorMode::Shape {
         let stroke = crate::tools::vector_ui::shapes::stroke_param(app);
         if !stroke.is_null() {
             params["stroke"] = stroke;
