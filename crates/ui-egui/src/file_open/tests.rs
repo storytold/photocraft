@@ -280,13 +280,13 @@ fn web_drops_onto_the_canvas_are_placed_from_their_bytes() {
     let ctx = app.ctx().clone();
     let names = vec!["photo.png".to_string(), "brushes.abr".to_string()];
     // No pointer known: nothing is placed.
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [false, false]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [false, false]);
     let at = Rc::new(std::cell::Cell::new(egui::pos2(400.0, 300.0)));
     let reported = at.clone();
     app.services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(reported.get())));
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [true, false]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [true, false]);
     at.set(egui::pos2(20.0, 20.0));
-    assert_eq!(app.dropped_on_canvas(&ctx, &names), [false, false], "off the canvas: opened");
+    assert_eq!(app.dropped_on_canvas(&ctx, &names).0, [false, false], "off the canvas: opened");
     let layers = layer_count(&app);
     let doc = app.session.active().unwrap().doc.id;
     app.drop_places.push_back((doc, crate::file_open::DropPlace::Bytes("photo.png".into(), png_bytes(4, 3))));
@@ -1280,11 +1280,11 @@ fn web_drops_go_to_the_document_they_were_dropped_on() {
     let inbox: crate::PlaceInbox = Default::default();
     app.services.place_inbox = Some(inbox.clone());
     app.services.cursor_pos = Some(Box::new(|_: &egui::Context| Some(egui::pos2(400.0, 300.0))));
-    assert_eq!(app.dropped_on_canvas(&ctx, &["photo.png".to_string()]), [true]);
+    assert_eq!(app.dropped_on_canvas(&ctx, &["photo.png".to_string()]).0, [true]);
     let target = app.session.active().map(|st| st.doc.id).unwrap();
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     let (b_layers, b_steps) = (layer_count(&app), history_steps(&app));
-    inbox.lock().unwrap().push((target, "photo.png".into(), png_bytes(4, 3)));
+    inbox.lock().unwrap().push((target, "photo.png".into(), png_bytes(4, 3), None));
     app.queue_web_places();
     app.place_next_dropped(&ctx);
     assert_eq!((layer_count(&app), history_steps(&app)), (b_layers, b_steps), "nothing placed in B");
@@ -1307,7 +1307,7 @@ fn overlapping_web_drop_deliveries_keep_each_target() {
     let inbox: crate::PlaceInbox = Default::default();
     app.services.place_inbox = Some(inbox.clone());
     // B's read finishes before A's, although A was dropped first.
-    inbox.lock().unwrap().extend([(b, "b.png".into(), png_bytes(3, 2)), (a, "a.png".into(), png_bytes(4, 3))]);
+    inbox.lock().unwrap().extend([(b, "b.png".into(), png_bytes(3, 2), None), (a, "a.png".into(), png_bytes(4, 3), None)]);
     app.queue_web_places();
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), b_layers + 1);
@@ -2315,6 +2315,31 @@ fn a_multi_page_pdf_dropped_on_the_canvas_is_placed_page_by_page() {
     assert!(contents.len() == 3 && contents.iter().all(|a| *a < 2.0), "each layer holds its own page, not all three side by side: {contents:?}");
 }
 
+#[test]
+fn every_page_of_a_dropped_pdf_is_centred_on_the_artboard() {
+    let (mut app, _) = app_with(Vec::new());
+    app.run("file.new", json!({"width": 1000, "height": 900, "depth": 8})).unwrap();
+    let ctx = app.ctx().clone();
+    let doc = app.session.active().unwrap().doc.id;
+    let result = app.run("layer.new.artboard", json!({"rect":[20,20,800,800],"name":"Target"})).unwrap();
+    let id = photocraft_doc::LayerId(result["layer"].as_u64().unwrap());
+    let target = CanvasDropTarget::Artboard(id);
+    let source = Box::new(DropPlace::Bytes("two.pdf".into(), painted_pdf(&[(80, 60), (60, 80)])));
+    app.drop_places.push_back((doc, DropPlace::At { source, target }));
+    for _ in 0..2 {
+        app.place_next_dropped(&ctx);
+        assert!(app.ui.transform.is_some(), "{}", app.ui.status);
+        let st = app.session.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        assert_eq!(st.doc.artboard_of(layer), Some(id));
+        let b = photocraft_compose::layer_bounds(st.doc.layer(layer).unwrap(), st.doc.bounds());
+        let board = st.doc.layer(id).unwrap().artboard().unwrap().rect;
+        assert!((b.x0 + b.x1 - board.x0 - board.x1).abs() <= 2 && (b.y0 + b.y1 - board.y0 - board.y1).abs() <= 2, "{b:?} on {board:?}");
+        crate::transform_tool::commit(&mut app);
+    }
+    assert!(app.drop_places.is_empty());
+}
+
 /// A PDF of one page is placed as one layer, as before.
 #[test]
 fn a_one_page_pdf_dropped_on_the_canvas_is_placed_as_before() {
@@ -2376,7 +2401,7 @@ fn a_multi_page_pdf_picked_in_place_embedded_is_one_layer() {
     let doc = app.session.active().unwrap().doc.id;
     let layers = layer_count(&app);
     let pick = crate::file_open::DropPlace::Bytes("pres.pdf".into(), painted_pdf(&[(100, 60), (80, 80), (60, 100)]));
-    app.drop_places.push_back((doc, crate::file_open::DropPlace::At { source: Box::new(pick), frame: None }));
+    app.drop_places.push_back((doc, crate::file_open::DropPlace::At { source: Box::new(pick), target: CanvasDropTarget::Canvas }));
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), layers + 1, "{}", app.ui.status);
     crate::transform_tool::commit(&mut app);
