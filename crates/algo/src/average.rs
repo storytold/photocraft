@@ -25,7 +25,10 @@ impl Mean {
     }
     /// Photoshop Average weights straight colors by selection, including hidden RGB, without changing coverage.
     fn push_colour(&mut self, p: [f32; 4], coverage: f32) {
-        let weight = f64::from(coverage);
+        self.push_colour_weighted(p, f64::from(coverage));
+    }
+    /// [`Self::push_colour`] with a weight that may stand for many pixels at once.
+    fn push_colour_weighted(&mut self, p: [f32; 4], weight: f64) {
         for (sum, value) in self.sum.iter_mut().zip(p) {
             *sum += f64::from(value) * weight;
         }
@@ -55,7 +58,10 @@ struct NativeMean {
 }
 impl NativeMean {
     fn push(&mut self, colour: [f32; 4], coverage: f32) {
-        let weight = f64::from(coverage);
+        self.push_weighted(colour, f64::from(coverage));
+    }
+    /// [`Self::push`] with a weight that may stand for many pixels at once.
+    fn push_weighted(&mut self, colour: [f32; 4], weight: f64) {
         for (sum, value) in self.sum.iter_mut().zip(colour) {
             *sum += f64::from(value) * weight;
         }
@@ -111,6 +117,21 @@ pub fn apply_native_preserving_alpha_with(surface: &Surface, area: Rect, bounds:
     apply_policy(surface, area, bounds, selection, ctl, Policy::PreserveAlphaNative)
 }
 
+/// [`apply_native_preserving_alpha_with`] for a whole layer with transparency (#30041): every empty pixel of `outer` (the
+/// canvas or the selection's rectangle) counts as white in the mean and stays empty, inside `area` and outside it. Only
+/// `area`, which holds the layer's content, is read and written; the empty pixels of `outer` around it are counted
+/// without being read, so `outer` may be larger than the area limit.
+pub fn apply_layer_preserving_alpha_with(
+    surface: &Surface,
+    area: Rect,
+    outer: Rect,
+    bounds: Rect,
+    selection: Option<&Surface>,
+    ctl: &Interrupt,
+) -> Result<Surface, Error> {
+    apply_policy_in(surface, area, Some(outer), bounds, selection, ctl, Policy::Layer)
+}
+
 /// What Average keeps and where it takes its mean.
 #[derive(Clone, Copy, PartialEq)]
 enum Policy {
@@ -120,6 +141,8 @@ enum Policy {
     PreserveAlpha,
     /// As `PreserveAlpha`, but a CMYK or Lab surface is averaged in its own colour channels.
     PreserveAlphaNative,
+    /// As `PreserveAlphaNative`, and every empty pixel counts as white and is left empty (#30041).
+    Layer,
 }
 
 /// Preserve the upstream optional dispatcher contract while using bounded checked publication.
@@ -129,9 +152,25 @@ pub(crate) fn apply(surface: &Surface, area: Rect, selection: Option<&Surface>, 
 
 /// Both averaging policies share finite-sample checks, output admission and cancellable row scratch.
 fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&Surface>, ctl: &Interrupt, policy: Policy) -> Result<Surface, Error> {
+    apply_policy_in(surface, area, None, bounds, selection, ctl, policy)
+}
+
+/// [`apply_policy`] with, for [`Policy::Layer`], the rectangle `outer` around `area` whose empty pixels also count.
+fn apply_policy_in(
+    surface: &Surface,
+    area: Rect,
+    outer: Option<Rect>,
+    bounds: Rect,
+    selection: Option<&Surface>,
+    ctl: &Interrupt,
+    policy: Policy,
+) -> Result<Surface, Error> {
     let preserve_alpha = policy != Policy::Plain;
+    let layer = policy == Policy::Layer;
     check(ctl)?;
-    let area = area.intersect(&bounds);
+    let outer = outer.filter(|_| layer).map(|outer| outer.intersect(&bounds));
+    let area = outer.map_or(area, |outer| area.intersect(&outer)).intersect(&bounds);
+    // Without stored pixels in the area there is nothing to write: the empty pixels of `outer` stay empty.
     if area.is_empty() {
         return Ok(surface.clone());
     }
@@ -162,7 +201,8 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
     let mut mean = Mean::default();
     // On a layer's own pixels CMYK and Lab are averaged in their own channels; every other case keeps the mean of the RGB.
     let mode = surface.format().mode;
-    let native = policy == Policy::PreserveAlphaNative && matches!(mode, photocraft_color::ColorMode::Cmyk | photocraft_color::ColorMode::Lab);
+    let native =
+        matches!(policy, Policy::PreserveAlphaNative | Policy::Layer) && matches!(mode, photocraft_color::ColorMode::Cmyk | photocraft_color::ColorMode::Lab);
     let colours = mode.color_channels().min(4);
     let default = surface.default_pixel();
     let white = native_white(mode);
@@ -199,7 +239,7 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
                 return Err(Error::NonFiniteSample);
             }
             if preserve_alpha {
-                if is_empty(&surface.format(), pixel, &default) {
+                if layer && is_empty(&surface.format(), pixel, &default) {
                     p = [1., 1., 1., p[3]];
                 }
                 mean.push_colour(p, k);
@@ -211,8 +251,20 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
             }
         }
     }
+    // The empty pixels of `outer` around the area count as white too, without being read.
+    if let Some(outer) = outer {
+        let (all, half) = outside_weights(outer, area, selection, ctl)?;
+        if native {
+            native_mean.push_weighted(white, all);
+            native_selected.push_weighted(white, half);
+        } else {
+            mean.push_colour_weighted([1., 1., 1., 0.], all);
+            selected.push_colour_weighted([1., 1., 1., 0.], half);
+        }
+    }
     if native {
-        return average_native(surface, area, selection, ctl, native_selected.mean().or_else(|| native_mean.mean()), colours, &default);
+        let empty_default = layer.then_some(default.as_slice());
+        return average_native(surface, area, selection, ctl, native_selected.mean().or_else(|| native_mean.mean()), colours, empty_default);
     }
     let Some(avg) = selected.rgba().or_else(|| mean.rgba()) else { return Ok(surface.clone()) };
     if avg.into_iter().any(|v| !v.is_finite()) {
@@ -224,7 +276,7 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
         surface.read_region_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
         for (x, dst) in (area.x0..area.x1).zip(row.chunks_exact_mut(n)) {
             let k = selection_coverage(selection, x, y)?;
-            if k == 0. || (preserve_alpha && is_empty(&surface.format(), dst, &default)) {
+            if k == 0. || (layer && is_empty(&surface.format(), dst, &default)) {
                 continue;
             }
             let original_alpha = dst.last().copied();
@@ -279,8 +331,51 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
     Ok(out)
 }
 
+/// The selection-weighted count of the pixels of `outer` outside `area` (which lies inside `outer`), and how many of them
+/// are at least half selected. Without a selection every one counts fully.
+fn outside_weights(outer: Rect, area: Rect, selection: Option<&Surface>, ctl: &Interrupt) -> Result<(f64, f64), Error> {
+    let size = |r: Rect| f64::from(r.width()) * f64::from(r.height());
+    let Some(selection) = selection else {
+        let count = (size(outer) - size(area)).max(0.);
+        return Ok((count, count));
+    };
+    let channels = selection.channels();
+    if channels == 0 {
+        return Err(Error::InvalidGeometry);
+    }
+    // Rows are read in pieces, so that a wide selection needs no more scratch than this.
+    const PIECE: i32 = 4096;
+    let (mut all, mut half) = (0., 0.);
+    let mut row = Vec::new();
+    row.try_reserve_exact(PIECE as usize * channels).map_err(|_| Error::Allocation)?;
+    for y in outer.y0..outer.y1 {
+        check(ctl)?;
+        let spans = if (area.y0..area.y1).contains(&y) { [(outer.x0, area.x0), (area.x1, outer.x1)] } else { [(outer.x0, outer.x1), (0, 0)] };
+        for (start, end) in spans {
+            let mut x = start;
+            while x < end {
+                let stop = end.min(x.saturating_add(PIECE));
+                selection.read_region_into(Rect::new(x, y, stop, y + 1), &mut row);
+                for coverage in row.iter().step_by(channels) {
+                    if !coverage.is_finite() {
+                        return Err(Error::NonFiniteSample);
+                    }
+                    let k = coverage.clamp(0., 1.);
+                    all += f64::from(k);
+                    if k >= 0.5 {
+                        half += 1.;
+                    }
+                }
+                x = stop;
+            }
+        }
+    }
+    Ok((all, half))
+}
+
 /// Writes the native mean `avg` over the selected part of `area`, as the RGB path mixes its mean: by coverage, leaving
-/// every alpha, every empty pixel and every unselected pixel as stored.
+/// every alpha and every unselected pixel as stored. With `empty_default` (a whole layer, #30041) an empty pixel that
+/// stores nothing but that default is left as it is too.
 fn average_native(
     surface: &Surface,
     area: Rect,
@@ -288,7 +383,7 @@ fn average_native(
     ctl: &Interrupt,
     avg: Option<[f32; 4]>,
     colours: usize,
-    default: &[f32],
+    empty_default: Option<&[f32]>,
 ) -> Result<Surface, Error> {
     let Some(avg) = avg else { return Ok(surface.clone()) };
     if avg.into_iter().any(|v| !v.is_finite()) {
@@ -304,7 +399,7 @@ fn average_native(
         surface.read_region_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
         for (x, dst) in (area.x0..area.x1).zip(row.chunks_exact_mut(n)) {
             let k = selection_coverage(selection, x, y)?;
-            if k == 0. || is_empty(&surface.format(), dst, default) {
+            if k == 0. || empty_default.is_some_and(|default| is_empty(&surface.format(), dst, default)) {
                 continue;
             }
             for (v, b) in dst.iter_mut().zip(avg).take(colours) {

@@ -345,11 +345,12 @@ fn auto_levels(kind: algo::tone::auto_levels::Kind, surf: &Surface, bounds: Rect
     Ok(out)
 }
 
-/// Average on a layer whose empty pixels are transparent black takes the whole canvas or selection: its empty pixels
-/// count as white, inside the layer's rectangle and outside it, and the algorithm leaves them empty (#30041).
+/// Average uses the layer's pixel rectangle inside the canvas or selection. The implicit
+/// transparent black beyond it would dilute the mean and write colour into empty padding. On a
+/// layer's own pixels the empty ones still count as white ([`layer_average_outer`], #30041).
 fn pixel_filter_area(surf: &Surface, params: &FilterParams, content: Rect, bounds: Rect, selection: Option<Rect>) -> Rect {
-    let bounds = if matches!(params, FilterParams::Average) && surf.format().alpha && surf.default_pixel().iter().all(|&sample| sample == 0.0) {
-        bounds
+    let bounds = if is_transparent_average(surf, params) {
+        bounds.intersect(&content)
     } else if turns_rows(params) && selection.is_none_or(|s| s.is_empty()) {
         bounds.union(&content)
     } else {
@@ -1008,7 +1009,16 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             // pixel far off the canvas widens the frame but not what it reads. Stagger does read the
             // whole widened frame, and is priced for it.
             let apart = (before.is_some() && opacity_apart(&fp, surf)).then_some(selection.as_ref()).flatten();
-            *surf = filter(surf, kernel, area, frame, selection.as_ref().filter(|_| apart.is_none()), algo::separable::edge_extent(doc_bounds, content))?;
+            let within = selection.as_ref().filter(|_| apart.is_none());
+            let extent = algo::separable::edge_extent(doc_bounds, content);
+            *surf = match layer_average_outer(surf, &fp, bounds) {
+                Some(outer) => {
+                    let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(&fp, area, frame, surf.format().channels(), extent))
+                        .map_err(EngineError::Other)?;
+                    ctx.stage(0.1, 1.0, &msg, |ctl| algo::try_apply_layer_average_in_with(surf, area, outer, within, extent, ctl)).map_err(filter_error)?
+                }
+                None => filter(surf, kernel, area, frame, within, extent)?,
+            };
             if let Some(before) = &before {
                 keep_alpha_through(before, surf, apart, &|| ctx.cancelled())?;
             }
@@ -1029,6 +1039,18 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         },
         move |fp| json!({ "layer": layer_id, "filter": serde_json::to_value(&fp).unwrap_or(Value::Null) }),
     )
+}
+
+/// Average on a layer whose empty pixels are transparent black.
+fn is_transparent_average(surf: &Surface, params: &FilterParams) -> bool {
+    matches!(params, FilterParams::Average) && surf.format().alpha && surf.default_pixel().iter().all(|&sample| sample == 0.0)
+}
+
+/// For Average on all channels of a layer's own pixels with transparency, the canvas or selection rectangle whose empty
+/// pixels count as white (#30041), inside the layer's pixel rectangle and outside it. A Smart Object's render and a single
+/// targeted channel keep the layer's pixel rectangle and count its empty pixels as stored: those cases were not measured.
+fn layer_average_outer(surf: &Surface, params: &FilterParams, bounds: Rect) -> Option<Rect> {
+    is_transparent_average(surf, params).then_some(bounds)
 }
 
 /// The parts of `frame` that Offset moves no pixel onto and leaves clear: a column at one side, and what is left of a row

@@ -142,3 +142,69 @@ fn an_opaque_layer_is_averaged_as_before() {
     let after = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(d.doc.bounds());
     assert!(after.chunks(after.len() / 200).all(|p| p[..3].iter().all(|v| (v * 255. - 128.).abs() <= 1.)), "half black, half white");
 }
+
+/// A small shape on a transparent canvas of more than 64 megapixels: only the shape's rectangle is read and written, and
+/// the empty pixels around it are counted without being read, so Average stays within its area limit.
+#[test]
+fn a_small_shape_on_a_canvas_above_the_area_limit_is_averaged() {
+    let (w, h) = (9000, 8000);
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": w, "height": h, "background": "transparent"})).unwrap();
+    edit(&mut s, |surface| surface.fill_rect(photocraft_geom::Rect::new(100, 100, 110, 110), &[0., 0., 0., 1.]));
+    s.execute("filter.blur.average", json!({})).unwrap();
+    let d = s.active().unwrap();
+    let surface = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+    let p = surface.read_region(photocraft_geom::Rect::new(100, 100, 101, 101));
+    // 100 black pixels and 71,999,900 white ones.
+    assert_eq!(bytes([p[0], p[1], p[2], p[3]]), [255, 255, 255]);
+    assert_eq!(p[3], 1.);
+    assert_eq!(surface.content_bounds(), photocraft_geom::Rect::new(100, 100, 110, 110), "the empty pixels stay empty");
+}
+
+#[test]
+fn an_empty_layer_on_a_canvas_above_the_area_limit_is_left_as_it_is() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 9000, "height": 8000, "background": "transparent"})).unwrap();
+    let small = session().execute("filter.blur.average", json!({})).map(|_| ());
+    let big = s.execute("filter.blur.average", json!({})).map(|_| ());
+    assert_eq!(big.is_ok(), small.is_ok(), "{big:?} / {small:?}");
+    let d = s.active().unwrap();
+    assert!(d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds().is_empty());
+}
+
+/// A Smart Object with Average renders again on a canvas above 64 megapixels.
+#[test]
+fn a_smart_object_on_a_canvas_above_the_area_limit_is_averaged() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 9000, "height": 8000, "background": "transparent"})).unwrap();
+    edit(&mut s, |surface| surface.fill_rect(photocraft_geom::Rect::new(100, 100, 110, 110), &[0., 0., 0., 1.]));
+    s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+    s.execute("filter.blur.average", json!({})).unwrap();
+    let d = s.active().unwrap();
+    let p = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(photocraft_geom::Rect::new(100, 100, 101, 101));
+    assert_eq!(bytes([p[0], p[1], p[2], p[3]]), [0, 0, 0], "the object's own mean");
+}
+
+/// A Smart Object's render was not measured: it keeps the object's own pixel rectangle, so a selection of the object's
+/// content leaves black as black, as on a raster layer.
+#[test]
+fn a_smart_object_with_a_content_only_selection_keeps_its_colour() {
+    let mut s = session();
+    edit(&mut s, |surface| surface.fill_rect(photocraft_geom::Rect::new(0, 0, 10, H as i32), &[0., 0., 0., 1.]));
+    s.execute("filter.convertForSmartFilters", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": H})).unwrap();
+    average(&mut s);
+    near(bytes(at(&pixels(&s), 3, 3)), [0, 0, 0], "black Smart Object, content selected");
+}
+
+/// A single targeted colour channel was not measured: it keeps the layer's pixel rectangle and its stored samples.
+#[test]
+fn a_single_targeted_channel_keeps_the_layers_own_mean() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 1, "background": "transparent"})).unwrap();
+    edit(&mut s, |surface| surface.write_pixel(0, 0, &[0., 0., 0., 1.]));
+    s.execute("filter.blur.average", json!({"target": {"color": 0}})).unwrap();
+    let d = s.active().unwrap();
+    let after = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(d.doc.bounds());
+    assert_eq!(&after[..4], &[0., 0., 0., 1.], "red of the black pixel");
+}
