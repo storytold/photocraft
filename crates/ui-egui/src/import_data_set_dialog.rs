@@ -136,6 +136,12 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     Ok(id)
 }
 
+/// Whether the opening `id` still waits for its OK or Cancel: the Data Sets page of the Variables dialog reads the
+/// document's data sets again once it does not.
+pub(crate) fn pending(app: &PhotocraftApp, id: DialogId) -> bool {
+    app.ui.import_data_set_dialog.open.as_ref().is_some_and(|open| open.id == id)
+}
+
 pub(crate) fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, id: DialogId) {
     if app.ui.import_data_set_dialog.open.as_ref().is_some_and(|open| open.id == id) {
         app.ui.import_data_set_dialog.open = None;
