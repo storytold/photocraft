@@ -442,7 +442,16 @@ impl PhotocraftApp {
         if crate::paint_mouse::is_mixer_toggle(id) {
             return crate::paint_mouse::run_mixer_toggle(self, id, params);
         }
-        let Some(target) = target else { return jobs_ui::run_typed(self, id, params) };
+        let Some(target) = target else {
+            if id != "file.saveACopy" {
+                return jobs_ui::run_typed(self, id, params);
+            }
+            // A copy over the document's own file can change the remembered merged-image choice, which leaves the
+            // document another allocation: a path being drawn follows it there (#33131).
+            let mut typed = None;
+            crate::vector_ui::keeping_draft(self, |app| typed = Some(jobs_ui::run_typed(app, id, params)));
+            return typed.unwrap_or_else(|| Err(EngineError::Other("no document".into())));
+        };
         let mut typed = None;
         let refocused = self.with_document(target, |app| {
             typed = Some(jobs_ui::run_typed(app, id, params));

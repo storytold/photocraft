@@ -257,3 +257,26 @@ fn saving_smart_object_contents_keeps_the_path_being_drawn() {
         assert_eq!(counts(&work(&app)), [4], "{id}");
     }
 }
+
+/// A scripted Save a Copy over the document's own PSD can change the choice of a merged image, which leaves the document
+/// another allocation: the path being drawn follows it there, and the next click joins it.
+#[test]
+fn a_scripted_copy_over_the_documents_own_psd_keeps_the_path_being_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("own.psd").to_string_lossy().into_owned();
+    std::fs::write(&own, b"").unwrap();
+    let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
+    let st = app.session.active_mut().unwrap();
+    st.path = Some(own.clone());
+    st.note_merged_image(&own, true);
+    three_anchors(&mut app);
+    app.run("file.saveACopy", json!({"path": own, "overwrite": true, "maximizeCompatibility": false})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.file_encoding.psd_merged_image, Some(false), "the copy changed the choice");
+    app.sync_views();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3), "the path is still the Pen's");
+    click(&mut app, 55.0, 15.0);
+    testing::key(&mut app, Key::Escape, Modifiers::NONE);
+    assert_eq!(counts(&work(&app)), [4]);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+}
