@@ -126,6 +126,7 @@ fn alt_shift_keeps_the_overlay_hidden_in_the_other_cases() {
 
     let mut h = harness(Tool::CloneStamp);
     h.state_mut().session.presets_mut().clone.overlay.show = false;
+    h.state_mut().session.presets_mut().clone.overlay.auto_hide = false;
     hover(&mut h, 150.0, 150.0, Modifiers::NONE);
     assert!(!held(&mut h, ALT_SHIFT), "no source");
 }
