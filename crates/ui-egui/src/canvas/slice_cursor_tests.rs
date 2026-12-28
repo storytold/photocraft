@@ -1,10 +1,10 @@
 //! #26608: the Slice tool's pointer is a knife of our own drawing with its hotspot on the blade's tip at the lower
 //! left: over the canvas, over a user slice, over an auto slice and over the pasteboard, also with Shift or Alt held.
 //! ⌘ (Ctrl off the Mac), Precise Other Cursors, Caps Lock, View › Lock Slices, Lock All on the active layer, a press
-//! or drag and the Slice Select tool keep the pointer they had. Driven through real egui input on the real canvas; the assertions read the cursor
+//! or drag keep the pointer they had; the Slice Select tool keeps its own (#26587). Driven through real egui input on the real canvas; the assertions read the cursor
 //! the window was given.
 
-use craft::behavior::{Cursor, CursorIcon, IconId, PaintedCursor};
+use craft::behavior::{Cursor, CursorIcon, IconId, PaintedCursor, PointerGlyph};
 use craft::ui::primitives::has_icon;
 use craft::ui::runtime::windows::WindowHost;
 use egui::{Modifiers, PointerButton};
@@ -119,7 +119,11 @@ fn locked_slices_a_drag_and_slice_select_keep_their_pointer() {
 
     h.state_mut().ui.tool = Tool::SliceSelect;
     let select = cursor(&mut h, ON_AUTO_SLICE, Modifiers::NONE);
-    assert_eq!(select, Some(Cursor::System(CursorIcon::Default)), "Slice Select keeps the arrow");
+    assert!(
+        matches!(&select, Some(Cursor::Painted(PaintedCursor::PointerTool { pointer: PointerGlyph::Arrow, icon, .. })) if *icon == crate::icons::tool_icon(Tool::Slice)),
+        "Slice Select keeps its own arrow with the toolbar's knife, not the Slice tool's knife: {select:?}"
+    );
+    assert!(!is_knife(&select), "{select:?}");
 
     h.state_mut().ui.tool = Tool::Slice;
     h.state_mut().run("view.lockSlices", json!({"on": true})).unwrap();
