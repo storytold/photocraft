@@ -1,0 +1,331 @@
+//! Numeric analysis for PhotoCraft's ordinary Auto Tone/Contrast/Color policy.
+//! Display-bin sampling and clipping are independent of document/layer models.
+use photocraft_geom::{Rect, TILE_SIZE};
+use photocraft_raster::{Interrupt, Surface};
+
+const MAX_ROW_BYTES: usize = 64 << 20;
+const MAX_SAMPLES: u64 = 16_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Tone,
+    Contrast,
+    Color,
+    /// Find Dark & Light Colors (#28043): see [`dark_light`].
+    DarkLight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Cancelled,
+    InvalidGeometry,
+    WorkspaceLimit,
+    Allocation,
+}
+impl std::fmt::Display for Error {
+    /// Expose bounded native automatic-analysis errors as actionable messages for calling hosts.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Cancelled => "native automatic tone analysis cancelled",
+            Self::InvalidGeometry => "invalid native automatic tone analysis geometry",
+            Self::WorkspaceLimit => "native automatic tone analysis exceeds bounded workspace",
+            Self::Allocation => "native automatic tone analysis allocation unavailable",
+        })
+    }
+}
+impl std::error::Error for Error {}
+
+/// Sample native display bins on a bounded grid, skipping transparent pixels and checking cancellation per
+/// row/block.
+fn each_sample(surface: &Surface, area: Rect, ctl: &Interrupt<'_>, mut visit: impl FnMut([u8; 3])) -> Result<(), Error> {
+    ctl.check().map_err(|_| Error::Cancelled)?;
+    let width = usize::try_from(i64::from(area.x1) - i64::from(area.x0)).map_err(|_| Error::InvalidGeometry)?;
+    let height = usize::try_from(i64::from(area.y1) - i64::from(area.y0)).map_err(|_| Error::InvalidGeometry)?;
+    if [area.x0, area.y0].iter().any(|n| n.checked_sub(TILE_SIZE).is_none()) || [area.x1, area.y1].iter().any(|n| n.checked_add(TILE_SIZE).is_none()) {
+        return Err(Error::InvalidGeometry);
+    }
+    if width == 0 || height == 0 {
+        return Ok(());
+    }
+    let pixels = (width as u64).checked_mul(height as u64).ok_or(Error::WorkspaceLimit)?;
+    let step = usize::try_from((pixels / 4_000_000).max(1)).map_err(|_| Error::WorkspaceLimit)?.isqrt().max(1);
+    let samples = (width.div_ceil(step) as u64).checked_mul(height.div_ceil(step) as u64).ok_or(Error::WorkspaceLimit)?;
+    if width.checked_mul(4).is_none_or(|bytes| bytes > MAX_ROW_BYTES) || samples > MAX_SAMPLES {
+        return Err(Error::WorkspaceLimit);
+    }
+    let mut row = Vec::new();
+    row.try_reserve_exact(width).map_err(|_| Error::Allocation)?;
+    row.resize(width, [0u8; 4]);
+    for y in (area.y0..area.y1).step_by(step) {
+        ctl.check().map_err(|_| Error::Cancelled)?;
+        surface.read_rgba8_into(Rect::new(area.x0, y, area.x1, y + 1), &mut row);
+        for (index, pixel) in row.iter().step_by(step).enumerate() {
+            if index.is_multiple_of(4096) {
+                ctl.check().map_err(|_| Error::Cancelled)?;
+            }
+            let [red, green, blue, alpha] = *pixel;
+            if alpha != 0 {
+                visit([red, green, blue]);
+            }
+        }
+    }
+    ctl.check().map_err(|_| Error::Cancelled)
+}
+
+/// The red, green and blue histograms of [`each_sample`]'s pixels.
+fn histograms(surface: &Surface, area: Rect, ctl: &Interrupt<'_>) -> Result<[[u64; 256]; 3], Error> {
+    let mut histograms = [[0; 256]; 3];
+    each_sample(surface, area, ctl, |pixel| {
+        for (channel, sample) in histograms.iter_mut().zip(pixel) {
+            if let Some(count) = channel.get_mut(usize::from(sample)) {
+                *count += 1;
+            }
+        }
+    })?;
+    Ok(histograms)
+}
+
+/// Find the native 0.1-percent histogram endpoints as bins; `None` for an empty or flat range.
+fn clip_bins(histogram: &[u64; 256]) -> Option<(usize, usize)> {
+    let total: u64 = histogram.iter().sum();
+    if total == 0 {
+        return None;
+    }
+    let limit = (total as f64 * 0.001) as u64;
+    let (mut accumulated, mut low) = (0u64, 0usize);
+    while low < 255 && accumulated + histogram.get(low).copied().unwrap_or(0) <= limit {
+        accumulated += histogram.get(low).copied().unwrap_or(0);
+        low += 1;
+    }
+    let (mut accumulated, mut high) = (0u64, 255usize);
+    while high > 0 && accumulated + histogram.get(high).copied().unwrap_or(0) <= limit {
+        accumulated += histogram.get(high).copied().unwrap_or(0);
+        high -= 1;
+    }
+    (low < high).then_some((low, high))
+}
+/// Find the native 0.1-percent histogram endpoints; empty or flat ranges use identity.
+fn clip_points(histogram: &[u64; 256]) -> (f32, f32) {
+    clip_bins(histogram).map_or((0., 1.), |(low, high)| (low as f32 / 255., high as f32 / 255.))
+}
+
+/// The composite Levels row of [`brightness_contrast`], in levels 0..=255.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BrightnessContrast {
+    pub in_black: f32,
+    pub gamma: f32,
+    pub in_white: f32,
+}
+
+impl BrightnessContrast {
+    /// The row that changes nothing.
+    pub const IDENTITY: Self = Self { in_black: 0., gamma: 1., in_white: 255. };
+}
+
+/// The most the black and white inputs move in from the ends: a contrast gain of 1.25.
+const CONTRAST_MARGIN: f32 = 25.5;
+/// The luma weights of red, green and blue.
+const LUMA: [f64; 3] = [0.299, 0.587, 0.114];
+
+/// Levels' default Auto (#25741): contrast and brightness for the composite row from the red, green and blue
+/// histograms, leaving the channel rows alone, so a colour cast stays.
+///
+/// - Contrast: the black and white inputs move in by one margin from both ends, as far as the darkest and the
+///   brightest sample of any channel allow (0.1 % of the samples aside), and at most [`CONTRAST_MARGIN`]. Each
+///   input is floored on its own, so at that cap black moves in 25 levels and white 26 (25 and 229). An image
+///   that already reaches either end keeps 0 and 255.
+/// - Brightness: gamma moves a mean halfway (in log terms) to middle grey. The mean is the luma-weighted average
+///   of each channel's own mean over its levels strictly between the two inputs. Samples at or beyond the inputs
+///   don't count: gamma can't move them.
+///
+/// Empty histograms give [`BrightnessContrast::IDENTITY`].
+pub fn brightness_contrast(channels: &[[u32; 256]; 3]) -> BrightnessContrast {
+    let mut pooled = [0u64; 256];
+    for channel in channels {
+        for (sum, &count) in pooled.iter_mut().zip(channel) {
+            *sum += u64::from(count);
+        }
+    }
+    let margin = clip_bins(&pooled).map_or(0., |(low, high)| (low.min(255 - high) as f32).min(CONTRAST_MARGIN));
+    let (in_black, in_white) = (margin.floor(), (255. - margin).floor());
+    let (mut weighted, mut weights) = (0f64, 0f64);
+    for (channel, weight) in channels.iter().zip(LUMA) {
+        let (mut sum, mut samples) = (0f64, 0f64);
+        for (level, &count) in channel.iter().enumerate() {
+            if (level as f32) > in_black && (level as f32) < in_white {
+                sum += level as f64 * f64::from(count);
+                samples += f64::from(count);
+            }
+        }
+        if samples > 0. {
+            weighted += weight * sum / samples;
+            weights += weight;
+        }
+    }
+    if weights <= 0. {
+        return BrightnessContrast { in_black, gamma: 1., in_white };
+    }
+    // Strictly inside (0, 1): every counted level lies between the inputs.
+    let mean = (weighted / weights - f64::from(in_black)) / f64::from(in_white - in_black);
+    let target = (mean * 0.5).sqrt();
+    let gamma = if mean > 0. && mean < 1. { (mean.ln() / target.ln()).clamp(0.1, 9.99) } else { 1. };
+    BrightnessContrast { in_black, gamma: ((gamma * 100.).round() / 100.) as f32, in_white }
+}
+
+/// Select the central occupied display bin for ordinary native Auto Color neutralization.
+fn median(histogram: &[u64; 256]) -> f32 {
+    let total: u64 = histogram.iter().sum();
+    let mut accumulated = 0;
+    for (index, value) in histogram.iter().enumerate() {
+        accumulated += value;
+        if accumulated * 2 >= total {
+            return index as f32 / 255.;
+        }
+    }
+    0.5
+}
+
+/// The input black and white of each channel (0..=1) for Find Dark & Light Colors.
+///
+/// The image's darkest and lightest colours (the mean colours of the darkest and the lightest luma level, after the clip
+/// share every algorithm leaves out) become neutral: each channel's ends lie on the straight line between the two. That
+/// line is lengthened at each end until it holds the clipped ends of every channel, by one factor for all three, so no
+/// channel is cut and both colours stay neutral. They keep a cast where an end would lie outside 0..=255 and stops
+/// there, and where a channel has no such line: the lighter colour isn't the brighter one in it, or only barely, or the
+/// clip leaves it a single level. Such a channel keeps its own ends, as the factor that fits it would leave the other
+/// channels hardly stretched.
+///
+/// Derived from the one document measured in the reference application, within 2 levels there.
+fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: &Interrupt<'_>) -> Result<[(f32, f32); 3], Error> {
+    // Per luma level: how many samples it has, and the sum of their colours.
+    let mut lumas = [(0u64, [0u64; 3]); 256];
+    each_sample(surface, area, ctl, |pixel| {
+        let [red, green, blue] = pixel.map(u32::from);
+        let luma = (299 * red + 587 * green + 114 * blue + 500) / 1000;
+        if let Some((count, sums)) = lumas.get_mut(luma as usize) {
+            *count += 1;
+            for (sum, sample) in sums.iter_mut().zip(pixel) {
+                *sum += u64::from(sample);
+            }
+        }
+    })?;
+    let own = histograms.map(|channel| clip_points(&channel));
+    // The mean colour of the samples at a luma level, in levels.
+    let colour = |luma: usize| {
+        let (count, sums) = lumas.get(luma).copied().unwrap_or_default();
+        (count > 0).then(|| sums.map(|sum| sum as f32 / count as f32))
+    };
+    // Colours of one brightness, or none: nothing to stretch, or only what the channels show by themselves.
+    let ends = clip_bins(&lumas.map(|(count, _)| count)).and_then(|(low, high)| Some((colour(low)?, colour(high)?)));
+    let Some((dark, light)) = ends else { return Ok(own.map(at_least_two_levels)) };
+    // Whether a channel follows the line: neither factor that fits its range is above `MAX_FACTOR`.
+    const MAX_FACTOR: f32 = 4.;
+    let mut follows = [false; 3];
+    let (mut below, mut above) = (1f32, 1f32);
+    for (((follows, channel), dark), light) in follows.iter_mut().zip(histograms).zip(dark).zip(light) {
+        let Some((black, white)) = clip_bins(channel).map(|(low, high)| (low as f32, high as f32)) else { continue };
+        let gap = light - dark;
+        if gap <= 0. {
+            continue;
+        }
+        let (down, up) = ((light - black) / gap, (white - dark) / gap);
+        *follows = down.max(up) <= MAX_FACTOR;
+        if *follows {
+            below = below.max(down);
+            above = above.max(up);
+        }
+    }
+    let mut ends = own;
+    for (((end, follows), dark), light) in ends.iter_mut().zip(follows).zip(dark).zip(light) {
+        if follows {
+            let level = |v: f32| v.round().clamp(0., 255.) / 255.;
+            *end = (level(light - below * (light - dark)), level(dark + above * (light - dark)));
+        }
+    }
+    Ok(ends.map(at_least_two_levels))
+}
+
+/// Levels keeps the input white two levels above the input black; a narrower range is widened, inside 0..=1.
+fn at_least_two_levels((black, white): (f32, f32)) -> (f32, f32) {
+    let white = white.max(black + 2. / 255.).min(1.);
+    (black.min(white - 2. / 255.), white)
+}
+
+/// Returns three native Levels rows `[in_black, in_white, gamma]` in RGB order.
+/// Uses the existing 256 display bins, ordinary alpha exclusion, sampled-grid
+/// policy, 0.1% end clipping, and Auto Color median neutralization unchanged.
+pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -> Result<[[f32; 3]; 3], Error> {
+    let histogram = histograms(surface, area, ctl)?;
+    let mut rows = [[0., 1., 1.]; 3];
+    if kind == Kind::Contrast {
+        let mut combined = [0u64; 256];
+        for channel in &histogram {
+            for (sum, value) in combined.iter_mut().zip(channel) {
+                *sum += value;
+            }
+        }
+        let (black, white) = clip_points(&combined);
+        rows.fill([black, white, 1.]);
+    } else if kind == Kind::DarkLight {
+        rows = dark_light(surface, area, &histogram, ctl)?.map(|(black, white)| [black, white, 1.]);
+    } else {
+        for (row, channel) in rows.iter_mut().zip(&histogram) {
+            let (black, white) = clip_points(channel);
+            *row = [black, white, 1.];
+        }
+        if kind == Kind::Color {
+            let medians = histogram.map(|channel| median(&channel));
+            let target = medians.iter().sum::<f32>() / 3.;
+            for (row, median) in rows.iter_mut().zip(medians) {
+                let [black, white, gamma] = row;
+                let t = ((median - *black) / (*white - *black).max(1e-3)).clamp(0.02, 0.98);
+                let want = ((target - *black) / (*white - *black).max(1e-3)).clamp(0.02, 0.98);
+                *gamma = (t.ln() / want.ln()).clamp(0.1, 9.99);
+            }
+        }
+    }
+    ctl.check().map_err(|_| Error::Cancelled)?;
+    Ok(rows)
+}
+
+#[cfg(test)]
+#[path = "levels_auto_brightness_contrast_tests.rs"]
+mod levels_auto_brightness_contrast_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    #[test]
+    /// Pin native per-channel, combined-contrast and color-neutralization policies against known histogram samples.
+    fn known_native_bins_keep_tone_contrast_and_color_policy_at_every_depth() {
+        for sample in SampleType::ALL {
+            let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, sample, true));
+            surface.write_region(Rect::new(0, 0, 3, 1), &[0.2, 0.3, 0.4, 1., 0.4, 0.5, 0.6, 1., 0.6, 0.7, 0.8, 1.]);
+            let tone = analyze(&surface, Rect::new(0, 0, 3, 1), Kind::Tone, &Interrupt::NONE).unwrap();
+            let contrast = analyze(&surface, Rect::new(0, 0, 3, 1), Kind::Contrast, &Interrupt::NONE).unwrap();
+            assert_eq!(tone[0], [51. / 255., 153. / 255., 1.]);
+            assert_eq!(contrast, [[51. / 255., 204. / 255., 1.]; 3]);
+            let color = analyze(&surface, Rect::new(0, 0, 3, 1), Kind::Color, &Interrupt::NONE).unwrap();
+            assert!(color[0][2] > 1. && color[2][2] < 1.);
+        }
+    }
+    #[test]
+    /// Verify transparent/empty inputs and hostile geometry remain bounded and cancellation returns a controlled
+    /// error.
+    fn transparent_empty_hostile_and_cancelled_analysis_are_bounded() {
+        let surface = Surface::new(PixelFormat::RGBA8);
+        assert_eq!(analyze(&surface, Rect::new(0, 0, 2, 2), Kind::Tone, &Interrupt::NONE).unwrap(), [[0., 1., 1.]; 3]);
+        assert!(matches!(analyze(&surface, Rect::new(2, 0, 1, 1), Kind::Tone, &Interrupt::NONE), Err(Error::InvalidGeometry)));
+        assert!(matches!(analyze(&surface, Rect::new(i32::MIN, 0, i32::MAX, 1), Kind::Tone, &Interrupt::NONE), Err(Error::InvalidGeometry)));
+        // One pixel near the signed-coordinate edge must fail before native
+        // tile bounds can overflow; this does not require a large allocation.
+        assert!(matches!(analyze(&surface, Rect::new(i32::MAX - 1, 0, i32::MAX, 1), Kind::Tone, &Interrupt::NONE), Err(Error::InvalidGeometry)));
+        assert!(matches!(analyze(&surface, Rect::new(0, 0, 20_000_000, 1), Kind::Tone, &Interrupt::NONE), Err(Error::WorkspaceLimit)));
+        assert!(matches!(analyze(&surface, Rect::new(0, 0, 1, 1), Kind::Tone, &Interrupt::cancel_only(&|| true)), Err(Error::Cancelled)));
+    }
+}
+
+#[cfg(test)]
+#[path = "auto_dark_light_tests.rs"]
+mod auto_dark_light_tests;

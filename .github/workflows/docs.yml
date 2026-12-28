@@ -10,6 +10,8 @@ on:
       - "SECURITY.md"
       - ".github/workflows/docs.yml"
   pull_request:
+    # Runs on the `run-ci` or `full-ci` label or in a merge batch only (see ci.yml).
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "book/**"
       - "docs/**"
@@ -22,18 +24,24 @@ permissions:
   contents: read
 
 concurrency:
-  group: docs-${{ github.ref }}
+  # Adding any other label runs nothing and gets a group of its own, so it cancels no run.
+  group: docs-${{ (github.event.action != 'labeled' || contains(fromJSON('["run-ci", "full-ci"]'), github.event.label.name)) && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   build:
-    timeout-minutes: 15
+    if: (github.event_name != 'pull_request' || github.event.label.name == 'run-ci' || ((github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (contains(github.event.pull_request.labels.*.name, 'full-ci') || ((startsWith(github.head_ref, 'autocraft-train/') || startsWith(github.head_ref, 'integration-')) && github.event.pull_request.head.repo.full_name == github.repository))))
     name: mdBook build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      - name: Install mdBook
-        run: cargo install mdbook --version 0.4.52 --locked
-      - name: Build documentation
-        run: mdbook build book
+    # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && '["artcraft-k8s-main"]' || '["ubuntu-24.04"]' }}
+      timeout-minutes: 15
+      # The book needs mdBook only: no craft-fonts, apt packages, wasm target or nextest.
+      craft-fonts-ref: ""
+      targets: ""
+      free-disk-space: false
+      # Prebuilt mdBook, the version cargo install built before.
+      tools: mdbook@0.4.52
+      cache-version: v2-docs
+      command: mdbook build book

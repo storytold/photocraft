@@ -1,8 +1,11 @@
-use photocraft_io::ExportOptions;
+use photocraft_io::{ExportOptions, XmpEmbed};
 use serde_json::Value;
 use std::io::Write;
 
-use crate::{Result, args::ExportArgs};
+use crate::{
+    Result,
+    args::{ExportArgs, ExportMetadata},
+};
 
 /// The `--format` family's options. A bad value never gets here: clap refused it.
 impl From<&ExportArgs> for ExportOptions {
@@ -35,9 +38,10 @@ impl From<&ExportArgs> for ExportOptions {
         o.encode.dds.mipmaps = a.dds_mipmaps;
         o.psd_maximize_compatibility = !a.no_maximize_compatibility;
         // Conversions keep the whole packet unless asked, as Save As does (#733, #9466).
-        if let Some(m) = a.metadata {
-            o.xmp = m;
+        if let Some(ExportMetadata::None | ExportMetadata::Scrub) = a.metadata {
+            o.xmp = XmpEmbed::None;
         }
+        o.strip_exif = matches!(a.metadata, Some(ExportMetadata::Scrub));
         o
     }
 }

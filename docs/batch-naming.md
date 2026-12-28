@@ -19,7 +19,9 @@ For example, `{name}_{serial}` with starting serial 7 writes `photo_007` and
 `photo_007.png` and `photo_008.png`. The file bytes still use the selected output format.
 A serial after 999 becomes 1000;
 it does not wrap. Folder inputs use the existing filename order, and an explicit input array
-keeps its order. Failed inputs consume their position, so later filenames do not shift.
+keeps its order. An input whose data does not open (a corrupt or truncated file), or a folder
+input the opener refuses by its name, takes no serial number or letter: the next input takes it.
+An input that is missing or fails during its action keeps its position.
 Braces in an input filename are literal text, not additional tokens. Batch writes subfolder
 inputs flat into the output folder in input order. A later same-name result replaces an earlier
 one, as measured in Photoshop 2026. **Stop On Error** leaves later inputs unprocessed;
@@ -57,6 +59,28 @@ The same options are available on `file.automate.batch` through the engine comma
 
 The CLI has matching `batch --recursive`, `--naming`, `--start-serial`, `--stop-on-error`, and
 `--error-log` flags. Droplets use Batch's flat output and naming behavior.
+
+## Image Processor sources
+
+**File > Scripts > Image Processor…** has a **Source** selector: **Current document**,
+**All open documents**, or **Folder**. It defaults to the current document when one is open.
+Open-document sources include unsaved edits and untitled images. Resizing and export run on
+copies; the open documents, their history and their source files remain intact. Choose a
+separate output folder. Duplicate output names appear in the per-file errors instead of
+replacing an earlier result.
+
+Untitled document names follow the portable filename rules used for layer exports: for
+example, `foo/bar` becomes `foo_bar`. The document's displayed name stays unchanged.
+
+Agents can use the same engine command:
+
+```json
+{"source": "current", "output": "exports", "format": "jpg", "width": 1920, "height": 1080}
+```
+
+Pass this to `file.scripts.imageProcessor`. Use `"source": "open"` for all open documents;
+`"source": "folder"` (the command default) takes `"input"` as before. The input folder and
+**Include All Subfolders** controls appear only for the folder source.
 
 ## Reference behavior and conformance
 
