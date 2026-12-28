@@ -23,5 +23,5 @@ fn a_separator_follows_exposure_and_precedes_vibrance() {
 
 #[test]
 fn the_first_group_keeps_its_entries_and_order() {
-    assert_eq!(ids()[..4], ["image.adjustments.brightnessContrast", "image.adjustments.levels", "image.adjustments.curves", "image.adjustments.exposure",]);
+    assert_eq!(ids()[..4], ["image.adjustments.brightnessContrast", "image.adjustments.levels", "image.adjustments.curves", "image.adjustments.exposure"]);
 }
