@@ -24,10 +24,8 @@ const RESIDUE: f32 = 1e-6;
 /// cumulative edge-evaluation budget per row to prevent quadratic work on degenerate inputs.
 const MAX_ROW_CUTS: usize = 256;
 const MAX_ROW_EDGE_WORK: usize = 262_144;
-/// Most `sub-bands x active edges` visits one pixel row spends scanning for the edges of each
-/// sub-band. A row with more active edges than this allows thins its cuts further (like
-/// [`MAX_ROW_CUTS`]), so the cost of a row is linear in its active edges, not their product with
-/// the endpoints inside the row. Ordinary shapes are far below it (256 cuts need 16k active edges).
+/// Target for sub-band scans in rows already requiring approximation. Rows with at most
+/// [`MAX_ROW_CUTS`] distinct cuts retain every endpoint, even in very large paths.
 const MAX_ROW_BAND_SCANS: usize = 4_194_304;
 
 #[derive(Clone, Copy, Debug)]
@@ -257,7 +255,7 @@ impl Rasterizer {
             st.cuts.dedup();
             // Every sub-band scans the row's active edges, so many active edges allow fewer cuts.
             let max_cuts = (MAX_ROW_BAND_SCANS / st.active.len().max(1)).clamp(2, MAX_ROW_CUTS);
-            if st.cuts.len() > max_cuts {
+            if st.cuts.len() > MAX_ROW_CUTS {
                 let step = (st.cuts.len() - 1).div_ceil(max_cuts - 1);
                 let last = st.cuts[st.cuts.len() - 1];
                 let mut thinned = Vec::with_capacity(max_cuts);
@@ -318,7 +316,9 @@ impl Rasterizer {
                 st.band.push(BandEdge { xa, xb, xm: 0.5 * (xa + xb), idx: i as u32 });
             }
         }
-        st.work = st.work.saturating_add(st.band.len());
+        // Thinning can leave many short edges in the window that miss the midpoint.
+        // Charge the full scan on each crossing split, including those edges.
+        st.work = st.work.saturating_add(st.sub_active.len());
         if st.band.is_empty() {
             if self.inverted {
                 add_full(&mut st.acc, b - a);
@@ -732,15 +732,30 @@ mod tests {
         let mut r = Rasterizer::new(false);
         let n = 3000;
         for i in 0..n {
-            let off = i as f64 * 0.01;
+            let off = i as f64 * 0.005;
             r.push_component(&[square(off, off, 40.0 - 2.0 * off)], if i == 0 { PathOp::Combine } else { PathOp::Exclude }, FillRule::NonZero);
         }
         r.sort_edges();
         let c = r.render(Rect::new(0, 0, 40, 40));
         assert!(c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
-        // The centre lies inside all 3000 squares: an even count of excludes after the first is
-        // inside-outside-inside..., so just require the render to differ between rim and middle.
-        assert!(sum(&c) > 1.0);
+        // On the centre line each rim pixel covers 200 alternating strips of width 0.005.
+        // The middle lies inside all 3000 squares, so Exclude leaves it empty.
+        for (x, &coverage) in c[20 * 40..21 * 40].iter().enumerate() {
+            let expected = if (15..25).contains(&x) { 0.0 } else { 0.5 };
+            assert!((coverage - expected).abs() < 1e-4, "column {x}: {coverage}");
+        }
+    }
+
+    #[test]
+    fn a_dense_row_keeps_all_endpoints_within_the_cut_limit() {
+        let mut r = Rasterizer::new(false);
+        let mut rectangles = vec![vec![(0.0, 0.5), (1.0, 0.5), (1.0, 1.0), (0.0, 1.0)]];
+        for i in 0..10_000 {
+            let y = f64::from(i % 208 + 1) * 1e-6;
+            rectangles.push(vec![(2.0, y), (3.0, y), (3.0, 1.0), (2.0, 1.0)]);
+        }
+        r.add_component(&rectangles, PathOp::Combine, FillRule::NonZero);
+        assert_eq!(r.render(Rect::new(0, 0, 1, 1)), [0.5]);
     }
 
     #[test]
