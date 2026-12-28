@@ -2386,6 +2386,11 @@ pub fn preview_document_with(
     )
 }
 
+/// Canvas previews also come from other dialogs that do not use the filter dialog's Preview checkbox.
+fn canvas_preview_command(command: &str) -> bool {
+    previews(command) || is_smart_edit(command) || crate::adjust_dialog::has_dialog(command) || matches!(command, "image.calculations" | "layer.setFilterLayer")
+}
+
 /// Run the preview with the same pixel target as the final command, including individual channels.
 /// `documents` are the open documents in session order: document params (Match Color's Source,
 /// Displace's map) index into them. `color` is the app's Edit › Color Settings: Assign and Convert
@@ -2407,7 +2412,7 @@ pub(crate) fn preview_document_for_target(
 ) -> Option<Document> {
     // The command comes from dialog state an automation client can set, and the preview session
     // runs it with no gate: only a command a dialog previews ever runs there, never a file one.
-    if !previews(command) && !is_smart_edit(command) {
+    if !canvas_preview_command(command) {
         return None;
     }
     // Warp Text renders the type again from the layer model (font size, position), which a
