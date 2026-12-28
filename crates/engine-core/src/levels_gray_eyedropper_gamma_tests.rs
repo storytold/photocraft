@@ -168,6 +168,55 @@ fn unclipped_dark_samples_neutralize_through_shadow_toe() {
             (v * 255.0).round() as u8
         });
         assert_eq!(quantized, [expected_u8; 3], "{sample_u8:?} rendered {quantized:?}");
+
+        // On 32-bit float documents, `levels_float` has no shadow toe, so the interior solve uses
+        // the plain power curve and every channel (including red) hits the luma target directly.
+        let float_gray = levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb, Some(SampleType::F32)).unwrap();
+        let Adjustment::Levels { per_channel: float_channels, .. } = float_gray else { panic!("expected Levels") };
+        for (channel, value) in float_channels.iter().zip(sample) {
+            let out = photocraft_compose::adjust::levels_float(channel, value);
+            assert!((out - target).abs() < 1e-4, "F32 {sample_u8:?}: gamma {:.4} rendered {out:.5} instead of target {target:.5}", channel.gamma);
+        }
+    }
+}
+
+#[test]
+fn gray_eyedropper_float_out_of_range_channels_do_not_explode() {
+    // Above input white on a 32-bit document: `levels_float` does not clip inputs, so the
+    // one-level clamped integer solve would give red an extreme gamma (~0.021) and blow it past
+    // 14x white. Red must keep its prior gamma while interior green and blue hit the unclipped
+    // luma target.
+    let white = levels_eyedropper(&json!({}), CurvesEyedropper::White, [208.0 / 255.0; 3], ColorMode::Rgb, Some(SampleType::F32)).unwrap();
+    let sample = [220.0f32 / 255.0, 160.0 / 255.0, 100.0 / 255.0];
+    let gray = levels_eyedropper(&to_params(&white), CurvesEyedropper::NeutralGray, sample, ColorMode::Rgb, Some(SampleType::F32)).unwrap();
+    let Adjustment::Levels { per_channel, .. } = &gray else { panic!("expected Levels") };
+    let unclipped = sample.map(|v| v / (208.0 / 255.0));
+    let target = rgb_luma(unclipped);
+    assert!((per_channel[0].gamma - 1.0).abs() < 1e-4, "F32 above-white red gamma changed to {}", per_channel[0].gamma);
+    let red_out = photocraft_compose::adjust::levels_float(&per_channel[0], sample[0]);
+    assert!((red_out - unclipped[0]).abs() < 1e-4, "F32 above-white red rendered {red_out}, expected unclipped {}", unclipped[0]);
+    for i in [1, 2] {
+        let out = photocraft_compose::adjust::levels_float(&per_channel[i], sample[i]);
+        assert!((out - target).abs() < 1e-4, "F32 channel {i} rendered {out}, expected target {target}");
+    }
+
+    // Below input black on a 32-bit document: red with a prior non-unit gamma stays untouched
+    // instead of blowing further below black, while interior green and blue hit the unclipped
+    // luma target.
+    let below_base = json!({
+        "red": {"inBlack": 48, "gamma": 1.6, "inWhite": 255},
+        "green": {"inBlack": 48, "gamma": 1.0, "inWhite": 255},
+        "blue": {"inBlack": 48, "gamma": 1.0, "inWhite": 255},
+    });
+    let dark_sample = [30.0f32 / 255.0, 60.0 / 255.0, 90.0 / 255.0];
+    let dark_gray = levels_eyedropper(&below_base, CurvesEyedropper::NeutralGray, dark_sample, ColorMode::Rgb, Some(SampleType::F32)).unwrap();
+    let Adjustment::Levels { per_channel: dark_ch, .. } = &dark_gray else { panic!("expected Levels") };
+    let dark_unclipped = dark_sample.map(|v| (v - 48.0 / 255.0) / ((255.0 - 48.0) / 255.0));
+    let dark_target = rgb_luma(dark_unclipped);
+    assert!((dark_ch[0].gamma - 1.6).abs() < 1e-4, "F32 below-black red gamma changed to {}", dark_ch[0].gamma);
+    for i in [1, 2] {
+        let out = photocraft_compose::adjust::levels_float(&dark_ch[i], dark_sample[i]);
+        assert!((out - dark_target).abs() < 1e-4, "F32 dark channel {i} rendered {out}, expected target {dark_target}");
     }
 }
 
@@ -359,7 +408,7 @@ fn non_finite_sample_and_degenerate_ranges_preserve_prior_gamma() {
     for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         for target in [0.0f32, 0.5, 1.0] {
             let mut ch = LevelsChannel { in_black: 0.0, gamma: 1.75, in_white: 1.0, out_black: 0.0, out_white: 1.0 };
-            set_levels_gamma(&mut ch, sample, target);
+            set_levels_gamma(&mut ch, sample, target, Some(255.0));
             assert_eq!(ch.gamma, 1.75, "non-finite sample {sample} with target {target} changed gamma");
         }
         assert!(levels_eyedropper(&json!({}), CurvesEyedropper::NeutralGray, [sample, 0.5, 0.5], ColorMode::Rgb, Some(SampleType::U8)).is_err());
@@ -373,7 +422,7 @@ fn non_finite_sample_and_degenerate_ranges_preserve_prior_gamma() {
         LevelsChannel { in_black: 0.0, gamma: 1.75, in_white: 1.0, out_black: 0.5, out_white: 0.5 + 1e-7 },
     ];
     for mut ch in degenerate_channels {
-        set_levels_gamma(&mut ch, 0.5, 0.5);
+        set_levels_gamma(&mut ch, 0.5, 0.5, Some(255.0));
         assert_eq!(ch.gamma, 1.75, "degenerate channel {ch:?} changed gamma");
     }
 

@@ -1360,15 +1360,20 @@ fn levels_gamma_domain(c: &LevelsChannel, sample: f32) -> Option<(f32, f32, f32)
     raw_u.is_finite().then_some((range, span, raw_u))
 }
 
-/// Sets the midtone gamma of `c` so `sample` maps to `target` (both 0..1). Interior samples
-/// (`0 < u < 1`) invert the compositor's [`photocraft_compose::adjust::levels_gamma`] curve so the
-/// shadow toe above gamma 1.0 is accounted for. Samples at or outside `[in_black, in_white]` step
-/// one 8-bit level inside the input range and solve the analytic power curve `u^(1/gamma) = t` so a
-/// clipped channel still gets a finite neutralizing gamma. Targets at or outside
-/// `[out_black, out_white]` cannot be reached by gamma and leave `c.gamma` unchanged; genuine
-/// neutral endpoint picks are reset to unit gamma by the caller. Degenerate input or output ranges
-/// leave `c` unchanged.
-fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
+/// Sets the midtone gamma of `c` so `sample` maps to `target` (both 0..1) under the renderer for
+/// `quantum` (`None`: 32-bit float [`photocraft_compose::adjust::levels_float`]; `Some(_)`: integer
+/// depths [`photocraft_compose::adjust::levels_q`]).
+///
+/// For 32-bit float documents, interior samples (`0 < u < 1`) solve the plain power curve
+/// `u^(1/gamma) = t`, and samples at or outside `[in_black, in_white]` leave `c.gamma` unchanged
+/// because `levels_float` does not clip out-of-range inputs. For integer depths, interior samples
+/// invert [`photocraft_compose::adjust::levels_gamma`] so the shadow toe above gamma 1.0 is
+/// accounted for, and clipped samples step one 8-bit level inside the input range and solve the
+/// analytic power curve `u^(1/gamma) = t`. Targets at or outside `[out_black, out_white]` cannot be
+/// reached by gamma for interior samples and leave `c.gamma` unchanged; genuine neutral endpoint
+/// picks are reset to unit gamma by the caller. Degenerate input or output ranges leave `c`
+/// unchanged.
+fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32, quantum: Option<f32>) {
     let Some((range, span, raw_u)) = levels_gamma_domain(c, sample) else {
         return;
     };
@@ -1380,11 +1385,13 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
         return;
     }
     let gamma = if raw_u > 0.0 && raw_u < 1.0 {
-        if t <= raw_u {
-            // At or below gamma 1.0, `levels_gamma` is the exact power curve `u^(1/gamma)`.
+        if quantum.is_none() || t <= raw_u {
+            // `levels_float` always uses the plain power curve `u^(1/gamma)`, and integer
+            // `levels_gamma` matches it at or below gamma 1.0.
             raw_u.ln() / t.ln()
         } else {
-            // Above gamma 1.0, bisect `levels_gamma` (monotone in gamma) to include the shadow toe.
+            // Above gamma 1.0 on integer depths, bisect `levels_gamma` (monotone in gamma) to
+            // include the shadow toe.
             let (mut lo, mut hi) = (0.0f32, 9.99f32.ln());
             for _ in 0..40 {
                 let mid = (lo + hi) / 2.0;
@@ -1396,6 +1403,10 @@ fn set_levels_gamma(c: &mut LevelsChannel, sample: f32, target: f32) {
             }
             ((lo + hi) / 2.0).exp()
         }
+    } else if quantum.is_none() {
+        // `levels_float` does not clip inputs outside `[in_black, in_white]`; the one-level
+        // clamped solve would pick an extreme gamma that pushes them far past white or below black.
+        return;
     } else {
         let min_u = (LEVELS_STEP / range).min(0.5);
         let hi_u = 1.0 - min_u;
@@ -1560,8 +1571,14 @@ fn levels_eyedropper_rows(
             let [r, g, b] = per_channel;
             let [sr, sg, sb] = rows;
             let [tr, tg, tb] = [stretched(r, sr), stretched(g, sg), stretched(b, sb)];
-            let target = if tr == tg && tg == tb { tr } else { rgb_luma([tr, tg, tb]) };
             let [ur, ug, ub] = [unclipped(r, sr), unclipped(g, sg), unclipped(b, sb)];
+            let target = if quantum.is_none() {
+                if ur == ug && ug == ub { ur } else { rgb_luma([ur, ug, ub]) }
+            } else if tr == tg && tg == tb {
+                tr
+            } else {
+                rgb_luma([tr, tg, tb])
+            };
             if tr == tg && tg == tb && ur == ug && ug == ub {
                 // Already neutral at gamma = 1 in both the clipped and unclipped paths; reset
                 // eligible channels directly rather than round-tripping through
@@ -1574,7 +1591,7 @@ fn levels_eyedropper_rows(
                 }
             } else {
                 for (c, v) in per_channel.iter_mut().zip(rows) {
-                    set_levels_gamma(c, v, target);
+                    set_levels_gamma(c, v, target, quantum);
                 }
             }
         }
